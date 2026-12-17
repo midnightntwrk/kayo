@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c12411-attr-form-domain-values-token-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, D2-02; the ruling of 2026-12-15: the ATTRFORM review's probe
+# tok-none lands as the twin of c12412 and c12413); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12411-attr-form-domain-values-token-twin.kore). Sorts Tok (:3) and
+Top (:4), Tok with no attribute: no hook and no hasDomainValues{}(). top : Tok -> Top and fin : Top,
+each carrying constructor{}() and functional{}() (:5-6). One rewrite axiom r, top(A) => fin with
+A = \dv{SortTok{}}("a") (:7). The start is top(B), B = \dv{SortTok{}}("b").
+The held \dv. A and B are \dv of a sort with no hook and no hasDomainValues{}(): kk:t815-dv-outside-domain
+case (b). Under its reading not-valid the text is no valid definition and is refused; under the
+registry's decided no-sentence it is valid, and A and B are patterns of Tok that only the text's
+sentences constrain. No sentence but r writes them, so across the models A and B denote any subsets of
+Tok's carrier, equal, overlapping or apart. Tok has no symbol carrying constructor{}(), so no reading of
+kk:t396-ctor-attribute-alone states a no junk at it ((14): the default states one only at a sort where
+some symbol carries constructor{}()), and Tok's carrier is free.
+The facts used. top and fin carry functional{}() and constructor{}() and no functional axiom is written:
+under the registry's decided functional-axiom (kk:t397-functional-attribute-alone) and one-value
+(kk:t400-ctor-functional) each top-term at one argument element is one element and fin is one element.
+Under the registry's decided
+constructors-unless-equated (kk:t396-ctor-attribute-alone; no equation heads top or fin) fin and every
+top-term are apart.
+The step. r applies at an element of the start exactly where it is in top(A)'s set (kk:t02-step-successors),
+and its successor is fin's element; fin is final (apart from every top-term, the one left side), and an
+element of top(B) outside top(A) has no rule and is final (kk:t06-final-configuration). So the finals are
+fin where top(B) and top(A) share an element, and top(B)'s elements outside top(A): the conditioned list
+below, as at native/controls/c12400-attr-form-overload-top-sort-parameter. Where B denotes no element both
+parts denote none. Which part holds varies across the models (A = B = {d}: fin; A = {d1}, B = {d2}, top
+injective there: top(B)), so no plain list is the end.
+The end. The strict end is open on t815 (not-valid: a refusal), t396 (under a reading with no no
+confusion fin may be top(A)'s element and step again), t397 and t400 (under their other readings fin and
+the top-terms need not be one element each); under the decided defaults it is the list below.
+kore.k answers unsupported:unstated-fact, a ticket at an Inside text whose end is owed: N3 debt, waived in
+FLOW.toml (the ruling of 2026-12-15) with reaches copied from answer_expect.
+What this control tells. It is the twin of c12412 (hasDomainValues{}("x")) and c12413
+(hasDomainValues{SortTop{}}()), same_theory pairs in FLOW.toml (relation reprint, same_kind): each
+attribute is hasDomainValues in another form than its declared hasDomainValues{}(), which states nothing
+(the rulings of 2026-12-15, B1M extended), so each text states this one's theory.
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain", "kk:t396-ctor-attribute-alone", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), \not{SortTop{}}(top{}(\dv{SortTok{}}("a"))))', '\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), top{}(\dv{SortTok{}}("a")))))']
+defaults = { dv-outside-domain = "no-sentence", constructor-attribute-meaning = "constructors-unless-equated", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

@@ -1,0 +1,88 @@
+# The end the native kore.k must give the control c873-cases2-t721-bytes2int-nonempty (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. It kills t721-sign-from-first-byte-taken (MUTATIONS.toml).
+module = "C873-CASES2-T721-BYTES2INT-NONEMPTY"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the added facts are go apart from c, c one-to-one, LE apart from BE and Sg
+from Us, the no-junk axioms of SortS{}, SortE{} and SortG{}, and the one values of i2b and b2i,
+which their total{}() already states; none gives a Bytes literal a value or names a value of b2i.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), plain sorts E and
+G; constants LE, BE at E and Sg, Us at G, declared with symbol'Kywd'{}("littleEndianBytes"),
+("bigEndianBytes"), ("signedBytes"), ("unsignedBytes"), the attributes K's text gives LE, BE, Signed
+and Unsigned (domains.md:2044, 2054), each constant's KORE id the one kompile writes for the
+production its attribute names (LbllittleEndianBytes, LblbigEndianBytes, LblsignedBytes,
+LblunsignedBytes); i2b declared with hook{}("BYTES.int2bytes") at (N, N, E) : B
+and b2i with hook{}("BYTES.bytes2int") at (B, E, G) : N, both function and total (domains.md:2082,
+2083); the one-value axioms of go, of every c-term and of the four constants; the apart axiom
+\not(\and(go, c(X0, .., X15))); and the rewrite axiom go => c(..) of sixteen applications of b2i, the
+points of kk:t721-bytes2int-nonempty in the entry's order, each Bytes built by i2b. No sort name is
+read; the four constants are read by their ids (kk:t790-hook-constant-recognition's decided by-id),
+and their symbol attributes name the same constants, so the end does not rest on which of the two
+marks names the constant.
+The Bytes. Each Bytes of t721's points is built by Int2Bytes, a choice of this control and not a
+necessity: kk:t405-hook-attribute (12) states a Bytes \dv's value since its re-read of 2026-11-30, one
+byte per decoded code point, and kore.k reads such a \dv since G11 (rule t405-bytes-dv-read).
+Int2Bytes's value at a length of at least 0 is the length low-order bytes of
+I in two's complement in byte order E (kk:t180-int2bytes-length, settled, its statement):
+i2b(2, 258, BE) = <01 02>; i2b(2, 32768, BE) = <80 00>; i2b(2, 128, BE) = <00 80>;
+i2b(1, 255, BE) = <FF>; i2b(1, 128, LE) = <80>; i2b(2, 1, BE) = <00 01>; i2b(2, 255, BE) = <00 FF>;
+i2b(2, -1, BE) = <FF FF> (t180's own point); i2b(9, 18446744073709551616, BE), 2^64, = <01> then
+eight <00>; i2b(9, 2361183241434822606848, BE), 2^71, = <80> then eight <00>; i2b(9, -1, LE) = nine
+<FF>, the low-order bytes of -1 being all 0xFF at every length.
+The values, by kk:t721-bytes2int-nonempty, settled, its points: b2i(<01 02>, BE, Us) = 258 and
+(<01 02>, LE, Us) = 513 (its reason (4)); (<80 00>, BE, Sg) = -32768, (<80 00>, LE, Sg) = 128 and
+(<00 80>, BE, Sg) = 128 ((5): the byte order decides the sign as well as the magnitude);
+(<FF>, BE, Us) = 255, (<FF>, BE, Sg) = -1, (<FF>, LE, Sg) = -1; (<80>, LE, Us) = 128,
+(<80>, LE, Sg) = -128; (<00 01>, BE, Us) = 1, (<00 FF>, BE, Sg) = 255, (<FF FF>, BE, Sg) = -1; and at
+nine bytes, beyond 64 bits ((6)): 18446744073709551616, -2361183241434822606848 and -1. No Bytes here
+is .Bytes (kk:t445-bytes2int-empty's point) and every Endianness and Signedness is one of BYTES' own
+constructors (kk:t357-endianness-extended and kk:t495-bytes-foreign-enum-value set apart others).
+The step. go steps to c of those sixteen values, one element by c's one-value axiom, and to no other
+(kk:t02-step-successors [ruling.kore] (2) and (3)); no c-term is go's element by the apart axiom, so
+it is final (kk:t06-final-configuration).
+The end: that finals pattern, each Int in its numeral, the sign written only for a negative integer
+(domains.md:1822-1823). No ticket is answered; no Bytes value is in the end (G10), only Ints.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test
+([ruling.kore] (3)) selects c, a symbol sentence at a sort other than SortK with none of the
+attributes it excludes, and c carries functional{}(). Under t400's one-value, the registry's decided
+default (constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1),
+(4)); under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds the c-term
+(c's one-to-one axiom relates two c-terms, not the elements of one): it may denote two elements v1
+and v2, and go's step, which the rule writes into the c-term, reaches v1 alone in one model and both
+in another (as at native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a),
+2026-11-30), so no pattern list gives the finals in every model. c also carries injective{}() without
+function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output
+states the functional pattern for c (its (6); introduction-to-matching-logic.tex:960-964), whose
+at-most half is that at-most part, and t493's other readings state an injectivity or nothing, and no
+value count, so the two-element model stands under them. The three points part the end only together,
+so the strict end is open on {t397, t400, t493}: the at-most part of c stands under t397's
+functional-axiom, t400's one-value, or t493's unique-output (the functional pattern) (KCore,
+2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). The test selects LE, BE, Sg and Us as well,
+each carrying functional{}(), injective{}() and a written one-value axiom; they stand in no final, and
+whatever their count they are of the same three points, so they add no other. The count is asked at the end, where the
+c-term is final (C1); i2b's and b2i's values are the hooks' and need none. No other unsettled entry
+bears.
+The hook at a plain sort (K099, DEEPREVIEW V-R042a-1). The text declares BYTES.int2bytes and BYTES.bytes2int with their order or sign argument at the plain sorts SortE{} and SortG{}, not the sorts
+Endianness and Signedness at which K's text states the hook: kk:t798-hookless-library-sort-recognition [ruling.kore] (4) makes that
+signature kk:t207-hook-result-sort (7)'s point. The symbol has one value at each argument (a written one-value
+sentence, or its function{}() and total{}() attributes, or functional{}()), so under t207's
+rest each application is one element of the declared sort that no sentence names, and under its
+decided hook-carries the hook's operation names it. The [default_end] writes that value, so it rests
+on hook-carries, and its defaults name hook-at-declared-sort. t207 does not join the strict open set:
+it only names that value and parts no end (../SCHEMA.md 2.3, "Naming alone parts
+nothing"; Q23 (a)).
+Exact strict end (Q23SWEEP2, 2026-12-12). c's count is fixed by its written one-value sentence (T400-END reversed, 2026-12-12), so kk:t397-functional-attribute-alone, kk:t400-ctor-functional and kk:t493-injective-attribute-alone part no end here. As argued above, the hook's symbol has one value at each argument, unnamed under kk:t207-hook-result-sort's rest and named under its decided hook-carries, so kk:t207-hook-result-sort parts no end (../SCHEMA.md 2.3, "Naming alone parts nothing"): the list that holds the applications as the step writes them holds in every model of every reading. The strict end is that list, exact: the rule's right side as written, printed through the binding. The [default_end] beside it states the end under the decided readings, which name the values (EXACT_STRICT_DEFAULT); it no longer names functional-attribute-meaning or constructor-term-value-count, on which it does not rest. What the paragraphs above say of an open strict end is superseded.
+'''
+[[end]]
+finals = ['Lblc{}(Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("258"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("258"), LblbigEndianBytes{}()), LbllittleEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("32768"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("32768"), LblbigEndianBytes{}()), LbllittleEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("128"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("255"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("255"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("255"), LblbigEndianBytes{}()), LbllittleEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("128"), LbllittleEndianBytes{}()), LbllittleEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("1"), \dv{SortN{}}("128"), LbllittleEndianBytes{}()), LbllittleEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("1"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("255"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("-1"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("9"), \dv{SortN{}}("18446744073709551616"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblunsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("9"), \dv{SortN{}}("2361183241434822606848"), LblbigEndianBytes{}()), LblbigEndianBytes{}(), LblsignedBytes{}()), Lblb2i{}(Lbli2b{}(\dv{SortN{}}("9"), \dv{SortN{}}("-1"), LbllittleEndianBytes{}()), LbllittleEndianBytes{}(), LblsignedBytes{}()))']
+
+[default_end]
+defaults = { hook-at-declared-sort = "hook-carries" }
+finals =['''Lblc{}(\dv{SortN{}}("258"), \dv{SortN{}}("513"), \dv{SortN{}}("-32768"), \dv{SortN{}}("128"), \dv{SortN{}}("128"), \dv{SortN{}}("255"), \dv{SortN{}}("-1"), \dv{SortN{}}("-1"), \dv{SortN{}}("128"), \dv{SortN{}}("-128"), \dv{SortN{}}("1"), \dv{SortN{}}("255"), \dv{SortN{}}("-1"), \dv{SortN{}}("18446744073709551616"), \dv{SortN{}}("-2361183241434822606848"), \dv{SortN{}}("-1"))''']

@@ -1,0 +1,57 @@
+# The end the native kore.k must give the control c840-selfcyc-self-application-final (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C840-SELFCYC-SELF-APPLICATION-FINAL"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the one added axiom is SortS{}'s no-junk (a and b); f is not total and gains
+no one-value axiom, so whether f(a) has a value, and which, no sentence decides.
+Lane SELFCYC, beside c24-self-equation: c24's self-equation with no rewrite axiom, so the residual
+stands in the final configuration and no left side meets it.
+The text: at the one sort SortS{}, f a function symbol with function{}() alone (no functional{}(),
+no total{}(), and no one-value axiom for f); e, f(X0) = f(X0) where X0 is a, with no mark (50); e',
+f(X0) = b for every X0, with owise{}() (200). Each constant denotes one element, and a and b do not
+share one. No rewrite axiom is written. The start is f(a).
+At f(a). e's argument pattern matches a and its premise holds, so e applies at a
+(kk:t11-eq-applies) and restricts e', whose A_200 holds e's premise at a
+(kk:t12-eq-priority-owise [ruling.kore]): e' states nothing at a. e states f(a) = f(a), and an
+equality of a pattern with itself is the whole carrier at every valuation, so it holds in every
+model and bounds f(a) neither from above nor from below (kk:t13-fn-no-equation, widened
+2026-11-25, reason (6)). By [ruling.kore], "Where else the point stands", {f(a)} is a set C of
+that ruling (a single self-application), and since no other written axiom applies f at a and no
+one-value fact covers it, f(a) is t13's point: by function{}() it denotes at most one element, and
+whether one, and which, no written sentence decides.
+The decided default. KCore's registry decides t13's point (parameter
+function-application-without-equation, default rest; KDEFAULTS, the ruling (A) of
+2026-11-27), so no fork is made. Rest computes nothing at f(a) (KDROWS3): the
+application stays as written, a residual that denotes, per interpretation, none or one element. No
+rule applies to any state, so the start is final wherever it denotes a state
+(kk:t06-final-configuration); where f(a) denotes none, the start denotes no state and there is no
+final configuration (kk:t07-undefined-initial-term). So the pattern Lblf{}(Lbla{}()) denotes
+exactly the finals in every model, and its definedness condition is absorbed at depth 0
+(../SCHEMA.md 2.3's conditioned normal form, absorption; "The definedness of a residual
+application the state holds is not written"). No left side is matched against f(a), so nothing
+inspects which element it is, and the end is finals [Lblf{}(Lbla{}())], unconditioned, as
+c136-kd4-t13-uninspected's is its residual f(c).
+The alternatives part from it, which is what the control pins: read as a cycle with no reading,
+the self-application is evaluated again while it is on the stack and the run answers
+unsupported("unsupported:eq-cycle") (mutation eq-self-application-is-cycle, against t13 (6): the equation
+applies, fixes no value, and the point is t13's); were the owise equation read as unrestricted
+beside a self-equation, f(a) = b would be the value, and the end {b}. c24-self-equation holds the
+same equations but steps d to f(a), where d's left side meets the residual and kore.k answers the
+interim unsupported:eq-silent; here no left side does.
+The strict end. t13's closure-none moves the end (f(a) denotes nothing, the start no state, and the
+end is {}, as at c136-kd4-t13-uninspected), so the strict end is open on kk:t13-fn-no-equation, and
+the default end above follows from the registry's decided reading (row
+function-application-without-equation, rest, kcore/open-points.toml).
+Naming alone parts nothing (RECFIX, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; c136's shape, BLINDCMP b017), superseding "The strict end." above: kk:t13-fn-no-equation's readings at f(a) only give or withhold its value (closure-none none, any-member some, rest some-or-none); f carries no total{}() and no one-value sentence of it is written, so the none reading leaves the text a model, and none changes a sentence's form. No rewrite axiom is written, so no left side meets the application and kk:t03-applied-rule-blocks's point is not met. The pattern f(a) carries its definedness pointwise, so the one list [f(a)] denotes the end in every model under every reading. The strict end is that list, exact. The [default_end] states that list too, under function-application-without-equation = rest, the decided reading and the unnamed one; that reading is still a decision kore.k must compute, by not naming the value, so the [default_end] stays beside the exact strict end it agrees with, and the control is a witness of the point (Q23FIN, 2026-12-12). Q23SWEEP held this control because its run has no rewrite axiom.
+'''
+
+[[end]]
+finals = ["Lblf{}(Lbla{}())"]
+
+[default_end]
+finals = ["Lblf{}(Lbla{}())"]
+defaults = { function-application-without-equation = "rest" }

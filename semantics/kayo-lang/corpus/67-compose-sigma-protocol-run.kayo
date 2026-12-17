@@ -1,0 +1,62 @@
+// 67: Sequential finite-lifecycle `compose SigmaProtocol` with `run { ... }`.
+// Demonstrates finite-state typestate dataflow across sub-machine transitions
+// (`Init -> Committed -> Proved -> terminal Done`) with ZERO manual state re-assertions.
+
+machine Prover {
+    tapes {
+        secret: U64,
+        commitment: U64,
+        response: U64,
+    }
+    states { Init, Committed, Proved, terminal Done }
+
+    rule commit(nonce: U64) -> U64 : Init -> Committed {
+        commitment: _ => nonce * 7,
+    } where {
+        nonce * 7
+    }
+
+    rule prove(challenge: U64) -> U64 : Committed -> Proved {
+        secret: s,
+        commitment: c,
+        response: _ => c + (s * challenge),
+    } where {
+        c + (s * challenge)
+    }
+
+    rule finalize() -> U64 : Proved -> Done {
+        response: r,
+    } where {
+        r
+    }
+}
+
+compose SigmaProtocol {
+    tapes {
+        prover: Prover,
+        nonce: U64,
+        challenge: U64,
+        transcript: List<U64>,
+    }
+
+    run {
+        // `prover` starts in `Prover::Init`
+        let c = prover.commit(nonce);
+        // Typestate automatically advances `prover` to `Prover::Committed`!
+        let z = prover.prove(challenge);
+        // Typestate automatically advances `prover` to `Prover::Proved`!
+        let fin = prover.finalize();
+        // Typestate advances `prover` to `Prover::Done`!
+        transcript = [c, z, fin];
+    }
+}
+
+test compose_sigma_protocol_run {
+    let tr = SigmaProtocol::run({
+        prover: Prover::init({ secret: 5, commitment: 0, response: 0 }),
+        nonce: 3,
+        challenge: 4,
+        transcript: [],
+    });
+    tr.last.tapes.transcript
+}

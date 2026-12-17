@@ -1,0 +1,31 @@
+# The end kore.k must give the control c9572-library-ediv-lemma-premise-flipped-used (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES, from the r15/claims probe of C1-01); it has no catalogue entry.
+module = "HK"
+argument = '''
+The text of c9571 with the rewrite axiom go => c(-7 divInt 2), so the ediv lemma's symbol is applied.
+The start is go.
+The step. -7 divInt 2 is -4 by the hook (kk:t31-int-division: -7 = -4 * 2 + 1, 0 <= 1 < 2), which the
+lemma agrees with. go steps to c(-4) alone (kk:t02-step-successors), final (kk:t06-final-configuration).
+The end: {c(-4)}.
+\equals is symmetric in matching logic: \equals(A, B) and \equals(B, A) hold at the same valuations,
+both exactly where A and B denote one set (introduction-to-matching-logic.tex:880-885). So a premise
+\equals(true, I2 =/=Int 0) states what \equals(I2 =/=Int 0, true) states, and the text is, sentence for
+sentence, the theory of its written-order twin.
+The ediv sentence (domains.md:1442) is true at every valuation: where I2 is not 0, I1 = q * I2 + r with
+q = I1 divInt I2 and r = I1 modInt I2 (kk:t31-int-division), so I1 - r = q * I2, whose truncated quotient
+by I2 is exactly q; at I2 = 0 the premise fails and the sentence states nothing. It is an equation of a
+hooked symbol beside the value the hook gives it (kk:t405-hook-attribute A); its one possible effect is no
+model where false (kk:t340-hook-eq-values), and it is false nowhere, so the text has models.
+What this control tells. kore.k drops the library's true lemmas by their form (plTab, kore-hooks.k) before
+the hooks' integer-witness readers see them. Read positionally, the flipped premise misses the INT.ediv
+row; those readers then take about 2.2M polls (measured r15, claims C1-01), past the ruled poll bound of
+1,674,000, and the run stops with no answer. Read with no operand order it meets the row, at the written
+order's cost (about 80k polls).
+This is a termination control (as c710, KDREQ2): the positional reading gives the same finals where
+it ends, so it is no row of MUTATIONS.toml (its header); this control tells it by ending within the
+poll bound.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortInt{}}("-4"))']

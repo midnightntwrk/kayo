@@ -1,0 +1,16 @@
+// 37 (Refusal): Fixed-width `-` is checked by default; subtracting below 0 without a guard must refuse (`int-underflow`).
+machine UnsafeGas {
+    tapes {
+        gas: U64,
+        done: Bool,
+    }
+
+    rule bad_spend {
+        gas: g => g - 10,
+        done: false => true,
+    }
+}
+
+test refuse_int_underflow {
+    UnsafeGas::run({ gas: 3, done: false })
+}

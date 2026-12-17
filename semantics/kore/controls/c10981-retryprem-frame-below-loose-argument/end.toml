@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c10981-retryprem-frame-below-loose-argument
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM, from the pre-land review's probe fr4 (<review-probe>):
+# c11734's equation with its premise under a one-disjunct \or, which the premise retry re-reads
+# (retryPrem's sharedConjs). Judged Outside (kayo kore boundary: k's one-way and apart facts are
+# unstated), so a ticket is accepted and no value is owed.
+module = "C10981-RETRYPREM-FRAME-BELOW-LOOSE-ARGUMENT"
+argument = '''
+The text. one and two are constants of S with constructor{}() and functional{}(), one value each,
+apart (the written \not(\and(one, two))). k : M -> S carries functional{}() alone, one value at each
+argument; no sentence makes it one to one or apart from one and two. M is hooked MAP.Map with unit,
+elem and concat its unit, element and concatenation; KItem is hooked INT.Int. f : S -> S is a
+function. e1, unnumbered (number 50): \implies(\or(\and(\in(Y, concat(elem(G0, G2), G1)),
+\equals(G1, unit)), \bottom), \equals(f(k(Y)), one)); e2, priority{}("60"): \implies(\top,
+\equals(f(X0), two)). The start is f(k(m)), m = concat(elem(1, 10), elem(2, 20)), the map
+{1 |-> 10, 2 |-> 20}.
+e1's premise. \or(P, \bottom) is P (\or is union and \bottom empty, introduction-to-matching-logic.tex
+679-684), so the premise is \and(\in(Y, concat(elem(G0, G2), G1)), \equals(G1, unit)): it holds
+exactly where Y's map is concat of the one pair {G0 |-> G2} and the map G1, and G1 is the empty map
+(kk:t746-definedness-equality-membership (1); kk:t38-collection-patterns [ruling]; each variable one
+element, kk:t750-element-variable (2)), that is, where Y is the one-pair map {G0 |-> G2}.
+e1 at the argument. The equation holds at every valuation (kk:t11-eq-applies): at a valuation where
+k(Y) denotes k(m)'s element and the premise holds, it states f(k(m)) = one. So e1 applies at k(m)
+exactly where P = \ceil(\exists K, V. \and(k(m), k(elem(K, V)))) holds, k(m) sharing its element with
+k of some one-pair map; e2, whose only smaller-numbered sibling is e1, gives two exactly where e1
+does not apply (kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). f(k(m))'s value is one where
+P holds and two where it does not; no rule rewrites, so the final is that value
+(kk:t06-final-configuration).
+M1 (k constant): P holds, the end is {one}. M2 (k one to one): m has two pairs, so P fails and the
+end is {two}. Every sentence holds in both. So the finals differ across models, and in every model
+they are exactly the elements of the conditioned list below (kk:t423-unstated-fact-conditional-end
+(5), SCHEMA.md 2.3; K and V, read by the condition alone, bound inside its \ceil): c11734's end.
+Never {two}.
+What this control tells (measured, lane RETRYPREM, gate5). The premise retry runs at the argument
+pattern k(Y) since RETRYPREM, and its re-judgment (conj over sharedConjs) reads the \or's one
+disjunct. Before PREMBIND's frame Why ([premise-collection-frame-why]) the frame G1 below the loose Y
+was read one way, G1 = unit failed definitively, and RETRYPREM's tip answered {two}, one model's value
+(the review's finding). Merged with PREMBIND, kore.k answers unsupported:unstated-fact, which the Outside
+boundary accepts; kore.k at 1436404 answered unsupported:unbound-var.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{})))))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{}))))))))',
+]

@@ -1,0 +1,84 @@
+import KoreLean.Parser.Checked
+import KoreLean.Printer
+import KoreLean.Rulings.Structural
+import KoreLean.Registry
+import KoreLean.Backend.Runtime
+
+namespace KoreLean.CLI
+
+def options (xs : List String) (execution : Bool := true) (strict : Bool := false) : Except String (Option Nat × Readings × Bool) := do
+  let mut budget : Option Nat := some 10000
+  let mut r : Readings := []
+  let mut replay := false
+  let mut mode := Registry.Mode.explicitOnly
+  for x in xs do
+    if x == "--verify" then
+      unless execution do throw "--verify is an execution option"
+      replay := true
+    else if x == "--fixed-defaults" then
+      mode := .fixed
+    else
+      match x.splitOn "=" with
+      | ["--budget", "ground"] =>
+        unless execution do throw "--budget is an execution option"
+        budget := none
+      | ["--budget", n] =>
+        unless execution do throw "--budget is an execution option"
+        let some k := n.toNat? | throw "expected a natural number or ground for --budget"
+        budget := some k
+      | [key, value] =>
+        if key.isEmpty || value.isEmpty then
+          throw s!"empty reading '{key}'"
+        r := (key, value) :: r
+      | _ => throw s!"expected parameter=reading, got '{x}'"
+  let chosen ← if execution && !strict then pure (mode.expand Registry.parameters r.reverse)
+    else Registry.prepare Registry.parameters mode r.reverse
+  return (budget, chosen, replay)
+
+def render := Printer.answer
+
+def replayRefusal (text root start : String) (r : Readings) (id : String) : Bool :=
+  match Parser.surfaceRequest text root start r with
+  | .error reason => reason.startsWith "kk:" && reason == id
+  | _ => Exec.verifySource text root start r ⟨.refused id,.diagnostic⟩
+
+inductive Result where
+  | error (kind message : String)
+  | exhausted
+  | answer (endKind : End) (replayed : Bool)
+
+/-- Shared by the interactive and batch front ends. Settlement and
+    replay use the same prepared host and detector. -/
+def evaluate (text root initial : String) (readings : Readings) (limit : Option Nat)
+    (replay : Bool) : Result := Id.run do
+  match Parser.RuleAliases.read text root initial readings with
+  | .error e =>
+    if e.startsWith "kk:" then return .answer (.refused e) (replay && replayRefusal text root initial readings e)
+    return .error "parse_error" e
+  | .ok (.unsupported why) => return .error "unsupported_surface" why
+  | .ok (.refused id) =>
+    let checked := replay && Exec.verifySource text root initial readings ⟨.refused id,.diagnostic⟩
+    return .answer (.refused id) checked
+  | .ok (.halted _ e) =>
+    return .answer e (replay && Parser.RuleAliases.replay text root initial readings e)
+  | .ok (.accepted _ x) =>
+    if !Registry.accepts Registry.parameters x.readings then
+      let r : Exec.Report := ⟨.unsupported "unsupported:readings-inadmissible", .inadmissible⟩
+      return .answer r.answer (replay && Exec.verify Builtin.defaultHost x r)
+    let some budget := limit <|> Exec.Ground.budget? x
+      | return .error "option_error" "no ground bound for this request and readings, use a numeric budget"
+    let cache := Builtin.Equality.prepare x.signature x.readings
+    let host := (Backend.runtimePlugin x cache).host
+    if budget == 0 then
+      let ctx := Exec.Context.make x host
+      if (ctx.sig.result? x.start).isNone then return .error "input_error" "missing start sort"
+      return .exhausted
+    if let some e := Rulings.Structural.beforeSearch host x then
+      return .answer e (replay && Rulings.Structural.replay host x e)
+    let detect := Rulings.Structural.detector text cache host
+    let some r := Exec.concludeValid detect host x budget | return .exhausted
+    let r := if (Exec.gate x).isSome then r else Exec.refineEnd host x r
+    let r := Exec.retry host x budget r
+    return .answer r.answer (replay && Exec.confirm detect host x r)
+
+end KoreLean.CLI

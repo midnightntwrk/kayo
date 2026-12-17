@@ -1,0 +1,119 @@
+# The read-table of the native kore.k: the hypotheses kore.k reads in $READINGS (kore.k section
+# 14; README.md, "The interface", (a), (b) and (d)). kayo kore expect reads this table, and only
+# this table, to write a document's $READINGS.
+#
+# A hypothesis is `kk:<entry>#<reading>`: the reading `reading`, one of the [[reading]] names of the
+# catalogue entry ../texts/<entry>/entry.toml, is assumed at that entry's open point. At an entry of
+# several points (../SCHEMA.md 2.4, "Reading ids") it is `kk:<entry>/<p>#<reading>`, the reading
+# assumed at its point p, one of the names the reading's `points` lists. Its default, where the
+# registry decides one, is the entry's [default] (or its [[default]] table of p); this table holds
+# no default.
+#
+# Each row:
+#   id       the hypothesis, whole; kayo kore expect checks that it is "kk:" + entry + "#" + reading,
+#            composed from the two fields below, never read apart; at an entry of several points,
+#            "kk:" + entry + "/" + p + "#" + reading, with point = entry + "/" + p for a p of the
+#            reading's points;
+#   entry    the entry's directory under ../texts/, whose entry.toml has that id;
+#   reading  one of that entry's [[reading]] names;
+#   point    the open point the reading is of, a whole name. Two hypotheses of one point are
+#            inadmissible together (at most one reading per open point, the specification review with KCore,
+#            2026-11-27): kayo kore expect refuses such a document with unsupported:readings-inadmissible. The point
+#            is stated here, never derived from inside an id. A document of a block with readings is
+#            named from the entry and reading fields of its rows (README.md (b)).
+#            The table is keyed per point (SCHEMAPTS, the specification review, 2026-11-27; SCHEMA.md 2.4, "Several
+#            points"). At an entry of one open point, the point is the entry's directory name
+#            (point = "t03-applied-rule-blocks"). At an entry of several, which writes [[default]],
+#            it is "<entry>/<point>", <point> the name that entry's [[default]] table and KCore's
+#            registry row give it, so each point of the entry is spelled apart and readings of two
+#            of its points are admissible together (kk:t143-float-special-operands: a reading of
+#            --Float at a zero, of point "t143-float-special-operands/<its point>", beside one of
+#            absFloat's). A reading of several points of one entry (t143's rest) has one id, and
+#            one row, per point (FLOATROWS, the specification review, 2026-11-27): kk:t143-float-special-operands/abs-zero#rest
+#            beside kk:t143-float-special-operands/neg-zero#rest, admissible together. A reading of
+#            no point of such an entry (t143's signed-limits) has no id and no row.
+#            t143 has no row yet: this table lists what kore.k reads, and kore.k has no FLOAT, so its
+#            readings are uncovered until the FLOAT slice (H24), whose rows take the ids
+#            `check.py --reading-ids t143-float-special-operands` prints (the entry's [[note]]).
+#
+# A hypothesis of no row is unknown, and refused as an inadmissible one is: a block of a control's
+# end.toml naming it states unsupported = "unsupported:readings-inadmissible" and has no document, and any
+# other end beside it makes kayo kore expect write nothing (README.md (b)). A hypothesis is never passed and
+# ignored. Slice 1 (DD-S1) reads kk:t03-applied-rule-blocks's two readings. (INTEG-C added
+# kk:t466-string-int-conversions-off-syntax's no-leading-zeros; INTEG-D removed it, the specification review 2026-11-27:
+# no program then read a conversion's result string, and an Int value standing in an end is compared
+# in the writer's canonical form. Since the specification review's re-judgement of 2026-11-30 (bc5cc685f5) t466 (9) is
+# settled, no leading zero, and names no point; t466's one open point is (4)'s base2string-letter-case.)
+#
+# PENDING: a check of the ids and the points against KCore's reading map (kk id to Spec.ReadingId,
+# ConvReading or HookReadingId, with its open point) waits for a committed TOML or JSON form of that
+# map; none is emitted today.
+
+[[hypothesis]]
+id = "kk:t03-applied-rule-blocks#applied-blocks"
+entry = "t03-applied-rule-blocks"
+reading = "applied-blocks"
+point = "t03-applied-rule-blocks"
+
+[[hypothesis]]
+id = "kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"
+entry = "t03-applied-rule-blocks"
+reading = "undefined-rhs-does-not-block"
+point = "t03-applied-rule-blocks"
+
+# KDT843 (KCore's ruling of 2026-12-05): kk:t843-float-root-inexact's two readings, which fix kore.k's
+# pRootInexact (section 14): nearest-even, the decided default, assumes what the strict run computes;
+# unnamed-or-none leaves an inexact root the residual (kore.k section 9, nearBy).
+
+[[hypothesis]]
+id = "kk:t843-float-root-inexact#nearest-even"
+entry = "t843-float-root-inexact"
+reading = "nearest-even"
+point = "t843-float-root-inexact"
+
+[[hypothesis]]
+id = "kk:t843-float-root-inexact#unnamed-or-none"
+entry = "t843-float-root-inexact"
+reading = "unnamed-or-none"
+point = "t843-float-root-inexact"
+
+# KDEFAULTS (the specification review's ruling, 2026-11-27): kore.k computes these three decided defaults in every
+# run (kore.k section 3); each row is the default's hypothesis, which assumes what the strict run
+# computes. The entries' other readings have no row: kore.k does not compute them.
+
+[[hypothesis]]
+id = "kk:t464-total-attribute-alone#at-least-one"
+entry = "t464-total-attribute-alone"
+reading = "at-least-one"
+point = "t464-total-attribute-alone"
+
+[[hypothesis]]
+id = "kk:t493-injective-attribute-alone#injectivity-unless-equated"
+entry = "t493-injective-attribute-alone"
+reading = "injectivity-unless-equated"
+point = "t493-injective-attribute-alone"
+
+[[hypothesis]]
+id = "kk:t396-ctor-attribute-alone#constructors-unless-equated"
+entry = "t396-ctor-attribute-alone"
+reading = "constructors-unless-equated"
+point = "t396-ctor-attribute-alone"
+
+# WHOLEINJ-AE2 (the specification review's ruling of 2026-12-04): kore.k computes these two decided defaults in
+# every run too (kore.k section 3b, OVLSLICE; t407 a policy whose pick at a meet-closed family is
+# overload-equal), and rules [wholeinj-ovl-rhs-noconf] (section 5, form E) and [wholeinj-ovl-rhs-apart]
+# (form A, WHOLEINJ-A; t407's also at its partner test) rest on them, so each is
+# named by its hypothesis, which assumes what the strict run computes. The entries' other readings
+# have no row: kore.k does not compute them.
+
+[[hypothesis]]
+id = "kk:t197-overload-ctor#overload-equal"
+entry = "t197-overload-ctor"
+reading = "overload-equal"
+point = "t197-overload-ctor"
+
+[[hypothesis]]
+id = "kk:t407-overload-uncovered#overload-equal"
+entry = "t407-overload-uncovered"
+reading = "overload-equal"
+point = "t407-overload-uncovered"

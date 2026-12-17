@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c10805-held-dv-sibling-partial-function-head
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane HELDDV, after the pre-land review: control of rule [unwritable-sibling-held-dv-undetermined]'s
+# test (2), keepsStop, where the head's sentences, not D's, fix the finals.
+# End derived by lane HELDDV; blind re-derivation pending (2026-12-15: accepted provisionally).
+module = "C10805-HELD-DV-SIBLING-PARTIAL-FUNCTION-HEAD"
+argument = '''
+The text: native/controls/c10450-held-dv-sibling-after-step's sorts, k, el, mk and rewrite axiom
+go => R, R = r(mk(0, k(0)), D), D = \dv{SortN{}}("x"), with r : L x N -> S declared function{}() and
+injective{}() (no constructor, functional or total attribute, no hook, no equation), and these
+sentences of r: \exists Val. Val = r(K0, 5) (r(x0, 5) is exactly one element at every x0); \ceil(r(X0,
+X1)) -> X1 = 5 (at every valuation, r(x0, x1) has an element only where x1 is 5); go apart from every
+r-term; r's one-way sentence. S has no no-junk sentence. The start is go. kayo kore boundary judges the
+text Unjudged, so the end accepts a ticket; a value other than the end is refuted.
+The text has models: S's carrier holds go and one element r(l, 5) for each list l, r empty at every
+other argument; every sentence holds there, and kk:t244-eq-many-valued-no-functional's bound of
+function{}() (at most one value) holds. kk:t400-ctor-functional's reader's test does not select r (it
+carries function{}()), so no reading adds a one-value sentence of r at other arguments.
+D. "x" decodes to no Int literal and no sentence names D (kk:t405-hook-attribute [ruling.kore] (11)):
+D denotes any set of integers.
+The successor. mk(0, k(0)) is the empty list e, one element (kk:t356-list-off-range [ruling.kore]
+(1)). Pointwise (kk:t30-hooks-strict (1)), R denotes the union of r(e, d) over d in D: {r(e, 5)} where
+5 is in D, and nothing where it is not. Where 5 is in D, go's one successor is r(e, 5)
+(kk:t02-step-successors [ruling.kore] (1) to (3)); the one left side is go, apart from every r-term,
+so r(e, 5) is final (kk:t06-final-configuration).
+The end. Where 5 is not in D, R has no value: kk:t03-applied-rule-blocks's point.
+- Default, applied-blocks: go has no successor and is no final configuration there. Fin is R's
+  denotation in every model: finals [R].
+- Under undefined-rhs-does-not-block go is final where 5 is not in D, and Fin is R's denotation with
+  go under \not(\ceil(R)) (c10800's second reading).
+The readings differ in a model where 5 is not in D, so the strict end is open on t03. No constructor
+term denotes e, so R as written is the end, as at c10800.
+Not undetermined. c10450's pair took two models alike in every symbol, D among them, where go steps to
+r(e, w0) alone and to r(e, wi) alone; here R is at most the one element r(e, 5) in every model, so
+every model with one interpretation of the symbols has one Fin, which R denotes.
+What this control tells. Rule [unwritable-sibling-held-dv-undetermined]'s argument takes R's elements
+r(e, w0) and r(e, wi), for two witnesses of D's sort, as one element each (test (2)); keepsStop
+refuses r here (no constructor, no one-value fact; its scan finds the sentences above bearing), and
+kore.k answers the writer's ticket unsupported:list-unwritten, which the Unjudged boundary accepts.
+The mutation heldstop-keeps-stop-dropped answers undetermined there, a false claim, killed by value:
+every other test passes (D is named by no sentence, r is one-way, no left side holds an r-term, and
+D's witnesses are apart).
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = ['''Lblr{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0"))), \dv{SortN{}}("x"))''']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

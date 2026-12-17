@@ -1,0 +1,84 @@
+id = "t344-pred-user-equation-false"
+kind = "text"
+family = "sorts"
+subject = "A rule of the text for the predicate K generates for its sort Foo, isFoo(pair(_, _)) => false, with Foo ::= \"a\" | pair(Foo, Foo): the twin of kk:t343-pred-user-equation with the other value. What it states beside the generated equations, and whether the text has a model."
+rests_on = ["kk:t11-eq-applies", "kk:t12-eq-priority-owise", "kk:t343-pred-user-equation", "kk:t401-inj-ctor-distinct"]
+holds_under = ["kk:t396-ctor-attribute-alone", "kk:t397-functional-attribute-alone"]
+
+[text]
+files = ["t344-pred-user-equation-false.k"]
+kompile = "accepts"
+frontend = "as-ruled"
+
+[ruling]
+status = "settled"
+form = "no-model"
+statement = "The text has no model. isFoo is the predicate K generates for the sort Foo, and the text's rule is an equation of it of the default priority. That rule states isFoo(pair(x, y)) = false at every x and y of Foo, beside the generated isFoo(F:Foo) => true, which states true there, pair(x, y) being of sort Foo. Neither equation is tried only after the other fails, and the K sequence of the one item pair(x, y) has a value. A function has at most one value, and true and false are distinct, so no interpretation satisfies both equations, at every two elements x and y of Foo. The written KORE text has no model either ([ruling.kore])."
+reason = '''
+The K text:
+(1) As in kk:t343-pred-user-equation (1) and (2): isFoo is the predicate K generates for the sort Foo, with isFoo(F:Foo) => true and isFoo(_) => false [owise] (user_manual.md:1359-1373), and the text's rule is an equation of isFoo of the default priority stating isFoo(pair(x, y)) = false at every x and y of sort Foo (kk:t11-eq-applies).
+(2) pair(x, y) is of sort Foo, so the generated equation states isFoo(pair(x, y)) = true. The two equations have the same priority, so neither is tried only after the other fails (kk:t12-eq-priority-owise): both state a value at pair(x, y).
+(3) A function application has at most one value (user_manual.md:540-544), and true and false are distinct values of Bool. So no interpretation satisfies both equations at pair(a, a): the text has no model. The manual's gloss that isFoo tells whether a term is a Foo (user_manual.md:1373-1374) gives true as well, so no reading of it saves the text.
+(4) No sentence of the manual says that a rule of the text for a generated predicate replaces the generated rules; the hybrid attribute, the one place the manual speaks of further equations of such a predicate, adds them (user_manual.md:1982).
+(5) The point has a value. isFoo's argument is of sort K, and pair(x, y) stands there as a K sequence of one item. A constructor term at arguments that have values has at least one, so pair(x, y) has one at every x and y of Foo, and a K sequence of one item has at least one value, K's ~> and .K being constructor productions (kk:t401-inj-ctor-distinct (2)). So in every interpretation the two equations of (2) state a value at an element, and (3) applies there: the K text has no model at isFoo(pair(x, y)), for every two elements x and y of Foo, isFoo being a function with at most one value per argument and true and false two values. No sentence makes the text's equation replace the generated one: both are equations of isFoo of the default priority ((4)).
+The written text:
+(6) The written equations state isFoo true and false at one element only where that element is of kseq(inj{Foo,KItem}(pair(x, y)), dotk) ([ruling.kore]). The written text states that such an element exists. kseq and dotk carry constructor{}() and not anywhere{}(), and no sentence of the theory that is no claim gives their terms no value: neither isFoo equation does by itself. So kk:t396-ctor-attribute-alone (5) states, under every reading of that entry, that kseq(x, k) has at least one element at all elements x and k, and that dotk has at least one; kk:t397-functional-attribute-alone's stated-laws-only answer says the same (its (10)). The two equations together leave such an element no value only by contradicting that lower bound, and that is not a sentence giving the term no value: t396 (5)'s condition and its (7) are written of one sentence. Emptiness that several sentences entail jointly is a consistency check, not a reading's (k-rust-a8, 2026-12-11, DEEPREVIEW Q17 (a)). So the written text has no model under every reading of t396 and of t397, as the K text has none ((5)). kk:t104-kseq-attributes's point parts nothing here either.
+(7) The entry is settled, and it rests on neither kk:t396-ctor-attribute-alone nor kk:t397-functional-attribute-alone: (6) uses no reading of either, since their (5) and (10) give the same lower bound under every reading (k-rust-a8, 2026-12-11, DEEPREVIEW Q24 (a)). Until then it carried t397's two readings by alias (same_as), and they parted nothing. Under t397's functional-axiom kseq(inj{Foo,KItem}(pair(a, a)), dotk) is one element of SortK. Under stated-laws-only it has at least one element by t396 (5). Under both the axioms of sentences 249 and 250 state isFoo there equal to true and to false, so the written text has no model, as the K text, and no run of it has an end to state. Before T396-COUNT (7830b2e9b9, kk:t396-ctor-attribute-alone (12)), stated-laws-only was read as giving that pattern no element. The end was then open on t397 alone, and [text] recorded the no model as a frontend difference. That ground fell with t397 (10).'''
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1359-1373 (K 7.1.337)"
+quote = '''syntax Bool ::= isFoo(K) [function] ... rule isFoo(F:Foo) => true rule isFoo(_) => false [owise] ... The first two types of functions are generated automatically for every sort in your K definition'''
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1373-1374 (K 7.1.337)"
+quote = "Essentially, `isFoo` for some sort `Foo` will tell you whether a particular term of sort `K` is a `Foo`,"
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:540-544 (K 7.1.337)"
+quote = "Semantically, it means that evaluation of that symbol will result in at most one return value (that is, the symbol is a *partial function*)."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1981-1982 (K 7.1.337)"
+quote = "This attribute is equivalent in this case to the following additional axiom being added to the definition of `isKResult`:"
+
+[ruling.kore]
+statement = "Among the sentences the text adds, kompile writes isFoo's three equations: isFoo(X0) = false with the attribute owise, whose premise negates the other two (sentence 248); isFoo(X0) = true at X0 = kseq(inj{Foo,KItem}(F), dotk), F of sort Foo (sentence 249); and the text's rule, isFoo(X0) = false at X0 = kseq(inj{Foo,KItem}(pair(_Gen0, _Gen1)), dotk) (sentence 250), with no attribute of priority. Where the last premise holds the second's holds too, pair(_Gen0, _Gen1) being one element of Foo at every _Gen0 and _Gen1 by its functional sentence (sentence 190), and the two axioms state the one application equal to true and to false, so no model satisfies both at such an X0. Such an X0 exists. a is one element of Foo by its functional sentence (sentence 167), and inj{Foo,KItem} gives each element of Foo one element (the subsort axiom, sentence 113). kseq and dotk are declared with constructor{}(), functional{}() and injective{}() and not anywhere{}() (prelude.kore:8-10), and no sentence of the theory that is no claim gives their terms no value; sentences 249 and 250 each give none by itself. So kk:t396-ctor-attribute-alone (5) states, under every reading of kk:t396-ctor-attribute-alone, that kseq(x, k) has at least one element at all elements x and k, and dotk at least one. So kseq(inj{Foo,KItem}(pair(a, a)), dotk) has an element under both readings of kk:t397-functional-attribute-alone: one element under functional-axiom, at least one under stated-laws-only. At that element the two axioms state isFoo true and false, so the written text has no model, as the K text has none. That the two axioms jointly leave the pattern empty does not lift the lower bound: t396 (5) withholds it only where one sentence gives the term no value (k-rust-a8, 2026-12-11, DEEPREVIEW Q17 (a)). kk:t104-kseq-attributes's point parts nothing either. So no entry's readings part the end of a run of the written text, and the text has no [ruling.kore].open. The K text has no model under every reading, by kk:t401-inj-ctor-distinct (2) (reason (5))."
+[[ruling.kore.basis]]
+source = "matching-logic"
+locator = "haskell-backend/docs/introduction-to-matching-logic.tex:897-902 (K 7.1.337)"
+quote = '''Membership is also a predicate. Specifically, for any $\rho:\Var\ra M$, $\overline{\rho}(x \in_{s_1}^{s_2} \varphi) = \emptyset$ iff $\rho(x) \not\in \overline{\rho}(\varphi)$, and $\overline{\rho}(x \in_{s_1}^{s_2} \varphi) = M_{s_2}$ iff $\rho(x) \in \overline{\rho}(\varphi)$.'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:38"
+quote = '''axiom{R} \exists{R} (Val:SortFoo{}, \equals{SortFoo{}, R} (Val:SortFoo{}, Lblpair{}(K0:SortFoo{}, K1:SortFoo{}))) [functional{}()] // functional'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:30"
+quote = '''axiom{R} \exists{R} (Val:SortFoo{}, \equals{SortFoo{}, R} (Val:SortFoo{}, Lbla{}())) [functional{}()] // functional'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:12"
+quote = '''axiom{R} \exists{R} (Val:SortKItem{}, \equals{SortKItem{}, R} (Val:SortKItem{}, inj{SortFoo{}, SortKItem{}} (From:SortFoo{}))) [subsort{SortFoo{}, SortKItem{}}()] // subsort'''
+
+[[ruling.kore.basis]]
+source = "prelude"
+locator = "k-distribution/include/kframework/kore/prelude.kore:8-10 (K 7.1.337)"
+quote = '''symbol kseq{}(SortKItem{}, SortK{}) : SortK{} [constructor{}(), functional{}(), injective{}()] symbol dotk{}() : SortK{} [constructor{}(), functional{}(), injective{}()] symbol append{}(SortK{}, SortK{}) : SortK{} [function{}(), functional{}()]'''
+
+[[observe]]
+file = "kore.txt"
+contains = "kseq{}(inj{SortFoo{}, SortKItem{}}(Lblpair{}(Var'Unds'Gen0:SortFoo{},Var'Unds'Gen1:SortFoo{})),dotk{}())"
+
+[[note]]
+implementation = "kcore"
+text = "kcore account of this text's kompiled definition (kcore of kcore-spec 915a09c07, q-kk2b's build, run on the text as tools/case.py kompiles it): 3 read [user], 0 stage refusals, coreOK true; [owise] equations read as clauses of priority 200 (owiseAsPriority): 1; and isFoo among the functions whose equations' agreement no decider confirms (agree_named), the agreement owed as ClausesAgree. The text is read, isFoo being the function of its equations, with their agreement owed; no tie on this text was run. findings/work/decision-hybrid-pred-read.md (0) item 5 left open whether such a text is refused or read with the disagreement owed: KCore at 915a09c07 reads it."
+
+[rules]
+attribute = ["functional"]

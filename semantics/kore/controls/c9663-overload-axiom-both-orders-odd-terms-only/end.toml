@@ -1,0 +1,34 @@
+# The end kore.k must give the control c9663-overload-axiom-both-orders-odd-terms-only (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLORIENT, round 2; round 16 review pre-ovlorient, PRE-OVL-01, the rulings of 2026-12-14
+# "The overload axiom's orientation is not semantic" and "a theory is a set of sentences, so two sentences identical
+# after orienting are one"); it has no catalogue entry. kore-k.toml is written beside it from this file.
+module = "C9663-OVERLOAD-AXIOM-BOTH-ORDERS-ODD-TERMS-ONLY"
+argument = '''
+The text (a bare :N is a line of c9663-overload-axiom-both-orders-odd-terms-only.kore):
+native/controls/c1940-kdv2-t332-odd-terms-only's text (c1881's) with its overload axiom (:25,
+dblExp(inj{Int, Exp}(K0)) = inj{Int, Exp}(dblInt(K0)), attribute symbol-overload{}(LbldblExp{}(), LbldblInt{}()))
+written a second time at :26 with its two operands commuted, the attribute unchanged. Every other sentence and the
+start run(inj{Int, Exp}(3)) are c1940's.
+\equals{S, R}(A, B) holds at a valuation exactly where A and B denote one set (kk:t746-definedness-equality-
+membership), which is symmetric in A and B, so :26 holds in exactly the models :25 does. A theory is a set of
+sentences: a sentence stated twice states nothing more. So the text has exactly c1940's models. The attribute, not
+the operand order, names dblExp the general member and dblInt the more specific one (kk:t407-overload-uncovered
+[ruling.kore] (2); the ruling of 2026-12-14), so both copies are one overload axiom with one pair of roles, and
+t332's reading of the pair is c1940's (kk:t332-ovl-fun-lhs-int). c1940's argument then gives its ends unchanged.
+The strict end: no injected integer i has dblExp(inj(i)) = inj(3), since dblExp(inj(i)) = inj(2 *Int i) by the
+overload axiom and dblInt's equation (t332 (1); kk:t11-eq-applies); whether an element of Exp outside the injected
+integers is taken there the text does not state (t332 (3)), so the strict end is open on kk:t332-ovl-fun-lhs-int.
+The default end: under the registry's overloading-constructor-in-left-side = terms-only (and
+kk:t710-ctor-terms-finite) every element of Exp is an injected integer, so the first rule does not apply at
+run(inj(3)), the owise rule does (kk:t04-rule-priority-owise), and done(1) is one element and final
+(kk:t02-step-successors, kk:t06-final-configuration): {done(1)}.
+The two texts give one answer and one answer kind.
+'''
+
+[[end]]
+open = ["kk:t332-ovl-fun-lhs-int"]
+
+[default_end]
+finals = ['Lbldone{}(\dv{SortInt{}}("1"))']
+defaults = { overloading-constructor-in-left-side = "terms-only" }

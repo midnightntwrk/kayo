@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c10975-retryprem-premise-term-evaluated (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): rule [t746-in-unvalued-one-element] at a closed \in term that
+# is a function application. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10975-RETRYPREM-PREMISE-TERM-EVALUATED"
+argument = '''
+The text: a, b and c are constants of S with constructor{}(), functional{}() and injective{}(), one
+value each (their one-value axioms), pairwise apart (the written no-confusion axioms) and covering S
+(the no-junk \or(a, b, c)). f and g are total functions of S to S with no hook, one value at each
+argument (their one-value axioms). g's one equation axiom: \implies(\top, \equals(g(Z), b)), no mark.
+f's: e1, priority{}("40"): \implies(\and(\in(X0, g(c)), \in(X0, b)), \equals(f(b), X0)), X0 free in
+the premise and the right side; e2, priority{}("50"): \implies(\top, \equals(f(Y), c)). The start is
+f(b).
+g(c). g's equation's premise is \top, so it applies at every Z (kk:t11-eq-applies), and it is g's
+only equation, so nothing restricts it (kk:t12-eq-priority-owise [ruling.kore]): g(c) = b.
+e1 at b. \in(X0, g(c)) holds where X0's element is in g(c)'s set, {b}, and \in(X0, b) where it is in
+b's, {b} (kk:t746-definedness-equality-membership (1); X0 denotes one element,
+kk:t750-element-variable (2)). So the premise holds exactly at X0 = b, at some valuation, and e1
+applies at b (t11; kk:t750-element-variable (3)), stating f(b) = X0 there: f(b) = b. e2, number 50,
+holds only where e1's argument and premise do not apply (t12's restriction A_50); at b e1 applies, so
+e2 states nothing there. f(b)'s one value is b, and no rule rewrites, so the end is {b}
+(kk:t06-final-configuration).
+A model: S = {a, b, c}, g constantly b, f(b) = b and f = c elsewhere. No open entry bears, so this is
+the strict end.
+What this control tells (measured, lane RETRYPREM). kore.k at 1436404 left X0 unvalued (no
+argument pattern binds it, and the \in rule bound only a variable valued already), so its reading
+was unsupported:unbound-var. The rule [t746-in-unvalued-one-element] evaluates the closed term g(c)
+to b, which the facts make one element, and binds X0 to it.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

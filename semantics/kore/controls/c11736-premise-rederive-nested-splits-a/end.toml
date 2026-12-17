@@ -1,0 +1,27 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); rule
+# [premise-rederive-after-fix], redoEach on nested splits). c11746's question with a second collection
+# conjunct over a two-pair map argument E: the two collection conjuncts split one inside the other
+# (pjs inside pjs), and B is fixed inside each inner split, so the splits bound again are nested.
+# c11737 renames A to Z.
+# Killer of MUTATIONS premise-rederive-nested-split-unread (by its end: the mutant leaves a nested
+# split unread).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text is c11746's (signature, facts and e2 with f's third argument of sort M) with e1
+f(A, C, E) = one under \in(A, k(B)) and \in(B, concat(elem(G0, G2), G1)) and \in(C, s(B)) and
+\in(E, concat(elem(H0, H2), H1)) and \equals(G2, 20). The start is f(k(m1), s(m2), m3),
+m1 = {1 |-> 20, 2 |-> 30}, m2 = {1 |-> 10, 2 |-> 30}, m3 = {5 |-> 6, 7 |-> 8}.
+The end. c11746's argument holds unchanged for the conjuncts on B, C and G2 (kk:t405-hook-attribute
+[ruling.kore] (2), (3); kk:t34-collection-values; kk:t36-map-concat;
+kk:t396-ctor-attribute-alone; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2); kk:t38-collection-patterns [ruling]): at C = s(m2), B is m2 and G2 is
+10 or 30, never 20. The conjunct on E holds at m3's two splits and constrains no other variable, so
+no valuation satisfies e1's premise, whatever k denotes: e1 applies nowhere (kk:t11-eq-applies) and
+e2 gives two (kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two} in every
+model. c11737 renames e1's variable A to Z: the same sentence (DECISIONS PB2-02), the same end.
+A first cut of PREMBIND2 that bound only the outer splits again answered a refusal here.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

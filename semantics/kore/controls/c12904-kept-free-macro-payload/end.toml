@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12904-kept-free-macro-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane THEORY4; the ruling ATTRFORM-2, extended on 2026-12-15 to macro,
+# macro-rec, alias-rec and alias'Kywd', at the kept-free table of kore-eval.k); it has no catalogue
+# entry.
+module = "C12904-KEPT-FREE-MACRO-PAYLOAD"
+argument = '''
+The text is native/controls/c6319-k224g-ctor-nojunk-whole-free-over-make's, with its module renamed and
+c : L -> T carrying macro{}("x") beside constructor{}(); every other sentence and the start go are the
+same.
+The attribute. K's macro attribute is the mark macro{}() (kk:t400-ctor-functional [ruling.kore] (3);
+texts/t166-macro/kore.txt). By the ruling ATTRFORM-2, extended to macro, macro-rec, alias-rec and
+alias'Kywd', each is exact at its nullary form and every other form states nothing (ATTR-UNREAD), so c
+is c6319's c and the text states c6319's theory.
+The end is c6319's, by its argument: mk(0, k(0)) is the empty list w in every model, go steps to
+d(c(w)) alone, which is final, and no term of the text writes w: unwritable at sort SortL{} and
+kk:t356-list-off-range's part (1).
+What this control is for. It killed macro-alias-attr-by-name while the kept-free table read K's macro
+and alias attributes (K224G). Since the ruling MACRO-UNREAD (2026-12-15) keptFreeAttrsIn reads them
+in no form, so the by-name mutant moves nothing here; it is kept as a value control, and the
+declared form is native/controls/c12915's.
+'''
+
+[[end]]
+unwritable = { sort = "SortL{}", entry = "kk:t356-list-off-range (1)" }

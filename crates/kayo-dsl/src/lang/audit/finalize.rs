@@ -1,0 +1,637 @@
+#![forbid(unsafe_code)]
+//! Disjoint scorecard assembly, soundness banner computation, gap ranking, and gate verdicts.
+
+use super::grammar_analysis::GrammarClassRequirement;
+use super::review::CaseReviewStatus;
+use super::{
+    AuditOptions, AuditReport, AxisScore, CaseAuditEntry, CuratedMutationSummary,
+    FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, ProofAuditSummary,
+    SpecCoverageReport, SubjectRow,
+};
+use crate::lang::hillclimb::MutationKillReport;
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "assembles every disjoint scorecard row, soundness banner, gaps, and gate verdicts"
+)]
+pub(super) fn finalize_audit_report(
+    title: String,
+    target: String,
+    review_ledger_path: String,
+    projection_label: String,
+    mode: String,
+    git_head: Option<String>,
+    flow_meta: &FlowAuditMetadata,
+    opts: &AuditOptions,
+    subjects: Vec<SubjectRow>,
+    cases: Vec<CaseAuditEntry>,
+    coverage: SpecCoverageReport,
+    mutations: MutationKillReport,
+    curated_mutations: Option<CuratedMutationSummary>,
+    properties: Vec<FlowPropertyResult>,
+    proofs: ProofAuditSummary,
+) -> AuditReport {
+    let mut soundness_failures = Vec::new();
+    let mut gaps = Vec::new();
+    let mut axes = Vec::new();
+
+    // --- Section 1: Checks & Projections ---
+    let p_holds = cases
+        .iter()
+        .filter(|c| c.parity_ok && c.outcome_kind != "waived")
+        .count();
+    let p_waived = cases.iter().filter(|c| c.outcome_kind == "waived").count();
+    let p_dnh = cases.iter().filter(|c| !c.parity_ok).count();
+    let p_inc: usize = subjects.iter().map(|s| s.inconclusive).sum();
+    axes.push(AxisScore::build(
+        "checks",
+        "checks",
+        format!("Subject Checks (projection: {projection_label})"),
+        true,
+        p_holds,
+        p_dnh,
+        p_waived,
+        p_inc,
+        "all-cases",
+    ));
+    if p_dnh > 0 || p_inc > 0 {
+        soundness_failures.push(format!(
+            "Check determination failure: {p_dnh} DoesNotHold, {p_inc} Inconclusive"
+        ));
+        for c in cases.iter().filter(|c| !c.parity_ok) {
+            gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "checks".to_owned(),
+                id: c.id.clone(),
+                file: Some(c.path.clone()),
+                summary: format!("DoesNotHold on `{}` ({})", c.id, c.outcome_summary),
+                action: format!("Inspect failing subject(s) on `{}`", c.path),
+            });
+        }
+    }
+
+    // --- Section 2: Coverage (Obligations Reached) ---
+    if !coverage.rules.is_empty() {
+        let r_hit = coverage.rules.iter().filter(|r| r.hits > 0).count();
+        let r_dead = coverage.rules.iter().filter(|r| r.hits == 0).count();
+        axes.push(AxisScore::build(
+            "coverage",
+            "rule-obligations",
+            "Rule & Step Obligations (dynamic hits)",
+            false,
+            r_hit,
+            0,
+            0,
+            r_dead,
+            "coverage",
+        ));
+        for r in coverage.rules.iter().filter(|r| r.hits == 0) {
+            gaps.push(GapItem {
+                severity: GapSeverity::Coverage,
+                axis: "rule-obligations".to_owned(),
+                id: format!("{}::{}", r.scope, r.rule),
+                file: cases
+                    .iter()
+                    .find(|c| c.id == r.scope)
+                    .map(|c| c.path.clone()),
+                summary: format!("Obligation `{}` in `{}` unreached (0 hits)", r.rule, r.scope),
+                action: format!("Add a case reaching `{}` in `{}`", r.rule, r.scope),
+            });
+        }
+    }
+    if !coverage.obligations.is_empty() {
+        let ob_ok = coverage.obligations.iter().filter(|o| o.reached).count();
+        let ob_miss = coverage.obligations.len().saturating_sub(ob_ok);
+        axes.push(AxisScore::build(
+            "coverage",
+            "declared-obligations",
+            "Declared Obligations (hillclimb.toml)",
+            false,
+            ob_ok,
+            0,
+            0,
+            ob_miss,
+            "coverage",
+        ));
+        for o in coverage.obligations.iter().filter(|o| !o.reached) {
+            gaps.push(GapItem {
+                severity: GapSeverity::Coverage,
+                axis: "declared-obligations".to_owned(),
+                id: o.id.clone(),
+                file: Some(target.clone()),
+                summary: format!(
+                    "Unreached obligation `{}` ({}): missing {}",
+                    o.id,
+                    o.category,
+                    o.missing.join(", ")
+                ),
+                action: format!("Add corpus case reaching `{}`", o.id),
+            });
+        }
+    }
+
+    // --- Section 2b: Mutant Kills (measures corpus strength alongside Coverage) ---
+    if let Some(cur) = &curated_mutations
+        && cur.executed
+        && cur.total > 0
+    {
+        axes.push(AxisScore::build(
+            "coverage",
+            "curated-mutations",
+            "Spec Misunderstandings (MUTATIONS.toml)",
+            false,
+            cur.killed,
+            0,
+            0,
+            cur.survived.len(),
+            "mutations",
+        ));
+        for mid in &cur.survived {
+            gaps.push(GapItem {
+                severity: GapSeverity::Mutation,
+                axis: "curated-mutations".to_owned(),
+                id: mid.clone(),
+                file: Some(cur.path.clone()),
+                summary: format!("Spec misunderstanding `{mid}` in `{}` survived all corpus cases", cur.path),
+                action: format!("Add or strengthen a corpus case in hillclimb.toml to kill `{mid}`"),
+            });
+        }
+    }
+    if opts.run_mutations {
+        axes.push(AxisScore::build(
+            "coverage",
+            "mutations",
+            "Mutant Kills (surface AST + Core-IR)",
+            false,
+            mutations.killed,
+            0,
+            0,
+            mutations.survived.len(),
+            "mutations",
+        ));
+        for s in &mutations.survived {
+            let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
+            gaps.push(GapItem {
+                severity: GapSeverity::Mutation,
+                axis: "mutations".to_owned(),
+                id: s.clone(),
+                file: cases.iter().find(|c| c.id == cid).map(|c| c.path.clone()),
+                summary: format!("Surviving mutant `{mtag}` in `{cid}`"),
+                action: format!("Strengthen assertions in `{cid}` to kill `{mtag}`"),
+            });
+        }
+    }
+
+    // --- Section 1b: User-Declared Metamorphic Properties (`[[property]]` in FLOW.toml) ---
+    if !properties.is_empty() {
+        let prop_fail = properties.iter().filter(|p| !p.holds).count();
+        let prop_holds = properties.len().saturating_sub(prop_fail);
+        axes.push(AxisScore::build(
+            "checks",
+            "properties",
+            "Declared Properties (hillclimb.toml)",
+            true,
+            prop_holds,
+            prop_fail,
+            0,
+            0,
+            "all-cases",
+        ));
+        for p in &properties {
+            if !p.holds {
+                soundness_failures.push(format!(
+                    "Property `{}` DoesNotHold ({} witness(es))",
+                    p.name,
+                    p.failures.len()
+                ));
+                for f in &p.failures {
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Soundness,
+                        axis: "properties".to_owned(),
+                        id: p.name.clone(),
+                        file: Some(target.clone()),
+                        summary: format!("Property `{}` DoesNotHold: {f}", p.name),
+                        action: "Inspect participating cases in hillclimb.toml".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    // --- Section 4: Formal Proofs (organized by Proof Obligation Kind + Prover) ---
+    if opts.run_prove {
+        if proofs.laws_total > 0 {
+            axes.push(AxisScore::build(
+                "proofs",
+                "z3-laws",
+                "Explicit Laws [Z3]",
+                true,
+                proofs.laws_proved,
+                proofs.laws_refuted,
+                0,
+                proofs.laws_unknown,
+                "proofs",
+            ));
+            if proofs.laws_refuted > 0 {
+                soundness_failures.push(format!(
+                    "Z3 refuted {} law(s) with counterexamples",
+                    proofs.laws_refuted
+                ));
+            }
+            for row in &proofs.laws {
+                if row.status == "refuted" {
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Soundness,
+                        axis: "z3-laws".to_owned(),
+                        id: format!("{}::{}", row.case_id, row.law_name),
+                        file: cases
+                            .iter()
+                            .find(|c| c.id == row.case_id)
+                            .map(|c| c.path.clone()),
+                        summary: format!("Z3 refuted law `{}`: {}", row.law_name, row.detail),
+                        action: "Fix law/rule counterexample exposed by Z3".to_owned(),
+                    });
+                } else if row.status == "unknown" {
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Proof,
+                        axis: "z3-laws".to_owned(),
+                        id: format!("{}::{}", row.case_id, row.law_name),
+                        file: cases
+                            .iter()
+                            .find(|c| c.id == row.case_id)
+                            .map(|c| c.path.clone()),
+                        summary: format!("Z3 inconclusive on `{}`: {}", row.law_name, row.detail),
+                        action: "Discharge via Lean 4 or tighten SMT fragment".to_owned(),
+                    });
+                }
+            }
+        }
+        let ov_total = proofs.overlaps_disjoint + proofs.overlaps_found + proofs.overlaps_unknown;
+        if ov_total > 0 {
+            axes.push(AxisScore::build(
+                "proofs",
+                "z3-overlaps",
+                "Rule Determinism [Static + Z3]",
+                true,
+                proofs.overlaps_disjoint,
+                proofs.overlaps_found,
+                0,
+                proofs.overlaps_unknown,
+                "proofs",
+            ));
+            if proofs.overlaps_found > 0 {
+                soundness_failures.push(format!(
+                    "Z3 found {} overlapping rule pair(s)",
+                    proofs.overlaps_found
+                ));
+            }
+            for ov in &proofs.overlaps {
+                if ov.status == "overlapping" {
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Soundness,
+                        axis: "z3-overlaps".to_owned(),
+                        id: format!("{}::{}::{}", ov.case_id, ov.machine, ov.pair),
+                        file: cases
+                            .iter()
+                            .find(|c| c.id == ov.case_id)
+                            .map(|c| c.path.clone()),
+                        summary: format!("Overlapping rules `{}` on `{}`", ov.pair, ov.machine),
+                        action: "Make rule guards mutually exclusive".to_owned(),
+                    });
+                }
+            }
+        }
+
+        // Lean 4 Codec Roundtrips (`mapping <->`)
+        let rt_rows: Vec<_> = proofs
+            .lean_theorems
+            .iter()
+            .filter(|t| t.kind == "codec-roundtrip")
+            .collect();
+        if !rt_rows.is_empty() {
+            let rt_proved = rt_rows.iter().filter(|t| t.status == "proved").count();
+            let rt_bad = rt_rows.iter().filter(|t| !t.zero_sorry).count();
+            let rt_unchecked = rt_rows.len().saturating_sub(rt_proved + rt_bad);
+            axes.push(AxisScore::build(
+                "proofs",
+                "lean-roundtrips",
+                "Codec Roundtrips [Lean 4]",
+                false,
+                rt_proved,
+                rt_bad,
+                0,
+                rt_unchecked,
+                "proofs",
+            ));
+            if rt_bad > 0 {
+                soundness_failures.push(format!(
+                    "Lean 4 codec roundtrip theorem(s) contained sorry/axiom: {rt_bad}"
+                ));
+            }
+        }
+
+        // Lean 4 Executable Step Soundness (`MStep? → MStep`)
+        let ss_rows: Vec<_> = proofs
+            .lean_theorems
+            .iter()
+            .filter(|t| t.kind == "step-soundness")
+            .collect();
+        if !ss_rows.is_empty() {
+            let ss_proved = ss_rows.iter().filter(|t| t.status == "proved").count();
+            let ss_bad = ss_rows.iter().filter(|t| !t.zero_sorry).count();
+            let ss_unchecked = ss_rows.len().saturating_sub(ss_proved + ss_bad);
+            axes.push(AxisScore::build(
+                "proofs",
+                "lean-step-sound",
+                "Step Soundness [Lean 4]",
+                false,
+                ss_proved,
+                ss_bad,
+                0,
+                ss_unchecked,
+                "proofs",
+            ));
+            if ss_bad > 0 {
+                soundness_failures.push(format!(
+                    "Lean 4 step_sound theorem(s) contained sorry/axiom: {ss_bad}"
+                ));
+            }
+        }
+
+        // Grammar Unambiguity / Class (`LL(1)` / `LR(1)` + bounded ambiguity witness)
+        if !proofs.grammars.is_empty() {
+            let req = flow_meta.audit.grammar_class;
+            let strict_g = req != GrammarClassRequirement::Any;
+            let g_ok = proofs
+                .grammars
+                .iter()
+                .filter(|g| g.proved_unambiguous && g.meets_requirement)
+                .count();
+            let g_fail = proofs
+                .grammars
+                .iter()
+                .filter(|g| !g.meets_requirement)
+                .count();
+            let g_adv = proofs
+                .grammars
+                .len()
+                .saturating_sub(g_ok + g_fail);
+            axes.push(AxisScore::build(
+                "proofs",
+                "grammar-unambiguity",
+                "Grammar Unambiguity [LL(1) / LR(1)]",
+                strict_g,
+                g_ok,
+                g_fail,
+                0,
+                g_adv,
+                "proofs",
+            ));
+            if g_fail > 0 {
+                soundness_failures.push(format!(
+                    "Grammar class assertion `{req:?}` failed on {g_fail} grammar(s)"
+                ));
+            }
+            for g in &proofs.grammars {
+                if !g.meets_requirement {
+                    let wit = g
+                        .ambiguity_witness
+                        .as_deref()
+                        .map_or_else(String::new, |w| format!("; witness: `{w}`"));
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Soundness,
+                        axis: "grammar-unambiguity".to_owned(),
+                        id: format!("{}::{}", g.case_id, g.grammar_name),
+                        file: cases
+                            .iter()
+                            .find(|c| c.id == g.case_id)
+                            .map(|c| c.path.clone()),
+                        summary: format!(
+                            "Grammar `{}` is {} (required `{req:?}`){wit}",
+                            g.grammar_name,
+                            g.class.label()
+                        ),
+                        action: "Add precedence/associativity or refactor ambiguous productions"
+                            .to_owned(),
+                    });
+                } else if !g.proved_unambiguous {
+                    let wit = g
+                        .ambiguity_witness
+                        .as_deref()
+                        .map_or_else(String::new, |w| format!(" (witness: `{w}`)"));
+                    gaps.push(GapItem {
+                        severity: GapSeverity::Proof,
+                        axis: "grammar-unambiguity".to_owned(),
+                        id: format!("{}::{}", g.case_id, g.grammar_name),
+                        file: cases
+                            .iter()
+                            .find(|c| c.id == g.case_id)
+                            .map(|c| c.path.clone()),
+                        summary: format!(
+                            "Grammar `{}` is {}{wit}",
+                            g.grammar_name,
+                            g.class.label()
+                        ),
+                        action: "Declare precedence or keep advisory if GLR is intentional"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+
+        let bounds_total = proofs.bounds_safe + proofs.bounds_warnings.len();
+        if bounds_total > 0 {
+            axes.push(AxisScore::build(
+                "proofs",
+                "z3-bounds",
+                "Arithmetic Bounds [Z3, advisory]",
+                false,
+                proofs.bounds_safe,
+                0,
+                0,
+                proofs.bounds_warnings.len(),
+                "proofs",
+            ));
+        }
+    }
+
+    // --- Section 5: Sign-Off & Waivers (`REVIEW.toml`) ---
+    let rev_approved = cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::Approved)
+        .count();
+    let rev_waived = cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::Waived)
+        .count();
+    let rev_stale = cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::StaleWaiver)
+        .count();
+    let rev_changed = cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::Changed)
+        .count();
+    let rev_new = cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::New)
+        .count();
+    axes.push(AxisScore::build(
+        "signoff",
+        "review",
+        "Human Sign-Off (REVIEW.toml)",
+        false,
+        rev_approved,
+        rev_stale,
+        rev_waived,
+        rev_changed + rev_new,
+        "review",
+    ));
+    if rev_stale > 0 {
+        soundness_failures.push(format!(
+            "{rev_stale} stale waiver(s): case identity changed after waiver"
+        ));
+    }
+    for c in &cases {
+        match c.review.status {
+            CaseReviewStatus::StaleWaiver => gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "review".to_owned(),
+                id: c.id.clone(),
+                file: Some(c.path.clone()),
+                summary: format!("Stale waiver on `{}` (identity drifted)", c.id),
+                action: format!("Re-inspect `{}` and re-waive or sign off", c.id),
+            }),
+            CaseReviewStatus::Changed => gaps.push(GapItem {
+                severity: GapSeverity::Review,
+                axis: "review".to_owned(),
+                id: c.id.clone(),
+                file: Some(c.path.clone()),
+                summary: format!(
+                    "Changed since {} (+{}/-{} lines): `{}`",
+                    c.review.approved_commit.as_deref().unwrap_or("prev"),
+                    c.review.added_lines,
+                    c.review.removed_lines,
+                    c.id
+                ),
+                action: format!("Review inline diff and sign off `{}`", c.id),
+            }),
+            CaseReviewStatus::New => gaps.push(GapItem {
+                severity: GapSeverity::Review,
+                axis: "review".to_owned(),
+                id: c.id.clone(),
+                file: Some(c.path.clone()),
+                summary: format!("New case without sign-off (+{} lines): `{}`", c.review.added_lines, c.id),
+                action: format!("Inspect `{}` and sign off in REVIEW.toml", c.id),
+            }),
+            CaseReviewStatus::Approved | CaseReviewStatus::Waived => {}
+        }
+    }
+
+    // --- Advisory Flow Hygiene reminders (keeps agents from forgetting core hillclimb pillars) ---
+    if mode == "spec-flow" {
+        if curated_mutations.is_none() {
+            gaps.push(GapItem {
+                severity: GapSeverity::Hygiene,
+                axis: "hygiene".to_owned(),
+                id: "missing-mutations-toml".to_owned(),
+                file: Some(target.clone()),
+                summary: "No sibling `MUTATIONS.toml` found beside manifest".to_owned(),
+                action: "Add curated spec misunderstandings in `MUTATIONS.toml` so the corpus proves semantic faithfulness".to_owned(),
+            });
+        }
+        if coverage.obligations.is_empty() {
+            gaps.push(GapItem {
+                severity: GapSeverity::Hygiene,
+                axis: "hygiene".to_owned(),
+                id: "missing-declared-obligations".to_owned(),
+                file: Some(target.clone()),
+                summary: "No `[[obligation]]` entries declared in manifest".to_owned(),
+                action: "Add `[[obligation]]` entries in `hillclimb.toml` to track domain & refusal completeness".to_owned(),
+            });
+        }
+        if !proofs.grammars.is_empty() && flow_meta.audit.grammar_class == GrammarClassRequirement::Any
+        {
+            gaps.push(GapItem {
+                severity: GapSeverity::Hygiene,
+                axis: "hygiene".to_owned(),
+                id: "unset-grammar-class".to_owned(),
+                file: Some(target.clone()),
+                summary: "Spec declares a `grammar`, but `[hillclimb] grammar_class` is unset".to_owned(),
+                action: "Set `grammar_class = \"lr1\"` or `\"ll1\"` under `[hillclimb]` to assert unambiguity".to_owned(),
+            });
+        }
+    }
+
+    gaps.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.id.cmp(&b.id)));
+
+    // Evaluate `[audit]` thresholds from `FLOW.toml`
+    let mut gate_failures = soundness_failures.clone();
+    let th = &flow_meta.audit;
+    if let Some(min_m) = th.min_mutation_kill_pct
+        && let Some(ax) = axes.iter().find(|a| a.key == "mutations")
+        && u16::from(min_m) * 10 > ax.floor_pct_tenths
+    {
+        gate_failures.push(format!(
+            "Mutant kill rate {} ({}/{}) below threshold {min_m}%",
+            ax.pct_display, ax.passed, ax.total
+        ));
+    }
+    if let Some(min_r) = th.min_rule_coverage_pct
+        && let Some(ax) = axes.iter().find(|a| a.key == "rule-obligations")
+        && u16::from(min_r) * 10 > ax.floor_pct_tenths
+    {
+        gate_failures.push(format!(
+            "Rule obligation coverage {} ({}/{}) below threshold {min_r}%",
+            ax.pct_display, ax.passed, ax.total
+        ));
+    }
+    if let Some(min_ob) = th.min_obligation_coverage_pct
+        && let Some(ax) = axes.iter().find(|a| a.key == "declared-obligations")
+        && u16::from(min_ob) * 10 > ax.floor_pct_tenths
+    {
+        gate_failures.push(format!(
+            "Declared obligation coverage {} ({}/{}) below threshold {min_ob}%",
+            ax.pct_display, ax.passed, ax.total
+        ));
+    }
+    if th.require_signed_off && (rev_changed + rev_new + rev_stale) > 0 {
+        gate_failures.push(format!(
+            "Human sign-off required: {} case(s) pending",
+            rev_changed + rev_new + rev_stale
+        ));
+    }
+    if th.fail_on_bounds_warnings && !proofs.bounds_warnings.is_empty() {
+        gate_failures.push(format!(
+            "Z3 reported {} arithmetic bounds warning(s)",
+            proofs.bounds_warnings.len()
+        ));
+    }
+
+    let soundness_ok = soundness_failures.is_empty();
+    let gate_ok = gate_failures.is_empty();
+
+    AuditReport {
+        title,
+        target,
+        review_ledger_path,
+        projection_label,
+        mode,
+        git_head,
+        soundness_ok,
+        soundness_failures,
+        gate_ok,
+        gate_failures,
+        subjects,
+        axes,
+        gaps,
+        coverage,
+        mutations,
+        curated_mutations,
+        properties,
+        proofs,
+        cases,
+    }
+}

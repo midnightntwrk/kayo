@@ -1,0 +1,100 @@
+# The end the native kore.k must give the control c2051-kdt260apart-cell-meets-collection (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane T260APART); it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file. A cell's injection into KItem meets a collection's injection
+# into KItem at a rule's left side: the end is the registry default one-cell-collection's, which t260's
+# other reading apart moves to no model.
+module = "C2051-KDT260APART-CELL-MEETS-COLLECTION"
+argument = '''
+The text: I declared with hook{}("INT.Int"); XS with hook{}("SET.Set"), its element symbol xitem
+declared at (XCell); the instance cell x : I -> XCell and the collection cell xs : XS -> S, both declared
+with cell{}(), as in c1985-kdcollset2-t38-cell-set-pattern; xunit, xitem and xconcat by their SET hooks;
+SortKItem{} declared with no hook; w : KItem -> S and ok : S, no cells; the injection symbol inj declared
+with sortInjection{}(); the subsort axioms of XCell < XS, XS < KItem and XCell < KItem, as kompile writes
+them for a cell collection (kk:t260-cell-collection-subsort [ruling.kore]), and the prelude's triangle
+axiom; the one-value axioms of every x-, xs-, w-, ok-, xunit- and xitem-term; the no-confusion axioms of
+x, xs and w; the apart axioms of xs, w and ok two by two; the no-junk axioms of XCell and S; and the
+rewrite axiom w(inj{XS,KItem}(M)) => ok(), M of XS an element variable. The text writes no no-junk axiom
+of XS (kk:t446-cell-collection-nojunk-erratum's form, which the theory leaves out) and none of KItem. The
+start is w(inj{XCell,KItem}(x(1))).
+XS is a cell collection's sort and XCell its instance sort by kk:t405-hook-attribute [ruling.kore] (5)'s
+reader's test (xs declared with cell{}() at (XS), xitem declared at (XCell), XCell the result sort of x,
+declared with cell{}()). The start is one element: x(1) is one element of XCell (x's one-value axiom),
+inj{XCell,KItem} of it one element of KItem (the subsort axiom of XCell < KItem is its one-value
+sentence), and w of that one element of S.
+What every reading that keeps the subsort and the triangle states (kk:t260-cell-collection-subsort (2)
+and (5), the meet): the subsort axiom of XCell < XS gives s = inj{XCell,XS}(x(1)), one element of XS,
+and the triangle at the chain XCell < XS < KItem, which the text writes and which is in its theory by
+kk:t399-inj-coherence-convention, gives inj{XS,KItem}(s) = inj{XCell,KItem}(x(1)). So the start is
+w(inj{XS,KItem}(s)), and the left side w(inj{XS,KItem}(M)) matches it at M = s (kk:t16-match-inj: inj{XS,
+KItem} is one-to-one at a pair of the relation, so M's one value there is s). The rewrite applies, its
+right side the one element ok(), the start's one successor (kk:t02-step-successors). ok is apart from
+every w-term (the apart axiom), so no rule applies to it: it is final (kk:t06-final-configuration).
+The point. Which element of XS s is, is t260's open point (3), the registry's parameter
+cell-below-its-collection (kcore/open-points.toml), decided by KCore at the default one-cell-collection:
+s is the collection of the one instance x(1), xitem(x(1)). The end above reads no more of s than that
+it is one element of XS, so it holds under the default: the end is {ok()}.
+Under apart a cell's injection into KItem is the injection into KItem of no collection; the subsort
+axiom of XCell < XS with the triangle at XCell < XS < KItem states that inj{XCell,KItem}(x(1)) is
+inj{XS,KItem}(s), which the reading denies, so the text has no model (t260's reading apart, its answer),
+the clash being the triangle's instance that kk:t399-inj-coherence-convention puts in the theory:
+nomodel(kk:t399-inj-coherence-convention) (no mutation takes apart since P3CUT2 retired
+t260-apart-taken: its only effect is this no model, P3's).
+The strict end. The readings part here, so it is open on kk:t260-cell-collection-subsort, and the
+default end above follows from the registry's decided reading (row cell-below-its-collection,
+one-cell-collection, kcore/open-points.toml).
+The count of the right side (T400K, 2026-12-02; the t400 parting test 3(a), with
+kk:t423-unstated-fact-conditional-end (7)'s pair). The rewrite's right side is headed by a symbol
+kk:t400-ctor-functional's reader's test selects ([ruling.kore] (3): a symbol sentence at a result sort
+other than SortK{}, none of the attributes it excludes; cell{}(), constructor{}(), functional{}() and
+injective{}() are none of them), and the one sentence that bounds that head's count from above is its
+written one-value axiom, of kompile's form \exists Val. Val = h(K0, ..) (t400 [ruling.kore] (1), (4)):
+no unit law, equation or other sentence of the text bounds it (unlike the unit laws of
+native/controls/c98-kerr-t100-unit-step), but for the head's functional{}() (next paragraph). Under
+t400's at-least-one the axiom keeps its at-least part alone, and where the attribute states nothing
+either, a final's right-side term T may denote two elements v1 and v2. Take two models that agree on
+every symbol, with T = {v1, v2}: in one the step reaches v1 alone, in the other v2 alone. Each
+satisfies every sentence that stands there (the at-least parts, the apart and no-confusion axioms, the
+rewrite axiom, which asks for a successor in T, and the closure, which steps only into T), their
+finals differ, and every pattern without \next or \rewrites denotes the same set in both. So no
+pattern list gives the finals in every such model. Under one-value, the registry's decided default
+(parameter constructor-term-value-count), the end is the finals above, the [default_end] below. This
+paragraph is the same in every cell control T400K opens.
+t400 together with t397 (the ruling, 2026-12-02 07:15; T400K2). Under t400's at-least-one
+the at-most part of a written one-value axiom is set aside as the erratum (t400 [ruling.kore] (1),
+(4)), so the one sentence left that can bound a selected symbol's count from above is its
+functional{}() attribute, kk:t397-functional-attribute-alone's point (and its injective{}() under
+kk:t493-injective-attribute-alone's unique-output, below). Here every symbol whose count
+can part the end carries functional{}(). Under t397's decided reading functional-axiom (parameter
+functional-attribute-meaning) the attribute states that symbol's one value at every argument, as
+though that sentence were written, so with t400 at at-least-one the term is one element and the end
+is the [default_end]'s; under stated-laws-only the attribute states nothing, and at at-least-one the
+pair of models above parts the end. With t397 at stated-laws-only, moving t400 alone moves the end
+the same way: one-value states the one value, at-least-one does not. So each point moves the end at
+some assignment of the other (the open-set test of
+native/controls/c126-kdefaults-t397-functional-value), the end parts only where both take their
+non-default readings. The right side's head ok also carries injective{}() without function{}(), so it
+is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional
+pattern for ok (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is ok's
+at-most part, and t493's other readings state an injectivity or nothing, and no value count, so the
+pair stands under them. (The count is ok's, not the sort injection's: inj, declared with
+sortInjection{}() alone, is read at the left side's match, kk:t16-match-inj, and heads no final.) So
+the strict end is open on {t397, t400, t493}: the at-most part of ok stands under t397's
+functional-axiom, t400's one-value, or t493's unique-output (the functional pattern) (KCore,
+2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). Under the registry's decided
+defaults, functional-axiom and one-value, the
+end is the [default_end] below. (An earlier reading here held that functional{}() beside a written
+one-value axiom is not t397's point; that holds under one-value only, where the written axiom bounds
+the count, and not under at-least-one.) This paragraph is the same in every control T400K2 opens on
+both points, but for the sentences naming its symbol and t493 (ENDS493E).
+Here the end is already open on another point, so t397, t400 and t493 join the open set by the same
+test: at that point's decided reading the step reaches the right-side terms above, and the pair parts
+the finals there under stated-laws-only, at-least-one and a reading of t493 other than unique-output.
+'''
+
+[[end]]
+open = ["kk:t260-cell-collection-subsort"]
+
+[default_end]
+defaults = { cell-below-its-collection = "one-cell-collection" }
+finals = ['Lblok{}()']

@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c10878-lhs-function-constant-at-top (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS): a rewrite axiom whose whole left side is a function constant.
+module = "C10878-LHS-FUNCTION-CONSTANT-AT-TOP"
+argument = '''
+The text: a sort T; a function constant b of T with no equation, stated to denote one element; a
+constructor constant done, its one value written, apart from b (written); the rewrite axiom b => done. The start
+is b.
+b is one element in every model (the written one-value sentence; kk:t13-fn-no-equation's decided
+default rest). The left side b denotes that element (kk:t02-step-successors [ruling.kore] (1)-(3);
+the ruling FNLHS, which reads a ground application wherever it stands in the left side), and
+the start is b, so the axiom applies and the one successor is done. done is apart from b (written),
+the only left side, so it is final (kk:t06-final-configuration). The end is {done} in every model. No
+open point bears.
+How kore.k reads it: the left side's head is b; what reads a left side's head reads it through match
+or apartWhy (lhsApart, splitTest), which read a head carrying function{}() as an unnamed value's.
+Kills t02-lhs-function-unread (its ticket at this Inside text).
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

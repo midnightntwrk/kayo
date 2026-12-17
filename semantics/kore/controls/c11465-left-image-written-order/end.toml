@@ -1,0 +1,31 @@
+# The end the native kore.k must give the control c11465-left-image-written-order (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, blind round 17's B1M-04, a K-DET pair with
+# c11466-left-image-commuted-order); it has no catalogue entry. The text is the review's probe
+# p011a-leftimage-anywhere.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c11465-left-image-written-order.kore): the sorts A, S and Top; the
+injection inj{From, To} carrying sortInjection{}() (:6); the constants a of A and q of S (:7, :8);
+g : S, S -> S carrying functional{}() and anywhere{}() (:9); top : S -> Top and the constant fin of Top
+(:10, :11); one-value sentences of a, q, every g-term, fin and every top-term (:12-:16) and inj{A, S}'s at
+every argument, carrying subsort{A, S}() (:17); the equality g(inj{A, S}(X), Y) = inj{A, S}(X) at
+independent X of A and Y of S (:18); written apartness of fin from every top-term (:19); one rewrite axiom
+r, top(g(inj{A, S}(a), q)) => fin (:20). The start is top(inj{A, S}(a)).
+The step. The equality (:18) is stated at every valuation: at X = a and Y = q, g(inj(a), q) and inj(a)
+denote one set, and inj(a) and q are one element each (:12, :13, :17), so r's left side
+top(g(inj(a), q)) and the start top(inj(a)) denote one element: r applies (kk:t02-step-successors (1),
+(2)) and its successor is fin. fin is written apart from every top-term (:19), the one rewrite axiom's
+left side, so fin is final (kk:t06-final-configuration). The end is {fin}. It reads no reading of an
+unsettled entry: every fact it uses is a written sentence. No entry keys the equality on its operand
+order: g is no function symbol (no function{}()), so kk:t12's positional form does not apply, and the
+axiom carries no anywhere{}() attribute, so kk:t818's key is not met; g's own anywhere{}() takes it out of
+kk:t401-inj-ctor-distinct's scope test, so the text has a model (A = {a}, S = {q, ia}, inj(a) = ia,
+g(x, y) = x, Top = {top(q), top(ia), fin}).
+What this control kills.
+  - Mutation left-image-commuted-unread, through the K-DET pair: the mutant leaves this order's record in
+    place and answers {fin} here, but answers a ticket at c11466 (same_theory pair in FLOW.toml).
+'''
+
+[[end]]
+finals = ['fin{}()']

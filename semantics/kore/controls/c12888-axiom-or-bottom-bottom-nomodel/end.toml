@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12888-axiom-or-bottom-bottom-nomodel (lane VALID2;
+# blind round 3, decls+validate, B3DV-02, probe g04). c4024-smalli3-bottom-axiom-no-model's text with
+# its axiom \bottom{S}() written \or{S}(\bottom{S}(), \bottom{S}()). Paired with c4024 in FLOW.toml
+# (relation duplicate, same_kind). Kills MUTATIONS normread-empty-union-kept by determinacy at the
+# pair (measured: the mutant answers the ticket unsupported:eq-off-form here, {b} at c4024). Written by
+# hand; no kore-k.toml: the gate reads this file.
+module = "C4024-SMALLI3-BOTTOM-AXIOM-NO-MODEL"
+argument = '''
+The text. c4024-smalli3-bottom-axiom-no-model's (its end.toml states it): sort S, constants a and b,
+one value each and apart, the rewrite axiom a => b, and an axiom \or{S}(\bottom{S}(), \bottom{S}()),
+in place of c4024's \bottom{S}(). The start is a.
+The axiom. \or is union and \bottom the empty set (kk:t745-propositional-connectives-quantifiers
+(3)(a); introduction-to-matching-logic.tex:679-684), so \or(\bottom, \bottom) denotes the empty set
+at every valuation of every model, as \bottom{S}() does (NORMREAD-IDEM: an operand written twice adds
+nothing). A model satisfies an axiom where it denotes the whole carrier, and every carrier is
+non-empty (tex:704-707, 767-786), so no model satisfies it: kk:t840-axiom-denotes-empty-set, settled,
+an axiom that denotes the empty set in every model gives no model. The end is
+nomodel("kk:t840-axiom-denotes-empty-set"), c4024's, the two texts stating one theory.
+'''
+
+[[end]]
+nomodel = ["kk:t840-axiom-denotes-empty-set"]
+
+# P3 record (the claim that the text's theory has no model under the strict run, kept apart from the
+# end kore.k must answer, as at c4024). Its evidence is this file's argument.
+[[p3]]
+nomodel = ["kk:t840-axiom-denotes-empty-set"]
+under = "strict"
+evidence = "argued"

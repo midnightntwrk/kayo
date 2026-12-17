@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c9523-equality-nested-congruence (README.md, "Controls";
+# THEORYLOAD): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text and start were printed by the k-rust
+# binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, R14C-01 (r14 review C, THEORYLOAD): congruence two symbols deep, a killer of the mutation rows
+forcedeq-congruence-dropped, forcedeq-written-dropped and forcedeq-meet-dropped. It was written as the killer of
+forcedeq-congruence-one-round, a row the closure's second form (R15TL-01) retired with the rounds it mutated.
+b is a constructor with functional{}(); c, d, e, g and h carry functional{}(); k is a function symbol (function{}()).
+The sentences \equals(c, d), \equals(g(h(c)), e) and \equals(k(g(h(d))), b) are bare equalities, no equation axioms
+(kk:t12-eq-priority-owise [ruling.kore], the key), and sentences of the theory as written: each makes its two sides
+one set in every model (introduction-to-matching-logic.tex:880-885).
+A symbol's application to a set is the union of its applications at the set's elements (tex:704-715, the pointwise
+extension), so with c and d one set, h(c) and h(d) are one set, and then g(h(c)) and g(h(d)) are; with
+\equals(g(h(c)), e) e and g(h(d)) are one set, so k(e) and k(g(h(d))) are, and with \equals(k(g(h(d))), b) the start
+k(e) denotes b's set. These are the steps of the ground congruence closure G1b (2026-12-02; recorded in DECISIONS
+2026-12-14) rules sound in every model; the second step rests on the first, so the closure needs a second round of congruence.
+Written with e on the right: with \equals(e, g(h(c))) kore.k records the same 12 pairs but does not read them; it
+takes that sentence as a written equation of e (R15TL-03, R15TL-04) and answers {b} by it (measured; the forcedeq
+rows' mutants all survive there), so that text kills nothing.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and every one is
+final (kk:t06-final-configuration). The end is {b}, the start's own set, in every model; no open point bears.
+'''
+
+[[end]]
+finals = ['b{}()']

@@ -1,0 +1,62 @@
+# The end the native kore.k must give the control c504-floatslice-literal-underflow (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C504-FLOATSLICE-LITERAL-UNDERFLOW"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort F declared with hook{}("FLOAT.Float"); abs declared with hook{}("FLOAT.abs") at the
+sorts K's text declares it (domains.md:1608); constants go and c of one argument; the one-value
+axioms of go and of every c-term; the apart axiom; and the one rewrite axiom go => c(abs(L)), L a
+\dv of F. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+L holds 1.0e-50f, of both of kk:t90-float-literal-forms's readings' forms, in binary32 (the suffix
+f, domains.md:1484). Its rational value is 10^-50. binary32's least positive datum is 2^-149, about
+1.4 * 10^-45, so 10^-50 is below half of it and nearer the value 0 than any other datum of the
+format: by t90 (2), the literal sentence's "rounded to the nearest possible value" (1481-1483), its
+value is 0. That is no point of out-of-range-literal, which is above the largest value (the
+registry row float-literal-above-range: "Below the smallest subnormal the text gives 0"). Which
+zero the literal names is kk:t290-float-literal-neg-zero's point, decided written-sign (parameter
+float-zero-literal-sign): no sign is written, so it is the positive zero of binary32.
+abs at a zero is kk:t143-float-special-operands's point abs-zero, decided abs-positive-zero
+(parameter float-abs-zero): binary32's positive zero, written 0.0p24x8. So the end is
+{c(0.0p24x8)}.
+The strict end. abs-zero's rest gives abs at the zero some datum no sentence names, so the strict
+end is open on kk:t143-float-special-operands. The default end above follows from the registry's
+decided reading (row float-abs-zero, abs-positive-zero, kcore/open-points.toml), under which abs
+gives the positive zero at either zero, so the literal's sign (t290's point) does not bear on it.
+What this control tells. A reader that answers every magnitude below the least datum as past the
+range gives unsupported:float-range (mutation float-literal-underflow-range-taken).
+The spelling of the end (2026-12-11, DEEPREVIEW Q10 (a), K090 C003-01). Ends compare by
+meaning: T3's done clause asks that the finals denote the final elements in every model. The end
+writes the zero it reaches with a zero literal, whose datum is kk:t290-float-literal-neg-zero's point:
+under t290's rest that literal may denote the other zero of its format, so t290 parts the strict end,
+and its decided written-sign (float-zero-literal-sign) is in the defaults below, as at
+native/controls/c1562-float-max-min-zero and c509-floatslice-zero-difference-stated. A sentence above that
+says t290 does not bear speaks of the operands' literals, not of the end's spelling.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+Joint bearing (the ruling of 2026-12-11 at the count-held controls; lane STRICTSWEEP2; ../SCHEMA.md 2.3,
+"Where a point bears" and "Which list an assignment gives"), superseding the open set named above and
+STRICTFORM's sentence on Q23 that stood here.
+An id stays in the strict open set only where, under some assignment of the other open points, its
+reading moves the end.
+Where the count is unsettled (kk:t400-ctor-functional's at-least-one, kk:t397-functional-attribute-alone's
+stated-laws-only, kk:t493-injective-attribute-alone's attribute-only), the step writes the c-term and no
+list fixes the finals, under every reading of kk:t143-float-special-operands and kk:t290-float-literal-neg-zero.
+Where it is settled, every reading of t143's abs-zero and of t290 gives a value (each `some`), so none changes
+whether go's right side has a value or whether a rule applies; the unnamed list c(abs(1.0e-50f)) holds in
+every model of each, and a reading that names a value names only what that list leaves unnamed.
+So kk:t143-float-special-operands and kk:t290-float-literal-neg-zero moves the end under no assignment and leaves the open set: the strict end is open on
+{t397, t400, t493} alone.
+The [default_end] keeps float-abs-zero and float-zero-literal-sign, on which it rests though the strict open set no longer names
+kk:t143-float-special-operands and kk:t290-float-literal-neg-zero, as at c1333-float-minvalue-t525-p1x1.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12), so the strict end is the unnamed list above, exact (T400TAIL2), beside the [default_end] (EXACT_STRICT_DEFAULT), whose defaults keep the parameters it rests on and drop the count's.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblabs{}(\dv{SortF{}}("1.0e-50f")))']
+
+[default_end]
+defaults = { float-abs-zero = "abs-positive-zero", float-zero-literal-sign = "written-sign" }
+finals =['Lblc{}(\dv{SortF{}}("0.0p24x8"))']

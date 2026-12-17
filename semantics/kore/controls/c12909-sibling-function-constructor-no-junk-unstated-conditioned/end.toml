@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control
+# c12909-sibling-function-constructor-no-junk-unstated-conditioned (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings. Written by hand
+# (lane THEORY4; blind round 3, theory+match, its lead on the cycle readers' constructor{}() tests); it
+# has no catalogue entry.
+module = "C12909-SIBLING-FUNCTION-CONSTRUCTOR-NO-JUNK-UNSTATED-CONDITIONED"
+argument = '''
+The text is native/controls/c5494-kdcycsibmem-sibling-function-symbol-no-junk-unstated-conditioned's,
+with its module renamed and L : D -> M, the one symbol of result M, carrying constructor{}() beside
+function{}(); every other sentence and the start check(Y, c(z(), inj{A,B}(Y))) are the same.
+The attribute. By the ruling on the FNLHS review's F1 (2026-12-15), kk:t396-ctor-attribute-alone keys
+every clause on the productions without the function attribute, its no-junk generators ((14))
+included: a symbol carrying function{}() is no generator, whatever else it carries. So constructor{}()
+on L states nothing of t396's: M has no constructor in t396's sense, and no no junk is stated at M,
+as at c5494. (Were L read as M's generator, every element of M would be an L-term or an injected
+element, and c5494's fixed point keeps that: its m is L(ζ).)
+The end is c5494's, by its argument: M holds an element m = L(ζ) beside inj{D,M}(ζ), with
+inj{A,B}(e) = inj{M,B}(m) and e = c(ζ, inj{M,B}(m)), the value of the finite term
+c(z(), inj{M,B}(L(z()))); it keeps every sentence, t396's facts, generated and injection-inclusion, and
+has y = e, while the free interpretation has none. Under t400's decided one-value the end is the
+conditioned list: found under \exists X. check(X, X) met by the start, other under its \not.
+What this control tells. The sibling reader's no-junk test (rule [t396-sibling-nojunk-stated],
+cycSibCtorIn) reads constructor{}() at M without asking function{}(), so it reads M's no junk stated
+here; the sibling is still not parted, because cycSibAt is reached only beside cycMidAt, whose
+cycCtorsSelected asks t401's scope test (ctorExcluded: function{}()) or cycOvlFree (ctorSym: no
+function{}()) of every symbol of M carrying constructor{}(), and L passes neither. A reader that
+parted M here would answer {other}, which the fixed point refutes.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortP{}}(Lblfound{}(), \ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Y:SortA{}, Lblc{}(Lblz{}(), inj{SortA{}, SortB{}}(Y:SortA{}))), \exists{SortP{}}(VarAlpha0:SortA{}, Lblcheck{}(VarAlpha0:SortA{}, VarAlpha0:SortA{})))))''',
+  '''\and{SortP{}}(Lblother{}(), \not{SortP{}}(\ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Y:SortA{}, Lblc{}(Lblz{}(), inj{SortA{}, SortB{}}(Y:SortA{}))), \exists{SortP{}}(VarAlpha0:SortA{}, Lblcheck{}(VarAlpha0:SortA{}, VarAlpha0:SortA{}))))))''',
+]

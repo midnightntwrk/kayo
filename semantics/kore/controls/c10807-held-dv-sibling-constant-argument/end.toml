@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c10807-held-dv-sibling-constant-argument (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV, after the pre-land review: control of rule [unwritable-sibling-held-dv-undetermined]'s
+# test (5), the witnesses' values apart. Its expectation is waived in FLOW.toml (N3 debt): kore.k
+# answers the list writer's ticket.
+# End derived by lane HELDDV; blind re-derivation pending (2026-12-15: accepted provisionally).
+module = "C10807-HELD-DV-SIBLING-CONSTANT-ARGUMENT"
+argument = '''
+The text: native/controls/c10450-held-dv-sibling-after-step's (N with INT.Int's sort hook, L with
+LIST.List's, el and mk at LIST.element and LIST.make, go, r : L x N -> S and k : N -> KItem
+constructors with their one-value, injectivity, apartness and no-junk axioms; no symbol hooked
+LIST.unit or LIST.concat), plus emod : N x N -> N hooked INT.emod and declared function, with the one
+rewrite axiom go => R, R = r(mk(0, k(0)), emod(D, 1)), D = \dv{SortN{}}("x"). The start is go.
+kayo kore boundary judges the text Inside, and the end below is owed.
+D. "x" decodes to no Int literal and no sentence names D (kk:t405-hook-attribute [ruling.kore] (11)):
+D denotes any set of integers, empty in some model, one or several elements in others.
+The successor. emod is the Euclidean remainder at every pair of integers whose divisor is not 0
+(kk:t31-int-division), and every integer's remainder by 1 is 0; pointwise (kk:t30-hooks-strict (1)),
+emod(D, 1) denotes {0} where D has an element and nothing where it is empty. mk(0, k(0)) is the empty
+list e, one element (kk:t356-list-off-range [ruling.kore] (1)). So R denotes {r(e, 0)} where D has an
+element, however many, and nothing elsewhere. Where D has an element go's one successor is r(e, 0)
+(kk:t02-step-successors [ruling.kore] (1) to (3)); the one left side is go, apart from every r-term, so
+r(e, 0) is final (kk:t06-final-configuration).
+The end. Where D is empty R has no value: kk:t03-applied-rule-blocks's point.
+- Default, applied-blocks: go has no successor and is no final configuration. Fin is {r(e, 0)} where
+  D has an element and empty elsewhere: finals [r(mk(0, k(0)), 0) /\ \ceil(D)], the value 0 written
+  where the held argument is constant, under D's definedness, as c10802 writes s(0) under \ceil(D);
+  mk(0, k(0)) stays as written, no constructor term denoting e (c10800).
+- Under undefined-rhs-does-not-block go is final where D is empty: Fin adds go under \not(\ceil(D)).
+The readings differ in a model where D is empty, so the strict end is open on t03.
+Not undetermined. c10450's pair rests on R holding two apart elements r(e, w0) and r(e, wi) for two
+witnesses of D's sort; here every element of D gives the one element r(e, 0), so any two models
+alike in every symbol, D among them, have one Fin.
+What this control tells. kore.k answers the writer's ticket unsupported:list-unwritten, sound and less
+than the owed finals (waived, N3 debt: as at c10802 before int-mul-zero-absorbs, no rule reads emod's
+value at 1 as constant). Rule [unwritable-sibling-held-dv-undetermined]'s test (5) finds emod(w, 1)
+the same value 0 at every witness, so no two apart, and refuses. The mutation
+heldstop-varies-dropped answers undetermined, a false claim, killed by value.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = ['''\and{SortS{}}(Lblr{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0"))), \dv{SortN{}}("0")), \ceil{SortN{}, SortS{}}(\dv{SortN{}}("x")))''']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

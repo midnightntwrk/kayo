@@ -1,0 +1,41 @@
+# The end kore.k must give the control c9562-rule-exists-right-side-forced-witness (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A rewrite whose right side is \exists over a ?-variable with an ensures on it, in kompile's form
+\exists{Top}(?Y, \and(right side, \equals{Bool, Top}(cond, true))) (the form of
+texts/t120-rule-rhs-exists's kore.txt, rule a(X) => d(?Y) ensures ?Y >Int X; lambda's kompiled text
+writes four such rules), with the ensures ?Y ==Int X +Int 1, which leaves one witness. Cut to
+<generatedTop> and <k> holding a Cmd.
+The text: Int and Bool by their hooks; +Int and ==Int by INT.add and INT.eq; the cells; the Cmd
+constructors a and d : Int -> Cmd; the one rewrite axiom r: <k>(a(X)) => \exists ?Y. <k>(d(?Y)) with
+?Y ==Int X +Int 1 = true. The start is <generatedTop>(<k>(a(5))), ground.
+The ruling. The rule states that every configuration a(x) has a successor among the configurations
+d(y) whose y meets the ensures; ?Y is bound at the top of the right side, so it is no variable of the
+left side (kk:t120-rule-rhs-exists [ruling]). The step's successors are the elements of the right side
+at the match (kk:t02-step-successors).
+The step. X = 5. The right side denotes the d(y) with y ==Int 6 true (INT.add, INT.eq): y = 6 alone,
+one element. So the start's one successor is <generatedTop>(<k>(d(6))). No left side holds d, so it is
+final (kk:t06-final-configuration). The end: that one final.
+What this control tells. A reader that dropped the binder's condition (any ?Y) has a successor at every
+Int; one that refused a right side with \exists answers a ticket where {d(6)} is owed.
+Measured (lane REALSHAPES, 2026-12-14): kore.k answers unsupported:connective here (a right side's
+\exists binding a variable its body holds, TICKETS.toml), and FLOW.toml waives the expectation; the end
+above stays owed.
+The strict end (joint bearing, 2026-12-11, as at c9554; written 2026-12-15 after kayo coherence
+found the end missing it, follow-up item 14): the cells and the Cmd constructor d the right side writes
+carry constructor{}(), functional{}() and injective{}() and no written one-value sentence, and each of
+kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's functional-axiom and
+kk:t493-injective-attribute-alone's unique-output alone makes the successor one element, while with all
+three absent <generatedTop>(<k>(d(6))) may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others
+absent: the strict end is open on the three, and the final above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ["Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbld{}(\\dv{SortInt{}}(\"6\"))))"]

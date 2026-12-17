@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c12966-kore-lean-element-drop-macro-chain:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12966-KORE-LEAN-ELEMENT-DROP-MACRO-CHAIN"
+argument = '''
+c91-alias-applied extended with drop{}(X:SortS{}) := Lbla{}() and
+cut{}(@X:SortS{}) := drop{}(\not{SortS{}}(@X:SortS{})), with start cut{}(\top{SortS{}}()).
+By kk:t419-alias-sentence (3) and kk:t480-alias-sort-instance, simultaneous macro substitution
+expands cut(\top) -> drop(\not(\top)) -> Lbla{}(), even though \not(\top) denotes the empty set.
+Treating drop as a pointwise strict symbol would erroneously yield empty finals.
+From Lbla{}(), back{SortS{}}(b, a) = a => b steps to Lblb{}() (kk:t02-step-successors [ruling.kore]
+(2), (3)), which is final (kk:t06-final-configuration). Under kk:t400-ctor-functional = one-value,
+the end is {Lblb{}()}.
+'''
+
+[[end]]
+finals = ["Lblb{}()"]

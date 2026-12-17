@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12941-mint-no-width-nat-carried (lane NUMERIC2;
+# blind round 3, B3M-02, probe n02; the ruling ATTR-UNREAD). The K-DET pair's nat-carrying text. Kills
+# MUTATIONS t823-nat-carried-writes-width. Written by hand; no kore-k.toml: the gate reads this file.
+module = "P"
+argument = '''
+The text is c12940-mint-no-width-name-only's (its end.toml states it) with the width sort declared
+sort SortW{} [nat{}("8")]. The start is i{SortW{}}(5).
+Under kk:t800-mint-kore-width's decided by-name, "The key nat plays no part in the width: removing it
+or changing its string changes no hook's value at SortMInt{X}" (the reading's consequence), and by
+the ruling ATTR-UNREAD an attribute no entry gives a reading states nothing. So SortW writes no width
+here as at c12940 (its name is no numeral after Sort, and no MInt literal sits at SortM{SortW{}}),
+kk:t823-mint-no-width (5) gives the application exactly one value no sentence names, and the end is
+{i{SortW{}}(5)}, as at c12940.
+Before NUMERIC2 kore.k kept a nat-carrying sort out of t823's no-width reading and answered the
+ticket unsupported:mint-width here while c12940 had the value.
+'''
+
+[[end]]
+finals = ['''Lbli{SortW{}}(\dv{SortI{}}("5"))''']

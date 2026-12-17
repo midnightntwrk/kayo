@@ -1,0 +1,26 @@
+// 84: Refusal — cannot borrow a linear field via `.tok` (`linear-field-borrow`).
+// Copyable fields (`e.tag`) may be borrowed, but linear/affine fields require destructuring `e`.
+
+linear struct Token {
+    amount: U64,
+}
+
+struct Envelope {
+    tag: U64,
+    tok: Token,
+}
+
+fn redeem(t: Token) -> U64 {
+    match (t) {
+        Token { amount } => amount,
+    }
+}
+
+fn bad_borrow_linear_field(e: Envelope) -> U64 {
+    let t = e.tok;
+    redeem(t)
+}
+
+test refuse_linear_field_borrow {
+    bad_borrow_linear_field(new Envelope { tag: 1, tok: new Token { amount: 50 } })
+}

@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12814-hook-form-exact-alone (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane HOOKFORM; the text is blind round 3's probe p69, copied whole); it has no catalogue entry.
+module = "P69-HOOK-SYMBOL-KEYWORD"
+argument = '''
+The text: SortN carries hook{}("INT.Int"), so its carrier is the integers and \dv{SortN{}}("1") is 1
+(kk:t405-hook-attribute [ruling.kore] (1), (3)); add, at (N, N) : N, carries hook{}("INT.add") with
+function{}(), functional{}() and total{}(), so add is integer addition at that signature (t405 (2);
+kk:t02's INT.add row of K's text); r at (N) : S carries constructor{}(), functional{}() and
+injective{}(), and the written axiom that every r-term denotes exactly one element. No rewrite axiom.
+The start r(add(1, 1)). add(1, 1) is the integer 2, so the start denotes r(2), one element; no rewrite
+axiom applies to it, so it is final (kk:t06-final-configuration): finals [r(2)], with 2 written in
+Int's one spelling.
+The declarations use the keywords sort and symbol; the hooked-sort and hooked-symbol keywords of the
+other HOOKFORM INT.add controls state no sentence (t405 (1)'s bridge reads attributes, not keywords;
+ENDKIND's UND-01), so this is the theory those texts state once their non-form hook heads are read as
+stating nothing (the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15).
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

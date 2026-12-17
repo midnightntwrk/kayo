@@ -1,0 +1,46 @@
+[package]
+name = "kayo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Unified CLI for Kayo executable semantics, differential checking, mutation testing, and KORE tooling"
+
+[[bin]]
+name = "kayo"
+path = "src/main.rs"
+
+[features]
+default = ["embedded-k-prelude"]
+embedded-k-prelude = [
+  "kayo-frontend/embedded-k-prelude",
+  "kayo-check/embedded-k-prelude",
+  "kayo-kore-corpus/embedded-k-prelude",
+]
+wasm-hooks = ["kayo-hooks/wasm-hooks", "kayo-symbolic/wasm-hooks"]
+
+[dependencies]
+blake3 = { workspace = true }
+clap = { workspace = true }
+kayo-bundle = { workspace = true }
+kayo-check = { workspace = true }
+kayo-dsl = { workspace = true }
+kayo-frontend = { workspace = true }
+kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
+kayo-kore = { workspace = true }
+kayo-kore-corpus = { workspace = true, default-features = false }
+kayo-symbolic = { workspace = true }
+postcard = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

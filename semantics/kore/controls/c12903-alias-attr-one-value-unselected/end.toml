@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12903-alias-attr-one-value-unselected (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-02: the alias
+# attribute is spelled alias'Kywd'{}() in a KORE text, and every reader reads it so); it has no
+# catalogue entry.
+module = "C12903-ALIAS-ATTR-ONE-VALUE-UNSELECTED"
+argument = '''
+The text is native/controls/c135-kd400-one-value-unselected's, with its module renamed and d carrying
+alias'Kywd'{}() alone in place of anywhere{}(); every other sentence and the start go are the same.
+The attribute. K's alias attribute is written alias'Kywd'{}() in a KORE text, alias being a keyword of
+KORE that no identifier spells (kore-syntax.k, KoreId; texts/t166-macro/kore.txt:2), and it is
+alias'Kywd'{}() that kk:t400-ctor-functional [ruling.kore] (3)'s alias{}() names: its reader's test
+leaves out a symbol whose attributes hold it, so t400 speaks of d under neither reading. By
+kk:t166-macro (3) the attribute adds no sentence of its own. d carries neither functional{}(),
+injective{}() nor total{}(), so no reading of an entry states d's one value.
+The end is then c135's, by its argument: across the text's models d denotes no element, one, or
+several; the several-element models give two finals no pattern tells apart
+(kk:t423-unstated-fact-conditional-end (7)'s pair): undetermined.
+What this control kills. Mutation macro-alias-attr-alias-unread (the macro and alias predicate reads
+the name alias, which no KORE identifier spells, in place of alias'Kywd'): t400's test then selects
+d, its one value is stated by t400's default one-value, go steps to d alone and the run answers the
+finals {d}, a value the several-element models refute.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12410-attr-form-equation-owise-payload-twin
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, ledger (40): owise read by name at eqPlainNum); it has no
+# catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12410-attr-form-equation-owise-payload-twin.kore). Sort S with the
+constants a and b (constructor{}() and functional{}(), :5-6), each one element by its written one-value
+sentence (:9-10), and written apart (:12); f : S -> S carrying function{}() (:7); top : S -> Top, one
+element at every argument (:11). Two sentences of f, with no attribute: b = f(a) (:13, written with f's
+application on the right) and f(b) = a (:14), each under \implies(\top, ..), so each holds at every
+valuation. No rewrite axiom. The start is top(f(a)).
+The value. \equals is symmetric (kk:t746-definedness-equality-membership: \equals(A, B) holds where A
+and B denote one set), so :13 states that f(a) denotes b's element in every model, whatever kk:t12's
+classification of the written orientation. So top(f(a)) is top(b), one element.
+The end. No rewrite axiom is written, so no rule applies at the start, which is final
+(kk:t06-final-configuration): {top(b)}, read from written sentences alone; no registry point bears.
+What this control tells. It is the twin of native/controls/c12409-attr-form-equation-owise-payload, a
+same_theory pair in FLOW.toml (relation reprint, same_kind): the two differ by owise{}("x") on :14 alone,
+which states nothing (the ruling of 2026-12-15, B1M), so they state one theory.
+'''
+
+[[end]]
+finals = ['top{}(b{}())']

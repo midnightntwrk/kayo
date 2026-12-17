@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c10964-retryprem-right-side-reads-premise-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): the CONJREAD pre-land review's probe q19. Judged Inside
+# (kayo kore boundary), so the end is owed.
+module = "C10964-RETRYPREM-RIGHT-SIDE-READS-PREMISE-VARIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. One sentence states f: \implies(\in(X0, a), \and(\top, \and(\equals(f(X0), b),
+\equals(f(b), c)), \equals(f(c), X0))).
+\top is the intersection's unit and a nested \and is the intersection of its operands
+(introduction-to-matching-logic.tex:679-684, 732-736), so by the ruling CONJREAD the sentence
+states three parts under \in(X0, a): f(X0) = b, f(b) = c and f(c) = X0. The premise holds exactly at
+X0 = a's one element (kk:t746-definedness-equality-membership (1)), and at no other valuation
+(kk:t750-element-variable (3)). So the sentence states f(a) = b, f(b) = c, and f(c) = X0 at that
+valuation, where X0 denotes {a's element} (kk:t750-element-variable (2)): f(c) denotes a's element.
+No part is a numbered equation axiom (kk:t12-eq-priority-owise's key is the written single-\equals
+form; CONJREAD), so no restriction bears. A model exists (f(a) = b, f(b) = c, f(c) = a). The
+representative is the constructor term a (kk:t06-final-configuration). The end is {a}.
+Before RETRYPREM kore.k answered unsupported:unbound-var: the right side reads X0, which no argument
+pattern binds and no conjunct valued.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

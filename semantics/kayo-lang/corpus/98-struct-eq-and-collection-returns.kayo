@@ -1,0 +1,55 @@
+// Positive corpus case: struct equality (`==`/`!=`), struct-variant equality,
+// and direct canonical returns of `Map`, `Set` (out-of-order insertion verifying
+// sorted canonicalization), and `Pool<M>`.
+
+struct Pair {
+    x: Int,
+    y: Str,
+}
+
+enum Packet {
+    Header { id: Int, tag: Str },
+    Empty,
+}
+
+machine Worker {
+    tapes { hp: Int }
+    states { Active, terminal Done }
+
+    rule tick : Active -> Active {
+        hp: h => h - 1,
+    }
+}
+
+compose Registry {
+    tapes {
+        workers: Pool<Worker>,
+    }
+
+    step boot() {
+        Pool::spawn(workers, Worker::init({ hp: 3 }));
+    }
+}
+
+test struct_eq_and_collection_returns {
+    let p1 = new Pair { x: 7, y: "ok" };
+    let p2 = new Pair { x: 7, y: "ok" };
+    let p3 = new Pair { x: 8, y: "ok" };
+    assert(p1 == p2);
+    assert(p1 != p3);
+
+    let k1 = Packet::Header { id: 1, tag: "a" };
+    let k2 = Packet::Header { id: 1, tag: "a" };
+    let k3 = Packet::Header { id: 2, tag: "a" };
+    assert(k1 == k2);
+    assert(k1 != k3);
+
+    let m0: Map<Str, Int> = Map::empty();
+    let m1 = Map::insert(Map::insert(m0, "zeta", 2), "alpha", 1);
+
+    let s0: Set<Str> = Set::empty();
+    let s1 = Set::insert(Set::insert(Set::insert(s0, "beta"), "alpha"), "beta");
+
+    let tr = Registry::init({ workers: Pool::empty() }).boot();
+    (m1, (s1, tr.last.tapes.workers))
+}

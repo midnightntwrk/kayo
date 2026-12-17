@@ -1,0 +1,16 @@
+// 95 (Refusal): A typed nonterminal reference inside a multi-nonterminal grammar must exist.
+enum Prog {
+    Wrap(Int),
+}
+
+grammar BadRef -> Prog {
+    token Num : Int = "[0-9]+";
+
+    Prog -> Prog {
+        x: MissingNt => Prog::Wrap(x);
+    }
+}
+
+test refuse_unknown_nonterminal {
+    0
+}

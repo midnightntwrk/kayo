@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c10801-mul-zero-held-start (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV: the zero-step counterpart of c10802, control of rule [zero-step-start-silent].
+# Its expectation is waived in FLOW.toml (N3 debt): kore.k answers the start as written.
+module = "C10801-MUL-ZERO-HELD-START"
+argument = '''
+The text is c10802's: N with INT.Int's sort hook; constructors go and s : N -> S with their one-value,
+injectivity, apartness and no-junk axioms; mul hooked INT.mul at (N, N) : N, function, functional and
+total; the one rewrite axiom go => s(mul(D, 0)), D = \dv{SortN{}}("x"), a held \dv (no Int literal,
+kk:t405-hook-attribute [ruling.kore] (11)) that no other sentence names. The start is s(mul(D, 0)).
+The start. As at c10802, mul(D, 0) denotes {0} wherever D has an element and nothing where D is empty
+(t405 (2): mul is the product at every pair of integers, and d * 0 = 0; kk:t30-hooks-strict), so the
+start denotes {s(0)} or nothing.
+No step. The one rule's left side go is apart from every s-term, so no rule applies at any element
+the start denotes and the run takes no step (kk:t02-step-successors); each element is final
+(kk:t06-final-configuration). Fin is {s(0)} where D has an element and empty where D is empty, under
+either reading of kk:t03-applied-rule-blocks (which bears at a right side with no value, and no rule
+applies here): the finals list [s(0) /\ \ceil(D)], one strict end.
+Not the start as written. [s(mul(D, 0))] denotes Fin in every model too, but it is a residual equal to
+the end, and the end's constructor representative is s(0) under its condition (KILLERS D5's ruling,
+as at c10802; at c6282 the start as written is the end only because no constructor term denotes the
+empty list there). Not undetermined: the start is at most one element, the same one, in every model.
+What kore.k answers. Rule [int-mul-zero-absorbs] makes the start's first evaluation
+silentAnswer (the value 0 drops D, keptOf); only a step's right side is evaluated once more with the
+drops marked, so at zero steps rule [zero-step-start-silent] ends the run at the start as
+written, apart from every left side, finals [s(mul(D, 0))], as main answered before lane HELDDV by
+holding the application as written. That is a true answer, not the representative: the expectation is
+waived (N3 debt). Without the rule the start's value is a ticket, unsupported:eq-silent, against the owed
+finals: the mutation zero-step-start-silent-unread.
+'''
+
+[[end]]
+finals = ['''\and{SortS{}}(Lbls{}(\dv{SortN{}}("0")), \ceil{SortN{}, SortS{}}(\dv{SortN{}}("x")))''']

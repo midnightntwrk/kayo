@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c11469-width-injective-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, the pre-land review's probe wd-n: widthAttrs read injective{}("x") as an
+# attribute it does not know, a K-DET pair with c11470); it has no catalogue entry.
+module = "MAIN"
+argument = '''
+The text (a bare :N is a line of c11469-width-injective-payload.kore) is
+native/controls/c11470-width-injective-payload-twin's with c carrying injective{}("x") (:8) beside
+constructor{}() and functional{}(); every other sentence and the start go are the same.
+The attribute. kk:t493-injective-attribute-alone keys its convention on injective{}(). injective{}("x") is
+an attribute no entry gives a meaning (kk:t811-function-attribute-arguments (5)), so by the ruling of
+2026-12-15 it states nothing, and the text states c11470's theory.
+The end is then c11470's, by its argument (native/controls/c9306-r13det-width's): W has no width, the
+hook supplies no operation at Int2MInt{W}(5), and with Int2MInt{W}(5) = {u, v} one model steps go only to
+c(u) and another only to c(v), each final, while every list without \next, \rewrites or \mu denotes one
+set in both: undetermined (kk:t423-unstated-fact-conditional-end (7)).
+What this control kills.
+  - Mutation width-attr-inert-unread (the width guard reads injective{}("x") as an attribute it does not
+    know): the guard fails at c, and the mutant answers a ticket here against undetermined at c11470, a
+    K-DET pair (same_theory in FLOW.toml, same_kind), and a ticket against an owed end that is no
+    ticket.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12800-hook-form-keyword-no-hook-total (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15); it has
+# no catalogue entry.
+module = "H-C34-NONE"
+argument = '''
+The text is native/controls/c34-h0b-hook-no-name's with plus's hook{}() dropped: plus is declared with
+the hooked-symbol keyword at (N, N) : N, carrying function{}(), total{}() and functional{}() and no hook
+attribute. Every other sentence and the start go are c34's.
+What plus is. t405's symbol conventions are keyed on a hook attribute's string
+(kk:t405-hook-attribute [ruling.kore] (1), (2)); plus carries none, so no convention of t405 is keyed
+on it. The keyword states no sentence: t405 (1)'s bridge reads attributes, not keywords (kore.k's rule
+[t465-bridge-attributes-signature]; ENDKIND's UND-01 reads a sort's keyword so too). plus carries
+function{}() and total{}(), so kk:t465-total-with-function gives it exactly one value at every argument,
+which no sentence names, and the written functional axiom states it too.
+The end is c34's, by c34's argument from here on: go steps to c(plus(1, 35)) (kk:t02-step-successors),
+which is one element apart from go and so final (kk:t06-final-configuration): finals
+[c(plus(1, 35))].
+The pair. c34's hook{}() names no hook and states nothing (the ruling ATTRFORM-2: hook's form is
+hook{}("NAME"); ATTR-UNREAD), so c34 states this text's theory (same_theory reprint pair, FLOW.toml).
+Before lane HOOKFORM kore.k answered unsupported:hook here and c34's value there (a K-DET pair):
+stringlessTotal read hook{}() and no other form.
+What this control kills. Mutation hook-form-stringless-total-by-name: the keyword's total function with
+no hook in hook's form is not read, and the mutant answers the gate's ticket at an Inside text whose
+end is a value.
+'''
+
+[[end]]
+finals = ['''Lblc{}(Lblplus{}(\dv{SortN{}}("1"), \dv{SortN{}}("35")))''']

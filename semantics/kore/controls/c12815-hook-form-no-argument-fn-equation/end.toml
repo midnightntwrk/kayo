@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c12815-hook-form-no-argument-fn-equation (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM; the text is blind round 3's probe p70, copied whole); it has no
+# catalogue entry.
+module = "P70-STRINGLESS-HOOK-FN-EQUATION"
+argument = '''
+The text is native/controls/c12816-hook-form-plain-fn-equation's with f carrying hook{}() beside its
+other attributes; every other sentence and the start are the same.
+The attribute. hook{}() holds no string: it is the head in another form than hook{}("NAME"), names no
+hook and states nothing (the rulings ATTRFORM-2 and ATTR-UNREAD). The text states c12816's theory, and
+the end is c12816's: f(1) = 1 + 1 by f's equation, finals [r(2)].
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

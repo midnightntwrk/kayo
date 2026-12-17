@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c9722-unit-common-lower-law-value-equation (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# The twin of c9721 at a function's equation, the ruling on common-subsort (DECISIONS, "Rulings batch
+# r16", and "RULINGFIX round 1").
+module = "UNIT-LOWER-FN"
+argument = '''
+The text: c9721's sorts, subsort axioms (D below A, D below R), k of D, e of A and c at (A, A) : R
+carrying unit{}(e()), with no injectivity sentence; f at (R) : P carrying function{}(); go and found of
+P, apart by a written sentence. Every symbol but f carries constructor{}() and has one value at every
+argument by a written sentence. f has one equation, f(X0) = found where X0 is in inj{D, R}(K:D), in
+kompile's form, and nothing else. The one rewrite axiom is go => f(c(inj{D, A}(k), e())); the start
+is go.
+The law. As at c9721: the shape is kk:t100-ctor-unit [ruling.kore] (2) (ii)'s two-law shape through
+the common lower sort D (c : A, A -> R with e of sort A, both forms well sorted), where the entry
+states the law through D a sentence of the theory (the ruling on common-subsort, RULINGFIX rounds 1
+and 2), so c(inj{D, A}(k), e()) is
+inj{D, R}(k). f's equation holds at X0 = inj{D, R}(k) with K = k, so f(c(inj{D, A}(k), e())) is
+found's element, at each element k denotes.
+The step. go steps to found, which no rule's left side meets (go's only, and found is apart from
+go): final. Under every reading the finals are those of found: kk:t400-ctor-functional's at-least-one
+lets k and found denote several elements, and f's equation gives found at each element of
+inj{D, R}(k), so the final pattern is found as written. kk:t396-ctor-attribute-alone's readings do
+not part the step: found is apart from go by a written sentence, and the meet reads no constructor's
+apartness. Under its no-confusion and constructors-for-sort readings, which state c's no confusion,
+the text may have no model where that confusion meets the law (kk:t100-ctor-unit [ruling.kore] (5)),
+so the strict end is open on t396.
+The end under the registry's decided default constructor-attribute-meaning's
+constructors-unless-equated (c a law cell, no confusion stated of it): {found}.
+What this control tells. Without the value step (mutation t100-unit-common-lower-value-dropped, which
+this control kills) f's argument stays c's application, which f's equation's \in premise against an
+injection does not decide: the mutant answers the ticket unsupported:unstated-fact. With rule
+t100-unit-common-lower-value the argument has its value inj{D, R}(k), and the equation applies.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['Lblfound{}()']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

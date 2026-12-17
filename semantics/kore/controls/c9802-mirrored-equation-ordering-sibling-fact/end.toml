@@ -1,0 +1,26 @@
+module = "M"
+argument = '''
+Killer of MUTATIONS t12-mirrored-equation-ordering-sibling-taken (lane REPRESENTATIVE; r16/invtriage INV-A,
+c7671 with only the rank-40 conclusion mirrored, the probe p/c7671-head). S has a and b, each stated one
+element and stated apart; f : S -> S carries function{}() and total{}(). The sentences:
+\implies(\top, \equals(a, f(a))) [priority 40], \implies(\top, \equals(f(\top), \bottom)) (number 50), and the
+bare \equals(f(b), b). No rewrite axiom; the start f(b).
+By kk:t12-eq-priority-owise [ruling.kore] (2nd bullet) the first is no equation axiom of f: f(a) is not the
+first operand. f has another sentence of the equation form whose number, 50, orders against 40, so by t12 (5th
+bullet) and a8s corrected ruling on \equals operand order (2026-12-14) the mirrored sentence is a different
+theory from c7671s: it is a fact, holding at every valuation, and restricts nothing. So the number-50 axiom
+has no smaller sibling, holds unrestricted, and states f(\top) = \bottom. total{}() with function{}() makes
+f(a) one element (kk:t465-total-with-function), and f(a) is within f(\top) (an application to a set is the
+union of its applications at its elements, introduction-to-matching-logic.tex:704-715), so f(\top) is not
+empty: no model. The end is nomodel by t465, under every reading (only written sentences and settled
+entries are used). Under the mutant the mirrored sentence is read as f s rank-40 equation, the number-50
+axiom is restricted away as in c7671, and kore.k answers done({b}) (vacuous here: a kill by the end).
+'''
+
+[[end]]
+nomodel = ["kk:t465-total-with-function"]
+
+[[p3]]
+nomodel = ["kk:t465-total-with-function"]
+under = "strict"
+evidence = "argued"

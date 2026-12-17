@@ -1,0 +1,71 @@
+# The end the native kore.k must give the control c5080-soundprobe-onto-one-inj-apart (README.md,
+# "Controls"; SOUNDPROBE (C), 2026-12-04, WTINJ2's flagged gap: the whole-text count's wtOnto beside a
+# single listed injection): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file.
+module = "C5080-SOUNDPROBE-ONTO-ONE-INJ-APART"
+argument = '''
+The text: sorts A and T, the one symbol inj of the prelude's shape carrying sortInjection{}(), a1 of A
+and c of T, neither carrying an attribute, each stated to denote one element, the subsort sentence of
+A < T with the attribute subsort{A, T}() written with inj, and the no-junk sentence of T as kompile
+writes one, \or{T}(\exists V:A. inj{A,T}(V), \bottom{T}()) [constructor{}()]. No other sentence
+applies c. A run sort S with go and done, each functional{}() with its one-value sentence, and one
+rewrite axiom go => done. The start is go.
+The theory has no model. c is declared by a symbol sentence of result T carrying none of the
+attributes kk:t401-inj-ctor-distinct [ruling.kore] (4)'s scope test reads, and is named by no
+symbol-overload{}() attribute; the written subsort sentence gives A < T, and T is not below A. So the
+convention's sentence of t401 [ruling.kore] (6), \not{T}(\and{T}(c, inj{A,T}(Y0:A))), is in the
+theory (settled, kk:t401-inj-ctor-distinct (1)): no element is both c's and inj{A,T}'s at any element
+of A. By c's written one-value sentence c denotes one element of T's carrier. Every carrier is
+non-empty and an \or denotes the union of its disjuncts, \exists the union over A's carrier and
+\bottom nothing, and an axiom holds only where it denotes the whole carrier (the no-junk sentence is a
+written sentence, read by matching-logic semantics): so every element of T is inj{A,T}(a) for some a
+of A, c's among them, which the convention's sentence denies. No model satisfies the text, under every
+reading of every entry: the argument reads written sentences and t401's settled convention only (c's
+at-least-one value is its written one-value sentence's, kept by every reading of
+kk:t400-ctor-functional; no at-most part of any one-value sentence is used; there is one
+sortInjection{}() symbol, so kk:t841-several-sort-injections (4) does not arise; every bearing entry
+is settled, so this holds under Strict too).
+The ids. Two settled entries state this no model, and the end names both (NOMODELSET).
+kk:t401-inj-ctor-distinct supplies the apartness: its convention's sentence is in the theory, and its
+(7) is the case, a written sentence contradicting the convention's leaves the text no model with the
+convention kept. kk:t836-written-facts-no-denotation states the no model of a carrier confined by a
+no-junk sentence: its clause (i), (6i)'s first form, the membership alone. The written no-junk
+sentence puts every element of T in its one disjunct's set; that disjunct binds V, so (6i)'s second
+form, which counts the elements of ground t_i, does not reach it, and the first needs no count. c is
+an application of T apart from every disjunct (by t401's convention, which (6i)'s narrowing admits as
+the apartness, naming this control), and c has an element (its written one-value sentence's at-least
+part): the no-junk sentence puts that element in the disjunct's set and the convention keeps c's set
+apart from it, so c's set is non-empty and shares no element with T's whole carrier, a subset no
+subset is. (6i)'s narrowing names
+the entry whose convention supplies the apartness beside t836 among the end's ids, in the end where
+that entry is settled, as t401 is: nomodel {t401, t836} (KCore, 2026-12-04, the t836 (i) ruling).
+kk:t192-sort-no-constructor is not named: it states only that a sort with no constructor has an
+element, and here c supplies T's element. The sentences at T name no symbol of the run; they bear on
+the end only by leaving the text no model. Without the no-junk sentence the end is {done}.
+What this control tells. The whole-text no-junk check (section 5, WHOLETEXT) admits inj{A,T} as the
+listed injection (OVLINJ, wtAdm: the written pair A < T covered) and lets c through the count as a
+symbol defined onto the generators (wtOnto, rule [wt-nojunk-count-onto]): every sentence applying c
+is its one-value sentence. That argument re-chooses c's value inside the generators' image, which
+t401's convention, a sentence of the theory that the gate's List does not hold, forbids here. A
+reader that takes the count as shown reads the no-junk sentence as denying no model and answers the
+run's value {done} where the end is nomodel: a wrong value.
+What kore.k answers. Rule [t401-nojunk-inj-apart-term] decides this no model; since NAMEPREC
+wholeNoModel names t401 (njInjApartEntry) and, the no-junk sentence having no free variable
+(njClosed), t836 (writtenFactsNoDen): the end, nomodel({kk:t401-inj-ctor-distinct,
+kk:t836-written-facts-no-denotation}), measured (NAMEPREC, krust 75ce2b3a34 krun of a definition
+whose kore.k is 7afd75d560's, answer.ts --expect). (From T836I to NAMEPREC it named t401 alone,
+withholding t836's id, under a FLOW.toml expectation waiver, ticket
+unsupported:nomodel-convention-unnamed, now closed.)
+'''
+
+[[end]]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c10857-conjread-other-conjunct-unread (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): a conjunct that is no \equals leaves
+# the sentence unread. Judged Unjudged (kayo kore boundary, kayo item 28: the membership conjunct is
+# classified), so kore.k's ticket is accepted beside the end.
+module = "C10857-CONJREAD-OTHER-CONJUNCT-UNREAD"
+argument = '''
+The text: c10850-conjread-conjunction-premise's sorts, constructors and total function f, with two
+sentences stating f: \implies(\in(X0, a), \and(\equals(f(X0), b), \in(f(c), b))) and \implies(\top,
+\equals(f(b), a)). The start is f(c).
+The first sentence. \and is the intersection and \implies(P, Q) is \or(\not(P), Q)
+(introduction-to-matching-logic.tex:680, 732-736), and \in(X0, a) holds at a's element, so the
+sentence states f(a) = b and \in(f(c), b) there; its second conjunct names no X0, so it holds
+outright, since a has an element. \in(f(c), b) holds exactly where f(c) and b share an element
+(\in(P, Q) is \ceil(\and(P, Q)), tex:887-893); f is functional{}() and total{}() and b one element, so f(c) is b's element in every
+model. No rewrite axiom: the start f(c) denotes b's element, and the representative is the
+constructor term b (kk:t06-final-configuration). The end is {b}.
+What this control tells apart (CONJREAD, rule [conclusion-parts-other-conjunct]). kore.k reads a conclusion
+by its \equals conjuncts only, and a conjunct that is none leaves the sentence unread: f stays among
+the symbols an unread sentence applies, and kore.k answers unsupported:eq-off-form at f(c). Read with the
+membership set aside (mutation conjread-other-conjunct-ignored), the sentence is counted read, f has
+no equation or equality at c, and the run ends at the finals {f(c)}, the term as written, which the
+end rejects by form: f(c) is b's element in every model, so the final is no false value, only not
+the representative the membership decides.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

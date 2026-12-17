@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10660-t193-add-held-dv-pinned-kept-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# The HOOKSENT ruling (2026-12-14), (a): a kept or unread hook sentence never blocks a hook's result,
+# at hookApp too, where the hook leaves the value open (here a held argument). c6311's text, the escape
+# spelling dropped, with a kept sentence of plus added.
+module = "C10660-T193-ADD-HELD-DV-PINNED-KEPT-APPLIED"
+argument = '''
+The text. N hooked INT.Int; plus hooked INT.add and max hooked INT.max at (N, N) : N, each with
+function{}(), total{}() and functional{}() and its one-value axiom written; g a total function of no
+argument at N with no hook, its one-value axiom written, and its equation g() = \dv{SortN{}}("7.0");
+constructors go and c : N -> S with their one-value, no-confusion and no-junk axioms; the rewrite axiom
+go => c(plus(1, \dv{SortN{}}("7.0"))); and the sentence \implies(\top, \equals(plus(X, 0), max(X, X))),
+X of N.
+The held \dv. "7.0" is no literal of Int (kk:t405-hook-attribute (11)-(13)): K's text gives
+D = \dv{SortN{}}("7.0") no denotation by itself, but g() is one element and equals D, so D is one
+element d in every model, an integer no sentence names.
+The sentence of plus. X + 0 and max(X, X) are X at every integer (INT.add, INT.max): the sentence is
+true and adds nothing to the hooks (kk:t193-hook-eq-user). kore.k keeps it: max is no sum, difference or
+product, so no grid reads it, and a few integers are no proof (rule t340-hook-eq-witness-not-proof).
+Whatever kore.k makes of it, the end below rests on the other sentences alone, and a sentence only
+removes models (Mod(T) within Mod(T \ S)).
+The run. plus is INT.add at a signature that passes kk:t405-hook-attribute [ruling.kore] (2)'s test, so
+plus(1, D) is the one integer 1 + d, and c(plus(1, D)) one element, apart from go (written). go has the
+one successor c(plus(1, D)) (kk:t02-step-successors); no left side holds a c-term, so it is final
+(kk:t06-final-configuration). In every model the finals are what [c(plus(1, 7.0))] denotes; the value
+is written as the application, since no sentence names d (../SCHEMA.md 2.3, "A value the text names
+none of"). A model exists (d any integer).
+What it kills. A reader that stops a hook's value at hookApp where a sentence it keeps applies the
+symbol and the hook leaves the value open (here at the held argument) answers unsupported:add-eq at this
+Inside owed text, as main did before HOOKSENT (mutation hook-sentence-blocks-hook-value).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblplus{}(\dv{SortN{}}("1"), \dv{SortN{}}("7.0")))']

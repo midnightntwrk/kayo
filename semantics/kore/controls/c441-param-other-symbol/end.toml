@@ -1,0 +1,59 @@
+# The end the native kore.k must give the control c441-param-other-symbol (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C441-PARAM-OTHER-SYMBOL"
+argument = '''
+The text: the sort SortS{}, two constants a and b, each with a written one-value sentence and stated
+to share no element, a rule r = a => b, and a symbol f{A}(A) : A declared with a sort parameter and
+with no attribute: it is no injection, since it carries no sortInjection{}(). The start is
+f{SortS{}}(a).
+The symbol. A declaration with sort parameters gives one symbol for each assignment of sorts to
+them (kk:t454-sort-parametric-hook-signature reason (1)); f{SortS{}} is the instance at SortS, of
+argument and result sort SortS. A symbol sentence puts its symbol in the signature, interpreted by a
+relation, and states nothing more (kk:t753-sentence-kinds-definition (1)). The text writes nothing
+else of f: no one-value sentence of any instance, no equation, no sentence relating f{SortS{}}(a) to
+a or b. f carries no functional{}(), constructor{}() or injective{}(), so no reading of
+kk:t397-functional-attribute-alone, kk:t396-ctor-attribute-alone or kk:t493-injective-attribute-alone
+reaches it.
+The end does not depend on f's count. Write F for the set f{SortS{}}(a) denotes: none, one or several
+elements; what kk:t400-ctor-functional states at an instance of a parametric declaration is not ruled
+(its [ruling.kore] (4) speaks of a symbol c : S1 ... Sn -> S), and the end below needs none of it. Nothing
+keeps F's elements out of a's (the ruling of 2026-12-01 23:20 withdrew the "top-only step"). Under
+t400's default one-value (parameter constructor-term-value-count) a and b, which its reader's test
+selects ([ruling.kore] (3): symbol sentences at SortS with no attribute), are one element each, x and y,
+x not y (the apart axiom). An element of F that is x steps by r to y and to nothing else
+(kk:t02-step-successors [ruling.kore] (1)-(3): the closure lets only a's element step, and only into b);
+y has no successor (r's left side is a, apart from b), so y is final (kk:t06-final-configuration). An
+element of F that is not x has no successor and is final. So the finals are F without x, together
+with y where x is in F: \and(f{SortS{}}(a), \not(a)) denotes F without x, and
+\and(b, \ceil(\and(a, f{SortS{}}(a)))) denotes y exactly where a and F share x (the predicate \ceil holds
+exactly where its operand is not empty; introduction-to-matching-logic.tex:836-845), else nothing. Their
+union is the finals in every model, at every F (F empty: no configuration and no finals, kk:t07-undefined-
+initial-term, and both patterns denote nothing). The condition is the fact the step needs, written by the
+text's symbols, as in kk:t423-unstated-fact-conditional-end (5)'s form; neither pattern holds \next,
+\rewrites or \mu. b's \not(a) is dropped: the written apart axiom keeps b out of a (the ruling of
+23:20, "unless a sentence keeps b out of a"). This is the [default_end].
+The strict end: t400 bears. Under at-least-one only the at-least parts of a's and b's written one-value
+sentences stand (t400 [ruling.kore] (1), (4); the ruling of 2026-12-01 23:20, BYTES2 narrowed),
+and b of two elements, reached one at a time, parts the finals (t423 (7)). Two models with the same
+carrier {0, 1, 2} and the same symbols, a = {0}, b = {1, 2}, f{SortS{}}(u) = {0} at every u: in one 0
+steps to 1 alone, in the other to 2 alone, and nothing else steps. Each satisfies every sentence that
+stands under at-least-one: the at-least parts (a and b not empty), the apart axiom (0 is not in b), r
+(0, all of a, has a successor in b) and the closure (only a's element steps, and only into b); nothing
+is stated of f. From the start F = {0} the finals are {1} in one and {2} in the other, while every
+pattern without \next, \rewrites or \mu denotes the same set in both: the default end's list denotes
+{1, 2} in both (its first pattern nothing, its second b). So under at-least-one the text has no end of
+t423 (5)'s kind, and two assignments differing only at t400 give different ends: the strict end is open
+on kk:t400-ctor-functional. No other point bears: f's count is read nowhere above (so neither
+kk:t397-functional-attribute-alone, which f's declaration does not reach, nor t400 at f's instance), and
+kk:t03-applied-rule-blocks bears only at a rule whose result has no value, and b has an element under
+both readings.
+The end kore.k gives. kore.k section 16 reads applications with sort parameters only where the
+symbol is an injection or a passing instance of KEQUAL.ite, so any other such application keeps the
+construct ticket of the gate's walk (rhsParamGate), before any of the above is read: it answers
+unsupported("unsupported:param"), a kore.k gap under native/FLOW.toml's expectation waiver (RULINGS2;
+until RULINGS2 that ticket stood here as the end).
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblf{SortS{}}(Lbla{}()), \not{SortS{}}(Lbla{}()))', '\and{SortS{}}(Lblb{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbla{}(), Lblf{SortS{}}(Lbla{}()))))']

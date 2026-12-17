@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c185-t409-rule-orders-differ (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C185-T409-RULE-ORDERS-DIFFER"
+argument = '''
+The text: at the one sort SortS{}, the constants a, b and c, each stated to denote exactly one
+element, no two sharing one; the rewrite axioms r = a => b with priority{}("-1") and q = a => c
+with no priority attribute. The start is a.
+The numbers. q has 50 (kk:t02-step-successors [ruling.kore] (1): no attribute, 50). r's attribute
+states no natural number: kk:t409-priority-not-numeral's form, and q stands beside it at SortS, so
+its point bears ([ruling.kore], "Where it bears"). The registry decides it (parameter
+priority-not-a-numeral, policy nonnegative-numeral-else-unstated, which picks unstated at "-1"; KDROWS3, the ruling (A): the no-hypothesis run is
+the decision): r has a natural number n no sentence names, each interpretation fixing one. The step
+reads n only through its order against q's 50 (t02 (1): a rule applies only where no rule of a
+smaller number at its sort applies), so the interpretations fall in three classes:
+- n below 50: r restricts q at a, a's one successor is b (b exists, stated); no left side holds b
+  (a and b share no element), so b is final (kk:t06-final-configuration): the end {b};
+- n = 50: neither restricts the other, both apply at a, its successors are b and c, each final
+  (neither is a): the end {b, c};
+- n above 50: q restricts r at a, the end {c}.
+The end. The classes are interpretations of the one decided reading, and their ends combine as one
+theory's (as rule [t409-unstated-ends] combines an equation's classes): every class reaches a model
+here, and the three ends differ ({b}, {b, c}, {c}; b and c are apart, stated). So no list of
+patterns denotes the finals in every model of the text: the request has no answer under the decided
+default, and the default-mode end is refused, naming the entry (the ruling, KDRULESITE;
+../SCHEMA.md 2.3, the refused row): refused("kk:t409-priority-not-numeral"). Taking the union {b, c}
+of the classes' successors would be unsound: no model has both b and c final except at n = 50.
+Before KDRULESITE kore.k answered open("kk:t409-priority-not-numeral"), the strict end.
+The alternatives part from it: under unread-is-50 r has 50, the tie, the end {b, c} (mutation
+t409-unread-is-50-taken-rule); left open, open("kk:t409-priority-not-numeral") (mutation
+opens-wherever-the-form-stands).
+The strict end. t409's readings part the end (unread-is-50 gives the tie and {b, c}, unstated the
+refusal above), and a refusal naming the unsettled entry stands in default mode only (../SCHEMA.md 2.3, the refused row's last case), so the
+strict end is open on kk:t409-priority-not-numeral, and the refusal is the default end, under the
+policy's pick unstated at "-1" (row priority-not-a-numeral, kcore/open-points.toml), as
+c1132-kdcollq2b-t451-keys-list-two-keys states t451's.
+The counts of b and c (T400REGEN; the t400 parting test 3(a) and 5, 2026-11-30). Under
+kk:t400-ctor-functional's at-least-one, b's and c's written one-value axioms keep their at-least
+parts alone. Where r's number is below 50, a steps by r alone to b, and b may denote {b1, b2}: the
+step reaches b1 only in one model and both in another (likewise c above 50, by q), so no pattern
+list gives the finals in every model, and t400 joins the open set (a's own count parts nothing by
+itself). Under unstated the default end is the refusal above under BOTH readings of t400, by the
+class argument alone (KCore, 2026-12-05). The refusal compares the classes of r's number, not
+anything within a class: take M1 with n below 50 and M2 with n above 50, one carrier and the same
+symbols; n is named by no sentence and changes no pattern without \next or \rewrites, so any pattern
+list L denotes one set in both. M1's finals are b's set (r alone steps a to b), M2's are c's set;
+b and c are not empty (the at-least parts of their written one-value axioms, kept under both
+readings) and apart (written), so b's set is not c's and no L gives the finals in both. One-value
+models are at-least-one models, so the pair exists under either reading. That each class also has
+no list of its own under at-least-one is a second reason for the same refusal, not another end. The
+route uses only at-least parts, so the [default_end] records no t400 reading (DEFREC, KCore's rule
+Q-K2 and kk:t836's count wording: a count every reading gives is neither named nor recorded); the
+strict end stays open on t400, which parts the ends under unread-is-50 (one-value {b, c},
+at-least-one no list).
+'''
+
+[[end]]
+open = ["kk:t409-priority-not-numeral"]
+
+[default_end]
+refused = "kk:t409-priority-not-numeral"
+defaults = { priority-not-a-numeral = "unstated" }

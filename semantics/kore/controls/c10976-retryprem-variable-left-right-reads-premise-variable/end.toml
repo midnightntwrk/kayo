@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control
+# c10976-retryprem-variable-left-right-reads-premise-variable (README.md, "Controls"): the module whose
+# theory is read, the end, and the argument for it from the entries' rulings. Written by hand; it has
+# no catalogue entry. No kore-k.toml sits beside it: the gate derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): a variable argument pattern, the right side reading a
+# variable only the premise binds. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10976-RETRYPREM-VARIABLE-LEFT-RIGHT-READS-PREMISE-VARIABLE"
+argument = '''
+The text: a, b and c are constants of S with constructor{}(), functional{}() and injective{}(), one
+value each (their one-value axioms), pairwise apart (the written no-confusion axioms) and covering S
+(the no-junk \or(a, b, c)). f is a total function of S to S with no hook, one value at each argument
+(its one-value axiom). f's equation axioms: e1, priority{}("40"): \implies(\and(\in(X, b), \in(X0,
+c)), \equals(f(X), X0)), X0 free in the premise and the right side and in no argument; e2,
+priority{}("50"): \implies(\top, \equals(f(Y), a)). The start is f(b).
+e1 at b. The argument pattern X matches b at X = b's element. \in(X, b) then holds, and \in(X0, c)
+holds exactly where X0's element is c's (kk:t746-definedness-equality-membership (1); a variable
+denotes one element, kk:t750-element-variable (2)). So the premise holds at the valuation X = b,
+X0 = c, and e1 applies at b (kk:t11-eq-applies; kk:t750-element-variable (3)), stating f(b) = X0 at
+it: f(b) = c. e2, number 50, holds only where e1's argument and premise do not apply
+(kk:t12-eq-priority-owise [ruling.kore], A_50); at b e1 applies, so e2 states nothing there. f(b)'s
+one value is c, and no rule rewrites, so the end is {c} (kk:t06-final-configuration).
+A model: S = {a, b, c}, f(b) = c and f = a elsewhere. No open entry bears, so this is the strict end.
+What this control tells (measured, lane RETRYPREM). kore.k at 1436404 left X0 unvalued: the right
+side reads it, so the witness retry was refused (appTerm), and the \in rule bound only a variable
+valued already: unsupported:unbound-var. The rule [t746-in-unvalued-one-element] binds X0 to c.
+'''
+
+[[end]]
+finals = ['''Lblc{}()''']

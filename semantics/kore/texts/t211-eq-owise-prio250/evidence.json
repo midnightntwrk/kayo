@@ -1,0 +1,14 @@
+{
+ "implementations": {},
+ "inputs": {
+  "answer": "1b09453fab730f83c6515c867fb636bcb7cc0a26da077ade5a8473357e85942e",
+  "t211-eq-owise-prio250.k": "ffa4e38c7cbd01b179c5f37414f461a48bcc8bd3a5e2490302a4921b05139631"
+ },
+ "kompile": {
+  "command": "kompile --backend haskell t211-eq-owise-prio250.k -o out  (cwd: a copy of the entry's directory)",
+  "exit": 0,
+  "kore.txt": "c0d555501d4acef139728d4d7bf15608a88f652d360b40c99b79e0c7139af4da",
+  "message": null,
+  "release": "K v7.1.337"
+ }
+}

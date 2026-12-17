@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c10803-held-dv-sibling-function-named (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV, the pre-land review's probe p02: c10450 with D named by a total function constant.
+# Control of rule [unwritable-sibling-held-dv-undetermined]'s guards (2) and (3) (keepsStop, heldFree).
+# Its expectation is waived in FLOW.toml (N3 debt): kore.k answers the list writer's ticket.
+module = "C10803-HELD-DV-SIBLING-FUNCTION-NAMED"
+argument = '''
+The text: native/controls/c10450-held-dv-sibling-after-step's (N with INT.Int's sort hook, L with
+LIST.List's, el and mk at LIST.element and LIST.make, go, r : L x N -> S and k : N -> KItem
+constructors with their one-value, injectivity, apartness and no-junk axioms; no symbol hooked
+LIST.unit or LIST.concat; the one rewrite axiom go => R, R = r(mk(0, k(0)), D), D = \dv{SortN{}}("x")),
+plus f : -> N, declared function, functional and total with no hook, its one-value axiom
+\exists Val. Val = f(), and the axiom f() = D. The start is go. kayo kore boundary judges the text
+Inside, and the end below is owed.
+D. "x" decodes to no Int literal, so kk:t405-hook-attribute [ruling.kore] (11) gives D no literal
+sentence. Here a sentence does speak of it: \equals(f(), D) holds at every valuation, so f() and D
+denote one set in every model, and f() denotes exactly one element (its one-value axiom,
+introduction-to-matching-logic.tex:960-964). So D denotes one integer d in every model, which models
+choose freely (f has no equation but this one).
+The successor. mk(0, k(0)) is the empty list, one element e of L in every model
+(kk:t356-list-off-range [ruling.kore] (1)), which no symbol of the text writes. A symbol's
+interpretation is extended to sets pointwise (kk:t30-hooks-strict (1)), and r is one-valued, so R
+denotes exactly {r(e, d)}. The rule has no requires and its right side has a value in every model, so
+by kk:t02-step-successors [ruling.kore] (1) to (3) go's one successor is r(e, d) (the closure admits
+none other).
+The end. The one left side is go, apart from every r-term, so no rule applies at r(e, d), which is
+final (kk:t06-final-configuration). Fin is {r(e, d)}, and R as written denotes it in every model:
+finals [R]. kk:t03-applied-rule-blocks does not bear (R has an element in every model), so the end is
+strict. No constructor term denotes e (L's signature holds no unit symbol) or d (no literal, and f is
+a function), so the representative ruling (KILLERS D5) leaves R as written, as at c10800.
+Not undetermined. c10450's pair needs two models alike in every symbol, D among them, whose finals
+differ; here D is one element in each, and R denotes Fin in both. Rule
+[unwritable-sibling-held-dv-undetermined]'s test (3) (heldFree) refuses D, which a sentence other
+than a rewrite axiom's right side names, and test (2)'s keepsStop refuses r, a sentence applying
+symbols at N (f() = D) bearing in its scan; either keeps the writer's ticket.
+What this control tells. kore.k answers the writer's ticket unsupported:list-unwritten: sound, it
+claims nothing, but less than the owed finals [R] (waived, N3 debt: keptBy's owise, the sibling D
+not found one element where the unwritable argument is kept). The mutation
+heldstop-guards-both-dropped answers undetermined, a false claim, killed by value.
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0"))), \dv{SortN{}}("x"))''']

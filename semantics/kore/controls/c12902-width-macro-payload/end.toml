@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12902-width-macro-payload (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand (lane THEORY4; the ruling ATTRFORM-2, extended on 2026-12-15 to macro, macro-rec, alias-rec
+# and alias'Kywd', at the whole-list attribute tests); it has no catalogue entry.
+module = "MAIN"
+argument = '''
+The text (a bare :N is a line of c12902-width-macro-payload.kore) is
+native/controls/c11470-width-injective-payload-twin's with c carrying macro{}("x") (:8) beside
+constructor{}() and functional{}(); every other sentence and the start go are the same.
+The attribute. K's macro attribute is the mark macro{}() (kk:t400-ctor-functional [ruling.kore] (3);
+texts/t166-macro/kore.txt). By the ruling ATTRFORM-2, extended to macro, macro-rec, alias-rec and
+alias'Kywd', each is exact at its nullary form and every other form states nothing (ATTR-UNREAD), so
+macro{}("x") states nothing and the text states c11470's theory.
+The end is then c11470's, by its argument (native/controls/c9306-r13det-width's): W has no width, the
+hook supplies no operation at Int2MInt{W}(5), and with Int2MInt{W}(5) = {u, v} one model steps go only to
+c(u) and another only to c(v), each final, while every list without \next, \rewrites or \mu denotes one
+set in both: undetermined (kk:t423-unstated-fact-conditional-end (7)).
+What this control kills.
+  - Mutation macro-alias-attr-inert-unread (the whole-list tests read macro{}("x") as an attribute they
+    do not know): the width guard fails at c, and the mutant answers a ticket here against undetermined
+    at c11470 (same_theory in FLOW.toml, same_kind), and a ticket against an owed end that is no ticket.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

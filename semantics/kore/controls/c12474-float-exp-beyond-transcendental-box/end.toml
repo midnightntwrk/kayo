@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12474-float-exp-beyond-transcendental-box
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15, the amended HOSTCLAIM: outside the
+# contract's boxes kore.k gives a ticket or a residual).
+module = "C12474-FLOAT-EXP-BEYOND-TRANSCENDENTAL-BOX"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and exp at (F) : F declared with
+hook{}("FLOAT.exp"), function and total, as K's text declares expFloat. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is exp(1.0p1100x11).
+The operand. 1.0p1100x11 is a literal of the format of precision 1100 and 11 exponent bits
+(kk:t90-float-literal-forms (2)); 1 is a datum of it (kk:t141-float-thin-formats (2)), finite and
+nonzero.
+The value. exp(1) = e is irrational, so it is the value of no datum, and the point is
+kk:t725-float-exp-sin-cos-atan's rounding. Its (8) decides the rounding at binary64 alone; at any other
+format the point is not ruled, so no reading fixes which datum, if any, exp(1.0p1100x11) is: no finals
+list and no open set is argued (the registry's decided nearest-even is t725 (8)'s at binary64). The
+expected answer is kore.k's refusal under the ticket that covers the unread point,
+unsupported:float-point-unread (SCHEMA.md, the `unsupported` end: a construct kore.k does not cover,
+distinct from a no-meaning answer).
+What kore.k answers. Rule t725-nonzero-rounding-unread: unsupported:float-point-unread, with no host
+call. That is also what docs/FLOAT-CONTRACT.md requires of a reader here: section 2 puts FLOAT.exp in
+the transcendental box P <= 1024, and P = 1100 is outside it, where the host answers HostRefused (a
+halt, no value). A reader that asked the host at every format would halt here; kore.k answers a ticket.
+What this control tells. A reader that takes the host's transcendental values at a format past the
+transcendental box halts or claims a value the contract does not give; kore.k's ticket claims nothing.
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

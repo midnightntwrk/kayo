@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c12404-attr-form-domain-values-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, blind round 2's D2-02, T3, at the cycle reader); it has no
+# catalogue entry.
+module = "C12404-ATTR-FORM-DOMAIN-VALUES-PAYLOAD"
+argument = '''
+The text (a bare :N is a line of c12404-attr-form-domain-values-payload.kore) is
+native/controls/c2091-nonground-t711-occurs-inj's with SortB carrying hasDomainValues{}("x") (:5);
+every other sentence and the start check(Y, c(inj{A,B}(Y))) are the same.
+The attribute. kk:t440-hookless-token-dv [ruling.kore] (3) keys its sentences on "a sort declaration
+that carries hasDomainValues{}() and no hook{}()", and kk:t396-ctor-attribute-alone (13) counts a
+sort's domain values among its generators where the sort has them; the ruling of 2026-12-15 (B1M,
+extended to hasDomainValues) makes hasDomainValues{}() the declared form. hasDomainValues{}("x") is an
+attribute no entry gives a meaning: it states nothing, B is a plain sort with no domain values, and the
+text states c2091's theory.
+The end is then c2091's, by its argument: open on kk:t396-ctor-attribute-alone,
+kk:t710-ctor-terms-finite and kk:t711-ctor-cycle-through-inj, and under their decided defaults
+(constructors-unless-equated, generated, injection-inclusion) no element of A is c(inj{A,B}(y)) of
+itself, r1 never applies, and the finals are {other}.
+What this control kills.
+  - Mutation attr-form-domain-values-by-name (hasDomainValues read by its head's name in any form, as
+    before ATTR2): B is read as a sort with domain values (cycUnhooked false), so the cycle through the
+    injection is left possible, as at native/controls/c2184-nonground-t711-inj-hooked-sort, and the
+    mutant answers c2184's two-final conditioned list where c2091, a text of the same theory, answers
+    {other}: killed by determinacy (same_theory pair in FLOW.toml, relation reprint). Against the default
+    end the list is accepted by meaning (its found branch's condition holds in no model of the defaults),
+    so this is no value kill; the reviewer's token-sort probe (tok-payload, a false value) cannot be a
+    control while its no-attribute twin answers a ticket at an Inside text (N3 debt, reported by ATTR2).
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite", "kk:t711-ctor-cycle-through-inj"]
+
+[default_end]
+finals = ['Lblother{}()']
+defaults = { constructor-cycle-through-injection = "injection-inclusion", constructor-terms-finite = "generated", constructor-attribute-meaning = "constructors-unless-equated" }

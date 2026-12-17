@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c10854-conjread-bare-conjunction (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10), with ruling A2 on INSIDE403):
+# OWEDDIAG's g1-conj-same with the \implies(\top, ..) wrapper dropped, the spelling OWEDFIX's UNITS
+# gives g1's sentence. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10854-CONJREAD-BARE-CONJUNCTION"
+argument = '''
+The text: c10850-conjread-conjunction-premise's sorts, constructors and total function f, with two
+sentences stating f: the axiom \and(\equals(f(a), b), \equals(f(b), a)) and \implies(\top,
+\equals(f(c), c)).
+The first axiom holds in a model exactly where its pattern denotes the whole carrier at every
+valuation, and \and denotes the intersection (introduction-to-matching-logic.tex:732-736), which is
+the whole carrier exactly where each operand is: so it states f(a) = b and f(b) = a (tex:880-885).
+It is no equation axiom of f (kk:t12-eq-priority-owise [ruling.kore] keys one on \implies(P,
+\equals(f(..), Q)); a bare \equals is none), so it is a sentence of the theory as written (t12's 3rd
+bullet), with no number; the second sentence is f's equation axiom at c, which no restriction
+reaches. It is g1-conj-same's theory: \implies(\top, Q) denotes Q (the ruling A2 on
+INSIDE403).
+No rewrite axiom: the start f(a) denotes b's element in every model, and the representative is the
+constructor term b (kk:t06-final-configuration). The end is {b}.
+Before CONJREAD kore.k read no bare \and of two equations and answered unsupported:eq-off-form here.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

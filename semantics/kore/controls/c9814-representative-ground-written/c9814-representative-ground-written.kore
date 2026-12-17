@@ -1,0 +1,8 @@
+[]
+module REP-GROUND
+  sort SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lblc{}() : SortS{} []
+  symbol Lblg{}(SortS{}) : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lblg{}(Lblc{}()), Lble{}()) []
+endmodule []

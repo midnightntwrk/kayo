@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12887-priority-on-and-not-bottom-left (lane
+# VALID2; blind round 3, decls+validate, B3DV-01; the rulings PRIO-OFF-FORM and its reading on
+# B3DV-01: only t02's own \and(P, \top) unit is allowed). A meet's operand read as \top but not
+# written \top: main b5b4961a's guard took any operand read as \top for t02's unit. Kills MUTATIONS
+# priority-off-form-dropped-operand-read (measured, value). Written by hand; no kore-k.toml: the
+# gate reads this file.
+module = "M"
+argument = '''
+The text. c12880-priority-on-implies-top-left's signature and sentences (its end.toml states them),
+with the axiom of priority{}("40") written \rewrites(\and{S}(go, \not{S}(\bottom{S}())), c(3)) and
+go => c(5) at priority{}("45"). The start is go.
+The plain meaning. \not(\bottom) is the carrier, the unit of intersection
+(kk:t745-propositional-connectives-quantifiers), so the left side denotes [go] and the axiom states
+the rewrite of go to c(3).
+The number. t02's form writes its unit as \top (kk:t02-step-successors [statement], kore.txt:111-
+135). \not(\bottom) reads as \top through a law of UNITS (canonNot), so the left side, less no
+written \top, reads as go and is not written so: by the ruling on B3DV-01 it is off form
+(FORM-BEFORE-IDEM, amended). The axiom is a rewrite with no rank beside go => c(5) at 45, and the
+ruling PRIO-OFF-FORM answers the text with the ticket unsupported:priority-off-form, never a value. (Main
+b5b4961a's guard read any spine operand read as \top as t02's unit and took the number: {c(3)}.)
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

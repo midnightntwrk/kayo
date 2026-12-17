@@ -1,0 +1,15 @@
+// 76: Refusal — silently ignoring an `affine struct` without calling `discard(x)` (`affine-unconsumed`).
+
+affine struct Hit {
+    target: U64,
+    dmg: U64,
+}
+
+fn drop_hit(h: Hit) -> U64 {
+    let d = h.dmg;
+    d
+}
+
+test refuse_affine_unconsumed {
+    drop_hit(new Hit { target: 1, dmg: 25 })
+}

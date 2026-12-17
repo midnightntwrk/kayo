@@ -1,0 +1,24 @@
+# The end kore.k must give the control c9666-overload-axiom-and-top-commuted-function-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLORIENT, round 2; the ruling of 2026-12-14 "The overload axiom's orientation is not
+# semantic"); it has no catalogue entry. kore-k.toml is written beside it from this file.
+module = "C9666-OVERLOAD-AXIOM-AND-TOP-COMMUTED-FUNCTION-VALUE"
+argument = '''
+The text (a bare :N is a line of c9666-overload-axiom-and-top-commuted-function-value.kore):
+native/controls/c4510-c1810end-t330-written-overload-decides's text with its overload axiom (:23) written
+\and{R}(\equals(capN(K0), capGas(inj{N,Gas}(K0))), \top{R}()): its two operands commuted and the equality
+conjoined with \top, its attribute symbol-overload{}(LblcapGas{}(), LblcapN{}()) unchanged. Every other sentence
+and the start capGas(inj(z)) are c4510's.
+\top{R} denotes the whole carrier, so \and{R}(φ, \top{R}()) holds exactly where φ does (READAND, the
+ruling (iii) of 2026-12-02), and \equals{S, R}(A, B) holds at a valuation exactly where A and B denote one set
+(kk:t746-definedness-equality-membership), which is symmetric in A and B: :23 holds in exactly the models c4510's
+overload axiom does, so the two texts have the same models, c4510's model M among them. The attribute, not the
+operand order, names capGas the general member and capN the more specific one (kk:t407-overload-uncovered
+[ruling.kore] (2); the ruling of 2026-12-14). So c4510's argument gives the end unchanged: capN(z) is inf's set by
+capN's equation (:24), the written equality at K0 = z makes capGas(inj(z)) that same set, and no rewrite axiom
+applies: the finals inf, the value capN's equation gives, as c4510's end records. The two texts give one answer,
+and one answer kind.
+'''
+
+[[end]]
+finals = ["Lblinf{}()"]

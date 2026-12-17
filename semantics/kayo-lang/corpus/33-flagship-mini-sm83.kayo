@@ -1,0 +1,97 @@
+// 33 (Flagship): Foldiboy-style mini-SM83 with `tapes` spread, `bits!` codec, `ZkSm83` refinement,
+// and a 2-trace differential `query` verifying final register equivalence while comparing cycle cost!
+enum Op {
+    Nop,
+    Ld { dst: U8, src: U8 },
+    Add { src: U8 },
+}
+
+enum CpuEvent {
+    Tick { cycles: U64 },
+}
+
+mapping sm83_op : U8 <-> Op {
+    0                        <-> Op::Nop,
+    bits![1:2, dst:3, src:3] <-> Op::Ld { dst, src },
+    bits![2:2, 0:3, src:3]   <-> Op::Add { src },
+}
+
+tapes Sm83Regs {
+    a: U8,
+    b: U8,
+    pc: U16,
+}
+
+fn read_reg(r: U8, a: U8, b: U8) -> U8 {
+    if (r == 0) { a } else { b }
+}
+
+machine Sm83 emits CpuEvent {
+    tapes {
+        ..Sm83Regs,
+        rom: List<U8>,
+    }
+
+    rule exec_step {
+        rom: [raw, rest @ ..] => rest,
+        pc: p => p + 1,
+        a: av => match (sm83_op_decode(raw)?) {
+            Op::Nop => av,
+            Op::Ld { dst: 0, src } => read_reg(src, av, bv),
+            Op::Ld { dst: _, src: _ } => av,
+            Op::Add { src } => U8::wrapping_add(av, read_reg(src, av, bv)),
+        },
+        b: bv => match (sm83_op_decode(raw)?) {
+            Op::Ld { dst: 1, src } => read_reg(src, av, bv),
+            _ => bv,
+        },
+    } where {
+        let op = sm83_op_decode(raw)?;
+        emit CpuEvent::Tick { cycles: match (op) { Op::Nop => 4, Op::Ld { .. } => 4, Op::Add { .. } => 8 } };
+    }
+}
+
+fn proj_sm83(x: U8) -> U8 { x }
+
+// Refined zkVM target: virtualized `Add` runs in 2 cycles instead of 8.
+machine ZkSm83 refines Sm83 via proj_sm83 {
+    override rule exec_step {
+        rom: [raw, rest @ ..] => rest,
+        pc: p => p + 1,
+        a: av => match (sm83_op_decode(raw)?) {
+            Op::Nop => av,
+            Op::Ld { dst: 0, src } => read_reg(src, av, bv),
+            Op::Ld { dst: _, src: _ } => av,
+            Op::Add { src } => U8::wrapping_add(av, read_reg(src, av, bv)),
+        },
+        b: bv => match (sm83_op_decode(raw)?) {
+            Op::Ld { dst: 1, src } => read_reg(src, av, bv),
+            _ => bv,
+        },
+    } where {
+        let op = sm83_op_decode(raw)?;
+        emit CpuEvent::Tick { cycles: match (op) { Op::Nop => 1, Op::Ld { .. } => 2, Op::Add { .. } => 2 } };
+    }
+}
+
+query total_cycles(trace: Trace<Sm83>) -> U64 {
+    List::fold(trace, 0, |acc, step| match (step.event) {
+        Option::Some(CpuEvent::Tick { cycles }) => acc + cycles,
+        _ => acc,
+    })
+}
+
+// Multi-trace differential query: compares base vs zkVM refinement on the same ROM!
+query compare_refinement(base: Trace<Sm83>, zk: Trace<ZkSm83>) -> (Bool, (U64, U64)) {
+    let same_regs = (base.last.tapes.a == zk.last.tapes.a)
+                 && (base.last.tapes.b == zk.last.tapes.b)
+                 && (base.last.tapes.pc == zk.last.tapes.pc);
+    (same_regs, (total_cycles(base), total_cycles(zk)))
+}
+
+test flagship_mini_sm83 {
+    // 0 = Nop, 65 = 0b01_000_001 = Ld { dst: 0, src: 1 }, 129 = 0b10_000_001 = Add { src: 1 }
+    let t_base = Sm83::run({ rom: [0, 65, 129], a: 1, b: 10, pc: 0 });
+    let t_zk   = ZkSm83::run({ rom: [0, 65, 129], a: 1, b: 10, pc: 0 });
+    compare_refinement(t_base, t_zk)
+}

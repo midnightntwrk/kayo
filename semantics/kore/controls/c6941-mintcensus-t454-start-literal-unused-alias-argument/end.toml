@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c6941-mintcensus-t454-start-literal-unused-alias-argument
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane MINTCENSUS, ASTRA REV6-05); it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6941-MINTCENSUS-T454-START-LITERAL-UNUSED-ALIAS-ARGUMENT"
+argument = '''
+The start boot(0p16) expands to go because boot's right side omits its formal (kk:t419-alias-sentence (3)).
+The written start still marks SortM{SortW} with 16, and the index in go's rewrite marks it with 8 (kk:t454-sort-parametric-hook-signature reason (6)).
+SortW names no width. The two suffixes leave gm{SortW}'s signature test unsettled (t454 (4), kk:t427-mint-literal-width (4)).
+If the hook applies at width 8, index 1 selects k(2) from the two elements. If the hook states nothing there, gm has function alone and no equation or one-value axiom (kk:t405-hook-attribute (2), (14)).
+Under kk:t468-rand-uuid-results at rest the latter instance can be empty, or return one item.
+The sole rewrite takes go to exactly the denotation of the residual below. Each such c-term is apart from go by axiom and therefore final. There is no rule for d.
+Applied-blocks excludes go even when there is no successor. The other reading adds go exactly then, a condition on the same residual under all readings of t454 and t468 (Q23, Q64).
+Taking the silent instance empty witnesses the difference, so the strict end depends only on kk:t03-applied-rule-blocks.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortW{}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

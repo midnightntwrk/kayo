@@ -1,0 +1,17 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01; rule
+# [premise-in-element-second]). c11700's text with the premise written \in(s(Y), X0).
+# Killer of MUTATIONS premise-in-element-second-unbound (by determinacy against c11700).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+c11700's text with its one premise conjunct written \in(s(Y), X0) for \in(X0, s(Y)). \in(P, Q) is
+\ceil(\and(P, Q)) (kk:t746-definedness-equality-membership (1)) and \and is commutative, so the two
+conjuncts denote one set at every valuation, and \in operand order is a same-theory relation
+(DECISIONS 2026-12-14, R15TL-04's ruling, F2). c11700's argument then gives the end: at
+X0 = s(s(s(a))) and Y = s(s(a)) the premise holds, the one equation applies (kk:t11-eq-applies), and
+f(s(s(s(a)))) = one in every model. The end is {one}. Before PREMBIND the swapped conjunct bound
+nothing and the run answered unsupported:unbound-var.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

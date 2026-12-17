@@ -1,0 +1,31 @@
+# The end the native kore.k must give the control c9468-ranked-equation-conclusion-wrapped-fact-first (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+The text: constants a, b, c and the unary w, each with constructor{}(), functional{}() and injective{}(), and f,
+a function. Three sentences of f, in this order: p, \implies(\top, \and(\equals(f(X), b))), the equality under a
+conjunction of one operand, with priority{}("10"); e, the equation axiom f(X) = b with priority{}("10"); o, the
+equation axiom f(X) = c with owise{}(). The start is w(f(a)).
+The sentences. kk:t12-eq-priority-owise [ruling.kore] keys an equation axiom on its written form,
+\implies(P, \equals(f(..), Q)) (2nd bullet), so e and o are f's equation axioms and p is none: p is a sentence of the
+theory as written (3rd bullet), and its priority attribute ranks no equation. A conjunction of one operand denotes
+what its operand does, so p states f(x) = b at every x. e has number 10 and o, owise, the number past every other;
+o is restricted to where no equation of a smaller number applies (t12's priority restriction). e applies at every x,
+so o states nothing.
+The model. The carrier of S is the terms over a, b, c and w, each constant and each w-term itself (kk:t400-ctor-
+functional; kk:t396-ctor-attribute-alone, no two constructor terms share an element), f(x) = b at every x. p, e and
+the restricted o hold: the theory has a model, and in every model f(a) is b. So the start w(f(a)) denotes w(b), to
+which no rule applies (there is none), and it is the one final (kk:t06-final-configuration). The end is {w(b)}.
+The order of the sentences. axiomsOnce (kore.k section 4) keeps one sentence of those that are one another renamed
+with the operands of a conjunction or disjunction reordered. p and e differ in a conjunction's arity, one operand
+against none, and are two sentences of two read kinds, a stated fact and a ranked equation; neither is dropped,
+in either order. c9469 is this text with e written first, and its end is the same. A reader that unwrapped p's
+conjunction before comparing would read p and e as one sentence and keep p, the first written, so e's rank and the
+restriction of o would go with it: o would apply at a, against p, and the answer would be a no model, false here
+(MUTATIONS axiom-key-unwraps-singleton).
+'''
+
+[[end]]
+finals = ['w{}(b{}())']

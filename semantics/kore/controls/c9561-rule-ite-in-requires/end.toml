@@ -1,0 +1,33 @@
+# The end kore.k must give the control c9561-rule-ite-in-requires (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A rewrite whose requires is an #if: the KEQUAL.ite symbol at its instance Bool inside kompile's rewrite
+requires form \and(left side, \equals{Bool, Top}(#if .. #fi, true)) (#if in a rewrite's requires stands
+in 9 KEVM 5dd05ea rules). Cut to <generatedTop> and <k> holding a Cmd.
+The text: Int and Bool by their hooks; the parametric ite symbol with hook{}("KEQUAL.ite"); <Int and
+>Int by INT.lt and INT.gt; the cells <generatedTop> and <k>; the Cmd constructors step and done : Int
+-> Cmd; the one rewrite axiom r: <k>(step(X)) => <k>(done(X)) requires
+#if X <Int 0 #then X >Int -10 #else X >Int 0 #fi. The start is <generatedTop>(<k>(step(-5))), ground.
+The requires. At X = -5, -5 <Int 0 is true, so the #if is its then branch (kk:t195-ite-other-sort,
+at the instance Bool), -5 >Int -10, which is true (INT.gt). The requires holds, so r
+applies (kk:t02-step-successors): the one successor is <generatedTop>(<k>(done(-5))). No left side
+holds done, so it is final (kk:t06-final-configuration). The end: that one final.
+What this control tells. The else branch, -5 >Int 0, is false: a reader that swapped the branches gives
+no step and the end the start; one that did not evaluate an #if in a requires answers a ticket.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): the cells and the
+Cmd constructor the rule writes carry constructor{}(), functional{}() and injective{}() and no written
+one-value sentence, and each of kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's
+functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes the successor one
+element, while with all three absent it may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others
+absent: the strict end is open on the three, and the final above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals =["Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbldone{}(\\dv{SortInt{}}(\"-5\"))))"]

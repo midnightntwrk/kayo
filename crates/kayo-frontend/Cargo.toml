@@ -1,0 +1,33 @@
+[package]
+name = "kayo-frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "K-to-KORE compiler frontend with hybrid-DFA lexing, Earley/LR parsing, and incremental rule patching"
+
+[features]
+default = []
+embedded-k-prelude = ["dep:kayo-k-prelude"]
+
+[dependencies]
+blake3 = { workspace = true }
+kayo-bundle = { workspace = true }
+kayo-hooks = { workspace = true }
+kayo-k-prelude = { workspace = true, optional = true }
+kayo-kore = { workspace = true }
+regex-automata = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+smallvec = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { workspace = true }
+
+[dev-dependencies]
+kayo-k-prelude = { workspace = true }
+
+[lints]
+workspace = true

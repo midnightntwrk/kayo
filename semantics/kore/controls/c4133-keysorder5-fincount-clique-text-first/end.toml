@@ -1,0 +1,46 @@
+# The end the native kore.k must give the control c4133-keysorder5-fincount-clique-text-first
+# (README.md, "Controls"; KEYSORDER5, the ruling of 2026-12-01: FINCOUNT's count exact,
+# order-free): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C4133-KEYSORDER5-FINCOUNT-CLIQUE-TEXT-FIRST"
+argument = '''
+The text: c4132-keysorder5-fincount-exact-clique's, with the six symbols declared in the order x, y,
+z, px, py, pz. A sort B declared with hook{}("BOOL.Bool"); six symbols of no argument and result B,
+each carrying constructor{}(); a sort P with go, carrying constructor{}(). The written sentences:
+each of the six denotes exactly one element (\exists{R}(Val, \equals(Val, h())),
+introduction-to-matching-logic.tex:960-964); each heads an equation h() = h(), true at every
+element; and six apart sentences \not(\and(x, y)), \not(\and(y, z)), \not(\and(x, z)),
+\not(\and(x, px)), \not(\and(y, py)), \not(\and(z, pz)). The start is go.
+The carrier. kk:t405-hook-attribute's D (settled): B is the two values true and false, and no other.
+No model. x, y and z each denote one element of B, pairwise different by the written apart
+sentences: three different elements of a carrier of two, so the theory has no model. Every fact read
+is written. Under kk:t396-ctor-attribute-alone's default constructors-unless-equated, as rule 5 fixes
+it (2026-12-09, Q23), the six carry constructor{}() alone and none is a unit cell or a law
+cell, so the default states them pairwise apart too, beside the written equations h() = h(); that adds
+apartness to a theory that has no model already, and no reading of t396 adds an equation or removes a
+written sentence, so no open point bears. (Rule 5, 2026-12-11, DEEPREVIEW K024 R002-09: before, this
+said the equations h() = h() withhold the default apartness, by the withdrawn left-side criterion.) The end is nomodel("kk:t405-hook-attribute"), as at c2190 and c4132: a
+declaration order changes no sentence, so the two texts have one end.
+What kore.k reaches. Its count at a finite hooked carrier (section 3, finCountNoModel) finds {x, y,
+z}: nomodel("kk:t405-hook-attribute"). Kore.k before KEYSORDER5 grew a set from each head in turn
+over the heads in keys_list's order of the symbol map, an order no entry fixes
+(kk:t451-collection-member-order), not the text's: here it found no three and answered
+unsupported:nomodel-finite-apart, as at c4132 (measured by krust 48414cea98 krun of kore.k at a0f0827c7a and
+answer.ts --expect, KEYSORDER5). Since KEYSORDER5 the count is the largest set of pairwise apart
+heads, found by an exhaustive search over the heads in the text's order, the same for every order.
+This paragraph is of KEYSORDER5, when the equations withheld the default apartness by the old
+criterion; under rule 5 the default states the six pairwise apart, and kore.k computes no such count
+since P3CUT2 (as at c4132).
+'''
+
+[[end]]
+nomodel = ["kk:t405-hook-attribute"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t405-hook-attribute"]
+under = "strict"
+evidence = "argued"

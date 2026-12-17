@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12913-alias-root-class-member (README.md,
+# "Controls"): written by hand (lane THEORY4; blind round 3, theory+match, B3TM-02 and its probe m3;
+# The ruling MACRO-UNREAD of 2026-12-15); it has no catalogue entry.
+module = "C12913-ALIAS-ROOT-CLASS-MEMBER"
+argument = '''
+The text is native/controls/c12912-macro-root-class-member's with alias'Kywd'{}() in place of
+macro{}() on c: c5787's text, c a member of f's root class {f, c}. alias'Kywd'{}() is kompile's
+spelling of K's alias{}() (alias is a keyword of KORE that no identifier spells).
+The attribute. As at c12912: by the ruling MACRO-UNREAD, kk:t166-macro (macros and aliases) is a
+frontend entry and no entry gives alias a reading at kk:t818-kore-anywhere-apart's root classes, so by
+ATTR-UNREAD it states nothing there and the text states c5787's theory (t400's reader's test, which
+names alias{}(), moves nothing: c's one-value sentence is written).
+The end is c5787's: {st(f(b))} under t818's decided congruence-apart; open on t818 in strict mode.
+What this control kills. Mutation macro-alias-root-excluded, as at c12912: the unstated fact's
+ticket where c5787 answers {st(f(b))} (same_theory reprint pair, determinacy) and against the owed
+default end.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart"]
+
+[default_end]
+finals = ['Lblst{}(Lblf{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart" }

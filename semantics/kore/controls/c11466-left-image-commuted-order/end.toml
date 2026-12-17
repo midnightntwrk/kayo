@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c11466-left-image-commuted-order (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, blind round 17's B1M-04, a K-DET pair with
+# c11465-left-image-written-order); it has no catalogue entry. The text is the review's probe
+# p011b-leftimage-anywhere.
+module = "M"
+argument = '''
+The text is c11465-left-image-written-order's with the operands of the one equality commuted (:18):
+inj{A, S}(X) = g(inj{A, S}(X), Y). Every other sentence and the start top(inj{A, S}(a)) are the same.
+\equals is symmetric: in every model, at every valuation, its two operands denote one set in either
+order, so the two sentences hold in the same models and the two texts state one theory. No entry keys
+this sentence on its operand order: g is no function symbol (kk:t12's positional form does not apply)
+and the axiom carries no anywhere{}() attribute (kk:t818's key is not met). So the end is c11465's, by
+its argument: at X = a and Y = q the start top(inj(a)) and r's left side top(g(inj(a), q)) denote one
+element, r applies, and its successor fin is final, written apart from every top-term. The end is {fin},
+read from written sentences alone.
+What this control kills.
+  - Mutation left-image-commuted-unread (the commuted order's left-image record dropped, the written
+    order alone as before): the matcher asks g against inj as two heads, no fact parts or joins them,
+    and the mutant answers unsupported:unstated-fact here against {fin} at c11465, a K-DET pair in FLOW.toml.
+'''
+
+[[end]]
+finals = ['fin{}()']

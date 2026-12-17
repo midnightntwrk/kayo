@@ -1,0 +1,16 @@
+// 16: `extern hook` capability + pure `law` (`forall` + `==>`) called as a Bool predicate with `assert`.
+extern hook Crypto {
+    fn hash(x: U64) -> U64;
+    law deterministic: forall x: U64. hash(x) == hash(x);
+}
+
+fn doubled_hash(x: U64) -> U64 {
+    Crypto::hash(x) + Crypto::hash(x)
+}
+
+law doubled_hash_even:
+    forall x: U64. (x > 0 ==> (doubled_hash(x) % 2) == 0) && ((x == 0) ==> false);
+
+test extern_hook_and_law with { Crypto::hash(7) => 4242 } {
+    assert(doubled_hash_even(7))
+}

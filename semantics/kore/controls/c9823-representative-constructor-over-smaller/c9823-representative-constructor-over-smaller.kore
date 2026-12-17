@@ -1,0 +1,8 @@
+[]
+module REP-CTOR-FIRST
+  sort SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lblb{}() : SortS{} [constructor{}()]
+  symbol Lblh{}(SortS{}) : SortS{} [constructor{}()]
+  axiom{R} \equals{SortS{}, R} (Lble{}(), Lblh{}(Lblb{}())) []
+endmodule []

@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c12725-owise-on-union-copy-left (lane THEORY3;
+# The ruling PRIO-OFF-FORM, 2026-12-15). c12722-priority-on-union-copy-left's text with the off-form
+# rule's mark owise{}() in place of priority{}("40"). Kills MUTATIONS
+# priority-off-form-owise-mark-unread. Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12722-priority-on-union-copy-left's (its end.toml states it), with the axiom
+\rewrites(\or(go, go), c(plus(1, 2))) marked owise{}() and no priority attribute. The start is go.
+The plain meaning, as at c12722: the rewrite of go to c(3).
+The number. owise{}() gives a written rule the number 200 (kk:t02-step-successors (1);
+kk:t04-rule-priority-owise), a convention keyed, by the ruling FORM-BEFORE-IDEM, amended, on t02's
+written form; a left side written as a union of two copies is not that form (c12722). So the axiom is
+a rewrite of go with no number, and no entry orders it against go => c(5) at 45: under 200 go would
+step to c(5) alone, under no restriction to both. The ruling PRIO-OFF-FORM answers the text as a
+whole with the ticket unsupported:priority-off-form, never a value.
+A reader that took owise's 200 would give {c(5)}.
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

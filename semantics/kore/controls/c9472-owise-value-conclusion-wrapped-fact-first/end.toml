@@ -1,0 +1,46 @@
+# The end the native kore.k must give the control c9472-owise-value-conclusion-wrapped-fact-first (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+The text: constants a, b, c and the unary w, each with constructor{}(), functional{}() and injective{}(), and f,
+a function. Three sentences of f, in this order: e1, the equation axiom f(a) = a, with no attribute; p,
+\implies(\top, \and(\equals(f(X), b))), the equality under a conjunction of one operand, with owise{}(); e2, the
+equation axiom f(X) = b with owise{}(). The start is w(f(a)).
+The sentences. kk:t12-eq-priority-owise [ruling.kore] keys an equation axiom on its written form,
+\implies(P, \equals(f(..), Q)) (2nd bullet): e1 and e2 are f's equation axioms, and p is none. p is a sentence of the
+theory as written (3rd bullet): its owise attribute restricts no equation and is restricted by none, and a
+conjunction of one operand denotes what its operand does, so p states f(x) = b at every x, a among them.
+No model. e1 has no sibling of a smaller number and applies at a: f(a) = a. p states f(a) = b. a and b are two
+constructor terms, apart (kk:t396-ctor-attribute-alone) and each one element (kk:t400-ctor-functional), so no model
+makes f(a) both. The text has no model, and the run reaches f(a) at the start: the end is no model, by the entry
+that states written value facts at one application that no set satisfies, an applying equation against an
+applying written sentence that is no equation axiom (kk:t836-written-facts-no-denotation, its clause (e)).
+The order of the sentences. axiomsOnce (kore.k section 4) keeps one sentence of those that are one another renamed
+with the operands of a conjunction or disjunction reordered. p and e2 differ in a conjunction's arity and are two
+read kinds, a stated fact and an equation; neither is dropped, in either order. c9473 is this text with e2 written
+before p, and its end is the same. A reader that read p and e2 as one sentence would keep the first written: here
+p, the no model; with e2 first it would drop p and answer {w(a)}, two answers for one theory.
+The ids (lane EVALCOST, review r19 blind round 3 EVAL-J-1, 2026-12-15). No written sentence makes a and b
+apart: the apartness the no model uses is kk:t396-ctor-attribute-alone's, and every reading of t396 states it
+(its (4): a and b carry constructor{}(); under constructors-unless-equated the facts are withheld only at a symbol
+heading the left side of a no-claim equation, and f heads e1, p and e2; under stated-laws-only the sentences pair
+f, which carries no constructor{}(), with a and with b, so they speak of no pair of constructors; under
+no-confusion and constructors-for-sort a is apart from b whatever sentences stand). t836's naming line names
+beside it an entry whose convention supplies the apartness the no model uses, as t396 (its no confusion), in the
+end where every reading states that fact (KCore with the reviewer, 2026-12-05); every route to the end needs it
+(KCore's RANK rule, c5300's argument). So the end is nomodel{t396, t836}, the strict end and the default end
+alike; it named t836 alone before.
+'''
+
+[[end]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

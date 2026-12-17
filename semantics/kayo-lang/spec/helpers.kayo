@@ -1,0 +1,437 @@
+// Shared AST list-flattening utilities, runtime value model (`KVal`), and canonical
+// `kayo-val/1` formatter for the self-hosted `kayo-lang` specification.
+
+import ast::{KProgram};
+
+fn id_list_vec(xs: KIdList) -> List<Str> {
+    match xs {
+        KIdList::Nil => [],
+        KIdList::Single(x) => [x],
+        KIdList::Cons(x, rest) => List::concat([x], id_list_vec(rest)),
+    }
+}
+
+fn type_list_vec(xs: KTypeList) -> List<KType> {
+    match xs {
+        KTypeList::Nil => [],
+        KTypeList::Single(x) => [x],
+        KTypeList::Cons(x, rest) => List::concat([x], type_list_vec(rest)),
+    }
+}
+
+fn field_decl_list_vec(xs: KFieldDeclList) -> List<KFieldDecl> {
+    match xs {
+        KFieldDeclList::Nil => [],
+        KFieldDeclList::Single(x) => [x],
+        KFieldDeclList::Cons(x, rest) => List::concat([x], field_decl_list_vec(rest)),
+    }
+}
+
+fn variant_list_vec(xs: KVariantList) -> List<KVariantDecl> {
+    match xs {
+        KVariantList::Nil => [],
+        KVariantList::Single(x) => [x],
+        KVariantList::Cons(x, rest) => List::concat([x], variant_list_vec(rest)),
+    }
+}
+
+fn param_list_vec(xs: KParamList) -> List<KParam> {
+    match xs {
+        KParamList::Nil => [],
+        KParamList::Single(x) => [x],
+        KParamList::Cons(x, rest) => List::concat([x], param_list_vec(rest)),
+    }
+}
+
+fn tape_decl_list_vec(xs: KTapeDeclList) -> List<KTapeDecl> {
+    match xs {
+        KTapeDeclList::Nil => [],
+        KTapeDeclList::Single(x) => [x],
+        KTapeDeclList::Cons(x, rest) => List::concat([x], tape_decl_list_vec(rest)),
+    }
+}
+
+fn tape_diff_list_vec(xs: KTapeDiffList) -> List<KTapeDiff> {
+    match xs {
+        KTapeDiffList::Nil => [],
+        KTapeDiffList::Single(x) => [x],
+        KTapeDiffList::Cons(x, rest) => List::concat([x], tape_diff_list_vec(rest)),
+    }
+}
+
+fn tape_or_init_list_vec(xs: KTapeOrInitList) -> List<KTapeOrInit> {
+    match xs {
+        KTapeOrInitList::Nil => [],
+        KTapeOrInitList::Single(x) => [x],
+        KTapeOrInitList::Cons(x, rest) => List::concat([x], tape_or_init_list_vec(rest)),
+    }
+}
+
+fn mapping_arm_list_vec(xs: KMappingArmList) -> List<KMappingArm> {
+    match xs {
+        KMappingArmList::Nil => [],
+        KMappingArmList::Single(x) => [x],
+        KMappingArmList::Cons(x, rest) => List::concat([x], mapping_arm_list_vec(rest)),
+    }
+}
+
+fn token_decl_list_vec(xs: KTokenDeclList) -> List<KTokenDecl> {
+    match xs {
+        KTokenDeclList::Nil => [],
+        KTokenDeclList::Single(x) => [x],
+        KTokenDeclList::Cons(x, rest) => List::concat([x], token_decl_list_vec(rest)),
+    }
+}
+
+fn qual_ctor_list_vec(xs: KQualCtorList) -> List<KQualCtor> {
+    match xs {
+        KQualCtorList::Nil => [],
+        KQualCtorList::Single(x) => [x],
+        KQualCtorList::Cons(x, rest) => List::concat([x], qual_ctor_list_vec(rest)),
+    }
+}
+
+fn hook_bind_list_vec(xs: KHookBindList) -> List<KHookBind> {
+    match xs {
+        KHookBindList::Nil => [],
+        KHookBindList::Single(x) => [x],
+        KHookBindList::Cons(x, rest) => List::concat([x], hook_bind_list_vec(rest)),
+    }
+}
+
+fn pat_list_vec(xs: KPatList) -> List<KPat> {
+    match xs {
+        KPatList::Nil => [],
+        KPatList::Single(x) => [x],
+        KPatList::Cons(x, rest) => List::concat([x], pat_list_vec(rest)),
+    }
+}
+
+fn list_pat_elem_list_vec(xs: KListPatElemList) -> List<KListPatElem> {
+    match xs {
+        KListPatElemList::Nil => [],
+        KListPatElemList::Single(x) => [x],
+        KListPatElemList::Cons(x, rest) => List::concat([x], list_pat_elem_list_vec(rest)),
+    }
+}
+
+fn field_pat_list_unpack(xs: KFieldPatList) -> (List<KFieldPat>, Bool) {
+    match xs {
+        KFieldPatList::Nil => ([], false),
+        KFieldPatList::Rest => ([], true),
+        KFieldPatList::Single(x) => ([x], false),
+        KFieldPatList::Cons(x, rest) => match field_pat_list_unpack(rest) {
+            (ys, has_rest) => (List::concat([x], ys), has_rest),
+        },
+    }
+}
+
+fn bit_field_list_vec(xs: KBitFieldList) -> List<KBitField> {
+    match xs {
+        KBitFieldList::Nil => [],
+        KBitFieldList::Single(x) => [x],
+        KBitFieldList::Cons(x, rest) => List::concat([x], bit_field_list_vec(rest)),
+    }
+}
+
+fn field_init_list_vec(xs: KFieldInitList) -> List<KFieldInit> {
+    match xs {
+        KFieldInitList::Nil => [],
+        KFieldInitList::Single(x) => [x],
+        KFieldInitList::Cons(x, rest) => List::concat([x], field_init_list_vec(rest)),
+    }
+}
+
+fn list_elem_list_vec(xs: KListElemList) -> List<KListElem> {
+    match xs {
+        KListElemList::Nil => [],
+        KListElemList::Single(x) => [x],
+        KListElemList::Cons(x, rest) => List::concat([x], list_elem_list_vec(rest)),
+    }
+}
+
+fn expr_list_vec(xs: KExprList) -> List<KExpr> {
+    match xs {
+        KExprList::Nil => [],
+        KExprList::Single(x) => [x],
+        KExprList::Cons(x, rest) => List::concat([x], expr_list_vec(rest)),
+    }
+}
+
+fn match_arm_list_vec(xs: KMatchArmList) -> List<KMatchArm> {
+    match xs {
+        KMatchArmList::Nil => [],
+        KMatchArmList::Single(x) => [x],
+        KMatchArmList::Cons(x, rest) => List::concat([x], match_arm_list_vec(rest)),
+    }
+}
+
+fn handle_arm_list_vec(xs: KHandleArmList) -> List<KHandleArm> {
+    match xs {
+        KHandleArmList::Nil => [],
+        KHandleArmList::Single(x) => [x],
+        KHandleArmList::Cons(x, rest) => List::concat([x], handle_arm_list_vec(rest)),
+    }
+}
+
+fn list_contains_str(xs: List<Str>, target: Str) -> Bool {
+    match xs {
+        [] => false,
+        [h, t @ ..] => if h == target { true } else { list_contains_str(t, target) },
+    }
+}
+
+fn expr_to_pat(e: KExpr) -> KPat {
+    match e {
+        KExpr::Var(x) => KPat::Var(x),
+        KExpr::IntLit(n) => KPat::IntLit(n),
+        KExpr::HexLit(s) => KPat::HexLit(s),
+        KExpr::BoolTrue => KPat::BoolTrue,
+        KExpr::BoolFalse => KPat::BoolFalse,
+        KExpr::StrLit(s) => KPat::StrLit(s),
+        KExpr::Unit => KPat::Unit,
+        KExpr::QualPath(en, vn) => KPat::CtorUnit(en, vn),
+        KExpr::QualCall(en, vn, args) => KPat::CtorTuple(en, vn, exprs_to_pat_list(args)),
+        KExpr::QualStruct(en, vn, fs) => KPat::CtorStruct(en, vn, inits_to_field_pat_list(fs)),
+        KExpr::Tuple(a, rest) => KPat::Tuple(expr_to_pat(a), exprs_to_pat_list(rest)),
+        KExpr::List(es) => KPat::List(list_elems_to_pat_list(es)),
+        _ => KPat::Wild,
+    }
+}
+
+fn exprs_to_pat_list(xs: KExprList) -> KPatList {
+    match xs {
+        KExprList::Nil => KPatList::Nil,
+        KExprList::Single(e) => KPatList::Single(expr_to_pat(e)),
+        KExprList::Cons(e, rest) => KPatList::Cons(expr_to_pat(e), exprs_to_pat_list(rest)),
+    }
+}
+
+fn list_elems_to_pat_list(xs: KListElemList) -> KListPatElemList {
+    match xs {
+        KListElemList::Nil => KListPatElemList::Nil,
+        KListElemList::Single(el) => KListPatElemList::Single(list_elem_to_pat(el)),
+        KListElemList::Cons(el, rest) => KListPatElemList::Cons(list_elem_to_pat(el), list_elems_to_pat_list(rest)),
+    }
+}
+
+fn list_elem_to_pat(el: KListElem) -> KListPatElem {
+    match el {
+        KListElem::Expr(e) => KListPatElem::Elem(expr_to_pat(e)),
+        KListElem::Spread(r) => KListPatElem::RestBind(r),
+    }
+}
+
+fn inits_to_field_pat_list(xs: KFieldInitList) -> KFieldPatList {
+    match xs {
+        KFieldInitList::Nil => KFieldPatList::Nil,
+        KFieldInitList::Single(fi) => match fi {
+            KFieldInit::Shorthand(n) => KFieldPatList::Single(KFieldPat::Shorthand(n)),
+            KFieldInit::Init(n, e) => KFieldPatList::Single(KFieldPat::Field(n, expr_to_pat(e))),
+            KFieldInit::Spread(_) => KFieldPatList::Rest,
+        },
+        KFieldInitList::Cons(fi, rest) => match fi {
+            KFieldInit::Shorthand(n) => KFieldPatList::Cons(KFieldPat::Shorthand(n), inits_to_field_pat_list(rest)),
+            KFieldInit::Init(n, e) => KFieldPatList::Cons(KFieldPat::Field(n, expr_to_pat(e)), inits_to_field_pat_list(rest)),
+            KFieldInit::Spread(_) => KFieldPatList::Rest,
+        },
+    }
+}
+
+fn tape_or_inits_to_diffs(xs: List<KTapeOrInit>) -> List<KTapeDiff> {
+    match xs {
+        [] => [],
+        [h, t @ ..] => {
+            let d = match h {
+                KTapeOrInit::ReadOrInit(n, e) => KTapeDiff::Read(n, expr_to_pat(e)),
+                KTapeOrInit::ReadWild(n) => KTapeDiff::Read(n, KPat::Wild),
+                KTapeOrInit::WriteExpr(n, lhs, rhs) => KTapeDiff::Write(n, expr_to_pat(lhs), rhs),
+                KTapeOrInit::WriteWild(n, rhs) => KTapeDiff::Write(n, KPat::Wild, rhs),
+            };
+            List::concat([d], tape_or_inits_to_diffs(t))
+        },
+    }
+}
+
+fn tape_or_inits_to_field_inits(xs: List<KTapeOrInit>) -> List<KFieldInit> {
+    match xs {
+        [] => [],
+        [h, t @ ..] => {
+            let fi = match h {
+                KTapeOrInit::ReadOrInit(n, e) => KFieldInit::Init(n, e),
+                _ => KFieldInit::Shorthand("_"),
+            };
+            List::concat([fi], tape_or_inits_to_field_inits(t))
+        },
+    }
+}
+
+fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
+    match rb {
+        KRuleBody::Plain(ds) => tape_diff_list_vec(ds),
+        KRuleBody::TransTuple(_, _, _, ds) => tape_diff_list_vec(ds),
+        KRuleBody::TransIf(_, _, _, _, ds) => tape_diff_list_vec(ds),
+        KRuleBody::TransBrace(_, _, first, tail) => match tail {
+            KRuleSecondBrace::None => tape_or_inits_to_diffs(tape_or_init_list_vec(first)),
+            KRuleSecondBrace::Diffs(ds) => tape_diff_list_vec(ds),
+        },
+    }
+}
+
+fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
+    match rb {
+        KRuleBody::Plain(_) => Option::None,
+        KRuleBody::TransTuple(from, to, args, _) => Option::Some((from, KStateExpr::Tuple(to, args))),
+        KRuleBody::TransIf(from, c, t, f, _) => Option::Some((from, KStateExpr::If(c, t, f))),
+        KRuleBody::TransBrace(from, to, first, tail) => match tail {
+            KRuleSecondBrace::None => Option::Some((from, KStateExpr::Unit(to))),
+            KRuleSecondBrace::Diffs(_) => Option::Some((from, KStateExpr::Struct(to, vec_to_field_init_list(tape_or_inits_to_field_inits(tape_or_init_list_vec(first)))))),
+        },
+    }
+}
+
+fn vec_to_field_init_list(xs: List<KFieldInit>) -> KFieldInitList {
+    match xs {
+        [] => KFieldInitList::Nil,
+        [x] => KFieldInitList::Single(x),
+        [x, rest @ ..] => KFieldInitList::Cons(x, vec_to_field_init_list(rest)),
+    }
+}
+
+// --- Canonical Runtime Value Model (`kayo-val/1`) ---
+
+enum KWidth {
+    U8,
+    U16,
+    U32,
+    U64,
+    I64,
+    U256,
+    Int,
+}
+
+enum KVal {
+    Unit,
+    Bool(Bool),
+    Int(KWidth, Int),
+    U256Val(U256),
+    Str(Str),
+    Bytes(Bytes),
+    NoneVal,
+    SomeVal(KVal),
+    OkVal(KVal),
+    ErrVal(KVal),
+    Tuple(KVal, KVal),
+    List(List<KVal>),
+    Map(Map<KVal, KVal>),
+    Set(Map<KVal, Bool>),
+    Struct(Str, Map<Str, KVal>),
+    Ctor(Str, Str, List<KVal>),
+    CtorStruct(Str, Str, Map<Str, KVal>),
+    Step(Str, Map<Str, KVal>, KVal, KVal),
+    Pool(Str, Int, Map<Int, KVal>),
+    Closure(List<Str>, KExpr, Map<Str, KVal>),
+}
+
+fn join_strs(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [x] => x,
+        [x, rest @ ..] => x ++ sep ++ join_strs(rest, sep),
+    }
+}
+
+fn format_val_list(xs: List<KVal>) -> Str {
+    join_strs(xs |> List::map(|v| format_val(v)), ", ")
+}
+
+fn format_struct_fields(entries: List<(Str, KVal)>) -> Str {
+    join_strs(entries |> List::map(|p| match p { (k, v) => k ++ ": " ++ format_val(v) }), ", ")
+}
+
+fn format_map_entries(entries: List<(KVal, KVal)>) -> Str {
+    join_strs(entries |> List::map(|p| match p { (k, v) => format_val(k) ++ " => " ++ format_val(v) }), ", ")
+}
+
+fn format_set_entries(entries: List<(KVal, Bool)>) -> Str {
+    join_strs(entries |> List::map(|p| match p { (k, _) => format_val(k) }), ", ")
+}
+
+fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
+    if idx >= len {
+        join_strs(acc, ", ")
+    } else {
+        let b = Bytes::get_or(bs, idx, 0);
+        format_bytes_dec(bs, idx + 1, len, List::push(acc, U8::to_str(b)))
+    }
+}
+
+fn escape_canon_str_loop(s: Str, idx: U64, len: U64, acc: Str) -> Str {
+    if idx >= len {
+        acc
+    } else {
+        let piece = match Str::byte_at(s, idx) {
+            Option::Some(92) => "\\\\",
+            Option::Some(34) => "\\\"",
+            Option::Some(10) => "\\n",
+            Option::Some(13) => "\\r",
+            Option::Some(9) => "\\t",
+            _ => Str::slice(s, idx, idx + 1),
+        };
+        escape_canon_str_loop(s, idx + 1, len, acc ++ piece)
+    }
+}
+
+fn format_val(v: KVal) -> Str {
+    match v {
+        KVal::Unit => "unit",
+        KVal::Bool(b) => if b { "bool(true)" } else { "bool(false)" },
+        KVal::Int(_, n) => "int(" ++ Int::to_str(n) ++ ")",
+        KVal::U256Val(u) => "int(" ++ U256::to_str(u) ++ ")",
+        KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, Str::len(s), "") ++ "\")",
+        KVal::Bytes(bs) => "bytes([" ++ format_bytes_dec(bs, 0, Bytes::len(bs), []) ++ "])",
+        KVal::NoneVal => "none",
+        KVal::SomeVal(inner) => "some(" ++ format_val(inner) ++ ")",
+        KVal::OkVal(inner) => "ok(" ++ format_val(inner) ++ ")",
+        KVal::ErrVal(inner) => "err(" ++ format_val(inner) ++ ")",
+        KVal::Tuple(a, b) => "tuple(" ++ format_val(a) ++ ", " ++ format_val(b) ++ ")",
+        KVal::List(xs) => "list([" ++ format_val_list(xs) ++ "])",
+        KVal::Map(m) => "map({" ++ format_map_entries(Map::entries(m)) ++ "})",
+        KVal::Set(s) => "set({" ++ format_set_entries(Map::entries(s)) ++ "})",
+        KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
+        KVal::Ctor(en, vn, args) =>
+            if List::len(args) == 0 {
+                "ctor(" ++ en ++ "::" ++ vn ++ ")"
+            } else {
+                "ctor(" ++ en ++ "::" ++ vn ++ "(" ++ format_val_list(args) ++ "))"
+            },
+        KVal::CtorStruct(en, vn, fs) =>
+            "ctor_struct(" ++ en ++ "::" ++ vn ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
+        KVal::Step(m, tps, st, ev) =>
+            "step(" ++ m ++ ", state=" ++ format_val(st) ++ ", tapes={" ++ format_struct_fields(Map::entries(tps)) ++ "}, event=" ++ format_val(ev) ++ ")",
+        KVal::Pool(m, next_id, items) =>
+            "struct(Pool__" ++ m ++ "{items: map({" ++ format_pool_entries(Map::entries(items)) ++ "}), next_id: int(" ++ Int::to_str(next_id) ++ ")})",
+        KVal::Closure(_, _, _) => "closure",
+    }
+}
+
+fn format_pool_item(v: KVal) -> Str {
+    match v {
+        KVal::List(steps) => match List::reverse(steps) {
+            [KVal::Step(mname, tps, st, _), ..] => match st {
+                KVal::Unit => "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(Map::entries(tps)) ++ "})",
+                KVal::Ctor(en, vn, _) => {
+                    let with_st = Map::insert(tps, "__state", KVal::Ctor(en ++ "__State", vn, []));
+                    "struct(" ++ mname ++ "__Inst{" ++ format_struct_fields(Map::entries(with_st)) ++ "})"
+                },
+                _ => format_val(v),
+            },
+            _ => format_val(v),
+        },
+        _ => format_val(v),
+    }
+}
+
+fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
+    join_strs(entries |> List::map(|p| match p { (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v) }), ", ")
+}

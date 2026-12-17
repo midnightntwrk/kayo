@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12416-attr-form-setvar-sort-dv-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, the ATTR2 review's A2R-02 and its probe sv-dv-payload); it has no
+# catalogue entry.
+module = "C12416-ATTR-FORM-SETVAR-SORT-DV-PAYLOAD"
+argument = '''
+The text is native/controls/c402-setvar-rhs-both-sides's, with its module renamed and the sort S
+carrying hasDomainValues{}("x"); every other sentence and the start a(z) are the same.
+The attribute. hasDomainValues's declared form is hasDomainValues{}() (kk:t440-hookless-token-dv
+[ruling.kore] (1)); hasDomainValues{}("x") is another form, which states nothing (the rulings of
+2026-12-15, B1M extended). S is the plain sort c402 has, and the text states c402's theory. The end is
+c402's, by its argument: open on kk:t411-rewrite-free-set-variable, and under its decided
+model-condition undetermined, naming kk:t423-unstated-fact-conditional-end (7).
+What this control kills. Mutation attr-form-sort-free-absence (appSortFree reads "no attribute" as the
+empty list): S is not read as free, the two-model witness is not shown, and the mutant keeps the free set
+variable's ticket where c402 answers undetermined: against c402 (same_theory reprint pair, same_kind;
+determinacy). The text is Outside (kayo kore boundary, as c402's), so the ticket alone is no value kill.
+'''
+
+[[end]]
+open = "kk:t411-rewrite-free-set-variable"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { rewrite-free-set-variable = "model-condition" }

@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c4134-keysorder5-two-injections-overload (README.md,
+# "Controls"; KEYSORDER5, the ruling of 2026-12-01: two sortInjection{}() symbols, no
+# first-met injection): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file.
+module = "C4134-KEYSORDER5-TWO-INJECTIONS-OVERLOAD"
+argument = '''
+The text (a bare :N is a line of c4134-keysorder5-two-injections-overload.kore): kk:t197-overload-ctor's family at sorts SortE{} and
+SortV{} below it (inj{SortV{}, SortE{}} and its subsort axiom): sumEE at (SortE, SortE), kompile's
+spelling of the general production, and sumEI at (SortE, SortV), its more specific overload. Among
+its sentences: sumEI's one-value sentence at every argument (:20, kore.txt:80's form), the
+no-confusion of sumEE and sumEI at all arguments (:25, kore.txt:78's form), and the overload axiom
+sumEE(K0, inj(K1)) = sumEI(K0, K1) carrying symbol-overload{}(sumEE(), sumEI()) (:27, kore.txt:90's
+form). Two symbols carry sortInjection{}(), inj2 before inj, and the overload axiom writes inj; the start is sumEI(a, v), and the one rewrite axiom r = sumEE(X, inj(Y)) => c (:29).
+Every written axiom is a sentence of the theory and holds at every valuation (the ruling 3 of
+2026-12-04): no reading of an attribute or convention removes or narrows a written sentence. The theory
+has no model:
+- Every carrier is non-empty; take e of SortE and i of SortV. :20 at K0 = e, K1 = i makes sumEI(e, i)
+  one element, so not empty.
+- :27 at K0 = e, K1 = i makes sumEE(e, inj(i)) the same set as sumEI(e, i), so not empty.
+- :25 at X0 = e, X1 each element of inj(i), Y0 = e, Y1 = i makes sumEE(e, inj(i)) share no element
+  with sumEI(e, i).
+- A set that is not empty shares an element with itself: no interpretation satisfies the three.
+So the run ends at no model before any step, whatever the start and the rules, named by the entry
+whose clause states it: kk:t836-written-facts-no-denotation, clause (f) (written sentences making two
+applications one set, :27; a written sentence making them share no element, :25; a written one-value
+sentence giving one of them an element, :20).
+No open point bears.
+- kk:t197-overload-ctor and kk:t407-overload-uncovered (parameters overload-covered-arguments,
+  overload-uncovered-arguments) are scoped to texts where no written sentence states the members apart
+  at covered arguments (2026-12-03, e5-ovlscope); :25 is written, so neither bears. Until T197WRITTEN this end was the default end {c} under the narrowing.
+- kk:t397-functional-attribute-alone: sumEI's element rests on the written sentence :20, not on
+  functional{}() alone. kk:t841-several-sort-injections: the argument uses only the injection the overload axiom writes, at its own elements; inj2 does not enter it.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

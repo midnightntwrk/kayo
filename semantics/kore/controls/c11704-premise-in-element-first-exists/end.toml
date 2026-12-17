@@ -1,0 +1,20 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01). c11704 against
+# c11705: the premise \exists Y. (\in(X0, s(Y)) and \in(Y, a)), its first conjunct in the two
+# operand orders.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11700's signature and facts; the function f with one equation, f(X0) = one under the
+premise \exists Y. (\in(X0, s(Y)) and \in(Y, a)). The start is f(s(a)).
+The end. \exists Y. P denotes the union over the elements y of S of P at Y = y
+(introduction-to-matching-logic.tex:737-741). At X0 = s(a) and Y = a: \in(Y, a) holds, Y and a
+denoting one element, and \in(X0, s(Y)) holds, s(a) denoting one element (s functional,
+kk:t397-functional-attribute-alone) (kk:t746-definedness-equality-membership (1) for both). So the
+premise holds at X0 = s(a), the equation applies (kk:t11-eq-applies), and f has one equation
+(kk:t12-eq-priority-owise [ruling.kore]). f(s(a)) = one in every model: the end is {one}.
+c11705 writes the first conjunct \in(s(Y), X0): the same membership (\and commutes; DECISIONS
+2026-12-14, \in operand order is in F2's list). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

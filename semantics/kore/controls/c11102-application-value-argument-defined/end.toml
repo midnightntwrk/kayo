@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c11102-application-value-argument-defined (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, ledger (15) "one-value facts unread at an equation's
+# argument", the ruling (1b)): an argument's definedness read from a written application's value.
+module = "C11102-APPLICATION-VALUE-ARGUMENT-DEFINED"
+argument = '''
+The text: sorts S and T; a constant a of S declared with function{}() alone, no sentence of its value
+count; g and h from S to T, function{}() alone; T's constructors go, v, w and r(T), with their
+one-value, injectivity, apartness and no-junk sentences. The written sentence g(a) = v (a bare
+\equals, no premise); h's one equation h(X) = w at every element X (premise \top, no other equation of
+h, so kk:t12-eq-priority-owise's restriction leaves it whole); the rewrite axiom go => r(h(a)). The
+start is go.
+a is one element in every model. g(a) = v holds in every model, and v denotes one element (its written
+one-value sentence), so g(a) is non-empty. An application to a set is the union of its applications at
+the set's elements (introduction-to-matching-logic.tex:704-715), empty where the set is, so a is
+non-empty. a carries function{}(), whose bound gives it at most one element
+(kk:t244-eq-many-valued-no-functional). So a is exactly one element e.
+The step. h(e) = w by h's equation, so h(a) = w and r(h(a)) = r(w), one element. go's one successor is
+r(w) (kk:t02-step-successors); r(w) is apart from go (written) and no other rule exists, so it is final
+(kk:t06-final-configuration). The end is {r(w)} in every model; no open point bears. The text has a
+model: S = {0}, a = 0, g(0) = v, h(0) = w, T the constructor terms.
+What it kills. forcedeq-one-value-argument-dropped: a's one value is not derived, h is not applied at
+a (its argument gate asks one element) and kore.k answers unsupported:unstated-fact, a ticket at an Inside
+owed text against these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblw{}())''',
+]

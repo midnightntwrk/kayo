@@ -1,0 +1,38 @@
+[]
+module C10511-LISTHOLE-NOJUNK-SET-INJ-DECIDES
+  // a plain sort named KItem, the element sort of the Set below; a plain sort E injected into Set; a plain sort T of the run
+  sort SortKItem{} []
+  sort SortE{} []
+  sort SortT{} []
+  hooked-sort SortSet{} [concat{}(Lblcat{}()), element{}(Lblel{}()), hook{}("SET.Set"), unit{}(Lblunit{}())]
+  // inj by its attribute, one value at every instance by functional{}(); no subsort{SortE{}, SortSet{}}() is written
+  symbol inj{From, To}(From) : To [functional{}(), sortInjection{}()]
+  // a, the one generator of KItem's no-junk sentence; e1 and e2, constants of E; none carries an attribute
+  symbol Lbla{}() : SortKItem{} []
+  symbol Lble1{}() : SortE{} []
+  symbol Lble2{}() : SortE{} []
+  // g, a function of Set that no hook gives; st and done, the run's symbols at T; no attribute
+  symbol Lblg{}(SortSet{}) : SortE{} [function{}()]
+  symbol Lblst{}(SortSet{}) : SortT{} []
+  symbol Lbldone{}() : SortT{} []
+  // the Set's unit, element and concatenation, as kompile writes them
+  hooked-symbol Lblunit{}() : SortSet{} [function{}(), functional{}(), hook{}("SET.unit"), total{}()]
+  hooked-symbol Lblel{}(SortKItem{}) : SortSet{} [function{}(), functional{}(), hook{}("SET.element"), total{}()]
+  hooked-symbol Lblcat{}(SortSet{}, SortSet{}) : SortSet{} [function{}(), hook{}("SET.concat"), idem{}()]
+  // a, e1, e2, st at every set, and done denote exactly one element each
+  axiom{R} \exists{R} (Val:SortKItem{}, \equals{SortKItem{}, R} (Val:SortKItem{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortE{}, \equals{SortE{}, R} (Val:SortE{}, Lble1{}())) []
+  axiom{R} \exists{R} (Val:SortE{}, \equals{SortE{}, R} (Val:SortE{}, Lble2{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblst{}(K0:SortSet{}))) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) []
+  // e1 and e2 are apart; done is apart from every st-term
+  axiom{} \not{SortE{}} (\and{SortE{}} (Lble1{}(), Lble2{}())) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lblst{}(X0:SortSet{}), Lbldone{}())) []
+  // g takes each injection back to its argument
+  axiom{R} \equals{SortE{}, R} (Lblg{}(inj{SortE{}, SortSet{}}(Y:SortE{})), Y:SortE{}) []
+  // every element of KItem is a's
+  axiom{} \or{SortKItem{}} (Lbla{}(), \bottom{SortKItem{}}()) [constructor{}()]
+  // st at either injection steps to done; the start is st at a's singleton
+  axiom{} \rewrites{SortT{}} (Lblst{}(inj{SortE{}, SortSet{}}(Lble1{}())), Lbldone{}()) []
+  axiom{} \rewrites{SortT{}} (Lblst{}(inj{SortE{}, SortSet{}}(Lble2{}())), Lbldone{}()) []
+endmodule []

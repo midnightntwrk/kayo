@@ -1,0 +1,24 @@
+# The end the native kore.k must give this control (lane PREMBIND3; review r17 prembind3-review PB3-01,
+# probe q2b). [premise-literal-fixes-loose] fixes N at 1; fixEq must then leave M, loose at 3, loose,
+# since 3 is not N's value. With fixEq's guard unbracketed the PREMBIND3 tip answered {two}, one
+# model's value. Killer of MUTATIONS premise-equals-fix-guard-unbracketed.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with one and two (constructors, functional, apart by a written axiom), the hooked sort
+KItem (INT.Int), k : KItem, KItem -> S carrying functional{}() alone, and f : S -> S a function. e1 is
+f(k(N, M)) = one under \equals(M, N) and \equals(N, 1); e2, priority 60, is f(X0) = two. The start is
+f(k(1, 3)).
+The end. The premise holds exactly where M and N both denote 1's element
+(kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)), so e1 applies exactly
+where k(1, 1) denotes k(1, 3)'s element (kk:t11-eq-applies). k carries functional{}() alone, so one
+model takes them to one element (k constant: f(c) = one, e1 applies) and another to two (k one to one:
+e2 gives two; kk:t397-functional-attribute-alone; kk:t12-eq-priority-owise [ruling.kore]). The end is
+the conditioned list below; {two} is one model's.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("3")), Lblk{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("1")))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("3")), Lblk{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("1"))))))',
+]

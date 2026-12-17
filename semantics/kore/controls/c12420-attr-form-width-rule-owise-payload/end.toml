@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c12420-attr-form-width-rule-owise-payload
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 review's A2R-02 and its probe wr-owise-payload); it
+# has no catalogue entry.
+module = "C12420-ATTR-FORM-WIDTH-RULE-OWISE-PAYLOAD"
+argument = '''
+The text is native/controls/c11470-width-injective-payload-twin's (c9306's shape), with its module
+renamed and the rewrite axiom go => c(Int2MInt{W}(5)) carrying owise{}("x"); every other sentence and the start go are the same.
+The attribute. owise{}("x") is a form other than the mark owise{}() (kk:t02-step-successors [ruling.kore] (1)), which states nothing (the ruling of 2026-12-15, B1M): the rewrite axiom is c11470's rule, alone at its sort. The text states c11470's theory, and the end is c11470's, by its argument: W has
+no width, the hook supplies no operation at Int2MInt{W}(5) (kk:t823-mint-no-width), and two models
+alike in every pattern without \next, \rewrites or \mu step go to c(u) alone and to c(v) alone:
+undetermined, naming kk:t423-unstated-fact-conditional-end (7).
+What this control kills. Mutation attr-form-inert-five-heads-unread (attrInert without ATTR2's five
+heads): the attribute is read as one that states something at the width test, and the mutant answers
+the ticket unsupported:param where c11470 answers undetermined: against c11470 (same_theory reprint pair,
+same_kind; determinacy), and a ticket at an Inside text whose end is owed.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

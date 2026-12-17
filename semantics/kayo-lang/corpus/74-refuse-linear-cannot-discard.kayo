@@ -1,0 +1,14 @@
+// 74: Refusal — calling `discard(x)` on a `linear struct` (`linear-cannot-discard`).
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+fn burn_asset(a: TransferAsset) -> U64 {
+    discard(a);
+    0
+}
+
+test refuse_linear_cannot_discard {
+    burn_asset(new TransferAsset { amount: 50 })
+}

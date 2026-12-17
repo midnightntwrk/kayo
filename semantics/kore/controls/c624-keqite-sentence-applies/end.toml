@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c624-keqite-sentence-applies (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C624-KEQITE-SENTENCE-APPLIES"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the added facts are go apart from c, c one-to-one, SortS{}'s no-junk and
+ite's one value, which the conditional has; none names another value of ite{N}(true, 1, 2).
+The text: as c620-keqite-values's, with c of one argument, ite{SortSort} declared with
+hook{}("KEQUAL.ite") at the library's form, the rewrite axiom go => c(ite{N}(true, 1, 2)), and one
+sentence more: \implies(\top, \equals(ite{N}(true, X, Y), X)), which applies ite at N. No name is
+read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The signature. ite{N} passes kk:t405-hook-attribute [ruling.kore] (2)'s test per instance
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (2)).
+The values. The theory holds ite's value at N as kk:t32-keq-ite states it at every instance (t454
+[ruling]): ite{N}(c, x, y) is x where c is true and y where c is false. \dv{B}("true") is Bool's
+literal and \dv{N}("1"), \dv{N}("2") Int's (t405 [ruling.kore] (3)), each one element, so
+ite{N}(true, 1, 2) is 1 and the right side denotes c(1), one element by c's one-value axiom.
+The sentence. \top implies the equality at every valuation of X and Y, so it states
+ite{N}(true, x, y) = x at every x and y of N, which is true of that value: a sentence of the text's own beside the hook, true of the hook's value, adds no
+value, and the text has a model in which ite at N is the conditional (kk:t336-ite-own-hook
+[ruling] and reason (4), the same sentence at Foo). So the theory states no other value of
+ite{N}(true, 1, 2) than 1.
+The step. go is go's left side, so go steps to c(1) and to no other (kk:t02-step-successors); no
+c-term is go's element by the apart axiom, so c(1) is final (kk:t06-final-configuration).
+The end: the finals pattern c(\dv{N}("1")). No unsettled entry bears.
+kore.k reads the sentence as true of the hook's value (SINGLESA3, rule [t336-ite-sentence-true],
+KEQSLICE): ite{N} passes iteApp's test, the condition is Bool's literal true, the branch it chooses
+is X, the right side itself, and the branch not chosen is the element variable Y, one element at
+every valuation; so the left side is X at every valuation, the sentence adds no value, and go's step
+applies the hook. Before SINGLESA3 it answered the interim ticket unsupported:hook-eq at iteStrict
+(unsupported:ite-sentence-per-instance).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortN{}}("1"))''']

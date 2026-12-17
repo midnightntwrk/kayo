@@ -1,0 +1,29 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review r3, probe m1; rule [premise-rederive-after-fix], withFirst).
+# Y is bound loose by the argument pattern k(Y) (markArgs); \in(Y, B) of two valued variables touches Y
+# and then fixes it at B's one-way value (twoWay), so Y, a start variable, is recorded and seeded, and the
+# comparison of its start value a with b is read in the first run only. Killer of MUTATIONS
+# premise-rederive-first-verdict-dropped (the mutant answers {one}, one model's value).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms),
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(k(Y), B) = one under \in(Y, B), and e2,
+priority 60, f(X0, X1) = two under \top. The start is f(k(a), b).
+The end. e1's argument pattern k(Y) holds at the start's first argument k(a) exactly where k(Y)
+and k(a) denote one element, and \in(Y, B) of two element variables holds exactly where Y and B
+denote one element (kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)), so
+at B = b only at Y = b. So e1 applies exactly where k(b) and k(a) denote one element
+(kk:t11-eq-applies): k carries functional{}() alone, so a model may take k(a) and k(b) to one
+element or to two (kk:t397-functional-attribute-alone). Where they meet, e1 gives one before e2
+(kk:t12-eq-priority-owise [ruling.kore]); elsewhere e2 gives two. The end is the conditioned list
+below: one under \ceil(k(a) and k(b)), two under its complement; a bare {one} or {two} is one
+model's value.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}())))))',
+]

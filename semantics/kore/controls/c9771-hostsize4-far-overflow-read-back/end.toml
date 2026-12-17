@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9771-hostsize4-far-overflow-read-back (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 4: The corrected ruling on PRE-HS2-02 of the review
+# r16/pre-hostsize2; the canonical spelling read back). kore-k.toml beside it is written from this file in
+# the shape kayo kore expect wrote.
+module = "HOSTSIZE2"
+argument = '''
+The text is c7786's. The start is c7786's final, 1.0e+1000000001p53x11: the mantissa 1.0, the exponent +1000000001 (a signed exponent, kk:t90-float-literal-forms (1), in both of its literal forms), binary64. Its rational is 10^1000000001, c7786's.
+It is at t90's point out-of-range-literal, and every reading of that point is a function of the rational and format alone (t90 (2)-(3)), so under each reading the start names c7786's element.
+One element is written in one spelling that denotes it under every reading (DECISIONS Q20 (a); the corrected ruling on PRE-HS2-02, 2026-12-14): that spelling is the start itself, 1.0e+1000000001p53x11.
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading, the same as c7786's (same_theory, same_kind).
+What this control tells. The spelling kore.k writes is read back as the same element and written the same: a final is a fixed point of the reader and the speller.
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.0e+1000000001p53x11")']

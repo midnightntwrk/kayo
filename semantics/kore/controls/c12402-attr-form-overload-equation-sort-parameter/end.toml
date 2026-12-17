@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12402-attr-form-overload-equation-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, blind round 2's D2-03, K-DET: the reviewer's probe
+# ovl2-sortparam); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12402-attr-form-overload-equation-sort-parameter.kore) is
+native/controls/c12403-attr-form-overload-equation-sort-parameter-twin's with the two equations (:14,
+:15) carrying symbol-overload{SortExp{}}(g{}(), p{}()) and symbol-overload{SortExp{}}(g{}(), s{}());
+every other sentence and the start are the same.
+The attributes. The ruling of 2026-12-15 (B1M, extended to symbol-overload) makes the overload
+attribute's declared form symbol-overload{}(app, app), with no sort parameter
+(kk:t407-overload-uncovered [ruling.kore] (2), kk:t401-inj-ctor-distinct [ruling.kore] (4) write it
+so). A sort parameter makes an attribute no entry gives a meaning: it states nothing, so g, p and s
+are members of no family, and the text states c12403's theory. The end is c12403's, by its argument:
+the start top(inj{Key,Exp}(key)) is final.
+Before ATTR2 the form was read by halves (D2-03): by name it took g, p and s into the member set, out of
+t401's scope test, so p was no longer apart from inj(key); by exact form (ovlAttr) the sentences were
+no overload axioms, so no t407 reading parted them either, and the run answered a conditioned list
+where the declared form and the no-attribute text each answer the one final. Every reader now reads
+one form (ovlForm).
+'''
+
+[[end]]
+finals = ['top{}(inj{SortKey{}, SortExp{}}(key{}()))']

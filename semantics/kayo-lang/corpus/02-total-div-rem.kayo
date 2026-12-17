@@ -1,0 +1,7 @@
+// 02: Total division and remainder by zero (`x / 0 == 0`, `x % 0 == x`).
+fn safe_div(a: U8, b: U8) -> U8 { a / b }
+fn safe_rem(a: U8, b: U8) -> U8 { a % b }
+
+test total_div_rem {
+    ((safe_div(42, 0), safe_rem(42, 0)), (safe_div(42, 5), safe_rem(42, 5)))
+}

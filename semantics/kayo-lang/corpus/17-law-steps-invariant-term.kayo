@@ -1,0 +1,29 @@
+// 17: 1-step machine `law` over `M::steps` verifying both a safety invariant and termination.
+machine TokenBank {
+    tapes {
+        alice: U64,
+        bob: U64,
+        gas: U64,
+    }
+
+    rule transfer_one {
+        alice: a => a - 1,
+        bob: b => b + 1,
+        gas: g => g - 2,
+    } where {
+        requires a > 0;
+        requires g >= 2;
+    }
+}
+
+// One uniform `law` over `TokenBank::steps` checks supply conservation AND strict gas decrease:
+law conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        (s1.tapes.alice + s1.tapes.bob == s2.tapes.alice + s2.tapes.bob)
+        && (s2.tapes.gas < s1.tapes.gas);
+
+test law_steps_invariant_term {
+    let t = TokenBank::run({ alice: 3, bob: 7, gas: 10 });
+    assert(conservation_and_progress(t));
+    t.last.tapes
+}

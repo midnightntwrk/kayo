@@ -1,0 +1,51 @@
+// Positive corpus case: exercises the full `Str::*`, `Int/U*::to_str`, and
+// `U256::{to_str, to_hex, from_hex}` standard library across all backends.
+
+test str_and_u256_stdlib {
+    let base = "hello_kayo";
+    assert(Str::len(base) == 10);
+    assert(Str::starts_with(base, "hello"));
+    assert(!Str::starts_with(base, "kayo"));
+    assert(Str::ends_with(base, "kayo"));
+    assert(!Str::ends_with(base, "hello"));
+
+    let p1 = Str::strip_prefix(base, "hello_");
+    let p2 = Str::strip_prefix(base, "nope");
+    let s1 = Str::strip_suffix(base, "_kayo");
+    let s2 = Str::strip_suffix(base, "nope");
+    let sl = Str::slice(base, 2, 7);
+    let b0 = Str::byte_at(base, 0);
+    let b_oob = Str::byte_at(base, 99);
+    let unesc = Str::unescape_lit("\"a\\nb\\tc\\\"\\\\\"");
+
+    let n_u8: U8 = 255;
+    let n_u16: U16 = 1024;
+    let n_u32: U32 = 70000;
+    let n_u64: U64 = 9000000000;
+    let n_i64: I64 = -42;
+    let n_int: Int = -12345;
+    let strs = [
+        U8::to_str(n_u8),
+        U16::to_str(n_u16),
+        U32::to_str(n_u32),
+        U64::to_str(n_u64),
+        I64::to_str(n_i64),
+        Int::to_str(n_int),
+    ];
+
+    let big = U256::from_hex("0x0000_00ff");
+    let big_upper = U256::from_hex("0X10_00");
+    let bad_hex = U256::from_hex("0xzz");
+    let empty_hex = U256::from_hex("0x");
+    let over_hex = U256::from_hex("0x10000000000000000000000000000000000000000000000000000000000000000");
+
+    let w = U256::from_u64(255);
+    let w_dec = U256::to_str(w);
+    let w_hex = U256::to_hex(w);
+    let z_hex = U256::to_hex(U256::from_u64(0));
+
+    (
+        (p1, (p2, (s1, (s2, (sl, (b0, (b_oob, unesc))))))),
+        (strs, (big, (big_upper, (bad_hex, (empty_hex, (over_hex, (w_dec, (w_hex, z_hex))))))))
+    )
+}

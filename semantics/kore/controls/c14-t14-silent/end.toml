@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c14-t14-silent (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C14-T14-SILENT"
+argument = '''
+The text: c13-t13-uncovered's, with one more axiom, the one-value axiom of f,
+\exists Val. Val = f(K0), in the form kk:t397-functional-attribute-alone [ruling.kore] quotes
+(basis kore.txt:47): f has exactly one value at every argument
+(introduction-to-matching-logic.tex:960-964).
+At f(c). No equation applies there (a and c are apart), and the one-value axiom states that f(c)
+denotes exactly one element, which no sentence names: kk:t14-total-no-equation's shape
+([ruling.kore], "a value the text names none of"; ../SCHEMA.md 2.3, "A value the text names none
+of"). That entry is settled: which element f(c) is, is a fact the theory does not decide, and
+each value of it is a hypothesis, under which the end at the KORE level is the same
+([ruling.kore], "The end is the same under every hypothesis"), so the point is no open one.
+The shared rule of KCore and the reviewer (NORTH-STAR) gives its end as the finals holding the
+unnamed application itself, f(c), where nothing inspects its value. Here the step inspects it: d steps to f(c)'s element, and whether d => f(c) applies to that element again asks
+whether f(c)'s element is d's, which no sentence states.
+The end. f(c) is one element, which is d's or is not, and no sentence says which. Where it is not
+d's, no rule applies to the state f(c), which is final (kk:t06-final-configuration). Where it is
+d's, the state f(c) is d's element, d => f(c) applies to it and steps it to f(c), the same element,
+and so on endlessly: no state is final. So the end is the state under the condition that it is not
+d's, one conditioned pattern, \and{SortS{}}(Lblf{}(Lblc{}()), \not{SortS{}}(Lbld{}())) (the form of
+kk:t423-unstated-fact-conditional-end's first pattern), by the writing convention W1 of
+../SCHEMA.md 2.3's conditioned normal form (CONDNF, the ruling of 2026-11-28; a match the
+theory leaves undecided, not taken: the state cut by the left side it may meet). One list in every
+model, while the element it denotes varies; never open(t14). The taken branch adds no final: under
+\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(), Lblf{}(Lblc{}()))) the successor f(c) is again d's
+element. kore.k computes this end (section 5b, rules t423-condnf-split and t423-condnf-final; the
+successor under the predicate is a state seen, t14-condnf-decided), as at c13-t13-uncovered; before
+it answered the match of d against f(c) with the interim ticket unsupported("unsupported:eq-silent"). Where
+nothing inspects the value the end holds f(c) bare (c25-t14-uninspected).
+t400's point (T400SWEEP, the open-set test of 2026-11-30). a, b, c and d carry no
+attribute and are declared by symbol sentences at S, so kk:t400-ctor-functional's reader's test
+selects each ([ruling.kore] (3)); f carries function{}() and is left out, its written one-value
+axiom a sentence all the same. Under its default one-value (parameter constructor-term-value-count)
+each constant is one element, as the written axioms state, and the end is the pattern above. Under
+at-least-one the at-most part of each constant's one-value axiom is an erratum ((1), (4)), so c may
+be two elements, and f(c), f applied at each of them, two elements though f has exactly one value at
+each. Two models with the same carrier {0, ..., 6} and the same symbols, d = {0}, c = {1, 2},
+a = {3}, b = {4}, f(1) = {5}, f(2) = {6} and f(x) = {4} at every other x: in one 0 steps to 5
+alone, in the other to 6 alone, and nothing else steps. Each satisfies every kept sentence: the
+at-least parts, the constants pairwise apart, f's one-value axiom, e (f(3) is b), the rewrite axiom
+(0 has a successor in f(c)) and the closure. Neither 5 nor 6 is d's, so the finals are {5} in one
+and {6} in the other, while every pattern without \next or \rewrites denotes the same set in both;
+the pattern above denotes {5, 6} in both. So under at-least-one t423 (7)'s limit is met and no end
+of t423 (5)'s kind exists. Two assignments differing only at t400 give different ends, so t400's
+point bears (t14's does not), and the strict end is open on t400. In default mode the end is the
+pattern above, the [default_end] below.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblf{}(Lblc{}()), \not{SortS{}}(Lbld{}()))']

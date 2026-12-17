@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9763-hostsize3-length-depth8 (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-01 of the review r16/pre-hostsize2; the r16 ruling
+# N3-debt). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text is c9760's. The start is len applied to c9760's start (cat eight deep over i2b(2097153, 0, bigEndianBytes), "a" on the right at each level).
+bigEndianBytes identifies big endian by kk:t790-hook-constant-recognition, and i2b(2097153, 0, big endian) has 2097153 bytes by kk:t180-int2bytes-length (1)-(2).
+By kk:t720-bytes-empty-length-concat-reverse (3) a concatenation's length is the sum of its operands' lengths, so the eight levels add one byte each: 2097153 + 8 = 2097161.
+No rewrite axiom applies, so that number is the only final by kk:t06-final-configuration (1).
+What this control tells. The length is read from each level's one reading (pastRds: the held operand's length, a literal's byte count), never from the bytes past the host's allowance, at a cost of a reading per level (PRE-HS2-01: the round-2 reader read each level's operands twice and reached the poll bound at depth 8).
+'''
+[[end]]
+finals = ['\dv{SortN{}}("2097161")']

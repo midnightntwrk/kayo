@@ -1,0 +1,58 @@
+# The end the native kore.k must give the control c11785-requires-predicate-literal-first (lane EQORD
+# round 2, ledger (37): section 3's reqAtBool and t307's judge read a requires \equals(E, true), E a
+# predicate at Bool, only with E first): c1721-kddefgaps-t307-top-at-bool's text, copied whole, with
+# go's requires written \equals(\dv("true"), \top) for \equals(\top, \dv("true")), nothing else
+# changed. No kore-k.toml: the gate reads this file. Its twin is c1721 (FLOW.toml, relation reorder,
+# same_kind). Killer of MUTATIONS requires-literal-written-order.
+module = "C1721-KDDEFGAPS-T307-TOP-AT-BOOL"
+argument = '''
+EQORD round 2. This text differs from c1721's in one operand order: the rule's left side is
+\and{S}(go(X), \equals{B, S}(\dv{B}("true"), \top{B}())) where c1721 writes
+\and{S}(go(X), \equals{B, S}(\top{B}(), \dv{B}("true"))). \equals{S1, S2}(P, Q) denotes the carrier of
+S2 where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), so the two requires denote one set at every
+valuation and the two rewrite axioms hold in the same models. A requires is a predicate conjunct of a
+rewrite axiom's left side, no equation axiom's conclusion, where alone the ruling of 2026-12-14
+(corrected the same day) makes operand order positional; elsewhere it is a same-theory relation. The
+parameter requires-predicate-at-bool reads the requires by what it denotes, true among the values of
+its predicate operand, which is the same set in either order. Every other sentence is c1721's, so the
+texts have the same models and c1721's argument gives this text the same ends. Before EQORD round 2
+kore.k answered unsupported:connective here (35,750 polls at main cf9b0f35): the mirrored requires was
+not t307's form (reqAtBool false) and was refused.
+c1721-kddefgaps-t307-top-at-bool's argument follows.
+Deliberately unmarked (unsupported:k-shape-configuration; the end rests on a decided default of an open point, where added
+sentences may close what the argument holds open).
+The text: at sort S go of one Int argument and the constants b and c, each term stated to denote
+exactly one element and any two of them apart; Int and Bool the hooked sorts INT.Int and
+BOOL.Bool. Two rewrite axioms at S, as kompile writes a rule with a requires: r1 =
+\and(go(X), \equals(\top{Bool}, true)) => b (no priority attribute, 50), the rule go(X) => b
+requires #Top, and r2 = go(X) => c [priority(60)]. The start is go(1).
+r1's left side is go(X) with the predicate \equals(e, true), e = \top at sort Bool: kk:t307-req-
+predicate-at-bool's gt, on a head of its own. \top denotes the whole carrier of its sort
+(introduction-to-matching-logic.tex:679-684), the whole of Bool, true and false (domains.md:1084):
+the requires denotes two values, true among them, at every valuation, never true alone (t307 (1),
+(2)). The rule applies where its left side matches and its requires evaluates to true
+(kk:t01-rule-applies [ruling]); the left side matches go(1) at X = 1. Whether a requires that
+denotes true and false evaluates to true is t307's open point (t307 (4); kk:t125-req-or's
+question): under evaluates-to-true it does not, r1 does not apply, r2, tried only where no rule of
+a smaller number applies (kk:t08-priority-order), steps go(1) to c: {c}; under
+can-evaluate-to-true it does, go(1) steps to b and r2 is not tried (kk:t02-step-successors): {b}.
+b and c are in no left side: each is final (kk:t06-final-configuration).
+The strict end. The readings give different ends: open on kk:t307-req-predicate-at-bool. (The
+written equality, read as a matching-logic sentence alone, holds nowhere, the reading
+evaluates-to-true, t307 [ruling.kore]; the registry's row departs from it, kind depart, its kompile
+column the mutant evaluates-to-true.)
+The end under the registry's decided default can-evaluate-to-true (kk:t307-req-predicate-at-bool
+[default]; parameter requires-predicate-at-bool): a requires holds where true is among the values it
+denotes, so r1's holds at X = 1 and the end is {b}. Before KDDEFGAPS kore.k answered the side-form
+ticket unsupported:side at r1's requires.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t307-req-predicate-at-bool"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { requires-predicate-at-bool = "can-evaluate-to-true" }

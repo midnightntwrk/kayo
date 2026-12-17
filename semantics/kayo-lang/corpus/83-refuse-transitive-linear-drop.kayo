@@ -1,0 +1,20 @@
+// 83: Refusal — transitive linearity: destructuring `Envelope { tag, .. }` cannot omit linear field `tok` (`linear-unconsumed`).
+
+linear struct Token {
+    amount: U64,
+}
+
+struct Envelope {
+    tag: U64,
+    tok: Token,
+}
+
+fn drop_inner_token(e: Envelope) -> U64 {
+    match (e) {
+        Envelope { tag, .. } => tag,
+    }
+}
+
+test refuse_transitive_linear_drop {
+    drop_inner_token(new Envelope { tag: 1, tok: new Token { amount: 50 } })
+}

@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c708-req-false-next (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C708-REQ-FALSE-NEXT"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text is c707-req-true-applies's: r1 = go(X) => b requires gt(X, 0) (50) and r2 = go(X) => c
+[priority(60)], as kompile writes them. The start is go(-1).
+r1's requires under the match X = -1 is -1 >Int 0, false (domains.md:1324-1325). A rule whose
+requires evaluates to anything but true does not apply, gives no step, and the rules of a larger
+number are tried as where its left side does not match (kk:t01-rule-applies [ruling]). So r2 is
+tried; it applies, and go(-1) steps to c alone. c is in no left side: it is final
+(kk:t06-final-configuration).
+The end: {c}. The mutation t01-requires-ignored-taken, which reads r1 as its term part alone, steps
+go(-1) to b and ends {b}.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test
+([ruling.kore] (3)) selects c, a symbol sentence at S with none of the attributes it excludes, and c
+carries functional{}(). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1), (4));
+under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value. Under either the argument above
+holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only together, c's
+one-value axiom keeps its at-least part alone, and no other sentence bounds c (the apart axioms
+separate two terms, not the elements of one): it may denote two elements v1 and v2, and go(-1)'s
+step, which r2's right side writes into c, reaches v1 alone in one model and both in another (as at
+native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so no pattern
+list gives the finals in every model. c also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional pattern
+for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is c's at-most part,
+and t493's other readings state an injectivity or nothing, and no value count, so the two-element
+model stands under them. The three points part the end only together, so the strict end is open on
+{t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's one-value, or
+t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set
+{t397, t400} is superseded here). The count is asked at the end, where c is final (C1); gt's value is the
+hook's and needs none.
+'''
+
+[[end]]
+finals = ["Lblc{}()"]

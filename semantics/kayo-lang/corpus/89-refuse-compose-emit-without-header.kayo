@@ -1,0 +1,19 @@
+// 89: Refusal — `emit` inside `compose` without an `emits Ev` header (`emit-without-event-tape`).
+
+enum Ev {
+    Ping,
+}
+
+compose BadEmit {
+    tapes {
+        n: U64,
+    }
+    step tick() {
+        n = n + 1;
+        emit Ev::Ping;
+    }
+}
+
+test refuse_compose_emit_without_header {
+    BadEmit::init({ n: 0 }).tick()
+}

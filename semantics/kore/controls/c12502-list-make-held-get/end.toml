@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12502-list-make-held-get
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2, item readers answered unsupported:coll-arg): LIST.get at a
+# variable bound to a LIST.make application held past hostIntBits.
+module = "C12502-LIST-MAKE-HELD-GET"
+argument = '''
+The text is c12500's (see its argument for the theory). The start is r(4, make(2147483648, a)), one
+element: the list of 2^31 items each a (kk:t356-list-off-range [ruling.kore] (1)).
+The step. The one axiom at k = 4 is r(4, L) => d(get(L, 0)). L matches the start's list (L ranges over
+the whole carrier), so the one successor is d(get(L, 0)) at that list. L[i] is the element at offset i,
+0-indexed from the front (t356 reason (1), domains.md:960-963), and 0 is an offset of a list of 2^31
+items, so get(L, 0) is the first item, a, and the successor d(a). No axiom's left side is a d-term, so
+d(a) is final (kk:t06-final-configuration (1)). The end is that one final.
+What kore.k answers. LIST.get at a list held past the cut reads the list by its count and its one item
+(listAt, heldPastIn; rule list-get-past-host-item) and answers this end (measured). Main 6d4dcec6 read
+the held value by dec and answered unsupported:coll-arg.
+What it kills. Mutation list-get-past-host-unread.
+'''
+
+[[end]]
+finals = ['Lbld{}(Lbla{}())']

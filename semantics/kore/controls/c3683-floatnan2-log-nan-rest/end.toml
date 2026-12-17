@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c3683-floatnan2-log-nan-rest (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C3683-FLOATNAN2-LOG-NAN-REST"
+argument = '''
+The text: c2310-libhook-t405-foreign-defined's, with log declared with hook{}("FLOAT.log") at (F) : F,
+F a sort hooked FLOAT.Float, function{}() and no total{}(), as K's text declares logFloat
+(domains.md:1614), with no one-value axiom (kompile writes none for a symbol not declared total);
+go => c(log(NaN)) and c(X) => d, NaN a \dv of F. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+Absence read: the text writes the one-value axioms of go, of every c-term and of d, and none of log.
+The value of log(NaN). logFloat is a hook K's text describes (domains.md:1590), and no sentence states
+its value at a NaN operand: kk:t531-float-log-tan-asin-acos (6) and
+kk:t824-float-log-tan-asin-acos-operands (9) list it as not ruled, and
+kk:t848-float-log-tan-asin-acos-special-operands takes it as its point nan-operand. Its readings:
+  - nan-propagates, the registry's decided default (parameter float-transcendental-nan-operand):
+    log(NaN) is a NaN of binary64, which datum not said. go's one successor is that c-term, and c(X) => d
+    gives it d, which no left side holds: {d}, whichever NaN it is.
+  - nan-no-value: log(NaN) denotes nothing, go's right side is undefined (kk:t10-fn-innermost); under
+    kk:t03-applied-rule-blocks's applied-blocks go has no successor and no state is final, {}; under
+    undefined-rhs-does-not-block go is final, {go}.
+kk:t468-rand-uuid-results is not this point: KCore's ruling of 2026-12-04 (FLOATROWS scope) takes t468
+only at a hook no sentence describes, and logFloat's sentence describes it.
+The strict end. The readings part, so the end is open on t848 and on t03, which bears under
+nan-no-value; the count of d (as at c2310) adds kk:t400-ctor-functional.
+The end under the registry's decided defaults, float-transcendental-nan-operand's nan-propagates and
+constructor-term-value-count's one-value: {d}, the [default_end] below (t03 is not met there: the right
+side has a value).
+kore.k reads the row since N1B (2026-12-10; rule t848-nan-propagates, a NaN of binary64 whose datum no
+sentence names) and reaches {d}. Before, it read the point by the declaration (rule t531-nan-declared,
+then t468-declared-none-rest) and answered the conditioned final d where log(NaN) is defined, true
+under the row but withholding its value, under a FLOW.toml expectation waiver (ticket
+unsupported:float-special-row-unread, retired by N1B); until FLOATRELABEL (2026-12-04) this end was that
+conditioned final, read at t468's rest.
+What this control tells. Under t848-nan-no-value-taken go has no successor, {}, apart from this end.
+t531-nan-declared keeps a NaN of another format, killed at c5667-n1b-declaration-silences-consumed.
+'''
+
+[[end]]
+open = ["kk:t848-float-log-tan-asin-acos-special-operands", "kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lbld{}()']
+defaults = { float-transcendental-nan-operand = "nan-propagates" }

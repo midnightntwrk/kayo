@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c11782-cc-premise-variable-second (lane EQORD round 2,
+# ledger (37): the ground congruence closure's scan, ccSenOf's \forall rule, read the premise
+# \equals(X, C) in that order alone): c11781-cc-premise-variable-first's text, copied whole, with the
+# \forall sentence's premise written \equals(a, X) for \equals(X, a), nothing else changed. The
+# argument below from "The text" on is c11781's. No kore-k.toml: the gate reads this file. Its twin is
+# c11781 (FLOW.toml, relation reorder, same_kind). Killer of MUTATIONS cc-premise-written-order.
+module = "C11782-CC-PREMISE-VARIABLE-SECOND"
+argument = '''
+EQORD. This text differs from c11781's in one operand order: the \forall sentence's premise is
+\equals{A, R}(a, X) where c11781 writes \equals{A, R}(X, a). \equals{S1, S2}(P, Q) denotes the carrier
+of S2 where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), so the two premises denote one set at every
+valuation of X, and the two sentences hold in the same models. A premise is no equation axiom's
+conclusion of kk:t12's form, where alone the ruling of 2026-12-14 (corrected the same day) makes
+operand order positional; elsewhere it is a same-theory relation. Every other sentence and the start
+are c11781's, so the texts have the same models and c11781's argument gives this text the same end.
+Before EQORD round 2 kore.k answered unsupported:unstated-fact here (main cf9b0f35): the closure's scan
+(ccSenOf) read the \forall form only with the bound variable first, took this sentence as of no kind
+(ccBad), and the gate kept the ticket.
+c11781's argument follows, with the premise as c11781 writes it.
+The text: sorts A and T; a, b : A and done : T, each with constructor{}(), functional{}() and
+injective{}() and its one-value axiom; k : A -> T with anywhere{}() and functional{}() (no
+injective{}(), no constructor{}(), no function{}()) and the one-value axiom of every k-term; a apart
+from b and done apart from every k-term (the written \not(\and(..)) axioms); the axiom
+\forall{R}(X, \implies{R}(\equals{A, R}(X, a), \equals{T, R}(k(X), k(b)))), which carries no
+attribute; and the one rewrite axiom k(a) => done. No no-junk sentence is written. The start is k(b).
+What is stated of the start. a is one element (its one-value axiom), so \equals(X, a) holds exactly at
+the valuation of X to a's element and nowhere else, and at that valuation the body states
+\equals(k(a), k(b)) (\implies(P, Q) holds where P fails or Q holds; \equals denotes the carrier where
+its operands are one set, introduction-to-matching-logic.tex:880-885, and
+kk:t746-definedness-equality-membership [ruling] (1)). So in every model k(a) and k(b) are one set, and k(b) is one
+element (k's and b's one-value axioms). The start is within the rewrite axiom's left side in every
+model, and the axiom applies there (kk:t02-step-successors [ruling.kore] (1), (2)). Its right side
+done is one element, apart from every k-term by the written axiom, and the one left side is a
+k-term, so no rule applies at done: done is final (kk:t06-final-configuration). There is no other
+rewrite axiom.
+The conventions. k carries no injective{}(), so kk:t493-injective-attribute-alone states nothing of
+it. Its declaration's anywhere{}() states nothing (kk:t490-anywhere-symbol-attribute), and
+kk:t818-kore-anywhere-apart's convention is keyed on the axiom attribute anywhere{}() on an
+equation, which no sentence here carries; in any case the apartness the step reads (done from every
+k-term) is written, and the one equality it reads (k(a) = k(b)) is written, so its readings do not
+part the end. The one-value facts are written axioms, so kk:t400-ctor-functional's point does not
+bear. k carries no function{}(), so the \forall sentence is no equation axiom of
+kk:t12-eq-priority-owise and has no number. kk:t396-ctor-attribute-alone's no confusion of a and b,
+and of done with T's other constructors (none), is written or vacuous, and no reading of it reaches
+k, which carries no constructor{}() (its (6)).
+A model: A = {a, b}, T = {done, e}, k(a) = k(b) = e, e => done. Every sentence holds (at X = a,
+k(a) = e = k(b)), so the end is not vacuous.
+The end: {done}, with no condition and no open point. No fact is left open (the written equation
+decides the meet), so kk:t423-unstated-fact-conditional-end (6)(ii) is not met.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

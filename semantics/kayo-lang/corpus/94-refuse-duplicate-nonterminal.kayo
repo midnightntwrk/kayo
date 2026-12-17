@@ -1,0 +1,20 @@
+// 94 (Refusal): A multi-nonterminal grammar cannot declare the same nonterminal twice.
+enum Expr {
+    Num(Int),
+}
+
+grammar DupNt -> Expr {
+    token Num : Int = "[0-9]+";
+
+    Expr -> Expr {
+        Num(n) => Expr::Num(n);
+    }
+
+    Expr -> Expr {
+        Num(n) => Expr::Num(n);
+    }
+}
+
+test refuse_duplicate_nonterminal {
+    0
+}

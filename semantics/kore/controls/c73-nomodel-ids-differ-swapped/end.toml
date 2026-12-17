@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c73-nomodel-ids-differ-swapped (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C73-NOMODEL-IDS-DIFFER-SWAPPED"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+An end reached at no model (KSHAPE2; nomodel): sentences added to a text with no model leave it with
+none, and the shaped text adds no no-confusion, injectivity or one-value axiom here (each
+constructor's facts are written by hand); beside the marks only the no-junk axiom of the
+constructors' sort is new, which those constructors satisfy, so the inconsistency the argument names
+is still the one the run meets.
+The text: c72-nomodel-ids-differ's, with e1's two marks written in the other order, owise{}()
+then priority{}("40"). An attribute list's order states nothing of e1's number: t12's convention
+reads the number from the marks (kk:t12-eq-priority-owise [ruling.kore], "The number is read from
+the marks as kk:t02-step-successors [ruling.kore] (1) reads a rule's"), and the candidates of
+kk:t425-eq-owise-beside-another-priority are the stated numbers, 40 and 200, whichever is written
+first. So the theory, the point and the two readings are c72's.
+Under 40 (priority-attribute): f(a) = b against q's c, no model stated by
+kk:t836-written-facts-no-denotation (an applying equation against an applying \equals, its clause (e), as at c72;
+the ruling of 2026-12-01, NOMODELSET; t12 [ruling.kore], 3rd bullet, gives the restriction
+it rests on, and was named before). Under 200 (priority-owise): f(a) = c, d steps to c, c to g(a),
+where g1 and g2 state a and e, no model ruled by kk:t210-eq-several-owise beside
+kk:t836-written-facts-no-denotation's clause (a) (the ruling of 2026-12-02, SINGLESB2: an
+owise tie of two written-apart values is nomodel {t210, t836}). The argument is c72's, line for line.
+The whole text (WHOLE836, the ruling 1 of 2026-12-04), as at c72: g1 and g2 hold under both
+readings, whether or not the run reaches g(a), and state g(a) = a and g(a) = e, so the text has no
+model by {kk:t210-eq-several-owise, kk:t836-written-facts-no-denotation} under 40 too, beside f(a)'s
+t836; under each reading the entries that deny the model are t210 and t836 (NOMODELSET).
+The end. nomodel({kk:t210-eq-several-owise, kk:t836-written-facts-no-denotation}) under both readings,
+so t425's point does not bear and the strict end is that no model. Before WHOLE836 it was open on t425
+(the readings' id sets differed, {t836} under 40, where the run stopped at f(a) and the owise tie was
+read only where a run applies g).
+What kore.k answers. The whole-text check (kore.k section 5, w836Ids) evaluates g at a before the
+start: nomodel({kk:t210-eq-several-owise, kk:t836-written-facts-no-denotation}), whichever mark is
+written first.
+What this control tells. With c72, that the end does not turn on the order e1's marks are written in;
+since WHOLE836 the owise tie decides the end under both orders, so it no longer tells the order apart
+from the end (its former purpose is gone with the whole-text rule).
+'''
+
+[[end]]
+nomodel = ["kk:t210-eq-several-owise", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t210-eq-several-owise", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

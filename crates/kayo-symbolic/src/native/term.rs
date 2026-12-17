@@ -1,0 +1,1228 @@
+//! Compact immutable symbolic terms with single-pass bitfield attribute synthesis,
+//! `Arc::ptr_eq` DAG equality, visited-set traversal, and iterative stack-safe destruction.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, ControlFlow};
+use std::sync::Arc;
+
+use kayo_hooks::SmallInt;
+use rustc_hash::{FxHashSet, FxHasher};
+use serde::{Deserialize, Serialize};
+
+use crate::native::symbol::{SortId, Symbol, SymbolFlags};
+
+const INHERITED_ALL_MASK: u32 = TermFlags::IS_GROUND.bits()
+    | TermFlags::IS_CONSTRUCTOR_LIKE.bits()
+    | TermFlags::IS_EVALUATED.bits()
+    | TermFlags::IS_CEIL_FREE.bits();
+
+const INHERITED_ANY_MASK: u32 =
+    TermFlags::CONTAINS_OVERLOADED.bits() | TermFlags::HAS_BUILTIN_COLLECTION.bits();
+
+const VISITED_PAIR_THRESHOLD: usize = 16;
+
+/// Scoped node address used strictly within a single borrowed traversal or equality check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NodeAddr(usize);
+
+/// Single-pass synthesized `u32` attribute bitfield stored inline on every [`TermData`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct TermFlags(u32);
+
+impl TermFlags {
+    /// Empty flag mask.
+    pub const NONE: Self = Self(0);
+    /// Term contains no free symbolic variables.
+    pub const IS_GROUND: Self = Self(1 << 0);
+    /// Term is composed solely of constructors, domain values, literals, injections, and collections.
+    pub const IS_CONSTRUCTOR_LIKE: Self = Self(1 << 1);
+    /// Term is known to be a normal form under the current theory.
+    pub const IS_EVALUATED: Self = Self(1 << 2);
+    /// Term is provably defined (cannot evaluate to bottom).
+    pub const IS_CEIL_FREE: Self = Self(1 << 3);
+    /// Term or some subterm applies an overloaded symbol.
+    pub const CONTAINS_OVERLOADED: Self = Self(1 << 4);
+    /// Root node is itself a symbolic variable.
+    pub const IS_SYMBOLIC_VARIABLE: Self = Self(1 << 5);
+    /// Term or some subterm contains a builtin `List`, `Set`, or `Map`.
+    pub const HAS_BUILTIN_COLLECTION: Self = Self(1 << 6);
+    /// Root node is a `BuiltinSet` or `BuiltinMap` whose keys/elements are sorted by [`cmp_term`].
+    pub const IS_SORTED_COLLECTION: Self = Self(1 << 7);
+
+    /// Returns an empty flag mask.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self::NONE
+    }
+
+    /// Creates a flag mask from raw bits.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Returns the underlying `u32` bit representation.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Returns `true` when every bit in `other` is set in `self`.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` when any bit in `other` is set in `self`.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Returns the bitwise union of `self` and `other`.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `self` with all bits from `other` cleared.
+    #[must_use]
+    pub const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+impl BitOr for TermFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl BitOrAssign for TermFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for TermFlags {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+impl BitAndAssign for TermFlags {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
+/// Structural payload of a compact symbolic [`Term`].
+#[derive(Clone, Debug)]
+pub enum TermKind {
+    /// Element or set variable identified by a dense `u32` id and sort.
+    Variable {
+        /// Dense variable identifier.
+        id: u32,
+        /// Declared variable sort.
+        sort: SortId,
+        /// `true` for a KORE set variable (`@X`), `false` for an element variable (`X`).
+        is_set: bool,
+    },
+    /// Builtin `SortBool` literal.
+    Bool(bool),
+    /// Builtin `SortInt` literal stored inline for `i64` via [`SmallInt`].
+    Int(SmallInt),
+    /// Builtin `SortString` literal.
+    String(Arc<str>),
+    /// Builtin `SortBytes` literal.
+    Bytes(Arc<[u8]>),
+    /// General KORE domain value `\dv{S}("...")`.
+    DomainValue {
+        /// Domain sort.
+        sort: SortId,
+        /// Unquoted domain value payload.
+        value: Arc<str>,
+    },
+    /// Interned symbol application with compact boxed argument slice.
+    Application {
+        /// Interned head symbol.
+        symbol: Symbol,
+        /// Argument subterms.
+        args: Box<[Term]>,
+    },
+    /// Builtin `List` collection value.
+    BuiltinList {
+        /// Concrete list sort.
+        sort: SortId,
+        /// Ordered list elements.
+        items: Box<[Term]>,
+    },
+    /// Builtin `Set` collection value.
+    BuiltinSet {
+        /// Concrete set sort.
+        sort: SortId,
+        /// Set elements.
+        elements: Box<[Term]>,
+    },
+    /// Builtin `Map` collection value.
+    BuiltinMap {
+        /// Concrete map sort.
+        sort: SortId,
+        /// Key-value map entries.
+        entries: Box<[(Term, Term)]>,
+    },
+    /// Subsort injection `inj{from, to}(child)`.
+    Injection {
+        /// Source subsort.
+        from: SortId,
+        /// Target supersort.
+        to: SortId,
+        /// Injected child term.
+        child: Term,
+    },
+    /// Pattern alias `\and{sort}(pattern, var:sort)` used in rule left-hand sides.
+    As {
+        /// Bound alias variable identifier.
+        var_id: u32,
+        /// Declared alias variable sort.
+        sort: SortId,
+        /// Inner pattern matched concurrently with binding `var_id`.
+        pattern: Term,
+    },
+    /// Empty / undefined term `\bottom{sort}()`.
+    Bottom {
+        /// Sort of the bottom pattern.
+        sort: SortId,
+    },
+}
+
+impl TermKind {
+    const fn has_children(&self) -> bool {
+        match self {
+            Self::Variable { .. }
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::String(_)
+            | Self::Bytes(_)
+            | Self::DomainValue { .. }
+            | Self::Bottom { .. } => false,
+            Self::Application { args, .. } => !args.is_empty(),
+            Self::BuiltinList { items, .. } => !items.is_empty(),
+            Self::BuiltinSet { elements, .. } => !elements.is_empty(),
+            Self::BuiltinMap { entries, .. } => !entries.is_empty(),
+            Self::Injection { .. } | Self::As { .. } => true,
+        }
+    }
+
+    fn detach_children(&mut self, fallback_sort: SortId, work: &mut Vec<Term>) {
+        if !self.has_children() {
+            return;
+        }
+        let taken = std::mem::replace(self, Self::Bottom { sort: fallback_sort });
+        match taken {
+            Self::Application { args, .. } => work.extend(Vec::from(args)),
+            Self::BuiltinList { items, .. } => work.extend(Vec::from(items)),
+            Self::BuiltinSet { elements, .. } => work.extend(Vec::from(elements)),
+            Self::BuiltinMap { entries, .. } => {
+                for (key, value) in Vec::from(entries) {
+                    work.push(key);
+                    work.push(value);
+                }
+            }
+            Self::Injection { child, .. } => work.push(child),
+            Self::As { pattern, .. } => work.push(pattern),
+            Self::Variable { .. }
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::String(_)
+            | Self::Bytes(_)
+            | Self::DomainValue { .. }
+            | Self::Bottom { .. } => {}
+        }
+    }
+}
+
+/// Compact heap payload stored behind [`Term`] (fits within a single cache line with `Arc` header).
+#[derive(Debug)]
+pub struct TermData {
+    hash: u64,
+    flags: TermFlags,
+    sort: SortId,
+    kind: TermKind,
+}
+
+const _: () = assert!(std::mem::size_of::<TermData>() <= 96);
+
+/// Immutable, reference-counted symbolic term with O(1) `Arc::ptr_eq` equality and cached hash.
+#[derive(Clone)]
+pub struct Term(Arc<TermData>);
+
+impl Term {
+    fn allocate(sort: SortId, kind: TermKind) -> Self {
+        let (hash, flags) = compute_hash_and_flags(sort, &kind);
+        Self(Arc::new(TermData {
+            hash,
+            flags,
+            sort,
+            kind,
+        }))
+    }
+
+    /// Constructs a symbolic element or set variable.
+    #[must_use]
+    pub fn variable(id: u32, sort: SortId, is_set: bool) -> Self {
+        Self::allocate(sort, TermKind::Variable { id, sort, is_set })
+    }
+
+    /// Constructs a symbolic element variable.
+    #[must_use]
+    pub fn element_variable(id: u32, sort: SortId) -> Self {
+        Self::variable(id, sort, false)
+    }
+
+    /// Constructs a symbolic set variable.
+    #[must_use]
+    pub fn set_variable(id: u32, sort: SortId) -> Self {
+        Self::variable(id, sort, true)
+    }
+
+    /// Constructs a builtin boolean term of `sort`.
+    #[must_use]
+    pub fn bool_literal(sort: SortId, value: bool) -> Self {
+        Self::allocate(sort, TermKind::Bool(value))
+    }
+
+    /// Constructs a builtin integer term of `sort`.
+    #[must_use]
+    pub fn int_literal(sort: SortId, value: impl Into<SmallInt>) -> Self {
+        Self::allocate(sort, TermKind::Int(value.into()))
+    }
+
+    /// Constructs a builtin string term of `sort`.
+    #[must_use]
+    pub fn string_literal(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+        Self::allocate(sort, TermKind::String(value.into()))
+    }
+
+    /// Constructs a builtin bytes term of `sort`.
+    #[must_use]
+    pub fn bytes_literal(sort: SortId, value: impl Into<Arc<[u8]>>) -> Self {
+        Self::allocate(sort, TermKind::Bytes(value.into()))
+    }
+
+    /// Constructs a general domain value `\dv{sort}("value")`.
+    #[must_use]
+    pub fn domain_value(sort: SortId, value: impl Into<Arc<str>>) -> Self {
+        Self::allocate(
+            sort,
+            TermKind::DomainValue {
+                sort,
+                value: value.into(),
+            },
+        )
+    }
+
+    /// Constructs a symbol application `symbol(args...)`.
+    #[must_use]
+    pub fn application(symbol: Symbol, args: impl Into<Box<[Self]>>) -> Self {
+        let sort = symbol.result_sort();
+        Self::allocate(
+            sort,
+            TermKind::Application {
+                symbol,
+                args: args.into(),
+            },
+        )
+    }
+
+    /// Constructs a builtin list value of `sort`.
+    #[must_use]
+    pub fn builtin_list(sort: SortId, items: impl Into<Box<[Self]>>) -> Self {
+        Self::allocate(
+            sort,
+            TermKind::BuiltinList {
+                sort,
+                items: items.into(),
+            },
+        )
+    }
+
+    /// Constructs a builtin set value of `sort`.
+    #[must_use]
+    pub fn builtin_set(sort: SortId, elements: impl Into<Box<[Self]>>) -> Self {
+        Self::allocate(
+            sort,
+            TermKind::BuiltinSet {
+                sort,
+                elements: elements.into(),
+            },
+        )
+    }
+
+    /// Constructs a builtin map value of `sort`.
+    #[must_use]
+    pub fn builtin_map(sort: SortId, entries: impl Into<Box<[(Self, Self)]>>) -> Self {
+        Self::allocate(
+            sort,
+            TermKind::BuiltinMap {
+                sort,
+                entries: entries.into(),
+            },
+        )
+    }
+
+    /// Constructs a subsort injection `inj{from, to}(child)`.
+    #[must_use]
+    pub fn injection(from: SortId, to: SortId, child: Self) -> Self {
+        Self::allocate(to, TermKind::Injection { from, to, child })
+    }
+
+    /// Constructs a pattern alias `\and{sort}(pattern, var:sort)` for rule LHS matching.
+    #[must_use]
+    pub fn as_pattern(var_id: u32, sort: SortId, pattern: Self) -> Self {
+        Self::allocate(
+            sort,
+            TermKind::As {
+                var_id,
+                sort,
+                pattern,
+            },
+        )
+    }
+
+    /// Constructs a `\bottom{sort}()` term.
+    #[must_use]
+    pub fn bottom(sort: SortId) -> Self {
+        Self::allocate(sort, TermKind::Bottom { sort })
+    }
+
+    /// Returns a term identical to `self` with [`TermFlags::IS_EVALUATED`] marked.
+    #[must_use]
+    pub fn with_evaluated(&self) -> Self {
+        if self.is_evaluated() {
+            return self.clone();
+        }
+        Self(Arc::new(TermData {
+            hash: self.0.hash,
+            flags: self.0.flags | TermFlags::IS_EVALUATED,
+            sort: self.0.sort,
+            kind: self.0.kind.clone(),
+        }))
+    }
+
+    /// Returns a term identical to `self` with [`TermFlags::IS_CEIL_FREE`] cleared.
+    ///
+    /// Used for unconstrained/malformed domain values on hooked sorts whose definedness is not
+    /// guaranteed by the domain theory.
+    #[must_use]
+    pub fn without_ceil_free(&self) -> Self {
+        if !self.is_ceil_free() {
+            return self.clone();
+        }
+        Self(Arc::new(TermData {
+            hash: self.0.hash,
+            flags: self.0.flags.difference(TermFlags::IS_CEIL_FREE),
+            sort: self.0.sort,
+            kind: self.0.kind.clone(),
+        }))
+    }
+
+    /// Returns a term identical to `self` with [`TermFlags::IS_CEIL_FREE`] marked.
+    ///
+    /// Callers MUST only invoke this after proving that the term (including all collection
+    /// elements/values and pairwise key apartness) is defined.
+    #[must_use]
+    pub fn with_ceil_free(&self) -> Self {
+        self.with_extra_flags(TermFlags::IS_CEIL_FREE)
+    }
+
+    /// Returns a term identical to `self` with `extra` flags set.
+    #[must_use]
+    pub(crate) fn with_extra_flags(&self, extra: TermFlags) -> Self {
+        if self.0.flags.contains(extra) {
+            return self.clone();
+        }
+        Self(Arc::new(TermData {
+            hash: self.0.hash,
+            flags: self.0.flags | extra,
+            sort: self.0.sort,
+            kind: self.0.kind.clone(),
+        }))
+    }
+
+    /// Returns `true` when `self` and `other` point to the exact same `TermData` allocation.
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Returns the cached `u64` structural hash.
+    #[must_use]
+    pub fn cached_hash(&self) -> u64 {
+        self.0.hash
+    }
+
+    /// Returns the synthesized attribute bitfield.
+    #[must_use]
+    pub fn flags(&self) -> TermFlags {
+        self.0.flags
+    }
+
+    /// Returns the sort of this term.
+    #[must_use]
+    pub fn sort(&self) -> SortId {
+        self.0.sort
+    }
+
+    /// Returns the structural [`TermKind`] payload.
+    #[must_use]
+    pub fn kind(&self) -> &TermKind {
+        &self.0.kind
+    }
+
+    /// Returns `true` when the term contains no free symbolic variables.
+    #[must_use]
+    pub fn is_ground(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_GROUND)
+    }
+
+    /// Returns `true` when the term is built purely from constructor-like nodes.
+    #[must_use]
+    pub fn is_constructor_like(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_CONSTRUCTOR_LIKE)
+    }
+
+    /// Returns `true` when the term is marked as evaluated.
+    #[must_use]
+    pub fn is_evaluated(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_EVALUATED)
+    }
+
+    /// Returns `true` when the term is provably defined (bottom-free).
+    #[must_use]
+    pub fn is_ceil_free(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_CEIL_FREE)
+    }
+
+    /// Returns `true` when the term or any descendant applies an overloaded symbol.
+    #[must_use]
+    pub fn contains_overloaded(&self) -> bool {
+        self.0.flags.contains(TermFlags::CONTAINS_OVERLOADED)
+    }
+
+    /// Returns `true` when this node itself is a symbolic variable.
+    #[must_use]
+    pub fn is_symbolic_variable(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_SYMBOLIC_VARIABLE)
+    }
+
+    /// Returns `true` when the term or any descendant contains a builtin collection.
+    #[must_use]
+    pub fn has_builtin_collection(&self) -> bool {
+        self.0.flags.contains(TermFlags::HAS_BUILTIN_COLLECTION)
+    }
+
+    /// Returns `true` when this node is a `BuiltinSet` or `BuiltinMap` whose elements/keys are
+    /// known to be sorted by [`cmp_term`].
+    #[must_use]
+    pub fn is_sorted_collection(&self) -> bool {
+        self.0.flags.contains(TermFlags::IS_SORTED_COLLECTION)
+    }
+
+    fn node_addr(&self) -> NodeAddr {
+        NodeAddr(Arc::as_ptr(&self.0).addr())
+    }
+
+    /// Visits every unique reachable term node once in preorder (`O(|V| + |E|)` on DAGs).
+    pub fn visit_terms(&self, visitor: &mut dyn FnMut(&Self) -> ControlFlow<()>) -> ControlFlow<()> {
+        let mut visited = FxHashSet::default();
+        self.visit_terms_with_seen(&mut visited, visitor)
+    }
+
+    pub(crate) fn visit_terms_with_seen(
+        &self,
+        visited: &mut FxHashSet<usize>,
+        visitor: &mut dyn FnMut(&Self) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if !visited.insert(node.node_addr().0) {
+                continue;
+            }
+            if visitor(node).is_break() {
+                return ControlFlow::Break(());
+            }
+            push_direct_children_rev(node, &mut stack);
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Visits the head [`Symbol`] of every unique application node in preorder (`O(|V| + |E|)` on DAGs).
+    pub fn visit_symbols(
+        &self,
+        visitor: &mut dyn FnMut(&Symbol) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        self.visit_terms(&mut |term| {
+            if let TermKind::Application { symbol, .. } = term.kind() {
+                visitor(symbol)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        let Some(data) = Arc::get_mut(&mut self.0) else {
+            return;
+        };
+        if !data.kind.has_children() {
+            return;
+        }
+        let mut work = Vec::new();
+        let fallback_sort = data.sort;
+        data.kind.detach_children(fallback_sort, &mut work);
+        while let Some(mut child) = work.pop() {
+            if let Some(child_data) = Arc::get_mut(&mut child.0) {
+                let child_sort = child_data.sort;
+                child_data.kind.detach_children(child_sort, &mut work);
+            }
+        }
+    }
+}
+
+impl PartialEq for Term {
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.0.hash != other.0.hash || self.0.sort != other.0.sort {
+            return false;
+        }
+        terms_structurally_equal(self, other)
+    }
+}
+
+impl Eq for Term {}
+
+impl Hash for Term {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.hash);
+    }
+}
+
+impl fmt::Debug for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Term")
+            .field("sort", &self.0.sort)
+            .field("flags", &self.0.flags)
+            .field("kind", &self.0.kind)
+            .finish()
+    }
+}
+
+fn push_direct_children_rev<'a>(term: &'a Term, stack: &mut Vec<&'a Term>) {
+    match term.kind() {
+        TermKind::Variable { .. }
+        | TermKind::Bool(_)
+        | TermKind::Int(_)
+        | TermKind::String(_)
+        | TermKind::Bytes(_)
+        | TermKind::DomainValue { .. }
+        | TermKind::Bottom { .. } => {}
+        TermKind::Application { args, .. } => {
+            for arg in args.iter().rev() {
+                stack.push(arg);
+            }
+        }
+        TermKind::BuiltinList { items, .. } => {
+            for item in items.iter().rev() {
+                stack.push(item);
+            }
+        }
+        TermKind::BuiltinSet { elements, .. } => {
+            for elem in elements.iter().rev() {
+                stack.push(elem);
+            }
+        }
+        TermKind::BuiltinMap { entries, .. } => {
+            for (key, value) in entries.iter().rev() {
+                stack.push(value);
+                stack.push(key);
+            }
+        }
+        TermKind::Injection { child, .. } => stack.push(child),
+        TermKind::As { pattern, .. } => stack.push(pattern),
+    }
+}
+
+fn terms_structurally_equal(left: &Term, right: &Term) -> bool {
+    let mut work = vec![(left, right)];
+    let mut visited: Option<FxHashSet<(NodeAddr, NodeAddr)>> = None;
+    let mut steps = 0_usize;
+
+    while let Some((lhs, rhs)) = work.pop() {
+        if Arc::ptr_eq(&lhs.0, &rhs.0) {
+            continue;
+        }
+        if lhs.0.hash != rhs.0.hash || lhs.0.sort != rhs.0.sort {
+            return false;
+        }
+        steps += 1;
+        if steps > VISITED_PAIR_THRESHOLD {
+            let seen = visited.get_or_insert_with(FxHashSet::default);
+            if !seen.insert((lhs.node_addr(), rhs.node_addr())) {
+                continue;
+            }
+        }
+        if !match_and_enqueue_pair(lhs.kind(), rhs.kind(), &mut work) {
+            return false;
+        }
+    }
+    true
+}
+
+fn enqueue_slice_pair<'a>(
+    lhs: &'a [Term],
+    rhs: &'a [Term],
+    work: &mut Vec<(&'a Term, &'a Term)>,
+) -> bool {
+    if lhs.len() != rhs.len() {
+        return false;
+    }
+    for (a, b) in lhs.iter().zip(rhs.iter()).rev() {
+        work.push((a, b));
+    }
+    true
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive pairwise equality dispatch over all TermKind variants"
+)]
+fn match_and_enqueue_pair<'a>(
+    lhs: &'a TermKind,
+    rhs: &'a TermKind,
+    work: &mut Vec<(&'a Term, &'a Term)>,
+) -> bool {
+    match (lhs, rhs) {
+        (
+            TermKind::Variable {
+                id: la,
+                sort: sa,
+                is_set: seta,
+            },
+            TermKind::Variable {
+                id: lb,
+                sort: sb,
+                is_set: setb,
+            },
+        ) => la == lb && sa == sb && seta == setb,
+        (TermKind::Bool(a), TermKind::Bool(b)) => a == b,
+        (TermKind::Int(a), TermKind::Int(b)) => a == b,
+        (TermKind::String(a), TermKind::String(b)) => Arc::ptr_eq(a, b) || a == b,
+        (TermKind::Bytes(a), TermKind::Bytes(b)) => Arc::ptr_eq(a, b) || a == b,
+        (
+            TermKind::DomainValue {
+                sort: sa,
+                value: va,
+            },
+            TermKind::DomainValue {
+                sort: sb,
+                value: vb,
+            },
+        ) => sa == sb && (Arc::ptr_eq(va, vb) || va == vb),
+        (
+            TermKind::Application {
+                symbol: sa,
+                args: aa,
+            },
+            TermKind::Application {
+                symbol: sb,
+                args: ab,
+            },
+        ) => sa == sb && enqueue_slice_pair(aa, ab, work),
+        (
+            TermKind::BuiltinList {
+                sort: sa,
+                items: ia,
+            },
+            TermKind::BuiltinList {
+                sort: sb,
+                items: ib,
+            },
+        ) => sa == sb && enqueue_slice_pair(ia, ib, work),
+        (
+            TermKind::BuiltinSet {
+                sort: sa,
+                elements: ea,
+            },
+            TermKind::BuiltinSet {
+                sort: sb,
+                elements: eb,
+            },
+        ) => sa == sb && enqueue_slice_pair(ea, eb, work),
+        (
+            TermKind::BuiltinMap {
+                sort: sa,
+                entries: ea,
+            },
+            TermKind::BuiltinMap {
+                sort: sb,
+                entries: eb,
+            },
+        ) => {
+            if sa != sb || ea.len() != eb.len() {
+                return false;
+            }
+            for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()).rev() {
+                work.push((va, vb));
+                work.push((ka, kb));
+            }
+            true
+        }
+        (
+            TermKind::Injection {
+                from: fa,
+                to: ta,
+                child: ca,
+            },
+            TermKind::Injection {
+                from: fb,
+                to: tb,
+                child: cb,
+            },
+        ) => {
+            if fa != fb || ta != tb {
+                return false;
+            }
+            work.push((ca, cb));
+            true
+        }
+        (
+            TermKind::As {
+                var_id: va,
+                sort: sa,
+                pattern: pa,
+            },
+            TermKind::As {
+                var_id: vb,
+                sort: sb,
+                pattern: pb,
+            },
+        ) => {
+            if va != vb || sa != sb {
+                return false;
+            }
+            work.push((pa, pb));
+            true
+        }
+        (TermKind::Bottom { sort: sa }, TermKind::Bottom { sort: sb }) => sa == sb,
+        _ => false,
+    }
+}
+
+fn fold_slice_flags_and_hash(terms: &[Term], hasher: &mut FxHasher) -> (u32, u32) {
+    terms.len().hash(hasher);
+    let mut and_bits = INHERITED_ALL_MASK;
+    let mut or_bits = 0_u32;
+    for term in terms {
+        term.cached_hash().hash(hasher);
+        let bits = term.flags().bits();
+        and_bits &= bits;
+        or_bits |= bits;
+    }
+    (and_bits, or_bits)
+}
+
+fn fold_map_flags_and_hash(entries: &[(Term, Term)], hasher: &mut FxHasher) -> (u32, u32) {
+    entries.len().hash(hasher);
+    let mut and_bits = INHERITED_ALL_MASK;
+    let mut or_bits = 0_u32;
+    for (key, value) in entries {
+        key.cached_hash().hash(hasher);
+        value.cached_hash().hash(hasher);
+        let kb = key.flags().bits();
+        let vb = value.flags().bits();
+        and_bits &= kb & vb;
+        or_bits |= kb | vb;
+    }
+    (and_bits, or_bits)
+}
+
+fn synthesize_collection_flags(
+    and_bits: u32,
+    or_bits: u32,
+    clear_ceil_free: bool,
+) -> TermFlags {
+    let mut bits =
+        and_bits | (or_bits & INHERITED_ANY_MASK) | TermFlags::HAS_BUILTIN_COLLECTION.bits();
+    if clear_ceil_free {
+        bits &= !TermFlags::IS_CEIL_FREE.bits();
+    }
+    TermFlags::from_bits(bits)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass structural hash and TermFlags synthesis over all TermKind variants"
+)]
+fn compute_hash_and_flags(sort: SortId, kind: &TermKind) -> (u64, TermFlags) {
+    let mut hasher = FxHasher::default();
+    sort.hash(&mut hasher);
+
+    let flags = match kind {
+        TermKind::Variable {
+            id,
+            sort: var_sort,
+            is_set,
+        } => {
+            (0_u8, id, var_sort, is_set).hash(&mut hasher);
+            let mut flags = TermFlags::IS_EVALUATED | TermFlags::IS_SYMBOLIC_VARIABLE;
+            if !*is_set {
+                flags |= TermFlags::IS_CEIL_FREE;
+            }
+            flags
+        }
+        TermKind::Bool(value) => {
+            (1_u8, value).hash(&mut hasher);
+            TermFlags::from_bits(INHERITED_ALL_MASK)
+        }
+        TermKind::Int(value) => {
+            (2_u8, value).hash(&mut hasher);
+            TermFlags::from_bits(INHERITED_ALL_MASK)
+        }
+        TermKind::String(value) => {
+            (3_u8, value).hash(&mut hasher);
+            TermFlags::from_bits(INHERITED_ALL_MASK)
+        }
+        TermKind::Bytes(value) => {
+            (4_u8, value).hash(&mut hasher);
+            TermFlags::from_bits(INHERITED_ALL_MASK)
+        }
+        TermKind::DomainValue {
+            sort: dv_sort,
+            value,
+        } => {
+            (5_u8, dv_sort, value).hash(&mut hasher);
+            TermFlags::from_bits(INHERITED_ALL_MASK)
+        }
+        TermKind::Application { symbol, args } => {
+            (6_u8, symbol.cached_hash()).hash(&mut hasher);
+            let (and_bits, or_bits) = fold_slice_flags_and_hash(args, &mut hasher);
+            let mut f = synthesize_application_flags(symbol.flags(), and_bits, or_bits);
+            if args
+                .iter()
+                .any(|a| matches!(a.kind(), TermKind::Bottom { .. }))
+            {
+                f = f.difference(TermFlags::IS_EVALUATED);
+            }
+            f
+        }
+        TermKind::BuiltinList {
+            sort: list_sort,
+            items,
+        } => {
+            (7_u8, list_sort).hash(&mut hasher);
+            let (and_bits, or_bits) = fold_slice_flags_and_hash(items, &mut hasher);
+            let mut f = synthesize_collection_flags(and_bits, or_bits, false);
+            if items
+                .iter()
+                .any(|a| matches!(a.kind(), TermKind::Bottom { .. }))
+            {
+                f = f.difference(TermFlags::IS_EVALUATED);
+            }
+            f
+        }
+        TermKind::BuiltinSet {
+            sort: set_sort,
+            elements,
+        } => {
+            (8_u8, set_sort).hash(&mut hasher);
+            let (and_bits, or_bits) = fold_slice_flags_and_hash(elements, &mut hasher);
+            let mut f = synthesize_collection_flags(and_bits, or_bits, elements.len() > 1);
+            if elements.len() <= 1 {
+                f |= TermFlags::IS_SORTED_COLLECTION;
+            }
+            if elements
+                .iter()
+                .any(|a| matches!(a.kind(), TermKind::Bottom { .. }))
+            {
+                f = f.difference(TermFlags::IS_EVALUATED);
+            }
+            f
+        }
+        TermKind::BuiltinMap {
+            sort: map_sort,
+            entries,
+        } => {
+            (9_u8, map_sort).hash(&mut hasher);
+            let (and_bits, or_bits) = fold_map_flags_and_hash(entries, &mut hasher);
+            let mut f = synthesize_collection_flags(and_bits, or_bits, entries.len() > 1);
+            if entries.len() <= 1 {
+                f |= TermFlags::IS_SORTED_COLLECTION;
+            }
+            if entries.iter().any(|(k, v)| {
+                matches!(k.kind(), TermKind::Bottom { .. })
+                    || matches!(v.kind(), TermKind::Bottom { .. })
+            }) {
+                f = f.difference(TermFlags::IS_EVALUATED);
+            }
+            f
+        }
+        TermKind::Injection { from, to, child } => {
+            (10_u8, from, to, child.cached_hash()).hash(&mut hasher);
+            let child_bits = child.flags().bits();
+            let mut bits = (child_bits & INHERITED_ALL_MASK) | (child_bits & INHERITED_ANY_MASK);
+            if matches!(
+                child.kind(),
+                TermKind::Injection { .. } | TermKind::Bottom { .. }
+            ) {
+                bits &= !TermFlags::IS_EVALUATED.bits();
+            }
+            TermFlags::from_bits(bits)
+        }
+        TermKind::As {
+            var_id,
+            sort: as_sort,
+            pattern,
+        } => {
+            (12_u8, var_id, as_sort, pattern.cached_hash()).hash(&mut hasher);
+            let child_bits = pattern.flags().bits();
+            TermFlags::from_bits(
+                (child_bits & INHERITED_ANY_MASK)
+                    | (child_bits & TermFlags::IS_CEIL_FREE.bits()),
+            )
+        }
+        TermKind::Bottom { sort: bot_sort } => {
+            (11_u8, bot_sort).hash(&mut hasher);
+            TermFlags::IS_GROUND | TermFlags::IS_EVALUATED
+        }
+    };
+
+    (hasher.finish(), flags)
+}
+
+const fn synthesize_application_flags(
+    symbol_flags: SymbolFlags,
+    and_bits: u32,
+    or_bits: u32,
+) -> TermFlags {
+    let is_macro = symbol_flags.contains(SymbolFlags::MACRO);
+    let is_ctor = symbol_flags.contains(SymbolFlags::CONSTRUCTOR)
+        && !symbol_flags.contains(SymbolFlags::FUNCTION)
+        && !is_macro;
+    let total_mask = SymbolFlags::CEIL_FREE
+        .union(SymbolFlags::TOTAL)
+        .union(SymbolFlags::FUNCTIONAL);
+    let sym_ceil_free = is_ctor || (!is_macro && symbol_flags.intersects(total_mask));
+
+    let mut out = (and_bits & TermFlags::IS_GROUND.bits()) | (or_bits & INHERITED_ANY_MASK);
+    if is_ctor && (and_bits & TermFlags::IS_CONSTRUCTOR_LIKE.bits()) != 0 {
+        out |= TermFlags::IS_CONSTRUCTOR_LIKE.bits();
+    }
+    if is_ctor
+        && !symbol_flags.contains(SymbolFlags::OVERLOADED)
+        && (and_bits & TermFlags::IS_EVALUATED.bits()) != 0
+    {
+        out |= TermFlags::IS_EVALUATED.bits();
+    }
+    if sym_ceil_free && (and_bits & TermFlags::IS_CEIL_FREE.bits()) != 0 {
+        out |= TermFlags::IS_CEIL_FREE.bits();
+    }
+    if symbol_flags.contains(SymbolFlags::OVERLOADED) {
+        out |= TermFlags::CONTAINS_OVERLOADED.bits();
+    }
+    TermFlags::from_bits(out)
+}
+
+/// Deterministic total structural ordering over [`Term`] values for canonicalizing
+/// [`TermKind::BuiltinSet`] elements and [`TermKind::BuiltinMap`] entries.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "iterative total-order comparator over all TermKind variants"
+)]
+pub fn cmp_term(left: &Term, right: &Term) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let mut stack = vec![(left, right)];
+    while let Some((lhs, rhs)) = stack.pop() {
+        if lhs.ptr_eq(rhs) {
+            continue;
+        }
+        let sort_ord = lhs.sort().cmp(&rhs.sort());
+        if sort_ord != Ordering::Equal {
+            return sort_ord;
+        }
+        let ord = match (lhs.kind(), rhs.kind()) {
+            (
+                TermKind::Variable {
+                    id: la,
+                    sort: sa,
+                    is_set: seta,
+                },
+                TermKind::Variable {
+                    id: lb,
+                    sort: sb,
+                    is_set: setb,
+                },
+            ) => la.cmp(lb).then_with(|| sa.cmp(sb)).then_with(|| seta.cmp(setb)),
+            (TermKind::Bool(a), TermKind::Bool(b)) => a.cmp(b),
+            (TermKind::Int(a), TermKind::Int(b)) => a.cmp(b),
+            (TermKind::String(a), TermKind::String(b)) => a.cmp(b),
+            (TermKind::Bytes(a), TermKind::Bytes(b)) => a.cmp(b),
+            (
+                TermKind::DomainValue {
+                    sort: sa,
+                    value: va,
+                },
+                TermKind::DomainValue {
+                    sort: sb,
+                    value: vb,
+                },
+            ) => sa.cmp(sb).then_with(|| va.cmp(vb)),
+            (
+                TermKind::Application {
+                    symbol: sa,
+                    args: aa,
+                },
+                TermKind::Application {
+                    symbol: sb,
+                    args: ab,
+                },
+            ) => {
+                let sym_ord = sa.id().cmp(&sb.id()).then_with(|| aa.len().cmp(&ab.len()));
+                if sym_ord == Ordering::Equal {
+                    for (a, b) in aa.iter().zip(ab.iter()).rev() {
+                        stack.push((a, b));
+                    }
+                }
+                sym_ord
+            }
+            (
+                TermKind::BuiltinList {
+                    sort: sa,
+                    items: ia,
+                },
+                TermKind::BuiltinList {
+                    sort: sb,
+                    items: ib,
+                },
+            ) => {
+                let head_ord = sa.cmp(sb).then_with(|| ia.len().cmp(&ib.len()));
+                if head_ord == Ordering::Equal {
+                    for (a, b) in ia.iter().zip(ib.iter()).rev() {
+                        stack.push((a, b));
+                    }
+                }
+                head_ord
+            }
+            (
+                TermKind::BuiltinSet {
+                    sort: sa,
+                    elements: ea,
+                },
+                TermKind::BuiltinSet {
+                    sort: sb,
+                    elements: eb,
+                },
+            ) => {
+                let head_ord = sa.cmp(sb).then_with(|| ea.len().cmp(&eb.len()));
+                if head_ord == Ordering::Equal {
+                    for (a, b) in ea.iter().zip(eb.iter()).rev() {
+                        stack.push((a, b));
+                    }
+                }
+                head_ord
+            }
+            (
+                TermKind::BuiltinMap {
+                    sort: sa,
+                    entries: ea,
+                },
+                TermKind::BuiltinMap {
+                    sort: sb,
+                    entries: eb,
+                },
+            ) => {
+                let head_ord = sa.cmp(sb).then_with(|| ea.len().cmp(&eb.len()));
+                if head_ord == Ordering::Equal {
+                    for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()).rev() {
+                        stack.push((va, vb));
+                        stack.push((ka, kb));
+                    }
+                }
+                head_ord
+            }
+            (
+                TermKind::Injection {
+                    from: fa,
+                    to: ta,
+                    child: ca,
+                },
+                TermKind::Injection {
+                    from: fb,
+                    to: tb,
+                    child: cb,
+                },
+            ) => {
+                let head_ord = fa.cmp(fb).then_with(|| ta.cmp(tb));
+                if head_ord == Ordering::Equal {
+                    stack.push((ca, cb));
+                }
+                head_ord
+            }
+            (
+                TermKind::As {
+                    var_id: va,
+                    sort: sa,
+                    pattern: pa,
+                },
+                TermKind::As {
+                    var_id: vb,
+                    sort: sb,
+                    pattern: pb,
+                },
+            ) => {
+                let head_ord = va.cmp(vb).then_with(|| sa.cmp(sb));
+                if head_ord == Ordering::Equal {
+                    stack.push((pa, pb));
+                }
+                head_ord
+            }
+            (TermKind::Bottom { sort: sa }, TermKind::Bottom { sort: sb }) => sa.cmp(sb),
+            (a, b) => term_kind_discriminant(a).cmp(&term_kind_discriminant(b)),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    Ordering::Equal
+}
+
+const fn term_kind_discriminant(kind: &TermKind) -> u8 {
+    match kind {
+        TermKind::Variable { .. } => 0,
+        TermKind::Bool(_) => 1,
+        TermKind::Int(_) => 2,
+        TermKind::String(_) => 3,
+        TermKind::Bytes(_) => 4,
+        TermKind::DomainValue { .. } => 5,
+        TermKind::Application { .. } => 6,
+        TermKind::BuiltinList { .. } => 7,
+        TermKind::BuiltinSet { .. } => 8,
+        TermKind::BuiltinMap { .. } => 9,
+        TermKind::Injection { .. } => 10,
+        TermKind::As { .. } => 11,
+        TermKind::Bottom { .. } => 12,
+    }
+}

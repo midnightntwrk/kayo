@@ -1,0 +1,45 @@
+// 81: Refusal — branch-asymmetric `affine` consumption inside `compose` (`affine-unconsumed`).
+// Discarding an affine `Hit` in one `match` arm while forgetting it in the other is statically refused.
+
+affine struct Hit {
+    dmg: U64,
+}
+
+machine Turret {
+    tapes {
+        dmg: U64,
+    }
+    rule fire() -> Hit {
+        dmg: d,
+    } where {
+        new Hit { dmg: d }
+    }
+}
+
+compose BadBattle {
+    tapes {
+        turret: Turret,
+        shield: Bool,
+        total: U64,
+    }
+
+    step tick() {
+        let hit = turret.fire();
+        match (shield) {
+            true => {
+                discard(hit);
+            },
+            false => {
+                total = total + hit.dmg;
+            },
+        };
+    }
+}
+
+test refuse_affine_branch_asymmetric {
+    BadBattle::init({
+        turret: Turret::init({ dmg: 10 }),
+        shield: false,
+        total: 0,
+    }).tick()
+}

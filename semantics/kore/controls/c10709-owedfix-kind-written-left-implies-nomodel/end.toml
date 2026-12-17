@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c10709-owedfix-kind-written-left-implies-nomodel
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX, after the pre-land review's probe g1 (<review-probe>
+# controls/g1-left-implies-top): a sentence's t12 kind is read on its written form (the ruling
+# on that probe). Judged Unjudged by kayo kore boundary (not owed); its end is kept so that a changed
+# value kills.
+module = "C10709-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-NOMODEL"
+argument = '''
+The text: sort S; a and b at () : S, each with constructor{}(), functional{}() and injective{}(), their
+one-value axioms and the no-confusion axiom \not(\and(a, b)); f at () : S with function{}() alone. Two
+sentences of f:
+s1, no attribute: \implies(\top, \equals(\implies(\top, f()), a));
+s2, owise{}(): \implies(\top, \equals(f(), b)).
+The start is f().
+The kinds. As at c10708: s1's \equals has the left side \implies(\top, f()), no application, so s1 is
+no equation axiom of f (kk:t12-eq-priority-owise [ruling.kore] keys the written form; the
+ruling: the kind is decided on the written sentence). s2 is f's one equation axiom, at 200, restricted
+by no other (A_200 is \bottom): f() = b.
+The theory. s1 states f() = a (introduction-to-matching-logic.tex:679-684, 880-885). So a's set and b's
+are one, f()'s; a has an element by its one-value axiom, and the written \not(\and(a, b)) makes the two
+sets share none. No interpretation satisfies the sentences: written value facts that leave f() no
+allowed denotation (kk:t836-written-facts-no-denotation [ruling.kore], (a'): a written fact and an
+equation axiom of f state two apart values at one application). The end is
+nomodel("kk:t836-written-facts-no-denotation").
+On the review's request for unsupported:eq-off-form. Before OWEDFIX kore.k answered unsupported:eq-off-form here, the left
+side \implies(\top, f()) being no form it read; that ticket is sound but decides nothing. Read by its
+written kind, s1 is the plain sentence f() = a that the review's probe g2 (left side \and(f(),
+\not(\bottom))) also is, and kore.k answers both alike, nomodel.
+What it pins. With s1's kind read on its canonical form (the mutation owedfix-kind-read-from-canon),
+s1 becomes an equation axiom of f at 50, which restricts s2 to nothing, and the no-model is not seen
+(the review measured {a} before the fix). A value at a text with no model is vacuously no false value,
+so this control is no witness of that row's kill (c10708 is); it pins the decided end.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

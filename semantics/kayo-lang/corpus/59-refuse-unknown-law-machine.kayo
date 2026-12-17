@@ -1,0 +1,8 @@
+// 59 (Refusal): `law` quantifying over an undeclared machine (`Ghost::steps`) must be refused (`unknown-law-machine`).
+law bad_machine:
+    forall [s1, s2] in Ghost::steps.
+        s1.tapes.x == s2.tapes.x;
+
+test refuse_unknown_law_machine {
+    true
+}

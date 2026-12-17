@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c64-c1-map-lookup-disjoint (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C64-C1-MAP-LOOKUP-DISJOINT"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Read (KSHAPE3): "c60's text" is c60's hand-written text (c60 stays unmarked); the added facts are go
+apart from c, c one-to-one, SortS{}'s no-junk and the one values of unit and elem, which their hooks'
+maps have; the argument states no absence of a sentence, and none names another lookup value.
+A lookup through a concatenation of two disjoint maps, kk:t37-map-lookup-missing's own point
+(1 |-> 2) (3 |-> 4) [3] = 4.
+The text: c60-c1-map-lookup-present's, with the rewrite axiom
+go => c(lookup(concat(elem(1, 2), elem(3, 4)), 3)).
+The signatures pass kk:t405-hook-attribute [ruling.kore] (2)'s test as in c60; \dv{KItem}("1") to
+("4") are the integers 1 to 4, one element each, pairwise apart (kk:t405-hook-attribute [ruling.kore]
+(3)).
+The value. elem(1, 2) and elem(3, 4) are the maps of the pairs 1 |-> 2 and 3 |-> 4
+(kk:t34-collection-values). Their keys 1 and 3 are apart, so they have no key in common, and concat
+gives the map of both pairs (kk:t36-map-concat, point (1 |-> 2) (3 |-> 4); [ruling.kore] (3)). 3 is a
+key of it, paired with 4 (one value per key, domains.md:223-225), so lookup gives 4, one element
+(kk:t37-map-lookup-missing).
+The step. As in c60: go steps to c(4) alone, which is final.
+The end: the finals pattern c(\dv{KItem}("4")). It holds no Map.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes (the map symbols,
+hooked, it does not select), and c carries functional{}() (the K-shape's marks). Under t400's one-value,
+the registry's decided default (constructor-term-value-count), c's written one-value axiom is stated
+(t400 [ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's functional-axiom, the
+registry's decided default (functional-attribute-meaning), the attribute states one value at every
+argument. Under either the argument above holds, and its end is the [default_end] below. Under
+at-least-one and stated-laws-only together, c's one-value axiom keeps its at-least part alone and no
+other sentence bounds c(4) (c's one-to-one and SortS{}'s no-junk axioms state no number of it, and no
+unit or assoc law is written of c): it may denote two elements v1 and v2, and go's step, which the rule
+writes into that c-term, reaches v1 alone in one model and both in another (as at
+native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so no pattern list
+gives the finals in every model. c also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional pattern
+for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part,
+and t493's other readings state an injectivity or nothing, and no value count, so the two-element
+model stands under them. The three points part the end only together, so the strict end is open on
+{t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's one-value, or
+t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set
+{t397, t400} is superseded here). The count is asked at the end, where c(4) is final (C1); the lookup's value is the
+hooks' and needs none. No other unsettled entry bears.
+'''
+
+[[end]]
+finals =['''Lblc{}(\dv{SortKItem{}}("4"))''']

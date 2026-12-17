@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c4301-audit10-t447-memset-negative-stands
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (AUDIT10, 2026-12-02); kayo kore expect writes kore-k.toml beside it.
+module = "C4301-AUDIT10-T447-MEMSET-NEGATIVE-STANDS"
+argument = '''
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), a plain sort E with
+BE declared with the symbol attribute of K's BE, its KORE id LblbigEndianBytes, the one kompile writes
+for that constant; i2b and mset declared with the hooks BYTES.int2bytes and BYTES.memset at the sorts
+K's text states them at, mset function{}() and no total{}(); constants go and c of one Bytes argument;
+the one-value axioms of go, every c-term, BE and i2b; go and c apart; c one-to-one; the no-junk axioms
+of S and E; and the one rewrite axiom go => c(mset(i2b(4, 0, BE), -1, 2, 0)). The run starts at go.
+mset is held by c as it is, read by no other hook.
+The value. i2b(4, 0, BE) is four zero bytes (kk:t180-int2bytes-length (2)). memset of 2 bytes from
+index -1 names the run from -1 to 0: its end, -1 + 2 = 1, is a valid index of the four
+(kk:t177-bytes-valid-index), and its first position, -1, is no byte of dest; v = 0 is in -128..127.
+That is kk:t447-replaceat-memset-negative-start's point (not kk:t179-memset-bounds's, whose run from
+below zero has its end outside dest too). The registry decides it, parameter bytes-negative-start,
+default no-value (kcore/open-points.toml): mset(..) has no value, nor has c of it
+(kk:t10-fn-innermost).
+The step at go. Its right side has no value: kk:t03-applied-rule-blocks's point, whose decided default
+applied-blocks gives go no successor, so go is no final configuration and the end is {}.
+What this control tells. Under t447's rest the text states neither a value nor its absence, so mset(..)
+is a residual of unknown definedness; c holds it and nothing reads it, so under applied-blocks the
+final is c of the residual application itself, {c(mset(i2b(4, 0, BE), -1, 2, 0))} (SCHEMA.md 2.3), a
+value by meaning that differs from the default's {}.
+The strict end. Both t447's readings and t03's move the end (under undefined-rhs-does-not-block go
+would be final), so the strict end is open on both.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The count's defaults (DEEPREVIEW K151, the joint-bearing ruling, 2026-12-11). Under the decided
+readings the rule's right side has no value, so the [default_end] {} holds no c term, and the count's
+readings leave it {}: an application at an argument with no value denotes nothing, whatever c's
+element count. The default end does not rest on functional-attribute-meaning or
+constructor-term-value-count, which leave its defaults. Under a reading named above at
+which the right side has a value, the step writes a c term into the final, and c's written
+one-value sentence fixes its count there too, so the count parts no end and is in no strict open set.
+The hook at a plain sort (K099, DEEPREVIEW V-R042a-1). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so i2b(4, 0, BE) is one element of B under every reading
+(kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names it, four
+zero bytes as above; under its rest no sentence names it, and it is a byte array of any length and
+content. mset reads it from -1 with count 2. Where dest has at least 2 bytes the end 1 is a valid
+index and the point is t447's; where it has at most one, the end 1 is no valid index and the run from
+below zero is kk:t179-memset-bounds's point, at which no-value gives none and rest leaves the value to
+each interpretation. So under t207's rest, t447's no-value and t179's no-value, mset has no value in
+every model, and the end is {} or {go} as t03 reads it; under t179's rest it has a value in some
+models with a dest of at most one byte and none in others, and the end differs by model as under
+t447's rest above. So t207 moves the end, and t179 does under t207's rest: the strict end is open on
+t03, t179, t207 and t447, the full dependency set (2026-12-10). The [default_end] {} rests on
+hook-carries: its derivation above takes dest as the four zero bytes the hook's operation names, at
+which the point is t447's alone; without it the same {} would need t179's no-value besides, at the
+dests of at most one byte. So its defaults name hook-at-declared-sort, and not memset-bounds, whose
+point the decided readings do not meet.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t179-memset-bounds", "kk:t207-hook-result-sort", "kk:t447-replaceat-memset-negative-start"]
+
+[default_end]
+finals = []
+defaults = { bytes-negative-start = "no-value", hook-at-declared-sort = "hook-carries", rule-blocks-with-undefined-result = "applied-blocks" }

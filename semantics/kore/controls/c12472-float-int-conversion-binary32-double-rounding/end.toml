@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c12472-float-int-conversion-binary32-double-rounding
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-08, the amended HOSTCLAIM).
+module = "C12472-FLOAT-INT-CONVERSION-BINARY32-DOUBLE-ROUNDING"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and i2f at
+(N, N, N) : F declared with hook{}("FLOAT.int2float"), function and not total, as K's text declares
+Int2Float. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is
+i2f(18014399583223809, 24, 8): the integer 2^54 + 2^30 + 1 at binary32's fields.
+The value. 2^54 + 2^30 + 1 has 55 significant bits, so it is no datum of binary32 (at most 24), and it is
+below binary32's largest value (about 3.4 * 10^38). kk:t142-float-inexact-rounding, decided
+nearest-even (registry parameter float-inexact-conversion), states the datum nearest the integer, ties
+to even. Between 2^54 and 2^55 the data of binary32 are the multiples of 2^(54 - 23) = 2^31. In
+integers: 2^54 + 2^30 + 1 = 2^31 * 2^23 + (2^30 + 1), and 2^30 + 1 is above half the unit, 2^30: no tie,
+so the nearest datum is 2^54 + 2^31 = 18014400656965632. The start, a function application with no rule
+to step, ends there (kk:t06-final-configuration).
+The readings. t142's other readings (rest, down, up) name other values (down gives 2^54), so the strict
+end is open on t142, and the end above is the [default_end] under the decided nearest-even.
+What kore.k answers. Rule t142-inexact-conversion-nearest-even takes the host's Int2Float, which
+docs/FLOAT-CONTRACT.md section 3.2 (FLOAT.int2float, exact box) states as one nearest-even rounding,
+with no binary64 intermediate (section 1, precisions below 53 included, p24x8 named): the end. On kayo
+gate6 the host converted to binary64 first, where the multiples of 4 drop the + 1 and leave
+2^54 + 2^30, the exact midpoint at binary32, whose tie went to the even 2^54 (R18FS-08).
+What this control tells. It holds on a host meeting the contract and not on one that rounds twice at
+binary32.
+'''
+
+[[end]]
+open = ["kk:t142-float-inexact-rounding"]
+
+[default_end]
+finals = ['\dv{SortF{}}("18014400656965632.0p24x8")']
+defaults = { float-inexact-conversion = "nearest-even" }

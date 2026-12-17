@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c10965-retryprem-ground-left-negated-premise-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): a ground argument pattern whose premise variable stands only
+# under \not, so that only the premise's retry (retryPrem's witness search) can decide it. Judged
+# Inside (kayo kore boundary), so the end is owed.
+module = "C10965-RETRYPREM-GROUND-LEFT-NEGATED-PREMISE-VARIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. Two sentences state f: e1, \implies(\not(\in(X0, a)), \equals(f(b), a)), and e2,
+\implies(\top, \equals(f(c), c)).
+Both are equation axioms of f in kk:t12-eq-priority-owise's written form, of the one number 50, so
+neither restricts the other. e1 holds at every valuation of X0 (kk:t750-element-variable (3)), and it
+states f(b) = a wherever its premise holds at some valuation (kk:t11-eq-applies). At X0 = b's element,
+\in(X0, a) is empty (kk:t746-definedness-equality-membership (1): b's element is not a's) and its \not
+is the carrier (introduction-to-matching-logic.tex:680), so f(b) = a. e2 states nothing at b (c apart
+from b). A model exists (f(a) = a, f(b) = a, f(c) = c). The representative is the constructor term a
+(kk:t06-final-configuration). The end is {a}.
+Before RETRYPREM kore.k answered unsupported:unbound-var: the retry (retryPrem) that finds X0 = b ran
+only for variable argument patterns, and e1's is b.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

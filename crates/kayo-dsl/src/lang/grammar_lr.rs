@@ -1,0 +1,1412 @@
+#![forbid(unsafe_code)]
+//! Shared multi-nonterminal EBNF -> CFG lowering, `LL(1)` / `LALR(1)` automaton builder,
+//! bounded ambiguity witness finder, and maximal-munch lexer for [`CoreGrammar`].
+//!
+//! One single source of truth powers:
+//! 1. Formal grammar unambiguity & class analysis (`LL(1)` / `LR(1)` + ambiguity witness) in
+//!    `audit::grammar_analysis`.
+//! 2. Linear-time `O(n)` table-driven parsing in `core_eval` (`G_parse`, `G_parse_str`, `G_lex`).
+//! 3. Table-driven parser codegen in `NativeLayer`.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec};
+
+/// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by `(digest, grammar.name)`.
+///
+/// Keying by the grammar's content hash ensures mutated grammars always rebuild their table
+/// while repeated parses against an unchanged grammar reuse the compiled automaton in `O(1)`.
+#[must_use]
+pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
+    static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], Arc<LrTable>>>> = OnceLock::new();
+    let mut hasher = blake3::Hasher::new();
+    if let Ok(bytes) = serde_json::to_vec(grammar) {
+        hasher.update(&bytes);
+    } else {
+        hasher.update(grammar.name.as_bytes());
+    }
+    let key = *hasher.finalize().as_bytes();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Arc::clone(hit);
+    }
+    let built = Arc::new(build_lalr1_table(grammar));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&built));
+    }
+    built
+}
+
+/// Symbol in a desugared CFG production.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CfgSym {
+    /// Terminal index into [`CfgGrammar::terms`] (`0` = EOF `$`).
+    Term(usize),
+    /// Nonterminal index into [`CfgGrammar::nonterms`] (`0` = augmented `$Start`, `1` = start NT).
+    NonTerm(usize),
+}
+
+/// Terminal kind in a desugared CFG.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CfgTerm {
+    /// End-of-input sentinel `$`.
+    Eof,
+    /// Exact string literal keyword/operator/delimiter (e.g. `"fn"`, `"+"`, `"("`).
+    Lit(String),
+    /// Named lexical token class (e.g. `Num`, `Ident`, `StrLit`).
+    Tok(String),
+}
+
+impl CfgTerm {
+    /// Human-readable display form for diagnostics and ambiguity witnesses.
+    #[must_use]
+    pub fn display(&self) -> String {
+        match self {
+            Self::Eof => "$".to_owned(),
+            Self::Lit(s) => format!("\"{s}\""),
+            Self::Tok(t) => t.clone(),
+        }
+    }
+}
+
+/// Nonterminal metadata in a desugared CFG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgNonTerm {
+    /// Nonterminal name (user name or synthetic `__opt_*` / `__many0_*` / ...).
+    pub name: String,
+    /// Target AST type string (`""` for synthetic EBNF wrappers).
+    pub ast_ty: String,
+    /// Synthetic EBNF descriptor used so `check_ll1` handles left-recursive LR list sugar accurately.
+    pub ebnf_kind: EbnfNtKind,
+}
+
+/// Marks whether a CFG nonterminal is user-defined or an EBNF desugaring helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EbnfNtKind {
+    /// Normal user-declared nonterminal (or `$Start`).
+    User,
+    /// Optional `X?`.
+    Opt,
+    /// Zero-or-more `X*` (left-recursive for LR, element sym stored).
+    Many0(CfgSym),
+    /// One-or-more `X+` (left-recursive for LR, element sym stored).
+    Many1(CfgSym),
+    /// Zero-or-more separated `X(sep)*` (delegates to `Sep1`).
+    Sep0(usize),
+    /// One-or-more separated `X(sep)+` (left-recursive for LR, `(elem, sep_term)` stored).
+    Sep1(CfgSym, usize),
+}
+
+/// Semantic reduction action attached to each CFG production.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CfgAction {
+    /// Augmented start production `$Start -> StartNt`.
+    Accept,
+    /// User-declared production `items => rhs`.
+    UserRule {
+        /// AST constructor or bracket pass-through variable.
+        rhs: GrammarRhs,
+        /// For `Ctor { args, .. }`: index into production RHS for each argument.
+        /// For `BracketVar(_)`: single-element vec with the pass-through RHS slot.
+        /// For `UnitCtor`: empty.
+        arg_slots: Vec<usize>,
+    },
+    /// `Opt -> ε` (`Option::None`).
+    OptNone,
+    /// `Opt -> X` (`Option::Some(slot[0])`).
+    OptSome,
+    /// `List -> ε` (`[]`).
+    ListEmpty,
+    /// `List -> X` (`[slot[0]]`).
+    ListSingle,
+    /// `List -> List X` (push `slot[1]` onto list `slot[0]`).
+    ListPush,
+    /// `List -> List sep X` (push `slot[2]` onto list `slot[0]`).
+    ListSepPush,
+    /// `A -> B` pass-through (`slot[0]`).
+    PassThrough,
+}
+
+/// Single CFG production in [`CfgGrammar`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgProd {
+    /// LHS nonterminal index.
+    pub lhs: usize,
+    /// RHS symbol sequence.
+    pub rhs: Vec<CfgSym>,
+    /// Precedence level (`0` = unranked, `1` = tightest .. `N` = loosest).
+    pub level: usize,
+    /// Associativity for equal-level shift/reduce resolution.
+    pub assoc: Assoc,
+    /// Human-readable production label for conflict reports.
+    pub label: String,
+    /// Reduction action for runtime execution.
+    pub action: CfgAction,
+}
+
+/// Complete desugared multi-nonterminal CFG.
+#[derive(Debug, Clone)]
+pub struct CfgGrammar {
+    /// Nonterminals (`0` = `$Start`, `1` = grammar start nonterminal).
+    pub nonterms: Vec<CfgNonTerm>,
+    /// Terminals (`0` = `$` EOF).
+    pub terms: Vec<CfgTerm>,
+    /// Lookup from literal text to terminal index.
+    pub lit_to_term: BTreeMap<String, usize>,
+    /// Lookup from token name to terminal index.
+    pub tok_to_term: BTreeMap<String, usize>,
+    /// Productions (`0` = `$Start -> StartNt`).
+    pub prods: Vec<CfgProd>,
+    /// Nullable flag per nonterminal.
+    pub nullable: Vec<bool>,
+    /// `FIRST(nt)` terminal indices per nonterminal.
+    pub first: Vec<BTreeSet<usize>>,
+    /// `FOLLOW(nt)` terminal indices per nonterminal.
+    pub follow: Vec<BTreeSet<usize>>,
+}
+
+/// Action cell in an `LALR(1)` parse table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LrAction {
+    /// Shift token and push target state.
+    Shift(usize),
+    /// Reduce by production index.
+    Reduce(usize),
+    /// Accept input (`$Start` reduced at EOF).
+    Accept,
+    /// Explicit non-associative syntax error.
+    NonAssocError,
+}
+
+/// Compiled `LALR(1)` automaton and parse table for a [`CfgGrammar`].
+#[derive(Debug, Clone)]
+pub struct LrTable {
+    /// Desugared CFG.
+    pub cfg: CfgGrammar,
+    /// Number of `LALR(1)` states.
+    pub state_count: usize,
+    /// Action table: `actions[state][term_idx]`.
+    pub actions: Vec<BTreeMap<usize, LrAction>>,
+    /// Goto table: `gotos[state][nt_idx]`.
+    pub gotos: Vec<BTreeMap<usize, usize>>,
+    /// Unresolved shift/reduce and reduce/reduce conflicts.
+    pub conflicts: Vec<String>,
+    /// Whether the grammar satisfies `LL(1)`.
+    pub is_ll1: bool,
+}
+
+/// Lower a [`CoreGrammar`] (single- or multi-nonterminal) into a [`CfgGrammar`].
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "lowers single- and multi-nonterminal grammars + EBNF into CFG")]
+pub fn lower_to_cfg(grammar: &CoreGrammar) -> CfgGrammar {
+    let mut nonterms = vec![CfgNonTerm {
+        name: "$Start".to_owned(),
+        ast_ty: grammar.ast_ty.clone(),
+        ebnf_kind: EbnfNtKind::User,
+    }];
+    let mut nt_index: BTreeMap<String, usize> = BTreeMap::new();
+    for nt in &grammar.nonterms {
+        let idx = nonterms.len();
+        nt_index.insert(nt.name.clone(), idx);
+        nonterms.push(CfgNonTerm {
+            name: nt.name.clone(),
+            ast_ty: nt.ast_ty.clone(),
+            ebnf_kind: EbnfNtKind::User,
+        });
+    }
+
+    let mut terms = vec![CfgTerm::Eof];
+    let mut lit_to_term: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tok_to_term: BTreeMap<String, usize> = BTreeMap::new();
+
+    let intern_lit = |lit: &str,
+                      terms: &mut Vec<CfgTerm>,
+                      lit_to_term: &mut BTreeMap<String, usize>|
+     -> usize {
+        if let Some(&idx) = lit_to_term.get(lit) {
+            idx
+        } else {
+            let idx = terms.len();
+            terms.push(CfgTerm::Lit(lit.to_owned()));
+            lit_to_term.insert(lit.to_owned(), idx);
+            idx
+        }
+    };
+    let intern_tok = |tok: &str,
+                      terms: &mut Vec<CfgTerm>,
+                      tok_to_term: &mut BTreeMap<String, usize>|
+     -> usize {
+        if let Some(&idx) = tok_to_term.get(tok) {
+            idx
+        } else {
+            let idx = terms.len();
+            terms.push(CfgTerm::Tok(tok.to_owned()));
+            tok_to_term.insert(tok.to_owned(), idx);
+            idx
+        }
+    };
+
+    let mut prods = vec![CfgProd {
+        lhs: 0,
+        rhs: vec![CfgSym::NonTerm(1)],
+        level: 0,
+        assoc: Assoc::Right,
+        label: "$Start -> Start".to_owned(),
+        action: CfgAction::Accept,
+    }];
+
+    // Cache synthetic EBNF helper nonterminals by key so identical `Param,*` share one nonterminal
+    let mut synth_cache: BTreeMap<String, usize> = BTreeMap::new();
+    let mut synth_prods: Vec<CfgProd> = Vec::new();
+
+    for (nt_pos, nt) in grammar.nonterms.iter().enumerate() {
+        let cur_nt = nt_pos + 1;
+        for rule in &nt.rules {
+            let mut rhs = Vec::with_capacity(rule.items.len());
+            let mut var_slots: BTreeMap<&str, usize> = BTreeMap::new();
+            for (slot, item) in rule.items.iter().enumerate() {
+                match item {
+                    GrammarItem::Lit(lit) => {
+                        let tid = intern_lit(lit, &mut terms, &mut lit_to_term);
+                        rhs.push(CfgSym::Term(tid));
+                    }
+                    GrammarItem::TokCap { tok_name, var } => {
+                        let tid = intern_tok(tok_name, &mut terms, &mut tok_to_term);
+                        rhs.push(CfgSym::Term(tid));
+                        var_slots.insert(var.as_str(), slot);
+                    }
+                    GrammarItem::NonTerm(var) => {
+                        rhs.push(CfgSym::NonTerm(cur_nt));
+                        var_slots.insert(var.as_str(), slot);
+                    }
+                    GrammarItem::TypedNonTerm {
+                        var,
+                        nonterm,
+                        repeat,
+                    } => {
+                        let base_sym = if let Some(&target_nt) = nt_index.get(nonterm) {
+                            CfgSym::NonTerm(target_nt)
+                        } else {
+                            let tid = intern_tok(nonterm, &mut terms, &mut tok_to_term);
+                            CfgSym::Term(tid)
+                        };
+                        let sym = lower_repeat(
+                            nonterm,
+                            base_sym,
+                            repeat,
+                            &mut nonterms,
+                            &mut terms,
+                            &mut lit_to_term,
+                            &mut synth_cache,
+                            &mut synth_prods,
+                        );
+                        rhs.push(sym);
+                        var_slots.insert(var.as_str(), slot);
+                    }
+                }
+            }
+
+            let arg_slots = match &rule.rhs {
+                GrammarRhs::Ctor { args, .. } => args
+                    .iter()
+                    .filter_map(|a| var_slots.get(a.as_str()).copied())
+                    .collect(),
+                GrammarRhs::BracketVar(v) => var_slots.get(v.as_str()).copied().into_iter().collect(),
+                GrammarRhs::UnitCtor { .. } => Vec::new(),
+            };
+
+            prods.push(CfgProd {
+                lhs: cur_nt,
+                rhs,
+                level: rule.level,
+                assoc: rule.assoc,
+                label: format_rule_label(&nt.name, rule),
+                action: CfgAction::UserRule {
+                    rhs: rule.rhs.clone(),
+                    arg_slots,
+                },
+            });
+        }
+    }
+    prods.extend(synth_prods);
+
+    let (nullable, first) = compute_nullable_and_first(nonterms.len(), &prods);
+    let follow = compute_follow(nonterms.len(), &prods, &nullable, &first);
+
+    CfgGrammar {
+        nonterms,
+        terms,
+        lit_to_term,
+        tok_to_term,
+        prods,
+        nullable,
+        first,
+        follow,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "EBNF lowering helper mutating CFG symbol tables"
+)]
+fn lower_repeat(
+    base_name: &str,
+    base_sym: CfgSym,
+    repeat: &GrammarRepeat,
+    nonterms: &mut Vec<CfgNonTerm>,
+    terms: &mut Vec<CfgTerm>,
+    lit_to_term: &mut BTreeMap<String, usize>,
+    synth_cache: &mut BTreeMap<String, usize>,
+    synth_prods: &mut Vec<CfgProd>,
+) -> CfgSym {
+    match repeat {
+        GrammarRepeat::One => base_sym,
+        GrammarRepeat::Opt => {
+            let key = format!("__opt_{base_name}");
+            if let Some(&id) = synth_cache.get(&key) {
+                return CfgSym::NonTerm(id);
+            }
+            let id = nonterms.len();
+            nonterms.push(CfgNonTerm {
+                name: key.clone(),
+                ast_ty: String::new(),
+                ebnf_kind: EbnfNtKind::Opt,
+            });
+            synth_cache.insert(key.clone(), id);
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: Vec::new(),
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> ε"),
+                action: CfgAction::OptNone,
+            });
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![base_sym],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> {base_name}"),
+                action: CfgAction::OptSome,
+            });
+            CfgSym::NonTerm(id)
+        }
+        GrammarRepeat::Many0 => {
+            let key = format!("__many0_{base_name}");
+            if let Some(&id) = synth_cache.get(&key) {
+                return CfgSym::NonTerm(id);
+            }
+            let id = nonterms.len();
+            nonterms.push(CfgNonTerm {
+                name: key.clone(),
+                ast_ty: String::new(),
+                ebnf_kind: EbnfNtKind::Many0(base_sym),
+            });
+            synth_cache.insert(key.clone(), id);
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: Vec::new(),
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> ε"),
+                action: CfgAction::ListEmpty,
+            });
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![CfgSym::NonTerm(id), base_sym],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> {key} {base_name}"),
+                action: CfgAction::ListPush,
+            });
+            CfgSym::NonTerm(id)
+        }
+        GrammarRepeat::Many1 => {
+            let key = format!("__many1_{base_name}");
+            if let Some(&id) = synth_cache.get(&key) {
+                return CfgSym::NonTerm(id);
+            }
+            let id = nonterms.len();
+            nonterms.push(CfgNonTerm {
+                name: key.clone(),
+                ast_ty: String::new(),
+                ebnf_kind: EbnfNtKind::Many1(base_sym),
+            });
+            synth_cache.insert(key.clone(), id);
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![base_sym],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> {base_name}"),
+                action: CfgAction::ListSingle,
+            });
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![CfgSym::NonTerm(id), base_sym],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> {key} {base_name}"),
+                action: CfgAction::ListPush,
+            });
+            CfgSym::NonTerm(id)
+        }
+        GrammarRepeat::Sep1(sep) => {
+            let id = ensure_sep1(
+                base_name,
+                base_sym,
+                sep,
+                nonterms,
+                terms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            );
+            CfgSym::NonTerm(id)
+        }
+        GrammarRepeat::Sep0(sep) => {
+            let sep1_id = ensure_sep1(
+                base_name,
+                base_sym,
+                sep,
+                nonterms,
+                terms,
+                lit_to_term,
+                synth_cache,
+                synth_prods,
+            );
+            let key = format!("__sep0_{base_name}_{sep}");
+            if let Some(&id) = synth_cache.get(&key) {
+                return CfgSym::NonTerm(id);
+            }
+            let id = nonterms.len();
+            nonterms.push(CfgNonTerm {
+                name: key.clone(),
+                ast_ty: String::new(),
+                ebnf_kind: EbnfNtKind::Sep0(sep1_id),
+            });
+            synth_cache.insert(key.clone(), id);
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: Vec::new(),
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> ε"),
+                action: CfgAction::ListEmpty,
+            });
+            synth_prods.push(CfgProd {
+                lhs: id,
+                rhs: vec![CfgSym::NonTerm(sep1_id)],
+                level: 0,
+                assoc: Assoc::Right,
+                label: format!("{key} -> sep1"),
+                action: CfgAction::PassThrough,
+            });
+            CfgSym::NonTerm(id)
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "EBNF separated-list lowering helper")]
+fn ensure_sep1(
+    base_name: &str,
+    base_sym: CfgSym,
+    sep: &str,
+    nonterms: &mut Vec<CfgNonTerm>,
+    terms: &mut Vec<CfgTerm>,
+    lit_to_term: &mut BTreeMap<String, usize>,
+    synth_cache: &mut BTreeMap<String, usize>,
+    synth_prods: &mut Vec<CfgProd>,
+) -> usize {
+    let key = format!("__sep1_{base_name}_{sep}");
+    if let Some(&id) = synth_cache.get(&key) {
+        return id;
+    }
+    let sep_tid = if let Some(&idx) = lit_to_term.get(sep) {
+        idx
+    } else {
+        let idx = terms.len();
+        terms.push(CfgTerm::Lit(sep.to_owned()));
+        lit_to_term.insert(sep.to_owned(), idx);
+        idx
+    };
+    let id = nonterms.len();
+    nonterms.push(CfgNonTerm {
+        name: key.clone(),
+        ast_ty: String::new(),
+        ebnf_kind: EbnfNtKind::Sep1(base_sym, sep_tid),
+    });
+    synth_cache.insert(key.clone(), id);
+    synth_prods.push(CfgProd {
+        lhs: id,
+        rhs: vec![base_sym],
+        level: 0,
+        assoc: Assoc::Right,
+        label: format!("{key} -> {base_name}"),
+        action: CfgAction::ListSingle,
+    });
+    synth_prods.push(CfgProd {
+        lhs: id,
+        rhs: vec![CfgSym::NonTerm(id), CfgSym::Term(sep_tid), base_sym],
+        level: 0,
+        assoc: Assoc::Right,
+        label: format!("{key} -> {key} \"{sep}\" {base_name}"),
+        action: CfgAction::ListSepPush,
+    });
+    id
+}
+
+fn format_rule_label(nt_name: &str, rule: &CoreGrammarRule) -> String {
+    let lhs: Vec<String> = rule
+        .items
+        .iter()
+        .map(|it| match it {
+            GrammarItem::Lit(s) => format!("\"{s}\""),
+            GrammarItem::TokCap { tok_name, .. } => tok_name.clone(),
+            GrammarItem::NonTerm(v) => v.clone(),
+            GrammarItem::TypedNonTerm {
+                nonterm, repeat, ..
+            } => match repeat {
+                GrammarRepeat::One => nonterm.clone(),
+                GrammarRepeat::Opt => format!("{nonterm}?"),
+                GrammarRepeat::Many0 => format!("{nonterm}*"),
+                GrammarRepeat::Many1 => format!("{nonterm}+"),
+                GrammarRepeat::Sep0(s) if s == "," => format!("{nonterm},*"),
+                GrammarRepeat::Sep1(s) if s == "," => format!("{nonterm},+"),
+                GrammarRepeat::Sep0(s) => format!("{nonterm}(\"{s}\")*"),
+                GrammarRepeat::Sep1(s) => format!("{nonterm}(\"{s}\")+"),
+            },
+        })
+        .collect();
+    let rhs = match &rule.rhs {
+        GrammarRhs::Ctor { variant, .. } | GrammarRhs::UnitCtor { variant, .. } => variant.clone(),
+        GrammarRhs::BracketVar(v) => v.clone(),
+    };
+    format!("{nt_name}: {} => {rhs}", lhs.join(" "))
+}
+
+fn compute_nullable_and_first(
+    nt_count: usize,
+    prods: &[CfgProd],
+) -> (Vec<bool>, Vec<BTreeSet<usize>>) {
+    let mut nullable = vec![false; nt_count];
+    let mut first: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nt_count];
+    loop {
+        let mut changed = false;
+        for p in prods {
+            let mut all_null = true;
+            for &sym in &p.rhs {
+                match sym {
+                    CfgSym::Term(t) => {
+                        if first[p.lhs].insert(t) {
+                            changed = true;
+                        }
+                        all_null = false;
+                        break;
+                    }
+                    CfgSym::NonTerm(nt) => {
+                        let to_add: Vec<usize> = first[nt].iter().copied().collect();
+                        for t in to_add {
+                            if first[p.lhs].insert(t) {
+                                changed = true;
+                            }
+                        }
+                        if !nullable[nt] {
+                            all_null = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if all_null && !nullable[p.lhs] {
+                nullable[p.lhs] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (nullable, first)
+}
+
+fn compute_follow(
+    nt_count: usize,
+    prods: &[CfgProd],
+    nullable: &[bool],
+    first: &[BTreeSet<usize>],
+) -> Vec<BTreeSet<usize>> {
+    let mut follow: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nt_count];
+    follow[0].insert(0); // EOF in FOLLOW($Start)
+    if nt_count > 1 {
+        follow[1].insert(0); // EOF in FOLLOW(Start)
+    }
+    loop {
+        let mut changed = false;
+        for p in prods {
+            for (idx, &sym) in p.rhs.iter().enumerate() {
+                let CfgSym::NonTerm(target) = sym else {
+                    continue;
+                };
+                let mut suffix_null = true;
+                for &next in &p.rhs[idx + 1..] {
+                    match next {
+                        CfgSym::Term(t) => {
+                            if follow[target].insert(t) {
+                                changed = true;
+                            }
+                            suffix_null = false;
+                            break;
+                        }
+                        CfgSym::NonTerm(nt) => {
+                            let to_add: Vec<usize> = first[nt].iter().copied().collect();
+                            for t in to_add {
+                                if follow[target].insert(t) {
+                                    changed = true;
+                                }
+                            }
+                            if !nullable[nt] {
+                                suffix_null = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if suffix_null {
+                    let parent_follow: Vec<usize> = follow[p.lhs].iter().copied().collect();
+                    for t in parent_follow {
+                        if follow[target].insert(t) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    follow
+}
+
+fn first_of_seq(
+    seq: &[CfgSym],
+    nullable: &[bool],
+    first: &[BTreeSet<usize>],
+) -> (bool, BTreeSet<usize>) {
+    let mut out = BTreeSet::new();
+    let mut all_null = true;
+    for &sym in seq {
+        match sym {
+            CfgSym::Term(t) => {
+                out.insert(t);
+                all_null = false;
+                break;
+            }
+            CfgSym::NonTerm(nt) => {
+                out.extend(first[nt].iter().copied());
+                if !nullable[nt] {
+                    all_null = false;
+                    break;
+                }
+            }
+        }
+    }
+    (all_null, out)
+}
+
+fn first_of_sym(sym: CfgSym, first: &[BTreeSet<usize>]) -> BTreeSet<usize> {
+    match sym {
+        CfgSym::Term(t) => BTreeSet::from([t]),
+        CfgSym::NonTerm(nt) => first[nt].clone(),
+    }
+}
+
+/// Exact `N`-nonterminal `LL(1)` check (handling synthetic left-recursive EBNF list helpers
+/// via their equivalent right-recursive LL(1) condition).
+#[must_use]
+pub fn check_cfg_ll1(cfg: &CfgGrammar) -> bool {
+    let mut by_lhs: Vec<Vec<usize>> = vec![Vec::new(); cfg.nonterms.len()];
+    for (pidx, p) in cfg.prods.iter().enumerate().skip(1) {
+        by_lhs[p.lhs].push(pidx);
+    }
+
+    for (nt_idx, nt) in cfg.nonterms.iter().enumerate().skip(1) {
+        match nt.ebnf_kind {
+            EbnfNtKind::Many0(elem) | EbnfNtKind::Many1(elem) => {
+                let elem_first = first_of_sym(elem, &cfg.first);
+                if elem_first.intersection(&cfg.follow[nt_idx]).next().is_some() {
+                    return false;
+                }
+            }
+            EbnfNtKind::Sep1(_, sep_tid) => {
+                if cfg.follow[nt_idx].contains(&sep_tid) {
+                    return false;
+                }
+            }
+            EbnfNtKind::User | EbnfNtKind::Opt | EbnfNtKind::Sep0(_) => {
+                let mut seen: BTreeSet<usize> = BTreeSet::new();
+                for &pidx in &by_lhs[nt_idx] {
+                    let p = &cfg.prods[pidx];
+                    if matches!(p.rhs.first(), Some(&CfgSym::NonTerm(lhs)) if lhs == nt_idx) {
+                        return false;
+                    }
+                    let (p_null, mut predict) =
+                        first_of_seq(&p.rhs, &cfg.nullable, &cfg.first);
+                    if p_null {
+                        predict.extend(cfg.follow[nt_idx].iter().copied());
+                    }
+                    for t in predict {
+                        if !seen.insert(t) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Lr0Item {
+    prod_idx: usize,
+    dot: usize,
+}
+
+fn lr0_closure(seed: BTreeSet<Lr0Item>, prods_by_lhs: &[Vec<usize>], prods: &[CfgProd]) -> BTreeSet<Lr0Item> {
+    let mut items = seed;
+    let mut queue: VecDeque<Lr0Item> = items.iter().copied().collect();
+    while let Some(it) = queue.pop_front() {
+        if let Some(&CfgSym::NonTerm(nt)) = prods[it.prod_idx].rhs.get(it.dot) {
+            for &q in &prods_by_lhs[nt] {
+                let cand = Lr0Item {
+                    prod_idx: q,
+                    dot: 0,
+                };
+                if items.insert(cand) {
+                    queue.push_back(cand);
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Build the complete `LALR(1)` automaton, action/goto table, conflict list, and `LL(1)` check
+/// for `grammar`.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "complete LALR(1) LR(0)-core construction, lookahead propagation, and precedence-aware action table"
+)]
+pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
+    const MAX_STATES: usize = 2048;
+
+    let cfg = lower_to_cfg(grammar);
+    let is_ll1 = check_cfg_ll1(&cfg);
+
+    let mut prods_by_lhs: Vec<Vec<usize>> = vec![Vec::new(); cfg.nonterms.len()];
+    for (pidx, p) in cfg.prods.iter().enumerate() {
+        prods_by_lhs[p.lhs].push(pidx);
+    }
+
+    // 1. Build LR(0) state collection & transitions
+    let s0 = lr0_closure(
+        BTreeSet::from([Lr0Item {
+            prod_idx: 0,
+            dot: 0,
+        }]),
+        &prods_by_lhs,
+        &cfg.prods,
+    );
+    let mut states: Vec<BTreeSet<Lr0Item>> = vec![s0.clone()];
+    let mut state_map: BTreeMap<BTreeSet<Lr0Item>, usize> = BTreeMap::new();
+    state_map.insert(s0, 0);
+    let mut transitions: Vec<BTreeMap<CfgSym, usize>> = vec![BTreeMap::new()];
+    let mut queue = VecDeque::from([0usize]);
+
+    while let Some(sid) = queue.pop_front() {
+        let mut by_sym: BTreeMap<CfgSym, BTreeSet<Lr0Item>> = BTreeMap::new();
+        for &it in &states[sid] {
+            if let Some(&sym) = cfg.prods[it.prod_idx].rhs.get(it.dot) {
+                by_sym.entry(sym).or_default().insert(Lr0Item {
+                    prod_idx: it.prod_idx,
+                    dot: it.dot + 1,
+                });
+            }
+        }
+        let mut trans = BTreeMap::new();
+        for (sym, seed) in by_sym {
+            let closed = lr0_closure(seed, &prods_by_lhs, &cfg.prods);
+            let target = if let Some(&existing) = state_map.get(&closed) {
+                existing
+            } else if states.len() < MAX_STATES {
+                let next_id = states.len();
+                state_map.insert(closed.clone(), next_id);
+                states.push(closed);
+                transitions.push(BTreeMap::new());
+                queue.push_back(next_id);
+                next_id
+            } else {
+                continue;
+            };
+            trans.insert(sym, target);
+        }
+        transitions[sid] = trans;
+    }
+
+    // 2. Exact LALR(1) lookahead propagation across LR(0) states until fixed point
+    let mut lookaheads: Vec<BTreeMap<Lr0Item, BTreeSet<usize>>> =
+        vec![BTreeMap::new(); states.len()];
+    lookaheads[0]
+        .entry(Lr0Item {
+            prod_idx: 0,
+            dot: 0,
+        })
+        .or_default()
+        .insert(0); // `$` EOF
+
+    loop {
+        let mut changed = false;
+        for sid in 0..states.len() {
+            // In-state closure propagation
+            let mut local_queue: VecDeque<Lr0Item> =
+                lookaheads[sid].keys().copied().collect();
+            while let Some(it) = local_queue.pop_front() {
+                let p = &cfg.prods[it.prod_idx];
+                if let Some(&CfgSym::NonTerm(nt)) = p.rhs.get(it.dot) {
+                    let suffix = &p.rhs[it.dot + 1..];
+                    let (suf_null, mut suf_first) =
+                        first_of_seq(suffix, &cfg.nullable, &cfg.first);
+                    if suf_null && let Some(item_las) = lookaheads[sid].get(&it) {
+                        suf_first.extend(item_las.iter().copied());
+                    }
+                    if suf_first.is_empty() {
+                        continue;
+                    }
+                    for &q in &prods_by_lhs[nt] {
+                        let target = Lr0Item {
+                            prod_idx: q,
+                            dot: 0,
+                        };
+                        let entry = lookaheads[sid].entry(target).or_default();
+                        let before = entry.len();
+                        entry.extend(suf_first.iter().copied());
+                        if entry.len() > before {
+                            changed = true;
+                            local_queue.push_back(target);
+                        }
+                    }
+                }
+            }
+
+            // Cross-state goto/shift propagation
+            let items_snapshot: Vec<(Lr0Item, Vec<usize>)> = lookaheads[sid]
+                .iter()
+                .map(|(&it, las)| (it, las.iter().copied().collect()))
+                .collect();
+            for (it, las) in items_snapshot {
+                if let Some(&sym) = cfg.prods[it.prod_idx].rhs.get(it.dot)
+                    && let Some(&next_sid) = transitions[sid].get(&sym)
+                {
+                    let next_it = Lr0Item {
+                        prod_idx: it.prod_idx,
+                        dot: it.dot + 1,
+                    };
+                    let entry = lookaheads[next_sid].entry(next_it).or_default();
+                    let before = entry.len();
+                    entry.extend(las);
+                    if entry.len() > before {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // 3. Build action & goto tables with item-level precedence/associativity conflict resolution
+    let mut actions: Vec<BTreeMap<usize, LrAction>> = vec![BTreeMap::new(); states.len()];
+    let mut gotos: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); states.len()];
+    let mut conflicts = Vec::new();
+    let mut seen_conflicts = BTreeSet::new();
+
+    for sid in 0..states.len() {
+        // Fill shifts and gotos
+        for (&sym, &target) in &transitions[sid] {
+            match sym {
+                CfgSym::Term(tid) => {
+                    actions[sid].insert(tid, LrAction::Shift(target));
+                }
+                CfgSym::NonTerm(nt) => {
+                    gotos[sid].insert(nt, target);
+                }
+            }
+        }
+
+        // Collect reductions per lookahead terminal
+        let mut reduces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (&it, las) in &lookaheads[sid] {
+            if it.dot == cfg.prods[it.prod_idx].rhs.len() {
+                for &la in las {
+                    reduces.entry(la).or_default().push(it.prod_idx);
+                }
+            }
+        }
+
+        for (la, mut r_prods) in reduces {
+            r_prods.sort_unstable();
+            r_prods.dedup();
+            if r_prods.contains(&0) && la == 0 {
+                actions[sid].insert(0, LrAction::Accept);
+                continue;
+            }
+            if r_prods.len() > 1 {
+                let names: Vec<&str> = r_prods
+                    .iter()
+                    .map(|&i| cfg.prods[i].label.as_str())
+                    .collect();
+                let msg = format!(
+                    "reduce/reduce on {}: {}",
+                    cfg.terms[la].display(),
+                    names.join(" vs ")
+                );
+                if seen_conflicts.insert(msg.clone()) {
+                    conflicts.push(msg);
+                }
+            }
+
+            if let Some(&LrAction::Shift(shift_target)) = actions[sid].get(&la) {
+                let shift_prec = compute_state_shift_precedence(&states[sid], la, &cfg.prods);
+                for &rp in &r_prods {
+                    let r_lvl = cfg.prods[rp].level;
+                    let r_assoc = cfg.prods[rp].assoc;
+                    if r_lvl > 0
+                        && let Some((s_lvl, s_assoc)) = shift_prec
+                        && (r_lvl != s_lvl || r_assoc == s_assoc)
+                    {
+                        match r_lvl.cmp(&s_lvl) {
+                            std::cmp::Ordering::Less => {
+                                // Tighter reduce level wins
+                                actions[sid].insert(la, LrAction::Reduce(rp));
+                            }
+                            std::cmp::Ordering::Greater => {
+                                // Tighter shift level wins
+                                actions[sid].insert(la, LrAction::Shift(shift_target));
+                            }
+                            std::cmp::Ordering::Equal => {
+                                // Equal precedence level: resolve by associativity
+                                match r_assoc {
+                                    Assoc::Left => {
+                                        actions[sid].insert(la, LrAction::Reduce(rp));
+                                    }
+                                    Assoc::Right => {
+                                        actions[sid].insert(la, LrAction::Shift(shift_target));
+                                    }
+                                    Assoc::NonAssoc => {
+                                        actions[sid].insert(la, LrAction::NonAssocError);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let msg = format!(
+                            "shift/reduce on {} against rule `{}` (missing precedence)",
+                            cfg.terms[la].display(),
+                            cfg.prods[rp].label
+                        );
+                        if seen_conflicts.insert(msg.clone()) {
+                            conflicts.push(msg);
+                        }
+                    }
+                }
+            } else if let Some(&first_rp) = r_prods.first() {
+                actions[sid].insert(la, LrAction::Reduce(first_rp));
+            }
+        }
+    }
+
+    LrTable {
+        cfg,
+        state_count: states.len(),
+        actions,
+        gotos,
+        conflicts,
+        is_ll1,
+    }
+}
+
+fn compute_state_shift_precedence(
+    state: &BTreeSet<Lr0Item>,
+    term_idx: usize,
+    prods: &[CfgProd],
+) -> Option<(usize, Assoc)> {
+    let mut prec: Option<(usize, Assoc)> = None;
+    for &it in state {
+        let p = &prods[it.prod_idx];
+        if p.rhs.get(it.dot) == Some(&CfgSym::Term(term_idx)) {
+            if p.level == 0 {
+                return None;
+            }
+            match prec {
+                None => prec = Some((p.level, p.assoc)),
+                Some(existing) if existing == (p.level, p.assoc) => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    prec
+}
+
+type DerivedTable = Vec<Vec<BTreeMap<Vec<String>, BTreeSet<(usize, usize)>>>>;
+
+/// Bounded shortest-string ambiguity witness search across all `N` nonterminals.
+///
+/// Enumerates derivations up to `max_len` tokens bottom-up and returns the shortest token
+/// string admitting >= 2 distinct derivations from any nonterminal (preferring the start
+/// nonterminal when possible).
+#[must_use]
+pub fn find_ambiguity_witness_cfg(cfg: &CfgGrammar, max_len: usize) -> Option<String> {
+    let nt_count = cfg.nonterms.len();
+    // `derived[nt][len]` maps concrete token string -> set of `(prod_idx, split_sig)`
+    let mut derived: DerivedTable = vec![vec![BTreeMap::new(); max_len + 1]; nt_count];
+    let mut first_sub_witness: Option<String> = None;
+
+    // Seed terminal-only (and epsilon) productions
+    for (pidx, p) in cfg.prods.iter().enumerate().skip(1) {
+        if p.rhs.len() <= max_len && p.rhs.iter().all(|s| matches!(s, CfgSym::Term(_))) {
+            let toks: Vec<String> = p
+                .rhs
+                .iter()
+                .map(|s| match s {
+                    CfgSym::Term(t) => cfg.terms[*t].display(),
+                    CfgSym::NonTerm(_) => unreachable!(),
+                })
+                .collect();
+            let set = derived[p.lhs][toks.len()].entry(toks.clone()).or_default();
+            set.insert((pidx, 0));
+            if set.len() >= 2 {
+                let s = toks.join(" ");
+                if p.lhs == 1 {
+                    return Some(s);
+                }
+                if first_sub_witness.is_none() {
+                    first_sub_witness = Some(format!("({}) {}", cfg.nonterms[p.lhs].name, s));
+                }
+            }
+        }
+    }
+
+    for target_len in 0..=max_len {
+        let mut newly_added: Vec<(usize, Vec<String>, usize, usize)> = Vec::new();
+        for (pidx, p) in cfg.prods.iter().enumerate().skip(1) {
+            if p.rhs.iter().all(|s| matches!(s, CfgSym::Term(_))) {
+                continue;
+            }
+            let mut acc_toks = Vec::new();
+            enumerate_cfg_splits(
+                pidx,
+                p,
+                0,
+                target_len,
+                cfg,
+                &derived,
+                &mut acc_toks,
+                &mut newly_added,
+                0,
+            );
+        }
+        for (lhs, toks, pidx, split_sig) in newly_added {
+            let set = derived[lhs][toks.len()].entry(toks.clone()).or_default();
+            set.insert((pidx, split_sig));
+            if set.len() >= 2 {
+                let s = toks.join(" ");
+                if lhs == 1 {
+                    return Some(s);
+                }
+                if first_sub_witness.is_none() {
+                    first_sub_witness = Some(format!("({}) {}", cfg.nonterms[lhs].name, s));
+                }
+            }
+        }
+    }
+
+    first_sub_witness
+}
+
+#[expect(clippy::too_many_arguments, reason = "bounded DP split enumerator for CFG ambiguity witness")]
+fn enumerate_cfg_splits(
+    pidx: usize,
+    prod: &CfgProd,
+    pos: usize,
+    rem_len: usize,
+    cfg: &CfgGrammar,
+    derived: &DerivedTable,
+    acc_toks: &mut Vec<String>,
+    out: &mut Vec<(usize, Vec<String>, usize, usize)>,
+    sig: usize,
+) {
+    if out.len() >= 512 {
+        return;
+    }
+    if pos == prod.rhs.len() {
+        if rem_len == 0 {
+            out.push((prod.lhs, acc_toks.clone(), pidx, sig));
+        }
+        return;
+    }
+    match prod.rhs[pos] {
+        CfgSym::Term(tid) => {
+            if rem_len == 0 {
+                return;
+            }
+            acc_toks.push(cfg.terms[tid].display());
+            enumerate_cfg_splits(
+                pidx,
+                prod,
+                pos + 1,
+                rem_len - 1,
+                cfg,
+                derived,
+                acc_toks,
+                out,
+                sig.wrapping_mul(31).wrapping_add(tid + 1),
+            );
+            acc_toks.pop();
+        }
+        CfgSym::NonTerm(nt) => {
+            let start_len = usize::from(!cfg.nullable[nt]);
+            for sub_len in start_len..=rem_len {
+                let Some(bucket) = derived[nt].get(sub_len) else {
+                    continue;
+                };
+                for sub_toks in bucket.keys().take(12) {
+                    let prev_len = acc_toks.len();
+                    acc_toks.extend(sub_toks.iter().cloned());
+                    enumerate_cfg_splits(
+                        pidx,
+                        prod,
+                        pos + 1,
+                        rem_len - sub_len,
+                        cfg,
+                        derived,
+                        acc_toks,
+                        out,
+                        sig.wrapping_mul(31).wrapping_add(sub_len + 7),
+                    );
+                    acc_toks.truncate(prev_len);
+                    if out.len() >= 512 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pure-Rust maximal-munch lexer for any [`CoreGrammar`] (`G_lex(src: Str) -> List<Str>`).
+///
+/// Automatically skips whitespace (`#[skip]`) and line/block comments (`//...`, `/*...*/`),
+/// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
+/// literal punctuation/operators declared in `grammar.rules`.
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "pure-Rust maximal-munch lexer over CoreGrammar literals and tokens")]
+pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
+    // Collect all literal punctuation/operator tokens (non-ident literals) sorted longest-first
+    let mut sym_lits: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for nt in &grammar.nonterms {
+        for r in &nt.rules {
+            for it in &r.items {
+                match it {
+                    GrammarItem::Lit(lit) => {
+                        if !lit.is_empty()
+                            && !lit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            && seen.insert(lit.clone())
+                        {
+                            sym_lits.push(lit.clone());
+                        }
+                    }
+                    GrammarItem::TypedNonTerm {
+                        repeat: GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep),
+                        ..
+                    } if !sep.is_empty() && seen.insert(sep.clone()) => {
+                        sym_lits.push(sep.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    sym_lits.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Whitespace
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comment `// ...`
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */`
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // String literal `"..."`
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(src[start..i].to_owned());
+            continue;
+        }
+        // Hex literal `0x...`
+        if b == b'0' && i + 1 < bytes.len() && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            out.push(src[start..i].to_owned());
+            continue;
+        }
+        // Decimal integer literal
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            out.push(src[start..i].to_owned());
+            continue;
+        }
+        // Identifier or keyword (check special `bits!` / `#[` literals too!)
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            // Allow `bits!` if `"bits!"` is a declared grammar literal
+            if i < bytes.len() && bytes[i] == b'!' && seen.contains(&src[start..=i]) {
+                i += 1;
+            }
+            out.push(src[start..i].to_owned());
+            continue;
+        }
+        // Longest matching operator / delimiter literal from grammar
+        let rest = &src[i..];
+        if let Some(matched) = sym_lits.iter().find(|lit| rest.starts_with(lit.as_str())) {
+            out.push(matched.clone());
+            i += matched.len();
+            continue;
+        }
+        // Single-char fallback (advance by 1 UTF-8 char)
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch.to_string());
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    out
+}
+
+/// Match a single lexed token string against a [`CoreTokenSpec`] pattern (pure Rust, `wasm32`-safe).
+#[must_use]
+pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
+    if tok.is_empty() {
+        return false;
+    }
+    let pat = spec.pattern.as_str();
+    if pat.starts_with("//") {
+        return tok.starts_with("//");
+    }
+    if pat.starts_with("/*") || pat.starts_with("/\\*") {
+        return tok.starts_with("/*") && tok.ends_with("*/");
+    }
+    if pat.starts_with('"') {
+        return tok.len() >= 2 && tok.starts_with('"') && tok.ends_with('"');
+    }
+    if pat.starts_with("0x") {
+        return tok.len() > 2
+            && (tok.starts_with("0x") || tok.starts_with("0X"))
+            && tok[2..]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'_');
+    }
+    if pat.starts_with("[0-9]") {
+        return tok.bytes().next().is_some_and(|b| b.is_ascii_digit())
+            && tok.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+    }
+    if pat.contains("[A-Z]") && !pat.contains("a-zA-Z") {
+        let mut bs = tok.bytes();
+        let Some(first) = bs.next() else {
+            return false;
+        };
+        return first.is_ascii_uppercase()
+            && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    }
+    if pat.contains("a-zA-Z") {
+        let mut bs = tok.bytes();
+        let Some(first) = bs.next() else {
+            return false;
+        };
+        return (first.is_ascii_alphabetic() || first == b'_')
+            && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    }
+    tok == pat
+}
+
+/// Parse a matched token text into an integer if `ty` is numeric, otherwise `None`.
+#[must_use]
+pub fn parse_token_int(ty: &TypeExpr, tok: &str) -> Option<i128> {
+    if !matches!(
+        ty,
+        TypeExpr::Int | TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
+    ) {
+        return None;
+    }
+    let clean = tok.replace('_', "");
+    if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+        i128::from_str_radix(hex, 16).ok()
+    } else {
+        clean.parse::<i128>().ok()
+    }
+}

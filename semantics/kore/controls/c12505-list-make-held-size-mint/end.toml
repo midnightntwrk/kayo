@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12505-list-make-held-size-mint
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2, LIST.sizeMInt of a held application answered
+# unsupported:host-size).
+module = "C12505-LIST-MAKE-HELD-SIZE-MINT"
+argument = '''
+The text (c3597's, widened): N hooked INT.Int, L hooked LIST.List with its unit nil, element el and
+concatenation cat, M{W} hooked MINT.MInt, Sort8 and Sort64 with nat{}("8") and nat{}("64"); the
+constructors q(M{Sort8}) and w(M{Sort64}) of S and k(N) of KItem, with their one-value, injectivity,
+apartness and no-junk sentences; mk(N, KItem) hooked LIST.make (function) and sz, sw hooked
+LIST.sizeMInt (function, not total) at the instances M{Sort8} and M{Sort64}. No rewrite axiom.
+The start is w(sw(mk(2147483648, k(1)))). k(1) is one element, so mk(2^31, k(1)) is the one list of 2^31
+items (kk:t356-list-off-range [ruling.kore] (1)). The width of sw's result is 64, the parameter its
+sort Sort64 writes (kk:t800-mint-kore-width#by-name). Where n = size(L) <= 2^64 - 1 sizeMInt is the
+machine integer of 64 bits whose unsigned value is n (kk:t456-list-mint-variants-off-range (4), stated
+under every reading); 2^31 <= 2^64 - 1, so sw(..) is 2147483648p64 and the start one element. No axiom
+rewrites anything, so it is the one final (kk:t06-final-configuration (1)), written with its value.
+What kore.k answers. LIST.sizeMInt reads the list by its count (rule list-size-mint-tally-read) and
+answers this end (measured). Main 6d4dcec6 answered unsupported:host-size.
+What it kills. Mutation list-size-mint-tally-unread.
+'''
+
+[[end]]
+finals = ['Lblw{}(\dv{SortM{Sort64{}}}("2147483648p64"))']

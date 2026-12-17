@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c12500-list-make-held-element-pattern
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2: held-make readers that ticket): a List element pattern
+# matched against a LIST.make application held past hostIntBits.
+module = "C12500-LIST-MAKE-HELD-ELEMENT-PATTERN"
+argument = '''
+The text (shared by c12500 to c12504 and c12506): N hooked INT.Int, B hooked BOOL.Bool, L hooked
+LIST.List with its unit lu, element li and concatenation lcat (each total); the constructors r(N, L),
+d(KItem), e(N), g(B) of S and a, b of KItem, with their one-value, injectivity, apartness and no-junk
+sentences; p() : KItem a function with no sentence; size, in (total), get and make (function) hooked
+LIST.size, LIST.in, LIST.get and LIST.make. Twelve rewrite axioms, each with a left side r(k, ..) at its
+own Int literal k from 1 to 12; two distinct Int literals denote two integers (kk:t405-hook-attribute
+[ruling.kore] (3)) and r is an injective constructor, so at a start r(k, ..) only the axioms of that k
+can apply.
+The start is r(2, make(2147483648, a)). a is a constructor constant, one element in every model, so by
+kk:t356-list-off-range [ruling.kore] (1) (makeList(n, v) at n >= 0 under every reading of its open
+points, which (3) and (6) open only at n < 0) make(2^31, a) is the one list of 2^31 items each a, a
+sequence (kk:t34-collection-values (3)), and the start one element.
+The step. The one axiom at k = 2 is r(2, lcat(li(X), L)) => d(X). A List pattern is read by its parts
+in written order (kk:t38-collection-patterns [ruling], reason (4)): lcat(li(X), L) denotes a list
+exactly where X is its first item and L the list of the items after it. The start's list has a first
+item, a, so there is exactly one valuation, X = a and L the list of the other 2^31 - 1 items, and the
+one successor is d(a). No axiom's left side is a d-term (d and r are apart by the constructor
+sentence), so d(a) is final (kk:t06-final-configuration (1)). The end is that one final; the right side
+has a value at every valuation, so no reading of kk:t03-applied-rule-blocks bears.
+What kore.k answers. The matcher reads the held application by its count (rule matchPairs: one item a,
+then make(2147483647, a) for the frame, past the cut too), and answers this end (measured). Main
+6d4dcec6 answered unsupported:coll-arg (termPairs reads no items of a held application).
+What it kills. Mutation list-make-held-pattern-unread.
+'''
+
+[[end]]
+finals = ['Lbld{}(Lbla{}())']

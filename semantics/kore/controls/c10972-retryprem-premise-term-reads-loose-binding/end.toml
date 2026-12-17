@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10972-retryprem-premise-term-reads-loose-binding
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): an \in conjunct whose term reads a variable bound below a
+# symbol no fact makes one to one, so that its unvalued variable must not be bound exactly (rule
+# [t746-in-unvalued-one-element]'s closed-term guard). Judged Outside (c's one-way fact is unstated).
+module = "C10972-RETRYPREM-PREMISE-TERM-READS-LOOSE-BINDING"
+argument = '''
+The text: a and b are constructors (one value each, apart); c of one argument carries no attribute;
+d of one argument is a constructor, one to one (its written \implies(\and(d(X0), d(Y0)), d(\and(X0,
+Y0)))); every c-term and every d-term is one element; a, b, the c-terms and the d-terms pairwise
+share no element (all written). No sentence states that c is one to one (no attribute, no such
+axiom). f is a total function of S to S, one value at each argument. f's equation axioms: e1,
+\implies(\and(\in(X0, d(X)), \in(X0, d(b))), \equals(f(c(X)), a)), of the number 50; e2,
+\implies(\top, \equals(f(Z), b)), owise{}(), of the number 200, which kk:t12-eq-priority-owise
+[ruling.kore] (A_200) restricts by e1's premise and argument pattern under \exists. No rewrite axiom.
+The value of f at s, c(a)'s one element. e1 states f(s) = a exactly where some X, X0 have s in c(X)'s
+set, X0 in d(X)'s and X0 in d(b)'s (kk:t11-eq-applies; kk:t750-element-variable (3);
+kk:t746-definedness-equality-membership (1)). d(b) is one element, so X0 is it; d is one to one, so X0
+is in d(X)'s set exactly where X is b's element. So e1 applies at s exactly where s is c(b)'s element,
+P = \ceil(\and(c(a), c(b))); there f(s) = a and e2's restriction fails; elsewhere f(s) = b by e2.
+M1 (the free terms over a, b, c and d, f(c(b)) := a, f := b elsewhere): P fails, the value is b. M2
+(M1 with c(a) and c(b) one element s, f(s) := a): every one-value, apart and one-to-one axiom holds, P
+holds, the value is a. In every model the finals are exactly the elements of the list [b under \not P,
+a under P] (kk:t423-unstated-fact-conditional-end (5)). Never {b} and never {a}.
+What this control tells. The match of c(X) against c(a) binds X to a's element loosely (EQONEWAY: c is
+not one way, so another X may match in some model). kore.k does not bind X0 from \in(X0, d(X)), whose
+term reads X; X0 is bound from \in(X0, d(b)), and d(X) then meets d(b) at X = a, a failure at a loose
+binding, which is the missing fact's ticket (unsupported:unstated-fact, measured, lane RETRYPREM; kore.k
+at 1436404 answered unsupported:unbound-var, X0 left unvalued). It kills the mutation
+t746-in-unvalued-one-element-open-term (X0 bound exactly to d(X)'s value at X = a: \in(X0, d(b)) then
+fails at every valuation, e1 does not apply, e2 gives {b}), whose answer is not the end.
+'''
+
+[[end]]
+finals = [
+  "\\and{SortS{}}(Lblb{}(), \\not{SortS{}}(\\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(Lbla{}()), Lblc{}(Lblb{}())))))",
+  "\\and{SortS{}}(Lbla{}(), \\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(Lbla{}()), Lblc{}(Lblb{}()))))",
+]

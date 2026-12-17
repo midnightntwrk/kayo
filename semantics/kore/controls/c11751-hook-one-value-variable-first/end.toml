@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c11751-hook-one-value-variable-first (lane EQORD,
+# review r17 blind1-step5b finding S5B-02, a K-DET of \equals operand order; the review's probe
+# h0-hook-oneval-base, copied whole). Its twin c11752-hook-one-value-variable-second writes INT.add's
+# one-value sentence with the bound variable second and nothing else; FLOW.toml pairs them (relation
+# reorder, same_kind). Written by hand; no kore-k.toml: the gate reads this file. With c11752, the
+# killer of MUTATIONS hook-one-value-written-order.
+module = "P"
+argument = '''
+The text. Sorts A and T, and the hooked sort Int (INT.Int, with domain values). Symbols a and c of A,
+k of A x Int -> T and done of T, each declared with no attribute; plus, INT.add over Int, declared
+function{}(), total{}() and functional{}(). Sentences: a written one-value sentence for each of a, c,
+done, k(K0, K1) and plus(K0, K1), \exists Val. \equals(Val, t); the apart sentence
+\not(\and(k(X0, X1), done)); and the rewrite axiom k(a, 1) => done. The start is k(c, 1).
+What is stated of the start. a, c, done and every k-term denote exactly one element each (their
+one-value sentences, which hold in every model: kk:t400-ctor-functional [ruling.kore] (1), a written
+one-value sentence is never deleted), and done is apart from every k-term. No sentence relates a to
+c, or states k injective, so whether k(c, 1) is k(a, 1)'s element is not decided: two models satisfy
+every sentence, Int the integers and plus their sum in both (INT.add's one-value sentence holds there:
+the sum of two integers is one integer):
+  M1: A = {a, c} two elements, T = {done, e1, e2}, k(a, n) = e1 and k(c, n) = e2 for every n;
+  M2: A = {a} one element (a = c), T = {done, e1}, k(_, _) = e1.
+In M1 the start's element e2 is outside the left side k(a, 1) = {e1}, so no rule applies and it is
+final (kk:t06-final-configuration); in M2 it is e1, the left side's element: the rule applies
+(kk:t02-step-successors [ruling.kore] (1), (2)) and gives done, one element, final since done is apart
+from every k-term, the only left side. So the fact is kind (ii) of
+kk:t423-unstated-fact-conditional-end (6): a predicate of the start, \ceil(\and(k(a, 1), k(c, 1))),
+holding in some models and failing in others, the start one element and the right side done one
+element holding no variable, so (7)'s limit is not met.
+The end: the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3,
+W1 and W2): done under W2's predicate that k(a, 1) and the start meet (the \and's operands in the
+left-side-first order), and k(c, 1) cut by k(a, 1) (W1, the start's element where it is not k(a, 1)'s).
+In every model the finals are exactly the one whose condition holds there.
+INT.add's sentence. It applies a hooked symbol, plus, at the variables K0 and K1, which name no
+value; it states that plus is one value at every pair of integers, and so no fact of A or T: it does
+not bear on the start's predicate. It is a one-value sentence, which section 5b's hook test sets aside
+(hookReadOpen, hookOneValue). Its twin writes it \exists Val. \equals(plus(K0, K1), Val): \equals is
+symmetric in its operands (kk:t746-definedness-equality-membership [ruling] (1): \equals{S1, S2}(P, Q)
+denotes S2's carrier where [P] and [Q] are the same set), so that text has the same models and the
+same end (the ruling of 2026-12-14, corrected the same day: \equals operand order is a same-theory
+relation outside an equation axiom's conclusion of kk:t12's form). Before EQORD this text answered the
+list (90,208 polls at main f4c62d6) and its twin unsupported:unstated-fact (69,355 polls).
+The text has models: M1 and M2 above.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblk{}(Lbla{}(), \dv{SortInt{}}("1")), Lblk{}(Lblc{}(), \dv{SortInt{}}("1")))))''',
+  '''\and{SortT{}}(Lblk{}(Lblc{}(), \dv{SortInt{}}("1")), \not{SortT{}}(Lblk{}(Lbla{}(), \dv{SortInt{}}("1"))))''',
+]

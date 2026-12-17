@@ -1,0 +1,16 @@
+[]
+module C10879-LHS-FUNCTION-CONSTANT-AT-TOP-SPLIT
+  sort SortT{} []
+  // b and e are function constants of T with no equation, each stated to denote one element
+  symbol Lblb{}() : SortT{} [function{}()]
+  symbol Lble{}() : SortT{} [function{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lble{}())) []
+  // done is apart from both; no sentence names b against e
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblb{}())) []
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lble{}())) []
+  // the left side is b itself
+  axiom{} \rewrites{SortT{}} (Lblb{}(), Lbldone{}()) []
+endmodule []

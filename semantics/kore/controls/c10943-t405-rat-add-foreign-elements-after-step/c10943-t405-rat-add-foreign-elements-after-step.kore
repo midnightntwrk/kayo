@@ -1,0 +1,20 @@
+[]
+module C10943-T405-RAT-ADD-FOREIGN-ELEMENTS-AFTER-STEP
+  sort SortS{} []
+  // Rat carries no sort hook, and no sort is below it
+  sort SortRat{} []
+  symbol Lblc{}(SortRat{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortRat{}, SortRat{}) : SortRat{} [function{}(), functional{}(), hook{}("RAT.add"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortRat{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lblb{}())) [functional{}()]
+  // add's one value
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbladd{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{} \not{SortRat{}}(\and{SortRat{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(Y0:SortRat{}))) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lbladd{}(Lbla{}(), Lblb{}()))) []
+endmodule []

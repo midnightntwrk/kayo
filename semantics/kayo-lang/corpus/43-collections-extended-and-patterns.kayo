@@ -1,0 +1,30 @@
+// 43: Extended `List`/`Map` operations, multi-head list patterns, N-tuples, `else if`, and struct field shorthand.
+struct Pair {
+    x: U64,
+    y: U64,
+}
+
+fn transform(xs: List<U64>, m: Map<U64, U64>) -> (Pair, List<U64>, U64) {
+    match xs {
+        [a, b, c, rest @ ..] => {
+            let x = a + b + c;
+            let y = if x > 100 {
+                1
+            } else if x == 60 {
+                Map::get_or(m, 1, 0)
+            } else {
+                0
+            };
+            let p = new Pair { x, y };
+            let ys = List::reverse(List::set([x, rest @ ..], 0, x + 1));
+            let m2 = Map::remove(m, 1);
+            (p, List::take(List::drop(ys, 0), 2), Map::get_or(m2, 1, 77))
+        },
+        _ => (new Pair { x: 0, y: 0 }, [], 0),
+    }
+}
+
+test collections_extended_and_patterns {
+    let m = Map::insert(Map::empty(), 1, 42);
+    transform([10, 20, 30, 7], m)
+}

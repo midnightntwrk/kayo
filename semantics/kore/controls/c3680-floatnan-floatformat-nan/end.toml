@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c3680-floatnan-floatformat-nan (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C3680-FLOATNAN-FLOATFORMAT-NAN"
+argument = '''
+The text: c1007-string-floatformat-binary's shape: sorts F and T declared with hook{}("FLOAT.Float")
+and hook{}("STRING.String"); ff at (F, T) : T declared with hook{}("STRING.floatFormat"), function and
+not total, as K's text declares Float2String(Float, format) (domains.md:1814); constructors go and c of
+two arguments, K-shaped; and the one rewrite axiom go => c(ff(NaN, "%Rf"), ff(NaNf, "%RE")), the
+literals \dv of F and T. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The literals. NaN names one NaN of binary64 and NaNf one of binary32 (kk:t90-float-literal-forms (3)).
+Their sign is t90's point nan-literal-sign, decided one-positive-nan (registry
+float-nan-literal-identity): each is a NaN whose sign is positive.
+The two strings. "%Rf" and "%RE" are formats of one conversion of type R, f and E, with no flag, width,
+precision or rounding field (kk:t472-floatformat-mpfr-precision (3)). t472 (4)(d), settled for the
+version read: a value that is not real is written nan at a, b, e, f and g and NAN at A, E, F and G, with
+a minus sign before it where the value's sign is negative and nothing more with no flag; (5)(a): no
+width, no padding. So at a positive NaN the strings are "nan" and "NAN" (rule
+t90-nan-literal-sign-floatformat, lane CLOSE3, which c2346 controls at binary64; this control adds a
+NaN of binary32 and an upper-case letter). ff is not total, but t472 states its value here, so each
+application has that one value. c is a constructor and nothing applies to c-terms: the default end
+{c("nan", "NAN")}.
+The strict end. Under nan-literal-sign's reading rest the sign is the interpretation's, so each string
+is "nan" or "-nan" ("NAN" or "-NAN"), the text naming neither (t472 (4)(d): "which sign the NaN
+literal's value has is not stated"). So the strict end is open on kk:t90-float-literal-forms, and the
+default end follows from the registry's decided reading.
+What this control tells. Before lanes CLOSE3 and FLOATNAN kore.k answered unsupported:float-nan here.
+Under t90-nan-literal-sign-floatformat-rest-taken, c of the two unnamed applications. (kore.k writes
+the sign at floatFormat by its own rule, not through signFloat, so t90's negative-nan and rest mutants
+at signFloat do not reach this control.)
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+Naming alone parts nothing (RECFIX, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; BLINDCMP b064), superseding the open strict end above: the readings of kk:t90-float-literal-forms's point nan-literal-sign, one-positive-nan and rest, are both some and only say which sign the NaN each literal names has; neither leaves the text without a model or changes a sentence's form. Under each, each application of ff is one element, the string kk:t472-floatformat-mpfr-precision (4)(d) states for that NaN's sign, so the list that writes the step's applications as the rule writes them, with the literals themselves (a NaN literal's spellings of one format being one element under every reading, ../SCHEMA.md 2.3 "A final's spelling"), denotes the end in every model of both readings. The strict end is that list, exact: the rule's right side, printed through the binding. The [default_end] beside it spells the strings under the decided one-positive-nan and differs from it by meaning (EXACT_STRICT_DEFAULT). Q23SWEEP left t90 out wholesale as a spelling question (Q10); at nan-literal-sign one reading leaves the sign unnamed, so Q23 (a), not Q10, governs.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblff{}(\dv{SortF{}}("NaN"), \dv{SortT{}}("%Rf")), Lblff{}(\dv{SortF{}}("NaNf"), \dv{SortT{}}("%RE")))']
+
+[default_end]
+finals = ['Lblc{}(\dv{SortT{}}("nan"), \dv{SortT{}}("NAN"))']
+defaults = { float-nan-literal-identity = "one-positive-nan" }

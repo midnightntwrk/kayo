@@ -1,0 +1,297 @@
+// Stage-2 `k-in-kayo`: Full structured K module (`module ... imports ... syntax ... rule ... [requires] [owise]`)
+// compiler written in `kayo-lang` that emits REAL Reference-K 7.1.337 textual KORE definitions
+// (validated directly by `kayo_kore::parse_definition` + `validate_definition` and executed in
+// `kayo_symbolic::NativeSymbolicEngine`!).
+
+struct KSortDecl {
+    name: Str,
+    hook_name: Option<Str>,
+}
+
+struct KSymDecl {
+    name: Str,
+    params: List<Str>,
+    ret_sort: Str,
+    is_ctor: Bool,
+    is_func: Bool,
+    hook_name: Option<Str>,
+}
+
+enum KTerm {
+    Var { name: Str, sort: Str },
+    IntLit(Int),
+    BoolLit(Bool),
+    App { sym: Str, args: List<KTerm> },
+}
+
+struct KRuleDecl {
+    lhs: KTerm,
+    rhs: KTerm,
+    sort: Str,
+    guard_cond: Option<KTerm>,
+    is_equation: Bool,
+    is_owise: Bool,
+    priority: Int,
+}
+
+struct KModule {
+    name: Str,
+    sorts: List<KSortDecl>,
+    symbols: List<KSymDecl>,
+    rules: List<KRuleDecl>,
+}
+
+fn nat_to_str_rec(n: Int, depth: Int) -> Str {
+    if depth <= 0 {
+        ""
+    } else if n < 0 {
+        "-" ++ nat_to_str_rec(0 - n, depth - 1)
+    } else if n < 10 {
+        match n {
+            0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4",
+            5 => "5", 6 => "6", 7 => "7", 8 => "8", _ => "9",
+        }
+    } else {
+        nat_to_str_rec(n / 10, depth - 1) ++ nat_to_str_rec(n % 10, depth - 1)
+    }
+}
+
+fn nat_to_str(n: Int) -> Str {
+    nat_to_str_rec(n, 16)
+}
+
+fn join_strs(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [only] => only,
+        [hd, rest @ ..] => hd ++ sep ++ join_strs(rest, sep),
+    }
+}
+
+fn sort_id(name: Str) -> Str {
+    "Sort" ++ name ++ "{}"
+}
+
+fn map_sort_ids(xs: List<Str>) -> List<Str> {
+    match xs {
+        [] => [],
+        [hd, rest @ ..] => List::concat([sort_id(hd)], map_sort_ids(rest)),
+    }
+}
+
+fn emit_kore_term(t: KTerm) -> Str {
+    match t {
+        KTerm::Var { name, sort } => "Var" ++ name ++ ":" ++ sort_id(sort),
+        KTerm::IntLit(n) => "\\dv{SortInt{}}(\"" ++ nat_to_str(n) ++ "\")",
+        KTerm::BoolLit(b) => if b { "\\dv{SortBool{}}(\"true\")" } else { "\\dv{SortBool{}}(\"false\")" },
+        KTerm::App { sym, args } => "Lbl" ++ sym ++ "{}(" ++ emit_kore_args(args) ++ ")",
+    }
+}
+
+fn emit_kore_args(args: List<KTerm>) -> Str {
+    match args {
+        [] => "",
+        [only] => emit_kore_term(only),
+        [hd, rest @ ..] => emit_kore_term(hd) ++ ", " ++ emit_kore_args(rest),
+    }
+}
+
+fn emit_sort_decl(s: KSortDecl) -> Str {
+    match s.hook_name {
+        Option::Some(hk) => "  hooked-sort " ++ sort_id(s.name) ++ " [hook{}(\"" ++ hk ++ "\")]\n",
+        Option::None => "  sort " ++ sort_id(s.name) ++ " []\n",
+    }
+}
+
+fn emit_sym_attrs(sym: KSymDecl) -> Str {
+    let a1 = if sym.is_ctor { ["constructor{}()", "functional{}()"] } else { [] };
+    let a2 = if sym.is_func { List::concat(a1, ["function{}()"]) } else { a1 };
+    let a3 = match sym.hook_name {
+        Option::Some(hk) => List::concat(a2, ["hook{}(\"" ++ hk ++ "\")"]),
+        Option::None => a2,
+    };
+    join_strs(a3, ", ")
+}
+
+fn emit_sym_decl(sym: KSymDecl) -> Str {
+    let kw = match sym.hook_name {
+        Option::Some(_) => "  hooked-symbol ",
+        Option::None => "  symbol ",
+    };
+    let ps = join_strs(map_sort_ids(sym.params), ", ");
+    kw ++ "Lbl" ++ sym.name ++ "{}(" ++ ps ++ ") : " ++ sort_id(sym.ret_sort)
+        ++ " [" ++ emit_sym_attrs(sym) ++ "]\n"
+}
+
+fn emit_rule_decl(r: KRuleDecl) -> Str {
+    let s = sort_id(r.sort);
+    let lhs_k = emit_kore_term(r.lhs);
+    let rhs_k = emit_kore_term(r.rhs);
+    if r.is_equation {
+        let cond = match r.guard_cond {
+            Option::Some(c) => "\\equals{SortBool{}, R}(" ++ emit_kore_term(c) ++ ", \\dv{SortBool{}}(\"true\"))",
+            Option::None => "\\top{R}()",
+        };
+        let attr = if r.is_owise {
+            "[owise{}()]"
+        } else {
+            "[priority{}(\"" ++ nat_to_str(r.priority) ++ "\")]"
+        };
+        "  axiom{R} \\implies{R}(" ++ cond ++ ", \\equals{" ++ s ++ ", R}("
+            ++ lhs_k ++ ", " ++ rhs_k ++ ")) " ++ attr ++ "\n"
+    } else {
+        let body = match r.guard_cond {
+            Option::Some(c) => "\\and{" ++ s ++ "}(\\equals{SortBool{}, " ++ s ++ "}("
+                ++ emit_kore_term(c) ++ ", \\dv{SortBool{}}(\"true\")), " ++ lhs_k ++ ")",
+            Option::None => lhs_k,
+        };
+        "  axiom{} \\rewrites{" ++ s ++ "}(" ++ body ++ ", " ++ rhs_k ++ ") []\n"
+    }
+}
+
+enum EmitPhase {
+    Sorts,
+    Symbols,
+    Rules,
+    Done,
+}
+
+machine KModuleCompiler {
+    tapes {
+        phase: EmitPhase,
+        mod_name: Str,
+        sorts: List<KSortDecl>,
+        symbols: List<KSymDecl>,
+        rules: List<KRuleDecl>,
+        buf: Str,
+    }
+
+    rule emit_sort {
+        phase: EmitPhase::Sorts => EmitPhase::Sorts,
+        sorts: [s, rest @ ..] => rest,
+        buf: b => b ++ emit_sort_decl(s),
+    }
+
+    rule finish_sorts {
+        phase: EmitPhase::Sorts => EmitPhase::Symbols,
+        sorts: [] => [],
+    }
+
+    rule emit_symbol {
+        phase: EmitPhase::Symbols => EmitPhase::Symbols,
+        symbols: [sym, rest @ ..] => rest,
+        buf: b => b ++ emit_sym_decl(sym),
+    }
+
+    rule finish_symbols {
+        phase: EmitPhase::Symbols => EmitPhase::Rules,
+        symbols: [] => [],
+    }
+
+    rule emit_rule {
+        phase: EmitPhase::Rules => EmitPhase::Rules,
+        rules: [r, rest @ ..] => rest,
+        buf: b => b ++ emit_rule_decl(r),
+    }
+
+    rule finish_module {
+        phase: EmitPhase::Rules => EmitPhase::Done,
+        rules: [] => [],
+        buf: b => b ++ "endmodule []\n",
+    }
+}
+
+test stage2_k_module_compiles_to_executable_kore {
+    // Compile a real K module (`COUNTER`) with hooked Int/Bool, constructor `Cfg`,
+    // guarded function `Inc(N) = N + 1 requires N < 10 [priority(40)]`, `[owise]`,
+    // and rewrite rule `MkCfg(N) => MkCfg(Inc(N)) requires N < 5` into valid KORE!
+    let sorts = [
+        new KSortDecl { name: "Bool", hook_name: Option::Some("BOOL.Bool") },
+        new KSortDecl { name: "Int", hook_name: Option::Some("INT.Int") },
+        new KSortDecl { name: "Cfg", hook_name: Option::None },
+    ];
+    let symbols = [
+        new KSymDecl {
+            name: "IntAdd",
+            params: ["Int", "Int"],
+            ret_sort: "Int",
+            is_ctor: false,
+            is_func: true,
+            hook_name: Option::Some("INT.add"),
+        },
+        new KSymDecl {
+            name: "IntLt",
+            params: ["Int", "Int"],
+            ret_sort: "Bool",
+            is_ctor: false,
+            is_func: true,
+            hook_name: Option::Some("INT.lt"),
+        },
+        new KSymDecl {
+            name: "MkCfg",
+            params: ["Int"],
+            ret_sort: "Cfg",
+            is_ctor: true,
+            is_func: false,
+            hook_name: Option::None,
+        },
+        new KSymDecl {
+            name: "Inc",
+            params: ["Int"],
+            ret_sort: "Int",
+            is_ctor: false,
+            is_func: true,
+            hook_name: Option::None,
+        },
+    ];
+    let rules = [
+        new KRuleDecl {
+            lhs: KTerm::App { sym: "Inc", args: [KTerm::Var { name: "N", sort: "Int" }] },
+            rhs: KTerm::App {
+                sym: "IntAdd",
+                args: [KTerm::Var { name: "N", sort: "Int" }, KTerm::IntLit(1)],
+            },
+            sort: "Int",
+            guard_cond: Option::Some(KTerm::App {
+                sym: "IntLt",
+                args: [KTerm::Var { name: "N", sort: "Int" }, KTerm::IntLit(10)],
+            }),
+            is_equation: true,
+            is_owise: false,
+            priority: 40,
+        },
+        new KRuleDecl {
+            lhs: KTerm::App { sym: "Inc", args: [KTerm::Var { name: "N", sort: "Int" }] },
+            rhs: KTerm::Var { name: "N", sort: "Int" },
+            sort: "Int",
+            guard_cond: Option::None,
+            is_equation: true,
+            is_owise: true,
+            priority: 200,
+        },
+        new KRuleDecl {
+            lhs: KTerm::App { sym: "MkCfg", args: [KTerm::Var { name: "N", sort: "Int" }] },
+            rhs: KTerm::App {
+                sym: "MkCfg",
+                args: [KTerm::App { sym: "Inc", args: [KTerm::Var { name: "N", sort: "Int" }] }],
+            },
+            sort: "Cfg",
+            guard_cond: Option::Some(KTerm::App {
+                sym: "IntLt",
+                args: [KTerm::Var { name: "N", sort: "Int" }, KTerm::IntLit(5)],
+            }),
+            is_equation: false,
+            is_owise: false,
+            priority: 50,
+        },
+    ];
+    let tr = KModuleCompiler::run({
+        phase: EmitPhase::Sorts,
+        mod_name: "COUNTER",
+        sorts: sorts,
+        symbols: symbols,
+        rules: rules,
+        buf: "[]\nmodule COUNTER\n",
+    });
+    tr.last.tapes.buf
+}

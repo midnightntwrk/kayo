@@ -1,0 +1,31 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17 prembind2-review r2, probe t5; [premise-loose-held]).
+# The cost: k's conjunct binds the map B loose; its split is put off ([premise-loose-held]) until
+# \in(C, s(B)) binds B one way, so only m2 is split, as in the twin. A second map E
+# splits beside it. c11773 renames A to Z.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with one and two (constructors, functional, apart) and the unary k : M -> S carrying
+functional{}() alone, s : M -> S constructor, functional, injective with its injectivity axiom
+written, apart from one and two; M hooked MAP.Map with its unit, element and concatenation, KItem
+hooked INT.Int. f has e1, f(A, C, E) = one under \in(A, k(B)) and
+\in(B, concat(elem(G0, G2), G1)) and \in(C, s(B)) and
+\in(E, concat(elem(H0, H2), H1)) and \equals(G2, 20), and e2, priority 60,
+f(..) = two under \top. The start is f(k(m1), s(m2), m3), m1 = {1 |-> 20, 2 |-> 30, 3 |-> 40, 4 |-> 50},
+m2 = {1 |-> 10, 2 |-> 30, 3 |-> 40, 4 |-> 50}, m3 = {5 |-> 6, 7 |-> 8, 9 |-> 10, 11 |-> 12}.
+The values. M's elements are the finite maps over the integers, elem(K, V) the one-pair map, unit
+the empty one, concat the union of two maps with no key in common
+(kk:t405-hook-attribute [ruling.kore] (2), (3); kk:t34-collection-values; kk:t36-map-concat).
+The end. At C = s(m2), \in(C, s(B)) holds only where B denotes m2 (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)). There \in(B, concat(elem(G0, G2), G1)) holds exactly at the splits
+of m2 into one pair and the rest (kk:t38-collection-patterns [ruling]): G2 is one of m2's values,
+never 20, so \equals(G2, 20) fails at every valuation where the rest holds, whatever k denotes.
+The conjunct on E splits m3 (four splits) and constrains nothing else.
+e1 applies nowhere at this argument (kk:t11-eq-applies) and e2 gives two
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two} in every model.
+c11773 renames e1's variable A to Z: the same sentence (DECISIONS PB2-02), the same end.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

@@ -1,0 +1,25 @@
+# The end kore.k must give the control c9558-equation-bool-ensures-holds (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A Bool ensures on a function equation, in kompile's form: the right side \and(X, \equals{Bool, Int}(X >Int
+0, true)) (the form of texts/t15-eq-ensures's kore.txt, rule f(X) => X ensures X >Int 0 beside
+rule f(_) => 0 [owise]; KEVM 5dd05ea writes 17 function equations with a Bool ensures).
+The text: Int and Bool by their hooks; >Int by INT.gt; pair : Int x Int -> S, a constructor with its
+one-value sentence; f : Int -> Int declared function{}() only, as t15's production; e1, f(X0) =
+\and(X, \equals(X >Int 0, true)) where X0 is in X; e2, f(X0) = 0 where X0 is in Gen0 and no X has X0
+in X (kompile's negation of e1's premise), carrying owise{}(). No rewrite axiom. The start is
+pair(f(5), f(7)), ground.
+The ruling. f(x) = x for every integer x > 0, and f(x) has no value for every x <= 0
+(kk:t15-eq-ensures [ruling]); an equation states the application equal to its right side where its
+premise holds (kk:t11-eq-applies), and the ensures is a conjunct of that right side.
+The values (kk:t10-fn-innermost). At 5 and at 7 the ensures X >Int 0 is true (INT.gt), so the conjunction is X itself: f(5) = 5 and f(7) = 7. pair(5, 7) is one element; no rewrite axiom stands at S, so it is final (kk:t06-final-configuration). The end: {pair(5, 7)}.
+What this control tells. It is c9559's positive twin and load-bearing on its own: a reader that emptied
+the value where the ensures holds (a right side's \and with a holding predicate read as nothing; mutation
+ensures-holding-empties-value) leaves pair(f(5), f(7)) no value, and this control kills it by value
+(measured on FLOW.toml, kayo check --full, lane REALSHAPES).
+'''
+
+[[end]]
+finals = ['Lblpair{}(\dv{SortInt{}}("5"), \dv{SortInt{}}("7"))']

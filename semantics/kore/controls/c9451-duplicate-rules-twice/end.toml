@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c9451-duplicate-rules-twice (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+K-DET pair, text B (R14A-07, with c9450): c9450's text with each of its two rewrite axioms written twice. A theory is a set of
+sentences, so a sentence written twice states nothing more: this is c9450's theory, and the end is the same, {c(a, a)}
+(kk:t06-final-configuration, kk:t02-step-successors). kore.k reads each axiom once (theoryHeld's axiomsOnce, kore.k section 2).
+Its strict and default ends are c9450's by the same theory: open on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and
+kk:t493-injective-attribute-alone, which bear jointly at the rule-written c, s and a terms (each count bound alone makes them one
+element, and with all three absent a model may take either of two as the successor, kk:t423-unstated-fact-conditional-end (7)),
+beside the [default_end] {c(a, a)} under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ['c{}(a{}(),a{}())']

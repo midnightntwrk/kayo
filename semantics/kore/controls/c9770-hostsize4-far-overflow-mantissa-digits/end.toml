@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9770-hostsize4-far-overflow-mantissa-digits (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 4: The corrected ruling on PRE-HS2-02 of the review
+# r16/pre-hostsize2, the canonical scientific spelling). kore-k.toml beside it is written from this file in
+# the shape kayo kore expect wrote.
+module = "HOSTSIZE2"
+argument = '''
+The text is c7786's. The start 12.50e1000000000p53x11 is the rational 1250 * 10^(1000000000 - 2) = 125 * 10^999999999, at binary64.
+The decimal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2); the rational is above binary64's rounding threshold T, so it is at t90's point out-of-range-literal. Every reading of that point is a function of the literal's rational value and format alone (t90 (2)-(3)), so any spelling of that rational at binary64 names the start's element under each reading.
+One element is written in one spelling that denotes it under every reading (DECISIONS Q20 (a); the corrected ruling on PRE-HS2-02, 2026-12-14). Past the host's allowance it is the rational's canonical scientific spelling: the digits 1250 with the trailing zero cancelled, 125; one digit before the point, 1.25; e; the decimal exponent adjusted, 999999999 + 2 = 1000000001, its sign written; the suffix. So 1.25e+1000000001p53x11.
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading.
+What this control tells. c7786's mantissa is 1, so it pins neither which digits stay after the point nor the exponent's adjustment by the digit count; this start pins both.
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.25e+1000000001p53x11")']

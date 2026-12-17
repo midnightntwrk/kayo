@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c9450-duplicate-rules-once (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+K-DET pair, text A (R14A-07, with c9451). Twelve states c(s^i(a), s^j(a)), i <= 2, j <= 3, each one element (kk:t400-ctor-functional).
+Each rule lowers one index. Only c(a, a) matches no source (kk:t396-ctor-attribute-alone separates a from s), so it is the one final
+(kk:t06-final-configuration), and every run reaches it (kk:t02-step-successors). The end is {c(a, a)}.
+What it tells: the bounded search (kore.k section 5) charges the weights of the states visited, never the count of rules, so the
+cut does not move when a sentence is repeated; c9451 is this text with each rule written twice.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): c, s and a carry constructor{}(),
+functional{}() and injective{}() and no written one-value sentence, and each of kk:t400-ctor-functional's one-value,
+kk:t397-functional-attribute-alone's functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes the terms the
+rules write one element, while with all three absent such a term may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others absent: the strict end is
+open on the three, and the end above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ['c{}(a{}(),a{}())']

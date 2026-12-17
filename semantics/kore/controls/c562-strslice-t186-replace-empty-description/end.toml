@@ -1,0 +1,41 @@
+# The end the native kore.k must give the control c562-strslice-t186-replace-empty-description
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file.
+module = "C562-STRSLICE-T186-REPLACE-EMPTY-DESCRIPTION"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort T declared with hook{}("STRING.String") and a sort N with hook{}("INT.Int"); rpl
+declared with hook{}("STRING.replace") at (T, T, T, N) : T, function{}() and no total{}(); constants
+go and c of two arguments at T; the one-value axioms of go and of every c-term; the apart axiom
+\not(\and(go, c(X0, X1))); and the one rewrite axiom
+go => c(rpl("ab", "", "x", 1), rpl("ab", "", "x", 2)). The run starts at go. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)): T is String's domain and N Int's by their sort
+hooks, and rpl passes t405 (2)'s test at the sorts K's text states STRING.replace at,
+(String, String, String, Int) : String (domains.md:1853).
+The values. Both applications are of the empty needle at a count k with 1 <= k <= n, n = 2 the
+length of "ab": kk:t186-replace-empty-needle's point, unsettled, its readings description (the
+prose, 1845: the first k occurrences of the empty string, at the indices 0 to k - 1 by
+kk:t185-find-empty-needle (5), each replaced by R, which puts R before the character at each) and
+equation (1911-1916: R repeated k times, then S). At k = 1 they agree, "xab" (t186 (4)); at k = 2
+description gives "xaxb" and equation "xxab". Under either reading both applications have a value,
+so go's rule (no requires) gives go one successor, a c-term no rule rewrites, final
+(kk:t06-final-configuration): {c("xab", "xaxb")} under description and {c("xab", "xxab")} under
+equation, apart (t405 D), so the strict end is open on kk:t186-replace-empty-needle.
+The end under the registry's decided default. The row replace-empty-needle decides description (the
+ruling on KCore's rel51, 2026-11-29): the occurrences replaced are those at 0 to k - 1, so
+rpl("ab", "", "x", 1) is "xab" and rpl("ab", "", "x", 2) is "xaxb". The [default_end] is
+{c("xab", "xaxb")}, under replace-empty-needle at description.
+What this control tells. t186-equation-taken gives {c("xab", "xxab")}, not {c("xab", "xaxb")}.
+t186-not-past-length-taken and t186-rest-taken agree with description at k <= n: c563 kills them.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t186-replace-empty-needle"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortT{}}("xab"), \dv{SortT{}}("xaxb"))']
+defaults = { replace-empty-needle = "description" }

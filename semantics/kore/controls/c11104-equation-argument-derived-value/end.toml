@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c11104-equation-argument-derived-value (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, ledger (15) "one-value facts unread at an equation's
+# argument", the rulings (1b) and R1): the argument's one value derived, then read in the pattern.
+module = "C11104-EQUATION-ARGUMENT-DERIVED-VALUE"
+argument = '''
+The text: c11103's with a declared with function{}() alone and no one-value sentence: sorts S and T;
+a : S, g : S -> T, both function{}() alone; T's constructors go, v and r(T), with their one-value,
+injectivity, apartness and no-junk sentences; the written g(a) = v (a bare \equals) and the rewrite
+axiom go => r(g(a)). The start is go.
+g(a) = v holds in every model and v is one element, so g(a) is non-empty. An application to a set is
+the union of its applications at the set's elements (introduction-to-matching-logic.tex:704-715), empty
+where the set is, so a is non-empty; function{}() bounds it at one element
+(kk:t244-eq-many-valued-no-functional), so a is exactly one element e. Then as at c11103: g(e) = v,
+the step gives r(v) (kk:t02-step-successors), apart from go and with no other rule, final
+(kk:t06-final-configuration). The end is {r(v)} in every model; no open point bears. Model: S = {0},
+a = 0, g(0) = v.
+What it kills. forcedeq-equation-argument-read-dropped (unsupported:fn-lhs at g's argument pattern) and
+forcedeq-one-value-argument-dropped (a gets no one-value fact, so the pattern is not read and the same
+ticket stands): tickets at an Inside owed text against these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblv{}())''',
+]

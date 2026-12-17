@@ -1,0 +1,22 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, the ruling "the
+# canonical representative" of 2026-12-14, criterion (3), the tie: repNone). Killer of MUTATIONS
+# representative-tie-written-taken. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-TIE"
+argument = '''
+The text. One sort S; constants e and m, each declared with no attribute; the one axiom
+\equals(e, m); no rewrite axiom. The start is e.
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models (S = {0}, e and m both 0). So the final is e's
+element in every model.
+Its spelling. e and m are written equal, so they denote one element. By the canonical
+representative (2026-12-14): (1) neither is built only from constructors (no symbol carries
+constructor{}()); (2) both are one node; (3) on a tie the term as written stays and nothing is
+rewritten (repNone; the ruling of round 3 on the tie: both denote one element, so either denotes
+it, and the written term is kept). The start e is met as written, so the end is {e}. Held as an
+equation of its left head instead, e would be rewritten to m, the end spelled {m}, the same element:
+a kill by the end, not by a false value. The tie's result does not read the operand order: written
+\equals(m, e) the start e is met as written too.
+'''
+
+[[end]]
+finals = ['Lble{}()']

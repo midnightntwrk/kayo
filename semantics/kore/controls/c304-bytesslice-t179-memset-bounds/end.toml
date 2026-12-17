@@ -1,0 +1,50 @@
+# The end the native kore.k must give the control c304-bytesslice-t179-memset-bounds (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C304-BYTESSLICE-T179-MEMSET-BOUNDS"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), a plain sort E
+with BE declared with the symbol attribute of K's BE, its KORE id LblbigEndianBytes, the one kompile
+writes for that constant; i2b, len and mset declared with the hooks
+BYTES.int2bytes, length and memset at the sorts K's text states them at, mset function{}() and no
+total{}(); the one-value axioms of go, every c-term and BE; go and c apart; and the one rewrite axiom
+go => c(len(mset(i2b(4, 0, BE), 3, 2, 0))). The run starts at go.
+The value. i2b(4, 0, BE) is four zero bytes (kk:t180-int2bytes-length (2)). memset of 2 bytes from
+index 3 runs past the end of the four: index + count = 5 is no valid index (kk:t177-bytes-valid-index),
+and the description names no value for a run that leaves dest; "throw an exception" states neither a
+value nor its absence (kk:t405-hook-attribute (B)). That is kk:t179-memset-bounds's point. The
+registry decides it, parameter memset-bounds, default no-value (kcore/open-points.toml), which kore.k
+computes in every run (rule t179-memset-bounds). So mset(..) has no value, nor has len of it or c of
+that (kk:t10-fn-innermost; kk:t07-undefined-initial-term reason (2)).
+The step at go. Its right side has no value: kk:t03-applied-rule-blocks's point, whose decided
+default applied-blocks kore.k computes. So the rule gives go no successor, go is no final
+configuration, and the end is {}, as at c201-strslice-t174-chr-no-value.
+What this control tells. Under t179's rest the run is not run to one end (t179-rest-taken answers
+unsupported:memset-bounds), not {}.
+The strict end. t03 moves the end (under undefined-rhs-does-not-block go is final, {go}), so the
+strict end is open on kk:t03-applied-rule-blocks; kk:t179-memset-bounds's readings only name the value
+of mset(..) (or say there is none), so it parts no strict end ("Naming alone parts nothing", below).
+The default end {} follows from the
+registry's decided readings (rows memset-bounds, no-value, and rule-blocks-with-undefined-result,
+applied-blocks, kcore/open-points.toml).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The count's defaults (DEEPREVIEW K151, the joint-bearing ruling, 2026-12-11). Under the decided
+readings the rule's right side has no value, so the [default_end] {} holds no c term, and the count's
+readings leave it {}: an application at an argument with no value denotes nothing, whatever c's
+element count. The default end does not rest on functional-attribute-meaning or
+constructor-term-value-count, which leave its defaults. Under a reading named above at
+which the right side has a value, the step writes a c term into the final, and c's written
+one-value sentence fixes its count there too, so the count parts no end and is in no strict open set.
+Naming alone parts nothing (Q23SWEEP, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3): the readings of kk:t179-memset-bounds at the point this control meets only name the value of the applications the step writes (or say there is none), where its unnamed reading leaves that value unnamed, and none leaves the text without a model or changes a sentence's form. With kk:t03-applied-rule-blocks fixed, the list that holds those applications as the step writes them holds in every model of every such reading, so it parts no end and is not in the strict open set. kk:t03-applied-rule-blocks stays open: whether the step applies where an application has no value is its point.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = []
+defaults = { memset-bounds = "no-value", rule-blocks-with-undefined-result = "applied-blocks" }

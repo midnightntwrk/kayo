@@ -1,0 +1,8 @@
+[]
+module C12469-FLOAT-ROOT-FIFTH-OF-TWO-TO-TWENTY
+  // F is Float's domain and N Int's, by their sort hooks; their names say nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // rootFloat, by its hook attribute, a function not total, as K's text declares it (domains.md:1607)
+  hooked-symbol Lblroot{}(SortF{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.root")]
+endmodule []

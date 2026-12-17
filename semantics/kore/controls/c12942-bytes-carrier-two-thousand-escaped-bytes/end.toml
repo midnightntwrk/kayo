@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12942-bytes-carrier-two-thousand-escaped-bytes (lane
+# NUMERIC2; blind round 3, B3STR-T2-01, probe t9). A cost control: on main b5b4961a the run met the
+# poll bound (2,006,992 polls, no answer), its Bytes carrier walking one byte a step and reading the
+# whole value at each; since NUMERIC2 about 0.89M polls. Written by hand; no kore-k.toml: the gate
+# reads this file.
+module = "P"
+argument = '''
+The text. S with no hook, B hooked BYTES.Bytes, N hooked INT.Int; go : S and c(N) : S, K-shaped
+(functional axioms and no confusion); emp : B hooked BYTES.empty, function and total; len(B) : N
+hooked BYTES.length, function and total; pr(B, N, N) : B hooked BYTES.padRight, function. One rewrite
+axiom go => c(len(pr(emp, 2000, 0))). The start is go.
+The values. emp is the empty Bytes (domains.md, BYTES.empty). padRight at length 2000 and value 0,
+a value in 0..255 and a length at least 0, gives the Bytes of at least 2000 bytes with the input
+padded by 0 (domains.md:2172-2174), and kk:t181-pad-at-least's decided fewest makes it exactly 2000
+bytes (2000 zero bytes). BYTES.length of it is 2000, a value the text names: \dv{SortN{}}("2000").
+The step. go has one rule, with no requires; c is a constructor and no left side matches a c-term,
+so the one successor is final (kk:t06-final-configuration): {c(2000)}.
+What it tells. A zero byte is written \x00 in a Bytes \dv's one spelling (kk:t835-bytes-end-written-form),
+four characters a byte, so the run carries a value of 8000 characters between the hooks; the end
+holds only if the carrier's cost grows about linearly with that length.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortN{}}("2000"))''']

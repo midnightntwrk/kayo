@@ -1,0 +1,59 @@
+# The end the native kore.k must give the control c509-floatslice-zero-difference-stated (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C509-FLOATSLICE-ZERO-DIFFERENCE-STATED"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort F declared with hook{}("FLOAT.Float"); sub declared with hook{}("FLOAT.sub"), a
+function and not total, at the sorts K's text declares -Float (domains.md:1570); constants go and c
+of one argument; the one-value axioms of go and of every c-term; the apart axiom; and the one
+rewrite axiom go => c(sub(0.0, 0.0)), each literal a \dv of F. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+0.0 is binary64's positive zero (no suffix, 1485-1486; kk:t290-float-literal-neg-zero, decided
+written-sign). domains.md:1553 states its own instance: 0.0 -Float 0.0 is positive zero, at this
+format and these operands (kk:t143-float-special-operands, "The sign of a zero result"). The
+element c(sub(0.0, 0.0)) reaches is the same under every reading of t290: 1553 writes the instance
+with the literal 0.0 itself, so under t290's rest, where 0.0 names one zero of binary64 in each
+interpretation, the same at both occurrences, the difference is still positive zero. The end as
+written spells that element with the literal 0.0p53x11, whose datum is t290's: ends compare by
+meaning, T3's done clause asking that the finals denote the final elements in every model, and
+under the rest that literal may denote the other zero. So t290 parts the strict end, and its
+decided written-sign (float-zero-literal-sign) is in the defaults below, as at
+native/controls/c1562-float-max-min-zero and c2519-floatzero-t814-one-zero-twice (2026-12-11,
+DEEPREVIEW Q10 (a), K090 C003-01; before, this paragraph said the end did not rest on t290's
+decided reading). Under the defaults below the end is {c(0.0p53x11)}.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes (sub, a hooked
+function, it does not select), and c carries functional{}() (the K-shape's marks). Under t400's
+one-value, the registry's decided default (constructor-term-value-count), c's written one-value axiom is
+stated (t400 [ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's functional-axiom, the
+registry's decided default (functional-attribute-meaning), the attribute states one value at every
+argument. Under either the argument above holds, and its end is the [default_end] below. Under
+at-least-one and stated-laws-only together, c's one-value axiom keeps its at-least part alone and no
+other sentence bounds c(sub(0.0, 0.0)): it may denote two elements v1 and v2, and go's step, which the
+rule writes into that c-term, reaches v1 alone in one model and both in another (as at
+native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so no pattern list
+gives the finals in every model. c also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional pattern
+for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part,
+and t493's other readings state an injectivity or nothing, and no value count, so the two-element
+model stands under them. The three points part the end only together, so with t290 (above) the
+strict end is open on {t290, t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's one-value, or
+t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set
+{t397, t400} is superseded here). The count is asked at the end, where the c-term is final (C1); sub's value is 1553's and
+needs none.
+What this control tells. The stated instance agrees with the registry's decided pick at this case
+(parameter float-zero-result-sign, per case: signed-limits at two zeros of opposite sign or two
+positive zeros), so a reader that leaves the instance unread gives the same end here, an equivalent
+mutation, and since KDFLOATM no mutation is aimed at this control.
+'''
+
+[[end]]
+open = ["kk:t290-float-literal-neg-zero"]
+
+[default_end]
+defaults = { float-zero-literal-sign = "written-sign" }
+finals =['Lblc{}(\dv{SortF{}}("0.0p53x11"))']

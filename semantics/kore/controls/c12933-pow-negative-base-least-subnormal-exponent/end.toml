@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12933-pow-negative-base-least-subnormal-exponent
+# (lane NUMERIC2; blind round 3, B3N-F01, probe g10). Written by hand; no kore-k.toml: the gate reads
+# this file.
+module = "P"
+argument = '''
+The text is c12930-pow-negative-base-half's (its end.toml states it); the start is pow(-1.0, E), E the
+decimal literal 4.94065645841246544...e-324 whose digits are those of 5^1074 (a 751-digit integer)
+followed by one 0, scaled by 10^-324: 5^1074 * 10^-1074 = 2^-1074, the least positive subnormal of
+binary64, a datum (kk:t90-float-literal-forms (2)). Every character is ASCII
+(kk:t492-raw-non-ascii-literal refuses nothing).
+-1.0 is negative and 2^-1074 = 1 * 2^-1074 is no integer. kk:t535-float-pow-exact rules positive
+operands only and kk:t826-float-pow-negative-base a negative base at a positive integer exponent only;
+(-1)^(2^-1074) is no real number (an even root of a negative base). No entry states the value: the
+ticket unsupported:float-point-unread.
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

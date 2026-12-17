@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12427-attr-form-unit-payload (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane ATTR2, ATTRFORM-2 and the invariance triage's I3); it has no catalogue entry.
+module = "C12427-ATTR-FORM-UNIT-PAYLOAD"
+argument = '''
+The text is native/controls/c12426-attr-form-unit-twin-dropped's with f carrying
+unit{}(Lble{}(), inert{}()); every other sentence and the start f(a, e) are the same.
+The attribute. unit's form is unit{}(E{}()), one constant (kk:t100-ctor-unit, its text's
+unit{}(Lbl'Stop'E{}()); the ruling ATTRFORM-2 of 2026-12-15). With two arguments it is another form,
+which states nothing: no unit law is stated, and the text states c12426's theory. The end is c12426's,
+by its argument: {f(a, e)} under the decided default, open on t396.
+What this control kills. Mutation attr-form-unit-by-name (unit read by name): the unit law is read,
+f(a, e) is a and steps to b, and the mutant answers {b}, false in the model of c12426's argument (f(a, e)
+apart from a, final); and against c12426 (determinacy).
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['Lblf{}(Lbla{}(), Lble{}())']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c4462-singlesb3-t465-hook-no-value-unapplied
+# (README.md, "Controls"): the module whose theory is read, the end (open, with its [default_end]),
+# and the argument for it from the entries' rulings. Written by hand (lane SINGLESB3); it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C4462-SINGLESB3-T465-HOOK-NO-VALUE-UNAPPLIED"
+argument = '''
+The text (a bare line number is a line of c4462-singlesb3-t465-hook-no-value-unapplied.kore):
+native/controls/c35-h0b-int-add-sort's theory with three changes: L is a sort with no sort
+parameter (:7), still with no hook and in no subsort pair; plus is declared at (L, N) : N (:11),
+with function{}(), total{}() and hook{}("INT.add") as at c35; and the one rewrite axiom is
+go => done (:18), so no sentence applies plus and the text writes no \dv of L. go and done each
+denote one element (:13, :14), not one element (:16). The start is go.
+The signature. kk:t405-hook-attribute [ruling.kore] (2)'s test asks each argument sort of a symbol
+hooked INT.add to be declared with INT.Int's sort hook; L carries none, so the test fails at the
+first argument, and plus is kk:t207-hook-result-sort (7)'s point (a production of the text's own,
+hooked, at sorts at which K's text does not state INT.add), with INT.add's arity.
+The theory, under every reading of kk:t207-hook-result-sort. plus carries function{}() and total{}()
+and no sort parameter, so kk:t465-total-with-function (settled) gives it exactly one value at every
+argument. What the hook adds at (L, N) : N:
+- hook-carries (the registry's decided default, parameter hook-at-declared-sort), and dedup, which is
+  hook-carries' at (7): the description of INT.add, the sum of two integers, is carried to the
+  declared sorts' elements (t207's hook-carries statement: "At an argument sort at which K's text does
+  not state H, the description's value is carried to the declared sort's elements",
+  2026-12-11, DEEPREVIEW Q21 (c), bccb1b0632). As at plus's signature (7), L has no hook and lies in
+  no subsort pair, so an element of L is no integer. K's text names no sum of an element of L, which is no
+  integer, and an integer, so the carried description names no value at (x, y) with x in L; and no
+  sentence states that there is none there. The one no-value clause of t207 [ruling.kore] (2) at (7) is
+  of the result side (Q31): where every value K's text allows at a tuple lies outside the declared
+  result sort. K's text allows no stated value at such a tuple, so it does not reach plus.
+- rest: the hook states nothing at (7).
+So no reading of t207 gives plus no value at any argument, and t465's one value at each (x, y), which
+no sentence names, stands beside it: plus is a total function into N, and the theory has models (any
+function from L x N to N). Until ENTRIES5 (2026-12-11, DEEPREVIEW C040a-02) this argument read
+hook-carries as giving plus no value at every x in L, by the registry row hook-at-declared-sort's
+sentence "an element of N is no argument of the operation, the graph holds no pair, and the
+application has no value", and argued a no model named by t465 with a [[p3]] record. bccb1b0632 struck
+that sentence (Q21 (c)), which no entry stated, and no entry states the absence another way, so the no
+model and its record are withdrawn: the theory the entries rule changed, and the end follows it.
+The step. go's one rewrite axiom go => done applies at go (kk:t02-step-successors's conventions); done
+is one element (:14) apart from go (:16), so no rule applies at it, and it is final
+(kk:t06-final-configuration). go's right side done always has a value, so
+kk:t03-applied-rule-blocks does not part the end. No \dv of L is written (c35's
+kk:t815-dv-outside-domain does not arise). t207's readings give one end, so t207 does not part it.
+The count (as at native/controls/c5182-lawprobe3-unit-ctor-rewrite-lhs-under-wrapper-step's found).
+done is a constant of S declared with no attribute (:9), its one-value sentence written (:14): a symbol
+kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) selects, and the rule writes it. The finals
+claim {done} needs done's at-most part. Under t400's one-value, the registry's decided default
+(constructor-term-value-count), :14 is stated whole and the end is {done}. Under at-least-one :14 keeps
+its at-least part alone and nothing else bounds done (it carries no functional{}() and no injective{}(),
+so kk:t397-functional-attribute-alone and kk:t493-injective-attribute-alone do not reach it): done may
+denote two elements, and the step reaches one alone in one model and both in another
+(kk:t423-unstated-fact-conditional-end (7)'s two models), so no pattern list gives the finals in every
+model. The strict end is open on kk:t400-ctor-functional, and the [default_end] is {done}.
+What this control tells. A reader that still finds a no model in plus's declaration (the whole-text
+check rule t465-hook-no-value-no-model read, retired at P3CUT2) answers a no model where the text has
+models and the end is {done}. kore.k answers {done}.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10703-owedfix-alias-declared-nojunk-split
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX (the ruling B on INSIDE403): INSIDE403's probe q4, c99 with a bare alias
+# declaration. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10703-OWEDFIX-ALIAS-DECLARED-NOJUNK-SPLIT"
+argument = '''
+The text: native/controls/c99-kerr-t100-unit-unruled's, sentence for sentence (its (4)(a) sentence
+written \not(\and(plus(X0, X1), x())), no alias applied anywhere), with one more sentence: the alias
+declaration al{}(Y:Exp) : Exp := x(). The start is plus(x, x).
+The theory. An alias sentence defines its applications by their right side (kk:t224-all-path-alias
+reason (2); kore-syntax.md:270-271, 310-314); it declares no symbol of the signature, so it adds no
+element, interprets nothing in a model and states nothing where it is not applied (KK-ALIAS: an
+alias sentence alone does not bear). Here it is applied nowhere, so the theory is c99's, and so are
+its models: the alias denotes x's element in each.
+The end is therefore c99's, argued there and restated at native/controls/c10702-owedfix-alias-erratum-
+nojunk-split: the errata of kk:t100-ctor-unit [ruling.kore] (4) left out, whether plus(x, x) and x are
+one element is unstated and both answers have models in which the no-junk sentence :32 holds (t100
+(5)'s binary trees; the carrier {.E, x}); kk:t228-ctor-distinct (4), kk:t396-ctor-attribute-alone and
+kk:t400-ctor-functional do not part it. So the end is c99's conditioned list
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii); kk:t06-final-configuration;
+kk:t02-step-successors [ruling.kore] (2), (3)):
+- \and{Exp}(plus(x, x), \not{Exp}(x)), where plus(x, x) shares no element with x;
+- \and{Exp}(.E, \ceil{Exp, Exp}(\and{Exp}(plus(x, x), x))), where it is x's element and steps to .E,
+  which is apart from x by the kept fact.
+No open entry bears, so this is the strict end.
+Why kore.k reaches it (OWEDFIX). Before OWEDFIX kore.k answered unsupported:unstated-fact (INSIDE403's q4,
+76,166 polls) where c99 gets the list: the declaration alone made njNoOther count al, through its
+result sort, as a symbol at Exp that :32 does not list, so :32 was not set aside
+([t423-condnf-nojunk-generated]) and the split was refused. Since OWEDFIX njNoOtherDecl reads symbol
+entries alone (the B). The one sentence apart from c99 is a declaration, so a ticket here where c99
+gets the list is an owed miss.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), \not{SortExp{}}(Lblx{}()))''',
+  '''\and{SortExp{}}(Lbl'Stop'E{}(), \ceil{SortExp{}, SortExp{}}(\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), Lblx{}())))''',
+]

@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01; rule
+# [premise-in-element-second] binds c11701's swapped form). c11700 against c11701: one premise
+# conjunct \in(X0, s(Y)) written in the two operand orders, at the top of the premise.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. One sort S; constants a, b, one, two and the unary s, each carrying constructor{}() and
+functional{}(), s also injective{}(); a, b, one and two pairwise apart by written axioms; the
+function f with one equation, f(X0) = one under the premise \in(X0, s(Y)). The start is
+f(s(s(s(a)))).
+The end. Every symbol here is functional, so s(s(s(a))) denotes one element
+(kk:t397-functional-attribute-alone). \in(X0, s(Y)) is \ceil(\and(X0, s(Y)))
+(kk:t746-definedness-equality-membership (1)); at X0 = s(s(s(a))) and Y = s(s(a)) both operands
+denote that one element, so the premise holds there. An equation axiom holds at every valuation of
+its variables, so it applies at an argument where its premise holds at some valuation
+(kk:t11-eq-applies); f has one equation, so no priority restriction applies
+(kk:t12-eq-priority-owise [ruling.kore]). So f(s(s(s(a)))) = one in every model, and one is a
+constructor term, final (kk:t02-step-successors, kk:t06-final-configuration): the end is {one}.
+c11701 writes the conjunct \in(s(Y), X0). \and is commutative, so \ceil(\and(s(Y), X0)) is the same
+pattern's meaning at every valuation, and \in operand order is a same-theory relation (DECISIONS
+2026-12-14, R15TL-04's ruling, F2). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

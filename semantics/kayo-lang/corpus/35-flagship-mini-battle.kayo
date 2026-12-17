@@ -1,0 +1,58 @@
+// 35 (Flagship): Real-Time-Battle-style arena with disjoint `tapes` spreads, input-driven
+// simultaneous damage resolution, `emits`, and downstream `.last.tapes` summary `query`.
+enum Action {
+    Clash { dmg_a: U64, dmg_b: U64 },
+    HealA(U64),
+}
+
+enum BattleEvent {
+    Round { turn: U64, dmg_total: U64 },
+}
+
+tapes FighterA { hp_a: U64 }
+tapes FighterB { hp_b: U64 }
+
+fn sat_sub(hp: U64, dmg: U64) -> U64 {
+    if (hp > dmg) { hp - dmg } else { 0 }
+}
+
+machine Arena emits BattleEvent {
+    tapes {
+        ..FighterA,
+        ..FighterB,
+        turn: U64,
+    }
+
+    rule resolve(act: Action) {
+        hp_a: a => match (act) {
+            Action::Clash { dmg_a: _, dmg_b } => sat_sub(a, dmg_b),
+            Action::HealA(h) => a + h,
+        },
+        hp_b: b => match (act) {
+            Action::Clash { dmg_a, dmg_b: _ } => sat_sub(b, dmg_a),
+            Action::HealA(_) => b,
+        },
+        turn: t => t + 1,
+    } where {
+        requires a > 0 && b > 0;
+        emit BattleEvent::Round {
+            turn: t + 1,
+            dmg_total: match (act) {
+                Action::Clash { dmg_a, dmg_b } => dmg_a + dmg_b,
+                Action::HealA(_) => 0,
+            },
+        };
+    }
+}
+
+query winner_hp_diff(trace: Trace<Arena>) -> (U64, U64) {
+    (trace.last.tapes.hp_a, trace.last.tapes.hp_b)
+}
+
+test flagship_mini_battle {
+    let t = Arena::init({ hp_a: 20, hp_b: 20, turn: 0 })
+        .resolve(Action::Clash { dmg_a: 7, dmg_b: 5 })
+        .resolve(Action::HealA(3))
+        .resolve(Action::Clash { dmg_a: 15, dmg_b: 4 });
+    winner_hp_diff(t)
+}

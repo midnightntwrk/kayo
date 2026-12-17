@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c12900-macro-form-payload-root-class (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-01 and its probe m1;
+# The ruling ATTRFORM-2, extended to macro, macro-rec, alias-rec and alias'Kywd'); it has no
+# catalogue entry.
+module = "C12900-MACRO-FORM-PAYLOAD-ROOT-CLASS"
+argument = '''
+The text is native/controls/c5787-anywhere2-t818-root-class-apart's, with its module renamed and the
+constant c, a member of f's root class {f, c}, declared with macro{}("x") beside its constructor{}();
+every other sentence and the start st(f(b)) are the same.
+The attribute. K's macro attribute is the mark macro{}() (kk:t400-ctor-functional [ruling.kore] (3)
+names it so, and kompile writes it so, texts/t166-macro/kore.txt). By the ruling ATTRFORM-2,
+extended on 2026-12-15 to macro, macro-rec, alias-rec and alias'Kywd', each is exact at its nullary
+form, and every other form states nothing (ATTR-UNREAD: no entry gives macro{}("x") a reading). So c
+is c5787's c and the text states c5787's theory.
+The end is c5787's, by its argument: under kk:t818-kore-anywhere-apart's decided congruence-apart,
+f's root class is {f, c} (the anywhere equation f(X0) = c at X0 in a, with no requires beyond it), a
+is outside it and carries constructor{}(), so f(b) and a are apart, the rule st(a) => bad does not
+apply and the start is final: {st(f(b))}. Under written-only nothing states f(b) apart from a, and
+the end is the unstated fact's conditioned list: the strict end is open on t818.
+What this control is for. It killed macro-alias-attr-by-name while anyRootsFree read K's macro and
+alias attributes in their declared forms (the withholding ruling). Since the ruling MACRO-UNREAD
+(2026-12-15) anyRootsFree reads them in no form, so the by-name mutant moves nothing here (t400's
+reader's test, which it also widens, moves nothing: c's one-value sentence is written). It is kept
+as the value control that a payload form on a root-class member moves nothing; the declared form is
+native/controls/c12912's.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart"]
+
+[default_end]
+finals = ['Lblst{}(Lblf{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart" }

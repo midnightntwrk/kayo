@@ -1,0 +1,15 @@
+// 25 (Refusal): Using `emit` in a machine with no `emits` output tape must be refused.
+machine NoEmits {
+    tapes { x: U64 }
+
+    rule bad_emit {
+        x: v => v + 1,
+    } where {
+        requires v < 1;
+        emit 1;
+    }
+}
+
+test refuse_emit_without_event {
+    NoEmits::run({ x: 0 }).last.tapes
+}

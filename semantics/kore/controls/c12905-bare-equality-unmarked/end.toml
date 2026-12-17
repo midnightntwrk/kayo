@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12905-bare-equality-unmarked (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-03's probe e1, the
+# twin with no attribute on its bare equality); it has no catalogue entry.
+module = "M"
+argument = '''
+The text. The sort S, the sort KItem, the hooked sorts N (INT.Int) and L (LIST.List, element el);
+k : N -> KItem, r : L -> S and the constant g of S, each carrying functional{}(); el, hooked
+LIST.element, carrying function{}(), functional{}() and total{}(); mk, hooked LIST.make, carrying
+function{}(). Two axioms: the bare equality r(X) = g (\equals{S,R}(r(X), g), no attribute) and the
+rewrite axiom r(X) => g. The start is r(mk(0, k(0))).
+The equality. kk:t12-eq-priority-owise [ruling.kore]: an axiom is an equation axiom exactly when its
+pattern is \implies(P, \equals(f(..), Q)); a bare \equals is not one, is neither restricted nor a
+competitor, and is a sentence of the theory as written. So r(l) = g at every list l.
+The start. mk(0, k(0)) is LIST.make at the count 0, the empty list (kk:t34-collection-values; the hook
+convention of kk:t405-hook-attribute), and k(0) has its one value (functional{}(),
+kk:t397-functional-attribute-alone), so the start denotes r(.List) = g, one element.
+The steps. The rule's left side r(X) denotes g's element at every valuation of X (the equality), so
+every configuration in g has a successor in g (kk:t02-step-successors), the start included: no
+reachable configuration is final (kk:t06-final-configuration), and the finals are [].
+What this control tells. It is the twin of native/controls/c12906-bare-equality-owise and
+c12907-bare-equality-priority (same_theory reprint pairs in FLOW.toml), whose bare equalities carry
+owise{}() and priority{}("40"), which give such a sentence no rank.
+'''
+
+[[end]]
+finals = []

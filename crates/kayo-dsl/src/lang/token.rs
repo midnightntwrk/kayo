@@ -1,0 +1,636 @@
+#![forbid(unsafe_code)]
+//! Byte-spanned lexer for finalized `kayo-lang` (`docs/dsl-design.md`).
+
+use crate::lang::span::{LangError, Span};
+use crate::lang::u256::KayoU256;
+
+/// Token kinds in finalized `kayo-lang`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    // Literals & identifiers
+    /// Identifier (non-keyword).
+    Ident(String),
+    /// Non-negative integer literal fitting in `i128` (decimal or `0x...` hex).
+    Int(i128),
+    /// Non-negative unsigned 256-bit integer literal exceeding `i128::MAX`.
+    BigInt(KayoU256),
+    /// String literal (unescaped contents).
+    Str(String),
+    /// `true` / `false`.
+    Bool(bool),
+
+    // Keywords
+    /// `import`
+    KwImport,
+    /// `const`
+    KwConst,
+    /// `struct`
+    KwStruct,
+    /// `linear`
+    KwLinear,
+    /// `affine`
+    KwAffine,
+    /// `enum`
+    KwEnum,
+    /// `fn`
+    KwFn,
+    /// `partial`
+    KwPartial,
+    /// `tapes`
+    KwTapes,
+    /// `states`
+    KwStates,
+    /// `readonly`
+    KwReadonly,
+    /// `machine`
+    KwMachine,
+    /// `compose`
+    KwCompose,
+    /// `refines`
+    KwRefines,
+    /// `via`
+    KwVia,
+    /// `emits`
+    KwEmits,
+    /// `rule`
+    KwRule,
+    /// `override`
+    KwOverride,
+    /// `remove`
+    KwRemove,
+    /// `where`
+    KwWhere,
+    /// `requires`
+    KwRequires,
+    /// `let`
+    KwLet,
+    /// `emit`
+    KwEmit,
+    /// `extern`
+    KwExtern,
+    /// `hook`
+    KwHook,
+    /// `law`
+    KwLaw,
+    /// `forall`
+    KwForall,
+    /// `exists`
+    KwExists,
+    /// `in`
+    KwIn,
+    /// `mapping`
+    KwMapping,
+    /// `tokens`
+    KwTokens,
+    /// `token`
+    KwToken,
+    /// `grammar`
+    KwGrammar,
+    /// `precedence`
+    KwPrecedence,
+    /// `left`
+    KwLeft,
+    /// `right`
+    KwRight,
+    /// `non_assoc`
+    KwNonAssoc,
+    /// `query`
+    KwQuery,
+    /// `match`
+    KwMatch,
+    /// `if`
+    KwIf,
+    /// `else`
+    KwElse,
+    /// `for`
+    KwFor,
+    /// `while`
+    KwWhile,
+    /// `discard`
+    KwDiscard,
+    /// `new`
+    KwNew,
+    /// `is`
+    KwIs,
+    /// `test`
+    KwTest,
+    /// `assert`
+    KwAssert,
+    /// `handle`
+    KwHandle,
+    /// `with`
+    KwWith,
+    /// `bits!`
+    KwBitsBang,
+    /// `_`
+    Underscore,
+
+    // Multi-char operators & punctuation
+    /// `==>`
+    Implies,
+    /// `<->`
+    BiArrow,
+    /// `=>`
+    FatArrow,
+    /// `->`
+    ThinArrow,
+    /// `..`
+    DotDot,
+    /// `::`
+    ColonColon,
+    /// `++`
+    PlusPlus,
+    /// `&&`
+    AndAnd,
+    /// `||`
+    OrOr,
+    /// `|>`
+    PipeGt,
+    /// `<<`
+    Shl,
+    /// `>>`
+    Shr,
+    /// `<=`
+    Le,
+    /// `>=`
+    Ge,
+    /// `==`
+    EqEq,
+    /// `!=`
+    NotEq,
+
+    // Single-char delimiters & operators
+    /// `(`
+    LParen,
+    /// `)`
+    RParen,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
+    /// `[`
+    LBracket,
+    /// `]`
+    RBracket,
+    /// `,`
+    Comma,
+    /// `;`
+    Semi,
+    /// `:`
+    Colon,
+    /// `.`
+    Dot,
+    /// `=`
+    Eq,
+    /// `<`
+    Lt,
+    /// `>`
+    Gt,
+    /// `+`
+    Plus,
+    /// `-`
+    Minus,
+    /// `*`
+    Star,
+    /// `/`
+    Slash,
+    /// `%`
+    Percent,
+    /// `&`
+    Amp,
+    /// `|`
+    Pipe,
+    /// `^`
+    Caret,
+    /// `!`
+    Bang,
+    /// `?`
+    Question,
+    /// `@`
+    At,
+    /// `#`
+    Hash,
+
+    /// End of file.
+    Eof,
+}
+
+/// A single lexed token with its byte/line/column [`Span`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    /// Token kind.
+    pub kind: TokenKind,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Lex a `.kayo` source string into a vector of [`Token`]s terminated by [`TokenKind::Eof`].
+///
+/// # Errors
+///
+/// Returns [`LangError::Parse`] on unterminated strings/comments, invalid integer literals, or
+/// unexpected characters.
+pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
+    let mut lexer = Lexer::new(src);
+    lexer.lex_all()
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    i: usize,
+    line: u32,
+    col: u32,
+}
+
+impl<'a> Lexer<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            i: 0,
+            line: 1,
+            col: 1,
+        }
+    }
+
+    fn lex_all(&mut self) -> Result<Vec<Token>, LangError> {
+        let mut tokens = Vec::new();
+        while self.i < self.bytes.len() {
+            if self.skip_ws_and_comments()? {
+                continue;
+            }
+            if self.i >= self.bytes.len() {
+                break;
+            }
+            let b = self.bytes[self.i];
+            let tok = if b == b'"' {
+                self.lex_string()?
+            } else if b.is_ascii_digit() {
+                self.lex_number()?
+            } else if b.is_ascii_alphabetic() || b == b'_' {
+                self.lex_ident_or_kw()
+            } else {
+                self.lex_punct()?
+            };
+            tokens.push(tok);
+        }
+        tokens.push(Token {
+            kind: TokenKind::Eof,
+            span: Span::new(self.bytes.len(), self.bytes.len(), self.line, self.col),
+        });
+        Ok(tokens)
+    }
+
+    fn skip_ws_and_comments(&mut self) -> Result<bool, LangError> {
+        let len = self.bytes.len();
+        let b = self.bytes[self.i];
+        if b.is_ascii_whitespace() {
+            if b == b'\n' {
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
+            }
+            self.i += 1;
+            return Ok(true);
+        }
+        if b == b'/' && self.i + 1 < len && self.bytes[self.i + 1] == b'/' {
+            self.i += 2;
+            self.col += 2;
+            while self.i < len && self.bytes[self.i] != b'\n' {
+                self.i += 1;
+                self.col += 1;
+            }
+            return Ok(true);
+        }
+        if b == b'/' && self.i + 1 < len && self.bytes[self.i + 1] == b'*' {
+            let start_span = Span::new(self.i, self.i + 2, self.line, self.col);
+            self.i += 2;
+            self.col += 2;
+            let mut closed = false;
+            while self.i + 1 < len {
+                if self.bytes[self.i] == b'*' && self.bytes[self.i + 1] == b'/' {
+                    self.i += 2;
+                    self.col += 2;
+                    closed = true;
+                    break;
+                }
+                if self.bytes[self.i] == b'\n' {
+                    self.line += 1;
+                    self.col = 1;
+                } else {
+                    self.col += 1;
+                }
+                self.i += 1;
+            }
+            if !closed {
+                return Err(LangError::parse(start_span, "unterminated block comment"));
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn lex_string(&mut self) -> Result<Token, LangError> {
+        let start = self.i;
+        let start_line = self.line;
+        let start_col = self.col;
+        let len = self.bytes.len();
+        self.i += 1;
+        self.col += 1;
+        let mut out = String::new();
+        let mut closed = false;
+        while self.i < len {
+            let ch = self.bytes[self.i];
+            if ch == b'"' {
+                self.i += 1;
+                self.col += 1;
+                closed = true;
+                break;
+            }
+            if ch == b'\\' {
+                if self.i + 1 >= len {
+                    return Err(LangError::parse(
+                        Span::new(start, self.i, start_line, start_col),
+                        "unterminated escape in string literal",
+                    ));
+                }
+                let esc = self.bytes[self.i + 1];
+                match esc {
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'\\' => out.push('\\'),
+                    b'"' => out.push('"'),
+                    other => {
+                        out.push('\\');
+                        out.push(char::from(other));
+                    }
+                }
+                self.i += 2;
+                self.col += 2;
+            } else if let Some(c) = self.src[self.i..].chars().next() {
+                if c == '\n' {
+                    self.line += 1;
+                    self.col = 1;
+                } else {
+                    self.col += 1;
+                }
+                out.push(c);
+                self.i += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if !closed {
+            return Err(LangError::parse(
+                Span::new(start, self.i, start_line, start_col),
+                "unterminated string literal",
+            ));
+        }
+        Ok(Token {
+            kind: TokenKind::Str(out),
+            span: Span::new(start, self.i, start_line, start_col),
+        })
+    }
+
+    fn lex_number(&mut self) -> Result<Token, LangError> {
+        let start = self.i;
+        let start_line = self.line;
+        let start_col = self.col;
+        let len = self.bytes.len();
+        if self.bytes[self.i] == b'0'
+            && self.i + 1 < len
+            && (self.bytes[self.i + 1] == b'x' || self.bytes[self.i + 1] == b'X')
+        {
+            self.i += 2;
+            self.col += 2;
+            let hex_start = self.i;
+            while self.i < len
+                && (self.bytes[self.i].is_ascii_hexdigit() || self.bytes[self.i] == b'_')
+            {
+                self.i += 1;
+                self.col += 1;
+            }
+            let raw: String = self.src[hex_start..self.i]
+                .chars()
+                .filter(|&c| c != '_')
+                .collect();
+            let span = Span::new(start, self.i, start_line, start_col);
+            if let Ok(val) = i128::from_str_radix(&raw, 16) {
+                return Ok(Token {
+                    kind: TokenKind::Int(val),
+                    span,
+                });
+            }
+            if let Some(big) = KayoU256::from_str_radix(&raw, 16) {
+                return Ok(Token {
+                    kind: TokenKind::BigInt(big),
+                    span,
+                });
+            }
+            return Err(LangError::parse(
+                span,
+                format!("invalid hex integer literal `0x{raw}`"),
+            ));
+        }
+        while self.i < len && (self.bytes[self.i].is_ascii_digit() || self.bytes[self.i] == b'_') {
+            self.i += 1;
+            self.col += 1;
+        }
+        let raw: String = self.src[start..self.i]
+            .chars()
+            .filter(|&c| c != '_')
+            .collect();
+        let span = Span::new(start, self.i, start_line, start_col);
+        if let Ok(val) = raw.parse::<i128>() {
+            return Ok(Token {
+                kind: TokenKind::Int(val),
+                span,
+            });
+        }
+        if let Some(big) = KayoU256::from_str_radix(&raw, 10) {
+            return Ok(Token {
+                kind: TokenKind::BigInt(big),
+                span,
+            });
+        }
+        Err(LangError::parse(
+            span,
+            format!("invalid integer literal `{raw}`"),
+        ))
+    }
+
+    fn lex_ident_or_kw(&mut self) -> Token {
+        let start = self.i;
+        let start_line = self.line;
+        let start_col = self.col;
+        let len = self.bytes.len();
+        while self.i < len
+            && (self.bytes[self.i].is_ascii_alphanumeric() || self.bytes[self.i] == b'_')
+        {
+            self.i += 1;
+            self.col += 1;
+        }
+        let word = &self.src[start..self.i];
+        if word == "bits" && self.i < len && self.bytes[self.i] == b'!' {
+            self.i += 1;
+            self.col += 1;
+            return Token {
+                kind: TokenKind::KwBitsBang,
+                span: Span::new(start, self.i, start_line, start_col),
+            };
+        }
+        let kind = match word {
+            "_" => TokenKind::Underscore,
+            "true" => TokenKind::Bool(true),
+            "false" => TokenKind::Bool(false),
+            "import" => TokenKind::KwImport,
+            "const" => TokenKind::KwConst,
+            "struct" => TokenKind::KwStruct,
+            "linear" => TokenKind::KwLinear,
+            "affine" => TokenKind::KwAffine,
+            "enum" => TokenKind::KwEnum,
+            "fn" => TokenKind::KwFn,
+            "partial" => TokenKind::KwPartial,
+            "tapes" => TokenKind::KwTapes,
+            "states" => TokenKind::KwStates,
+            "readonly" => TokenKind::KwReadonly,
+            "machine" => TokenKind::KwMachine,
+            "compose" => TokenKind::KwCompose,
+            "refines" => TokenKind::KwRefines,
+            "via" => TokenKind::KwVia,
+            "emits" => TokenKind::KwEmits,
+            "rule" => TokenKind::KwRule,
+            "override" => TokenKind::KwOverride,
+            "remove" => TokenKind::KwRemove,
+            "where" => TokenKind::KwWhere,
+            "requires" => TokenKind::KwRequires,
+            "let" => TokenKind::KwLet,
+            "emit" => TokenKind::KwEmit,
+            "extern" => TokenKind::KwExtern,
+            "hook" => TokenKind::KwHook,
+            "law" => TokenKind::KwLaw,
+            "forall" => TokenKind::KwForall,
+            "exists" => TokenKind::KwExists,
+            "in" => TokenKind::KwIn,
+            "mapping" => TokenKind::KwMapping,
+            "tokens" => TokenKind::KwTokens,
+            "token" => TokenKind::KwToken,
+            "grammar" => TokenKind::KwGrammar,
+            "precedence" => TokenKind::KwPrecedence,
+            "left" => TokenKind::KwLeft,
+            "right" => TokenKind::KwRight,
+            "non_assoc" => TokenKind::KwNonAssoc,
+            "query" => TokenKind::KwQuery,
+            "match" => TokenKind::KwMatch,
+            "if" => TokenKind::KwIf,
+            "else" => TokenKind::KwElse,
+            "for" => TokenKind::KwFor,
+            "while" => TokenKind::KwWhile,
+            "discard" => TokenKind::KwDiscard,
+            "new" => TokenKind::KwNew,
+            "is" => TokenKind::KwIs,
+            "test" => TokenKind::KwTest,
+            "assert" => TokenKind::KwAssert,
+            "handle" => TokenKind::KwHandle,
+            "with" => TokenKind::KwWith,
+            _ => TokenKind::Ident(word.to_owned()),
+        };
+        Token {
+            kind,
+            span: Span::new(start, self.i, start_line, start_col),
+        }
+    }
+
+    fn lex_punct(&mut self) -> Result<Token, LangError> {
+        let start = self.i;
+        let start_line = self.line;
+        let start_col = self.col;
+        let len = self.bytes.len();
+        if self.i + 2 < len {
+            let kind3 = match &self.bytes[self.i..self.i + 3] {
+                b"==>" => Some(TokenKind::Implies),
+                b"<->" => Some(TokenKind::BiArrow),
+                _ => None,
+            };
+            if let Some(kind) = kind3 {
+                self.i += 3;
+                self.col += 3;
+                return Ok(Token {
+                    kind,
+                    span: Span::new(start, self.i, start_line, start_col),
+                });
+            }
+        }
+        if self.i + 1 < len {
+            let kind2 = match &self.bytes[self.i..self.i + 2] {
+                b"=>" => Some(TokenKind::FatArrow),
+                b"->" => Some(TokenKind::ThinArrow),
+                b".." => Some(TokenKind::DotDot),
+                b"::" => Some(TokenKind::ColonColon),
+                b"++" => Some(TokenKind::PlusPlus),
+                b"&&" => Some(TokenKind::AndAnd),
+                b"||" => Some(TokenKind::OrOr),
+                b"|>" => Some(TokenKind::PipeGt),
+                b"<<" => Some(TokenKind::Shl),
+                b">>" => Some(TokenKind::Shr),
+                b"<=" => Some(TokenKind::Le),
+                b">=" => Some(TokenKind::Ge),
+                b"==" => Some(TokenKind::EqEq),
+                b"!=" => Some(TokenKind::NotEq),
+                _ => None,
+            };
+            if let Some(kind) = kind2 {
+                self.i += 2;
+                self.col += 2;
+                return Ok(Token {
+                    kind,
+                    span: Span::new(start, self.i, start_line, start_col),
+                });
+            }
+        }
+        let b = self.bytes[self.i];
+        let kind1 = match b {
+            b'(' => Some(TokenKind::LParen),
+            b')' => Some(TokenKind::RParen),
+            b'{' => Some(TokenKind::LBrace),
+            b'}' => Some(TokenKind::RBrace),
+            b'[' => Some(TokenKind::LBracket),
+            b']' => Some(TokenKind::RBracket),
+            b',' => Some(TokenKind::Comma),
+            b';' => Some(TokenKind::Semi),
+            b':' => Some(TokenKind::Colon),
+            b'.' => Some(TokenKind::Dot),
+            b'=' => Some(TokenKind::Eq),
+            b'<' => Some(TokenKind::Lt),
+            b'>' => Some(TokenKind::Gt),
+            b'+' => Some(TokenKind::Plus),
+            b'-' => Some(TokenKind::Minus),
+            b'*' => Some(TokenKind::Star),
+            b'/' => Some(TokenKind::Slash),
+            b'%' => Some(TokenKind::Percent),
+            b'&' => Some(TokenKind::Amp),
+            b'|' => Some(TokenKind::Pipe),
+            b'^' => Some(TokenKind::Caret),
+            b'!' => Some(TokenKind::Bang),
+            b'?' => Some(TokenKind::Question),
+            b'@' => Some(TokenKind::At),
+            b'#' => Some(TokenKind::Hash),
+            _ => None,
+        };
+        if let Some(kind) = kind1 {
+            self.i += 1;
+            self.col += 1;
+            return Ok(Token {
+                kind,
+                span: Span::new(start, self.i, start_line, start_col),
+            });
+        }
+        Err(LangError::parse(
+            Span::new(start, start + 1, start_line, start_col),
+            format!("unexpected character `{}`", char::from(b)),
+        ))
+    }
+}

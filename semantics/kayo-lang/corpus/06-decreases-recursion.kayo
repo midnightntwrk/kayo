@@ -1,0 +1,33 @@
+// 06: `#[decreases(expr)]` constrained measure on non-structural recursion + `partial fn`.
+#[decreases(e)]
+fn exp_loop(acc: U64, base: U64, e: U64) -> U64 {
+    if (e == 0) {
+        acc
+    } else {
+        if ((e & 1) == 1) {
+            exp_loop(acc * base, base * base, e >> 1)
+        } else {
+            exp_loop(acc, base * base, e >> 1)
+        }
+    }
+}
+
+#[decreases(xs)]
+fn sum_list(xs: List<U64>) -> U64 {
+    match (xs) {
+        [] => 0,
+        [hd, tl @ ..] => hd + sum_list(tl),
+    }
+}
+
+partial fn collatz_steps(n: U64, steps: U64) -> U64 {
+    if (n <= 1) {
+        steps
+    } else {
+        if ((n % 2) == 0) { collatz_steps(n / 2, steps + 1) } else { collatz_steps((3 * n) + 1, steps + 1) }
+    }
+}
+
+test decreases_recursion {
+    (exp_loop(1, 2, 10), (sum_list([3, 4, 5]), collatz_steps(6, 0)))
+}

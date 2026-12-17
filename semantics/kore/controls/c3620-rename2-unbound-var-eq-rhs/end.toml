@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c3620-rename2-unbound-var-eq-rhs (README.md,
+# "Controls"; KDRENAME2): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C3620-RENAME2-UNBOUND-VAR-EQ-RHS"
+argument = '''
+The text: sorts S and T, constants a and b of S, c of one argument from S to T, f a function of no
+argument to T; written sentences state that a, b and c (at every argument) have one value each, that a
+and b are apart, and that c is one way (c(X0) and c(Y0) meet only in c(X0 and Y0)). The one equation is
+kk:t191-eq-rhs-unbound-var's kompiled form, f() = c(Y), Y an element variable of S that no argument
+binds. The start is f().
+No model. A free element variable of an axiom ranges over every element of its sort
+(kk:t750-element-variable (3)), so the equation states f() = c(y) at every element y of S
+(kk:t191-eq-rhs-unbound-var [ruling.kore]: it holds at every Y). a and b denote two elements (their
+one-value sentences and the apart sentence), so f() denotes both the set c(a) denotes and the set c(b)
+denotes: c(a) and c(b) denote the same set. Each holds one element (c's one-value
+sentence), and the two meet only in c(a and b), which is c applied to the empty set and so empty (a
+symbol applied to the empty set is empty; kk:t308-rule-rhs-bottom-inside [ruling] (1)). Two one-element
+sets that do not meet are not equal: no model satisfies the text, as t191 [ruling] (3) states of its
+form. This hand-written text is kk:t836-written-facts-no-denotation's clause (g) with every premise
+written: c's injectivity sentence, the apartness of a and b, and c's one-value sentence, beside an
+equation that applies and makes c(a) and c(b) one set (f()'s). By t836's naming line the end names
+t836, the construct, and no other entry: t191 rules the no model of its own kompiled text (as t836
+reason (8) reads t210 and t351, K-level instances at their own texts), and t750 and t308 supply the equation's reading and a step
+of the model definition, no apartness, injectivity, no junk or law. No open point is met (t191, t750
+and t308 are settled), so the end is no model whatever is started:
+nomodel("kk:t836-written-facts-no-denotation"). (Revised for K097: the id was t191's before t836's
+naming line.)
+What kore.k reaches. It evaluates f() by the equation and meets Y unbound in its right side: the form
+ticket of an unbound variable, unsupported:unbound-var (formTicket, KDRENAME2; unsupported:eq-non-ground before), waived in
+FLOW.toml. A reader that took Y for a constant of no sentence would end at {c(Y)}; one that read the
+equation at one element of S only would end at {c(a)} or {c(b)}.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,15 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-02). c11720's text
+# with e1's variables renamed X0 to X2, X2 to X0.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+c11720's text with e1's variables renamed injectively, X0 to X2 and X2 to X0 (e1 reads
+f(X2, X1, X0) = one under \in(X1, s(Y)) and \in(X0, s(Y)) and \in(X2, k(Y))). An axiom's free
+variables are universally quantified, so the renaming states the same sentence (DECISIONS PB2-02;
+kore.k's axAlpha). c11720's argument gives the end: the two s conjuncts fix Y at the apart a and b,
+so e1 applies nowhere at f(k(a), s(a), s(b)) and e2, priority 60, gives two in every model
+(kk:t11-eq-applies, kk:t12-eq-priority-owise [ruling.kore]). The end is {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

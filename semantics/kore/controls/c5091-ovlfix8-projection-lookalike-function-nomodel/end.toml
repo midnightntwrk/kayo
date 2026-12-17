@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c5091-ovlfix8-projection-lookalike-function-nomodel
+# (README.md, "Controls"; OVLFIX8 item 1a): the module whose theory is read, the end, and the argument
+# for it from the entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect
+# writes kore-k.toml beside it from this file.
+module = "C5091-OVLFIX8-PROJECTION-LOOKALIKE-FUNCTION-NOMODEL"
+argument = '''
+The text: native/controls/c5090-ovlfix8-projection-left-inverse-clean's family, kseq, dotk, one-value
+sentences and harness, with the projection's premise reaching K through h instead of
+inj{Exp,KItem}: a function h : Exp -> KItem with the written equation h(Y) = inj{Int,KItem}(one()), and
+X0 \in kseq(h(K), dotk) implies projectExp(X0) = \and(K, \top). The start is top(inj{Int,Exp}(one())).
+The written text alone. Every written axiom holds at every valuation. h(K) is inj{Int,KItem}(one())'s
+element at every K, so at X0 = kseq(inj{Int,KItem}(one()), dotk) the premise holds for every K of Exp
+and projectExp(X0) = K at each: Exp has one element. So p(one()) is inj{Int,Exp}(one())'s element. The
+text has models (Int = {1}, Exp = {e}, KItem = {k}, K free over KItem, every injection, g, p, h and
+projectExp onto the one element, Top free over Exp with fin).
+The point. The sentence has the projection's shape, but h, a function, is no symbol injective in every
+model, so K is not determined by projectExp's argument: the sentence is no left inverse (OVLFIX8 item
+1a) and its bare-variable side speaks of every element of Exp. Under kk:t407-overload-uncovered's
+reading overload-equal p(x) shares no element with inj{Int,Exp}(v), while the written text makes p(one())
+inj{Int,Exp}(one())'s element: under that reading the text has no model. Under
+overload-equal-covered-only r applies to the start and the end is the finals fin. The policy
+meet-closed-family picks overload-equal (rows: READINGS.toml kk:t407-overload-uncovered#overload-equal;
+DEFAULTS.toml kk:t407-overload-uncovered, overload-uncovered-arguments, meet-closed-family). So the
+strict end is open on kk:t407-overload-uncovered, and in default mode the theory has no model; the
+contradiction rests on written sentences and t407's clause alone, so t407 is the one convention entry
+named. The same no model is kk:t836-written-facts-no-denotation's clause (f) (KCore, 2026-12-05):
+written sentences make two applications one set, p(one()) and inj{Int,Exp}(one()) (h's written
+equation and the projection sentence make Exp's carrier one element), t407's overload-equal makes them
+share no element (the apartness t836 (6f) admits, narrowed as (4a'), on an unsettled entry's point),
+and a written one-value sentence (p's) gives one of them an element. Both routes need the one reading
+overload-equal and no other, so both are of the top rank, and the default end names both entries
+(t836's naming line: an entry whose reading supplies the apartness is named beside t836, in the
+default end where it is unsettled, its reading recorded among the defaults). In no reading is the
+start the end.
+The count (RECFIX, 2026-12-12; BLINDCMP b118/b119; count-openness rule 1b; BLIND-2: the T400 criterion applies to unowed controls too): under kk:t407-overload-uncovered's overload-equal-covered-only r applies and its step writes fin, which the argument above gives as the end there. fin carries constructor{}() and functional{}() only, and no one-value sentence of fin is written (read through the binding, countopen's oneValueWritten), so fin's at most one element is stated by kk:t400-ctor-functional's one-value or by kk:t397-functional-attribute-alone's functional-axiom and by no other reading: under at-least-one and stated-laws-only together fin may denote two elements v1 and v2, and r's step reaches v1 alone in one model and both in another, so no list gives the finals in every model (the t400 parting test 3(a)), as at the twin native/controls/c4943-ovlfix-unstated-general-least-applies. So t397 and t400 join the strict open set. The [default_end] is nomodel, which rests on no reading of the count, and does not move. the count-openness check reads owed controls only, which is why this control kept the narrower set.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+defaults = { overload-uncovered-arguments = "overload-equal" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

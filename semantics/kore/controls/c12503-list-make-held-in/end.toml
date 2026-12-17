@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12503-list-make-held-in
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2, LIST.in at a held application answered
+# unsupported:host-size): LIST.in at a variable bound to a LIST.make application held past hostIntBits.
+module = "C12503-LIST-MAKE-HELD-IN"
+argument = '''
+The text is c12500's (see its argument for the theory). The start is r(5, make(2147483648, a)), one
+element: the list of 2^31 items each a (kk:t356-list-off-range [ruling.kore] (1)).
+The step. The one axiom at k = 5 is r(5, L) => g(in(a, L)). L matches the start's list, so the one
+successor is g(in(a, L)) at that list. E in L is true where E is an item of L and false otherwise
+(kk:t504-list-membership-list2set [ruling]); a is an item of the list (every item is a), so in(a, L) is
+true and the successor g(true). No axiom's left side is a g-term, so it is final
+(kk:t06-final-configuration (1)). The end is that one final.
+What kore.k answers. LIST.in reads the list by its count and the item it holds (decTally; rule
+list-in-tally-items) and tests a against that item, so it answers this end (measured). Main 6d4dcec6
+answered unsupported:host-size.
+What it kills. Mutation list-in-tally-unread.
+'''
+
+[[end]]
+finals = ['Lblg{}(\dv{SortB{}}("true"))']

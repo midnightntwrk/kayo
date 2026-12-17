@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12963-t423-drop-mark-ceil-premise (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry.
+module = "C12963-T423-DROP-MARK-CEIL-PREMISE"
+argument = '''
+Pre-land review of lane COLL2, finding COLL2R-02 (its probe p02): a T3 on main, fixed by lane COLL2's rule
+t423-drop-mark-exists-unread. Dx = \dv{SortT{}}("x") and Dy = \dv{SortT{}}("y") at T hooked BOOL.Bool,
+constrained by no sentence (kk:t405-hook-attribute (12)): each may have no element, one or several. hf : B -> S
+is function{}() alone, with the one equation hf(X0) = ok where X0 is true and \ceil(in_keys(inj(Dx), M)) holds,
+M = [0, 10) |-> 1. The one rule is go => r(hf(true), in_keys(inj(Dy), M)).
+Where Dx has an element, in_keys(inj(Dx), M) is false at each (kk:t401-inj-ctor-distinct (2),
+kk:t806-rangemap-non-int-arguments), the premise holds and hf(true) = ok. Where Dx is empty, the premise's
+operand denotes nothing (kk:t30-hooks-strict (1)), \ceil fails (kk:t746-definedness-equality-membership (1)),
+and no sentence states hf(true): hf carries function{}() alone, so its application at true may denote no
+element, ok, go or any other element of S in one model or another. So where Dx is empty and Dy is not, the
+models disagree on the finals (none, r(ok, false), r(go, false), ...), and no finals list, conditioned on the
+\ceil of Dx and Dy alone, holds in every model. A value is no answer here; the end is the ticket, the first
+evaluation's silentAnswer (unsupported:eq-silent). On main the run read the \ceil over keptIn's mark dropMark(false, Dx)
+as holding (someIn's owise gave the mark no fact) and answered r(ok, false) under \ceil(Dy) alone, which is
+false in the model Dx = {}, Dy = {true}, hf(true) = {} (no final under applied-blocks).
+'''
+
+[[end]]
+unsupported = "unsupported:eq-silent"

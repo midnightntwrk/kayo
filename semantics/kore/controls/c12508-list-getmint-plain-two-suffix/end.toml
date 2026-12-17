@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c12508-list-getmint-plain-two-suffix
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL (the T3 on main after MINTW's B2M-01: plain LIST.getMInt skipped Q35 (c)'s two-suffix
+# census and answered c(k(2))). c6309's text with gm declared without sort parameters.
+module = "C12508-LIST-GETMINT-PLAIN-TWO-SUFFIX"
+argument = '''
+The text is c6309's but for gm, declared gm{}(SortL{}, SortM{SortW{}}) : SortKItem{}, hooked
+LIST.getMInt, function and not total. A declaration without sort parameters is the instance of the
+library's {Width} declaration at its own sorts (kk:t454-sort-parametric-hook-signature (1)), so gm is
+the symbol c6309's gm{SortW} is, and c6309's argument carries over word for word.
+The start is go. Its rewrite uses 1p8 as gm's index, and the rewrite from d(0p16) writes the other
+suffix at SortM{SortW}. The three apart axioms separate go, every c-term and every d-term, so the d rule
+never fires, but its literal still counts (t454 (4), reason (6)). SortW's name writes no width; with 8
+and 16 both written, t454 and kk:t427-mint-literal-width (4) leave the width unsettled. At width 8
+LIST.getMInt selects k(2) at index 1 of [k(1), k(2)], so the right side R of the go rule denotes
+c(k(2)) there; where no single width passes the signature test the hook supplies no equation
+(kk:t405-hook-attribute (2), (14)), and gm, function with no one-value axiom, may then have one value
+or none (kk:t468-rand-uuid-results at rest). The one-value facts of go, k and c and the apart axioms
+make every element of R final. With applied-blocks these are exactly the finals, even where R is
+empty; with undefined-rhs-does-not-block go is added exactly where R is empty. Only
+kk:t03-applied-rule-blocks parts the end, so it is open there, and under the defaults the end is R as
+written, the application held: c(k(2)) is not it, since it is R's value under one width only.
+What kore.k answers. Rule t454-plain-list-width-unruled reads the plain declaration as its parametric
+twin is read (declUnruled at no sort arguments) and holds the application with its arguments checked
+(noWidthAt), this end (measured), as c6309 answers. Main 43779092 answered c(k(2)), reading the
+index at its own suffix's width.
+What it kills. Mutation t454-plain-list-width-unruled-dropped.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

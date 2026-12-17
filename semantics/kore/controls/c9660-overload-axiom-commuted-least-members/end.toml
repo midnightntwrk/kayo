@@ -1,0 +1,34 @@
+# The end kore.k must give the control c9660-overload-axiom-commuted-least-members (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLORIENT, round 16; invariance finding INV-B, the ruling of 2026-12-14 "The overload
+# axiom's orientation is not semantic"); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "C9660-OVERLOAD-AXIOM-COMMUTED-LEAST-MEMBERS"
+argument = '''
+native/controls/c4940-ovlfix-unstated-least-members-written's text with the two operands of each of its two
+overload axioms commuted: p(X) = g(inj{Int,Exp}(X)) and s(X) = g(inj{Key,Exp}(X)), each with its attribute
+symbol-overload{}(g{}(), p{}()) or symbol-overload{}(g{}(), s{}()) unchanged. Every other sentence and the start
+top(s(key)) are c4940's.
+\equals{S, R}(A, B) holds at a valuation exactly where A and B denote one set (kk:t746-definedness-equality-
+membership), which is symmetric in A and B: the commuted axiom holds in exactly the models c4940's does, so the
+two texts have the same models. The attribute, not the operand order, names g the general member and p (and s)
+the more specific one (kk:t407-overload-uncovered [ruling.kore] (2): the members are the attribute's arguments;
+the ruling of 2026-12-14: the axiom is a symmetric \equals and its roles are the attribute's, so both
+orientations state one theory, read with the roles the attribute gives). The coverage each axiom writes is what
+its general member's side writes, unchanged by the commute. So the readings t197 and t407 give are c4940's, and
+c4940's argument gives the end unchanged: under the defaults the finals top(s(key)), r never applying (g's
+written one way and settled kk:t401-inj-ctor-distinct (2) keep s(key) apart from every p-term); strict, open on
+t197 and t407, under whose distinct readings the text has no model. The two orders give one answer, and one
+answer kind.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['''top{}(s{}(key{}()))''']
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }
+
+[[count_release]]
+rule = '''\rewrites{SortTop{}}(top{}(p{}(X:SortInt{})), fin{}())'''
+reason = "c4940's argument, which the argument above carries over: g's written one way and settled t401 (2) keep s(key) apart from every p-term under every reading, so r never applies where a model is left, and under either distinct the text has no model. fin is in no final of any model; its count parts nothing (K151's joint-bearing ruling)."

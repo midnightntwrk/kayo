@@ -1,0 +1,22 @@
+[]
+module C11200-RAT-ADD-FOREIGN-GROUND-MATCH
+  sort SortS{} []
+  // Rat has no sort hook, no sort below it, and is no sort K's text names by its KORE name
+  sort SortRat{} []
+  symbol Lblc{}(SortRat{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortRat{} [constructor{}(), functional{}(), injective{}()]
+  // RAT.add at (Rat, Rat): its library graph states nothing at these foreign elements
+  hooked-symbol Lbladd{}(SortRat{}, SortRat{}) : SortRat{} [function{}(), functional{}(), hook{}("RAT.add"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortRat{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortRat{}, \equals{SortRat{}, R}(Val:SortRat{}, Lbladd{}(K0:SortRat{}, K1:SortRat{}))) [functional{}()]
+  axiom{} \not{SortRat{}}(\and{SortRat{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortRat{}), Lbld{}())) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortRat{}), Lblc{}(Y0:SortRat{})), Lblc{}(\and{SortRat{}}(X0:SortRat{}, Y0:SortRat{}))) [constructor{}()]
+  // a ground left side: c(a) steps to d
+  axiom{} \rewrites{SortS{}}(Lblc{}(Lbla{}()), Lbld{}()) []
+endmodule []

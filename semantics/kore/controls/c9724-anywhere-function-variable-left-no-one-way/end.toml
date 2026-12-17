@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c9724-anywhere-function-variable-left-no-one-way
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Probe w5 (r16/pre-rulingfix2, finding RF2-01) and the ruling T493-SYM (DECISIONS, "Rulings batch
+# r16"; "RULINGFIX round 2 pre-land review": the mirror rule is reachable, w5 its control).
+module = "ANYWHERE-FUNCTION-VARIABLE-LEFT"
+argument = '''
+The text: two sorts S and T; constants a, b and e of S, each one element by its written sentence and
+pairwise apart by written sentences; k of S to S carrying anywhere{}(), function{}(), functional{}(),
+injective{}() and total{}(), with its one-value sentence written; the constructors g of (S, S) to T
+and c of T, with their one-value sentences, g's written no confusion with itself, c apart from g's
+terms and T's no junk, all written. One anywhere equation, an axiom carrying anywhere{}(): X0 = k(X0)
+where X0 is in e, in kompile's form, the bare variable on the left (read up to \and(_, \top)). The one
+rewrite axiom g(X, X) => c, X an element variable of S met twice. The start is g(k(a), k(b)).
+The equation. At X0 = e's element it states e = k(e); at a and b its premise holds of no element
+(a and b are apart from e), so no sentence names k(a) or k(b): each is one element (k's written
+one-value sentence), which may be any element of S.
+The point. g(X, X) holds an element of T only where both arguments are one element
+(kk:t17-nonlinear), so the rule applies to g(k(a), k(b)) exactly where k(a) and k(b) are one element,
+and a and b are two: that is what injective{}() at k decides. k carries function{}() and anywhere{}(),
+so its injective{}() is read by kk:t493-injective-attribute-alone (reason (9)), not by
+kk:t801-injective-function-symbol. kk:t818-kore-anywhere-apart's congruence-apart, which would part
+k(a) from k(b), is of a symbol declared with neither function{}() nor constructor{}() (its [default]
+reason; its (1), (2)), and k carries function{}(), so it does not reach k. Under t493's injectivity-axiom k's no confusion with itself parts
+k(a) from k(b), and the end is {g(k(a), k(b))}. Under injectivity-unless-equated, the registry's
+default (parameter injective-attribute-meaning), k is rule 5's named pattern (b): an anywhere symbol
+heading one side of one of its anywhere equations whose other side is a bare variable, in either
+operand order (the reading's statement as amended by the ruling T493-SYM, r16: \equals is
+symmetric, so X0 = k(X0) and k(X0) = X0 are one sentence, and the named pattern is of the sentence,
+not of its operand order). There the attribute states nothing beyond the sentences.
+Then the model S = {a, b, e}, k(a) = k(b) = a, k(e) = e, T the g-terms and c, keeps every written
+sentence, and the start is g(a, a), which steps to c; the model with k the identity keeps them too,
+and the start is g(a, b), to which no rule applies. So neither bare list is the end.
+The end under the decisions (../SCHEMA.md 2.3, CONDNF; kk:t423-unstated-fact-conditional-end (5), as
+at native/controls/c2011-kdnomutstruct-t801-function-one-way's injective-gloss list): c under \ceil
+of g(k(a), k(b)) met with \exists V. g(V, V), which holds exactly where k(a) and k(b) are one element
+(g's written no confusion), and g(k(a), k(b)) cut by \exists V. g(V, V), final where no rule applies
+(kk:t06-final-configuration; c is apart from g's terms, so c is final too). Its `defaults` name
+injective-attribute-meaning and constructor-term-value-count (one-value, below).
+The strict end. Open on t493: its readings part the end (above). Open on kk:t400-ctor-functional too:
+t400 (3)'s test selects a, b, e, g and c, and under at-least-one the written one-value sentences keep
+only their at-least parts, so a may be two elements, k(a) two, and the start meets g(V, V) at one and
+not at the other in one model, which no list above denotes.
+What this control tells. Rule t493-variable-left-anywhere (kore-theory.k), the mirror of
+t493-variable-right-anywhere, withholds k's one-way fact at the bare-left equation. The equation
+reader reads the bare-left form at a symbol with function{}() and anywhere{}() (the reader gives it
+k's equation, not the ticket unsupported:eq-off-form it gives where k carries no function{}()), so the clause is
+reached. Mutation t493-variable-left-anywhere-dropped, the bare-left order not read, keeps k's one way
+and answers the one final g(k(a), k(b)), false in the model k(a) = k(b) = a above; this control
+kills it. kayo kore boundary leaves this text Unjudged (the anywhere equation's form); the kill is a
+wrong final, not a ticket, so the verdict does not bear on it.
+'''
+
+[[end]]
+open = ["kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['\and{SortT{}}(Lblc{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblg{}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}())), \exists{SortT{}}(VarAlpha0:SortS{}, Lblg{}(VarAlpha0:SortS{}, VarAlpha0:SortS{})))))', '\and{SortT{}}(Lblg{}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}())), \not{SortT{}}(\exists{SortT{}}(VarAlpha0:SortS{}, Lblg{}(VarAlpha0:SortS{}, VarAlpha0:SortS{}))))']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated", constructor-term-value-count = "one-value" }

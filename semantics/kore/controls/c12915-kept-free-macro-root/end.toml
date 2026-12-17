@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12915-kept-free-macro-root (README.md,
+# "Controls"): written by hand (lane THEORY4; the ruling MACRO-UNREAD of 2026-12-15); it has no
+# catalogue entry.
+module = "C12915-KEPT-FREE-MACRO-ROOT"
+argument = '''
+The text is native/controls/c6319-k224g-ctor-nojunk-whole-free-over-make's, with its module renamed
+and c, one of T's two symbols, declared with macro{}() beside its constructor{}(); every other
+sentence and the start go are the same.
+The attribute. kk:t166-macro is a frontend entry: K applies macro rules during compilation and the
+KORE text carries no sentence for them. By the ruling MACRO-UNREAD, no entry gives macro a reading
+in a KORE text beyond kk:t400-ctor-functional [ruling.kore] (3)'s reader's test, so it states no
+equation or rewriting of c's applications and c's declaration states what c6319's does. t400's test
+leaves c out of its default one value, but c's one-value sentence is written (as in c6319), so that
+reading moves nothing. The text states c6319's theory.
+The end is c6319's, by its argument: c6319's model (T the trees c(l) and a, every symbol one-valued,
+one-to-one and apart) satisfies every sentence, go => d(c(mk(0, k(0)))) is the one step, and the end
+holds the empty list, which no term writes: unwritable at SortL{}, kk:t356-list-off-range (1).
+What this control is for. It is the value control that macro{}() on a kept-free symbol moves
+nothing at the kept-free table (keptFreeAttrsIn, which reads K's macro and alias attributes in no form
+since the ruling MACRO-UNREAD). It kills no row: a mutant reading the four in their declared forms
+there was measured to change no answer of the corpus, this text included (gate7, lane THEORY4), since
+t400's reader's test already leaves such a symbol out (kk:t400-ctor-functional [ruling.kore] (3)) and
+k224g's ctor cell then reads the sort's symbols as it does at c6319. A payload form moves the
+kept-free reading where the test selects the symbol (native/controls/c12904).
+'''
+
+[[end]]
+unwritable = { sort = "SortL{}", entry = "kk:t356-list-off-range (1)" }

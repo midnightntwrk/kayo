@@ -1,0 +1,9 @@
+command: kompile --backend haskell lst.k -o out  (cwd: a directory holding lst.k alone, the RULINGS-CONS lane's scratch kompile)
+release: K v7.1.337
+exit: 0
+definition.kore sha256: e1aa98d2b26f7eed05da68d27421a3de2081b6b47a362d8361dcccb190d1de7a
+messages:
+  [Warning] Compiler: Could not find main syntax module with name LST-SYNTAX in
+  definition.  Use --syntax-module to specify one. Using LST as default.
+
+kore.txt: the excerpt tools/excerpt.ts writes from the kompiled text (kompiled.toml row t408-syntactic-list, whose excerpt field names that writer; SCHEMA.md, the kompile.txt, kore.txt row): the 59 sentences of the main module that come from no builtin file of K and that the main module of an empty module does not hold, each after a line //@ N, without their Source and Location attributes and with generated variables renumbered. Among them are the declaration of the sort Is; the declarations of isCons, isNil and s; the subsort axioms of Is into KItem and Ss and of Ss into KItem; and every other axiom of the main module that names isCons, isNil or s (their functional, no-confusion and no-junk axioms). No other sentence of the main module names the three symbols (found with a lister written in Rust on crates/k-rust-kore, over the module's 414 sentences). The text was kompiled in the RULINGS-CONS lane's scratch directory, not in the fixed run directory of kompiled.toml's header, whose rule this row predates, and is cached as that row records; the Source attributes, which name that scratch directory, are not in kore.txt. Until 2026-11-27 kore.txt was a quote-form file written by hand (entry.toml, the note of 2026-11-27). evidence.json holds the fields SCHEMA.md section 4 gives a text entry (inputs, kompile), hashes computed as tools/check.py's answer_hash and sha compute them, and no implementation row.

@@ -1,0 +1,12 @@
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  hooked-sort SortBool{} [hasDomainValues{}(), hook{}("BOOL.Bool")]
+  sort SortS{} []
+  symbol Lblpair{}(SortInt{}, SortInt{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblpair{}(K0:SortInt{}, K1:SortInt{}))) [functional{}()]
+  hooked-symbol Lbl'UndsPlus'Int'Unds'{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.add"), smt-hook{}("+"), total{}()]
+  hooked-symbol Lbl'UndsAnd-'Int'Unds'{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), functional{}(), hook{}("INT.and"), smt-hook{}("andInt"), total{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortInt{}, R}(Lbl'UndsAnd-'Int'Unds'{}(VarI1:SortInt{}, Lbl'UndsAnd-'Int'Unds'{}(VarI2:SortInt{}, VarC:SortInt{})), \and{SortInt{}}(Lbl'UndsAnd-'Int'Unds'{}(Lbl'UndsAnd-'Int'Unds'{}(VarI1:SortInt{}, VarI2:SortInt{}), VarC:SortInt{}), \top{SortInt{}}()))) [concrete{}(VarI1:SortInt{}, VarI2:SortInt{}), simplification{}(""), symbolic{}(VarC:SortInt{})]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortInt{}, R}(Lbl'UndsPlus'Int'Unds'{}(VarI:SortInt{}, VarB:SortInt{}), \and{SortInt{}}(Lbl'UndsPlus'Int'Unds'{}(VarB:SortInt{}, VarI:SortInt{}), \top{SortInt{}}()))) [concrete{}(VarI:SortInt{}), simplification{}("51"), symbolic{}(VarB:SortInt{})]
+endmodule []

@@ -1,0 +1,21 @@
+module = "MAIN"
+argument = '''
+K-DET, the spelling of a thin zero. The start is k(-0.0p1x17). The text has no rewrite axiom, so
+every element of the start is final (kk:t02-step-successors, kk:t06-final-configuration) whatever
+k's count: the finals denote the start.
+The literal. "-0.0p1x17" is a literal of p1x17 (1 bit of precision, 17 of exponent, domains.md:
+1484-1490), a format like any other (kk:t141-float-thin-formats, settled). It reads as the rational
+0 with the sign written, minus (kk:t90-float-literal-forms (2)), and a zero of a thin format keeps
+the
+sign its literal writes (kk:t290-thin-written-sign): the negative zero of p1x17. With one bit of
+precision a datum has no trailing bits, so its sign, its format and its exponent decide it in every
+model (t141; kk:t525-float-bounds-no-positive-datum (3)): one element.
+How the end is written. An end is compared as a set of elements, so its printed form is a function
+of the element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the
+element is decided under the reading in force). The element is decided, so it has one spelling, the
+one the writer gives a number: its sign, then a zero as 0.0, then pNxM, -0.0p1x17. The sign is part
+of the element, so the spelling writes it; and a zero is written 0.0, not as a power of two.
+'''
+
+[[end]]
+finals = ['Lblk{}(\dv{SortF{}}("-0.0p1x17"))']

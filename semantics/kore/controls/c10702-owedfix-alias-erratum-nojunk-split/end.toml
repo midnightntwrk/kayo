@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c10702-owedfix-alias-erratum-nojunk-split
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX (the ruling B on INSIDE403, <review-probe>): INSIDE403's
+# probe q1, KILLERS lane E4's alias twin with Exp's no-junk sentence written. Judged Inside (kayo kore
+# boundary), so the end is owed.
+module = "C10702-OWEDFIX-ALIAS-ERRATUM-NOJUNK-SPLIT"
+argument = '''
+The text: native/controls/c10512-judge-alias-erratum-unit-split's (c99-kerr-t100-unit-unruled's text
+with the alias al{}(Y:Exp) := x() declared and c99's (4)(a) sentence at x written through it,
+\not{Exp}(\and{Exp}(plus(X0, X1), al(x())))), with Exp's no-junk sentence, c99's :32, written:
+\or{Exp}(.E, \exists X0 X1. plus(X0, X1), x, \bottom). The start is plus(x, x).
+The theory. As at c10512: an alias application is read as what it denotes (KK-ALIAS;
+kk:t224-all-path-alias reason (2); kk:t480-alias-sort-instance (2)), so the alias-spelled sentence is
+(4)(a)'s form at plus and x, an erratum of kk:t100-ctor-unit [ruling.kore] (4), and is left out with
+the exchanged (a) and the (b) sentence. An alias declaration is no symbol of the signature and adds no
+element and no sentence of its own (KK-ALIAS: an alias sentence alone does not bear). What stays is
+c99's theory: t100 (2)'s unit laws at plus with .E, the one-value axioms of .E, plus and x, .E apart
+from x, and the no-junk sentence :32.
+The step, as c99's argument states it. plus(x, x) is one element, and whether x => .E applies to it
+rests on whether plus(x, x) and x are one element, which no sentence states (kk:t228-ctor-distinct (4)
+does not rule it; no symbol carries constructor{}(), so kk:t396-ctor-attribute-alone's point is not
+met). Both answers have models, and :32 holds in both: t100 (5)'s binary trees over x, where plus(x, x)
+is no x, and the carrier {.E, x} with plus(t, .E) = plus(.E, t) = t and plus(x, x) = x; every element
+of either is .E, x or a plus term. kk:t400-ctor-functional's readings do not part it (c99: the unit
+laws force .E to one element). So the end is c99's conditioned list
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3):
+- where plus(x, x) shares no element with x, no rule applies and plus(x, x) is final
+  (kk:t06-final-configuration), \and{Exp}(plus(x, x), \not{Exp}(x));
+- where it is x's element, it steps to .E (kk:t02-step-successors [ruling.kore] (2), (3)), and at .E
+  x does not meet, .E being apart from x by the kept fact, so .E is final,
+  \and{Exp}(.E, \ceil{Exp, Exp}(\and{Exp}(plus(x, x), x))).
+No open entry bears, so this is the strict end.
+Why kore.k reaches it (OWEDFIX). Before OWEDFIX kore.k answered unsupported:unstated-fact (INSIDE403's q1,
+76,520 polls), where c99 gets the list. The no-junk sentence :32, which no reader takes, is set aside
+by rule [t423-condnf-nojunk-generated] where every symbol at Exp is one of its generators; njNoOther
+counted the alias al, whose result sort is Exp, as a symbol at Exp the sentence does not list
+(cycResIs through resultOf(ali(..))), so the sentence was held as bearing and the split refused.
+Since OWEDFIX njNoOtherDecl reads symbol entries alone (the B: an alias builds no element).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), \not{SortExp{}}(Lblx{}()))''',
+  '''\and{SortExp{}}(Lbl'Stop'E{}(), \ceil{SortExp{}, SortExp{}}(\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), Lblx{}())))''',
+]

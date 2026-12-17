@@ -1,0 +1,91 @@
+# The end the native kore.k must give the control c4720-wtfamkill-ctor-eq-premise-exists-nomodel
+# (README.md, "Controls"; WTFAMKILL): the module whose theory is read, the end, and the argument for it
+# from the entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file. A no-junk sentence at A beside an unread constructor equation
+# whose premise quantifies over A with no term witness: together they leave no model.
+module = "C4720-WTFAMKILL-CTOR-EQ-PREMISE-EXISTS-NOMODEL"
+argument = '''
+The text. A plain sort A with one constructor na, its one-value axiom and the no-junk sentence
+axiom{} \or{A}(na(), \bottom{A}()) [constructor{}()]; a plain sort E with constructors e1 and e2, their
+one-value axioms and the apart axiom \not{E}(\and{E}(e1(), e2())); a plain sort K with constructors k(E)
+and kb, their one-value axioms, the no-confusion axiom \not{K}(\and{K}(k(Y0), kb())) and k's injectivity
+axiom; the sentence
+  axiom{R} \forall{R}(X:E, \implies{R}(\equals{E, R}(X:E, C), \equals{K, R}(k(X), kb())))
+where C is \and{E}(e2(), \not{E}(\exists{E}(Y:A, \not{E}(\in{A, E}(Y, na()))))); and a run sort S with
+constructors go and d, their one-value and no-confusion axioms, and go => d. The start is go.
+The no model, and the readings it holds under. A disjunction denotes the union of what its disjuncts
+denote (kk:t745-propositional-connectives-quantifiers (3)(a), settled), so A's no-junk sentence holds
+only where A's carrier is what na denotes. \in{A, E}(Y, na()) is the whole carrier of E where Y's
+element lies in na's set and empty elsewhere (introduction-to-matching-logic.tex:880-885), so at every
+value of Y in A's carrier it is the whole carrier, its \not empty, the \exists over A's carrier the
+empty set, and its \not the whole carrier of E (kk:t745 (2), the denotations). C is then e2's set; this
+uses only the membership, none of na's count. The sentence's \forall is the intersection over every
+value of X (kk:t745 (2)), so it holds only where its body holds at every X. Its premise
+\equals{E, R}(X, C) holds at a value of X exactly where C is that one element's singleton (X is an
+element variable), so it holds at some X only where e2's set is one element u: the at-most part of
+e2's one-value axiom, the one at-most part the derivation uses. There, at X = u, its conclusion states
+k(u) and kb() to be one set; the no-confusion axiom at Y0 = u states that k(u) and kb() share no
+element, and kb's one-value axiom gives kb() an element (its at-least part): two applications that
+written sentences make one set, beside a written sentence that makes them share no element, one of
+them given an element by a written one-value sentence (kk:t836-written-facts-no-denotation, its (f)).
+kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) selects e2 (a symbol sentence at E, not
+SortK, with none of the attributes the test excludes), so under its one-value that part stands and
+under at-least-one it is set aside (its [ruling.kore] (4)); e2 declares functional{}(), and
+kk:t397-functional-attribute-alone's functional-axiom restores it under either t400 reading. e2 also
+declares injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope
+(its (9)), and t493's unique-output reads the attribute as no injectivity but as the functional
+pattern for e2 (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is that
+at-most part; t493's other readings state an injectivity or nothing, and no value count, so under
+them injective{}() gives e2 no at-most part (KCore's corrected ruling, via the reviewer). Under at-least-one
+with t397's stated-laws-only and any t493 reading but unique-output the text has a model (e2 is nullary,
+so the injectivity pattern of t493's other readings holds in every model, t493 (7), and k is one-to-one
+below): A = {n} with na's set {n}; E = {w, u1,
+u2} with e1's set {w} and e2's set {u1, u2} (the apart axiom and both at-least parts hold); K = {k(w),
+k(u1), k(u2), kb}, k one-to-one and apart from kb (the injectivity and no-confusion axioms hold);
+C = {u1, u2} is no singleton, so the premise holds at no X and the \forall sentence holds; S's
+sentences hold with go and d two elements, and the run ends at d. So t397, t400 and t493 part the end
+together, and the strict end is open on the three, as at
+native/controls/c4591-njalone-apart-forall-nomodel. kk:t396-ctor-attribute-alone states no at-most
+part of e2's values under any reading and does not join. With t400 at one-value or t397 at
+functional-axiom, their defaults, the end is nomodel under every t493 reading, so the default records
+no t493 reading (Revised 2026-12-04, T400ENDS3, KCore's correction on t493: t493 was held not to
+join). Under the decided defaults (one-value; functional-axiom) the end is
+nomodel {t745, t836} (t836 (f), and its reason (4)-(6i): a no model that rests on an unsettled
+entry's point holds only under the readings that state it). (Revised 2026-12-04, T400ENDS2: this end
+was nomodel {t745, t836}, settled; its argument used e2's at-most part, and na's, which it does not
+need.)
+Without A's no-junk sentence the text has a model: the ground terms with one more element j of A, apart
+from n. There \in{A, E}(j, na()) is empty, its \not the whole carrier, the \exists the whole carrier, its
+\not empty, so C is empty, the premise \equals{E, R}(X, C) holds at no X and the sentence holds at every X
+(the injectivity, no-confusion and one-value axioms hold of the ground terms as of c4592's); the run's
+end is d. So the no-junk sentence's one effect is the model's existence, a whole-text question
+(the ruling on HOOKSUP2): a value end d here is a wrong end.
+Why it is a WTFAMKILL control (the NJALONE review, its CONDITION; the mutant
+wtfam-nojunk-read-witnessed-dropped's killer since NJALONE4 left c4593 to njReadsAtA). The sentence is a
+constructor equation by form (ctorEqAx: both sides constructor terms, the premise \equals(X, C) with X an
+argument of k(X) and C not naming X, behind the \forall prefix) and of a form njFormOk covers
+(\forall X. \implies(\equals, \equals)), so the gate's List holds it unread. It is written behind the
+\forall prefix, which the whole-text check of written equalities beside a written no-confusion does not
+read (WHOLEINJ, its "not read here"): written bare under its premise, with a variable and k's apart and
+injectivity sentences written, that check's (iv) answers unsupported:theory-inj-eq-undecided, a name String
+order puts before unsupported:theory-nojunk-alone, at kore.k (measured, WTFAMKILL) and at the mutant alike (its edit does not reach that check). Its premise's \exists ranges over A, witnessed by no term: restricting A to
+its generators' image drops the junk witness j and the premise turns from the empty set to {u}. wtNjAlone
+asks njWit of such an equation and refuses it, so the family (rule wtfam-nojunk-alone-family) is what
+decides; its (e) excepts a covered constructor equation without asking njWit, and the family's own test
+(rule wtfam-nojunk-read-witnessed, wtFamReads over the gate's List) classes it at A's sort, where the
+\exists over A is of class 0, so the family is not taken; the multi-sort cut (msAlone) asks njWit too.
+kore.k answers unsupported:theory-nojunk-alone (no value). The mutant, which takes the family whatever
+wtFamReads finds, answers d.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12), so the end does not move with kk:t400-ctor-functional (nor kk:t397-functional-attribute-alone, kk:t493-injective-attribute-alone) and the strict end of Th_∅ is the no model this argument derives under one-value: the nomodel end below, the strict end since T400TAIL2, its P3 record under "strict". What the paragraphs above say of an open strict end, of at-least-one setting the at-most part aside, and of a default end, is superseded.
+'''
+
+[[end]]
+nomodel = ["kk:t745-propositional-connectives-quantifiers", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t745-propositional-connectives-quantifiers", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

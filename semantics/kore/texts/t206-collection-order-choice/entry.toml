@@ -1,0 +1,94 @@
+id = "t206-collection-order-choice"
+kind = "text"
+family = "collections"
+subject = "choice of an empty collection, Map:choice(.Map) and Set:choice(.Set): what the MAP and SET modules state. The order of keys_list, values and Set2List, the member choice gives at a collection of two or more, and the multiplicity of values are kk:t451-collection-member-order's."
+retro = ["H8"]
+
+[text]
+declaration = { source = "domains", locator = "k-distribution/include/kframework/builtin/domains.md:799-801 (K 7.1.337)", quote = "You can get an arbitrarily chosen element of a `Set` in O(1) time. The same element will always be returned for the same set, but no guarantee is given that two different sets will return the same element, even if they are similar." }
+kompile = "not-run"
+
+[ruling]
+status = "unsettled"
+hook = ["MAP.choice", "SET.choice", "MAP.keys_list", "MAP.values", "SET.set2list"]
+reason = """
+What is stated, under every reading.
+(1) choice of a set or a map gives an arbitrarily chosen element or key of it, the same for the same collection, with no other guarantee (domains.md:799-801, 388-390). So at a collection with a member, choice is one of its elements or keys, the same at every occurrence, and the text does not say which.
+(2) keys_list(M) holds all the keys of M and values(M) all its values (domains.md:346, 362), each key once and a value once per key that holds it, values being of length size(M) (kk:t451-collection-member-order (3), which finds the text fixes the multiplicity); Set2List(S) is a list whose set is S, in an arbitrary order, the same for equal sets (domains.md:1051-1059), and has a value at every set (total, domains.md:1069).
+What is open.
+(3) The order of Set2List, keys_list and values, how values is ordered against keys_list, and which member choice gives at a collection of two or more are kk:t451-collection-member-order's point, not this entry's.
+(4) choice of an empty collection. The sentences of (1) fit a collection with a member only. The module writes no #False for the empty collection and does not declare choice total (domains.md:393, 804). So the text states neither a value of choice(.Set) and choice(.Map) nor that they have none: the reading that there is no value because there is nothing to choose needs a sentence saying so, and so does the reading that there is one.
+(5) Whether keys_list repeats a key, and whether values lists a value two keys share once or once per key, are not open: kk:t451-collection-member-order (3) answers them from the text (since 004ed96455), as (2) states.
+So this entry's one open point is (4). empty-no-value and empty-some-value each fix it; rest leaves it open."""
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:799-801 (K 7.1.337)"
+quote = "You can get an arbitrarily chosen element of a `Set` in O(1) time. The same element will always be returned for the same set, but no guarantee is given that two different sets will return the same element, even if they are similar."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:388-390 (K 7.1.337)"
+quote = "You can get an arbitrarily chosen key of a `Map` in O(1) time. The same key will always be returned for the same map, but no guarantee is given that two different maps will return the same element, even if they are similar."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1055-1059 (K 7.1.337)"
+quote = "Note that because sets are unordered and lists are ordered, converting from a Set to a List will generate some arbitrary ordering of elements, which may be different from the natural ordering you might assume, or may not. Two equal sets are guaranteed to generate the same ordering, but no guarantee is otherwise provided about what the ordering will be."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:346 (K 7.1.337)"
+quote = "You can get a `List` of all the keys in a Map in O(N) time."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:362 (K 7.1.337)"
+quote = "You can get a `List` of all the values in a map in O(N) time."
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:393 (K 7.1.337)"
+quote = "syntax KItem ::= choice(Map) [function, hook(MAP.choice), symbol(Map:choice)]"
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:804 (K 7.1.337)"
+quote = "syntax KItem ::= choice(Set) [function, hook(SET.choice), symbol(Set:choice)]"
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:1069 (K 7.1.337)"
+quote = "syntax List ::= Set2List(Set) [function, total, hook(SET.set2list)]"
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1051-1053 (K 7.1.337)"
+quote = "Converting from a `Set` to a `List` and back will generate the same set."
+
+[[reading]]
+name = "empty-no-value"
+statement = "choice of an empty collection has no value."
+answer = "choice(.Set) and choice(.Map) denote nothing."
+consequence = "A rule whose right side holds choice(.Set) has no successor there, and an equation whose requires holds it does not apply."
+value = "none"
+
+[[reading]]
+name = "empty-some-value"
+statement = "choice of an empty collection has a value, an element of KItem the text does not name."
+answer = "choice(.Set) and choice(.Map) are each some KItem; which is not stated."
+consequence = "A consumer that gives choice(.Set) a value must name the value it chose."
+value = "some"
+
+[[reading]]
+name = "rest"
+statement = "The text does not choose at the empty collection: in each interpretation choice(.Set) and choice(.Map) each have a value or none, and the text holds of them only what holds under every choice."
+answer = "choice(.Set) and choice(.Map) are each some KItem or nothing. In each interpretation each is what that interpretation gives; the text names neither."
+consequence = "A consumer may rely on nothing of choice at an empty collection: a value it computes there is one interpretation's, not the text's."
+value = "some-or-none"
+
+[default]
+parameter = "collection-order-and-choice"
+reading = "empty-no-value"
+decided_by = "KCore"
+reason = '''choice is for picking a member of a collection to work on: it gives "an arbitrarily chosen element" of a Set and an arbitrarily chosen key of a Map (domains.md:799-801, 388-390), and a K user writes it at a collection known to hold one, as in a definition that handles choice(S) and goes on with S -Set SetItem(choice(S)) until S is .Set. At .Set and .Map there is no element or key, so no KItem is what the sentence describes, and neither declaration says total (393, 804; kk:t206-collection-order-choice (4)). The order of the collection's views agrees: row collection-member-order, which decides the order Set2List and keys_list give, makes choice the first member of the collection's listing, and Set2List(.Set) is .List (1051-1053; kk:t451-collection-member-order (4)), which has no first. MAP's lookup reads an absent target the same way, #False where the key is not in the map (267-268), and a value at the empty collection would be a KItem that is no member, which a definition would then take for one.'''

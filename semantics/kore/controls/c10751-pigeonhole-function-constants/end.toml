@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c10751-pigeonhole-function-constants (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS UNBLOCK): c1221-ksplitgate3-t423-unread-sort-bears's
+# pigeonhole, with a, b and e function constants, so that the text is inside the boundary while b and e
+# stay unnamed against each other, and a left side that writes no function symbol.
+module = "C10751-PIGEONHOLE-FUNCTION-CONSTANTS"
+argument = '''
+The text: sorts S and T; constants a, b and e of S, each declared with function{}() alone and stated by
+a written sentence to denote one element; the apart sentences \not(\and(a, b)) and \not(\and(a, e));
+the sentence \forall X, Y, Z:S. \or(X = Y, Y = Z, X = Z); T's constructors pair over (S, S) and done,
+with their one-value, injectivity, apartness and no-junk sentences; and the rewrite axiom
+pair(X, X) => done, whose left side writes its variable X twice. The start is pair(e, b).
+The values of a, b and e. No equation gives any of them a value, so under kk:t13-fn-no-equation's
+decided default rest each interpretation gives each its own value or none; the written one-value
+sentences make it exactly one element in every model.
+The theory. The \forall sentence holds exactly where S has at most two elements (of any three, two
+are one; kk:t842-carrier-bound-nomodel reason (4)(i)). a's element is not b's and not e's (written).
+So S's elements are a's and b's, two of them, and e's, which is not a's, is b's: by the pigeonhole, a
+fact no sentence writes of b and e by name. The text has a model: S = {0, 1}, a = 0, b = e = 1,
+T = {done} with the pairs over {0, 1}, which satisfies every sentence.
+The step at pair(e, b). The left side pair(X, X) denotes, at a valuation of X, the pair of X's element
+with itself; the axiom applies at a state where some valuation of X makes the state that pair
+(kk:t02-step-successors [ruling.kore] (1) and (2)). e and b are one element in every model, so
+pair(e, b) is pair(X, X) at X that element: the axiom applies, and the sole successor is done. done is
+apart from every pair (written), so no left side meets it and it is final
+(kk:t06-final-configuration). The end is {done} in every model. No open point bears: every fact used
+is a written sentence or a decided default.
+What this control kills. forcedeq-pigeonhole-dropped (MUTATIONS.toml) records no pair at the
+pigeonhole, so e and b are left unstated and kore.k answers a ticket (measured: unsupported:eq-silent) where
+the text has this end. The control is Inside (kayo kore boundary), so owed: a ticket here is less decided than
+the argued end.
+'''
+
+[[end]]
+finals = [
+  '''Lbldone{}()''',
+]

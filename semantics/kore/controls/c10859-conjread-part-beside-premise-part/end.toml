@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10859-conjread-part-beside-premise-part (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD: the Fable pre-land review's probe q20 (<review-probe>),
+# landed by the instruction of 2026-12-15.
+module = "C10859-CONJREAD-PART-BESIDE-PREMISE-PART"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f and g are total functions of S to S. Two sentences
+state them: \implies(\equals(g(a), c), \and(\equals(f(a), b), \equals(g(a), b))) and
+\implies(\top, \equals(g(X0), c)).
+The second sentence states g(X0) = c at every valuation (introduction-to-matching-logic.tex:880-885),
+so g(a) = c in every model, and the first sentence's premise \equals(g(a), c) holds (it is the whole
+carrier). \and denotes the intersection and \implies(P, Q) denotes \or(\not(P), Q) (tex:680,
+732-736), so where P holds the first sentence states both conjuncts: f(a) = b and g(a) = b. Then
+g(a)'s one element is both c's and b's, but b and c are apart: no model satisfies the text.
+The end: nomodel("kk:t836-written-facts-no-denotation"), with its [[p3]] record, so a run's done
+answer is accepted (SCHEMA.md's rule P3_BESIDE).
+What this control guards. kore.k holds each conjunct as an equality under the premise
+(rule [conclusion-parts-equality]), each at its own place (partPlace). While g(a) = c's premise is
+judged, the evaluation sets aside the equality at the place it is judging (rankMark, offStack). Were
+the two parts at one place (mutation conjread-parts-share-place), g(a) = b would be set aside too,
+the premise would hold by g's equation, and the run would answer the finals {b}, a value at a text
+with no model, where the two-sentence spelling of the same theory answers a ticket (the review's
+measurement). With their own places kore.k answers unsupported:eq-cycle (measured, lane CONJREAD, gate5).
+A value at a text with no model is vacuously true, so the end accepts both and the control kills
+no mutation: it records the reading, the NOMODEL-ONLY ruling (b).
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

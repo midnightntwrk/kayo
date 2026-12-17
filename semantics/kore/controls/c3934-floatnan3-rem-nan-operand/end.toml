@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c3934-floatnan3-rem-nan-operand (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C3934-FLOATNAN3-REM-NAN-OPERAND"
+argument = '''
+The text: c3686-floatnan2-min-nan-total's shape, with rm declared with hook{}("FLOAT.rem") at (F, F) : F,
+function{}() and no total{}(), as K's text declares %Float (domains.md:1567), with no one-value axiom.
+Constructors go and c of one argument, K-shaped; the one rewrite axiom go => c(rm(NaN, 3.0)), both
+operands \dv's of F of binary64. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The value of rm(NaN, 3.0). kk:t809-float-rem-special-operands's point nan-operand (NaN %Float 3.0 is
+its example), with the readings nan-operand-nan (a NaN of the operands' format, which datum not named)
+and nan-operand-no-value; the registry decides nan-operand-nan (parameter float-rem-nan-operand). A
+sentence of the catalogue reads the point, so the declaration reading (the ruling (a) of
+2026-12-01) is not taken here. The operands are of one format, so kk:t145-float-arith-two-formats is
+not met.
+The end per reading. Under nan-operand-nan rm(NaN, 3.0) is one Float, a NaN no sentence names: c's
+argument is that element, written as the application (kore.k's hNaNAny, the unnamed application), c is
+a constructor and nothing applies to c-terms: {c(rm(NaN, 3.0))}, 3.0 written as kore.k spells its
+datum of binary64 (c1560's convention). Under nan-operand-no-value go's right side denotes nothing
+(kk:t10-fn-innermost): under kk:t03-applied-rule-blocks's applied-blocks no state is final, {}; under
+undefined-rhs-does-not-block {go}. The end is open on t809 and t03; under the decided defaults it is
+the one below.
+What this control tells. Before lane FLOATNAN3 kore.k answered unsupported:float-nan here. Under
+t809-nan-operand-no-value-taken the run gives {}.
+Spelling (N3EQ3, the ruling of 2026-12-10, DECISIONS.md: one spelling per element). The end writes each
+NaN literal in its one spelling, NaN and the format's pNxM (NaNp53x11 for the text's NaN, no suffix
+being binary64, domains.md:1484-1490): the same element (t90-nan-literal-spellings-one), a printing
+change, not a value change.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The [default_end]'s defaults (lane STRICTSWEEP3; the ruling of 2026-12-11: a defaults key is one the
+default end rests on, as at c1532). Under nan-operand-nan rm(NaN, 3.0) is a NaN of binary64, so go's
+rule has a right side with a value and t03's point is not met: the default end does not rest on
+rule-blocks-with-undefined-result, which leaves the defaults. t03 stays in the strict open set, since
+it parts the end under nan-operand-no-value.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t809-float-rem-special-operands"]
+
+[default_end]
+finals = ['Lblc{}(Lblrm{}(\dv{SortF{}}("NaNp53x11"), \dv{SortF{}}("3.0p53x11")))']
+defaults = { float-rem-nan-operand = "nan-operand-nan" }

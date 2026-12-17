@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, the ruling "the
+# canonical representative" of 2026-12-14, at a side with variables: repStable). Killer of MUTATIONS
+# representative-stable-dropped. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-GROUND-PATTERN"
+argument = '''
+The text. One sort S; a constant b carrying constructor{}(); a constant c and g from S to S, declared
+with no attribute; the one axiom \equals(b, g(X)), X a free element variable of S, so the axiom
+states b = g(x) at every element x of S; no rewrite axiom. The start is g(c).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). c denotes exactly one element under kk:t400-ctor-functional's default
+one-value (c is a plain symbol its reader's test selects), so the axiom at c's element gives
+g(c) = b. The text has models: under kk:t396-ctor-attribute-alone's default b alone generates S, so
+S = {b}, and c and every g(x) denote b. So the final is b's element in every model.
+Its spelling. g(c) and b denote one element, and by the canonical representative (2026-12-14) b is
+the representative: (1) b is built only from constructors and g(c) is not (g carries no
+constructor{}()). Every instance g(t) of the written side g(X) is likewise not built only from
+constructors, so b wins against each instance (repStable), and the sentence is held as an equation
+of g whose value at every argument is b (rule [representative-canonical], repSide). So the end is
+{b}. With the written orientation kept (b held as an equation of b whose value is g(X), X bound by
+no match of b), g(c) is not rewritten and the end would be spelled {g(c)}, the same element: a kill
+by the end, not by a false value.
+'''
+
+[[end]]
+finals = ['Lblb{}()']

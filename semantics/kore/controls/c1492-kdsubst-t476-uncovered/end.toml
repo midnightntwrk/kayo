@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c1492-kdsubst-t476-uncovered (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1492-KDSUBST-T476-UNCOVERED"
+argument = '''
+The text: KVar hooked KVAR.KVar, Exp, Nat and KItem with KVar < Exp and KVar, Exp and Nat below KItem
+(no sort below both Nat and KVar); zero : Nat, go and c(Exp) constructors with their one-value
+axioms and the apart axiom of go and c; subst{Sort} hooked SUBSTITUTION.substOne at the library's
+signature (substitution.md:95); and the one rewrite axiom go => c(x[y / zero]).
+subst's signature passes kk:t405-hook-attribute [ruling.kore] (2)'s test, as at c1490 (SortKItem{}
+where K's text states the hook at KItem, Exp an instance of the sort parameter).
+The arguments. No element of KItem is both an injected Nat and an injected KVar: the written subsort
+relation puts no sort below both, so kk:t401-inj-ctor-distinct's convention (2) ([ruling.kore] (6))
+parts them; so zero at KItem is no KVar. x and y are two KVars (kk:t742-kvar-sort).
+The strict end. Two points of kk:t476-substitution-capture-aware bear. kvar-position (t476 (6)):
+under variable-first A, y, is the KVar replaced and B, zero, the KItem put in its place; x holds no
+free y, so the value is x, T unchanged, a term of Exp (an argument the description covers), and the
+end is {c(x)}. Under variable-last the KVar's place, after the slash, holds zero, which is no KVar,
+an argument the description does not cover (t476 (7)): the point uncovered-argument, under whose
+reading uncovered-no-value the application denotes nothing and under uncovered-rest a term of Exp or
+none, as each interpretation gives. No one end follows from the text: the end is open on
+kk:t476-substitution-capture-aware.
+The end under the registry's decided defaults variable-last (parameter
+substitution-variable-position) and uncovered-no-value (parameter substitution-uncovered-argument,
+kcore/open-points.toml). Under variable-last the KVar's place holds zero, no KVar, so the
+application x[y / zero] has no value (t476 (7), the reading uncovered-no-value), and c of it has
+none (kk:t10-fn-innermost (2)): go's one rewrite axiom, which has no requires and no competitor, has
+a right side with no value at go. Under kk:t03-applied-rule-blocks's decided default applied-blocks
+(parameter rule-blocks-with-undefined-result) the rule applies there and gives no successor, so go
+has no successor and is no final configuration (kk:t06-final-configuration), and no other
+configuration is reached (kk:t02-step-successors). The end is the empty set of finals.
+What this control tells. Under uncovered-rest (t476-uncovered-argument-uncovered-rest-taken) the
+application is a term of Exp or none, as each interpretation gives, and the end is
+{c(x[y / zero])}, the application written as itself (its definedness absorbed, ../SCHEMA.md 2.3,
+CONDNF). Under variable-first (t476-kvar-position-variable-first-taken) the end is {c(x)}. Under
+t03's undefined-rhs-does-not-block (t03-undefined-rhs-does-not-block-taken) the rule whose right side
+has no value does not block, no other rule applies at go, and go is final: {go}. So the end rests on
+t03's default as well as t476's two.
+t03 in the strict end (KCore's c704 check, 2026-12-05; before it the open set lacked t03, though the
+end rests on its default, above): with no competitor at go, t03's readings part the end on whether
+go is final ({} or {go}), which kk:t06-final-configuration's statement leaves to t03. So the strict
+end is open on t03 beside t476, and [default_end] takes t03's decided default applied-blocks.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The count's defaults (DEEPREVIEW K151, the joint-bearing ruling, 2026-12-11). Under the decided
+readings the rule's right side has no value, so the [default_end] {} holds no c term, and the count's
+readings leave it {}: an application at an argument with no value denotes nothing, whatever c's
+element count. The default end does not rest on functional-attribute-meaning or
+constructor-term-value-count, which leave its defaults. Under a reading named above at
+which the right side has a value, the step writes a c term into the final, and c's written
+one-value sentence fixes its count there too, so the count parts no end and is in no strict open set.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t476-substitution-capture-aware"]
+
+[default_end]
+defaults = { substitution-variable-position = "variable-last", substitution-uncovered-argument = "uncovered-no-value", rule-blocks-with-undefined-result = "applied-blocks" }
+finals = []

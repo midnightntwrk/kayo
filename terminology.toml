@@ -1,0 +1,263 @@
+# Kayo's vocabulary: the terms Kayo's documents, manifests, reports, and code use, each defined once.
+#
+# Each [[term]] has a `definition`, where it appears in Kayo (`in_kayo`), and a `status`:
+#   exists   - the concept and the name are Kayo's today
+#   rename   - the concept exists today under another name (`in_kayo`); the name here is the target
+#   proposed - the concept is new or only partly built
+# [retired] maps words this vocabulary replaces to the term that replaces them.
+# `crates/kayo-dsl/tests/audit_lighthouse.rs` checks this file's shape.
+
+# ---------------------------------------------------------------------------------------------
+# What is tested
+
+[[term]]
+name = 'case'
+definition = 'The smallest unit of test: one program of the language with its inputs, and its case metadata (expectations, provenance).'
+in_kayo = '[[program]] entry in hillclimb.toml (or legacy FLOW.toml); corpus file'
+status = 'exists'
+
+[[term]]
+name = 'corpus'
+definition = 'The set of cases a hillclimb manifest declares. It aims to reach every obligation and tell apart every subject the manifest distinguishes.'
+in_kayo = 'corpus root and [[program]] entries in hillclimb.toml (or legacy FLOW.toml)'
+status = 'exists'
+
+[[term]]
+name = 'hillclimb'
+definition = 'The canonical manifest and iterative verification loop that names one specification, its corpus, subjects, projections, checks, obligations, mutations, proofs, and waivers.'
+in_kayo = 'hillclimb.toml (legacy alias: FLOW.toml); `kayo hillclimb`'
+status = 'exists'
+
+[[term]]
+name = 'flow'
+definition = 'Legacy name for a hillclimb manifest (retained for KORE-in-K FLOW.toml compatibility).'
+in_kayo = 'FLOW.toml (fallback alias for hillclimb.toml)'
+status = 'rename'
+
+# ---------------------------------------------------------------------------------------------
+# What runs on a case
+
+[[term]]
+name = 'subject'
+definition = 'A procedure that produces a result for a case. Projections are applied to its result; checks compare subjects through the same projection.'
+in_kayo = 'specification, implementation (core-eval / native / symbolic / lean / tooling / external oracle), mutant; replaces "leg", "side", "comparator"'
+status = 'rename'
+
+[[term]]
+name = 'specification'
+definition = 'The reference subject defined by the flow specification (.kayo / kayo.toml / KORE). Implementations and mutants are checked against it.'
+in_kayo = '[spec]; CoreEval reference subject'
+status = 'exists'
+
+[[term]]
+name = 'implementation'
+definition = 'A subject Kayo runs as a compiled backend (Native, Symbolic, Lean, Tooling) or external command under the adapter protocol (wasmtime, revm, rustc, Reference-K), identified by its identity.'
+in_kayo = 'CompareLeg / Adapter / [oracle]'
+status = 'exists'
+
+[[term]]
+name = 'mutant'
+definition = 'A subject derived from the specification by a mutation: a reading of the language known to differ in its text. Mutants measure the corpus, not the specification. Kept over "variant", which names enum variants.'
+in_kayo = 'surface AST + Core-IR mutant; MUTATIONS.toml mutant'
+status = 'exists'
+
+[[term]]
+name = 'mutation'
+definition = 'A declared or synthesized edit of the specification text/AST that yields one mutant.'
+in_kayo = 'MUTATIONS.toml entry; hillclimb::generate_surface_mutants'
+status = 'exists'
+
+[[term]]
+name = 'result'
+definition = 'What a subject produces for a case: its canonical value, its refusal (static or runtime), or a failure (crashed, timed out, exhausted budget).'
+in_kayo = 'CanonicalOutcome; RunArtifact'
+status = 'exists'
+
+[[term]]
+name = 'identity'
+definition = 'The BLAKE3 digest of a subject or case content. Results and sign-offs are recorded under it, and a changed identity invalidates them.'
+in_kayo = 'BuildFingerprint; REVIEW.toml blake3'
+status = 'exists'
+
+[[term]]
+name = 'answer record'
+definition = 'Committed evidence of one implementation result, keyed by request and identity, so hosts without the implementation read it instead of running.'
+in_kayo = 'kayo-check SnapshotEvaluator / oracle cache'
+status = 'exists'
+
+# ---------------------------------------------------------------------------------------------
+# What is observed and judged
+
+[[term]]
+name = 'projection'
+definition = 'A computation that derives a value from a subject result on a case, applying no expectation. Examples: CanonicalOutput, Classify (end class), Cell, WasmResult, MirResult, EvmCheck.'
+in_kayo = '[[projection]] in FLOW.toml; ProjectionKind; VectorProjection'
+status = 'exists'
+
+[[term]]
+name = 'domain'
+definition = 'The set of cases a projection or subject applies to. Outside the domain a check is not run, and that is no failure.'
+in_kayo = '[[projection]] domain; LegVerdict::NotApplicable'
+status = 'exists'
+
+[[term]]
+name = 'expectation'
+definition = 'A required value, or set of admitted values, for a projection on a case: from a ruling, from the specification value, or from an accepted snapshot.'
+in_kayo = '[expect]; reference specification outcome; snapshots/'
+status = 'exists'
+
+[[term]]
+name = 'ruling'
+definition = 'An expectation argued from the language text and stated in the case. Where the text leaves a point open, the ruling gives one expectation per mode.'
+in_kayo = 'kayo-kore-corpus ruling catalogue; [expect]'
+status = 'exists'
+
+[[term]]
+name = 'mode'
+definition = 'A named reading of a point the language text leaves open. A subject follows a mode, and a result matching a mode expectation is that reading, not a failure.'
+in_kayo = 'catalogue readings / modes'
+status = 'proposed'
+
+[[term]]
+name = 'oracle'
+definition = 'The source of a check expectation: the ruling for the specification, the specification for implementations and mutants, or an external reference engine (wasmtime, revm, rustc).'
+in_kayo = '[oracle] in FLOW.toml'
+status = 'exists'
+
+[[term]]
+name = 'relation'
+definition = 'The rule by which a check compares projected values: canonical equality, equivalence across cases (metamorphic property), or membership in admitted values.'
+in_kayo = '[[check]] relation; MetamorphicRelation'
+status = 'exists'
+
+[[term]]
+name = 'check'
+definition = 'A computation that applies an expectation to projected values under a relation and produces one determination.'
+in_kayo = '[[check]] in FLOW.toml; compare row; kill test; property check'
+status = 'exists'
+
+[[term]]
+name = 'determination'
+definition = 'The answer a check gives: Holds, DoesNotHold, or Inconclusive. Outside the domain, no determination is produced.'
+in_kayo = 'Holds / DoesNotHold / Inconclusive (replaces "verdict", "agree/disagree")'
+status = 'rename'
+
+[[term]]
+name = 'kill'
+definition = 'A case on which the check of a mutant against the specification is DoesNotHold. A mutant with no kill survives.'
+in_kayo = 'MutationKillReport; hillclimb kill'
+status = 'exists'
+
+[[term]]
+name = 'waiver'
+definition = 'A recorded, reasoned acceptance of one determination, pinned to a content identity so it is tracked and never silently folded into Holds.'
+in_kayo = '[[waiver]] in FLOW.toml; content-hashed waiver in REVIEW.toml'
+status = 'exists'
+
+# ---------------------------------------------------------------------------------------------
+# What the corpus must reach
+
+[[term]]
+name = 'obligation'
+definition = 'A part of the specification the corpus is expected to reach: a rule, a compose step, a production, a refusal code, or a declared requirement.'
+in_kayo = 'dynamic rule/step hit obligations; [[obligation]] in FLOW.toml; CoverageModel'
+status = 'exists'
+
+[[term]]
+name = 'coverage'
+definition = 'The projection from the corpus to the obligations its cases reach.'
+in_kayo = 'kayo hillclimb coverage; kayo-check CoverageModel'
+status = 'exists'
+
+# ---------------------------------------------------------------------------------------------
+# Formal proofs & human sign-off
+
+[[term]]
+name = 'proof'
+definition = 'A formal SMT (Z3), proof-assistant (Lean 4), or grammar-class (LL(1)/LR(1)) check of a specification law, rule-guard disjointness (overlap), arithmetic bound, or grammar unambiguity.'
+in_kayo = 'kayo hillclimb; kayo dsl prove; LeanLayer theorems; grammar_analysis'
+status = 'exists'
+
+[[term]]
+name = 'sign-off'
+definition = 'A human review attestation recording the BLAKE3 identity and commit of an inspected corpus case in REVIEW.toml.'
+in_kayo = 'kayo review; REVIEW.toml'
+status = 'exists'
+
+# ---------------------------------------------------------------------------------------------
+# How the corpus grows
+
+[[term]]
+name = 'objective'
+definition = 'A projection with a direction, which a search climbs over candidate inputs. Climbing an objective admits nothing.'
+in_kayo = 'hill-climb fitness; newly reached obligations and kills'
+status = 'proposed'
+
+[[term]]
+name = 'search'
+definition = 'A procedure that proposes candidates, guided by an objective.'
+in_kayo = 'corpus search / fuzzer / shrinker'
+status = 'proposed'
+
+[[term]]
+name = 'candidate'
+definition = 'A case proposed to the corpus and not yet admitted.'
+in_kayo = 'candidate case'
+status = 'exists'
+
+[[term]]
+name = 'admission'
+definition = 'The check that decides whether a candidate enters the corpus, by the admission policy.'
+in_kayo = 'admission check'
+status = 'exists'
+
+[[term]]
+name = 'lock verification'
+definition = 'The check that recomputes what the lock records and determines DoesNotHold where they differ.'
+in_kayo = '--locked'
+status = 'exists'
+
+[[term]]
+name = 'admission policy'
+definition = 'What a candidate must show to enter the corpus: its expectations Hold, and it adds an obligation, a kill, or a split between subjects.'
+in_kayo = 'admission criteria'
+status = 'proposed'
+
+# ---------------------------------------------------------------------------------------------
+# What is kept and shown
+
+[[term]]
+name = 'lock'
+definition = 'The pinned record of what Kayo derives from a flow (determinations, identities, provenance), which --locked recomputes and compares.'
+in_kayo = 'kayo-check lockfile'
+status = 'exists'
+
+[[term]]
+name = 'snapshot'
+definition = 'An accepted value of a projection on a case, stored beside the flow and used as an expectation.'
+in_kayo = 'snapshots/<projection>/<case>'
+status = 'exists'
+
+[[term]]
+name = 'report'
+definition = 'A document a command prints or renders (JSON, --next text, or HTML). No computation consumes a report.'
+in_kayo = 'kayo hillclimb (--json / --next / --html / --serve)'
+status = 'exists'
+
+# ---------------------------------------------------------------------------------------------
+# Words this vocabulary retires
+
+[retired]
+gate = 'admission (admit), or lock verification (--locked); "gate" is kept for CI'
+side = 'subject'
+leg = 'subject (specifically an implementation subject)'
+comparator = 'subject'
+evaluator = 'subject'
+producer = 'subject, or search (the corpus-growing sense)'
+generator = 'search'
+measure = 'projection, or objective when a search climbs it'
+pair = 'check between subjects ([[check]])'
+partition = 'a view of a relation that is an equivalence'
+variant = 'mutant ("variant" names enum variants throughout Kayo code and messages)'
+verdict = 'determination'
+requirement = 'obligation'

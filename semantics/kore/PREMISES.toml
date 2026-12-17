@@ -1,0 +1,1925 @@
+# The premises the mutations of MUTATIONS.toml break, as data (the specification review's ruling, 2026-11-27),
+# checked by tools/premises.ts (README.md, "The kink flow"). A premise is a ruling kore.k reads;
+# MUTATIONS.toml's header states each in prose. kink-flow's reader of MUTATIONS.toml admits no key
+# but its own, so the fields are kept here, keyed by mutation id. The `[premise: ..]` tag at the end
+# of a mutation's `misunderstanding` is commentary only, and no tool reads it.
+
+# The declared premises, in MUTATIONS.toml's header order.
+premises = ["validity", "t413", "ml-meaning", "numbers", "final", "t409", "t410", "t424", "equations", "ends", "silent", "commute", "hooks", "kequal", "collections", "order", "readings", "request", "errata", "defaults", "conventions", "claims"]
+
+# A premise no mutation breaks, with the reason it is exempt. None: every premise is broken.
+[exempt]
+
+# Each mutation of MUTATIONS.toml, by id, in its order, and the premises it breaks.
+[mutations]
+validity-unchecked = ["validity"]
+validity-1b-count-unchecked = ["validity"]
+validity-1a-unchecked = ["validity"]
+validity-2-unchecked = ["validity"]
+validity-4-unchecked = ["validity"]
+names-unchecked = ["validity"]
+bindings-unchecked = ["validity"]
+imports-unchecked = ["validity"]
+declaration-scope-unchecked = ["validity"]
+undeclared-use-unchecked = ["validity"]
+alias-unchecked = ["validity"]
+t419-alias-left-head-unchecked = ["validity"]
+t691-zero-operand-written-application-taken = ["validity"]
+t691-written-head-unread-taken = ["validity"]
+t691-one-operand-written-application-taken = ["validity"]
+t691-one-operand-head-sorts-taken = ["validity"]
+t691-one-operand-kept-as-written-taken = ["validity"]
+t691-one-operand-alias-applied-taken = ["validity"]
+t691-left-assoc-right-grouping-taken = ["validity"]
+t691-right-assoc-left-grouping-taken = ["validity"]
+t691-chain-written-application-taken = ["validity"]
+t751-literal-axiom-left-out-taken = ["request"]
+t751-literal-claim-refused-taken = ["claims"]
+t751-literal-axiom-invalid-taken = ["validity"]
+t751-literal-refused-any-module-taken = ["request"]
+t481-named-before-t751-taken = ["request"]
+t751-alias-literal-left-out-taken = ["request"]
+t751-alias-literals-keys-list-walk = ["commute"]
+t832-fixpoint-body-ill-taken = ["validity"]
+t690-fixpoint-sort-unread = ["validity"]
+t336-ite-sentence-unread = ["kequal"]
+t492-raw-read-as-escape-taken = ["validity"]
+t807-raw-read-as-escape-taken = ["validity"]
+inj-subsort-required = ["t413"]
+priority-compared-as-text = ["numbers"]
+priority-leading-zero-unread = ["numbers"]
+rule-priority-ignored = ["numbers"]
+final-stutters = ["final"]
+t105-symbolic-rule-not-at-ground-taken = ["final"]
+t410-priority-larger-taken = ["t410"]
+t410-priority-larger-taken-equation =["t410"]
+t424-priority-attribute-taken = ["t424"]
+t424-priority-owise-taken = ["t424"]
+owise-200-not-a-candidate-beside-two = ["t424"]
+t424-priority-owise-taken-beside = ["t424"]
+opens-wherever-the-form-stands = ["t409"]
+t409-unread-is-50-taken = ["defaults"]
+t409-as-integer-taken = ["defaults"]
+t409-unstated-taken-signed = ["defaults"]
+t409-unstated-taken-minuszero = ["defaults"]
+t409-unread-is-50-taken-rule = ["defaults"]
+t409-as-integer-taken-rule = ["defaults"]
+t409-rule-refuses-when-agree = ["ends"]
+t411-outside-step-taken = ["defaults"]
+t411-outside-step-taken-positive = ["defaults"]
+t411-outside-step-taken-negative = ["defaults"]
+t411-outside-step-taken-rhs = ["defaults"]
+t411-outside-step-taken-rhs-conjunct = ["defaults"]
+t411-set-variable-occurrences-linked = ["defaults"]
+t690-nu-identity-least-taken = ["ml-meaning"]
+t690-mu-identity-greatest-taken = ["ml-meaning"]
+t480-alias-binder-captured-taken = ["ml-meaning"]
+eq-restriction-ignored = ["equations"]
+eq-owise-last = ["equations"]
+eq-larger-number-first = ["equations"]
+eq-owise-premise-dropped = ["equations"]
+t425-priority-attribute-taken = ["ends"]
+t425-priority-owise-taken = ["ends"]
+open-wherever-a-parameter-forks = ["ends"]
+eq-false-ensures-unblocks = ["equations"]
+t13-closure-none-taken = ["defaults"]
+t465-no-value-taken = ["silent"]
+t465-hooked-left-out-taken = ["silent"]
+t465-instance-unread = ["silent"]
+eq-simplification-read = ["equations"]
+t214-outside-order-taken = ["defaults"]
+eq-undefined-premise-holds = ["equations"]
+start-not-evaluated = ["equations"]
+t03-undefined-rhs-does-not-block-taken = ["ends"]
+applied-empty-step-final = ["final"]
+eq-self-application-is-cycle = ["equations"]
+eq-equality-not-read = ["equations"]
+eq-axioms-unapplied = ["equations"]
+unnamed-value-uninspected = ["silent"]
+# MUT2/LANDCHK: eq-axioms-unapplied's kills (c71, c128, c22) carry over, its edit unchanged at main
+# ce0355c3c7. one-value-sentence-unread: at the owed control c3700 the mutant differs in writing only
+# (\ceil(f(c)), true in every model of the text): survivor, needs killer.
+one-value-sentence-unread = ["silent"]
+t13-any-member-taken = ["defaults"]
+t13-link-walked-dropped-taken = ["silent"]
+t13-link-cut-dropped-taken = ["silent"]
+t13-link-unwalked-residual-taken = ["silent"]
+# C11LAND: linkReach's roots visited through keys_list(E), as t751-alias-literals-keys-list-walk visits
+# the alias map: the order of a Map's keys_list at two keys or more is never read (KEYSORDER2).
+c11which-roots-keys-list-taken = ["commute"]
+# KDCONDEND: the conditioned end of an undecided match (t13's residual, t14's unnamed value, t423's
+# apart fact; ../SCHEMA.md 2.3, CONDNF): the interim answered again, and the cut branch dropped.
+t423-condnf-interim-taken = ["silent"]
+t423-condnf-cut-dropped = ["silent"]
+# KDCONDEND2: W3, the conditioned end of a requires undecided on t14's unnamed value matched against
+# a literal: the interim answered again, the branch where it does not hold dropped, and the
+# predicate's lookup dropped.
+t14-condreq-interim-taken = ["silent"]
+t14-condreq-not-taken-dropped = ["silent"]
+t14-condreq-lookup-dropped = ["silent"]
+# KDC26: a cut state that steps (CONDNF; the specification review's spelling \not(\ceil(\and(L, T))) of 2026-11-29): the
+# carried cut predicate dropped, and the interim ticket answered again.
+t13-condnf-cut-carry-dropped = ["silent"]
+t13-condnf-cut-interim-taken = ["silent"]
+t13-condnf-cut-lookup-dropped = ["silent"]
+# KDCONDFOLLOW: several split verdicts in turn (t14-condnf-each) answered as the interim again, or
+# split where only some can be; and the dropped heads-differ guard restored in splitTest.
+t14-condnf-each-interim-taken = ["silent"]
+t14-condnf-each-some-split-taken = ["silent"]
+t14-condnf-heads-differ-taken = ["silent"]
+# CONDEND2: a left side with variables (t423 (6)(ii), (7); the specification review's ruling of 2026-11-30): the interim
+# answered again, its variables left free in the conditions, split among several verdicts, and the
+# overload family read as another fact.
+t423-condnf-var-interim-taken = ["silent"]
+t423-condnf-var-unbound-taken = ["ends"]
+t423-condnf-var-several-taken = ["silent"]
+t423-condnf-overload-interim-taken = ["silent"]
+# CUTVAR: a cut by a left side with variables carried past a step (the specification review's ruling of 2026-11-30, the
+# predicate \not(\ceil(\and(L, T))) with L's variables bound by \exists as in W2): the interim
+# answered again, and the carried cut dropped.
+t423-condnf-var-cut-interim-taken = ["silent"]
+t423-condnf-var-cut-carry-dropped = ["silent"]
+# SPLITGATE: the split taken where the verdict rests on a fact kore.k does not read (a hooked
+# symbol's, which the hook convention's equations may state), not one the theory leaves undecided.
+t423-condnf-unread-split-taken = ["ends"]
+# SPLITGATE3: an unread sentence written at a sort of the split's terms, applying none of their
+# symbols, not counted as bearing on the fact (rule t423-condnf-unread made to count only a sentence
+# that applies a symbol of the closure; clause (ii) dropped, before CONDNFGAPS).
+t423-condnf-unread-sort-dropped = ["ends"]
+# CONDNFGAPS (a)'s t423-condnf-unread-apart-set-aside-taken is retired (P3CUT5): its edit is kore.k's rule.
+# CLOSECOUPLE: the closure's sorts not closed under collection coupling (kk:t34-collection-values).
+closecouple-coupling-dropped = ["collections"]
+sentclass-attr-injection-uncoupled = ["defaults"]
+latent5b-couple-symbol-keyword-only = ["defaults"]
+latent5b-couple-parametric-dropped = ["defaults"]
+latent5b-nojunk-base-grounded-dropped = ["ends"]
+latent5b-nojunk-inj-off-relation-dropped = ["ends"]
+latent5b-hook-equation-unread = ["ends"]
+# N3ZERO: t332's one equation P(X) = c *Int X taken to bear through INT.mul's laws (LATENT5C's route (b)).
+n3zero-ovl-equation-bears-taken = ["ends"]
+# N3ZERO2: that equation set aside at every shape of the fact, at any symbol of the overload axiom's
+# form, at |c| = 1, at P in L or T, and beside any other read sentence applying Q or P
+# (V-N3ZERO-GATE's guards).
+n3zero2-ovl-shape-unread = ["ends"]
+n3zero2-ovl-axiom-any-symbol = ["ends"]
+n3zero2-ovl-unit-factor-taken = ["ends"]
+n3zero2-ovl-ns-dropped = ["ends"]
+n3zero2-ovl-eq-only-taken = ["ends"]
+# N3ZERO: a stringless hook attribute on a function and total symbol read as a hook kore.k does not read.
+n3zero-stringless-hook-unread = ["silent"]
+# CONDNFGAPS (b): a one-value sentence at sort arguments counted among the forms the establishment
+# covers (before P3CUT4 also the read-forms test of rule t423-condnf-nojunk-apart dropped).
+t423-condnf-nojunk-exists-inst-taken = ["ends"]
+# CONDNFINJ: an injection applied at S in a read sentence taken to add no element to S's carrier
+# (rule t423-condnf-nojunk-inj finds none), kore.k before CONDNFINJ, though the text may have no model.
+t423-condnf-nojunk-inj-passed-taken = ["ends"]
+# N3S6: a final's predicates written as the split spelled them, not in the canonical form its state is.
+t423-condnf-pred-canon-dropped = ["order"]
+# CARRIERBOUND: the apart count (cbPick, read by FORCEDEQ's pigeonhole since P3CUT2 retired rule
+# t842-carrier-bound-nomodel) counting the valued patterns with no written apartness.
+t842-carrier-bound-apart-dropped-taken = ["ends"]
+# CONDNFGAPS: section 4b's split (rule ng-split-verdict-varies) without section 5b's gate, and with
+# the gate's read-forms test given no read sentences.
+ng-split-gate-dropped-taken = ["ends"]
+ng-split-readforms-dropped-taken = ["ends"]
+"c11-closure-none+undefined-rhs-does-not-block-taken" = ["defaults", "ends"]
+# NOMUT-MISC: c11's any-member, t13-any-member-taken's edit at c11's text (its digest twin).
+c11-any-member-taken = ["defaults"]
+match-keeps-first-ticket = ["commute"]
+# WORSEEV: kk:t12-eq-priority-owise's no model, judged over facts a decided default may state, taken
+# as resting on the text alone, so it dominates a ticket beside it (rule worseev-other-id-not-text).
+# Since WORSEUNION2 every settled no model dominates a ticket and no rule reads textAloneIds, so the
+# edit changes no result (equivalent by construction, MUTATIONS.toml).
+worseev-t12-text-alone-taken = ["commute", "defaults"]
+# WORSEUNION2: a settled no model ranked below a ticket unless on the text alone, so a ticket met in
+# the run takes the no models' ids and the order of the walk decides which reach the end (main's rule
+# before the specification review's ruling of 2026-12-04; killed at c4820 and c4821, WORSEUNION3).
+worseunion2-text-rank-first = ["commute", "ends"]
+int-value-signed-spelling = ["hooks"]
+int-literal-plus-unread = ["hooks"]
+int-literal-minus-unread = ["hooks"]
+int-add-read-as-sub = ["hooks"]
+int-literal-leading-zero-unread = ["hooks"]
+int-literal-kept-as-written = ["hooks"]
+bool-non-literal-read-false = ["hooks"]
+int-not-read-as-negation = ["hooks"]
+t714-xor-as-or-taken = ["hooks"]
+t715-abs-64-bit-wrap-taken = ["hooks"]
+t715-min-max-64-bit-taken = ["hooks"]
+t721-sign-from-first-byte-taken = ["hooks"]
+hook-in-equation-unread = ["hooks"]
+equation-read-as-right-head-equality = ["hooks"]
+# DEAD removal: every stated body is canonAxioms' (canonPat drops each \top operand of an \and and unwraps a meet of one), so eqBody's rule [readand-sentence-equality] gave every body back and andTop met no \and(\top, T); eqBody and rule [readand-and-top-left] are removed, and readand-sentence-equality-unread and readand-and-top-left-unread, whose edits were in them (both survived at 1436404), are retired with them.
+readand-equality-side-unread = ["ml-meaning"]
+audit4-implies-and-top-unread = ["ml-meaning"]
+unreadeq-unread-beside-equation-ignored = ["equations", "ml-meaning"]
+unreadeq2-forall-closure-unread = ["ml-meaning"]
+unreadeq2-left-and-top-unread = ["ml-meaning"]
+unreadeq2-and-top-body-unread = ["ml-meaning"]
+equation-of-hook-read-as-definition = ["hooks"]
+h2-tdiv-read-as-floor = ["hooks"]
+h2-zero-divisor-guard-dropped = ["hooks"]
+h2-emod-read-as-tmod = ["hooks"]
+h2-shift-guard-dropped = ["hooks"]
+h2-powmod-euclidean = ["hooks"]
+h3-left-literal-by-spelling = ["hooks"]
+h3-keq-false-without-apart-fact = ["kequal"]
+h3-kne-read-as-keq = ["kequal"]
+c1-lookup-missing-default = ["collections"]
+c1-map-concat-keeps-left = ["collections"]
+c1-keys-by-spelling = ["collections"]
+# c1-map-concat-keeps-left, c1-set-concat-idempotent and t35-library-dedup-evidence break the overlap
+# refusal at its one place: dec (crossed) gives a concatenation whose operands share an item (key) no
+# value. valuesIn, and
+# unsupported:guarded-fact's guard in it, see only values the evaluation built and rely on dec there, so the
+# guard has no overlap case of its own and no mutation of one (guard-ignores-overlap, an equivalent
+# mutant, dropped by the specification review's ruling of 2026-11-27; c110 guards the behaviour).
+c1-set-concat-idempotent = ["collections"]
+t35-library-dedup-evidence = ["collections"]
+t34-list-repeat-no-value-taken = ["collections"]
+d1-comm-order-reversed = ["order"]
+t34-list-ordered-as-set-taken = ["order"]
+ends-compared-before-order = ["order", "ends"]
+nomodel-first-reading-id = ["ends"]
+nomodel-some-settled-id-answers = ["ends"]
+nomodel-fork-drops-settled-id = ["ends"]
+nomodel-union-drops-id = ["ends"]
+t210-owise-tie-named-t836 = ["ends"]
+t210-owise-tie-drops-t836 = ["ends"]
+t836-tie-named-t12 = ["equations"]
+t836-tie-nonexec-not-axiom-taken = ["equations"]
+t836-equality-named-t12 = ["equations"]
+t836-empty-tie-unnamed = ["equations", "ends"]
+t836-empty-beside-written-one-value-unnamed = ["equations", "ends"]
+t836-empty-beside-functional-one-value-unnamed = ["equations", "ends"]
+t210-owise-empty-tie-unnamed = ["equations", "ends"]
+dd-assume-ignored = ["readings"]
+dd-assume-t03-swapped = ["readings"]
+h1-domain-sort-by-name = ["hooks"]
+t462-module-absent-unsupported = ["request"]
+kerr-errata-read = ["errata"]
+t446-list-collection-taken-back = ["errata"]
+kerr-unit-law-unread = ["errata"]
+t100-unit-law-pattern-unread = ["conventions"]
+kerr-parametric-left-out = ["errata"]
+judge-filter-before-expand = ["errata"]
+t202-rest-taken = ["defaults"]
+t202-integer-power-taken = ["defaults"]
+t202-no-value-taken = ["defaults"]
+t208-rest-taken = ["defaults"]
+t208-integer-power-taken = ["defaults"]
+t208-no-value-taken = ["defaults"]
+t464-states-nothing-taken = ["defaults"]
+t493-unique-output-taken = ["defaults"]
+t493-attribute-only-taken = ["defaults"]
+t493-injectivity-axiom-taken = ["defaults"]
+t493-criterion-unit-law-unread = ["defaults"]
+t100-unit-shape-no-form-law-cell = ["defaults"]
+t100-erratum-any-shape = ["errata"]
+t100-unit-form-one-place = ["errata"]
+t100-unit-operand-common-lower-dropped = ["errata"]
+t100-unit-common-lower-value-dropped = ["errata"]
+t100-unit-common-lower-two-law-only-dropped = ["errata"]
+t100-erratum-vars-by-name = ["errata"]
+t406-shape-no-form-law-cell = ["defaults"]
+# DEAD removal (KILLERS B's EQUIVALENT argument, the specification review's removal-candidate note): ovlEqTag(equatedBy(P)) added nothing beside ovlOccTag(ovlNjOccurs(P)) at its only call site, so it is removed, and equatedBy, equatedEqs and equatedHead with it; t493-criterion-premise-unread, -and-unread, -operand-and-unread and -forall-unread, whose edits were in those rules, are retired with them.
+t396-constructors-for-sort-taken = ["defaults"]
+t396-stated-laws-only-taken = ["defaults"]
+t396-members-left-out-dropped = ["defaults"]
+t407-outside-meet-test-dropped = ["defaults"]
+t710-member-others-apart-dropped = ["defaults"]
+t710-member-generator-apart-dropped = ["defaults"]
+# KDMEMGUARD: the cycle reader's member generators taken to count a member carrying function{}() or
+# hook{}() too, against t396 (14) as narrowed (KCore's ruling of 2026-12-05); its end {other} rests
+# on the decided defaults constructors-unless-equated and generated.
+t710-member-generator-function-counted = ["defaults"]
+cycinj-ctor-injections-unparted = ["defaults"]
+cycinj-inj-target-unparted = ["defaults"]
+cycinj-token-dv-uncounted = ["defaults"]
+cycmid-mid-sorts-unparted = ["defaults"]
+cycsib-sibling-sorts-unparted = ["defaults"]
+cycsib2-target-k-parted = ["defaults", "conventions"]
+cycsib2-sibling-member-parted = ["defaults", "conventions"]
+cycsib3-member-k-inj-parted = ["defaults", "conventions"]
+# KDCYCSIBMEM: a sibling sort M is parted only where t396 states its no junk (a constructor{}()
+# symbol of result M); the no junk unread at M, as before KDCYCSIBMEM.
+kdcycsibmem-sibling-nojunk-unread = ["defaults", "conventions"]
+t801-injective-word-taken = ["defaults"]
+t801-injective-gloss-taken = ["defaults"]
+t801-unique-output-taken = ["defaults"]
+t811-exact-pattern-taken = ["defaults"]
+# kk:t396-ctor-attribute-alone's no-confusion is t396-no-confusion-taken since UNITCTOR (the specification review's
+# ruling, 2026-11-30), an edit of rules t396-one-way and t396-apart realizing its statement, and of
+# rules t710-generated-acyclic and t710-generated-no-base, where kore.k reads its unstated no junk
+# (t710-one-step-taken's two edits, copied: the specification review's ruling of 2026-11-30, a reading mutant takes its
+# reading at every site that reads the point). Its stated-laws-only (the pairwise
+# criterion), with no mutation from KCore's rel53 while equatedOf's items named heads alone, is
+# t396-stated-laws-only-taken since KDT396READ, over the facts' equatedPair and equatedVar items.
+t397-stated-laws-only-taken = ["defaults"]
+t397-functional-instance-unread = ["defaults"]
+t397-functional-instance-off-relation-inj-unread = ["defaults"]
+t400-at-least-one-taken = ["defaults"]
+# kk:t174-chr-off-range is settled by the text, no value off the code points and off one code point
+# (its reason (4) and (5); re-read at the specification review's request, 2026-11-30): its two evidence mutants (its
+# reason (6)'s probes, no readings) break a STRING hook's settled value, as t184's mutants do, so
+# `hooks`.
+t174-some-value-chr-evidence = ["hooks"]
+t174-some-value-ord-evidence = ["hooks"]
+t174-rest-evidence = ["hooks"]
+# CHRREC (from CHRTOTALFIX): a hook's no value the text states (t174), against a written one-value
+# sentence, is the no model kk:t836-written-facts-no-denotation rules; the mutant reads the clash as
+# no value, a hook's stated value broken, so `hooks`.
+t836-hook-no-value-no-model-unread = ["hooks"]
+# HOOKNV (the specification review relaying KCore's ruling by role, 2026-12-05): at a total function the stated
+# no value's no model is t465's, which supplies the one value; the mutant names t836 there, the
+# end's id set broken, so `ends`.
+t465-hook-no-value-total-named-t836 = ["ends"]
+# HOOKNV: beside a written one-value sentence the stated no value's no model is t836 (c)'s; the
+# mutant names t465 there too, the end's id set broken, so `ends`.
+hooknv-written-sentence-unread = ["ends"]
+# KDHOOKTOTAL (KCore, 2026-12-05): a written sentence and total{}() beside function{}() each give a
+# reading-free route of equal rank to the no model, so the end names both; the mutant drops t465,
+# the end's id set broken, so `ends`.
+hooknv-written-total-union-dropped = ["ends"]
+# REACH (KCore's reading, checked by the specification review, 2026-12-05; it reverses CHRTOTAL2's and CHRREC's yield): a
+# hook's no value a registry row decides, beside a one value the text states, is the default end's no
+# model, named by the entry that supplies the one value. The first mutant reads the clash as no value
+# (a hook's application emptied, `hooks`); the two -yields-taken mutants restore the reversed yield,
+# the unnamed value where the decided defaults computed together have no model (`hooks`, `defaults`).
+t802-decided-no-value-unnamed-unread = ["hooks"]
+reach-decided-no-value-yields-taken = ["hooks", "defaults"]
+reach-decided-no-value-total-yields-taken = ["hooks", "defaults"]
+# KDC1345 (t836 reason (6), "Through functional{}()", KCore's Q-B1 relayed by the specification review, 2026-12-05): a
+# registry row's decided no value beside the one value functional{}() alone states under t397's
+# decided functional-axiom is the default end's no model {t836}; the mutant lets the decided no value
+# yield to that one value as to a written one, the unnamed application: the decided defaults not
+# computed together (`defaults`) and the hook's application given a value (`hooks`).
+kdc1345-decided-fn-axiom-unnamed-taken = ["hooks", "defaults"]
+# H2NONE (the specification review's CHRREC ruling, 2026-12-01): an INT predicate's no value that a settled entry states,
+# read as the unsorted no value against a written one-value sentence, so `hooks`.
+t31-div-zero-stated-unread = ["hooks"]
+t200-shift-negative-stated-unread = ["hooks"]
+t200-log2-nonpositive-stated-unread = ["hooks"]
+t201-bitrange-negative-stated-unread = ["hooks"]
+t201-sext-nonpositive-stated-unread = ["hooks"]
+t203-powmod-zero-stated-unread = ["hooks"]
+# H2NONE: a registry row's decided no value read as the unsorted one beside a written one-value
+# sentence, `hooks` and `defaults` (the default end's no model lost, REACH, as
+# t802-decided-no-value-unnamed-unread).
+t202-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t208-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+# H2NONE3: H2NONE2's sorted sites, stated (hooks) and decided (hooks, defaults), as H2NONE's; t562's
+# existence basis and FLOAT145's three readings (hooks: what a hook's application denotes).
+t466-string2int-off-syntax-stated-unread = ["hooks"]
+t177-get-stated-unread = ["hooks"]
+t175-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t450-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t562-round-same-width-basis-unread = ["hooks"]
+t145-nan-two-formats-no-value-taken = ["hooks", "defaults"]
+t532-origin-no-value-taken = ["hooks"]
+# H2NONE4: the remaining families, stated (hooks) and decided (hooks, defaults), as H2NONE3's.
+t173-string2base-radix-stated-unread = ["hooks"]
+t541-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+# H2NONE5: the last sorted families, stated (hooks) and decided (hooks, defaults), as H2NONE4's.
+t181-pad-stated-unread = ["hooks"]
+t447-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t179-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t460-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t478-decided-no-value-unsorted-taken = ["hooks", "defaults"]
+t542-decodebytes-partial-stated-unread = ["hooks"]
+t532-quarter-turn-unnamed-taken = ["hooks", "defaults"]
+# H2NONE6: the collections' stated no value (hooks), t36's map concatenation first.
+t36-map-concat-stated-unread = ["hooks"]
+t175-some-value-taken = ["defaults"]
+t175-rest-taken = ["defaults"]
+t466-base2string-letter-case-uppercase-taken = ["defaults"]
+# t466's probe at base2string-radix-off-range ((10): some value where (6) settles none) breaks
+# kore.k's reading of a hook at the domain its text states, as t539's probes do.
+t466-base2string-radix-some-value-taken = ["hooks"]
+# The substr points KCore's rows decide (KDSTR3): their -taken mutants edit a labelled rule of a
+# decided default, as t175's do, and are `defaults`.
+t170-rest-taken = ["defaults"]
+t171-prose-holds-taken = ["defaults"]
+t171-rest-taken = ["defaults"]
+t182-rest-taken = ["defaults"]
+t183-rest-taken = ["defaults"]
+# kk:t172-find-out-of-range's rest has no mutation and so no entry: it answers the point's ticket,
+# the strict answer (native/UNMUTATED.toml).
+# The empty-needle points KCore's rows decide (KDSTR4; R51A, rel51): count-empty-needle and
+# replace-empty-needle (each description); their -taken mutants edit a labelled rule of a decided
+# default and are `defaults`.
+t176-rest-taken = ["defaults"]
+t176-below-length-taken = ["defaults"]
+t176-1898-holds-taken = ["defaults"]
+t733-every-index-taken = ["defaults"]
+t733-rest-taken = ["defaults"]
+# Evidence mutants at settled STRING points (KDVALUE2D): each breaks the hooks premise, a STRING hook
+# being its operation inside its described domain (kk:t785, kk:t534, kk:t713 settle the values).
+t785-size-from-overlapping-matches-evidence = ["hooks"]
+t534-reject-large-count-evidence = ["hooks"]
+t713-utf8-bytes-evidence = ["hooks"]
+# The evidence mutant at kk:t796's settled middle-scope (KDSUBSTWALK): it breaks the hooks premise,
+# SUBSTITUTION.substOne and substMany being their described operation at a binder's middle argument.
+t796-rename-inserted-evidence = ["hooks"]
+t186-rest-taken = ["defaults"]
+t186-equation-taken = ["defaults"]
+t186-not-past-length-taken = ["defaults"]
+# The STRING points KCore's rows decide (KDSTRLAG): rfind-direction and rfind-below-zero; their
+# -taken mutants edit a labelled rule of a decided default, as t175's do, and are
+# `defaults`; t494-below-zero-bound-at-or-after-taken edits the two rules that reach t494's labelled
+# rule, which takes no argument, and takes a reading of the same decided point, so it is `defaults`
+# too. t184's point and t245's length point are settled by the text, with no row (the specification review's ruling on
+# KCore's rel47, 2026-11-29): their mutants break a STRING hook's settled value, so `hooks`.
+t245-direction-at-or-after-taken = ["defaults"]
+t184-rest-taken = ["hooks"]
+t184-no-value-taken = ["hooks"]
+t245-length-rest-taken = ["hooks"]
+t245-length-not-at-length-taken = ["hooks"]
+t245-length-un-rebased-offset-taken = ["hooks"]
+t494-below-zero-rest-taken = ["defaults"]
+t494-below-zero-below-zero-no-value-taken = ["defaults"]
+t494-below-zero-bound-at-or-after-taken = ["defaults"]
+t207-dedup-taken = ["defaults"]
+t207-rest-taken = ["defaults"]
+t207-free-off-sort-rest-taken = ["defaults"]
+t207-world-off-sort-rest-taken = ["defaults"]
+t207-free-below-kitem-rest-taken = ["defaults"]
+t207-free-not-kitem-rest-taken = ["defaults"]
+t207-free-not-kitem-no-value-taken = ["defaults"]
+t405-free-arity-carries-taken = ["hooks"]
+t207-dedup-taken-cellset = ["defaults"]
+t207-rest-taken-cellset = ["defaults"]
+t356-from-back-update-taken = ["defaults"]
+t356-rest-taken = ["defaults"]
+c1-collection-value-stands-as-written = ["collections"]
+c1-list-get-counts-from-one = ["collections"]
+t791-back-zero-indexed-taken = ["collections"]
+t791-back-from-front-taken = ["collections"]
+t356-range-rest-taken = ["defaults"]
+c1-list-push-at-back = ["collections"]
+c1-list-range-sum-only = ["collections"]
+# KKCOLLQ: the total MAP and SET operations (kore.k section 12 (c)), each a settled entry's value.
+c1-map-inclusion-keys-only = ["collections"]
+c1-map-update-all-first-wins = ["collections"]
+c1-map-difference-keys-only = ["collections"]
+c1-map-difference-operands-swapped = ["collections"]
+c1-map-remove-all-unbound-no-value = ["collections"]
+c1-map-keys-empty-no-value = ["collections"]
+c1-set-difference-operands-swapped = ["collections"]
+c1-set-intersection-as-difference = ["collections"]
+c1-set-union-as-concat = ["hooks", "collections"]   # FEED2: |Set at a right side (rule t503-set-union)
+c1-set-inclusion-strict-at-equal = ["collections"]
+c1-list2set-keeps-repeats = ["collections"]
+# MAPSET7: the Map and Set hooks of kk:c22-map-hooks and kk:c29-set-hooks (kore.k section 12 (c)).
+c22-map-in-keys-values = ["collections"]
+c22-map-lookup-or-default-missing-no-value = ["collections"]
+c22-map-remove-keeps-key = ["collections"]
+c22-map-size-counts-items = ["collections"]
+c22-map-update-first-wins = ["collections"]
+c29-set-in-nonempty = ["collections"]
+c29-set-size-from-zero = ["collections"]
+# MINTSLICE: the decided MINT points (registry rows mint-literal-out-of-range and
+# mint-division-by-zero), each -taken mutant against its default.
+t427-no-value-taken = ["defaults"]
+t427-rest-taken = ["defaults"]
+t441-rest-taken = ["defaults"]
+t441-some-value-taken = ["defaults"]
+t441-modulus-dividend-taken = ["defaults"]
+t441-total-declared-unread = ["hooks"]
+# BYTESSLICE's decided points (kcore/open-points.toml rows replaceat-end-bound, memset-bounds,
+# bytes-negative-start, memset-value-range, bytes-to-int-empty): each -taken mutant edits a labelled
+# default rule, so `defaults`.
+t178-letter-taken = ["defaults"]
+t178-rest-taken = ["defaults"]
+t179-rest-taken = ["defaults"]
+t447-rest-taken = ["defaults"]
+t448-letter-taken = ["defaults"]
+t448-rest-taken = ["defaults"]
+t790-by-kywd-taken = ["defaults"]
+t790-rest-taken = ["defaults"]
+t495-rest-taken = ["defaults"]
+# the deep review K145: a hookless symbol's id read as K's production excludes models of the written text, so `ml-meaning`.
+t14-unnamed-application-apart-from-literals = ["ml-meaning"]
+t107-name-keyed-length-bound-taken = ["ml-meaning"]
+t818-written-only-taken = ["defaults"]
+t495-one-treatment-taken = ["defaults"]
+t495-closed-sort-taken = ["defaults"]
+t790-by-kywd-taken-range = ["defaults"]
+t790-rest-taken-range = ["defaults"]
+t790-by-kywd-taken-json = ["defaults"]
+t790-rest-taken-json = ["defaults"]
+# kk:t712-chrchar-surrogate's readings are aliases of kk:t802-string-surrogate-characters's (the specification review,
+# 2026-11-30) and carry no mutant of their own: t802-rest-taken is the edit of t802's rest, and the
+# evidence mutant t712-fffd-substitution-evidence (an implementation's U+FFFD) departs from t802's
+# decided scalar-values-only; each against row string-surrogate-code-points, so `defaults`.
+t802-rest-taken = ["defaults"]
+t712-fffd-substitution-evidence = ["defaults"]
+t450-description-taken = ["defaults"]
+t450-rest-taken = ["defaults"]
+t445-rest-taken = ["defaults"]
+# BYTES3: the decided points of rows memset-negative-count, memset-empty-value-range,
+# memset-empty-off-range and bytes-pad-added-length, each -taken mutant editing a labelled default
+# rule (bytes-string-char-map's t461 is settled since 2026-11-30, below).
+t460-rest-taken = ["defaults"]
+t478-description-taken = ["defaults"]
+t478-rest-taken = ["defaults"]
+t459-no-value-taken-end = ["defaults"]
+t459-no-value-taken-off = ["defaults"]
+t459-rest-taken = ["defaults"]
+t181-rest-taken = ["defaults"]
+# NOMUT-MISC: t181's at-least, its own answer: the padding one unnamed Bytes (hUnnamed inside t181's domain).
+t181-at-least-taken = ["defaults"]
+t477-letter-no-value-taken = ["hooks"]
+t296-add-unnamed-no-value-taken = ["hooks"]
+t405-int-ctor-lhs-only-taken = ["silent"]
+t405-int-ctor-unit-unmentioned-taken = ["silent"]
+t405-int-ctor-ctor-unmentioned-taken = ["silent"]
+# kk:t461-bytes-string-char-map is settled latin1 (re-read 2026-11-30, the specification review's request): its evidence
+# mutant (rest, each interpretation's own map, no reading) breaks a BYTES hook's settled value, as
+# t184's mutants do, so `hooks`.
+t461-rest-evidence = ["hooks"]
+# G11: a Bytes \dv left unread breaks t405 (12)'s settled value of a BYTES.Bytes literal, as
+# int-literal-kept-as-written breaks Int's, so `hooks`.
+t405-bytes-dv-unread = ["hooks"]
+t143-abs-zero-rest-taken = ["defaults"]
+t728-field-taken = ["defaults"]
+t532-argument-order-abscissa-first-taken = ["defaults"]
+float-zero-any-unread = ["hooks"]
+t471-round-trip-unread = ["hooks"]
+float-literal-exponent-unread = ["hooks"]
+t442-some-value-taken = ["defaults"]
+t442-rest-taken = ["defaults"]
+t442-some-value-taken-minvalue = ["defaults"]
+t442-rest-taken-round = ["defaults"]
+t442-productions-taken = ["defaults"]
+t442-prose-form-taken = ["defaults"]
+t525-min-no-positive-datum-some-value-taken = ["defaults"]
+t525-min-no-positive-datum-rest-taken = ["defaults"]
+t525-p1x1-max-zero-unnamed-ticket-taken = ["hooks"]
+t525-thin-format-finite-data-rest-taken =["defaults"]
+t797-digit-1-taken = ["defaults"]
+t797-digit-2-taken = ["defaults"]
+t797-digit-4-taken = ["defaults"]
+t797-digit-8-taken = ["defaults"]
+float-literal-tie-host-read = ["hooks"]
+float-literal-range-above-max-taken = ["hooks"]
+float-literal-range-threshold-excluded = ["hooks"]
+# FLOATHOSTK (kore.k, FLOATFMT-K's reader at a generic format): fClassL's cut, fScale's step, fNarrow's read-back.
+float-literal-digit-cut-four-bits = ["hooks"]
+float-literal-scale-step-64 = ["hooks"]
+float-literal-datum-kept-wide = ["hooks"]
+t144-rest-taken = ["defaults"]
+t142-rest-taken = ["defaults"]
+t142-down-taken = ["defaults"]
+t142-up-taken = ["defaults"]
+t90-literal-forms-prose-form-taken = ["defaults"]
+t90-literal-forms-productions-taken = ["defaults"]
+float-literal-underflow-range-taken = ["hooks"]
+t804-rest-taken = ["defaults"]
+t145-no-value-taken = ["defaults"]
+t145-rest-taken = ["defaults"]
+# N3EQ: t849's point infinite-operand, decided infinity-limit; its reading unnamed-or-none.
+t849-infinite-operand-rest-taken = ["defaults"]
+# N3EQ2: infinity-limit's sign at -Float and *Float, and the point indeterminate read as infinite-operand.
+t849-subtrahend-sign-kept = ["defaults"]
+t849-product-sign-infinite-factor = ["defaults"]
+t849-indeterminate-taken-as-limit = ["defaults"]
+# N3EQ3: the sum's and the quotient's sign, the points indeterminate, zero-times-infinity and
+# infinite-divisor (each read as infinite-operand, or at a reading the registry did not decide), t145
+# at an infinity pair, and a token's one spelling.
+t849-sum-sign-first-operand = ["defaults"]
+t849-quotient-sign-dividend = ["defaults"]
+t849-sum-opposite-infinities-taken-as-limit = ["defaults"]
+t849-quotient-infinities-taken-as-limit = ["defaults"]
+t849-zero-times-infinity-taken-as-limit = ["defaults"]
+t849-infinite-divisor-taken-as-limit = ["defaults"]
+t849-indeterminate-rest-taken = ["defaults"]
+t849-zero-times-infinity-held-zero-taken = ["defaults"]
+t849-infinite-divisor-positive-zero-taken = ["defaults"]
+t145-infinity-pair-rest-taken = ["defaults"]
+t90-infinity-token-canonical-spelling-unread = ["hooks"]
+t90-nan-literal-canonical-spelling-unread = ["hooks"]
+t143-zero-divisor-signed-limits-taken = ["defaults"]
+t143-zero-divisor-nan-and-negative-zero-taken = ["defaults"]
+# KDFOLLOWB: t143's point zero-divisor, decided per case (each pick taken at the other's case above);
+# its reading rest, the residual FLOAT5 took. t143's point abs-nan, decided abs-nan; its reading rest.
+t143-zero-divisor-rest-taken = ["defaults"]
+t143-zero-divisor-signed-limits-taken-nandividend = ["defaults"]
+t143-abs-nan-rest-taken = ["defaults"]
+# KDFOLLOWD: t143's point neg-nan, decided neg-nan; its reading rest.
+t143-neg-nan-rest-taken = ["defaults"]
+t143-zero-result-sign-signed-limits-taken = ["defaults"]
+t143-zero-result-sign-nan-and-negative-zero-taken = ["defaults"]
+t143-zero-result-sign-rest-taken = ["defaults"]
+step-dropped-residual-unchecked = ["silent"]
+step-kept-residual-unread = ["silent"]
+coll-dropped-residual-unchecked = ["silent"]
+ite-dropped-residual-unchecked = ["silent"]
+hook-dropped-residual-ceil-unwritten = ["silent"]
+eq-premise-not-taken-dropped = ["silent"]
+presid-mark-outlives-branch = ["silent"]
+rhs-undefined-not-final-dropped = ["silent"]
+resid-defined-read-unknown = ["silent"]
+hook-unnamed-one-value-unread = ["defaults"]
+t290-rest-taken = ["defaults"]
+float-match-zero-sign-unread = ["hooks"]
+float-match-sign-eq-unbracketed = ["hooks"]
+t143-neg-zero-neg-keeps-zero-taken = ["defaults"]
+t143-neg-zero-rest-taken = ["defaults"]
+t143-abs-zero-keeps-zero-taken = ["defaults"]
+# KDFLOATM: t143's points neg-infinity and abs-infinity, decided neg-infinity and abs-infinity
+# (q-floatm, measured), kore.k's written token. The two -rest-taken mutants are the entry's reading
+# rest; t144-infinity-token-one-value-unread is a probe, no reading claimed.
+t143-neg-infinity-rest-taken = ["defaults"]
+t143-abs-infinity-rest-taken = ["defaults"]
+t144-infinity-token-one-value-unread = ["defaults"]
+# KDFLOAT8: signFloat at a token by t144's decided ends (t144-infinity-sign-rest-taken a reading,
+# t144-infinity-sign-unread a probe); a past-range literal one element with its match undecided (the
+# registry row float-literal-above-range's columns finite-outside-format and overflow-to-infinity
+# as readings; the -unread mutants probes).
+t144-infinity-sign-rest-taken = ["defaults"]
+t144-infinity-sign-unread = ["defaults"]
+# REVIEW3: floatFormat at a token under a one-letter conversion by t144's decided ends and t472 (4)(d).
+t144-floatformat-rest-taken = ["defaults"]
+# T472PREC: floatFormat at %Re and %RE by t472's three decided points.
+t472-input-precision-rest-taken = ["defaults"]
+t472-exponent-digits-minimal-taken = ["defaults"]
+t472-zero-sign-negative-value-taken = ["defaults"]
+t90-out-of-range-one-value-unread = ["defaults"]
+t90-out-of-range-finite-outside-format-taken = ["defaults"]
+# KDINF: a token Infinity against a past-range literal, decided by t90's overflow-to-infinity.
+t90-out-of-range-match-token-unread = ["defaults"]
+# SMALL3: unsupported:float-infinity's token part (the specification review, 2026-11-30): two spellings of one token are
+# one datum (t90 (3), 1541; a probe), a token against a number apart (t144's decided ends).
+t90-infinity-token-spelling-distinct-taken = ["defaults"]
+t144-infinity-token-number-rest-taken = ["defaults"]
+# KDT90: t90's out-of-range-literal as the specification review ruled it, overflow-to-infinity (the registry row still
+# rest); the reading rest is the mutant. t90-out-of-range-match-unread is retired: with no fSome of
+# ticketFloatRange in kore.k its edit was a no-op.
+t90-out-of-range-literal-rest-taken = ["defaults"]
+# KDT90B: a hook at a past-range literal reads the infinity it names (fArg); a probe, no reading
+# claimed. It takes the meaning of KDFLOAT9/10's t296-range-sign-unread, -isnan-unread, -neg-unread
+# and -abs-unread, retired with t296-range-total-some-unread: their rules hold fSome of
+# ticketFloatRange, which kore.k makes only under t90-out-of-range-literal-rest-taken, so their edits
+# changed no baseline run. float-literal-range-host-read is retired too: its rule is gone, and the
+# host's overflow value at binary32 and binary64 is the decided infinity, no misunderstanding.
+t90-out-of-range-hook-arg-unread = ["hooks"]
+# KDFLOATCANON: a past-range literal written back in its one spelling (the exact decimal and pNxM),
+# as hooks' "a value is written back in its one spelling" for Int; the specification review's ruling with e1 (t90 (2)-(3)).
+t90-out-of-range-canonical-spelling-unread = ["hooks"]
+t440-unconstrained-taken = ["defaults"]
+t440-distinct-texts-taken = ["defaults"]
+t440-every-string-one-element-taken = ["defaults"]
+t529-no-model-taken = ["defaults"]
+t766-only-dvs-taken = ["defaults"]
+t206-rest-taken = ["defaults"]
+t206-empty-some-value-taken = ["defaults"]
+t451-rest-taken = ["silent"]
+nd-choice-least-in-kore-order = ["silent"]
+nd-choice-first-written = ["collections"]
+nd-choice-refused-at-two = ["silent"]
+t451-least-first-taken = ["defaults"]
+t451-greatest-first-taken = ["defaults"]
+t451-rest-taken-lists = ["silent"]
+t451-least-first-taken-lists = ["defaults"]
+t451-greatest-first-taken-lists = ["defaults"]
+t451-lists-in-kore-order = ["silent"]
+t451-lists-refused-at-two = ["silent"]
+t451-values-refuses-when-one-value = ["defaults"]
+t451-choice-member-apart-taken = ["silent"]
+t451-choice-one-value-unread = ["silent"]
+t451-nojunk-member-closed-dropped = ["ends"]
+t451-nojunk-member-choice-dropped = ["ends"]
+t451-nojunk-below-listed-dropped = ["ends"]
+t451-nojunk-generator-read-dropped = ["ends"]
+"t197-distinct-taken" = ["defaults"]
+"t197-as-written-taken" = ["defaults"]
+"t407-overload-equal-covered-only-taken" = ["defaults"]
+"t407-as-written-taken" = ["defaults"]
+"t407-distinct-taken" = ["defaults"]
+"t407-meet-test-dropped" = ["defaults"]
+"t407-overload-equal-taken-unclosed" = ["defaults"]
+"t330-distinct-taken" = ["defaults"]
+# P3CUT5: a written apart pair naming a constructor overloading a function read as stating nothing.
+"t330-written-apart-unread" = ["ml-meaning"]
+"t332-owise-at-every-integer-taken" = ["defaults"]
+"t332-rest-taken" = ["defaults"]
+"t12-ctor-equation-unread-taken" = ["equations"]
+# READHOOK: an equation at a hooked function's application read by the split gate.
+"readhook-hook-equation-read" = ["equations"]
+"t12-ctor-equation-undecided-stops-taken" = ["equations"]
+"t12-ctor-equation-no-model-stands-taken" = ["equations"]
+"ctorprem-premise-undecided-stands" = ["equations"]
+"ctorprem2-match-ticket-stands" = ["equations"]
+"worse-fact-hides-construct-taken" = ["ml-meaning"]
+"ctorprem2-and-nomodel-dropped" = ["ml-meaning"]
+"ctorprem2-or-nomodel-dropped" = ["ml-meaning"]
+"ctorprem2-argnone-nomodel-dropped" = ["ml-meaning"]
+"ctorprem3-unread-ctor-ignored" = ["equations"]
+"ctorprem4-nojunk-lists-ctor-counted" = ["equations"]
+"ctorprem4-nojunk-omits-ctor-ignored" = ["equations"]
+t401-inj-ctor-unread = ["conventions"]
+t401-relation-written-pairs-only = ["conventions"]
+t401-overload-unread = ["conventions"]
+kdovlargs-arg-form-skipped = ["conventions"]
+t401-idem-unit-in-scope = ["conventions"]
+lhs-and-second-operand-unread = ["final"]
+inj-same-sort-identity = ["t413"]
+sortvar-rule-no-instance = ["final"]
+sortvar-rule-every-sort = ["final"]
+t399-closure-unread = ["conventions", "t413"]
+t413-off-relation-as-written-pair = ["t413"]
+t401-inj-inj-unread = ["conventions"]
+t401-inj-inj-common-lower-ignored = ["conventions"]
+t831-inj-ctor-common-lower-unread = ["conventions"]
+rhs-empty-axiom-alone = ["final"]
+lhs-top-matches-nothing = ["final"]
+ite-branches-swapped = ["kequal"]
+ite-unchosen-branch-unevaluated = ["kequal"]
+ite-undefined-condition-else = ["kequal"]
+ite-signature-by-declaration = ["kequal"]
+t01-requires-ignored-taken = ["final"]
+t234-lhs-ceil-ignored-taken = ["final"]
+t782-exists-empty-carrier-taken = ["final"]
+t234-lhs-inner-pred-ignored-taken = ["final"]
+t746-floor-of-term-holds-taken = ["final"]
+t745-iff-as-and-taken = ["final"]
+t745-iff-as-implies-taken = ["final"]
+t746-var-ceil-fails-taken = ["final"]
+t538-signed-taken = ["defaults"]
+t541-maximal-subparts-taken = ["defaults"]
+t541-rest-taken = ["defaults"]
+# KDBYTES6: decodeBytes' domain guard at UTF-8 and UTF-16, the recogniser of t539's quoted rows; each
+# mutant hands the host bytes outside the ruled domain, so `hooks`. Their classes: all three are
+# probes, no reading claimed. t539-utf8-non-shortest-taken (killed by c757) was classed a version
+# reading (the specification review, batch D), but t539 is settled for Unicode 18.0, the one version read, and a
+# version point arises only where a version read documents the point differently (../SCHEMA.md 2.2);
+# D92 bullet 3 names the pre-3.1 non-shortest forms and does not say they were decoded (the deep review
+# K138). t539-utf8-surrogates-taken (killed by c758) and t539-utf16-adjacent-surrogates-taken
+# (killed by c756).
+t539-utf8-non-shortest-taken = ["hooks"]
+t539-utf8-surrogates-taken = ["hooks"]
+t539-utf16-adjacent-surrogates-taken = ["hooks"]
+# KDNANK: t90's NaN literal. The three are probes, no reading claimed (t90's kore.k note):
+# occurrence-distinct and spelling-distinct against the identity t90 (3) states since KCore's rel65
+# (their ids keep the point's former name, nan-literal-identity; their rules were labelled under the
+# default before rel65), and negative-nan against the decided one-positive-nan at the point
+# nan-literal-sign (registry parameter float-nan-literal-identity). t90-nan-literal-sign-rest-taken
+# takes t90's reading rest at nan-literal-sign (rel65), against the same default.
+t90-nan-literal-identity-occurrence-distinct-taken = ["defaults"]
+t90-nan-literal-identity-spelling-distinct-taken = ["defaults"]
+t90-nan-literal-identity-negative-nan-taken = ["defaults"]
+t90-nan-literal-sign-rest-taken = ["defaults"]
+# CLOSE3: the same reading rest at Float2String of a NaN literal (t472 (4)(d)), against the same default.
+t90-nan-literal-sign-floatformat-rest-taken = ["defaults"]
+# KDNANK: t143's point nan-sign-after-negation, decided rest (a departure); sign-kept a probe, no
+# reading claimed (t143's kore.k note); sign-flips likewise, built at signFloat over the unnamed NaN
+# (KDUNNAMED, an edit of t296-hook-arg-unnamed: kore.k holds no negative NaN to write).
+t143-nan-sign-after-negation-sign-kept-taken = ["defaults"]
+t143-nan-sign-after-negation-sign-flips-taken = ["defaults"]
+# KDUNNAMED: a total hook at an unnamed argument, and ==K over one, the unnamed application by the
+# settled kk:t296-total-silent-hook. Both are probes (the tickets kept), no reading claimed.
+t296-hook-arg-unnamed-unread = ["hooks"]
+t296-keq-unnamed-unread = ["hooks"]
+# KKUNDESC: hooks K's text describes nowhere (kk:t405-hook-attribute reason (14)). A total one is the
+# unnamed application by the settled kk:t296-total-silent-hook (t296-undescribed-none-unread, a probe
+# of the reading t296 rejects, no reading claimed); a function not total takes t468's point, decided
+# rest (the three closure-none mutants are the entries' readings).
+t296-undescribed-none-unread = ["hooks"]
+t792-closure-none-taken = ["defaults"]
+t793-closure-none-taken = ["defaults"]
+t793-any-member-taken = ["defaults"]
+t468-closure-none-taken-undescribed = ["defaults"]
+# LIBHOOK: a hook string that names no hook of K's library (t405 (14)'s other case), told by kore.k's
+# libraryHook; a function not total takes t468's point, decided rest (t468's other two readings).
+t468-closure-none-taken-foreign = ["defaults"]
+t468-any-member-taken-foreign = ["defaults"]
+# BYTES1: a point no sentence describes (hDeclSilent), its value existing by the text's written
+# one-value axiom (the specification review's existence ruling, t495): the unnamed application there, else t468's point,
+# decided rest. Its t296 probe and t468 closure-none are FLOATNAN's -declared rows (one rule since
+# HOURSLAND); any-member at MInt2Bytes's site.
+t468-any-member-taken-mint2bytes = ["defaults"]
+# KKWORLD: the world-dependent hooks (HOOK-PLAN section 7). Not total, no stated value: t468's point,
+# decided rest (t468-closure-none-taken-world and t468-any-member-taken-world are t468's other two
+# readings, at t468's own class wRand (wRemove without its one-value fact is t787's since Q32 (b)); the family hooks of t775, t781, t787 and t788 are
+# decided by their entries' own rows, rel32, and their mutants are those entries'). A written
+# one-value fact: the unnamed
+# application by the settled kk:t771-io-world-hooks (11) at IO.remove and kk:t296-total-silent-hook
+# elsewhere (probes of the reading t296 rejects, no reading claimed). FFI.free's stated .K by the
+# settled kk:t778-ffi-hooks-ffitype (2) (t778-free-rest-unread, a departure, no reading claimed).
+t468-closure-none-taken-world = ["defaults"]
+t468-any-member-taken-world = ["defaults"]
+# KDPARAM: UNIFICATION's seven take t468's point in kk:t789-unification-world-results (5), with its
+# readings, decided rest by t789's own row unification-world-results (rel32), at a rule of their own (t789-unification-rest), at declarations
+# with and without sort parameters.
+t789-closure-none-taken = ["defaults"]
+t789-any-member-taken = ["defaults"]
+t771-remove-none-unread = ["hooks"]
+t296-world-none-unread = ["hooks"]
+t778-free-rest-unread = ["hooks"]
+# IOUNIT (HOOKS5): IO.log and IO.traceTerm, .K at every argument by the settled
+# kk:t740-io-logtofile-trace-unit; IO.traceTerm unnamed is a probe, no reading claimed.
+t740-traceterm-unnamed-unread = ["hooks"]
+# JSONK (kore.k section 11): kk:t795-json2string-non-json-term's reading syntax, off the registry's
+# decided default converted (json2string-non-json-term). Its reading rest, t795-rest-taken below,
+# ends as converted does at c1531-jsonk-t795-converted (nothing inspects the residual there); c1880
+# tells the two apart.
+t795-syntax-taken = ["defaults"]
+# JSONK (kore.k section 11): kk:t803-json-sort-subsort-only's reading inherited-constructors, off the
+# registry's decided default own-sort-productions (json-subsort-extension, rel55). Its reading rest is
+# recorded in UNMUTATED.toml: under t13's decided rest it gives inherited-constructors' residual.
+t803-inherited-constructors-taken = ["defaults"]
+# JSONK (kore.k section 11, kdjsoninj): t795's reading syntax at an injected term of t803's sort, off
+# converted (json2string-non-json-term) under own-sort-productions; killed by c1880.
+t795-syntax-taken-injected = ["defaults"]
+# JSONK (kore.k section 11, NOMUT-MISC): t795's reading rest, the residual at both of t795's sites,
+# off converted (json2string-non-json-term); c1880 tells it apart, where c(X) => d drops it.
+t795-rest-taken = ["defaults"]
+# JSONS2J (kore.k section 11, kdjson1, kdjsonk): String2JSON's domain (json.md:34-35) ignored, each way,
+# against the settled kk:t475-json-string-conversions (2), (4), (6), kk:t838 and kk:t805: a hook's stated
+# value; and one per grammar clause of kk:t838-string2json-valid-text-grammar (settled), at jsonValid.
+t475-string2json-every-string-valid-taken = ["hooks"]
+t475-string2json-every-string-invalid-taken = ["hooks"]
+# the specification review 2026-12-02: String2JSON in t803's subsort-only text read as at an unextended text; the ticket
+# reading's mutant (owed a value killer, READINGS-BASELINE.toml [code_mutant]).
+t803-string2json-subsort-only-aside-taken = ["hooks"]
+t475-string2json-subsort-only-aside-taken = ["hooks"]
+t795-thin-literal-unread-taken = ["hooks"]
+t795-entry-alone-value-ranked-taken = ["hooks"]
+t834-object-part-ranked-taken = ["hooks"]
+t475-ctor-text-subsort-ticket-taken = ["hooks"]
+t803-closed-relation-extension-taken = ["hooks"]
+t838-2-one-value-prefix-taken = ["hooks"]
+t838-3-nbsp-whitespace-taken = ["hooks"]
+t838-4-bom-whitespace-taken = ["hooks"]
+t838-5-array-trailing-comma-taken = ["hooks"]
+t838-5-object-trailing-comma-taken = ["hooks"]
+t838-6-leading-zero-taken = ["hooks"]
+t838-6-fraction-digit-optional-taken = ["hooks"]
+t838-6-exponent-digit-optional-taken = ["hooks"]
+t838-7-control-unescaped-taken = ["hooks"]
+t838-7-any-escape-taken = ["hooks"]
+t838-7-hex-lowercase-only-taken = ["hooks"]
+t838-9-infinity-value-taken = ["hooks"]
+t838-10-literal-case-taken = ["hooks"]
+# RANGEBUF2 (kore.k section 12 (d)): the registry's decided defaults of kk:t469 (empty-range-element,
+# contiguous-split-writing) and kk:t355, each alternative reading a -taken mutant.
+t469-empty-range-element-empty-range-unit-taken = ["defaults"]
+t469-empty-range-element-rest-taken = ["defaults"]
+t355-rest-taken = ["defaults"]
+t469-contiguous-split-writing-as-written-taken = ["defaults"]
+t469-contiguous-split-writing-rest-taken = ["defaults"]
+# RANGE3 (kore.k section 12 (d)): the registry's decided default of kk:t717 (update-improper-range),
+# each alternative reading a -taken mutant. The removals at a range that holds no key are settled by
+# t717 (2), the text's M, with no row (the specification review's ruling on KCore's rel51, 2026-11-29; R51A): their
+# mutants break a RANGEMAP hook's settled value, so `collections`, as t35's evidence mutant.
+t717-update-improper-range-update-unchanged-taken = ["defaults"]
+t717-update-improper-range-rest-taken = ["defaults"]
+t717-remove-rest-taken = ["collections"]
+t717-remove-no-value-evidence = ["collections"]
+t736-as-written-taken = ["defaults"]
+t736-rest-taken = ["defaults"]
+t469-choice-key-or-range-choice-range-taken = ["defaults"]
+t469-choice-key-or-range-choice-range-taken-non-int = ["defaults"]
+t469-choice-empty-empty-some-value-taken = ["defaults"]
+t469-choice-empty-rest-taken = ["defaults"]
+t469-choice-key-or-range-rest-taken = ["defaults"]
+t716-least-first-taken = ["defaults"]
+t716-value-order-taken = ["defaults"]
+t770-exhaustive-cut-taken = ["defaults"]
+t476-kvar-position-variable-first-taken = ["defaults"]
+t476-kvar-position-position-rest-taken = ["defaults"]
+t476-uncovered-argument-uncovered-rest-taken = ["defaults"]
+t476-capture-not-prevented = ["hooks"]
+t476-bound-replaced = ["hooks"]
+t796-middle-bound = ["hooks"]
+# DEFCITE-B: kk:t796-binder-middle-nonterminals's point kvar-position (row
+# binder-middle-variable-position), off its default variable-last, at the one rule both t796's and
+# t476's kvar-position meet (t476-variable-last).
+t796-kvar-position-variable-first-taken = ["defaults"]
+t796-kvar-position-position-rest-taken = ["defaults"]
+# FOLLOWC: kk:t469-rangemap-element-choice-writings's point injective-attribute (row
+# rangemap-element-injective), off its default injectivity-unless-equated, at the rule that reads a
+# function symbol's one-way fact (t801-unless-equated-one-way).
+t469-injective-attribute-injective-gloss-taken = ["defaults"]
+# RMGUARD: the range map's guarded fact (the specification review's ruling of 2026-11-30, A) dropped at its headGuard
+# case (t469-rangemap-guarded-fact); as unsupported:guarded-fact's guard, it has no overlap or empty-range case
+# of its own (dec refuses both before such a term stands), so no mutation of one.
+rangemap-guarded-fact-unread = ["collections"]
+# FOLLOWC: kk:t147-float-defined-ops's point float-isinfinite-at-infinity-tokens, off its default ends,
+# at t144's comparison rule (t144-infinity-token-order-ends), which isInfinite's equation meets.
+t147-rest-taken = ["defaults"]
+# Lane KDLIST: LIST.make, updateAll and fill at kk:t356-list-off-range's points (rest at each hook,
+# from-back-update at updateList's and fillList's window), LIST.getMInt and updateMInt at
+# kk:t456-list-mint-variants-off-range's (rest; a probe of the policy's other pick at a top-bit-1
+# index), and a probe of LIST.in at the empty list (kk:t504-list-membership-list2set, settled).
+t356-make-rest-taken = ["defaults"]
+t356-update-all-rest-taken = ["defaults"]
+t356-fill-rest-taken = ["defaults"]
+t356-update-all-from-back-taken = ["defaults"]
+t356-fill-from-back-taken = ["defaults"]
+t456-rest-taken = ["defaults"]
+t456-rest-taken-get = ["defaults"]
+t456-rest-taken-update = ["defaults"]
+t456-update-top-bit-no-value = ["defaults"]
+# PARAM3: LIST.sizeMInt beyond the width's bound read as the size's residue (no reading of
+# kk:t456-list-mint-variants-off-range (8) names one; the policy picks no-value).
+t456-size-residue-taken = ["defaults"]
+# Lane T799: LIST.fill at a negative length, rest at kk:t799-list-fill-negative-length's points and at
+# kk:t356-list-off-range's.
+t799-rest-taken = ["defaults"]
+t356-rest-taken-fillnegative = ["defaults"]
+c1-list-in-empty-true = ["collections"]
+# KDMUTWAD: the family entries' own readings of t468's point at the world classes (t787 wIo, t775 wKrefl,
+# t781 wTimer, t788 wFfi) and at t792's undescribed KREFLECTION hooks, decided rest by t468's row:
+# closure-none (no value) and any-member (one unnamed value) are those entries' readings.
+t787-closure-none-taken = ["defaults"]
+t787-any-member-taken = ["defaults"]
+t775-closure-none-taken = ["defaults"]
+t775-any-member-taken = ["defaults"]
+t781-closure-none-taken = ["defaults"]
+t781-any-member-taken = ["defaults"]
+t788-closure-none-taken = ["defaults"]
+t788-any-member-taken = ["defaults"]
+t792-any-member-taken = ["defaults"]
+# kdt741print: kk:t741-kreflection-unparsekore's other two readings at KREFLECTION.printKORE, decided
+# any-member by its own row unparsekore-results (kore.k section 11, PRINTKORE).
+t741-closure-none-taken = ["defaults"]
+t741-rest-taken = ["defaults"]
+# BUFFER (kore.k section 12 (e)): plain misreadings of kk:t474-stringbuffer-modules (settled, no
+# readings): the order of +String's append, toString at the empty content, and equality by spelling.
+buffer-concat-prepends = ["hooks"]
+buffer-to-string-empty-none = ["hooks"]
+buffer-equal-as-written = ["hooks"]
+# FLOATHOST (kore.k, fRnd): t143's point floor-infinity, decided signed-limits; its two other readings.
+t143-floor-infinity-nan-and-negative-zero-taken = ["defaults"]
+t143-floor-infinity-rest-taken = ["defaults"]
+# KDDEFCITE-A (kore.k, fF2i): t143's point float2int-non-finite, decided rest; LLVM's no-value column.
+t143-float2int-non-finite-no-value-taken = ["defaults"]
+# FLOATHOST2 (kore.k, FLOATHOST): the guards before the host is called, each a settled entry's scope
+# (t247, t522, t523, t535, t536, t537) or the exactness argument at fRootFar; no registry row.
+t247-zero-tested-on-operand = ["hooks"]
+t522-inexact-root-accepted = ["readings"]
+t522-far-bound-precision-only = ["hooks"]
+t522-far-degree-rounded-one = ["hooks"]
+# KDT843 (kore.k, fRootAt): t843's point, decided nearest-even, consulted at an inexact root.
+t843-unnamed-or-none-taken = ["defaults"]
+t523-two-formats-called = ["hooks"]
+t523-zero-called = ["hooks"]
+t536-zero-divisor-unchecked = ["hooks"]
+t827-canonical-denominator-only-taken = ["hooks"]
+# FLOATSUP5 (kore.k, fR2f, fRemNz): #Rat2Float on the host, the quotient's sign past the range, the
+# rational 0's positive zero; %Float's tie at t146's even integer and its probes.
+t827-overflow-sign-numerator-only = ["hooks"]
+t537-zero-sign-unnamed = ["hooks"]
+t827-zero-sign-from-denominator = ["hooks"]
+t827-denominator-sign-dropped = ["hooks"]
+t146-tie-odd-integer = ["hooks"]
+t146-tie-interpretation-rest = ["hooks"]
+# FLOATHOSTK (kore.k, fPowAt): ^Float applied on the host where t535 and t826 state the power; the
+# reversal of t535's step (2) that t535 (4) names (the right operand the base).
+t535-right-operand-base-taken = ["hooks"]
+# MINTWIDTH (kore.k section 16): t454's per-instance test at the MINT hooks' {Width} declarations,
+# a literal at the instance's MInt sort marking its width (t454 (6), t427 (4)); two probes.
+t454-mint-instance-unread = ["hooks"]
+t454-mint-signature-by-declaration = ["hooks"]
+# MINTWIDTH2 (kore.k section 11, MINTSLICE, litOf): a suffix other than the numeral the sort's name
+# writes; since kdmintwidth2 t829's decided marks-width (rule t829-marks-width-no-literal), its
+# reading literal-width taken (formerly t800-marks-part-unchecked).
+t829-literal-width-taken = ["defaults"]
+# kdmintwidth2 (kore.k section 5a, L3COND): MINT.MInt's witnesses at a width its sort's name writes
+# dropped; section 11, MINTSLICE: t828's signed division at a negative operand, floor taken and unread.
+t423-held-dv-mint-wits-dropped = ["ends"]
+t828-floor-division-taken = ["hooks"]
+t828-signed-division-unread = ["hooks"]
+# MINTWIDTH3: mint-kore-width's decided by-name (rel33b, rule t800-mint-width-by-name); its other
+# readings, by-nat and rest, taken.
+t800-by-nat-taken = ["hooks"]
+t800-rest-taken = ["hooks"]
+# WIDTHNAME: lengthMInt read, its result's width by name (rule t800-result-width-by-name); the width
+# read as none (by-nat's and rest's answer at a sort with no nat), and the band read signed (t538).
+t800-result-width-unread = ["hooks"]
+t538-signed-taken-length = ["defaults"]
+t538-signed-taken-get = ["defaults"]
+# HOOKEQB: a BOOL hook's own sentences, decided against the hook at every valuation of their Bool
+# variables (kk:t193-hook-eq-user, kk:t340-hook-eq-values).
+hook-eq-bool-unchecked = ["hooks"]
+hook-eq-bool-ticket-kept = ["hooks"]
+# HOOKEQ1: a total INT hook's own ground sentence, its two integers compared (kk:t340-hook-eq-values)
+# or not refused outright (kk:t193-hook-eq-user).
+t340-hook-eq-int-unasked-taken = ["hooks"]
+t193-hook-eq-int-sentence-refused-taken = ["hooks"]
+# HOOKEQ3: the integers an Int variable is read at taken for a proof (kk:t340-hook-eq-values,
+# kk:t405-hook-attribute (D)).
+t340-hook-eq-int-samples-proof-taken = ["hooks"]
+# HOOKSUP: t31's division hooks read inside a hook's own sentence (kk:t31-int-division); a polynomial
+# sentence of INT.add, INT.sub and INT.mul decided on a grid of degree + 1 integers per variable.
+t31-hook-eq-int-division-unread = ["hooks"]
+# HOOKREAD-B: t201's bit-range hooks read inside a hook's own sentence (kk:t201-int-bitrange).
+t201-hook-eq-int-bitrange-unread = ["hooks"]
+# HOOKREADB2: t201's stated absence read as one inside a hook's own sentence (the specification review, 2026-12-04, item 1).
+t201-hook-eq-int-bitrange-none-unread = ["hooks"]
+# KEQREAD: a KEQUAL hook's own ground sentences read by the run's judgement of the hook (kk:t32-keq-ite).
+keqread-ground-value-unread = ["hooks"]
+t340-hook-eq-int-polynomial-proof-unread = ["hooks"]
+t340-hook-eq-int-degree-bound-short = ["hooks"]
+# HOOKSUP2: a division hook's application at a zero divisor has no value inside a hook's own sentence
+# (kk:t31-int-division), and a sentence false there against an integer names t31's no model.
+t31-hook-eq-int-div-zero-unread = ["hooks"]
+# KDRANKBOOL: those sentences read under their equation axiom's number (kk:t12-eq-priority-owise
+# [ruling.kore], the priority restriction of equations).
+hook-eq-false-rank-blind = ["hooks"]
+hook-eq-equality-rank-blind = ["hooks"]
+# HOOKEQC: a collection concatenation's own order sentences, decided against the hook by their form
+# (kk:t34-collection-values [ruling.kore] (2)(b), kk:t193-hook-eq-user, kk:t340-hook-eq-values).
+hook-eq-coll-unit-unchecked = ["hooks"]
+# HOOKEQC2: the form test's other guards (the left unit's right side, the associativity's places).
+# (hook-eq-coll-order-ticket-kept and hook-eq-coll-map-unread-taken retired by construction, AUDIT3;
+# since Q30 their tickets at the owed c1617, c1618 and c1620 are kills, so the basis is gone and
+# their restoration, with these rows, is open: MUTATIONS.toml's note, the deep review C007-01.)
+hook-eq-coll-unit-left-unchecked = ["hooks"]
+hook-eq-coll-assoc-places-unchecked = ["hooks"]
+# HOOKEQ4: two list values inside a hook's sentence compared whatever the order, against
+# kk:t34-collection-values [ruling.kore] (2)(c).
+t34-list-values-order-free-taken = ["hooks"]
+# HOOKEQ5: LIST.size inside a hook's sentence counting distinct items, against
+# kk:t34-collection-values [ruling] (an item may occur more than once).
+t34-list-size-items-once-taken = ["hooks"]
+# HOOKEQSET: SET's values inside a hook's sentence. The failure where one side has no value named
+# t340's, against kk:t35-set-concat-overlap [ruling.kore] (3)-(4); two sets with an item in common given
+# their union, against t35 [ruling]; two sides with no value read as false, against \equals's meaning
+# (both denote the empty set); two set values compared in written order, against
+# kk:t34-collection-values [ruling] and [ruling.kore] (2)(c).
+t35-set-void-named-t340-taken = ["hooks"]
+t35-set-overlap-defined-taken = ["hooks"]
+t35-set-void-void-fails-taken = ["hooks"]
+t34-set-values-order-taken = ["hooks"]
+# ITEINST2: KEQUAL.ite's sentences decided against the conditional (kk:t336-ite-own-hook (4),
+# kk:t30-hooks-strict, kk:t340-hook-eq-values).
+t336-ite-sentence-unchecked-taken = ["hooks"]
+t336-ite-untaken-branch-unguarded = ["hooks"]
+# T30: an absence carried through any application names kk:t30-hooks-strict beside its source's entry.
+t30-strict-carry-unnamed = ["hooks"]
+# HOOKEQC2: two ground collection values compared as applications, against
+# kk:t34-collection-values [ruling.kore] (2)(c).
+t34-collection-values-unread-taken = ["collections"]
+# COLLHIDE2: two ground Set or Map values compared at their written positions, as lists, against
+# kk:t34-collection-values [ruling.kore] (2)(c)'s "whatever their order".
+t34-set-written-order-taken = ["collections"]
+# KDCOLL: misreadings of kk:t38-collection-patterns (settled, no readings) at the Map matcher (kore.k
+# section 12) and the step (section 5): one successor only, a frame of one pair, no empty frame.
+t38-one-substitution-taken = ["collections"]
+t38-frame-one-pair-taken = ["collections"]
+t38-empty-frame-apart-taken = ["collections"]
+# KDCOLLSET: three more misreadings of kk:t38-collection-patterns at the Map matcher: the pattern matched
+# in written order, a pattern of no frame matched as an inclusion, the pattern's own symbols on a path.
+t38-written-order-taken = ["collections"]
+t38-no-frame-sub-map-taken = ["collections"]
+t38-pairs-path-symbols-taken = ["collections"]
+# KDCOLLSET: the library Set sort's pattern left on the ticket, against t38 reason (6).
+t38-set-unruled-taken = ["collections"]
+# KDCOLLSET2: an item taken twice (the union at an item in common, against t35's nilpotence); a Set cell
+# collection's pattern matched without t207 (5)'s row. (Its t38-set-two-frames-taken, a Set pattern of two
+# frames read as at Map, is the reading kk:t812 rules: dropped by MULTIFRAME.)
+t38-set-item-twice-taken = ["collections"]
+# S2FHOST (kore.k, FLOATZERO, fS2fStr): an evidence mutant of the settled kk:t470-string2float-off-syntax,
+# LLVM's measured value at " 1.0" (t470's note), no reading of the text.
+t470-mpfr-read-evidence = ["hooks"]
+# KDLISTPAT: a List pattern matched as a Set one (order ignored); the frame read at the end whatever its
+# position; a pattern of no frame matched as a prefix.
+t38-list-order-ignored-taken = ["collections"]
+t38-list-frame-wrong-end-taken = ["collections"]
+t38-list-no-frame-prefix-taken = ["collections"]
+# MULTIFRAME (kk:t812-collection-patterns-two-frames [ruling.kore] (2), (3)): a List frame before another
+# frame given only the first cut, only the last, or no empty piece; two Set frames sharing items (idem).
+t812-list-first-cut-taken = ["collections"]
+t812-list-longest-cut-taken = ["collections"]
+t812-list-nonempty-piece-taken = ["collections"]
+t812-set-frames-overlap-taken = ["collections"]
+# MULTIFRAME2 (t812 (3) deferring to kk:t207-hook-result-sort (5)'s default hook-carries at a Set cell
+# collection's sort): two frames sharing instances, dedup's union.
+t207-dedup-taken-cellset-frames = ["defaults"]
+# KDDEFGAPS: t307's evaluates-to-true at a predicate requires at Bool (the requires never holds).
+t307-evaluates-to-true-taken = ["defaults"]
+# T806: misreadings of kk:t806-rangemap-non-int-arguments (settled, no readings) at the RANGEMAP hooks;
+# each breaks a RANGEMAP hook's settled value, so `collections`, as t717's removal mutants.
+t806-element-non-int-bound-unit-taken = ["collections"]
+t806-update-non-int-bound-unchanged-taken = ["collections"]
+t806-remove-non-int-bound-unchanged-taken = ["collections"]
+t806-in-keys-non-int-key-true-taken = ["collections"]
+t806-or-default-non-int-key-no-value-taken = ["collections"]
+# T764VAL: kk:t764-array-sort's representations taken at its pair, against the decided default rest
+# (registry row array-value-identity).
+t764-representations-taken = ["defaults"]
+# KDVARMEM: kk:t396-ctor-attribute-alone's decided default constructors-unless-equated states no
+# junk with every instance of a sort-parametric overload member carrying neither function{}() nor
+# hook{}() among the generators ((14), KCore 2026-12-05), refused where kore.k does not read it
+# (rule t396-member-parametric-unread).
+t396-member-parametric-unread-dropped = ["defaults"]
+t711-injection-leaf-taken = ["defaults"]
+# T244STEP: kk:t244-eq-many-valued-no-functional's bound (function{}(), at most one value) read at the step's
+# one-value fact of a term an unconditioned equation equates with a function's application (the specification review's
+# ruling of 2026-11-30, route (a)), dropped at its headGuard case (t244-function-bound-step).
+t244-step-bound-dropped = ["equations"]
+# MINTHOST: roundMInt at one width read as the identity, a value kk:t562-mint-round (4) does not name.
+t562-round-same-width-identity-taken = ["hooks"]
+# UNNAMEDDATA: an unnamed NaN or zero read without its class against a number literal (isNaN, ==Float);
+# an unnamed value whose class leaves the match open taken apart, its inspecting step dropped.
+t143-unnamed-nan-class-unread = ["hooks"]
+t143-unnamed-zero-class-unread = ["hooks"]
+t423-unnamed-inspected-apart-taken = ["silent"]
+# FLOATNAN: exponentFloat at a NaN as the all-ones field (a probe against t296) and as unnamed whatever
+# the declaration (t468's any-member); a total hook's silent point given no value (t296's rejected
+# reading); t468's closure-none and any-member at log/tan/asin/acos, atan2, max and min at a NaN;
+# floorFloat at a NaN taken as a NaN (a probe); String2Float at a NaN literal's string taken as some
+# NaN, not the literal's element (a probe).
+# FLOATRELABEL (2026-12-04, KCore's FLOATROWS scope ruling: t468 only at a hook no sentence describes):
+# the t468-named mutants at described FLOAT hooks are re-cited per hook and argument. At a row's point
+# ((b1): fpart t848, maxmin t846, round t847, root t844, t531-infinity t848 log-infinity) the premise is
+# the row's decided default (defaults), and each is a precision-only survivor under a FLOW.toml
+# mutation waiver; at a silence of a described hook not total in the text ((b2): exponent, atan2,
+# t824-off-domain) the unnamed value is a value where the text withholds one, K's declaration or
+# existence read in (hooks); the -declared funnel breaks both.
+t296-exponent-nan-field-taken = ["silent"]
+t468-any-member-taken-exponent = ["hooks"]
+t296-declared-none-unread = ["hooks"]
+t468-closure-none-taken-declared = ["defaults", "hooks"]
+t468-any-member-taken-fpart = ["defaults"]
+t468-any-member-taken-atan2 = ["hooks"]
+t468-any-member-taken-maxmin = ["defaults"]
+t296-round-integral-nan-of-format-taken = ["silent"]
+t470-string2float-nan-some-nan-taken = ["hooks"]
+# FLOATNAN3/FLOATNAN4: +Float and ^Float at a NaN read by the declaration, or (+Float) as no value, and
+# ^Float's unit pairs as 1.0, against kk:t837's decided nan-propagates; t468's any-member at roundFloat and rootFloat at a NaN; t809's nan-operand-no-value;
+# String2Float of Float2String at a NaN taken as some NaN (a probe); expFloat at a NaN read from K's
+# declaration rather than the text's own (atan2's quarter turn read so is equivalent by meaning, dropped
+# by FLOATNAN5).
+t837-arith-declaration-taken = ["defaults"]
+t837-arith-nan-no-value-taken = ["defaults"]
+t468-any-member-taken-root = ["defaults"]
+t837-pow-declaration-taken = ["defaults"]
+t837-unit-power-one-taken = ["defaults"]
+t809-nan-operand-nan-operand-no-value-taken = ["defaults"]
+t846-nan-operand-nan-no-value-taken = ["defaults"]
+t471-round-trip-nan-some-nan-taken = ["hooks"]
+t725-nan-builtin-total-taken = ["hooks"]
+# FLOATROUND: t725's unnamed and t532's irrational-angle rest, read through the text's declaration as
+# FLOATNAN4 and FLOATNAN3/H2NONE2 read them, against the decided nearest-even.
+# t725-total-builtin-total-taken: t725's unnamed with existence read from K's declaration whatever
+# the text declares (retired by FLOATROUND2, restored by COLAND1; killed by value at c4266, its unnamed
+# half; the existence half is t725-nan-builtin-total-taken's, killed at c3936).
+t725-total-builtin-total-taken = ["defaults"]
+t725-unnamed-taken = ["defaults"]
+t532-irrational-angle-rest-taken = ["defaults"]
+# FLOATROUND2 (c4271): an unnamed-datum NaN result (hNaNAny) read by isNaN as unnamed, against isNaN's
+# sentence (true at every NaN, 1541), and by signFloat as the NaN literal of its format, naming a sign
+# no row giving hNaNAny names.
+t141-isnan-unnamed-nan-unnamed = ["hooks"]
+t296-nan-sign-literal-read = ["hooks"]
+# KDSMALL2: a collection sort's unit read through its unit{}() key, against kk:t794-collection-sort-keys.
+t794-role-by-sort-key-taken = ["collections"]
+# ERRATA2B (the specification review, 2026-12-11): an undeclared unit attribute read as marking its symbol at t100 (4)'s erratum condition (K005's reading, the boundary-alias review to ERRATA2B).
+t100-undeclared-unit-marks = ["errata"]
+# KDADDLIT: kk:t815-dv-outside-domain's not-valid taken, a \dv with no literal of its sort refused
+# outside Int, Bool and Bytes, against the decided default no-sentence (registry row dv-outside-domain).
+t815-not-valid-taken = ["defaults"]
+# ADDLIT3: an unconstrained held \dv taken as one element, plain finals against the end undetermined
+# (the specification review's ruling, 2026-11-30; kk:t423-unstated-fact-conditional-end (7)).
+t423-held-dv-one-value-taken = ["ends"]
+# KDFLOATZERO: t814's three cases of maxFloat and minFloat at a zero (settled), t143 (a)'s Int2Float(0)
+# (stated), t143's zero-product-sign and round-zero (decided operand-signs, round-keeps-zero), and t90
+# (3)'s midway zero, whose sign is t290's decided written-sign.
+t814-zero-beside-number-unnamed-taken = ["hooks"]
+t814-zero-sign-by-value-taken = ["hooks"]
+t814-one-zero-twice-unnamed-taken = ["hooks"]
+t814-two-zeros-ordered-taken = ["hooks"]
+t143-int2float-zero-unnamed-taken = ["hooks"]
+t143-zero-product-sign-exact-value-sign-taken = ["defaults"]
+t143-round-zero-exact-value-sign-taken = ["defaults"]
+t90-midway-zero-sign-dropped = ["defaults"]
+# KDT821: kk:t821-float-max-min-formats (settled) at two formats: the operand itself where the values
+# differ, an unnamed one of the two where they are one value; a common format, an unnamed result, the
+# first operand and the wider format taken instead.
+t821-common-format-taken = ["hooks"]
+t821-values-differ-unnamed-taken = ["hooks"]
+t821-one-value-first-operand-taken = ["hooks"]
+t821-one-value-wider-format-taken = ["hooks"]
+t692-claim-as-axiom-taken = ["claims"]
+t463-start-empty-taken = ["request"]
+t823-no-value-taken = ["hooks"]
+t468-closure-none-taken-no-width = ["hooks"]
+t823-literal-width-unread-taken = ["hooks"]
+t823-start-literal-unread-taken = ["hooks"]
+t296-no-width-no-value-taken = ["hooks"]
+t454-schema-unread-taken = ["hooks"]
+t823-census-claim-skipped-taken = ["hooks"]
+t800-literal-width-unread-taken = ["hooks"]
+t499-mint-rest-probe-taken = ["hooks"]
+t500-ashr-logical-probe-taken = ["hooks"]
+t497-not-as-negation-probe-taken = ["hooks"]
+t524-returnsunit-unit-probe-taken = ["hooks"]
+t851-closure-none-taken = ["defaults"]
+t851-any-member-taken = ["defaults"]
+# UNSTATED: string2token's held application at a function{}() symbol with no one value written
+# replaced by the missing fact's ticket (kk:t423-unstated-fact-conditional-end (5); t244 (5)).
+unstated-tok-at-most-ticket = ["ends"]
+# UNSTATED2: section 5a' (a held application no sentence bounds) removed, the missing fact's ticket
+# kept; section 5a's head at a held \dv asked at D instead of at the witnesses
+# (kk:t423-unstated-fact-conditional-end (7)).
+t423-held-app-ticket = ["ends"]
+t423-held-head-at-d-asked = ["ends"]
+# UNSTATED3: section 5a'' (a held application at a held start) removed, the missing fact's ticket
+# kept (kk:t423-unstated-fact-conditional-end (7)).
+t423-held-app-start-ticket = ["ends"]
+# UNSTG1: the split gate's set-aside of a no-junk sentence meeting the closed set, with a base and no
+# over-count, removed (kk:t423-unstated-fact-conditional-end (6)(ii); t710 (2), (5)).
+unstg1-nojunk-generated-dropped = ["ends"]
+# UNSTG2: the ground congruence closure's two uses removed: the split gate's release where it leaves
+# T meeting L open, and the match it decides where it puts L and T in one class (the specification review's G1b).
+unstg2-cc-open-dropped = ["ends"]
+unstg2-cc-meets-dropped = ["ends"]
+# UNSTG4: a fact asked from inside an evaluation (KEQUAL.eq, a map's concatenation) and an
+# injection-headed left side, each answered by the missing fact's ticket instead of t423 (5)'s
+# conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii)).
+unstg4-meet-split-ticket = ["ends"]
+unstg4-keq-ask-unasked = ["kequal"]
+unstg4-key-ask-unasked = ["collections"]
+unstg4-meet-held-unread = ["ends"]
+unstg4-meet-cut-unread = ["ends"]
+unstg4-inj-head-unsplit = ["ends"]
+# UNSTG5: SPLITGATE2 loosened to the denotation test (the specification review, 2026-12-02): a constructor
+# equation whose premise asks a free function symbol is read by the gate; dropping the gate's test
+# entirely splits where an unread sentence leaves the text no model (kk:t192-sort-no-constructor).
+unstg5-free-premise-gated = ["ends"]
+unstg5-split-gate-dropped = ["ends"]
+# UNSTG6: several asks split on the product of their conditions (the specification review, 2026-12-02); the
+# widened t423-condnf-inj-head keeps unstg4-inj-head-unsplit's row above. UNSTG6EDIT: at c4476 the
+# mutant answers the ticket against the conditioned end, no kill (OVERASK): survivor, needs killer
+# (retired-by-construction, support removal).
+unstg6-meet-key-asks-ticket = ["collections"]
+# UNSTG7: two undecided argument pairs below a one-way head name the two whole terms (the product of
+# the pairs' conditions in one predicate; the specification review, 2026-12-02, UNSTG4).
+unstg7-meet-pair-whole-unnamed = ["kequal"]
+# C446: an axiom \top{R}() read (it states nothing: every structure satisfies it), not held unread
+# by the split gate.
+c446-top-axiom-unread = ["ml-meaning"]
+# K175 (the deep review R035a-05): a \top overload attribute naming two members of one signature records
+# the family (t407 (1)'s strict "below": both uncovered, the family closed, overload-equal).
+k175-top-family-same-signature-unread = ["defaults"]
+# SINGLESA: kk:t312-eq-exists-unconfined (3)'s vacuous binder and kk:t750-element-variable's witness
+# of \exists Y. Y = X.
+t312-binder-as-condition-taken = ["ml-meaning"]
+t750-witness-equals-fails-taken = ["ml-meaning"]
+priority-escape-raw-taken = ["equations"]
+t841-strip-any-injection-taken = ["ml-meaning"]
+t841-several-injections-ticket-taken = ["ml-meaning"]
+t841-inj-ctor-apart-any-injection-taken = ["conventions"]
+t841-inj-inj-apart-any-injection-taken = ["conventions"]
+t841-range-key-non-int-any-injection-taken = ["conventions"]
+t841-range-key-int-any-injection-taken = ["conventions"]
+t841-inj-link-any-injection-taken = ["conventions"]
+oneway-nojunk-reads-uncovered = ["ends"]
+wtbase2-nojunk-base-carrier-dropped = ["ends"]
+singlewit-nojunk-read-witnessed-dropped = ["ends"]
+wtbase2-nojunk-at-sort-var-dropped = ["ends"]
+wtbase3-nojunk-base-stated-dropped = ["ends"]
+wtbase3-nojunk-base-instance-dropped = ["ends"]
+njparam-nojunk-onevalue-inst-dropped = ["ends"]
+forcedeq-meet-dropped = ["ml-meaning"]
+forcedeq-written-dropped = ["ml-meaning"]
+forcedeq-pigeonhole-dropped = ["ml-meaning"]
+forcedeq-nojunk-one-dropped = ["ml-meaning"]
+forcedeq-congruence-dropped = ["ml-meaning"]
+forcedeq-congruence-holders-dropped = ["ml-meaning"]
+forcedeq-congruence-larger-holders-dropped = ["ml-meaning"]
+forcedeq-meet-definedness-dropped = ["ml-meaning"]
+# HOOKSUP3 (kore.k section 11, JSONK): kk:t834-json2string-object-non-entry's reading syntax, off the
+# registry's decided default converted (json2string-object-non-entry); killed by c1532.
+t834-syntax-taken = ["defaults"]
+# HOOKSUP3 (kore.k section 18): STRING.token2string at a sort hooked INT.Int read as naming the
+# integer's text, where kk:t527-token2string (4) states nothing; killed by c1262.
+t527-hooked-text-named = ["hooks"]
+# C2186 (kore.k section 12, c1Decl): r|-> at a declared signature (Range, V) : R unread (support
+# removal, retired-by-construction; c2186's ticket), at every value sort, and at every injection count.
+t207-hook-at-declared-sort-element-range-unread = ["ends"]
+t207-element-range-any-value-sort-taken = ["hooks"]
+t207-element-range-any-injection-taken = ["hooks"]
+# MUTFLOAT (kore.k section 15, fGapNan, fPart; FLOATREST, fExpoAt): t837's nan-no-value at ^Float,
+# t824's unnamed-or-none at fPart's unread rounding, t825's field and exponent-leading-bit at a
+# subnormal datum, each against its entry's decided default.
+t837-nan-no-value-taken-pow = ["defaults"]
+t824-unnamed-or-none-taken = ["defaults"]
+t825-field-taken = ["defaults"]
+t825-exponent-leading-bit-taken = ["defaults"]
+# LISTHOLE (kore.k section 5b, njCollClosed, njCollInj, njCollAt): a collection sort hooked over a
+# no-junk sentence's S follows S's carrier (kk:t34), so the restriction must keep it closed.
+# DEAD removal (the specification review's NJGUARD landing note): njCollClosed and njCollClosedDecl had no caller and are removed; listhole-nojunk-coll-closed-dropped, whose edit was in njCollClosedDecl, is retired with them (nojunk-collection-closed-asked carries the rules in an insert).
+listhole-nojunk-coll-inj-dropped = ["collections"]
+kdc2051-cell-inj-any = ["collections"]
+listhole-nojunk-coll-alone-dropped = ["collections"]
+# FLOATSUP (kore.k section 15, fRootZero): t819's exact-value-sign at rootFloat of a zero, against
+# the decided operand-sign.
+t819-exact-value-sign-taken = ["defaults"]
+# GATEREAD (kore.k section 6, dvNamedEq): the \dv equation naming a constant unread (support removal,
+# retired-by-construction; c3634's ticket).
+gateread-dv-ctor-unread = ["equations"]
+
+# FLOATSUP4 (kore.k section 15, fGap and fAboveRange): t809's four points past nan-operand and t537's
+# above-range, each mutant the other reading of its point against the decided default.
+t809-zero-result-sign-positive-zero-taken = ["defaults"]
+t809-zero-divisor-zero-divisor-no-value-taken = ["defaults"]
+t809-infinite-dividend-infinite-dividend-no-value-taken = ["defaults"]
+t809-infinite-divisor-infinite-divisor-no-value-taken = ["defaults"]
+t537-above-range-nearest-finite-taken = ["defaults"]
+# HOOKKEPT: the library's lemmas over its hooks decided true by the table; \in over a conjunction read.
+hookkept-library-lemma-kept = ["hooks"]
+hookkept-in-and-unread = ["hooks", "ml-meaning"]
+# HOOKKEPT2: a false form in the table (BOOL.ne as eq) drops a false lemma (c4604's kill by value).
+hookkept-table-false-form = ["hooks"]
+# HOOKREADA: LIST.push and SET.union read by hbList at their entries' values (t564, t503 (3u)).
+hookreada-list-push-at-back = ["hooks", "collections"]
+hookreada-set-union-as-concat = ["hooks", "collections"]
+# GATEREAD2 (kore.k section 6, gr2Keep): t413's injection equation and t421's \next sentence read
+# without their remainder (killed by value as waived programs, waived-kill rule: c4561, GATEREAD4;
+# c4692, NEXTKILL, since NEXTEMPTY's whole-text check decides c4564 first).
+gateread2-inj-basis-dropped = ["t413"]
+gateread2-next-q-unvalued = ["conventions"]
+# FLOATSUP7 (2026-12-04): the declaration readings at an infinite operand and outside log's, asin's and
+# acos's domain, as at a NaN: K's declaration read as the text's (hooks, as t725-nan-builtin-total-taken),
+# t468's any-member against its decided rest (defaults, as t468-any-member-taken-fpart).
+t725-infinity-builtin-total-taken = ["hooks"]
+# FLOATRELABEL: t531-infinity's premise is t848's row float-log-infinity (defaults), t824-off-domain's a
+# silence with no reading (hooks), as above.
+t531-infinity-any-member-taken = ["defaults"]
+t824-off-domain-any-member-taken = ["hooks"]
+# TOTALFIX4K (kore.k, njDisj): a doubled no-junk binder's variable added twice by SET.concat, which has
+# no value over an item in common (kk:t35-set-concat-overlap); killed by value at c4735.
+t35-njdisj-rebound-concat = ["collections"]
+# C10READS (kore.k, wtOnePoint): the one-point exists's guard dropped, the bound variable read as the free one beside it.
+c10reads-nojunk-onepoint-self = ["ml-meaning"]
+# C10READS2 (kore.k, wtOnePointAt): the one-point exists's search stopped at the body's own operands, a nested \and not descended.
+c10reads2-nojunk-onepoint-depth1 = ["ml-meaning"]
+# COVFIX (kore.k section 3b, rule [t407-family-apart-uncovered]): two members no overload axiom links read apart, though written overload axioms through a third member can equate their terms.
+t407-family-apart-uncovered-taken-apart = ["ml-meaning"]
+# OVLFIX2 (kore.k section 3b): t407's overload-equal, the decided pick at a meet-closed family, not read of a member heading only its family's overload axioms, of a member against an injection, and of a family whose pair has no meet.
+ovlfix2-injection-unread = ["defaults"]
+ovlfix2-no-meet-unread = ["defaults"]
+# OVLFIX3 (kore.k section 3b, rule [t407-overload-equal-outside-family]): a member read apart from an outside constructor though another member of its family heads a written equation that the overload axioms carry to it.
+ovlfix3-mirror-member-only = ["ml-meaning"]
+# OVLFIX5 (kore.k section 3b, rule [t407-overload-equal-clean-occurs]): a member occurring below a head or on a right side read as not reaching its terms.
+ovlfix5-clean-heads-only = ["ml-meaning"]
+# OVLFIX5b (kore.k section 3b, rule [t407-overload-equal-clean-apart]): a written apart sentence naming a member read as if it could force an equality at member terms.
+ovlfix5b-clean-apart-counted = ["ml-meaning"]
+# OVLFIX5 (kore.k section 3b, rule [t407-overload-equal-uncovered-clean]): the uncovered verdict read as if the overload axioms were the only sentences reaching member terms.
+ovlfix5-uncovered-clean-unread = ["ml-meaning"]
+# OVLFIX6 (kore.k section 3b, rule [t407-overload-equal-clean-variable-side]): a bare-variable side at a member's result sort read as if it could not equate member terms.
+ovlfix6-clean-variable-side-unread = ["ml-meaning"]
+# OVLFIX7 (kore.k section 3b, rule [t407-overload-equal-injection-unclean]): the injection pair at a closed family that is not clean read as the unstated fact, as if no pick stated it.
+ovlfix7-injection-unclean-unstated = ["ml-meaning"]
+# OVLFIX8 (kore.k section 3b, rule [t407-overload-equal-clean-left-inverse-injective]): every symbol on a projection-shaped equation's path to K read as injective, as if any premise pattern determined K.
+ovlfix8-linv-injective-unread = ["ml-meaning"]
+# OVLFIX8 (kore.k section 3b, rule [t407-overload-equal-clean-nojunk-complete]): every no-junk sentence read as complete, as if one listing only some of a sort's generators equated nothing.
+ovlfix8-nojunk-complete-unread = ["ml-meaning"]
+# OVLFIX7 (kore.k section 3b, rule [t407-overload-equal-clean-variable-side-and-top]): a side \and{S}(V, \top) read as if it were no variable side.
+ovlfix7-and-top-side-unread = ["ml-meaning"]
+# OVLLAW (kore.k section 3b, ovlLeaf's family-law test, ovlFamLaw): a leaf member of a family with a law cell read apart from the injections and one way, as if t407's decided pick overload-equal reached a law cell (the specification review's ruling OVLCLEAN withholds it there).
+ovlleaf-law-unread = ["defaults"]
+# OVLLAW round 2 (kore.k section 3, attrInjOneWay's ovlFamLaw): injective{}() on an overload member read one way under a law at a more general member, as if t493's decided injectivity-unless-equated ignored equating through the overload axiom (the specification review's PRE-OVLLAW ruling withholds it there).
+attr-injectivity-family-law-unread = ["defaults"]
+# OVLLAW round 2 (kore.k section 3b, ovlFamLaw): the family's law test asked of the member alone, as if t407's decided pick overload-equal and t493's injectivity-unless-equated were withheld only at the law cell itself (the PRE-OVLLAW ruling withholds them at every member more specific than one).
+ovlfam-law-member-only = ["defaults"]
+# OVLATTR (kore.k section 4b, rule [t407-overload-equal-cycle-member]): a member of a closed, clean family read free in the cycle reader only by written sentences, as if t407's decided pick overload-equal stated nothing of its terms.
+ovlattr-cycle-member-unread = ["defaults"]
+# TOPSIDEFIX (kore.k section 3b, rule [t407-overload-equal-clean-whole-side]): a side that is no variable and no application (\top, \not(\bottom), \exists X. X, \not(c()), a domain value) read as if it could not equate member terms.
+topsidefix-whole-side-unread = ["ml-meaning"]
+# TOPSIDEFIX-2 (kore.k section 3b, rule [t407-overload-equal-clean-application-side]): an application side (a constructor's, an injection's, a function's) read by its head's symbols alone, as if a head that is no member kept the side member-free.
+topsidefix2-application-side-unread = ["ml-meaning"]
+# TOPSIDEFIX-3 (kore.k section 3b, rule [t407-overload-equal-clean-side-positions]): exemption (1) read at a side's operand sort alone, as if a side whose operand no member reaches held no member's term through its positions.
+topsidefix3-operand-sort-only = ["ml-meaning"]
+# LINVLEFT (kore.k section 3b, rule [t407-overload-equal-clean-left-inverse-bad-sides]): a sentence of a left inverse's shape read as none counted at its value's sort alone, as if its left side's positions said nothing of the elements they range over.
+linvleft-bad-left-positions-unread = ["ml-meaning"]
+# REACH (kore.k section 3b, rule [t407-overload-equal-clean-reach-closure]): a member's result cone read through the written subsort pairs alone, as if an equality at a sort a one-way symbol carries a reached sort into said nothing of the members' terms.
+reach-closure-dropped = ["ml-meaning"]
+# LINVPREM (kore.k section 3b, rule [t407-overload-equal-clean-left-inverse-premise]): a left inverse's premise positions counted whatever the sentence is read, as if an \implies's premise stated what its positions denote on its own.
+linvprem-premise-counted = ["ml-meaning"]
+# CONVLAW (kore.k section 3, rule [t406-conv-law-equated]): the unless-equated criterion counts no law of t406 [ruling.kore] (5)'s conventions at assoc{}(), comm{}() and idem{}(), against t396's decided default constructors-unless-equated and the conventions t406 (5) rules.
+t406-conv-law-equated-dropped = ["defaults", "conventions"]
+# ACFIX (kore.k section 7, rule [acfix-law-at-lhs]): an equation's left side applying a symbol t406 (5)'s convention adds a law at is matched against the term written alone, as if the law's law-equal terms of the arguments were other elements.
+acfix-law-at-lhs-unread = ["conventions", "ml-meaning"]
+# T396NJ (kore.k section 5b, rule [t396nj-dv-plain-not-kept]): a \dv at a restricted sort with no domain values classed as kept by the cut to the generators, as if it were a generator (against t396 (14), t815's default no-sentence and the cut model's meaning).
+t396nj-dv-plain-kept = ["defaults", "ml-meaning"]
+# DEAD removal (the specification review's ruling at KILLERS D7): linvUse and linvUseHead had no caller and are removed; setaudit-linv-use-seen-built, whose edit was in linvUseHead, is retired with them.
+# SETAUDIT (kore.k section 5b, rules [t423-condnf-split], [t14-condreq-split], [t423-eq-premise-split], [t03-rhs-undefined-split]): a split's states added to the states seen by Set concatenation, as if each were apart from every state seen (kk:t35-set-concat-overlap).
+setaudit-cond-split-seen-concat = ["ml-meaning"]
+# SETAUDIT (kore.k section 5b, rule [t423-condnf-final]): a final under conditions added to the finals by Set concatenation, as if it were apart from every final reached (kk:t35-set-concat-overlap).
+setaudit-condnf-final-concat = ["ml-meaning"]
+# NJDIAG (kore.k section 5b, rule [njdiag-nojunk-whole-distinct]): a no-junk disjunct \exists X. f(X, X) read as listing f whole, as if \exists of a repeated variable ranged over every argument tuple (against \exists's matching-logic meaning: f's diagonal only).
+njdiag-nojunk-whole-distinct-dropped = ["ml-meaning"]
+# NJINST (kore.k section 5b, rule [njinst-nojunk-lists-instance]): a no-junk disjunct \exists X:A. h{A}(X) of a sort-parametric h read as listing h by its id, as if h{A}'s image were every instance's (against one symbol per instance, kk:t396-ctor-attribute-alone (14), and t396 (4)'s distinctness of h{A} and h{B}).
+njinst-nojunk-lists-instance-dropped = ["ml-meaning"]
+
+
+# KDSIDE6 (kore.k section 5, rule [t05-ensures-false-applied]): a rule's false ensures dropped, its term part's value a successor (against kk:t05-rule-ensures-result [ruling] (1)).
+t05-ensures-dropped-taken = ["final"]
+# KDSIDE6 (kore.k section 5, rule [t05-ensures-dead-state]): a rule's false ensures read as a failed requires, the next number tried (against kk:t05-rule-ensures-result [ruling] (2)).
+t05-ensures-as-requires-taken = ["final"]
+# KDSIDE6 (kore.k section 5, rule [t05-ensures-false-applied]): a rule's false ensures read as an empty right side, t03's point (against kk:t05-rule-ensures-result [ruling] (2) and kk:t03-applied-rule-blocks [ruling.kore]'s R°).
+t05-ensures-false-as-empty-rhs-taken = ["final"]
+# EQONEWAY (kore.k section 7, rule [eqoneway-loose-fails]): a premise, or a premise's \exists, taken as failing at every valuation where it fails at the one the match names, though a variable it reads is bound below a symbol no fact makes one way (against kk:t11-eq-applies and kk:t12-eq-priority-owise [ruling.kore]: an equation applies at every valuation at which its premise holds, and A_p's \exists ranges over every valuation).
+eqoneway-loose-fails-dropped = ["ml-meaning"]
+# KDINJSTEPFIX (kore.k section 4, rule [kdinjstep-bind-not-one-way]): a matched verdict taken as the left side's only valuation where a variable the right side or requires reads sits below a symbol no fact makes one way (against kk:t02-step-successors [ruling.kore] (1), (2): the axiom holds at every valuation).
+kdinjstep-bind-not-one-way-dropped = ["ml-meaning"]
+# BINDREFINE (kore.k section 4, rule [bindrefine-req-at-valuation]): a requires-only read of a variable bound below a symbol no fact makes one way taken as the missing fact's ticket though the requires holds at the match's valuation and the right side reads no such variable (against kk:t01-rule-applies [ruling.kore] and kk:t02-step-successors [ruling.kore] (1), (2): every valuation that applies gives the same successor, and the rule applies at the match's).
+bindrefine-req-at-valuation-dropped = ["ml-meaning"]
+# BINDREFINE (kore.k section 4, rule [bindrefine-req-fails-loose], read by section 5's judgeAt): a requires that fails at the match's valuation taken as failing at every valuation though a variable it reads is bound below a symbol no fact makes one way (against kk:t02-step-successors [ruling.kore] (1), (2): the axiom holds at every valuation, and the requires may hold at another one).
+bindrefine-req-fails-loose-dropped = ["ml-meaning"]
+# EQTWICE (kore.k section 7, rule [eqtwice-args-loose]): a variable bound twice by an equation's argument patterns at two apart values taken as failing at every valuation, though a binding sits below a symbol no fact makes one way (against kk:t11-eq-applies and kk:t12-eq-priority-owise [ruling.kore]: the axiom holds at every valuation, and A_p's \exists ranges over every valuation).
+eqtwice-args-loose-dropped = ["ml-meaning"]
+# VARFIX (kore.k section 4, rule [varfix-var-ctor-instance]): a constructor whose declared result is a sort variable read as a symbol of no sort (against one symbol per instance, KCore 2026-12-05, kk:t454 (1)).
+varfix-var-ctor-instance-dropped = ["ml-meaning"]
+# VARFIX (kore.k section 4, rule [varfix-sort-clean-instance]): S read clean beside a var-result constructor heading an equation at S, as if its instance were no symbol of S (against one symbol per instance).
+varfix-sort-clean-instance-dropped = ["ml-meaning"]
+# VARFIX (kore.k section 4, rule [varfix-written-apart-instance]): a member read written apart from every generator of S beside a var-result constructor, as if its instance were no symbol of S (against one symbol per instance).
+varfix-written-apart-instance-dropped = ["ml-meaning"]
+# VARFIX (kore.k section 4, rule [varfix-ctors-selected-instance]): B read parted from its injections beside a var-result constructor outside t401's scope, as if its instance were no symbol of B (against one symbol per instance).
+varfix-ctors-selected-instance-dropped = ["ml-meaning"]
+# N1B (2026-12-10): t844, t846, t847 and t848's decided rows read at NaN and infinite operands, t143's
+# zero divisor at an infinite dividend, the two-format guard gone, and an uncomputed-format literal held.
+t844-nan-no-value-taken = ["defaults"]
+t844-infinite-operand-rest-taken = ["defaults"]
+t846-infinite-operand-rest-taken = ["defaults"]
+t846-infinite-operand-first-operand-taken = ["defaults"]
+t847-nan-no-value-taken = ["defaults"]
+t847-infinity-rest-taken = ["defaults"]
+t848-nan-no-value-taken = ["defaults"]
+t848-log-infinity-rest-taken = ["defaults"]
+t143-infinite-dividend-rest-taken = ["defaults"]
+t143-infinite-dividend-sign-dividend-taken = ["defaults"]
+t145-zero-divisor-infinity-ticket-taken = ["defaults"]
+t90-uncomputed-literal-ticketed = ["hooks"]
+# N3S2 (kore.k BYTESSLICE, rule [t449-memset-run-host]): memset inside its domain read as dest unchanged (against the description, domains.md:2158-2164).
+t449-memset-run-host-dest-kept = ["hooks"]
+# N3S2 (kore.k BYTESSLICE, rule [t477-bytes2hex-digits-host]): Bytes2Hex read with the bytes reversed (against kk:t477-bytes2hex-letter-case's order).
+t477-bytes2hex-digits-reversed = ["hooks"]
+# N3S2 (kore.k section 2b): a right-only element variable read as one value, the first generator (against kk:t839-rewrite-right-only-variable's universal reading).
+t839-right-only-first-generator = ["ml-meaning"]
+# N3S2 (kore.k section 2b, rule [t839-rhs-exists-unconfined]): a right side's unconfined \exists left unread (against ML's semantics of \exists over a non-empty carrier).
+t839-rhs-exists-unconfined-unread = ["ml-meaning"]
+# N3S2 (kore.k section 7, rule [t38-eq-premise-each-split]): an equation premise's \in conjunct at a collection pattern left unmatched (against t38's splits and t11).
+t38-eq-premise-collpat-unread = ["collections"]
+# N3S3 (kore.k section 9, rule [hookeq-p3-hook-decides]): a hook's value withheld where a sentence applies the symbol, until kore.k decides it agrees (against kk:t405-hook-attribute (A): the agreement is P3).
+hookeq-p3-guard-kept = ["hooks"]
+# HOOKFIX (kore.k section 9, hookApp and hookDecided): an H1 hook's open value withheld where a kept or unread sentence applies the symbol (against kk:t405-hook-attribute (A) and the specification review's HOOKSENT ruling (a): a sentence only removes models).
+hook-sentence-blocks-hook-value = ["hooks"]
+# HOOKFIX (kore.k section 12, plainHook): a collection, KEQUAL.ite, MInt-width or substitution hook's value withheld where a kept or unread sentence applies the symbol (against kk:t405-hook-attribute (A) and the specification review's HOOKSENT ruling (a)).
+hook-sentence-blocks-collection = ["hooks"]
+# HOOKFIX (kore.k section 5a test (3), heldInStated): a held \dv sought in the left sides alone, so a stated sentence that pins it is not seen (against kk:t423-unstated-fact-conditional-end (7) and the specification review's HOOKSENT ruling (b)).
+t423-held-dv-stated-unread = ["hooks"]
+# N3S3 (kore.k section 15, rule [t790-declared-sort]): an Endianness or Signedness constant read by its name at any declared sort (against t405 [ruling.kore] (3): a constant at an Int-hooked sort is an integer).
+t790-declared-sort-unread = ["hooks"]
+# N3S3 (kore.k BYTESSLICE, rule [t177-get-empty-any-index]): BYTES.get at the empty Bytes and an index no literal left to the argument ticket (against kk:t177-bytes-valid-index at every integer).
+t177-get-empty-any-index-unread = ["hooks"]
+# N3S4 (kore.k section 4b, rule [t710-unnamed-value-acyclic]): a ground term of one value on a constructor cycle left to the match (against t710's generated and t711's injection-inclusion at that one element).
+t710-generated-at-k-unread = ["defaults"]
+t710-unnamed-value-cycle-unread = ["defaults"]
+# FEED3 (kore.k section 11, rule [t526-int-to-mint-residue]): Int2MInt at a width taken as its argument, not its residue modulo 2^W (against kk:t526-int-to-mint).
+c1-int2mint-no-residue = ["hooks"]
+# KRULES (the deep review K149, K126, K127, K128, K129, K131): each edit reinstates the kore.k rule before its fix; no killer inside the boundary is written for any (listed as missing).
+t463-start-literal-before-validity = ["request"]
+t411-pair-beside-constructor-sort = ["defaults"]
+kdinjstep-frames-off-path = ["ml-meaning"]
+t493-same-head-function-left-out = ["defaults"]
+t493-same-head-axiom-attribute-unread = ["defaults"]
+t493-same-head-forall-unread = ["defaults"]
+t493-same-head-spine-read = ["defaults"]
+t493-same-head-conjunct-first-only = ["defaults", "ml-meaning"]
+t493-variable-left-anywhere-dropped = ["ml-meaning"]
+hookkept-in-and-operands-as-written = ["hooks", "ml-meaning"]
+readand-and-top-two-operands-only = ["ml-meaning"]
+t407-ovl-gen-or-flat-only = ["defaults", "ml-meaning"]
+t407-cycle-member-on-cycle-parted = ["defaults"]
+t818-every-equation-in-class = ["defaults"]
+t818-premise-symbols-bound = ["defaults"]
+t818-declaration-key-read = ["defaults"]
+# KRULES (the deep review K122, K134): each edit reinstates the section 5a rule before its fix; no killer inside the boundary is written for any (listed as missing).
+t423-held-app-hook-bare-read = ["hooks"]
+t423-held-app-laws-unread = ["conventions"]
+t423-held-app-sentence-heads-only = ["ml-meaning"]
+t423-held-dv-spelling-read = ["hooks"]
+# KRULES (the deep review K135, K137, K139): each edit reinstates the rule before its fix; no killer inside the boundary is written for any (listed as missing).
+t12-law-variant-no-model-kept = ["equations"]
+t465-empty-beside-total-unread = ["hooks"]
+t746-in-same-term-existence-unread = ["ml-meaning"]
+t11-negated-free-variable-bound = ["equations"]
+t34-hook-sibling-set-order-read = ["collections"]
+# KRULES (the deep review K140, K136, K141, K142, K146): each edit reinstates the rule before its fix; no killer counts for any (listed as missing); c5903 and c5904 tell two apart, at nomodel ends that count toward no kill. Since K238 kore.k answers c5901's held start (ENDFIX, Q62 (a)) and c5901 kills t356-list-make-in-range-ticket on an owed value (the mutant answers the ticket).
+t405-rat-hooks-foreign = ["hooks"]
+t475-string2json-no-value-unsorted = ["hooks"]
+t35-set-concat-stated-unread = ["collections"]
+t207-cell-set-decided-unread = ["defaults"]
+t836-concat-no-value-total-named-t836 = ["hooks"]
+t356-list-make-in-range-ticket = ["hooks"]
+t30-kept-unwritable-passed = ["final"]
+# KRULES (the deep review K147, K152, K153): each edit reinstates the rule before its fix; no killer inside the boundary is written for any (listed as missing).
+t141-thin-format-pair-matched = ["numbers"]
+t399-inj-link-written-pair-taken = ["conventions"]
+t405-no-width-non-function-rest = ["hooks"]
+# KRULES (the specification review's ruling on the deep review Q35, (c)): the edit drops the guard; no control has the case (listed as missing).
+t454-census-parted-width-unread = ["numbers"]
+# K224 (the deep review K224): the two edits restore the leak of an inner writer's unwritable end at c6261's path (the LIST.make items read dropped, readStop passing the stop); killed by value at c6261-k224-size-of-make-zero. The run-level stateStop and the floor at c6262-c6265 have no killer (their ends are values kore.k does not compute; owed).
+k224-reader-takes-writer-unwritable = ["collections"]
+# K224B (the deep review V-K224): each edit drops one guard of the fix; each is killed by its control (c6266 to c6271), but k224b-kept-head-ctor-only (killed at c6280 and after since K238) and k224b-kept-siblings-unread (no killer since K238: c6271's run takes zero steps, where the mutant reaches the start as written).
+k224b-make-args-facts-unread = ["ml-meaning"]
+k224b-make-value-facts-unread = ["hooks"]
+k224b-kept-head-ctor-only = ["ends"]
+k224b-kept-head-equated = ["equations"]
+k224b-kept-siblings-unread = ["ml-meaning"]
+# K224C (the deep review V-K224B): each edit drops one refusal of keepsStop's scan, or the writer's items test; each is killed by its control (c6269, c6280 to c6286) (k224c-unwritable-items-unread by none since K238: c6282's run takes zero steps, where the mutant reaches the start as written); the component (k224c-kept-component-unread) subsumes the written supersort cone.
+k224c-kept-equated-either-side = ["equations"]
+k224c-kept-sorts-unread = ["ml-meaning"]
+k224c-kept-read-aside = ["ml-meaning"]
+k224c-kept-component-unread = ["ml-meaning"]
+k224c-unwritable-items-unread = ["hooks"]
+# HELDDV (owed misses (7), (8), (14)): each edit drops one new rule or the condition one carries; killed by c10800, c10450 and c10802.
+unwritable-dropped-items-residual-unread = ["collections", "ml-meaning"]
+unwritable-sibling-held-dv-undetermined-unread = ["ends"]
+# HELDDV (pre-land review): each edit drops guards of rule [unwritable-sibling-held-dv-undetermined]; killed by c10803 and c10804, c10805, c10806, c10807; heldstop-held-free-dropped is EQUIVALENT (the specification review, 2026-12-15; owed-miss ledger (28)).
+heldstop-guards-both-dropped = ["ml-meaning"]
+heldstop-keeps-stop-dropped = ["ml-meaning"]
+heldstop-held-free-dropped = ["ml-meaning"]
+heldstop-no-rule-at-dropped = ["final"]
+heldstop-varies-dropped = ["hooks"]
+zero-step-start-silent-unread = ["final"]
+int-mul-zero-unread = ["hooks"]
+int-mul-zero-condition-dropped = ["ml-meaning"]
+# K224D (the specification review's rulings of 2026-12-12): a no-junk sentence, at any sort, is set aside only where it lists every source of its sort's elements; killed by c6290.
+k224d-kept-nojunk-whole-unread = ["ml-meaning"]
+# K224E (the specification review's ruling of 2026-12-12 on V-K224D, K224D-A), restated at K224F: a hooked symbol is no keptFree symbol, so its facts bear; killed by c6298 (c6291 no longer: keptPlain refuses mk too).
+k224e-kept-hook-fact-unread = ["hooks", "ml-meaning"]
+# K224F (the specification review's ruling of 2026-12-12 after V-K224E): keptFree reads the result sort (killed by c6294) and the hook attribute by presence (killed by c6297).
+k224f-kept-free-result-unread = ["hooks", "ml-meaning"]
+k224f-kept-free-hookof = ["hooks", "ml-meaning"]
+# K224G (the specification review's ruling of 2026-12-12 on V-K224F, K224F-A): constructor{}() at a keptFree symbol is set aside only where every declared symbol of its sort is keptFree and carries it, since t396's default states no junk; killed by c6299.
+k224g-kept-ctor-whole-unread = ["ml-meaning"]
+# KEEPS2 (ASTRAVERIFY3 REV2-01..06): an instance's sorts (c7120), a role writer by any known hook (c7121), push's empty tail (c7122, c7123), andTop at the anywhere exception (c7124), a \dv at a sentence's sort instance (c7125), claims excluded from coverage (c7126).
+keeps2-kept-instance-sorts-unread = ["ml-meaning"]
+keeps2-role-by-any-hook-unread = ["hooks", "collections"]
+keeps2-push-empty-tail-unread = ["hooks", "collections"]
+keeps2-spine-head-outer-tops-only = ["ml-meaning", "equations"]
+keeps2-dv-sort-instance-unread = ["silent", "ml-meaning"]
+keeps2-simplification-coverage-read = ["claims"]
+t836-branch-no-model-ends-run = ["silent", "ends"]
+t423-premise-held-literal-apart-unread = ["silent"]
+t423-branch-fact-ticket-unread = ["silent", "ends"]
+acread-hb-term-trailing-top-only = ["commute", "ml-meaning"]
+# K238 (Q62 (a), ENDFIX): the edit drops begun's zero-step test; killed by value at c2507 and c5901.
+k238-zero-step-unwritable-kept = ["ends"]
+# COLLWRITE (ASTRAVERIFY2 REV5-01, -03, -04, -07, -08, -09): writer symbols by their signature (c7500, c7501), attribute strings decoded (c7502, c7503), V's copies held (c7504), a RangeMap key's existence (c7505).
+collwrite-role-shape-unread = ["validity"]
+collwrite-attr-text-spelled = ["hooks"]
+collwrite-copies-unheld = ["collections"]
+# COLLKEY (OWEDDIAG ruling, owed miss (9)): a key \dv with no literal fact read as no Int under its \ceil (c10830-c10834, c7505); collwrite-range-key-existence-unread is retired, its edit being kore.k's reading now.
+t806-range-key-held-dv-hook-held = ["collections"]
+t806-range-key-held-dv-existence-unread = ["ml-meaning"]
+t141-thin-format-canonical-spelling-unread = ["hooks"]
+literal-read-spelling-kept = ["hooks"]
+float-literal-read-spelling-kept = ["hooks"]
+mint-literal-read-spelling-kept = ["hooks"]
+mint-literal-read-under-sort-variable = ["hooks"]
+t290-thin-zero-spelled-as-power = ["hooks"]
+t290-thin-sign-unwritten = ["hooks"]
+t141-thin-exponent-spelled-as-one = ["hooks"]
+t141-uncomputed-nan-spelling-unread = ["hooks"]
+t141-uncomputed-infinity-spelling-unread = ["hooks"]
+t90-uncomputed-number-spelling-unread = ["hooks"]
+t90-uncomputed-zero-spelling-unread = ["hooks"]
+t90-uncomputed-tie-spelling-unread = ["hooks"]
+t90-uncomputed-range-spelling-unread = ["hooks"]
+t90-uncomputed-thin-tie-spelled = ["hooks"]
+t90-uncomputed-thin-threshold-spelled = ["hooks"]
+float-literal-spelling-box-ignored = ["hooks"]
+# BOUND (round 14, R14A-01 to -08, R14C-01; round 15): the bounded search concludes no finals at its cut (c9467).
+search-cut-concludes-finals = ["final"]
+duplicate-axiom-read-twice = ["equations"]
+renamed-axiom-read-twice = ["equations"]
+axiom-key-unwraps-singleton = ["equations"]
+axiom-key-sorts-rewrite-result = ["order"]
+eval-frame-cut-concludes-value = ["equations"]
+# REALSHAPES (round 15): readings the real-shape controls c9540 to c9573 kill.
+smt-lemma-equation-dropped = ["equations"]
+concrete-equation-dropped = ["equations"]
+symbolic-equation-dropped = ["equations"]
+preserves-definedness-equation-dropped = ["equations"]
+bool-andthen-short-circuit = ["hooks"]
+bool-orelse-short-circuit = ["hooks"]
+collection-element-patterns-share-pair = ["collections"]
+lhs-and-structure-operand-unread = ["final"]
+simplification-claim-read-as-equation = ["claims"]
+claim-read-as-theory-sentence = ["claims"]
+bool-andthen-false-second-operand-taken = ["hooks"]
+map-lookup-other-key-taken = ["collections"]
+ensures-holding-empties-value = ["equations"]
+t12-mirrored-equation-unordered-dropped = ["equations"]
+t12-mirrored-equation-ordering-sibling-taken = ["equations"]
+split-premise-first-written = ["equations"]
+split-rule-first-written = ["commute"]
+meet-empty-several-whole = ["equations"]
+representative-left-head-taken = ["equations"]
+written-values-first-taken = ["equations"]
+written-stop-over-value = ["equations"]
+written-values-later-classes-judged = ["equations"]
+guard-value-one-element-dropped = ["ml-meaning"]
+premise-value-one-element-dropped = ["ml-meaning"]
+eq-rhs-premise-value-one-element-dropped = ["ml-meaning"]
+premise-twice-value-one-element-dropped = ["ml-meaning"]
+guard-value-function-bound-dropped = ["ml-meaning"]
+hook-past-one-value-unread = ["hooks"]
+overload-axiom-one-orientation = ["commute"]
+overload-axiom-oriented-after-merge = ["commute"]
+overload-axiom-closed-forall-as-written = ["commute"]
+unwritable-off-signature-writer-passed = ["collections"]
+equalities-running-result-taken = ["equations"]
+representative-tie-first-written = ["equations"]
+t836-empty-tie-stop-kept = ["equations"]
+representative-constructor-criterion-dropped = ["equations"]
+representative-stable-dropped = ["equations"]
+representative-variable-cover-dropped = ["equations"]
+representative-injection-not-constructor = ["equations"]
+representative-tie-written-taken = ["equations"]
+representative-mutual-cover-none = ["equations"]
+representative-mutual-cover-tie-written = ["equations"]
+representative-neither-cover-written = ["equations"]
+representative-mutual-cover-variable-fails = ["equations"]
+representative-injection-side-unread = ["equations"]
+mint-wide-literal-common-unread = ["hooks"]
+t526-wide-in-range-unread = ["hooks"]
+t456-size-any-width-host-bound = ["collections"]
+bytes-concat-past-held-unread = ["hooks"]
+bytes-length-past-read-unread = ["hooks"]
+t180-int2bytes-past-held-unread = ["hooks"]
+t90-range-by-digit-count-unread = ["hooks"]
+t827-rat2float-pair-reduced-unread = ["hooks"]
+past-hook-concat-unnamed = ["collections"]
+past-len-concat-unread = ["hooks"]
+past-len-pad-unread = ["hooks"]
+past-len-int2bytes-unread = ["hooks"]
+past-lens-literal-unread = ["hooks"]
+t90-far-overflow-scientific-spelling-unread = ["hooks"]
+t90-far-overflow-infinity-spelling-taken = ["hooks"]
+t90-uncomputed-far-overflow-scientific-spelling-unread = ["hooks"]
+conjread-conjunction-unread = ["ml-meaning"]
+conjread-nested-unread = ["ml-meaning"]
+conjread-equality-parts-unheld = ["ml-meaning"]
+conjread-bare-conjunction-unread = ["ml-meaning"]
+conjread-other-conjunct-ignored = ["ml-meaning"]
+conjread-ctor-part-unasked = ["ml-meaning"]
+conjread-hook-part-unasked = ["equations"]
+conjread-one-conjunct-split = ["equations"]
+owedfix-a1-unread-blocks-merged = ["ml-meaning"]
+owedfix-a2-implies-top-kept = ["ml-meaning"]
+owedfix-a2-and-bottom-kept = ["ml-meaning"]
+owedfix-b-alias-counted = ["ml-meaning"]
+owedfix-a2-rewrite-left-bottom-kept = ["ml-meaning"]
+owedfix-kind-read-from-canon = ["ml-meaning"]
+# FOREIGNHOOK (kore.k section 11, rule [t405-identity-hook-elements]): INT.eq, INT.ne, BOOL.eq and BOOL.ne at an argument that is no literal left to the hook's ticket (against kk:t405-hook-attribute [ruling.kore] (2): the hook is its carrier's identity, decided where the matcher shows the two arguments one element or two).
+t405-identity-hook-elements-unread = ["hooks"]
+# FOREIGNHOOK (kore.k section 11, hookBeside): a symbol carrying one library hook beside strings that name no hook of the library read as a symbol of no hook (against K224E-B and kk:t405-hook-attribute [ruling.kore] (2), (14): an unknown hook adds nothing).
+t405-hook-beside-foreign-unread = ["hooks"]
+# FOREIGNHOOK (kore.k sections 11 and 12): a hook at foreign elements of a declared argument sort that is not the library's keeps the gate's ticket where its one value is stated (against the specification review's ruling at KILLERS AB5).
+t405-rat-foreign-elements-ticket = ["hooks"]
+t207-element-range-foreign-value-ticket = ["hooks", "collections"]
+# CONVLAW (kore.k section 6, lawValued; section 4, commOther): matching and evaluation modulo a settled comm law (owed-miss ledger item (6)).
+law-variant-value-unread = ["equations", "conventions"]
+law-variant-value-representative-unread = ["equations"]
+law-variant-value-over-no-model = ["equations"]
+comm-match-other-order-unread = ["conventions", "ml-meaning"]
+comm-match-family-law-unread = ["conventions", "ml-meaning"]
+comm-match-law-unread = ["conventions", "ml-meaning"]
+
+cc-open-nojunk-set-aside-scanned = ["ends"]
+nojunk-collection-closed-asked = ["ends"]
+
+conjread-parts-share-place = ["equations"]
+t02-lhs-function-unread = ["ml-meaning"]
+t02-lhs-function-value-unevaluated = ["equations"]
+t396-function-constructor-facts-taken = ["defaults"]
+# FOREIGNHOOK (kore.k section 11, hookBeside at sorts): a sort carrying one library sort hook beside foreign strings read as no sort of its domain (against the specification review's ruling on the FOREIGNHOOK pre-land review, extending K224E-B to sort hooks).
+t405-sort-hook-beside-foreign-unread = ["hooks"]
+# RETRYPREM (owed-miss ledger (22)): retryPrem's retry at a symbol's argument pattern, at the marked valuation, and rule [t746-in-unvalued-one-element] with its three guards.
+eq-premise-retry-variable-args-only = ["equations"]
+eq-premise-retry-unmarked-valuation = ["equations"]
+t746-in-unvalued-one-element-unbound = ["ml-meaning"]
+t746-in-unvalued-one-element-shut-bound = ["ml-meaning"]
+t746-in-unvalued-one-element-open-term = ["equations"]
+t746-in-unvalued-one-element-any-value = ["ml-meaning"]
+# RETRYPREM after PREMBIND: rule [t746-in-unvalued-one-element-mirror], the same binding at \in(T, X) (DECISIONS 2026-12-14's \in operand order, F2).
+t746-in-unvalued-one-element-mirror-unread = ["commute"]
+t746-in-unvalued-one-element-valued-overwritten = ["ml-meaning"]
+
+# ATTRFORM (kore-theory.k "attributes by name"): a semantic attribute read by its head's name in any form, per family (the specification review's ruling of 2026-12-15, blind round 17's B1M-01..03).
+attr-form-law-by-name = ["conventions"]
+attr-form-injection-by-name = ["conventions"]
+attr-form-ctor-by-name = ["conventions"]
+# ATTRFORM (kore-mint.k factInst, B1M-04): the written projection recorded in one operand order of \equals only.
+left-image-commuted-unread = ["commute"]
+attr-form-claim-by-name = ["claims"]
+
+width-attr-inert-unread = ["conventions"]
+
+# PREMBIND (kore.k section 7, bindIns and merged; review r17 blind1-eval, R17E-01 and R17E-02): a premise membership read in one operand order only, or a loose binding kept over a one-way one, so the answer follows the written operand order or the variables' names (against DECISIONS 2026-12-14's \in operand order and PB2-02's renaming, F2).
+premise-in-element-second-unbound = ["commute"]
+premise-in-variables-second-valued-unbound = ["commute"]
+premise-in-variables-two-way-dropped = ["commute"]
+premise-one-way-over-loose-dropped = ["commute"]
+premise-in-onepoint-second-unread = ["commute"]
+# PREMBIND2 (kore.k section 7, occIn at a collection pattern): a frame read one way below a loose element (review r17 prembind-review, e1 and e2).
+premise-collection-frame-why-dropped = ["ml-meaning"]
+# FORCEDEQ (ledger (15)): the derived one-value facts, the specification review's ruling (1a), (1b).
+forcedeq-one-value-read-dropped = ["ml-meaning"]
+forcedeq-one-value-member-dropped = ["ml-meaning"]
+forcedeq-one-value-argument-dropped = ["ml-meaning"]
+forcedeq-equation-argument-read-dropped = ["ml-meaning"]
+
+# MAKEGUARD (kore.k section 12, makeOut, makeItems and pastHead; r17 R17H-01, R17H-02; the specification review's MAKEGUARD ruling): LIST.make past its host's work allowance hostIntBits asked of the host, ticketed instead of held as written, held with no one value, or read for its size by dec (against kk:t356-list-off-range (1), kk:t34-collection-values (3) and OBLIGATIONS T2).
+list-make-past-host-unguarded = ["hooks"]
+list-make-past-host-ticket-taken = ["hooks"]
+list-make-past-one-value-unread = ["hooks"]
+list-size-past-host-count-unread = ["hooks"]
+list-make-items-host-size-unguarded = ["hooks"]
+list-size-past-host-bound-unread = ["hooks"]
+
+# EQORD (review r17 blind1-step5b and its sweep): \equals and \in operand order outside a t12 conclusion is a same-theory relation (the specification review, 2026-12-14).
+cc-one-value-written-order = ["commute"]
+hook-one-value-written-order = ["commute"]
+held-app-one-value-written-order = ["commute"]
+bound-pair-written-order = ["commute"]
+cover-premise-written-order = ["commute"]
+
+# UNNAMED (kore.k section 5b, hookSilentSym; owed-miss ledger (24)): the hook gate at a hook that states nothing at any application (the specification review's ruling at KILLERS AB5).
+unnamed-hook-silent-gate-dropped = ["hooks"]
+# FORCEDEQ, the specification review's ruling 1: the zero-step reader asks no fact's absence.
+zero-step-off-form-one-value-absent-asked = ["final"]
+# PREMBIND2 (kore.k section 7, fixedOff and [premise-rederive-after-fix]; ledger (36)): a binding derived from a loose entry kept after a later conjunct fixed that entry (probes dv1/dv2).
+premise-rederive-after-fix-dropped = ["ml-meaning"]
+premise-rederive-first-verdict-dropped = ["ml-meaning"]
+premise-rederive-split-unread = ["ml-meaning"]
+premise-rederive-nested-split-unread = ["ml-meaning"]
+premise-rederive-failed-run-again = ["ml-meaning"]
+premise-rederive-seed-unrecorded = ["ml-meaning"]
+premise-rederive-seed-verdict-unkeyed = ["ml-meaning"]
+premise-literal-fixes-loose-unfixed = ["ml-meaning"]
+premise-equals-fix-guard-unbracketed = ["ml-meaning"]
+# EQORD round 2 (ledger (37)): \equals and \in operand order outside a t12 conclusion is a same-theory relation (the specification review, 2026-12-14).
+ctor-premise-written-order = ["commute"]
+cc-premise-written-order = ["commute"]
+in-variable-written-order = ["commute"]
+bound-binding-written-order = ["commute"]
+inverse-factor-written-order = ["commute"]
+requires-literal-written-order = ["commute"]
+anywhere-premise-written-order = ["commute"]
+entailed-ceil-second-operand-only = ["commute"]
+link-premise-written-order = ["commute"]
+identity-premise-written-order = ["commute"]
+free-premise-written-order = ["commute"]
+# EQORD3 (the specification review's rulings READCTOR-ORDER, ANYKEY and ENSFORM of 2026-12-15): \equals and \and operand order outside a t12 conclusion is a same-theory relation.
+ctor-premise-bound-side-left-only = ["commute"]
+ctor-premise-both-bound-written = ["commute"]
+anywhere-key-left-operand = ["commute"]
+identity-bound-side-written-order = ["commute"]
+ensures-split-term-second-dropped = ["commute"]
+ensures-literal-written-order = ["commute"]
+# ATTR2 (kore-theory.k "attributes by name"): the overload attribute read by its head's name in any form (the specification review's ruling of 2026-12-15, B1M extended; blind round 2's D2-01, D2-03).
+attr-form-overload-by-name = ["conventions"]
+# ATTR2: hasDomainValues read by its head's name in any form (the specification review's ruling of 2026-12-15, B1M extended; blind round 2's D2-02).
+attr-form-domain-values-by-name = ["conventions"]
+# ATTR2 (ledger (40), the specification review's ruling SIMPFORM): the claim mark at any string; marksOf's heads read by name.
+attr-form-claim-any-string = ["claims"]
+attr-form-marks-by-name = ["numbers"]
+# ATTR2 (ledger (40)): owise at eqPlainNum read by name; dvAttr alone by name.
+attr-form-equation-owise-by-name = ["numbers"]
+attr-form-domain-values-attr-only-by-name = ["conventions"]
+# ATTR2 (the specification review's ruling SIMPFORM as amended): the claim mark's empty string read as no numeral.
+attr-form-claim-empty-string-unread = ["claims"]
+
+
+# COLL (kore.k section 12; ledger (38) and (44)): LIST.make held past hostIntBits read by its count and its one item at a List pattern, a ground List value, LIST.get, LIST.in, LIST.sizeMInt and a concatenation, and LIST.size read from the count at every count (against kk:t356-list-off-range (1), kk:t34-collection-values (2)(b), (2)(c), (3), kk:t456-list-mint-variants-off-range (4), kk:t504-list-membership-list2set and OBLIGATIONS T2).
+list-make-held-pattern-unread = ["hooks"]
+list-make-held-unit-unread = ["hooks"]
+list-get-past-host-unread = ["hooks"]
+list-in-tally-unread = ["hooks"]
+list-size-mint-tally-unread = ["hooks"]
+list-concat-past-held-unread = ["hooks"]
+list-tally-concat-unread = ["hooks"]
+list-held-concat-past-unread = ["hooks"]
+list-items-built-below-cut = ["hooks"]
+# COLL (kore.k section 4, match; ledger (30)): two ground range maps binding different numbers of keys read as apart (kk:t469-rangemap-element-choice-writings (1), kk:t467-rangemap-inclusion (2)).
+range-maps-key-count-unread = ["hooks"]
+# COLL (kore.k section 12, collAt; the specification review's T3 after MINTW's B2M-01): LIST's MInt variants declared without sort parameters at an unruled width read as their parametric twin (kk:t454-sort-parametric-hook-signature (1), (4); the deep review Q35 (c)).
+t454-plain-list-width-unruled-dropped = ["hooks"]
+
+# MINTW (blind round 2, B2M-01; the specification review's Q35 (c)): the census guard at a MINT hook declared without sort parameters.
+t454-plain-width-unruled-dropped = ["numbers"]
+# MINTW (blind round 2, B2M-05; the deep review K38-03): HOOK's eight host rows at width 13.
+mint-width-13-host-rows-dropped = ["hooks"]
+
+# THEORY2 (the specification review's ruling NORMREAD-IDEM; owed-miss ledger (32), (33)): \and and \or are idempotent, and a vacuous \exists is its body over a non-empty carrier (kk:t745-propositional-connectives-quantifiers (2), (3)(a)).
+normread-idem-copies-kept = ["ml-meaning"]
+nojunk-one-generator-binder-kept = ["ml-meaning"]
+# THEORY2 (owed-miss ledger (20)): a pattern with a variable denotes the union of its instances, and a witness valuation makes the left side meet the start (kk:t02-step-successors).
+lhs-function-variable-unread = ["ml-meaning"]
+# THEORY (owed-miss ledger (34)): a pattern denotes the same set under a renaming of its bound variables (kk:t745-propositional-connectives-quantifiers (2)).
+split-condition-renamed-twin-kept = ["ml-meaning"]
+split-cut-renamed-twin-kept = ["ml-meaning"]
+# ATTR2 (the ATTR2 review's A2R-01, A2R-02 and the by-absence sweep): whole-list attribute tests that do not pass an inert head.
+attr-form-world-result-sort-absence = ["conventions"]
+attr-form-sort-free-absence = ["conventions"]
+attr-form-name-attrs-inert-unread = ["conventions"]
+attr-form-inert-five-heads-unread = ["conventions"]
+# ATTR2 (the specification review's ruling ATTRFORM-2): binder, unit and element read by name.
+attr-form-binder-by-name = ["conventions"]
+attr-form-unit-by-name = ["conventions"]
+attr-form-element-by-name = ["conventions"]
+
+# COLL (kore.k section 12, roleBefore; owed-miss ledger (47)): the writer's order, a writer of one hook attribute first, then the least name, bracketed as stated.
+role-before-kind-unbracketed = ["hooks"]
+role-before-hook-count-unread = ["hooks"]
+# COLL (kore.k section 12, list-concat-past-held; review r17 coll-review COLL-R1): a concatenation with a held operand held before its other operand is read (kk:t30-hooks-strict).
+list-concat-held-before-operands = ["hooks"]
+# Review r18 blind2-validate B2V-01 (kore.k section 0): the class tests past 12 characters by counts, linear in the literal's length.
+raw-literal-walked-past-cut = ["validity"]
+t492-raw-counted-read-as-escape-taken = ["validity"]
+t807-raw-counted-read-as-escape-taken = ["validity"]
+# Review r18 blind2-validate B2V-02 (kore.k section 15, the specification review's ruling ALIASCOST): an alias application read once is not read again.
+alias-application-unshared = ["ml-meaning"]
+alias-application-shared-per-context = ["ml-meaning"]
+raw-literal-classes-walked-past-cut = ["validity"]
+alias-application-stop-unshared = ["ml-meaning"]
+alias-stop-keyed-by-whole-stack = ["ml-meaning"]
+# THEORY3 (the specification review's rulings NORMREAD-IDEM and FORM-BEFORE-IDEM; invariance triage r18): a one-operand \or read as its operand, binder copies one up to their bound names, a mirrored equation's turned value read through andTop.
+normread-one-operand-or-kept = ["ml-meaning"]
+normread-idem-alpha-copies-kept = ["ml-meaning"]
+t12-mirrored-value-mark-kept = ["equations"]
+written-kind-copies-marked-whole = ["ml-meaning"]
+written-kind-unit-looked-into = ["ml-meaning"]
+normread-bare-generator-sentence-unwrapped = ["ml-meaning"]
+ensures-plain-meet-as-ensures = ["readings"]
+# ATTR2 re-review (A2RR-01, A2RR-02; the specification review's ruling ATTR-UNREAD).
+attr-form-plain-sentence-empty-list = ["conventions"]
+attr-form-world-result-sort-hook-by-name = ["conventions"]
+ensures-conjunct-read-as-written = ["readings"]
+# THEORY3 (the specification review's ruling PRIO-OFF-FORM, 2026-12-15): a rank mark on a rewrite off t02's written form answers the whole text with a ticket.
+priority-off-form-kind-taken = ["numbers"]
+priority-off-form-read-on-spine-only = ["numbers"]
+priority-off-form-dropped-operand-read = ["numbers"]
+priority-off-form-owise-mark-unread = ["numbers"]
+# THEORY3 (FORM-BEFORE-IDEM, amended): the plain meet's remaining rules.
+ensures-plain-meet-predicate-first-as-ensures = ["readings"]
+plain-meet-sole-source-read-total = ["readings"]
+plain-meet-unstated-predicate-held = ["ml-meaning"]
+# HOOKFORM (the specification review's rulings ATTRFORM-2 and ATTR-UNREAD): hook read in its form, one row per reader class.
+hook-form-function-by-name = ["conventions"]
+hook-form-ctor-sym-by-name = ["conventions"]
+hook-form-name-by-name = ["conventions"]
+hook-form-sort-dv-by-name = ["conventions"]
+hook-form-cyc-sort-by-name = ["conventions"]
+hook-form-inert-unread = ["conventions"]
+hook-keyword-read = ["conventions"]
+hook-form-param-writer-by-name = ["conventions"]
+# THEORY4 (blind round 3, theory+match; the specification review's ruling ATTRFORM-2 extended to macro, macro-rec, alias-rec and alias'Kywd'; t12 on a bare equality).
+macro-alias-attr-by-name = ["conventions"]
+macro-alias-attr-alias-unread = ["conventions"]
+macro-alias-attr-inert-unread = ["conventions"]
+bare-equality-marks-withhold = ["conventions"]
+macro-alias-root-excluded = ["conventions"]
+# NUMERIC2 (B3N-F01; the specification review's ruling HOSTCLAIM, amended): no host value is asked where docs/FLOAT-CONTRACT.md states none.
+pow-integer-exponent-asked-of-host = ["hooks"]
+pow-integer-exponent-unit-power-dropped = ["hooks"]
+t247-zero-read-from-host = ["hooks"]
+# NUMERIC2 (B3STR-KDET-01, B3M-02; the specification review's ruling ATTR-UNREAD): an attribute no decided reading reads moves no answer.
+t823-nat-carried-writes-width = ["hooks"]
+t495-foreign-constant-unread = ["hooks"]
+t495-foreign-constant-function-read = ["hooks"]
+# VALID2 (blind round 3: B3DV-01 read-form criterion, B3DV-02 empty union, B3DV-03 scope signature kept per module).
+priority-off-form-t02-unit-unread = ["numbers"]
+normread-empty-union-kept = ["ml-meaning"]
+module-scope-signature-imports-unread = ["validity"]
+priority-off-form-one-operand-run-read = ["numbers"]
+# EVALCOST (review r19 blind round 3, EVAL-T2-1): arguments read once (cost rules).
+member-args-read-again = ["equations"]
+args-equal-read-again = ["equations"]
+# EVALCOST (review r19 blind round 3, EVAL-J-1): t396 named beside t836 where its apartness is used.
+t836-apart-convention-unnamed = ["conventions"]
+t836-apart-convention-always-named = ["conventions"]
+priority-off-form-dv-spelling-as-law = ["numbers"]
+# COLL2 (ledger (9) residue): a marked value lifted through a hooked or equation-read application (kk:t30-hooks-strict (1), pointwise application), and a left side's \ceil conjunct split on as a W3 predicate (kk:t234-lhs-and-pred (1)).
+marked-argument-unread-at-hook = ["hooks"]
+marked-argument-unread-at-equation = ["equations"]
+marked-argument-mark-dropped = ["ml-meaning"]
+ceil-premise-split-unread = ["readings"]
+# NUMERIC2 (B3STR-T2-01): the carrier and the literal decoder, read in halves and windows.
+literal-window-cut-inside-escape = ["hooks"]
+carrier-text-halves-reversed = ["hooks"]
+carrier-bytes-halves-reversed = ["hooks"]
+written-spelling-halves-reversed = ["hooks"]
+# COLL2 review (COLL2R-01, COLL2R-02): a marked value's existence is no fact (kk:t30-hooks-strict (1), kk:t746 (1)).
+drop-mark-existence-read = ["ml-meaning"]

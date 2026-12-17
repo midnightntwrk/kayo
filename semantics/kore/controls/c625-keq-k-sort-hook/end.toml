@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c625-keq-k-sort-hook (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C625-KEQ-K-SORT-HOOK"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): "the two hooks add no sentence" is a claim about the sort hooks, which the
+shaping leaves so; the added facts (go apart from c, c one-to-one, eqk's one value, SortS{}'s
+no-junk) are the text's own, and the derivation below, c56's, uses none. kseq, dotk and k, whose
+result sorts SortK{} and SortKItem{} carry sort hooks, are left unmarked and given no axiom
+(kompileShape's left, result-sort-hook, FORMRW-3: the hook fixes the sort's elements,
+kk:t405-hook-attribute D, and none of the three carries functional{}(), so none is given its
+functional axiom); their hand-written one-value axioms stay, and the derivation needs no more of them.
+The text: c56-h3-keq-true's, but for K's sorts: SortK{} declared with hook{}("K.K") and SortKItem{}
+with hook{}("K.KItem"), the sort hooks K's text writes on its sorts K and KItem (kast.md:27, 38). The
+rest is c56's: N and B by INT.Int's and BOOL.Bool's sort hooks, eqk declared with hook{}("KEQUAL.eq")
+at (K, K) : B, and the rewrite axiom go => c(eqk(kseq(k(\dv{N}("7")), dotk), kseq(k(\dv{N}("07")),
+dotk))).
+The sorts. kk:t405-hook-attribute [ruling.kore] (2)'s test reads SortK{} by its declared name,
+whole, whatever attributes the sort's declaration carries, hook{}("K.K") among them, and on SortK{}
+and SortKItem{} the two hooks add no sentence: no literal, no element, no law of K's sequences
+(kk:t453-k-kitem-sort-hooks [ruling.kore] (2), (3)). So eqk passes the test as at c56, and the theory
+is c56's.
+The value and the step are c56's: \dv{N}("7") and \dv{N}("07") are one element, the two sequences one
+element, eqk of them true, and go steps to c(true), which is final.
+The end: the finals pattern c(\dv{B}("true")), c56's. No unsettled entry bears.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortB{}}("true"))''']

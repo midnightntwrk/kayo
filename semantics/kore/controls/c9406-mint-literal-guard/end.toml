@@ -1,0 +1,26 @@
+module = "G"
+argument = '''
+K-DET, R14B-04 (with c9407). The text: constructors go, m and c of S with their one-value,
+no-confusion and no-junk axioms, as kompile writes them; p of MInt{8} to Bool, total and functional
+with its functional axiom and no equation, so no sentence states p(3p8): it is true in some models
+and false in others. Two rules: go guarded by p(3p8) = true steps to m at the default priority, and
+go steps to c at priority 200. Where p(3p8) is true the guarded rule applies, so go steps to m alone
+(kk:t02-step-successors, the numbers premise); elsewhere only the priority-200 rule does and go
+steps to c. m and c match no left side, so each is final where reached (kk:t06-final-configuration).
+The verdict rests on a fact no sentence decides, so the end is conditioned on it
+(kk:t423-unstated-fact-conditional-end (5)): c under not p(3p8) = true, and m under p(3p8) = true.
+The literals. "3p8" and "003P8" are MInt literals at SortM{SortEight}: an Int literal 3 (leading
+zeros read as intLit reads them, kk:t405-hook-attribute reason (11)), p in either case, the width 8
+(domains.md:2878-2891). SortEight's name writes no width, and the literals at it write 8
+(kk:t800-mint-kore-width (3a), (4): under every reading of its point). 3 is in range under both
+readings of kk:t427-mint-literal-width ((2): 0 <= 3 and 6 < 2^8), so both are the machine integer
+whose unsigned reading is 3, one element, under every reading.
+How the end is written. An end is compared as a set of elements, its printed form a function of the
+element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the element is
+decided). The element is decided, so the guard's literal, which the conditioned finals hold, is
+written in its one spelling, the unsigned reading, a lowercase p and the width: 3p8, in both texts
+of the pair.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblc{}(), \not{SortS{}}(\equals{SortB{}, SortS{}}(Lblp{}(\dv{SortM{SortEight{}}}("3p8")), \dv{SortB{}}("true"))))', '\and{SortS{}}(Lblm{}(), \equals{SortB{}, SortS{}}(Lblp{}(\dv{SortM{SortEight{}}}("3p8")), \dv{SortB{}}("true")))']

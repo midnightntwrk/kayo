@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10850-conjread-conjunction-premise (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): OWEDDIAG's probe g8-conj-prem. Judged
+# Inside (kayo kore boundary), so the end is owed.
+module = "C10850-CONJREAD-CONJUNCTION-PREMISE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S. Two sentences state f:
+\implies(\in(X0, a), \and(\equals(f(X0), b), \equals(f(b), a))) and \implies(\top, \equals(f(c), c)).
+The first sentence. \and denotes the intersection at every valuation and \implies(P, Q) denotes
+\or(\not(P), Q) (introduction-to-matching-logic.tex:680, 732-736), so the sentence denotes the whole
+carrier exactly where both \implies(\in(X0, a), \equals(f(X0), b)) and \implies(\in(X0, a),
+\equals(f(b), a)) do. \in(X0, a) holds exactly at X0 = a's element (a has one), so the sentence
+states f(a) = b and f(b) = a (tex:880-885), and nothing at any other valuation. It is no equation
+axiom of f: kk:t12-eq-priority-owise [ruling.kore] keys one on the written form \implies(P,
+\equals(f(..), Q)), and this sentence's conclusion is an \and. So it is a sentence of the theory as
+written (t12's 3rd bullet), with no number; f has no other equation axiom of an ordering number
+(the second sentence is f's equation at c only), so no restriction bears on it either way.
+No rewrite axiom: the start f(a) denotes b's element in every model, and the representative is the
+constructor term b (kk:t06-final-configuration). The end is {b}.
+OWEDDIAG (finding 3) measured kore.k's unsupported:eq-off-form here before CONJREAD: the sentence was read by
+no reader. CONJREAD reads each \equals conjunct under the premise as an equality.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

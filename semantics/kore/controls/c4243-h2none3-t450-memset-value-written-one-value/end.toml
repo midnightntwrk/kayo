@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c4243-h2none3-t450-memset-value-written-one-value
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane H2NONE3, c306-bytesslice-t450-memset-value's point with mset's
+# one-value sentence written and c holding the Bytes, as c4216-h2none-t202-pow-negative-written-one-value
+# does for pow); it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C4243-H2NONE3-T450-MEMSET-VALUE-WRITTEN-ONE-VALUE"
+argument = '''
+The text: B a sort hooked BYTES.Bytes, N one hooked INT.Int, E a plain sort with the one constructor
+bigEndianBytes; i2b declared total with hook{}("BYTES.int2bytes") and its one-value sentence; mset from
+B, N, N, N to B declared function{}() and hook{}("BYTES.memset"), and mset's one-value sentence written,
+\exists Val. Val = mset(K0, K1, K2, K3) at every argument; go and c(B) constructors, each one element,
+apart. go's one rewrite axiom is go => c(mset(i2b(2, 0, bigEndianBytes), 0, 1, 200)). No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+i2b(2, 0, bigEndianBytes) is the two bytes 0, 0 (Int2Bytes at length 2 of 0; its one value by its
+written sentence), written \dv{B}("\x00\x00"). Two things are said of mset of it at 0, 1 and 200. (1) The
+written one-value sentence: it is exactly one element of B (introduction-to-matching-logic.tex:960-964),
+existence basis (a) of the ruling of 2026-12-01 23:50. (2) The hook: K's text leaves memset at a
+value outside -128 to 127 open (kk:t450-memset-value-range, unsettled; 200 is outside); the text does not
+state the absence.
+The strict end. Under the reading that gives no value there, (1) contradicts it and the text has no
+model; under the others nothing states which Bytes it is, and the end is c of the application. The
+readings part the end, so the strict block is open on kk:t450-memset-value-range.
+The default end. The registry decides memset-value-range's letter, under which memset has no value at
+200. The [default_end] is the end under the registry's defaults (../SCHEMA.md 2.3), and the row is a
+flat reading (REACH: KCore's reading, checked by the reviewer against kk:t441-mint-division-by-zero,
+kk:t447-replaceat-memset-negative-start, kk:t296-total-silent-hook, c4111, c4247 and c4262,
+2026-12-05): t450 has no scope clause that limits its letter to texts silent about mset's one value,
+and kk:t296-total-silent-hook (5) limits t296 to points where no prose states a value, so it yields no
+other entry's decided reading. Under letter the application is the empty set (kk:t405-hook-attribute
+[ruling] (B)) and (1) makes it exactly one element of B; no subset of B's carrier is both
+(introduction-to-matching-logic.tex:704-713, 960-964), so under the default assignment the text has no
+model: kk:t836-written-facts-no-denotation's clause (c) in its hook form. t836, the entry that states the
+no model, is named alone; t450's reading is recorded among the defaults. kore.k reads it at rule
+t450-memset-value-letter (h2NoneDecided) and rule t836-decided-no-value-written-no-model.
+What this control kills. t450-decided-no-value-unsorted-taken: the decided no value read as the
+unsorted one, the application empty with the clash unread, go's rule applied with no successor (the
+decided default applied-blocks), {}, not the no model.
+'''
+
+[[end]]
+open = ["kk:t450-memset-value-range"]
+
+[default_end]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+defaults = { memset-value-range = "letter" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

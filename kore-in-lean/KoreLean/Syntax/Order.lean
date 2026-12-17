@@ -1,0 +1,185 @@
+import KoreLean.Syntax
+
+/-! SCHEMA §2.3. Structural order shared by collection writers and end comparison. -/
+namespace KoreLean.PatternOrder
+
+/- Keys are prefix encodings. Zero terminates variable-length fields, so
+   shorter lists precede their proper extensions. -/
+abbrev Key := List (Nat × String)
+private def sortKey : KSort → Key :=
+  KSort.fold (fun x => [(1,x)]) (fun x ks => (2,x) :: ks.flatten ++ [(0,"")])
+
+private def varKey (v : Var) : Key := (if v.isSet then 2 else 1,v.name) :: sortKey v.ty
+
+private def keyStep (p : Pat) (ks : List Key) : Key :=
+  let fields : Key := match p with
+    | .lit t => [(1,t)]
+    | .var v => (2,"") :: varKey v
+    | .app h _ => (3,h.name) :: h.sorts.flatMap sortKey ++ [(0,"")]
+    | .top s => (4,"") :: sortKey s
+    | .bot s => (5,"") :: sortKey s
+    | .bin op s .. =>
+      let n := match op with
+        | .conj => 6 | .disj => 7 | .imp => 10 | .iff => 11 | .rewrites => 12
+      (n,"") :: sortKey s
+    | .un op s _ => (if op == .neg then 8 else 9,"") :: sortKey s
+    | .bind op s v _ =>
+      let n := match op with
+        | .ex => 13 | .all => 14 | .mu => 15 | .nu => 16
+      (n,"") :: sortKey s ++ varKey v
+    | .test op a s _ => (if op == .ceil then 17 else 18,"") :: sortKey a ++ sortKey s
+    | .cmp op a s .. => (if op == .eq then 19 else 20,"") :: sortKey a ++ sortKey s
+    | .dv s t => (21,"") :: sortKey s ++ [(1,t)]
+  fields ++ ks.flatten ++ [(0,"")]
+
+def key : Pat → Key := Pat.fold keyStep
+
+def before (a b : Key) : Bool :=
+  a.lex b fun x y => x.1 < y.1 || (x.1 == y.1 && x.2 < y.2)
+
+private theorem sort_var (n : String) : sortKey (.var n) = [(1,n)] := rfl
+
+private theorem sort_app (n : String) (ss : List KSort) :
+    sortKey (.app n ss) = (2,n) :: ss.flatMap sortKey ++ [(0,"")] := by
+  unfold sortKey
+  rw [KSort.fold]
+  congr 2
+  induction ss <;> simp_all [KSort.foldList]
+
+mutual
+  private theorem sort_prefix (s t : KSort) (xs ys : Key) :
+      sortKey s ++ xs = sortKey t ++ ys ↔ s = t ∧ xs = ys := by
+    cases s with
+    | var => cases t <;> simp [sort_app,sort_var]
+    | app n ss =>
+      have ih := sorts_prefix ss
+      cases t <;> simp [sort_app,sort_var,ih,and_assoc]
+
+  private theorem sorts_prefix (ss ts : List KSort) (xs ys : Key) :
+      ss.flatMap sortKey ++ (0,"") :: xs = ts.flatMap sortKey ++ (0,"") :: ys ↔
+        ss = ts ∧ xs = ys := by
+    cases ss with
+    | nil =>
+      cases ts with
+      | nil => simp
+      | cons t ts => cases t <;> simp [sort_app,sort_var]
+    | cons s ss =>
+      have ih := sort_prefix s
+      have rest := sorts_prefix ss
+      cases ts with
+      | nil => cases s <;> simp [sort_app,sort_var]
+      | cons => simp [ih,rest,and_assoc]
+end
+
+private theorem var_prefix (v w : Var) (xs ys : Key) :
+    varKey v ++ xs = varKey w ++ ys ↔ v = w ∧ xs = ys := by
+  obtain ⟨n,s,b⟩ := v
+  obtain ⟨m,t,c⟩ := w
+  cases b <;> cases c <;> simp [varKey,sort_prefix,and_assoc]
+
+private theorem keys (ps : List Pat) :
+    (Pat.foldList keyStep ps).flatten = ps.flatMap key := by
+  induction ps <;> simp_all [Pat.foldList,key]
+
+private theorem key_ne_end (p : Pat) (xs ys : Key) : key p ++ xs ≠ (0,"") :: ys := by
+  cases p <;> simp [key,Pat.fold,keyStep] <;> grind [cases Binary, cases Unary, cases Binder, cases TestOp, cases CompareOp]
+
+set_option maxHeartbeats 1200000 in
+private theorem key_prefix (p q : Pat) (xs ys : Key) :
+    key p ++ xs = key q ++ ys ↔ p = q ∧ xs = ys := by
+  induction p using Pat.rec (motive_2 := fun ps => ∀ qs : List Pat, ∀ xs ys : Key,
+      ps.flatMap key ++ (0,"") :: xs = qs.flatMap key ++ (0,"") :: ys ↔ ps = qs ∧ xs = ys)
+      generalizing q xs ys with
+  | nil =>
+    rename_i qs xs ys
+    cases qs <;> simp [Ne.symm (key_ne_end _ _ _)]
+  | cons p ps ih rest =>
+    rename_i qs xs ys
+    cases qs <;> simp [key_ne_end,ih,rest,and_assoc]
+  | _ =>
+    cases q
+    all_goals simp only [key,Pat.fold,keyStep,List.flatten_cons,List.flatten_nil,List.append_nil,
+      keys,List.append_assoc,List.cons_append,List.nil_append,List.cons.injEq,Prod.mk.injEq]
+    all_goals simp_all [key,sort_prefix,sorts_prefix,var_prefix,and_assoc]
+    all_goals grind [cases Binary, cases Unary, cases Binder, cases TestOp, cases CompareOp, Head]
+
+theorem key_injective {p q : Pat} (h : key p = key q) : p = q :=
+  ((key_prefix p q [] []).mp (by rw [h])).1
+
+/-- Disjoint name spaces for free names and (unary) de Bruijn indices. -/
+def indexVar (env : List Var) (x : Var) : Var :=
+  let name := match env.idxOf? x with
+    | some i => String.ofList ('#' :: List.replicate i '|')
+    | none => String.ofList ('$' :: x.name.toList)
+  {x with name}
+
+mutual
+  def indexed (env : List Var) : Pat → Pat
+    | .var x => .var (indexVar env x)
+    | .app h ps => .app h (indexedArgs env ps)
+    | .un op s p => .un op s (indexed env p)
+    | .bin op s p q => .bin op s (indexed env p) (indexed env q)
+    | .bind op s x p => .bind op s {x with name := ""} (indexed (x :: env) p)
+    | .test op u s p => .test op u s (indexed env p)
+    | .cmp op u s p q => .cmp op u s (indexed env p) (indexed env q)
+    | p => p
+
+  def indexedArgs (env : List Var) : List Pat → List Pat
+    | [] => []
+    | p :: ps => indexed env p :: indexedArgs env ps
+end
+
+theorem indexedArgs_map (env : List Var) (ps : List Pat) :
+    indexedArgs env ps = ps.map (indexed env) := by
+  induction ps <;> simp_all [indexedArgs]
+
+def alphaKey (env : List Var) (p : Pat) := key (indexed env p)
+
+def orderKeyIn (env : List Var) (p : Pat) := (alphaKey env p, key p)
+
+def orderKey := orderKeyIn []
+
+theorem orderKey_injective {p q : Pat} (h : orderKey p = orderKey q) : p = q :=
+  key_injective (congrArg Prod.snd h)
+
+attribute [local instance] lexOrd
+
+def leIn (env : List Var) (p q : Pat) : Bool :=
+  (compare (orderKeyIn env p) (orderKeyIn env q)).isLE
+
+def le := leIn []
+
+private theorem sorted (env : List Var) (xs : List Pat) :
+    (xs.mergeSort (leIn env)).Pairwise (fun a b => leIn env a b = true) :=
+  List.pairwise_mergeSort (le := leIn env)
+    (fun _ _ _ => Std.TransOrd.isLE_trans) (by
+      intro p q
+      unfold leIn
+      rw [← Std.OrientedCmp.isGE_eq_isLE (a := orderKeyIn env p)]
+      cases compare (orderKeyIn env p) (orderKeyIn env q) <;> rfl) xs
+
+theorem sort_perm {ps qs : List Pat} (perm : ps.Perm qs) :
+    ps.mergeSort le = qs.mergeSort le :=
+  List.Perm.eq_of_pairwise (fun _ _ _ _ h k =>
+    orderKey_injective (Std.LawfulEqOrd.eq_of_compare (Std.OrientedCmp.isLE_antisymm h k)))
+    (sorted [] ps) (sorted [] qs) (((List.mergeSort_perm _ _).trans perm).trans (List.mergeSort_perm _ _).symm)
+
+theorem sorted_indexed (env : List Var) (ps : List Pat) :
+    ((ps.mergeSort (leIn env)).map (indexed env)).Pairwise
+      (fun a b => (compare (key a) (key b)).isLE = true) := by
+  apply List.pairwise_map.mpr
+  refine (sorted env ps).imp ?_
+  intro a b h
+  change ((compare (key (indexed env a)) (key (indexed env b))).then
+    (compare (key a) (key b))).isLE = true at h
+  cases e : compare (key (indexed env a)) (key (indexed env b)) <;> simp [e] at *
+
+theorem sort_indexed {env env' : List Var} {ps qs : List Pat}
+    (h : ps.map (indexed env) = qs.map (indexed env')) :
+    (ps.mergeSort (leIn env)).map (indexed env) = (qs.mergeSort (leIn env')).map (indexed env') := by
+  apply List.Perm.eq_of_pairwise (fun _ _ _ _ h k =>
+    key_injective (Std.LawfulEqOrd.eq_of_compare (Std.OrientedCmp.isLE_antisymm h k)))
+    (sorted_indexed env ps) (sorted_indexed env' qs)
+  exact ((List.mergeSort_perm _ _).map _).trans (h ▸ ((List.mergeSort_perm _ _).map _).symm)
+
+end KoreLean.PatternOrder

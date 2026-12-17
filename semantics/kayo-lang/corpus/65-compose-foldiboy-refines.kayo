@@ -1,0 +1,145 @@
+// 65: Stateful multi-machine `compose` (Foldiboy hardware architecture) with:
+// - sub-machines directly inside `tapes { ..GbDevices }`
+// - multi-round lexical `cpu.step_instr() handle { WaitingMem { addr } => ... }`
+//   (2-byte instruction fetches opcode then operand via two rounds of `WaitingMem`)
+// - `compose ZkBatchedGb refines HardwareGb via proj_gb` with genuinely distinct
+//   `override step cycle()` (2 instructions per batched step) + `remove step debug_poke;`.
+
+machine Sm83 {
+    tapes {
+        pc: U16,
+        a: U8,
+        pending_op: U8,
+    }
+    states { Running, WaitingOp { addr: U16 }, WaitingImm { addr: U16 } }
+
+    // Round 1: request opcode byte at `pc`
+    rule begin_instr() : Running -> WaitingOp { addr: p } {
+        pc: p,
+    }
+
+    // Round 2: receive opcode; advance `pc` and request immediate operand byte
+    rule recv_op(op: U8) : WaitingOp { .. } -> WaitingImm { addr: p + 1 } {
+        pc: p => p + 1,
+        pending_op: _ => op,
+    }
+
+    // Round 3: receive immediate operand; apply op (1 = ADD imm, 2 = SUB imm) and return to Running
+    rule recv_imm(imm: U8) : WaitingImm { .. } -> Running {
+        pc: p => p + 1,
+        a: av => if op == 1 { U8::wrapping_add(av, imm) } else { U8::wrapping_sub(av, imm) },
+        pending_op: op,
+    }
+}
+
+machine Bus {
+    tapes {
+        rom: List<U8>,
+    }
+
+    rule read(addr: U16) -> U8 {
+        rom: r,
+    } where {
+        List::get_or(r, U16::to_u64(addr), 0)
+    }
+}
+
+machine Timer {
+    tapes {
+        div: U64,
+    }
+
+    rule tick(tcycles: U64) {
+        div: d => d + tcycles,
+    }
+}
+
+tapes GbDevices {
+    cpu: Sm83,
+    bus: Bus,
+    timer: Timer,
+}
+
+compose HardwareGb {
+    tapes {
+        ..GbDevices,
+        cycles: U64,
+    }
+
+    step cycle() {
+        cpu.begin_instr() handle {
+            WaitingOp { addr } => {
+                let op = bus.read(addr);
+                cpu.recv_op(op);
+            },
+            WaitingImm { addr } => {
+                let imm = bus.read(addr);
+                cpu.recv_imm(imm);
+            },
+        };
+        timer.tick(8);
+        cycles = cycles + 8;
+    }
+
+    step debug_poke() {
+        timer.tick(1);
+    }
+}
+
+fn proj_gb(x: U64) -> U64 { x }
+
+compose ZkBatchedGb refines HardwareGb via proj_gb {
+    remove step debug_poke;
+
+    // Genuinely distinct batched override: executes 2 instructions per zkVM step!
+    override step cycle() {
+        cpu.begin_instr() handle {
+            WaitingOp { addr } => {
+                let op = bus.read(addr);
+                cpu.recv_op(op);
+            },
+            WaitingImm { addr } => {
+                let imm = bus.read(addr);
+                cpu.recv_imm(imm);
+            },
+        };
+        cpu.begin_instr() handle {
+            WaitingOp { addr } => {
+                let op = bus.read(addr);
+                cpu.recv_op(op);
+            },
+            WaitingImm { addr } => {
+                let imm = bus.read(addr);
+                cpu.recv_imm(imm);
+            },
+        };
+        timer.tick(16);
+        cycles = cycles + 16;
+    }
+}
+
+test compose_foldiboy_refines {
+    // 2-byte instructions: [1, 30] (ADD 30), [1, 20] (ADD 20), [2, 8] (SUB 8), [1, 5] (ADD 5) -> 47
+    let rom_bytes = [1, 30, 1, 20, 2, 8, 1, 5];
+    let hw = HardwareGb::init({
+        cpu: Sm83::init({ pc: 0, a: 0, pending_op: 0 }),
+        bus: Bus::init({ rom: rom_bytes }),
+        timer: Timer::init({ div: 0 }),
+        cycles: 0,
+    }).cycle().cycle().cycle().cycle().debug_poke();
+
+    // ZkBatchedGb needs only 2 batched steps to execute the exact same 4 instructions!
+    let zk = ZkBatchedGb::init({
+        cpu: Sm83::init({ pc: 0, a: 0, pending_op: 0 }),
+        bus: Bus::init({ rom: rom_bytes }),
+        timer: Timer::init({ div: 0 }),
+        cycles: 0,
+    }).cycle().cycle();
+
+    let same_a = hw.last.tapes.cpu.a == zk.last.tapes.cpu.a;
+    let same_cycles = hw.last.tapes.cycles == zk.last.tapes.cycles;
+    (
+        (same_a, same_cycles),
+        ((hw.last.tapes.cpu.a, hw.last.tapes.timer.div), (zk.last.tapes.cycles, zk.last.tapes.timer.div)),
+    )
+}

@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c11467-attr-form-constructor-payload-kept (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM: constructor read by its head's name, its payload ignored, at the K224
+# kept-attribute readers; the ruling of 2026-12-15); it has no catalogue entry.
+module = "C11467-ATTR-FORM-CONSTRUCTOR-PAYLOAD-KEPT"
+argument = '''
+The text is native/controls/c6299-k224g-ctor-nojunk-partial-collapse-over-make's with c carrying
+constructor{}("x") (:9); every other sentence and the start go are the same. N with INT.Int's sort hook,
+L with LIST.List's, el (LIST.element, functional and total) and mk (LIST.make, function, not total); k,
+c, go and d with no attribute in a declared form; a at T with constructor{}(); one-value sentences of k,
+el, c, a, go and d; go apart from every d-term; one rewrite axiom go => d(c(mk(0, k(0)))).
+The attribute. kk:t396-ctor-attribute-alone keys its sentences on constructor{}(). constructor{}("x") is an
+attribute no entry gives a meaning (kk:t811-function-attribute-arguments (5)), so by the ruling of
+2026-12-15 it states nothing: c carries no constructor attribute, and the text means what c6299's means.
+The end is then c6299's, by its argument: mk(0, k(0)) is the empty list w, one element of L in every
+model (kk:t356-list-off-range [ruling.kore] (1), kk:t405-hook-attribute [ruling.kore] (2)); c(w) is one
+element of T (c's one-value sentence). Under t396's default constructors-unless-equated a's constructor{}()
+states no junk at T: every element of T is built by a generator of T, and a is the one generator (c
+carries no constructor{}() and is in no overload family; T has no injection and no domain value). So
+T = {a}, c(w) = a in every model, and go's rule gives d(a), final since go is apart from every d-term.
+The default end is {d(a)}. A reading that states no junk at T leaves models where c(w) is apart from a
+and the end holds the empty list, which no term writes: the strict end is open on t396. A model of the
+default: KItem the free terms k(n), T = {a} with c constant a, U = {go, d(a)}, L the finite sequences
+over KItem.
+What this control kills.
+  - Mutation attr-form-ctor-by-name (constructor, functional, total and injective read by their head's
+    name in any form): constructor{}("x") is taken for c's constructor, every symbol of T is keptFree and
+    carries the attribute, the attribute is set aside (rule [k224g-kept-ctor-whole]), and the mutant
+    answers unwritable(SortL{}, kk:t356-list-off-range (1)) as at c6319, a value of L no model of the
+    default has (OBLIGATIONS.md T3): killed by value.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['''Lbld{}(Lbla{}())''']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

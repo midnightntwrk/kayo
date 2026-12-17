@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12430-attr-form-element-sort-parameter-beside-declared
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ruling ATTRFORM-2 of 2026-12-15); it has no catalogue
+# entry.
+module = "C12430-ATTR-FORM-ELEMENT-SORT-PARAMETER-BESIDE-DECLARED"
+argument = '''
+The text is native/controls/c8519-burneq-list-empty-input's, with its module renamed and the list sort L
+carrying element{SortL{}}(Lblel{}()) beside its element{}(Lblel{}()); every other sentence and the start
+go are the same.
+The attribute. element with a sort parameter is a form other than element{}(E{}()) (the ruling
+ATTRFORM-2), which states nothing: the text states c8519's theory, and the end is c8519's, by its
+argument, as native/controls/c12429-attr-form-element-payload-beside-declared argues it.
+What this control kills. Mutation attr-form-element-by-name, as at c12429: a ticket where c8519 answers []
+(determinacy).
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = []
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

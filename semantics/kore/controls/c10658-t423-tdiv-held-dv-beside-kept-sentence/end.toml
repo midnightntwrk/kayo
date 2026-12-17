@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10658-t423-tdiv-held-dv-beside-kept-sentence
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# The HOOKSENT ruling's probe k1 (<review-probe>), an Inside text where
+# main answered unsupported:hook-eq; a control since that ruling (2026-12-14): (a) a kept or unread
+# hook sentence never blocks a hook's result, and (b) an undetermined end shows its pair of models
+# satisfies every sentence of the text, the kept one included.
+module = "C10658-T423-TDIV-HELD-DV-BESIDE-KEPT-SENTENCE"
+argument = '''
+The text. N hooked INT.Int; quot hooked INT.tdiv at (N, N) : N with function{}(); times hooked INT.mul
+with function{}(), total{}() and functional{}(); constructors go and c : N -> S with their one-value,
+no-confusion and no-junk axioms; the rewrite axiom go => c(quot(\dv{SortN{}}("7.0"), 2)); and the one
+other sentence \implies(\top, \equals(quot(times(X, 2), 2), X)), X of N.
+The sentence. times(X, 2) is 2X and quot its t-division by 2 (kk:t31-int-division: one value at every
+dividend when the divisor is nonzero), which is X exactly, at every integer X: the sentence is true and
+adds nothing to the hooks (kk:t193-hook-eq-user). kore.k keeps it (no grid or witness decides it
+true). It does not write the \dv "7.0".
+The held \dv. "7.0" is no literal of Int (kk:t405-hook-attribute (11)-(13)), so D = \dv{SortN{}}("7.0")
+is a pattern no sentence of the text constrains: it occurs in none of them and in no left side.
+The pair (kk:t423-unstated-fact-conditional-end (7)). Take any model M of the text and set D to the two
+integers 0 and 2; no sentence mentions D, so every sentence, the kept one included, still holds. quot is
+t-division at every integer and the divisor 2 (t31), so c(quot(D, 2)) denotes {c(0), c(1)}, two apart
+elements (c's no-confusion). The step from go may take either one (kk:t02-step-successors [ruling.kore]
+(3)): M1 takes c(0) alone and M2 c(1) alone. Both are final (no left side meets a c-term), so the finals
+are {c(0)} and {c(1)} in two models alike in every symbol, and no finals list, conditioned or not,
+denotes both (t423 (7); ../SCHEMA.md 2.3, the undetermined row). A model exists (D = {0}).
+The end is undetermined.
+What it tells. A reader that stops quot's value where a sentence it keeps applies quot answers
+unsupported:hook-eq here, as main did before HOOKSENT. The pair rests on D occurring in no sentence,
+the kept one included (heldFree's stated half, kore-step.k section 5a test (3)); where a kept sentence
+of quot names D (quot(7.0, 2) = 3) it pins quot(D, 2) and the end is the finals c(3), not undetermined.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

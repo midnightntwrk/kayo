@@ -1,0 +1,19 @@
+module = "MAIN"
+argument = '''
+K-DET, PL-01 (b) of the pre-land review r14 (with c9427). The start is k(Infinityp1x8).
+The text has no rewrite axiom, so every element of the start is final (kk:t02-step-successors,
+kk:t06-final-configuration) whatever k's count: the finals denote the start.
+The literals. Infinityp1x8 and +InfinityP1X8 are tokens Infinity of p1x8 (an optional sign before
+Infinity, no sign and + one sign; p and x in either case, domains.md:1484-1490, 1496), a format like
+any other (kk:t141-float-thin-formats, settled, (2)). Under kk:t144-float-comparisons's decided ends
+(registry row float-infinity-token-order) a token names, by its sign and its suffix's format, the
+value above every other of that format: one value per sign and format, so the two spellings are one
+element. kore.k computes no datum at a field of 1, and none is needed.
+How the end is written. An end is compared as a set of elements, so its printed form is a function
+of the element each \dv denotes (the ruling of 2026-12-10; the ruling on PL-01 of the pre-land
+review r14, 2026-12-14). The element is decided, so it has one spelling, the one kore.k writes a
+token in at a format it computes: the sign where negative, Infinity, then pNxM, Infinityp1x8.
+'''
+
+[[end]]
+finals = ['Lblk{}(\dv{SortF{}}("Infinityp1x8"))']

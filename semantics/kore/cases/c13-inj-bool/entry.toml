@@ -1,0 +1,124 @@
+id = "c13-inj-bool"
+kind = "case"
+family = "sorts"
+subject = "A function of sort Val whose result, an Int, is placed at sort Exp (composed injections); an undefined function result under an injection; Bool literals in left sides; an injected Bool against a pattern of sort Bool and an injected Int against it; a selected #if branch."
+rests_on = ["kk:t02-step-successors", "kk:t06-final-configuration", "kk:t10-fn-innermost", "kk:t11-eq-applies", "kk:t16-match-inj", "kk:t244-eq-many-valued-no-functional", "kk:t30-hooks-strict", "kk:t31-int-division", "kk:t32-keq-ite", "kk:t397-functional-attribute-alone", "kk:t399-inj-coherence-convention", "kk:t400-ctor-functional", "kk:t401-inj-ctor-distinct", "kk:t405-hook-attribute", "kk:t439-kompiled-start"]
+
+[text]
+files = ["def.k", "pgm"]
+kompile = "accepts"
+frontend = "differs"
+frontend_difference = "The manual gives go(0) no successor by the rule go(I) => out(d(I)) and the three others of its priority (user_manual.md:1166-1173); the axiom kompile writes for that rule has out(d(I)) in its right side (kore.txt:138), and d(0) denotes nothing (10 /Int 0 and 10 %Int 0 by the convention of kk:t405-hook-attribute [ruling.kore] (2) with kk:t31-int-division (3)), so read alone as a rewrite axiom it is false in every model where go(0) in the k cell is an element: as written the text has no model holding go(0), rather than one where go(0) has the three successors of the other rules. The result restriction of kk:t02-step-successors's [ruling.kore] (3) keeps go(0) a configuration with no successor by that rule, and the three others, of the same number, are not guarded by it ([ruling.kore])."
+
+[ruling]
+status = "settled"
+finals = ["out(0)", "false", "true"]
+reason = """
+(1) The four rules for go have priority 50 and none has a requires (user_manual.md:1748-1749): at go(0) each whose result has a value gives a successor, and a rule whose result has none gives none (kk:t02-step-successors; user_manual.md:1166-1173).
+(2) w(0) = 0, the Int 0 injected into Val (kk:t11-eq-applies), and out takes an Exp: out(w(0)) is out applied to the injection into Exp of 0 injected into Val, which is 0 injected into Exp (kk:t16-match-inj; prelude.kore:50-51). The rule out(B:Bool) => flag(B) does not match it: B:Bool matches a Bool injected into Exp, and 0 is an Int, Int not being Bool or below it (kk:t16-match-inj). So out(0) is final (kk:t06-final-configuration).
+(3) d(0) = (10 /Int 0) +Int (10 %Int 0): division by zero has no value (domains.md:1233-1234; kk:t31-int-division), and so neither has +Int of it (kk:t30-hooks-strict) nor out(d(0)) (kk:t10-fn-innermost). That rule gives go(0) no successor; the others of its priority are tried all the same, being of one number.
+(4) 0 >Int 0 is false and 0 ==Int 0 true (domains.md:1324-1325): go(0) steps to sel(false) and to sel(true). sel(false) matches only the rule sel(false) => false, the boolean values being two (domains.md:1084), and steps to false, which no rule's left side matches. sel(true) steps to #if true #then true #else false #fi, which is true (kk:t32-keq-ite; domains.md:2314-2316), and no rule's left side matches true.
+(5) So go(0) has the three successors out(0), false and true, each final, and the final configurations are those three: no flag(_) is reached, (2) excluding the rule for out at out(0)."""
+
+[[ruling.basis]]
+source = "prelude"
+locator = "k-distribution/include/kframework/kore/prelude.kore:50-51 (K 7.1.337)"
+quote = "symbol inj{From, To}(From) : To [sortInjection{}()] axiom {S1, S2, S3, R} \\equals{S3, R}(inj{S2, S3}(inj{S1, S2}(T:S1)), inj{S1, S3}(T:S1)) [simplification{}()]"
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1166-1173 (K 7.1.337)"
+quote = "Overall, the transition represented by such a rule is from a state `LHS #And REQ` ending in a state `RHS #And ENS`. ... Build the new term `alpha(RHS #And ENS)`, and check if it's satisfiable."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1748-1749 (K 7.1.337)"
+quote = "There is one more rule by which priorities are assigned: a rule with no attributes indicating its priority is assigned the priority 50."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1233-1234 (K 7.1.337)"
+quote = "Compute the quotient `/Int` or modulus `%Int` of two integers using t-division, which rounds towards zero. Division by zero is `#False`."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1324-1325 (K 7.1.337)"
+quote = "You can compute whether two integers are less than or equal to, less than, greater than or equal to, greater than, equal, or unequal to another integer."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1084 (K 7.1.337)"
+quote = "The boolean values are `true` and `false`."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:2314-2316 (K 7.1.337)"
+quote = "`#if #then #else #fi` - polymorphic conditional function. If the first argument evaluates to `true`, the second argument is returned. Otherwise, the third argument is returned."
+
+[ruling.kore]
+statement = '''Each rule for go is one rewrite axiom (kore.txt:132-193). The right side of the one for out(d(I)) holds d(I) (kore.txt:138), and d's equation gives d(0) = (10 /Int 0) +Int (10 %Int 0) (kore.txt:209), which denotes nothing, so that instance of the axiom holds only where its left side has no element; go is a constructor with a functional axiom (kore.txt:94). The written sentences have no model in which go(0) in the k cell is an element, while the manual's transition gives go(0) the three successors out(0), false and true. That is the axioms read alone. The theory holds them under the conventions of kk:t02-step-successors [ruling.kore]: by its (3), the result restriction, the axiom for out(d(I)) is guarded by \ceil of its right side, which at I = 0 holds no element, so that instance asks nothing of go(0), which stays a configuration, with no successor from that rule; by its (1) none of the four axioms for go is guarded by another, all being of the number 50. The no-model point is the unrestricted axiom's, recorded as frontend_difference.
+The written axioms. The subsort axioms state Exp and Val below KItem, Int and Bool below Val, and Val below Exp (kore.txt:26-34); the kompiled definition adds Int and Bool below KItem and writes no sort below Int or Bool. Each subsort axiom gives its injection one element at each argument. go, out, sel and flag (each to Exp) are constructors with their written functional and no-confusion axioms (kore.txt:82-122). d (Int to Int) and w (Int to Val) are declared function{}() alone (kore.txt:6, 24); d's equation is above, and w's states w(X0) = inj{SortInt{}, SortVal{}}(I) for X0 in I (kore.txt:376-391). _==Int_, _>Int_, _/Int_, _%Int_, _+Int_ and ite are hooked symbols of the kompiled definition (ite with hook{}("KEQUAL.ite"), definition.kore:179 of the case's kompiled text), whose values at integers and Bool values are K's text's by kk:t405-hook-attribute (A) (domains.md:1324-1325, 2314-2316; kk:t32-keq-ite), with no value at a zero divisor by its (B) (kk:t31-int-division (3)); true and false are two distinct elements by its (D). The seven rules are rewrite axioms at SortGeneratedTopCell{}, each carrying the counter cell _DotVar0 through, with no priority mark and \top: R1 from go(I) to out(inj{SortInt{}, SortExp{}}(d(I))) (kore.txt:132-139), R2 from go(I) to out(inj{SortVal{}, SortExp{}}(w(I))) (kore.txt:141-148), R3 from go(I) to sel(I ==Int 0) (kore.txt:150-157), R4 from go(I) to sel(I >Int 0) (kore.txt:159-166), R5 from out(inj{SortBool{}, SortExp{}}(B)) to flag(B) (kore.txt:168-175), R6 from sel(\and(false, _Gen0)) to the item inj{SortBool{}, SortKItem{}}(_Gen0) (kore.txt:177-184), R7 from sel(true) to the item inj{SortBool{}, SortKItem{}}(ite(true, true, false)) (kore.txt:186-193). Every left side's item is inj{SortExp{}, SortKItem{}} of a go, out or sel term, and every left side's k-cell sequence has the tail dotk (kore.txt:135, 144, 153, 162, 171, 180, 189).
+The injections. Under kk:t399-inj-coherence-convention [ruling] (3) the injections along the closure of the written subsort pairs compose and are injective: inj{SortVal{}, SortExp{}}(inj{SortInt{}, SortVal{}}(x)) and inj{SortInt{}, SortExp{}}(x) are one element (chain Int < Val < Exp), and so are inj{SortExp{}, SortKItem{}}(inj{SortBool{}, SortExp{}}(b)) and inj{SortBool{}, SortKItem{}}(b) (chain Bool < Exp < KItem, Bool < Exp being in the closure through Val). By kk:t401-inj-ctor-distinct [ruling] (1) an injected element of Exp is apart from every element go, out or sel builds: each passes its scope test ([ruling.kore] (4)), declared by a symbol sentence of result sort Exp with constructor{}(), functional{}() and injective{}() only (kore.txt:10, 16, 22), the text carrying no symbol-overload{}() attribute. By its [ruling] (2) inj{SortInt{}, SortExp{}}(x) and inj{SortBool{}, SortExp{}}(b) are different elements, no sort being below or equal to both Int and Bool.
+The run, under the closure (2) of kk:t02-step-successors [ruling.kore]. Which left side holds a state, every left side's item being at Exp: the cells' written no-confusion axioms (in the kompiled definition; an empty module's text holds them too, so kore.txt leaves them out), project:Exp's one equation (kore.txt:340-355) and the bound of function{}() (kore.txt:18; kk:t244-eq-many-valued-no-functional) make the two Exp items share an element, which the constructors' written axioms, the injections' coherence and injectivity, t401's apartness and t405 (D) then decide.
+- The start's item is inj{SortExp{}, SortKItem{}}(go(0)) (initKCell's equation projects $PGM at Exp, kore.txt:227; pgm.kore). R1-R4 hold it at I = 0 (kore.txt:96). R5 does not (go against out, kore.txt:98), nor R6 and R7 (go against sel, kore.txt:100). R1's right side has no value at I = 0, whatever kseq and dotk denote, out, the injection, kseq and the cells applied to an argument with no value having none; so R1 gives no successor, and none of the four is guarded by another, all of number 50. R2's right side is P1, whose item is inj{SortExp{}, SortKItem{}}(out(inj{SortVal{}, SortExp{}}(inj{SortInt{}, SortVal{}}(0)))) by w's equation, that is out(inj{SortInt{}, SortExp{}}(0)) by coherence; R3's is Q1, whose item holds sel(true), 0 ==Int 0 being true; R4's is Q2, whose item holds sel(false), 0 >Int 0 being false (t405 (A)).
+- At P1 no left side holds it. R1-R4: out against go (kore.txt:98). R6, R7: out against sel (kore.txt:118). R5: by out's no-confusion with itself (kore.txt:116) an element of both lies in out of an element of both inj{SortInt{}, SortExp{}}(0) and inj{SortBool{}, SortExp{}}(b), and there is none (t401 [ruling] (2)). P1 has no successor (kk:t06-final-configuration).
+- At Q1, R7 holds it. R6 does not: sel's no-confusion with itself (kore.txt:122) leaves sel of an element of both true and false, and they are distinct (t405 (D)). R1-R5 do not (kore.txt:100, 118). The successor T holds the item inj{SortBool{}, SortKItem{}}(true), ite(true, true, false) being true (t405 (A); domains.md:2314-2316).
+- At Q2, R6 holds it at _Gen0 = false; R7 does not (kore.txt:122; t405 (D)); R1-R5 do not. The successor F holds the item inj{SortBool{}, SortKItem{}}(false).
+- At T and F. By coherence the item is inj{SortExp{}, SortKItem{}}(inj{SortBool{}, SortExp{}}(b)), so project:Exp's equation reads it, and inj{SortBool{}, SortExp{}}(b) is no go, out or sel term (t401 [ruling] (1)): no left side holds them, and they have no successor.
+- Each successor keeps its predecessor's counter cell, and the closure gives each state no successor outside those named.
+- The ruled errata are out of the theory by their form, wherever the text holds one (kk:t35-set-concat-overlap's idem axiom of the library Set, which every kompiled text holds; kk:t100-ctor-unit).
+The start (kk:t439-kompiled-start). t439 states the start as the constructor pattern <generatedTop>(<k>(kseq(inj{SortExp{}, SortKItem{}}(go(0)), dotk)), C), under each of its readings and of kk:t440-hookless-token-dv's, with its counter C its one open point (t439 [ruling.kore] (4), (5)): <generatedCounter>(0) under initializer-value, the second argument of initGeneratedTopCell's equation, initGeneratedCounterCell(), whose one equation states it (both equations in every kompiled text, so kore.txt leaves them out); every counter, C quantified, under counter-unstated. initGeneratedTopCell's application at the map from $PGM to the program is a second name for the start only where the key at which initKCell looks $PGM up denotes an element (t439 [ruling.kore] (3), (4)); the start does not rest on it, so t440 does not bear. The rewrite axioms carry the counter cell through unchanged.
+What the end turns on. P1, Q1, Q2, T and F hold sequences the start does not hold. kseq and dotk carry constructor{}(), functional{}() and injective{}(), and no sentence of the text states their values (kk:t104-kseq-attributes, its note; kk:t397-functional-attribute-alone [ruling.kore] (1), reason (6)).
+- Under kk:t397-functional-attribute-alone's reading functional-axiom each sequence is one element, and so is each configuration above. The start steps to P1, Q1 and Q2, Q1 to T and Q2 to F, and P1, T and F are final: the end is those three. kk:t03-applied-rule-blocks does not bear there, though R1's right side has no value at the start: R2, R3 and R4, of the same number, give the start its successors under both of its readings, no guard of (1) standing between rules of one number.
+- Under t397's stated-laws-only, the theory fixes no list of patterns as the end. Where dotk denotes two elements, a successor pattern may denote two states while the closure lets a state reach only one of them. (Before 2026-11-27 this bullet also had models where every sequence the start does not hold denotes nothing, in which no rule's right side has a value at the start, so that the two readings of kk:t03-applied-rule-blocks gave those models different ends. Every reading of kk:t396-ctor-attribute-alone now gives each kseq(x, k) and dotk at least one element (its reason (5)), so those models are gone, the two-element model standing, that entry stating no upper bound. P1, Q1, Q2, T and F then have a value in every model, the cells, out, sel and the injections having their written axioms of one element, w(0) its equation's value and ==Int, >Int and ite their values at the arguments given. R1's right side alone has no value, at the start, and as under functional-axiom R2, R3 and R4, of its number, give the start its successors under both readings of kk:t03-applied-rule-blocks, so that the start is no end under either; every other right side has a value at every state it holds. So the readings of t03 give each model the same ends, and t03 does not bear.)
+- kk:t400-ctor-functional bears as well (a8, 2026-12-11, DEEPREVIEW K021 from P01-01; t400 [ruling.kore] (2) since 7830b2e9b9). kseq and dotk carry constructor{}(), and under t400's one-value the at-most-one value reaches them by kk:t396-ctor-attribute-alone's reason (4) bridge whatever t397 reads (t400 [ruling.kore] (2); t396 reason (5)); under its at-least-one it does not. So with t397 at stated-laws-only, one-value makes each sequence one element and gives the end under functional-axiom, P1, T and F, and at-least-one leaves the two-element model above, where no list holds: two assignments that differ only at t400's point give different sets of ends (SCHEMA.md 2.3, "Where a point bears").
+- kk:t396-ctor-attribute-alone does not bear. Every left side has the tail dotk, and every apartness used has a source other than a constructor{}() attribute alone. Written sentences: the cells' and the constructors' written no-confusion axioms and project:Exp's equation. Settled conventions, which the written text holds as no sentence (t399 [ruling] (3); t401 [ruling.kore] (1)) and which every reading holds: the injections' coherence and injectivity, t401 [ruling] (1) and (2), and the distinctness of true and false (t405 (D)). kseq's attribute-only no-confusion is not used, and t396's readings agree at kseq and dotk on at least one element each and state no upper bound (its reason (5)). (Corrected 2026-11-27: before, this sentence said that t396's readings state no value count; the at-least-one value they share holds under all of them alike, so it parts nothing here.) Nor does kk:t104-kseq-attributes bear, no reading of which adds a sentence to the written theory (t104 [ruling.kore]).
+- kk:t439-kompiled-start's readings give the finals different counters, <generatedCounter>(0) under initializer-value and every counter under counter-unstated (t439 [ruling.kore] (6)), so t439 bears.
+So [ruling.kore].end is open on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and kk:t439-kompiled-start, and the case rests on them at the KORE level only. [ruling] holds under each of their readings, and K's text gives the final configurations out(0), false and true. (Corrected 2026-11-27: before, the end was open on kk:t03-applied-rule-blocks too, through the models with no element that the stated-laws-only bullet records as gone; t03 leaves the open end and rests_on, and applied-blocks the default-mode end's readings.) The default-mode end ([ruling.kore.default_end]) is the end under functional-axiom, one-value and initializer-value: P1, F and T, in [ruling]'s order out(0), false, true, with kompile's symbol names, P1's argument written with the one injection inj{SortInt{}, SortExp{}} that coherence makes it, T's ite written as its value, and the counter cell <generatedCounter>(\dv{SortInt{}}("0")). That end is execution's default, not the ruling.'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:138"
+quote = '''Lblout'LParUndsRParUnds'CASE-SYNTAX'Unds'Exp'Unds'Exp{}(inj{SortInt{}, SortExp{}}(Lbld'LParUndsRParUnds'CASE-SYNTAX'Unds'Int'Unds'Int{}(VarI:SortInt{})))'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:209"
+quote = '''Lbl'UndsPlus'Int'Unds'{}(Lbl'UndsSlsh'Int'Unds'{}(\dv{SortInt{}}("10"),VarI:SortInt{}),Lbl'UndsPerc'Int'Unds'{}(\dv{SortInt{}}("10"),VarI:SortInt{}))'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:94"
+quote = '''axiom{R} \exists{R} (Val:SortExp{}, \equals{SortExp{}, R} (Val:SortExp{}, Lblgo'LParUndsRParUnds'CASE-SYNTAX'Unds'Exp'Unds'Int{}(K0:SortInt{}))) [functional{}()]'''
+
+[[ruling.kore.basis]]
+source = "matching-logic"
+locator = "haskell-backend/docs/introduction-to-matching-logic.tex:1965-1969 (K 7.1.337)"
+quote = '''$\overline{\rho}(\varphi) \subseteq \snext_M(\overline{\rho}(\varphi'))$ for any $M$-valuation $\rho$, iff for any $a\in\overline{\rho}(\varphi)$ there is some $b \in \overline{\rho}(\varphi')$ such that $a\mathrel{R_s}b$'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:171"
+quote = '''kseq{}(inj{SortExp{}, SortKItem{}}(Lblout'LParUndsRParUnds'CASE-SYNTAX'Unds'Exp'Unds'Exp{}(inj{SortBool{}, SortExp{}}(VarB:SortBool{}))),dotk{}())'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:183"
+quote = '''kseq{}(inj{SortBool{}, SortKItem{}}(Var'Unds'Gen0:SortBool{}),dotk{}())'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:389"
+quote = '''inj{SortInt{}, SortVal{}}(VarI:SortInt{}),'''
+
+[ruling.kore.end]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t439-kompiled-start"]
+
+[ruling.kore.default_end]
+finals = ['''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{}, SortKItem{}}(Lblout'LParUndsRParUnds'CASE-SYNTAX'Unds'Exp'Unds'Exp{}(inj{SortInt{}, SortExp{}}(\dv{SortInt{}}("0")))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\dv{SortInt{}}("0")))''', '''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortBool{}, SortKItem{}}(\dv{SortBool{}}("false")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\dv{SortInt{}}("0")))''', '''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortBool{}, SortKItem{}}(\dv{SortBool{}}("true")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\dv{SortInt{}}("0")))''']
+readings = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", start-counter = "initializer-value" }
+
+[[disposition]]
+implementation = "llvm"
+is = "difference"
+reason = "The llvm backend aborts on 10 /Int 0 in d(0) ([hook_INT_tdiv]: Division by zero) and reports no final configuration; the ruling has out(0), false and true."

@@ -1,0 +1,19 @@
+[]
+module C10403-ANYWHERE-LEFT-AND-TOP-IMPLIES-SAME-HEAD
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} []
+  symbol Lblb{}() : SortA{} []
+  symbol Lbldone{}() : SortT{} []
+  // k: anywhere, functional and injective, no function{}() and no constructor{}(), as kompile declares an anywhere production
+  symbol Lblk{}(SortA{}) : SortT{} [anywhere{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) []
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) []
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) []
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) []
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) []
+  // k's one anywhere equation, its left side written \and(k(a), \top) under \implies(\top, ..): k(a) = k(b) at every valuation
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(\and{SortT{}}(Lblk{}(Lbla{}()), \top{SortT{}}()), Lblk{}(Lblb{}()))) [anywhere{}()]
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

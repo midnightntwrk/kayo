@@ -1,0 +1,26 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 2, R15TL-03/R15TL-04,
+# The ruling "the canonical representative" of 2026-12-14). c9813 writes \equals(e, g(c)), c9814
+# \equals(g(c), e): one sentence with its operands in two orders, one theory (\equals is symmetric,
+# introduction-to-matching-logic.tex:880-885; the corrected ruling on operand order: e and g are no
+# function symbols, so the sentence is no equation axiom). FLOW.toml pairs the two (same_kind).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-GROUND"
+argument = '''
+The text. One sort S; constants e and c and g from S to S, each declared by a symbol sentence with no
+attribute; the one axiom \equals(e, g(c)) (c9813) or \equals(g(c), e) (c9814); no rewrite axiom. The
+start is e.
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration), and e denotes its own set in every model: done({e}) holds in every model.
+The text has models (S = {0}, everything 0).
+Its spelling. e and g(c) are written equal, so they denote one set; an end may spell it either way.
+By the canonical representative (2026-12-14) neither side is built only from constructors (no
+symbol carries constructor{}()), so the smaller by node count is the representative: e (one node)
+against g(c) (two). So the end is {e} in both operand orders, and the sentence is held as an equation
+of g whose value at g(c) is e (rule [representative-canonical], repSide). Before, the sentence was
+held as an equation of its left operand's head, so c9813 answered {g(c)} (e rewritten to g(c), a
+spelling of the same element, not a false value) and c9814 {e}. Killer of MUTATIONS
+representative-left-head-taken (c9813, by the end).
+'''
+
+[[end]]
+finals = ['Lble{}()']

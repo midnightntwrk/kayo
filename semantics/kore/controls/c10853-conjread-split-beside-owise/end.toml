@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c10853-conjread-split-beside-owise (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): the twin of
+# c10852-conjread-conjunct-beside-owise, with the conjunctive sentence written as two equation axioms.
+# Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10853-CONJREAD-SPLIT-BESIDE-OWISE"
+argument = '''
+The text: c10852-conjread-conjunct-beside-owise's, with its conjunctive sentence written as two
+sentences, \implies(\in(X0, a), \equals(f(X0), b)) and \implies(\top, \equals(f(b), a)), beside the
+owise sentence \implies(\top, \equals(f(X0), c)) [owise{}()].
+All three are equation axioms of f in kk:t12-eq-priority-owise [ruling.kore]'s written form: the
+first two of number 50 (no mark), the third of number 200. Neither of the first two has a sibling of
+a smaller number, so each is unchanged: f(a) = b and f(b) = a. The owise axiom's A_200 holds exactly
+at X0 = a's and at X0 = b's element (t12's A_p reads the written premises and the arguments through
+\in), so it states f(c) = c alone. The function f(a) = b, f(b) = a, f(c) = c satisfies the three
+restricted axioms, so the text has a model, and the start f(a) denotes b's element in every model.
+No rewrite axiom: the representative is the constructor term b (kk:t06-final-configuration). The end
+is {b}.
+Against c10852 (one sentence, the same two equalities, no model): the written form is t12's key, and
+the two texts have different theories where f has an owise sibling.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

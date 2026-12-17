@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c11789-anywhere-identity-plain-variable-first (lane
+# EQORD round 2, ledger (37)): c8515-burneq-anywhere-extra's sorts, symbols and sentences without its
+# second anywhere equation (k(a) = k(b) at X = a), and with k's identity anywhere equation written plain,
+# \implies(\in(X0, e), \equals(k(X0), k(e))), where c8515 writes it under \and(\top, ..) wrappers. It is
+# the written-order twin of c11792-anywhere-identity-plain-variable-second (FLOW.toml, relation
+# reorder, same_kind), the killer of MUTATIONS identity-premise-written-order. Written by hand; it has
+# no catalogue entry. No kore-k.toml: the gate reads this file.
+module = "ANYWHERE-EXTRA"
+argument = '''
+The text. Sorts S and T; a, b and e at () : S, each with constructor{}(), functional{}() and
+injective{}(); k at (S) : S with anywhere{}(), functional{}() and injective{}(), no function{}() and
+no constructor{}(), as kompile declares an anywhere production; g at (S, S) : T and done at () : T,
+each with constructor{}(), functional{}() and injective{}(). The one-value axioms of a, b, e, every
+k-term, every g-term and done; the no-confusion axioms of a, b and e pairwise, of g with itself and of
+done with every g-term; the no-junk sentences of S (a, b, e and the k-terms) and of T (done and the
+g-terms); the rewrite axiom g(X, X) => done; and one anywhere equation, carrying anywhere{}():
+\implies{R}(\in{S, R}(X0, e), \equals{S, R}(k(X0), k(e))). The start is g(k(a), k(b)).
+The anywhere equation. \in(X0, e) holds exactly where X0's element is e's (e is one element;
+kk:t746-definedness-equality-membership [ruling] (1)), and there k(X0) and k(e) denote one set; so the
+sentence states k(e) = k(e), which every interpretation satisfies: it relates no two different terms.
+The readings. kk:t818-kore-anywhere-apart's decided congruence-apart (row kore-anywhere-apart): k
+carries neither function{}() nor constructor{}() and heads the left side of an equation carrying the
+axiom attribute anywhere{}(), so each two ground terms built from k and S's constructors are one
+element where the congruence the anywhere equations generate relates them and share no element where
+it does not. That congruence relates each term to itself alone, so k(a) and k(b) share no element.
+kk:t493-injective-attribute-alone: under its decided injectivity-unless-equated, k heads both sides of
+its anywhere equation (rule 5's pattern (b)), so the attribute states nothing of k; under
+injectivity-axiom it states k's no confusion with itself, and k(a), k(b) are apart since a and b are
+(introduction-to-matching-logic.tex:1017-1027). Either way, under congruence-apart k(a) and k(b) are
+apart in every model. Models exist: S the ground terms of a, b, e and k, each its own element (the
+congruence is the identity), T done and the g-terms over S, g(x, x) stepping to done.
+The step. g(k(a), k(b)) is one element (g's, k's, a's and b's one-value axioms). The one rewrite axiom's
+left side g(X, X) meets it only at a valuation where X is k(a)'s element and k(b)'s, and the two are
+apart, so it does not apply (kk:t02-step-successors [ruling.kore] (1), (2)); no other rewrite axiom
+exists, so the start is final (kk:t06-final-configuration). The default end is the finals
+g(k(a), k(b)).
+The strict end. Under t818's written-only the apartness of k(a) and k(b) is unstated, and under
+t493's attribute-only, unique-output and injectivity-unless-equated the attribute adds none: the model
+with every k-term one element w (k constant at w) satisfies every written sentence, and there
+g(k(a), k(b)) is g(w, w), which steps to done, final. So the strict end is open on t818 and t493
+jointly; under injectivity-axiom k(a) and k(b) are apart whatever t818's reading, and the end is the
+default's.
+Its relation to c8515. c8515's text has a second anywhere equation, k(a) = k(b) at X = a, which this
+text omits, so the two texts are different theories (c8515 ends at done); and c8515 writes the
+identity under \and(\top, ..), which \top makes denote what the bare form does
+(introduction-to-matching-logic.tex:731-735). This control is c11792's twin only.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['Lblg{}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart", injective-attribute-meaning = "injectivity-unless-equated" }

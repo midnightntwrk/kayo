@@ -1,0 +1,71 @@
+// Positive corpus case: bidirectional `mapping` with multi-arg tuple-variant
+// and struct-variant constructors, plus `grammar` lexing/highlighting identifiers
+// containing digits and underscores (`x1_ok`, `y2_z`).
+
+enum Wire {
+    Pair(Int, Str),
+    Tagged { code: Int, label: Str },
+}
+
+enum Ir {
+    Bin(Int, Str),
+    Meta { k: Int, name: Str },
+}
+
+mapping WireIr: Wire <-> Ir {
+    Wire::Pair(a, b) <-> Ir::Bin(a, b),
+    Wire::Tagged { code: c, label: l } <-> Ir::Meta { k: c, name: l },
+}
+
+enum IdentExpr {
+    Var(Str),
+    Add(IdentExpr, IdentExpr),
+}
+
+grammar IdentLang -> IdentExpr {
+    #[highlight(ident)]
+    token Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*";
+
+    Ident(x) => IdentExpr::Var(x);
+    a "+" b => IdentExpr::Add(a, b);
+
+    precedence {
+        left IdentExpr::Add;
+    }
+}
+
+machine WireStep {
+    tapes { cur: Wire, acc: Int }
+    states { Ready, Done }
+
+    rule step_pair : Ready -> Done {
+        cur: Wire::Pair(a, _) => Wire::Pair(a, "done"),
+        acc: n => n + a,
+    }
+
+    rule step_tagged : Ready -> Done {
+        cur: Wire::Tagged { code: c, label: _ } => Wire::Tagged { code: c, label: "done" },
+        acc: n => n + c,
+    }
+}
+
+test mapping_multi_arg_and_grammar_ident {
+    let w1 = Wire::Pair(10, "hi");
+    let ir1 = WireIr_decode(w1);
+    let rt1 = WireIr_encode(Ir::Bin(10, "hi"));
+    assert(rt1 == w1);
+
+    let w2 = Wire::Tagged { code: 42, label: "meta" };
+    let ir2 = WireIr_decode(w2);
+    let rt2 = WireIr_encode(Ir::Meta { k: 42, name: "meta" });
+    assert(rt2 == w2);
+
+    let tr1 = WireStep::run({ cur: w1, acc: 1 });
+    let tr2 = WireStep::run({ cur: w2, acc: 2 });
+    assert(tr1.last.tapes.acc == 11);
+    assert(tr2.last.tapes.acc == 44);
+
+    let parsed = IdentLang_parse(["x1_ok", "+", "y2_z"]);
+    let hl = IdentLang_highlight(["x1_ok", "+", "y2_z"]);
+    (ir1, (ir2, (parsed, hl)))
+}

@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c9723-getmint-byte-top-bit-unsigned (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# The ruling Q54 (DECISIONS, "Rulings batch r16"): t538's signed reading reaches getMInt's result.
+module = "GETMINT-BYTE-TOP-BIT"
+argument = '''
+The text: native/controls/c800-minthooks-getmint-host's, at the width 8 in place of 64: B hooked
+BYTES.Bytes, N hooked INT.Int, M{W} hooked MINT.MInt, a plain sort 8, E with BE; i2b hooked
+BYTES.int2bytes and gm hooked BYTES.getMInt at (B, M{8}) : M{8}; found of S, and f at (M{8}) : S
+carrying function{}() with one equation, f(X0) = found where X0 is in 200p8, in kompile's form; the
+one-value axioms of go, found and BE; go and found apart; S's no-junk sentence (go or found,
+both written constructor{}()-free; f is a function); and the one rewrite axiom
+go => f(gm(i2b(1, 200, BE), 0p8)). The run starts at go.
+The values. i2b(1, 200, BE) is the one byte 200 (kk:t180-int2bytes-length (2)). 0p8 is in range
+under both readings of a literal's value (kk:t427-mint-literal-width (2)), the machine integer of 8
+bits whose unsigned and signed values are 0, so the index is 0 under every reading, a valid index of
+one byte (kk:t177-bytes-valid-index), and the byte there is 200.
+The point. getMInt's value names a machine integer of 8 bits by the byte's value 200
+(kk:t538-bytes-mint-signedness (3)). 2^7 <= 200 < 2^8: 200 is the unsigned value of one machine
+integer of 8 bits and the signed value of none, the step t538 (9) analyses for lengthMInt, and the
+ruling Q54 rules that the signed reading reaches getMInt's result as it does lengthMInt's. Under
+unsigned the value is the machine integer whose unsigned value is 200, 200p8; under signed getMInt,
+function and not total, has no named value there, and the text states neither a value nor its
+absence.
+The equation's literal. f's one equation is at \dv{M{8}}("200p8"), and 2^7 <= 200 < 2^8, outside
+the band kk:t427-mint-literal-width (2) settles (0 <= v < 2^(N-1)), as
+native/controls/c340-mintslice-values states of the same literal. Under t427's residue the literal
+is the machine integer of 8 bits whose unsigned value is 200 (200 mod 2^8); under its no-value it
+denotes nothing, the equation's premise holds of no element, f names no value at gm's result, and
+the end is not {found}.
+The strict end. Open on t538 at this band, on t427 at the equation's literal, and on c800's points
+as at c800 (kk:t03-applied-rule-blocks and kk:t207-hook-result-sort, by c800's argument at an
+instance of the {Width} declaration).
+The end under the registry's decided defaults, bytes-mint-argument-signedness's unsigned,
+mint-literal-out-of-range's residue and hook-at-declared-sort's hook-carries: gm's value is 200p8,
+the literal's machine integer, f's equation holds at X0 = 200p8
+(kk:t11-eq-applies (1)-(3)), so go steps to found, apart from go, which no rule rewrites
+(kk:t06-final-configuration): {found}.
+What this control tells. The unsigned read of getMInt's byte at width 8 is t538's labelled default
+(rule t538-bytes-mint-unsigned-get). Mutation t538-signed-taken-get, the signed reading taken (the
+declaration's silent value at bytes 128..255), leaves f's argument a value no sentence names, which
+the equation's membership premise does not decide: the mutant answers the ticket
+unsupported:unstated-fact at a text inside the boundary (S's no-junk sentence is written), and this
+control kills it. (At c(gm(...)) with no equation the mutant would answer the term as written, which
+equals c(200p8) by meaning under unsigned: a kill by form only.)
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t427-mint-literal-width", "kk:t538-bytes-mint-signedness"]
+
+[default_end]
+finals = ['Lblfound{}()']
+defaults = { hook-at-declared-sort = "hook-carries", bytes-mint-argument-signedness = "unsigned", mint-literal-out-of-range = "residue" }

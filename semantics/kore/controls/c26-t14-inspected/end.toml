@@ -1,0 +1,67 @@
+# The end the native kore.k must give the control c26-t14-inspected (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C26-T14-INSPECTED"
+argument = '''
+The text: c25-t14-uninspected's, with a constant m (one value, apart from a, b, c and d; nothing is
+written of g-terms and m, nor of g-terms and a) and two more rewrite axioms after d => g(f(c)), in
+this order: m => a, then g(b) => a. All three have no priority mark (50). Write T for g(f(c)).
+From d. Only d => g(f(c)) has d in its left side (the constants are apart, and no g-term is d's
+element), so d steps to T's element, one element by the one-value axioms, f(c) unnamed:
+kk:t14-total-no-equation's shape, as in c25.
+At T. Whether a rule applies there is asked of each rule (kk:t02-step-successors [ruling.kore] (1)
+and (2)).
+  - d => g(f(c)): no g-term is d's, so it does not apply.
+  - m => a: whether T's element is m's rests on whether g-terms and m share an element, which no
+    sentence states (kk:t423-unstated-fact-conditional-end's kind).
+  - g(b) => a: whether T's element is g(b)'s rests on whether f(c)'s element is b's, which reads
+    the unnamed value.
+T is one element and m and g(b) are ground, each one element, so in each model T is m's element
+or shares none with m, and likewise for g(b), each independently of the other: the predicates
+Pm = \ceil(\and(m, T)) and Pg = \ceil(\and(g(b), T)) each hold or not. The run goes on from T under
+each combination (../SCHEMA.md 2.3, CONDNF):
+  - neither: no rule applies, T is final, cut by both left sides (W1): \and(T, \not(g(b)), \not(m));
+  - Pg alone, Pm alone, or both: T steps to a by the rule or rules that apply. The cut of the rule
+    that does not apply stands beside the successor as the predicate "T shares no element with L",
+    \not(\ceil(\and(L, T))) (the spelling, 2026-11-29), with the predicates of the rules
+    that do (W2).
+At a. d and m are apart from a; whether a is g(b)'s element is not written (the unstated fact
+again), so a splits on Qa = \ceil(\and(g(b), a)): where it does not hold no rule applies and a is
+final, cut by g(b); where it holds g(b) => a steps a to a, the same state under the same
+predicates, endlessly, and adds no final.
+The end: four finals, one list in every model while the elements vary: T cut by both left sides,
+and a cut by g(b) under each of Pg and \not(Pm), Pm and \not(Pg), Pm and Pg, written in CONDNF's
+normal form (the operands of each \and in SCHEMA 2.3's order). kore.k computes it (section 5b:
+t14-condnf-each splits the two open verdicts in turn, t13-condnf-cut-steps carries the cut, and a
+left side with T's head is split on as one with another head). Before KDC26 the two open verdicts
+answered the interim, the lesser ticket unsupported("unsupported:eq-silent"); that two tickets combine to
+the lesser whatever the rules' order is now shown by c1935-two-tickets-unsplit.
+t400's point (T400SWEEP, the open-set test of 2026-11-30). a, b, c, d, m and g carry no
+attribute and are declared by symbol sentences at S, so kk:t400-ctor-functional's reader's test
+selects each ([ruling.kore] (3)); f carries function{}() and is left out, its written one-value
+axiom a sentence all the same. Under its default one-value (parameter constructor-term-value-count)
+each constant and each g-term is one element, as the written axioms state, and the end is the four
+finals above. Under at-least-one the at-most part of each of their one-value axioms is an erratum
+((1), (4)), so c may be two elements, and T two elements though f has one value at each. Two models
+with the same carrier {0, ..., 10} and the same symbols, d = {0}, c = {1, 2}, a = {3}, b = {4},
+m = {10}, f(1) = {5}, f(2) = {6} and f(x) = {4} at every other x, g(5) = {7}, g(6) = {8} and
+g(x) = {9} at every other x (so g(b) = {9}): in one 0 steps to 7 alone, in the other to 8 alone,
+in both 10 and 9 step to 3 alone, and nothing else steps. Each satisfies every kept sentence: the
+at-least parts, the constants pairwise apart, f's one-value axiom, e (f(3) is b), no g-term d's
+element, the three rewrite axioms (0 has a successor in T, 10 and 9 in a) and the closure. Neither 7 nor 8 is m's or g(b)'s, so the finals from d are {7}
+in one and {8} in the other, while every pattern without \next or \rewrites denotes the same set in
+both; the first final above denotes {7, 8} in both and the other three nothing (T meets neither m
+nor g(b)). So under at-least-one kk:t423-unstated-fact-conditional-end (7)'s limit is met and no
+end of its (5)'s kind exists. Two assignments differing only at t400 give different ends, so t400's
+point bears, and the strict end is open on it. In default mode the end is the four finals, the
+[default_end] below.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblg{}(Lblf{}(Lblc{}())), \not{SortS{}}(Lblg{}(Lblb{}())), \not{SortS{}}(Lblm{}()))',
+  '\and{SortS{}}(Lbla{}(), \not{SortS{}}(Lblg{}(Lblb{}())), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblf{}(Lblc{}())), Lblm{}()))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblb{}()), Lblg{}(Lblf{}(Lblc{}())))))',
+  '\and{SortS{}}(Lbla{}(), \not{SortS{}}(Lblg{}(Lblb{}())), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblb{}()), Lblg{}(Lblf{}(Lblc{}()))))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblf{}(Lblc{}())), Lblm{}())))',
+  '\and{SortS{}}(Lbla{}(), \not{SortS{}}(Lblg{}(Lblb{}())), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblb{}()), Lblg{}(Lblf{}(Lblc{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblf{}(Lblc{}())), Lblm{}())))',
+]

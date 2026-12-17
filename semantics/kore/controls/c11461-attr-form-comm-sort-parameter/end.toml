@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c11461-attr-form-comm-sort-parameter (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, blind round 17's B1M-01: comm read by its head's name, its sort
+# parameter ignored; the ruling of 2026-12-15); it has no catalogue entry. The text is the review's
+# probe p002-comm-sortparam.
+module = "M"
+argument = '''
+The text is c11460-attr-form-comm-payload's with c's attribute written comm{SortS{}}() (:7) in place of
+comm{}("x"); every other sentence and the start top(c(a, b)) are the same.
+The attribute. kk:t406-ctor-algebraic-attribute [ruling.kore] (5) keys the comm law on comm{}(), with no
+sort parameter. comm{SortS{}}() is an attribute no entry gives a meaning (kk:t811-function-attribute-arguments
+(5)), so by the ruling of 2026-12-15 it states nothing, and the text means what it means without it.
+The end is then c11460's, by the same argument: under kk:t396-ctor-attribute-alone's default reading
+constructors-unless-equated c and top are one way, top(c(a, b)) is in top(c(X, a)) at no X since b is
+written apart from a, so the start is final, {top(c(a, b))}; the term model makes {fin} false. The
+strict end is open on t396 (a reading where constructor{}() states no one way lets c(a, b) and c(b, a)
+meet).
+What this control kills.
+  - Mutation attr-form-law-by-name: comm{SortS{}}() is taken for the comm law and the mutant answers
+    {fin}, false in the term model: killed by value.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['top{}(c{}(a{}(), b{}()))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

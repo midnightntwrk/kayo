@@ -1,0 +1,62 @@
+// 10: Reusable `tokens` (`#[skip]`, smart defaults) + flat `syntax => AST;` grammar
+// with constructor-keyed `precedence { ... }` (tightest -> loosest) and `#[highlight(scope)]`.
+tokens CommonLex {
+    #[skip]  Ws    = "[ \t\r\n]+",
+             Num   : Int = "[0-9]+",
+             Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum Arith {
+    Lit(Int),
+    Var(Str),
+    Neg(Arith),
+    Add(Arith, Arith),
+    Sub(Arith, Arith),
+    Mul(Arith, Arith),
+}
+
+// Grammar 1: reuses `..CommonLex`; `a "*" b` is intentionally declared above `a "+" b`
+// to prove `precedence { ... }` (tightest -> loosest) controls binding order and disambiguates
+// unary `Arith::Neg` vs binary `Arith::Sub` without any inline annotations.
+grammar MiniArith -> Arith {
+    ..CommonLex;
+
+    "(" a ")" => a;
+    Num(n)    => Arith::Lit(n);
+    Ident(x)  => Arith::Var(x);
+    "-" a     => Arith::Neg(a);
+    a "*" b   => Arith::Mul(a, b);
+    a "+" b   => Arith::Add(a, b);
+    a "-" b   => Arith::Sub(a, b);
+
+    precedence {
+        Arith::Neg;
+        left Arith::Mul;
+        left Arith::Add, Arith::Sub;
+    }
+}
+
+// Grammar 2: reuses `..CommonLex` AND extends with a custom `#[highlight(hex)]` token
+grammar HexArith -> Arith {
+    ..CommonLex;
+    #[highlight(hex)] token Hex : Int = "0x[0-9a-fA-F]+";
+
+    "(" a ")" => a;
+    Hex(n)    => Arith::Lit(n);
+    Num(n)    => Arith::Lit(n);
+    Ident(x)  => Arith::Var(x);
+    a "+" b   => Arith::Add(a, b);
+
+    precedence {
+        left Arith::Add;
+    }
+}
+
+test grammar_precedence_reuse_and_highlight {
+    let prec_ast  = MiniArith_parse(["1", "+", "2", "*", "x"]);
+    let unary_ast = MiniArith_parse(["-", "2", "*", "3"]);
+    let assoc_ast = MiniArith_parse(["10", "-", "3", "-", "2"]);
+    let grp_ast   = MiniArith_parse(["(", "1", "+", "2", ")", "*", "3"]);
+    let hex_toks  = ["0x1a", "+", "(", "4", ")"];
+    ((prec_ast, unary_ast), ((assoc_ast, grp_ast), (HexArith_parse(hex_toks), HexArith_highlight(hex_toks))))
+}

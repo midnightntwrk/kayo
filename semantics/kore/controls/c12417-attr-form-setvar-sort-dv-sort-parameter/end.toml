@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12417-attr-form-setvar-sort-dv-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 review's A2R-02 and its probe
+# sv-dv-sortparam); it has no catalogue entry.
+module = "C12417-ATTR-FORM-SETVAR-SORT-DV-SORT-PARAMETER"
+argument = '''
+The text is native/controls/c402-setvar-rhs-both-sides's, with its module renamed and the sort S
+carrying hasDomainValues{SortS{}}(); every other sentence and the start a(z) are the same.
+The attribute. hasDomainValues with a sort parameter is a form other than its declared
+hasDomainValues{}() (kk:t440-hookless-token-dv [ruling.kore] (1)), which states nothing (the rulings of
+2026-12-15, B1M extended): the text states c402's theory, and the end is c402's, by its argument, as
+native/controls/c12416-attr-form-setvar-sort-dv-payload argues it.
+What this control kills. Mutation attr-form-sort-free-absence, as at c12416: against c402 (determinacy).
+'''
+
+[[end]]
+open = "kk:t411-rewrite-free-set-variable"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { rewrite-free-set-variable = "model-condition" }

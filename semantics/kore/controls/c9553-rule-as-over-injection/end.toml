@@ -1,0 +1,37 @@
+# The end kore.k must give the control c9553-rule-as-over-injection (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+#as whose structure is an injection: \and{Account}(inj{Int, Account}(ACCT), A) in a rewrite's left side,
+the shape KEVM writes where an Account argument is an Int (ACCT:Int #as A, KEVM's Account sort is Int
+beside .Account; inj{SortInt{}, SortAccount{}} is how every such argument stands in its kompiled text).
+Cut to <generatedTop> and <k> holding a Cmd; Source and Location dropped.
+The text: Int by its hook; Account with the constant .Account and the subsort axiom of Int below
+Account (inj with sortInjection{}(), the subsort{Int, Account}() axiom); the cells <generatedTop> and
+<k>; the Cmd constructors #loadAccount : Account -> Cmd and loaded : Account x Int -> Cmd; the one
+rewrite axiom r: <generatedTop>(<k>(#loadAccount(\and(inj{Int, Account}(ACCT), A)))) =>
+<generatedTop>(<k>(loaded(A, ACCT))). The start is <generatedTop>(<k>(#loadAccount(inj(5)))), ground.
+The match. \and(inj(ACCT), A) denotes A's element where it is among inj(ACCT)'s (kk:t234-lhs-and-pred
+[ruling] (2): inj(ACCT) #as A). inj(5) is one element (the subsort axiom), an instance of inj(ACCT) at
+ACCT = 5 and of A at inj(5); the injection is one-to-one on its image (kk:t16-match-inj), so 5 is the
+one ACCT. So r applies with ACCT = 5 and A = inj(5) (kk:t02-step-successors), and the one successor
+is <generatedTop>(<k>(loaded(inj(5), 5))). No left side holds loaded, so it is final
+(kk:t06-final-configuration). The end: that one final.
+What this control tells. A reader that kept only A of the conjunction leaves ACCT unbound on the right
+side; one that kept only inj(ACCT) leaves A unbound.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): the cells and the
+Cmd constructor the rule writes carry constructor{}(), functional{}() and injective{}() and no written
+one-value sentence, and each of kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's
+functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes the successor one
+element, while with all three absent it may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others
+absent: the strict end is open on the three, and the final above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals =["Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lblloaded{}(inj{SortInt{}, SortAccount{}}(\\dv{SortInt{}}(\"5\")), \\dv{SortInt{}}(\"5\"))))"]

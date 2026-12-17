@@ -1,0 +1,13 @@
+/target
+/.kayo
+/kore-in-lean/.lake
+/dist
+*.profraw
+*.profdata
+perf.data*
+.DS_Store
+.env
+.env.*
+*.swp
+*.swo
+*~

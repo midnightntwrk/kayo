@@ -1,0 +1,29 @@
+# The end the native kore.k must give this control (lane PREMBIND, findings R17E-01 and R17E-02;
+# rules [premise-in-variables-two-way] and [premise-one-way-over-loose]). c11710 against c11711: a
+# premise conjunct \in(Y, Z) of two valued element variables in the two operand orders, Y bound
+# below k (no one-way fact) and Z below the injective s.
+# Killer of MUTATIONS premise-in-variables-two-way-dropped (by determinacy against c11711).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11700's signature and facts with k, unary, carrying functional{}() alone (no one-way or
+apart fact); the binary function f with two equations: e1, f(X0, X1) = one under
+\in(X0, k(Y)) and \in(X1, s(Z)) and \in(Y, Z) and \equals(Y, a); e2, priority 60,
+f(X0, X1) = two under \top. The start is f(k(a), s(b)).
+The end. e1's premise at X0 = k(a), X1 = s(b): \in(X1, s(Z)) holds only where Z denotes b's element
+(s injective, kk:t396-ctor-attribute-alone with the injective{}() attribute); \in(Y, Z) of two
+element variables holds only where Y and Z denote one element (kk:t750-element-variable (2),
+kk:t746-definedness-equality-membership (1)), so only where Y denotes b's; and \equals(Y, a) only
+where Y denotes a's. a and b are apart by a written axiom, so no valuation satisfies the
+conjunction, whatever k denotes: e1 applies nowhere at this argument (kk:t11-eq-applies). e2's
+premise is \top and e1, the only equation of a smaller number, does not apply, so e2 applies
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets): f(k(a), s(b)) = two in every model.
+The end is {two}.
+c11711 writes \in(Z, Y): the same set at every valuation (\and commutes; DECISIONS 2026-12-14, \in
+operand order is in F2's list). Same theory, same end. Before PREMBIND both answered
+unsupported:unstated-fact: Y, bound loose at a below k, kept that binding, and \equals(Y, a) was read
+there.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

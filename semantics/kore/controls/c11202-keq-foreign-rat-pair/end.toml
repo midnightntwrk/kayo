@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c11202-keq-foreign-rat-pair (README.md, "Controls").
+# Written by hand; it has no catalogue entry. Lane UNNAMED (owed-miss ledger (24)): the hook gate's
+# meetSplit reader (KEQUAL.eq) at two foreign RAT applications, a value since hookSilentSym.
+module = "C11202-KEQ-FOREIGN-RAT-PAIR"
+argument = '''
+The text: c8049's shape, with the two keys k(add(a, b)) and k(mul(a, b)) in place of k(x) and k(y).
+Rat has no sort hook, no sort below it, and is no sort K's text names by its KORE name; a and b are
+constructors of Rat, written one-valued and apart. add and mul carry RAT.add and RAT.mul at
+(Rat, Rat), each declared total with its one-value sentence written.
+What add(a, b) and mul(a, b) denote. RAT.add's and RAT.mul's library graphs take rationals
+(rat.md:142-155); Rat is not the library's, so by the ruling at KILLERS AB5 (Q21, Q26) the graphs
+state nothing at these foreign elements. Each application is exactly one element by its written
+one-value sentence, and no sentence relates the two: M1 makes both a, M2 makes add(a, b) = a and
+mul(a, b) = b, each keeping every sentence.
+Let P = \ceil{Rat, S}(\and{Rat}(add(a, b), mul(a, b))). By the one-value and injectivity sentences of
+k and kseq and the common dotk tail, the two one-item sequences are one element exactly where P holds
+(each is one element, so they are equal or share none). By kk:t32-keq-ite reasons (1)-(2), KEQUAL.eq
+is true where P holds and false elsewhere. The one rule takes go to the c term, which is apart from go
+and final (kk:t02-step-successors (1), kk:t06-final-configuration (1)). The predicates partition the
+models (kk:t423-unstated-fact-conditional-end (5), (6)(ii)), so the list below gives the finals in
+every model: {c(true)} in M1, {c(false)} in M2. The pair named is the smallest the verdict rests on,
+below the one-way heads kseq and k (UNSTG4's spelling, c8049), its operands in A4's order.
+What this control tells. kore.k answered unsupported:unstated-fact: section 5b's hook gate
+([t423-condnf-read]) supplied add's and mul's apart facts as if the RAT hooks could state them at Rat.
+Since lane UNNAMED the gate leaves out a symbol whose hook states nothing at any of its applications
+(hookSilentSym). The text is Inside (kayo kore boundary).
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblc{}(\dv{SortB{}}("true")), \ceil{SortRat{}, SortS{}}(\and{SortRat{}}(Lbladd{}(Lbla{}(), Lblb{}()), Lblmul{}(Lbla{}(), Lblb{}()))))',
+  '\and{SortS{}}(Lblc{}(\dv{SortB{}}("false")), \not{SortS{}}(\ceil{SortRat{}, SortS{}}(\and{SortRat{}}(Lbladd{}(Lbla{}(), Lblb{}()), Lblmul{}(Lbla{}(), Lblb{}())))))',
+]

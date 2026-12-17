@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12722-priority-on-union-copy-left (lane THEORY3,
+# review r18 theory3, probe r1p; the ruling PRIO-OFF-FORM, 2026-12-15). A rewrite whose left side is
+# written \or(go, go), carrying priority{}("40"), beside a rule of t02's form at 45. Kills MUTATIONS
+# priority-off-form-dropped-operand-read (VALID2; before, priority-off-form-copy-taken). Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. S has the constructors go and c(N), N the hooked INT.Int, plus the hooked function plus
+(INT.add); each symbol has its one-value axiom written, go and c(..) are written apart, c is written
+one way, and S's no-junk sentence is written. Two rewrite axioms: \rewrites(\or(go, go), c(plus(1,
+2))) with priority{}("40"), and \rewrites(go, c(5)) with priority{}("45"). The start is go.
+The plain meaning. \or(go, go) denotes [go] at every valuation (kk:t745-propositional-connectives-
+quantifiers (3)(a), a union of a set with itself is that set), so by its plain meaning the first
+axiom states the rewrite of go to c(3) (the ruling FORM-BEFORE-IDEM, amended: r1 with no mark runs as
+that rule).
+The number. A rule's number is a convention, not the sentence's plain meaning: kk:t02-step-successors
+(1) restricts a written rewrite axiom by the number its marks state (kk:t409-priority-not-numeral's
+forms; kk:t04-rule-priority-owise), and FORM-BEFORE-IDEM, amended, keys every such convention on the
+written form. t02's written form states each side once (t02 [statement]: \rewrites(\and(P, \top),
+\and(Q, \top)), kore.txt:111-135); a left side written as a union of two copies is not it. So the
+first axiom is, by its plain meaning, a rewrite of go with no number, and no entry states where such a
+rule stands against go => c(5) at 45: whether it restricts that rule, is restricted by it, or
+neither, which decides whether go steps to c(3) alone, c(5) alone, or both. Taking 40 from the mark
+would read t409's convention off a form t02 does not key it on; dropping the axiom would leave go's
+step to c(3) unstated. The ruling PRIO-OFF-FORM answers such a text as a whole with the ticket
+unsupported:priority-off-form, and never a value.
+A reader that took the mark's number as at the twin written \rewrites(go, ..) would give {c(3)}.
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

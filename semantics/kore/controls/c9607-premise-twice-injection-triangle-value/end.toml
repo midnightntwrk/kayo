@@ -1,0 +1,51 @@
+# The end kore.k must give the control c9607-premise-twice-injection-triangle-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane MATCH); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A variable two \in conjuncts of a premise take, each through an injection triangle, to one pattern
+that is one element in no model.
+The text: sorts D, A, S, T, C; one sortInjection{}() symbol inj. The pairs D < A, A < S and A < T are
+the subsort attributes of \top sentences, and kk:t399-inj-coherence-convention [ruling.kore] (3), (5)
+add the triangles inj{A,S}(inj{D,A}(Y)) = inj{D,S}(Y) and inj{A,T}(inj{D,A}(Y)) = inj{D,T}(Y), each
+pair's one-to-one, and no one value; kk:t400-ctor-functional (3)'s test leaves sortInjection{}() out.
+Written: inj{D,S} and inj{D,T} have one value at every argument, \not(\equals(X, inj{D,A}(Y))) makes
+inj{D,A}(Y) one element at no argument, and \not(\and(done, other)). d, done and other carry
+functional{}() (kk:t397-functional-attribute-alone); g : S x T -> C carries function{}() and
+functional{}(). Two equation axioms of g: e1, g(X0, X1) = done where \in(X0, inj{A,S}(X)) and
+\in(X1, inj{A,T}(X)); e2, g(Z0, Z1) = other, owise{}(). The start is g(s, t), s and t the one
+elements of inj{D,S}(d) and inj{D,T}(d).
+The value. e1 applies at (s, t) exactly where some one element X has s in inj{A,S}(X) and t in
+inj{A,T}(X) (kk:t11-eq-applies; kk:t750-element-variable (2)): the predicate Q,
+\ceil(\exists X. \and(inj{A,S}(X), inj{D,S}(d), \ceil(\and(inj{A,T}(X), inj{D,T}(d))))): s is the one
+element of inj{D,S}(d), so the \and at S holds s exactly where s is in inj{A,S}(X) and t in
+inj{A,T}(X).
+Where Q holds g(s, t) = done; where it fails e2's owise restriction (kk:t12-eq-priority-owise
+[ruling.kore], A_p) holds and g(s, t) = other. Q varies across models. M1: D = {d}, A = {p, q},
+S = {s}, T = {t}, C = {done, other}; inj{D,A}(d) = {p, q}, inj{A,S}(p) = {s}, inj{A,S}(q) = {},
+inj{A,T}(p) = {}, inj{A,T}(q) = {t}: both triangles hold, each injection is one to one, every written
+sentence holds, and no X serves both, so g(s, t) = other. M2: M1 with inj{A,T}(p) = {t} and
+inj{A,T}(q) = {}: every sentence holds and X = p serves both, so g(s, t) = done. In every model the
+finals are exactly the elements of the list [done under Q, other under \not Q] (the conditioned end of
+kk:t423-unstated-fact-conditional-end (5)). Never {done} and never {other}.
+What this control tells. Each conjunct's match takes X to inj{D,A}(d) (matchOther, the triangle); the
+second binding is found to be the first's value, and the conjunction is taken to hold at one
+valuation, though each conjunct holds at some element of inj{D,A}(d) and the two may differ: the
+answer {done} (kore.k on main before lane MATCH's second round) is M2's alone. kore.k takes the
+agreement of two bindings to hold the conjunction only where each value has one element by the facts
+(rule [premise-twice-value-one-element], kore-eval.k, premises), so it answers the missing fact's
+undecided answer, a sound ticket. It kills the mutation premise-twice-value-one-element-dropped
+(taken: {done}).
+The strict end is open on kk:t397-functional-attribute-alone and kk:t400-ctor-functional: that d, and
+so the start, is one element rests on their defaults; [default_end] is the end under them.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = [
+  '\and{SortC{}}(Lbldone{}(), \ceil{SortS{}, SortC{}}(\exists{SortS{}}(X:SortA{}, \and{SortS{}}(inj{SortA{}, SortS{}}(X:SortA{}), inj{SortD{}, SortS{}}(Lbld{}()), \ceil{SortT{}, SortS{}}(\and{SortT{}}(inj{SortA{}, SortT{}}(X:SortA{}), inj{SortD{}, SortT{}}(Lbld{}())))))))',
+  '\and{SortC{}}(Lblother{}(), \not{SortC{}}(\ceil{SortS{}, SortC{}}(\exists{SortS{}}(X:SortA{}, \and{SortS{}}(inj{SortA{}, SortS{}}(X:SortA{}), inj{SortD{}, SortS{}}(Lbld{}()), \ceil{SortT{}, SortS{}}(\and{SortT{}}(inj{SortA{}, SortT{}}(X:SortA{}), inj{SortD{}, SortT{}}(Lbld{}()))))))))',
+]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12820-hook-form-partial-fn-equation-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM); it has no catalogue entry.
+module = "C12820-HOOK-FORM-PARTIAL-FN-EQUATION-TWIN"
+argument = '''
+The text is native/controls/c12816-hook-form-plain-fn-equation's with f declared with function{}() alone
+(no functional{}(), no total{}()) and the functional axiom of f dropped; every other sentence and the
+start are the same.
+f's equation \implies(\and(\top, \and(\in(X0, X), \top)), \equals(f(X0), \and(add(X, 1), \top))) states
+f(X0) = X0 + 1 at every element X0 of N (kk:t12's equation form). It needs no attribute of f beyond
+function{}(): the \equals itself makes f(1) the one element 1 + 1 = 2 (add is INT.add at
+(Int, Int) : Int, kk:t405-hook-attribute (2)). So the start r(f(1)) denotes r(2), one element, and no
+rewrite axiom applies: finals [r(2)].
+It is the twin of native/controls/c12819-hook-form-partial-fn-equation-payload (same_theory reprint
+pair).
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

@@ -1,0 +1,24 @@
+// 26 (Refusal): Calling a World-2 downstream `query` inside a World-1 rule `where` block must be refused statically (even in unexecuted code).
+machine M {
+    tapes { x: U64 }
+    rule inc { x: v => v + 1 } where { requires v < 1; }
+}
+
+query q_view(trace: Trace<M>) -> U64 {
+    trace.last.tapes.x
+}
+
+machine BadLeak {
+    tapes { x: U64 }
+
+    rule bad_rule {
+        x: v => v + 1,
+    } where {
+        requires false;
+        requires q_view(v) > 0;
+    }
+}
+
+test refuse_query_in_where {
+    BadLeak::run({ x: 0 }).last.tapes
+}

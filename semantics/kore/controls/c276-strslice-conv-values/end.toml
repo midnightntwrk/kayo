@@ -1,0 +1,66 @@
+# The end the native kore.k must give the control c276-strslice-conv-values (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C276-STRSLICE-CONV-VALUES"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: the added axioms are go's and c's (apart, one-to-one, no junk); s2i and s2b, not total, gain
+no one-value axiom, so they state nothing of the values the argument derives.
+The text: a sort T declared with hook{}("STRING.String") and a sort N with hook{}("INT.Int"); s2i
+declared with hook{}("STRING.string2int") at (T) : N and s2b with hook{}("STRING.string2base") at
+(T, N) : N, each function{}() and no total{}(); constants go and c of five arguments at N; the
+one-value axioms of go and of every c-term; the apart axiom \not(\and(go, c(X0, ..., X4))); and the
+one rewrite axiom go => c(s2i("+007"), s2i("-12"), s2b("FF", 16), s2b("0101", 2), s2b("z", 36)).
+The run starts at go. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)): T is
+String's domain and N Int's by their sort hooks, and each symbol passes t405 (2)'s test at the sorts
+K's text states its hook at, String2Int (String) : Int and String2Base (String, Int) : Int
+(domains.md:1834, 1837).
+The values, each one every reading of the entries gives (kk:t466-string-int-conversions-off-syntax
+(2), (3); none is at a point of t466 (5)-(8) or of kk:t173-string2base-sign).
+- s2i("+007") = 7 and s2i("-12") = -12. Each is a string of INT's syntax, a nonempty sequence of
+  digits optionally prefixed by a sign (domains.md:1820-1822), and String2Int of it is the integer it
+  writes in base ten (t466 (2), whose instances are String2Int("+007") = 7 and String2Int("-12") =
+  -12). The leading zeros of "+007" are read under every reading: t405 (11) gives "02" and "2" one
+  value, and t466 (9)'s point is the zeros Int2String writes, not those String2Int reads.
+- s2b("FF", 16) = 255. 16 is a radix in 2 to 36, and "FF" a nonempty string of its digits, the
+  letters supported in upper case (1828-1829): t466 (3)'s instance String2Base("FF", 16) = 255.
+- s2b("0101", 2) = 5. "0101" is a nonempty string of radix 2's digits, 0 and 1 (1826-1827), writing
+  5 in radix 2, its leading 0 a digit like any other (t466 (3): String2Base(Base2String(I, N), N) = I
+  whatever leading zeros Base2String writes).
+- s2b("z", 36) = 35. At radix 36 the digits are 0 to 9 and the first 26 letters (1827-1828), z the
+  last, whose value is 35.
+So go steps to c(7, -12, 255, 5, 35), a c-term, which no rule rewrites: the end is that one final
+(kk:t06-final-configuration).
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}() in its declaration. Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1), (4));
+under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds the c-term
+(the shaped text's one-to-one and no-junk axioms state no number of it): it may denote two elements v1
+and v2, and go's step, which the rule writes into that c-term, reaches v1 alone in one model and both
+in another (as at native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30),
+so no pattern list gives the finals in every model. c also carries injective{}() without function{}(),
+so it is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the
+functional pattern for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is
+that at-most part, and t493's other readings state an injectivity or nothing, and no value count, so
+the two-element model stands under them. The three points part the end only together, so the strict
+end is open on {t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's
+one-value, or t493's unique-output (the functional pattern) (KCore, 2026-12-05; the
+2026-12-01 set {t397, t400} is superseded here). The count is asked at the end, where the c-term is final
+(C1); s2i's and s2b's values are the hooks' and need none.
+What this control tells. A String2Base that read upper-case letters as no digits, or read the
+leading 0 of "0101" as off the radix's digits, would give that argument no value (t466 (8)(a)'s
+kind), and one that read the sign of "+007" as no part of INT's syntax would give s2i("+007") none
+(t466 (5)'s kind): the c-term would then denote nothing, the rule would apply at go and give it no
+successor (kk:t03-applied-rule-blocks, decided applied-blocks), and the end would be {}, as at
+c775-strslice-t466-string2base-off-digits and c772-strslice-t466-string2int-off-syntax.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("7"), \dv{SortN{}}("-12"), \dv{SortN{}}("255"), \dv{SortN{}}("5"), \dv{SortN{}}("35"))']

@@ -1,0 +1,53 @@
+# The end the native kore.k must give the control c4991-wholeinjae2-rhs-noconf-idem-nomodel
+# (README.md, "Controls"; KILLERS2, form E's attribute guard reached): the module whose theory is
+# read, the end, and the argument for it from the entries' rulings. Written by hand; it has no
+# catalogue entry. Its end was nomodel until lane OVLLAW re-recorded it from the ruling at the
+# PRE-OVLLAW review (2026-12-14); the directory's name keeps the old end's word.
+module = "C4991-WHOLEINJAE2-RHS-NOCONF-IDEM-NOMODEL"
+argument = '''
+The text (a bare :N is a line of c4991-wholeinjae2-rhs-noconf-idem-nomodel.kore):
+c4930-wholeinjae-rhs-noconf-covered-value's sentences less its rule r and its start, with Q carrying
+idem{}() (:10) and no idempotency axiom written, a constant w of SortV more (:7, one element by :14),
+v and w apart (:18), and c4983's harness s = v => w (:25). SortV below SortT (:12); v, z, Q and L each
+one element at every argument (:13, :15-:17); L's written injectivity (:20) and L apart from z (:21);
+no no-confusion sentence of Q; the overload axiom Q(inj(K0), K1) = L(K0, K1) with
+symbol-overload{}(Q(), L()) (:23). The start is v, which applies neither Q nor L.
+The step. s applies at the start v in every model (kk:t02-step-successors (1), (2)), and the start steps
+to w. w is final: :18 keeps it apart from v, the only left side written (kk:t06-final-configuration). So
+the finals are {w} in every model of the default theory.
+The idempotency law. Q : SortT, SortT -> SortT carries idem{}(), so by
+kk:t406-ctor-algebraic-attribute [ruling.kore] (5) (settled) the theory holds the convention's sentence
+\implies(\ceil(Q(K, K)), \equals(Q(K, K), K)) at every K of SortT. Q has a value at every argument (:16),
+so the law states Q(x, x) = x, and Q is a law cell of the family {Q, L}. At x = inj(v): Q(inj(v), inj(v))
+is the element inj(v), and by :23 at K0 = v, K1 = inj(v) it is also L(v, inj(v)). So inj(v) and
+L(v, inj(v)) are one element in every model.
+That theory has a model. The default pick of the policy meet-closed-family at {Q, L} is
+kk:t407-overload-uncovered's overload-equal, which as written would state L's terms apart from
+inj{SortV{}, SortT{}}(v) at arguments no more specific overload covers. The ruling OVLCLEAN, in
+the scope the PRE-OVLLAW review gave it (2026-12-14), withholds those statements at every member that is a
+law cell or more specific than one: L is more specific than Q, a law cell, and the idempotency law reaches
+L's terms through :23. So nothing separates L(v, inj(v)) from inj(v). A model: make L(k, inj(k)) inj(k)'s
+element at every k of SortV and L's other terms fresh (L stays one element at every argument, one-to-one,
+inj being one-to-one, and apart from z), Q being L's at the covered tuples, x at every other (x, x), and
+fresh elsewhere. Every written sentence holds, and so does the law. The withheld apartness was the only
+source of the no model this control recorded before; that end, and its P3 record, are withdrawn, from the
+ruling.
+The strict end.
+  - Under t407's overload-equal-covered-only nothing separates L's terms from inj's
+    (kk:t401-inj-ctor-distinct's scope leaves out the symbols a symbol-overload{}() attribute names), and
+    the model above stands: {w}.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at
+    covered arguments, and :23 with :17 leaves no model.
+  - So both points move the end, and the strict end is open on both, as at c4932.
+  - w has one element by :14, so no reading of kk:t397-functional-attribute-alone or
+    kk:t400-ctor-functional moves its count.
+How kore.k reads it. kore.k computes the run, not whether the theory has a model (P3, which kore.k does
+not compute since P3CUT2): s applies at v, w is final, and kore.k answers the finals {w}, the end.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['Lblw{}()']
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

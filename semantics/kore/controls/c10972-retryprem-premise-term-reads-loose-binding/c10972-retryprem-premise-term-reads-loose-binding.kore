@@ -1,0 +1,32 @@
+[]
+module C10972-RETRYPREM-PREMISE-TERM-READS-LOOSE-BINDING
+  sort SortS{} []
+  // a and b: constants with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // c of one argument, with no attribute
+  symbol Lblc{}(SortS{}) : SortS{} []
+  // d of one argument, with constructor{}(), functional{}() and injective{}()
+  symbol Lbld{}(SortS{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, every c-term, every d-term and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortS{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b, the c-terms and the d-terms pairwise share no element
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}(X0:SortS{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}(X0:SortS{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lbld{}(X0:SortS{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lbld{}(X0:SortS{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortS{}), Lbld{}(Y0:SortS{}))) []
+  // d is one to one
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lbld{}(X0:SortS{}), Lbld{}(Y0:SortS{})), Lbld{}(\and{SortS{}} (X0:SortS{}, Y0:SortS{}))) []
+  // e1: f(c(X)) = a where X0 is in d(X) and in d(b)
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (X0:SortS{}, Lbld{}(X:SortS{})), \in{SortS{}, R} (X0:SortS{}, Lbld{}(Lblb{}()))), \equals{SortS{}, R} (Lblf{}(Lblc{}(X:SortS{})), Lbla{}())) []
+  // e2: f(Z) = b, owise
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Z:SortS{}), Lblb{}())) [owise{}()]
+endmodule []

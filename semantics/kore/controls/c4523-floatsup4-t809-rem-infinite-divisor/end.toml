@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c4523-floatsup4-t809-rem-infinite-divisor (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C4523-FLOATSUP4-T809-REM-INFINITE-DIVISOR"
+argument = '''
+The text: c3934-floatnan3-rem-nan-operand's, with the one rewrite axiom go => c(rm(-5.0, Infinity)),
+each literal a \dv of F of binary64. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The value. Under kk:t144-float-comparisons's decided ends (registry parameter
+float-infinity-token-order) the token Infinity is the end beyond every finite value:
+kk:t809-float-rem-special-operands's point infinite-divisor (its (6)), readings
+infinite-divisor-no-value and infinite-divisor-dividend, decided infinite-divisor-dividend (registry
+parameter float-rem-infinite-divisor): the dividend itself, -5.0, the remainder every finite divisor
+of magnitude past 10 gives. Under infinite-divisor-no-value go's step has no successor under t03's
+decided applied-blocks, {}. Under t144's rest the point does not arise as stated. The strict end is
+open on t809, t144 and t03.
+What kore.k answers: rule t809-infinite-divisor-dividend (FLOATSUP4), {c(-5.0p53x11)}.
+What this control tells. Under t809-infinite-divisor-infinite-divisor-no-value-taken kore.k gives {}, a no-model
+against a value, so the control kills it by value; a reader that loses the dividend's sign gives 5.0.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The [default_end]'s defaults (lane STRICTSWEEP3; the ruling of 2026-12-11: a defaults key is one the
+default end rests on, as at c1532). Under infinite-divisor-dividend rm(-5.0, Infinity) is -5.0, so
+go's rule has a right side with a value and t03's point is not met: the default end does not rest on
+rule-blocks-with-undefined-result, which leaves the defaults. t03 stays in the strict open set, since
+it parts the end under infinite-divisor-no-value. float-infinity-token-order stays: under t144's rest
+Infinity may name a finite datum such as 2.0, and then rm(-5.0, Infinity) is -1.0, not -5.0.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t144-float-comparisons", "kk:t809-float-rem-special-operands"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortF{}}("-5.0p53x11"))']
+defaults = { float-rem-infinite-divisor = "infinite-divisor-dividend", float-infinity-token-order = "ends" }

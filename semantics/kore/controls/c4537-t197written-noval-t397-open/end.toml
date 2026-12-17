@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c4537-t197written-noval-t397-open (README.md,
+# "Controls"; T197WRITTEN2's probe of the ticket unsupported:theory-ovl-noconf): the module whose theory is
+# read, the end, and the argument for it from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C4537-T197WRITTEN-NOVAL-T397-OPEN"
+argument = '''
+The text (a bare :N is a line of c4537-t197written-noval-t397-open.kore): c4514-t330fix2-t197-written-
+noconf-nomodel's family without the one-value sentences of q and of p. q of (E) to E with anywhere{}(),
+functional{}() and injective{}() (:8), p of (V) to E with constructor{}(), functional{}() and
+injective{}() (:9); V below E by inj{V, E} and its subsort axiom, inj's one-value sentence (:10); the
+constants a and v and their one-value sentences (:11, :12); q-terms written apart from a (:14); the
+no-confusion of q and p at all arguments (:15, kore.txt:78's form); the overload axiom
+q(inj(K0)) = p(K0) carrying symbol-overload{}(q(), p()) (:16, kore.txt:90's form); r = q(X) => a (:17).
+The start is p(v).
+Every written axiom holds at every valuation (the ruling 3 of 2026-12-03). At K0 = v, :16 makes
+q(inj(v)) and p(v) one set, and :15 at the elements of inj(v) and at v makes them share no element: so
+p(v) is empty.
+No one-value sentence of p is written, but p(v) has an element under every reading (KCore,
+2026-12-05). kk:t400-ctor-functional's test ([ruling.kore] (3)) selects p: a symbol sentence (:9) of
+result sort SortE, whose attributes (constructor{}(), functional{}(), injective{}()) hold none of
+function{}(), sortInjection{}(), anywhere{}(), macro{}(), macro-rec{}(), alias{}() and alias-rec{}().
+Both its readings state at least one value at arguments that each have one ([ruling.kore] (4):
+one-value's \exists Val. Val = p(K0), at-least-one's \ceil(p(K0))), and v has its element (:12). So
+p(v) is non-empty and empty under every reading, and the text has no model, named by
+kk:t836-written-facts-no-denotation, clause (f) (written sentences making two applications one set and
+sharing no element, the element read from an attribute, as at c4514; its element a count every reading of t400 states, which t836 (6f)'s narrowing admits, the Q43, 2026-12-11). No reading of
+kk:t397-functional-attribute-alone or of kk:t396-ctor-attribute-alone's lower bound parts the end:
+each could only add elements, and p(v) has one already. The end is no model in both modes, with no
+point open and no default recorded.
+kk:t197-overload-ctor and kk:t407-overload-uncovered do not bear: :15 is written (e5's scope rule, 2026-12-03). kore.k reads p's element only from a written one-value sentence (ovlConfNoModel), not from
+t400's test, and answers a ticket here (FLOW.toml's expectation waiver).
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

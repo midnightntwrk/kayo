@@ -1,0 +1,29 @@
+// 70: Refusal — `compose` cannot directly access private sub-machine tapes (`private-submachine-tape`).
+
+machine Cpu {
+    tapes {
+        a: U8,
+    }
+    rule inc() {
+        a: v => U8::wrapping_add(v, 1),
+    }
+}
+
+compose BadEncapsulation {
+    tapes {
+        cpu: Cpu,
+        mirror: U8,
+    }
+
+    step peek() {
+        // Forbidden: `cpu.a` is a private sub-machine tape! Must go through a rule!
+        mirror = cpu.a;
+    }
+}
+
+test refuse_private_submachine_tape {
+    BadEncapsulation::init({
+        cpu: Cpu::init({ a: 1 }),
+        mirror: 0,
+    }).peek()
+}

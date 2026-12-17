@@ -1,0 +1,17 @@
+# The end the native kore.k must give the control c12965-kore-lean-discarded-set-formal-alias:
+# promoted from KORE-in-Lean Stage-2 Audit Gate 10c.
+module = "C12965-KORE-LEAN-DISCARDED-SET-FORMAL-ALIAS"
+argument = '''
+c91-alias-applied extended with an alias broken{}(@U:SortS{}, Y:SortS{}) := Y:SortS{} that drops its
+set formal @U, and start broken{}(\bottom{SortS{}}(), Lbla{}()).
+By kk:t419-alias-sentence (3) and kk:t480-alias-sort-instance, an alias is a syntactic abbreviation
+defined by simultaneous substitution, not a pointwise symbol: broken(\bottom, a) expands to a, and
+the alias declaration imposes no strictness law on models (so the two-element model with distinct a
+and b and edge a -> b realizes the theory).
+Under the registry's decided default (kk:t400-ctor-functional = one-value), a steps to b via
+back{SortS{}}(b, a) = a => b (kk:t02-step-successors [ruling.kore] (2), (3)), and b is apart from a
+and final (kk:t06-final-configuration). The end is {Lblb{}()}.
+'''
+
+[[end]]
+finals = ["Lblb{}()"]

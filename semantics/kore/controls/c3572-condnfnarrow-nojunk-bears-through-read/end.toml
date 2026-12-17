@@ -1,0 +1,65 @@
+# The end the native kore.k must give the control c3572-condnfnarrow-nojunk-bears-through-read (README.md,
+# "Controls"; CONDNFNARROW, the ruling of 2026-11-30): the module whose theory is read, the
+# end, and the argument for it from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file. c1222's text with its unread
+# d1 = d2 replaced by a no-junk sentence at D whose one generator is d1.
+module = "C3572-CONDNFNARROW-NOJUNK-BEARS-THROUGH-READ"
+argument = '''
+The text: sorts A, D and K; constants a and b of A, d1 and d2 of D, c of K; k from A to K; p from D
+to K carrying function, and no other attribute on any symbol; the one-value axioms of a, b, d1, d2,
+c and k(X); the apart axiom \not(\and(c, k(X))); the equalities p(d1) = k(a) and p(d2) = k(b); the
+no-junk sentence \or{D}(d1, \bottom{D}()) [constructor{}()], at D; and the rewrite axiom k(a) => c.
+The start is k(b).
+The theory. The no-junk sentence denotes what d1 denotes, at every valuation, so it holds only where
+d1 denotes all of D: D has the one element d1 is. d2 is one element of D, so it is d1's: d1 and d2
+denote one set, p(d1) and p(d2) do, and by the two equalities k(a) and k(b) do: k(b) is k(a)'s
+element. The text has a model (A = D = {0}, K = {0, 1}, k(0) = p(0) = 0, c = 1), so this is no
+vacuous end. Both readings of kk:t400-ctor-functional's point keep this (the constants and k carry no
+attribute, so its reader's test selects them, [ruling.kore] (3)): under one-value each is one
+element by the written axioms; under at-least-one the at-most part is an erratum ((1), (4)), and
+the sentence makes d1 all of D, so d2, a non-empty subset of D, lies within d1, p(d2) within p(d1),
+and by p's equalities k(b) within k(a): every element of k(b) is k(a)'s, so the rule applies at
+each and the step below holds as written. The attribute constructor{}() on
+the sentence states nothing beyond its pattern (kk:t396-ctor-attribute-alone (3)); d1 carries no
+attribute, so no reading of t396 adds a law of it. So no reading parts the end.
+The step at k(b). k(b) is k(a)'s element, so k(a) => c applies (kk:t02-step-successors [ruling.kore]
+(1) and (2)) and k(b) steps to c's element. At c no rule applies: c is apart from every k-term
+(written), so from k(a). So c is final, and the end is {c} in every model.
+Without the no-junk sentence the fact is open, as at
+native/controls/c1222-ksplitgate4-t423-unread-bears-through-read: the model with A = D = {0, 1},
+K = {0, 1, 2}, a = d1 = {0}, b = d2 = {1}, k and p the identity on {0, 1} and c = {2} satisfies every
+other sentence, and there k(b) is final. So the sentence decides the fact, although it applies none
+of k, a and b and is written at D, a sort of none of their terms, and D has a base (d1, a valued
+nullary symbol): it bears through the count it puts on D, carried by p's read equalities.
+What kore.k does here. Since FCTICKET (the ruling of 2026-12-05) kore.k answers the
+interim unsupported("unsupported:unstated-fact") under a FLOW.toml precision waiver (measured: krust
+krun of the kcompile of FCTICKET's kore.k, answer.ts --expect). FORCEDEQ's closure still holds the
+argument's pairs: the no-junk sentence with d1's one value makes d2 and d1 one set (rule
+[forcedeq-nojunk-one]), p's written equalities are read as one set each (rule [forcedeq-written]),
+and the congruence closure carries d1 = d2 through p to k(a) = k(b) (rule [forcedeq-congruence]).
+But its consistency test (fcConsistent) asks the matcher at each pair without them, and the
+verdicts are the unstated fact's ticket (no apart sentence of a read form names d1 and d2, or k(a)
+and k(b)) or unsupported:eq-silent (p's applications), each answered without a look at the sentences no
+reader takes; since FCTICKET no undecided verdict counts as no clash (rule
+[fc-consistent-theory-silent]), so nothing is recorded, rule [forcedeq-meet] does not apply, and the
+run reaches the split gate, which holds the no-junk sentence as bearing where it meets the fact's
+closure through p's read equalities (rules [t423-condnf-nojunk-apart], [t423-condnf-closure] and
+[t423-condnf-unread]). The history: before FORCEDEQ kore.k read p's equalities and not the no-junk
+sentence and answered the same ticket at the same gate, waived; FORCEDEQ recorded the pairs, rule
+[forcedeq-meet] took k(b), which has one value (k's and b's one-value axioms), as k(a)'s element at
+the match, no split was asked and the answer was {c}, the end; later, until FCTICKET, the waiver
+held the whole-text ticket unsupported:theory-nojunk-count (NJCOUNT2's reason: the count's cut re-chooses
+d2, applied inside the read p(d2) = k(b)). The mutations forcedeq-meet-dropped,
+forcedeq-nojunk-one-dropped, forcedeq-written-dropped and forcedeq-congruence-dropped were written
+to move this control from {c} to the split gate's ticket (forcedeq-congruence-dropped measured at
+MUTFIX6 answering it); since FCTICKET kore.k answers that ticket itself and they leave the answer
+unchanged (by the rules, not run). The mutation
+t423-condnf-nojunk-own-sorts-taken (the closure left
+unclosed over the read sentences) answered the ticket here as kore.k did, and the ruling of
+2026-12-01 retired it from MUTATIONS.toml.
+'''
+
+[[end]]
+finals = [
+  '''Lblc{}()''',
+]

@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c10916-comm-function-head-two-values (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, owed-miss ledger item (6): two law-equal argument tuples, each with its own
+# equation and value); it has no catalogue entry.
+module = "C10916-COMM-FUNCTION-HEAD-TWO-VALUES"
+argument = '''
+The text (a bare :N is a line of c10916-comm-function-head-two-values.kore): one sort S; the
+constructors a, b and one (:4-:6) with their one-value sentences (:12-:14), written pairwise apart
+(:17-:19); h : -> S, a plain symbol with functional{}() only (:8), its one-value sentence written (:15);
+f : S, S -> S with comm{}() and function{}() (:10), no commutativity axiom written; e1, f(X0, X1) = one
+where X0 is a (:21); e2, f(X0, X1) = h() where X0 is b (:23); e3, f(X0, X1) = h() with owise{}() under
+kompile's owise premise, no instance of e1's or e2's arguments (:25). No rewrite axiom. The start is
+f(b, a).
+The law. f is c : S, S -> S and carries comm{}(), so kk:t406-ctor-algebraic-attribute [ruling.kore] (5)
+adds f(K1, K2) = f(K2, K1) (settled, no reading): f(b, a) and f(a, b) are one set in every model.
+The values. e1 and e2 have one number, 50 (no priority{}() written; kk:t12-eq-priority-owise
+[ruling.kore]), and e3 has 200. At a, b e1's premise holds and e2's fails (a is written apart from b), so
+e1 states f(a, b) = one (kk:t11-eq-applies); at b, a e2's premise holds and e1's fails, so e2 states
+f(b, a) = h(). A_50 is \bottom, and e3 is restricted at both tuples. With the law, one = f(a, b) =
+f(b, a) = h() in every model. The text has a model: S = {a, b, one}, h() = one, f constant one. The text
+does not say whether h() is apart from a, b or one (kayo kore boundary: Outside, UnstatedFact Apart at h),
+and no reading is needed for it: the law and e1, e2 force h() = one, which also parts h() from a and b.
+kk:t396-ctor-attribute-alone's readings speak of constructor terms, and h is none. No unsettled entry
+bears: every argument tuple meets e1, e2 or e3, so kk:t13-fn-no-equation's point does not arise.
+The end is {one}: f(b, a) denotes one's element in every model, and of the two terms the text writes
+equal to it one, built from constructors only, is the representative (rule [representative-canonical]'s
+criterion (1)); h() denotes the same element but is not the end. No rewrite axiom is written, so it is
+final (kk:t06-final-configuration).
+What kore.k answers, and what this control kills.
+  - Before lane CONVLAW, kore.k's law variants gave h() (the written tuple, by e2) and one (the other, by
+    e1), which it does not decide apart, and it answered the ticket unsupported:eq-convention-law-lhs.
+  - Since CONVLAW a value one variant gives is the application's, and of two the representative is
+    written (lawValued, lawBest): {one}.
+  - Mutation law-variant-value-representative-unread (the written tuple's value) answers {h()}, true in
+    every model. The gate counts it killed by form; the kill is not credited (the ruling on
+    CONVLAW): the text is Outside, where the representative is not owed, and {h()} equals the end in
+    every model.
+  - Mutation acfix-law-at-lhs-unread judges the written tuple alone and answers {h()}: counted by the
+    gate, not credited, for the same reason (its credited kills are at c10910 and c10911).
+  - Mutation law-variant-value-unread answers the ticket, which the gate accepts at an Outside text.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

@@ -1,0 +1,50 @@
+# The end the native kore.k must give the control c19-two-open-points (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C19-TWO-OPEN-POINTS"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: beside the marks only SortS{}'s no-junk axiom is new; it states no number of e1 and nothing
+of f at a, so both points stand.
+The text: at the one sort SortS{}, f a function symbol; e1, f(X0) = b where X0 is a, with
+owise{}() and priority{}("40"); e2, f(X0) = \and(c, a = b) where X0 is a, with priority{}("50"),
+a false ensures; the rewrite axiom d => f(a). Each constant denotes one element, and no two
+share one.
+Two points. e1 is of kk:t425-eq-owise-beside-another-priority's form, its candidates 40 and
+200, and e2's 50 lies between with a premise that holds with e1's at a. Under
+kk:t12-eq-priority-owise [ruling.kore]'s restriction:
+- priority-attribute (40): e1 holds and restricts e2, f(a) = b; d steps to b, which has no
+  successor: the end is {b}, whatever kk:t03-applied-rule-blocks's reading;
+- priority-owise (200): e2 holds and restricts e1; its ensures is false, so f(a) denotes nothing
+  (kk:t15-eq-ensures (2), (3)), and d's one rule has a right side with no value through its right
+  side: kk:t03-applied-rule-blocks's point. Under applied-blocks d has no successor and is no
+  final configuration (a rule applies to it; kk:t06-final-configuration, ../SCHEMA.md 2.3): the
+  end is {}; under undefined-rhs-does-not-block no rule applies to d, and the end is {d}.
+The set. ../SCHEMA.md 2.3's open names the entries p such that two reading assignments differing
+only at p give different ends. t425: with t03 at applied-blocks, its two readings give {b} and
+{}, which differ. t03: with t425 at priority-owise, its two readings give {} and {d}, which
+differ. So both are in the set the entries' rulings state:
+open({"kk:t03-applied-rule-blocks", "kk:t425-eq-owise-beside-another-priority"}).
+The strict run (KDEFAULTS, the ruling (A)). The registry decides both points: t425's
+equation-owise-beside-priority, policy least-candidate (e1's candidates 40 and 200, so 40,
+priority-attribute's pick at N < 200), and t03's rule-blocks-with-undefined-result, default
+applied-blocks. Under 40, e1 holds and restricts e2, f(a) = b, and d steps to b, which has no
+successor; t03's point is not met. The end is {b}: {Lblb{}()}.
+The strict end is that open set, and the default end {b} follows from the registry's decided
+readings (rows equation-owise-beside-priority, least-candidate's pick priority-attribute, and
+rule-blocks-with-undefined-result, applied-blocks, kcore/open-points.toml).
+The [default_end]'s defaults (lane STRICTSWEEP3; the ruling of 2026-12-11: a defaults key is one the
+default end rests on, as at c1532). Under priority-attribute f(a) is b, so d's rule has a right side
+with a value and t03's point is not met: the end is {b} under either reading of t03, and
+rule-blocks-with-undefined-result leaves the defaults. t03 stays in the strict open set, since it
+parts the end under priority-owise.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t425-eq-owise-beside-another-priority"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { equation-owise-beside-priority = "priority-attribute" }

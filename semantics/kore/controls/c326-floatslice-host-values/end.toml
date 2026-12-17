@@ -1,0 +1,53 @@
+# The end the native kore.k must give the control c326-floatslice-host-values (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C326-FLOATSLICE-HOST-VALUES"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: the added axioms are go's and c's (apart, one-to-one, no junk); maxv and i2f, not total,
+gain no one-value axiom, so they state nothing of the values the argument derives.
+The text: a sort F declared with hook{}("FLOAT.Float"), N with hook{}("INT.Int"); maxv and i2f
+declared with hook{}("FLOAT.maxValue") and ("FLOAT.int2float"), functions and not total, at the
+sorts K's text declares maxValueFloat and Int2Float (domains.md:1625, 1661); constants go and c of
+four arguments; the one-value axioms of go and of every c-term; the apart axiom; and the one
+rewrite axiom go => c(maxv(53, 11), maxv(24, 8), i2f(-3, 24, 8), 0.1), the last a \dv of F. No name
+is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+maxValueFloat is the largest finite value expressible in the precision and exponent range
+(domains.md:1601-1602): of binary64, (2^53 - 1) * 2^971; of binary32, (2^24 - 1) * 2^104. Int2Float
+converts an integer to a float of the precision and exponent range (1653-1654), and -3 is a datum of
+binary32, so its value is -3 (kk:t142-float-inexact-rounding, "What is stated"). The literal 0.1 is
+of both of kk:t90-float-literal-forms's readings' forms, in binary64; its rational 1/10 is no datum
+and lies nearer one datum than any other (not midway), so its value is that nearest datum (t90 (2):
+"rounded to the nearest possible value"), no tie rule needed.
+The end writes each value in the one spelling kore.k gives a number, its datum's exact decimal
+expansion (a dyadic rational has a finite one) and the suffix pNxM, which both of t90's readings read
+as that datum with no rounding: (2^53 - 1) * 2^971, (2^24 - 1) * 2^104, -3.0p24x8, and the binary64
+datum nearest 1/10, 3602879701896397 * 2^-55, 0.1000000000000000055511151231257827021181583404541015625p53x11.
+So c-term is one element under the count's default below, which no axiom gives a successor.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}(). Under t400's one-value, the registry's decided default (constructor-term-value-count),
+c's written one-value axiom is stated (t400 [ruling.kore] (1), (4)); under
+kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds the c-term
+(KSHAPE3's apart, one-to-one and no-junk axioms state no number): it may denote two elements v1 and v2,
+and go's step, which the rule writes into that c-term, reaches v1 alone in one model and both in
+another (as at native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so
+no pattern list gives the finals in every model. c also carries injective{}() without function{}(), so
+it is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the
+functional pattern for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is
+that at-most part, and t493's other readings state an injectivity or nothing, and no value count, so
+the two-element model stands under them. The three points part the end only together, so the strict
+end is open on {t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's
+one-value, or t493's unique-output (the functional pattern) (KCore, 2026-12-05; the
+2026-12-01 set {t397, t400} is superseded here). The count is asked at the end, where the c-term is final
+(C1); its four arguments are the hooks' values and the literal's datum and need none.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortF{}}("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0p53x11"), \dv{SortF{}}("340282346638528859811704183484516925440.0p24x8"), \dv{SortF{}}("-3.0p24x8"), \dv{SortF{}}("0.1000000000000000055511151231257827021181583404541015625p53x11"))']

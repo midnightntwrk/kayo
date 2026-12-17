@@ -1,0 +1,65 @@
+# The end the native kore.k must give the control c10610-law-general-injective-leaf-diagonal (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW: c10609's text with a left side the law does not decide); it has no
+# catalogue entry.
+module = "C10610-LAW-GENERAL-INJECTIVE-LEAF-DIAGONAL"
+argument = '''
+The text: controls/c10609-law-general-injective-leaf's (the family g at (Exp, Exp) carrying comm{}() and
+p at (Int, Int) carrying injective{}() besides constructor{}() and functional{}(), the overload axiom
+g(inj(K0), inj(K1)) = p(K0, K1), a and b of Int, c of Exp, top with its one way and fin apart from it), with
+the rewrite axiom r = top(p(X, X)) => fin, X of Int. The start is top(p(a(), b())).
+The point. By top's written one way, r applies at the start exactly where p(a, b)'s element is some
+p(x, x)'s (kk:t02-step-successors (1), (2)). a and b are apart: both carry constructor{}(), are no members
+and head no equation, so every reading of kk:t396-ctor-attribute-alone parts them. So whether r applies
+turns on whether p(a, b) can be a p(x, x), that is, on p's injectivity.
+  - g's comm{}() at S, S -> S adds g(K1, K2) = g(K2, K1) (kk:t406-ctor-algebraic-attribute [ruling.kore]
+    (5)), and the overload axiom carries it to p: p(a, b) = g(inj(a), inj(b)) = g(inj(b), inj(a)) = p(b, a)
+    in every model.
+  - kk:t493-injective-attribute-alone's default injectivity-unless-equated states nothing of p's terms:
+    The ruling at the PRE-OVLLAW review (2026-12-14) reads "unless equated" to cover equating that
+    arrives through the overload axiom from a law at a more general member, as here.
+  - kk:t407-overload-uncovered's overload-equal (the family's default pick, the family closed under meets)
+    states nothing of p's terms either: the OVLCLEAN ruling, in the review's scope, withholds it at every
+    member that is a law cell or more specific than one. No reading of t396 states a member's one way (rule
+    [t396-members-left-out]).
+  - So nothing states p injective, and the law equates p(a, b) only with p(b, a), no p(x, x).
+Two models of the default theory.
+  - (A) The family's term model modulo the law: p(x, y) and p(y, x) one element, g's terms likewise, g at
+    injected integers being p's elements. p(a, b) is no p(x, x). r does not apply, and the start is final
+    (kk:t06-final-configuration).
+  - (B) The same, but with p(a, a), p(a, b), p(b, a) and p(b, b) one element, and so the four g-terms at
+    injected integers too. The law holds (the class is closed under the mirror), as do every written
+    sentence, t396's default no junk (members among the generators) and kk:t710-ctor-terms-finite's
+    generated. r applies at X = a, and the start steps to fin, final: the written sentence keeps it apart
+    from top's terms.
+So the finals vary across models: kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, the conditioned
+list (../SCHEMA.md 2.3, W1 and W2): the start cut by r's left side, and fin under the start meeting it.
+The strict end.
+  - t493 moves it. Under injectivity-axiom the attribute states p's injectivity whatever the laws:
+    p(a, b) = p(b, a) then gives a = b, against a and b apart, and there is no model. Under attribute-only and
+    unique-output nothing states p injective, and the end is the list above. So the strict end is open on
+    t493, and the default end is under its default.
+  - As at controls/c10608-law-general-plain-leaf-injectivity: open on kk:t197-overload-ctor and t407 (under
+    either distinct the written overload axiom leaves no model), and on kk:t397-functional-attribute-alone
+    and kk:t400-ctor-functional (fin's count).
+What kore.k answers, and what this control kills.
+  - Before this round of lane OVLLAW, kore.k read p one way from injectiveOneWay, before ovlLeaf is asked,
+    and answered the finals {top(p(a(), b()))}, a value model (B) refutes: the PRE-OVLLAW review's T3 at a
+    left side that the law does not decide.
+  - Now oneWayWhy reads the attribute through attrInjOneWay, which withholds it where p's family holds a
+    law cell (ovlFamLaw); ovlLeaf fails at the same test, oneWayWhy answers the unstated fact, and section
+    5b splits on r's left side: the end.
+  - Mutation attr-injectivity-family-law-unread drops attrInjOneWay's test, and mutation
+    ovlfam-law-member-only asks it of p alone. Both read p one way and answer {top(p(a(), b()))}, a value
+    the end rejects.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = [
+  '''\and{SortTop{}}(top{}(p{}(a{}(), b{}())), \not{SortTop{}}(\exists{SortTop{}}(X:SortInt{}, top{}(p{}(X:SortInt{}, X:SortInt{})))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(p{}(a{}(), b{}())), \exists{SortTop{}}(X:SortInt{}, top{}(p{}(X:SortInt{}, X:SortInt{}))))))''',
+]
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", injective-attribute-meaning = "injectivity-unless-equated", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c12473-float-atan-near-midpoint (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-05, the amended HOSTCLAIM).
+module = "C12473-FLOAT-ATAN-NEAR-MIDPOINT"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and atan at (F) : F declared with
+hook{}("FLOAT.atan"), function and total, as K's text declares atanFloat. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is atan(x) at the binary64 literal
+x = 0.07147401982371544282290898308929172344505786895751953125 (kk:t90-float-literal-forms (2)), which
+is exactly 5150245904716101 * 2^-56, a finite nonzero datum of binary64.
+The value. kk:t725-float-exp-sin-cos-atan, decided nearest-even (registry parameter
+float-exp-sin-cos-atan-rounding; its (8) at binary64), states the datum nearest the real atan(x), ties
+to even; atan(x) is irrational at a nonzero rational x, so no tie arises. 1/16 <= atan(x) < 1/8, so the
+data there are T * 2^-56 with 2^52 <= T < 2^53. Let T = 5141502616985311, the datum T * 2^-56 =
+0.07135268233184487163267561982138431631028652191162109375. The bracket, in exact rational arithmetic:
+atan(x) = sum over k >= 0 of (-1)^k x^(2k+1) / (2k+1); since 0 < x < 1 the terms alternate in sign and
+decrease in magnitude, so atan(x) lies between the partial sums Q7 (k = 0..7) and Q8 (k = 0..8), which
+differ by x^17 / 17, below 2 * 10^-21. Both, computed exactly from x = 5150245904716101 * 2^-56, lie
+strictly between the midpoints (2T - 1) * 2^-57 and (2T + 1) * 2^-57 of T's neighbours (atan(x) is
+about 0.4988 of a unit above T * 2^-56; the bracket is under 2 * 10^-4 of a unit wide). So the nearest
+datum is T * 2^-56, and the start, a function application with no rule to step, ends there
+(kk:t06-final-configuration).
+The readings. Under every reading of t725's point atan(x) denotes whatever it denotes, so the start held
+as written is the strict end (as at c4269); the datum above is the [default_end] under the decided
+nearest-even.
+What kore.k answers. Rule t725-nonzero-nearest-even takes the host's atanFloat at binary64, which
+docs/FLOAT-CONTRACT.md section 3.7 (FLOAT.atan; transcendental box P <= 1024, E <= 17) states as the
+real value rounded once to nearest-even, proved by Ziv refinement: the end. On kayo gate6 the host gave
+the platform libm value, the upper neighbour 0.071352682331844885510463427635841071605682373046875
+(R18FS-05).
+What this control tells. With c12470, it holds on a host meeting the contract and not on one whose
+transcendentals are libm's.
+'''
+
+[[end]]
+finals = ['Lblatan{}(\dv{SortF{}}("0.07147401982371544282290898308929172344505786895751953125"))']
+
+[default_end]
+finals = ['\dv{SortF{}}("0.07135268233184487163267561982138431631028652191162109375p53x11")']
+defaults = { float-exp-sin-cos-atan-rounding = "nearest-even" }

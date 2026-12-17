@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10960-retryprem-conjunct-ground-left-premise-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): the CONJREAD pre-land review's probe q05, c10850's text at the
+# start f(b). Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10960-RETRYPREM-CONJUNCT-GROUND-LEFT-PREMISE-VARIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. Two sentences state f: s1, \implies(\in(X0, a), \and(\equals(f(X0), b), \equals(f(b), a))),
+and s2, \implies(\top, \equals(f(c), c)).
+s1. \and denotes the intersection at every valuation and \implies(P, Q) denotes \or(\not(P), Q)
+(introduction-to-matching-logic.tex:680, 732-736), so s1 holds exactly where both
+\implies(\in(X0, a), \equals(f(X0), b)) and \implies(\in(X0, a), \equals(f(b), a)) hold at every
+valuation of X0 (kk:t750-element-variable (3); the ruling CONJREAD: each \equals conjunct
+stated under the premise). \in(X0, a) holds exactly where X0's element is a's one element
+(kk:t746-definedness-equality-membership (1)). So the first part states f(a) = b and nothing at any
+other argument. The second part's conclusion does not read X0: at the valuation X0 = a's element its
+premise is the whole carrier, so f(b) = a must hold there, and f(b) = a reads no variable, so it holds
+in every model (the existence of one valuation of the premise suffices, kk:t11-eq-applies).
+s1 is no equation axiom of f (kk:t12-eq-priority-owise keys one on the written single-\equals form;
+CONJREAD holds its parts as equalities, never numbered), so no restriction bears on its parts. s2 is
+f's equation at c, of no smaller number than anything at b, and states nothing at b (c apart from b).
+So in every model f(b) denotes a's element; a model exists (f(a) = b, f(b) = a, f(c) = c). No rewrite
+axiom: the representative is the constructor term a (kk:t06-final-configuration). The end is {a}.
+Before RETRYPREM kore.k answered unsupported:unbound-var: X0, which the argument pattern b does not
+bind, was read unvalued, and the premise's retry (retryPrem) ran only for variable argument patterns.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12426-attr-form-unit-twin-dropped (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, ATTRFORM-2 and the invariance triage's I3: the twin of c12427 and
+# c12428); it has no catalogue entry.
+module = "C12426-ATTR-FORM-UNIT-TWIN-DROPPED"
+argument = '''
+The text (a bare :N is a line of c12426-attr-form-unit-twin-dropped.kore). One sort S; constants e, a
+and b and the binary f, each carrying constructor{}() and functional{}() (:4-7); a written one-value
+sentence for e, a, b and every f-term (:8-11); a and b written apart (:12); one rewrite axiom a => b
+(:13). No symbol carries unit. The start is f(a, e).
+The values. Each of e, a, b and f(a, e) is one element by its written sentence. Under the registry's
+decided constructors-unless-equated (kk:t396-ctor-attribute-alone; no equation and no unit, assoc, comm
+or idem attribute heads any of them) the constructors' terms are apart where their heads differ: f(a, e)
+is no element of a.
+The step. The one rule's left side is a; f(a, e) is apart from it, so no rule applies at the start, which
+is final (kk:t06-final-configuration): {f(a, e)}.
+The strict end. Under a reading of t396 with no no confusion, nothing states f(a, e) apart from a; a model
+with f(a, e) = a steps it to b, and one with f(a, e) apart from a keeps it, so the end is open on t396.
+What this control tells. It is the twin of c12427 (unit{}(Lble{}(), inert{}())) and c12428
+(unit{SortS{}}(Lble{}())), same_theory pairs in FLOW.toml: unit's form is unit{}(E{}()) (kk:t100-ctor-unit;
+the ruling ATTRFORM-2 of 2026-12-15), and another form states nothing, so each states this theory.
+With unit{}(Lble{}()) itself the unit law makes f(a, e) a, which steps to b.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['Lblf{}(Lbla{}(), Lble{}())']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

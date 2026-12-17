@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c11464-attr-form-constructor-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM: constructor read by its head's name, its payload ignored, the class of
+# blind round 17's B1M-01..03; the ruling of 2026-12-15); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c11464-attr-form-constructor-payload.kore) is c11460-attr-form-comm-payload's
+with c carrying constructor{}("x") and functional{}() (:7) and no comm attribute: the sorts S and Top; the
+constants a and b of S (:5, :6); top : S -> Top and the constant fin of Top (:8, :9), each with
+constructor{}() and functional{}(); one-value sentences of a, b, fin, every c-term and every top-term
+(:10-:14); written apartness of a and b and of fin from every top-term (:15, :16); one rewrite axiom r,
+top(c(X, a)) => fin (:17). The start is top(c(a, b)).
+The attribute. kk:t396-ctor-attribute-alone keys its no-confusion and no-junk sentences on constructor{}().
+constructor{}("x") is an attribute no entry gives a meaning (kk:t811-function-attribute-arguments (5)), so
+by the ruling of 2026-12-15 it states nothing: c carries no constructor attribute, and no sentence states
+c one way. c has one value at every argument (:13).
+The models disagree on the finals. Take S = {a, b} (a apart from b, as written; a and b are S's
+constructors and its only generators, so t396's no-junk at S holds: c is no constructor and its values
+are elements a and b build), Top = {top(a), top(b), fin} with top one way and fin apart from every
+top-term, and two interpretations of c, each with one value at every argument (:13), so t396's and
+t400's defaults hold in both:
+  - c the second projection, c(x, y) = y: c(a, b) = b and c(X, a) = a at every X, so the start top(b) is
+    in no instance of top(c(X, a)) = top(a), r does not apply, and the finals are {top(c(a, b))};
+  - c the constant a: c(a, b) = a = c(a, a), so the start is in top(c(X, a)) at X = a and r takes it to
+    fin, final: the finals are {fin}.
+So no unconditioned list is the end; the list
+conditioned on whether the start meets r's left side at some valuation (kk:t423-unstated-fact-conditional-end
+(6)(ii) and (7), W1/W2: the CONDNF form of SCHEMA.md 2.3 with the left side's variable X bound by \exists,
+as at native/controls/c10607-law-member-itself-injectivity) holds in every model: the start where it is
+in no instance of top(c(X, a)), and fin where it meets one. The split is exhaustive under every reading,
+so the list is the strict end: every point it reads is a written sentence (the one values, a apart from
+b, fin apart from every top-term).
+What this control tells. t396's one-way and apart readers (ctorOneWay, ctorApart) read constructor{}() in
+its declared form already (symHas), before ATTRFORM too, so this control holds the class's main readers to
+the ruling; it does not kill attr-form-ctor-by-name, which edits the readers that read the attribute by
+name (the K224 kept-attribute readers, ovlReachSym, unitFamily): the mutant answers this end here
+(measured). Its killer is native/controls/c11467-attr-form-constructor-payload-kept.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortTop{}}(top{}(c{}(a{}(), b{}())), \not{SortTop{}}(\exists{SortTop{}}(X:SortS{}, top{}(c{}(X:SortS{}, a{}())))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(c{}(a{}(), b{}())), \exists{SortTop{}}(X:SortS{}, top{}(c{}(X:SortS{}, a{}()))))))''',
+]

@@ -1,0 +1,49 @@
+// 38: Consolidated `states { ... }` machine typestate + mid-run `handle { ... }` effect handler.
+enum Reg { A, B }
+enum Op { ReadJoy(Reg), IncA, Halt }
+
+machine Sm83Coroutine {
+    tapes {
+        ops: List<Op>,
+        a: U8,
+        b: U8,
+    }
+
+    states {
+        Running,
+        WaitingJoypad { dst_reg: Reg },
+        Halted,
+    }
+
+    rule req_joypad: Running -> WaitingJoypad { dst_reg: r } {
+        ops: [Op::ReadJoy(r), rest @ ..] => rest,
+    }
+
+    rule recv_joypad(buttons: U8): WaitingJoypad { dst_reg } -> Running {
+        a: av => if (dst_reg == Reg::A) { buttons } else { av },
+        b: bv => if (dst_reg == Reg::B) { buttons } else { bv },
+    }
+
+    rule inc_a: Running -> Running {
+        ops: [Op::IncA, rest @ ..] => rest,
+        a: av => U8::wrapping_add(av, 1),
+    }
+
+    rule halt_cpu: Running -> Halted {
+        ops: [Op::Halt, rest @ ..] => rest,
+    }
+}
+
+test machine_states_typestate {
+    // Mid-run `handle` dynamically responds to BOTH `WaitingJoypad` yields based on `dst_reg`;
+    // unhandled `Halted` cleanly stops the run, blocking the trailing `Op::IncA`!
+    let t = Sm83Coroutine::run({
+        ops: [Op::ReadJoy(Reg::A), Op::IncA, Op::ReadJoy(Reg::B), Op::Halt, Op::IncA],
+        a: 0,
+        b: 0,
+    }) handle {
+        WaitingJoypad { dst_reg } => recv_joypad(if (dst_reg == Reg::A) { 40 } else { 99 }),
+    };
+    let last = t.last;
+    (last.state is Sm83Coroutine::Halted, ((last.tapes.a, last.tapes.b), last.tapes.ops))
+}

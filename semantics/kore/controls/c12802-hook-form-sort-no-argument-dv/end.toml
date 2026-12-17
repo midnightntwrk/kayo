@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12802-hook-form-sort-no-argument-dv (README.md,
+# "Controls"): the module whose theory is read, the end (open, with its [default_end]), and the argument
+# for it from the entries' rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and
+# ATTR-UNREAD of 2026-12-15); it has no catalogue entry.
+module = "H-C80-EMPTY"
+argument = '''
+The text is native/controls/c80-h1-unhooked-sortint's with SortInt carrying hook{}(); the start
+\dv{SortInt{}}("+007") is c80's.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2;
+kk:t405-hook-attribute (3) keys a sort's carrier and its \dv literals on that string). hook{}() holds no
+string: it is the head in another form, names no hook and states nothing (ATTRFORM-2; ATTR-UNREAD). So
+SortInt has no domain, and the text states c80's theory. The end is c80's, by its argument: no sentence
+gives the \dv a literal (kk:t815-dv-outside-domain, open), and under its decided default no-sentence the
+\dv is a valid pattern only the text's sentences constrain, of which there are none: the start is final
+as written.
+Before lane HOOKFORM kore.k answered unsupported:dv here (bareSort read the head by name): against c80,
+a K-DET pair.
+What this control kills. Mutation hook-form-sort-by-name: the sort read as carrying a hook, and the
+mutant answers the gate's ticket where c80 answers the value (determinacy; refuted default end).
+'''
+
+[[end]]
+open = "kk:t815-dv-outside-domain"
+
+[default_end]
+finals = ['''\dv{SortInt{}}("+007")''']
+defaults = { dv-outside-domain = "no-sentence" }

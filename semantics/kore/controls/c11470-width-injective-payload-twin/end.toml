@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c11470-width-injective-payload-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, the pre-land review's probe wd-t: the twin of c11469 with no
+# injective{}("x")); it has no catalogue entry.
+module = "MAIN"
+argument = '''
+The text (a bare :N is a line of c11470-width-injective-payload-twin.kore) is
+native/controls/c9306-r13det-width's shape: the sorts S and W, the hooked sorts Int (INT.Int) and
+MInt{W} (MINT.MInt); go : S with constructor{}(), functional{}() and injective{}() (:7); c : MInt{W} -> S
+with constructor{}() and functional{}() (:8); the hooked symbol Int2MInt{W} with hook MINT.integer (:9);
+one rewrite axiom go => c(Int2MInt{W}(5)) (:10). The start is go.
+The end, by c9306's argument. W has no width, so the hook supplies no operation at Int2MInt{W}(5)
+(kk:t823-mint-no-width, kk:t405-hook-attribute), and no count convention applies to this unmarked hooked
+symbol (kk:t400-ctor-functional). Take a singleton W, the widthless carrier {u, v} at MInt{W}, the
+integers at Int, and Int2MInt{W}(5) = {u, v}; S the distinct go, c(u) and c(v), which satisfies even the
+strongest constructor facts of go and c. One model steps only from go to c(u), another only from go to
+c(v) (kk:t02-step-successors), and these successors are final (kk:t06-final-configuration), while every
+list without \next, \rewrites or \mu denotes one set in both models under either blocking reading: the
+text's models disagree on the finals, the end kk:t423-unstated-fact-conditional-end (7) rules,
+undetermined.
+What this control tells. It is the twin of native/controls/c11469-width-injective-payload, a same_theory
+pair in FLOW.toml (relation reprint, same_kind): the two texts differ by injective{}("x") on c alone,
+which states nothing (the ruling of 2026-12-15), so they state one theory.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

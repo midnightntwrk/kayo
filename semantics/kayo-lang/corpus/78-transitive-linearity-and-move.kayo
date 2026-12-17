@@ -1,0 +1,41 @@
+// 78: Transitive linearity across structs, tuples, and options:
+// copyable field borrows (`e.tag`) + exact-once destructuring & move of inner `linear struct Token`.
+
+linear struct Token {
+    amount: U64,
+}
+
+struct Envelope {
+    tag: U64,
+    tok: Token,
+}
+
+fn redeem(t: Token) -> U64 {
+    match (t) {
+        Token { amount } => amount,
+    }
+}
+
+fn process_envelope(e: Envelope) -> (U64, U64) {
+    // Borrowing copyable field `e.tag` does NOT consume `e`
+    let tag_copy = e.tag;
+    // Destructuring `e` consumes `e` and binds linear `tok`, which must be consumed exactly once
+    match (e) {
+        Envelope { tag, tok } => (tag_copy + tag, redeem(tok) * 2),
+    }
+}
+
+fn unwrap_pair(p: (U64, Option<Token>)) -> U64 {
+    match (p) {
+        (k, Option::Some(tok)) => k + redeem(tok),
+        (k, Option::None) => k,
+    }
+}
+
+test transitive_linearity_and_move {
+    let env = new Envelope { tag: 7, tok: new Token { amount: 25 } };
+    let r1 = process_envelope(env);
+    let r2 = unwrap_pair((10, Option::Some(new Token { amount: 5 })));
+    let r3 = unwrap_pair((10, Option::None));
+    (r1, (r2, r3))
+}

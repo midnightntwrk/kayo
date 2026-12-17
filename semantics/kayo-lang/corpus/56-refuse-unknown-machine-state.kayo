@@ -1,0 +1,19 @@
+// 56 (Refusal): Rule state transition referencing an undeclared state name must be refused (`unknown-machine-state`).
+machine BadState {
+    tapes {
+        x: U64,
+    }
+
+    states {
+        Running,
+        Halted,
+    }
+
+    rule bad_step: Running -> Exploded {
+        x: v => v + 1,
+    }
+}
+
+test refuse_unknown_machine_state {
+    BadState::run({ x: 0 })
+}

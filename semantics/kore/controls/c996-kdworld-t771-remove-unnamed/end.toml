@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c996-kdworld-t771-remove-unnamed (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C996-KDWORLD-T771-REMOVE-UNNAMED"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the added facts (go apart from c, c one-to-one, SortS{}'s no-junk) speak of
+SortS{} alone; none names rm("f")'s element (R has no constructor and gains no no-junk axiom).
+The text: c992-kdundesc-t296-total-unnamed's shape, with rm declared with hook{}("IO.remove") at
+(T) : R, T a sort hooked STRING.String and R a sort of the text's own, function{}() and total{}() with
+the functional axiom kompile writes for it, as K's text declares #remove total, and the rewrite axiom
+go => c(rm("f")). No name is read.
+The value of rm("f"). IO.remove is world-dependent: K's text says #remove deletes a file and gives .K
+or an IOError, and which one is the world's (kk:t771-io-world-hooks (1), (11)); no sentence names the
+element. So K's text states the values #remove may have at every string: one of .K or an IOError.
+The point. (T) : R is not #remove's signature (String) : K: T passes kk:t405-hook-attribute
+[ruling.kore] (2)'s test by its sort hook, R does not, so rm is kk:t207-hook-result-sort's point
+(7), a production of the text's own at sorts at which K's text does not state its hook, with
+#remove's arity, so [ruling.kore] (2)'s arity sentence (DEEPREVIEW Q15) does not bear.
+Under rest the hook states nothing at (7): rm("f") is an element of R or none per interpretation,
+and the written one-value fact makes it exactly one element no sentence names (kk:t296-total-silent-hook
+(1), (3)), the unnamed application. go's rule applies at go, and c(rm("f")), one element, is its one
+successor, final (kk:t06-final-configuration): the end {c(rm("f"))}.
+Under hook-carries, the registry's decided default (parameter hook-at-declared-sort), rm is the
+library operation at its declared signature, and its value is an element of R or there is none
+(kk:t207-hook-result-sort (1)). Every value K's text allows #remove at "f" is .K or an IOError, and R
+holds neither: R has no constructor and no injection from any sort, and no sentence puts an element
+of K or of an IOError sort in it. So the graph at (T) : R holds no pair at "f", and rm("f") has no
+value (kk:t207-hook-result-sort [ruling.kore] (2), its result-side sentence, 2026-12-11,
+DEEPREVIEW Q31 (a), C026a-01). The written functional axiom states exactly one value of rm at every
+argument, "f" among them, so no interpretation satisfies both: the text has no model, whatever the
+start and the step. The no model is kk:t207-hook-result-sort's, the entry that rules the absence
+(DEEPREVIEW Q27): the default end nomodel {kk:t207-hook-result-sort}, recorded below as a P3 record.
+The strict end. The two readings part (a final against no model), so the strict end is open on
+kk:t207-hook-result-sort alone: rm carries function{}() and total{}() and is hooked, so it has exactly one
+value (kk:t465-total-with-function), and c's one-value sentence is written, so no count parts the end.
+What kore.k answers. kore.k reads IO.remove at every signature by [t771-remove-unnamed] and answers
+{c(rm("f"))}, rest's end. kore.k computes no P3, and with no model every done(Fs) holds vacuously, so
+that answer stands beside the record (P3_BESIDE); it is no wrong value here.
+What this control tells. Before DEEPREVIEW Q31 its default end was {c(rm("f"))}, argued from "K's text
+states no value of the hook at any argument", which is false of #remove (t771 (11)). With a nomodel
+end it owes no value, so t771-remove-none-unread (no value where none is named, giving go no
+successor, {}) is no longer killed here; c1121-world-t524-log-remove-unnamed, #remove at K's own
+signature, keeps telling it. Before KKWORLD kore.k answered unsupported:hook here.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+'''
+
+[[end]]
+open = ["kk:t207-hook-result-sort"]
+
+[default_end]
+nomodel = ["kk:t207-hook-result-sort"]
+defaults = { hook-at-declared-sort = "hook-carries" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t207-hook-result-sort"]
+under = "default"
+evidence = "argued"

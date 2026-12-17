@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c12403-attr-form-overload-equation-sort-parameter-twin
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, blind round 2's D2-03: the reviewer's probe ovl2-none,
+# the no-attribute twin of c12402); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12403-attr-form-overload-equation-sort-parameter-twin.kore). Sorts Int,
+Key, Exp and Top; inj carries sortInjection{}() (:6); one and key constants (:7-8); g, p and s carry
+functional{}() and no other attribute (:9-11); the subsort axioms Int < Exp and Key < Exp (:12-13); two
+equations g(inj{Int,Exp}(X)) = p(X) and g(inj{Key,Exp}(X)) = s(X) with no attribute (:14-15); top and
+fin with their written no-confusion and injectivity sentences (:17-20); the rewrite axiom
+top(p(X)) => fin (:21). The start is top(inj{Key,Exp}(key)).
+The apartness. kk:t401-inj-ctor-distinct (settled) parts an injection at Key < Exp from a symbol its
+scope test selects at Exp ([ruling.kore] (4)): p is a symbol sentence carrying functional{}() alone,
+none of function{}(), sortInjection{}(), anywhere{}(), macro{}(), macro-rec{}(), alias'Kywd'{}() and
+alias-rec{}(), so it is selected, and inj{Key,Exp}(key) is apart from p(X) at every X. No overload
+attribute is written, so kk:t407-overload-uncovered does not reach the text and no member is taken out
+of the scope test. The two equations relate g's values to p's and s's, and neither names
+inj{Key,Exp}(key) beside p.
+The step (kk:t02-step-successors [ruling.kore] (1), (2)). top is injective by :20, so top(inj(key))
+meets top(p(X)) only where inj(key) meets p(X), which no model allows: no left side meets the start's
+elements, and each is final (kk:t06-final-configuration). The finals are the start, in every model
+(where top(inj(key)) were several elements, each is final alike). Every entry it rests on is settled,
+and none of the registry points the attributes touch (t396's constructor{}() at one, key, top and fin;
+t397's functional{}(); t493's injective{}() at inj) bears on a final with no step, so it is not open.
+What this control tells. It is the twin of
+native/controls/c12402-attr-form-overload-equation-sort-parameter, a same_theory pair in FLOW.toml
+(relation reprint, same_kind): the two texts differ by symbol-overload{SortExp{}}(..) on :14 and :15
+alone, attributes that state nothing (the ruling of 2026-12-15, B1M extended to symbol-overload), so
+they state one theory.
+'''
+
+[[end]]
+finals = ['top{}(inj{SortKey{}, SortExp{}}(key{}()))']

@@ -1,0 +1,33 @@
+module = "C10661-T34-LIST-SIZE-REPEATED-ITEM-UNDER-INT-APPLIED"
+argument = '''
+The text: native/controls/c10100-t34-list-size-repeated-item-applied's (KItem and N declared with
+hook{}("INT.Int"); T with hook{}("LIST.List") and its unit, element and concat attributes; unit, elem,
+concat and size declared by LIST's hooks at the library's signatures, each function, functional and total
+with its one-value axiom; constructors go and c at N with their one-value, injectivity, apartness and
+no-junk axioms), with plus declared by hook{}("INT.add") at (N, N) : N, function, functional and total, its
+one-value axiom written; one sentence of the text's own, \equals(plus(size(concat(elem(1), elem(1))), 0), 2);
+and the rewrite axiom go => c(plus(1, 1)). The start is go. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test, so the hooks give the
+symbols their values (kk:t405-hook-attribute A and D): T's elements are the finite sequences of KItem's
+elements, elem the sequence of one item, concat their concatenation, size the number of a sequence's
+items (kk:t34-collection-values [ruling], [ruling.kore] (2)-(3); domains.md:1039), and plus the sum of
+two integers. An item may occur in a list more than once (kk:t34-collection-values [ruling]), so
+concat(elem(1), elem(1)) is the sequence 1, 1 of two items, size gives it 2, and plus(2, 0) is 2.
+The sentence. Its two sides are one integer, 2, at the hooks: plus is a hook, so the sentence defines no
+value of plus; it is true of the hooks' values and adds nothing (kk:t193-hook-eq-user (3),
+kk:t340-hook-eq-values). The text has the model in which each symbol is its hook.
+The step. go is the rewrite axiom's left side, so go steps to c(plus(1, 1)), which is c(2), one element by
+c's one-value axiom, and to no other (kk:t02-step-successors (1), (2)); no rewrite axiom's left side is a
+c-term (go and the c-terms are apart), so c(2) is final (kk:t06-final-configuration). The end: the finals
+c(\dv{N}("2")). No unsettled entry bears.
+What this control kills. t34-list-size-items-once-taken (MUTATIONS.toml) counts a list's distinct items
+inside a hook's own sentence (hbList's LIST.size), so the sentence reads plus(1, 0) = 2, false of the
+hooks: plus's list gains the falsity marker, and the run's application of plus, an INT hook, answers
+nomodel(kk:t340-hook-eq-values) (hookApp, rule t340-hook-eq-false-no-model), where the text has the finals
+c(2). At c10100 the sentence's head is size, a collection hook, whose site answers no no model, so since
+HOOKSENT that mutant answers the finals there; here the head is an INT hook.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("2"))']

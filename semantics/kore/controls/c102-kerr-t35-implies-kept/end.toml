@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c102-kerr-t35-implies-kept (README.md, "Controls";
+# KERR): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C102-KERR-T35-IMPLIES-KEPT"
+argument = '''
+Deliberately unmarked (unsupported:k-shape-configuration; kept by hand): the added idem law is t35's
+unconditional form, which c102 is written not to hold.
+The text: c101-kerr-t35-left-out's, with the idempotency equality written under a premise:
+axiom{R} \implies{R}(\top{R}(), \equals{SortC{}, R}(cat(K:SortC{}, K:SortC{}), K:SortC{})) [idem{}()].
+The start is r(cat(el(a), el(b))).
+Not the erratum. kk:t35-set-concat-overlap [ruling.kore] (4)'s form is unconditional, "no \implies,
+\and or requires around it"; this sentence has an \implies around it, so it is not of the form, and a
+sentence of the same meaning in another form stays in the theory with its own no-model ((4)). It is
+the variant just outside t35's form that must stay: \implies with the premise \top means its
+conclusion (kk:t745-propositional-connectives-quantifiers).
+Its meaning. By (3)'s steps the theory then has no model: at K = el(a), one element, cat(K, K) has no
+value (two sets with the item a in common, t35 [ruling]) while K has one.
+The end. The theory has no model, so no start has a final configuration in a model of it; the run
+reaches the point at the start's application of cat. The no model is ruled by kk:t35-set-concat-overlap ((3), and (4): a sentence of the same meaning in another
+form stays in the theory with its own no-model), a settled entry, so the end is
+nomodel("kk:t35-set-concat-overlap") (README.md, "Controls": an end is argued from the entries, the
+ruling of 2026-11-27 on KERR-2's question).
+kore.k reaches it since HOOKEQSET (its expectation waiver in native/FLOW.toml is gone): cat is hooked
+SET.concat at kk:t405-hook-attribute [ruling.kore] (2)'s signature, and its sentence, kept by its form
+(not the erratum's, not an order sentence), is read by witness (hlKeep, section 9): K at the empty set
+(both sides the empty set) and at SetItem(x), x one element of KItem's carrier (rule
+t35-hook-eq-set-witness: el, hooked SET.element, gives the set of one item at every KItem), where the left
+side has no value and the right side one (rule t35-hook-eq-set-void-fails); the text-level step answers
+nomodel(kk:t35-set-concat-overlap) before the start is read (hookVoidBy, section 5).
+What this control kills. t35-set-void-named-t340-taken (MUTATIONS.toml) names that failure t340's,
+nomodel(kk:t340-hook-eq-values): a different id set.
+'''
+
+[[end]]
+nomodel = ["kk:t35-set-concat-overlap"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t35-set-concat-overlap"]
+under = "strict"
+evidence = "argued"

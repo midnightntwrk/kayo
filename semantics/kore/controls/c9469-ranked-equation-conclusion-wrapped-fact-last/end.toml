@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c9469-ranked-equation-conclusion-wrapped-fact-last (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+native/controls/c9468-ranked-equation-conclusion-wrapped-fact-first's text with its first two sentences swapped:
+e, the equation axiom f(X) = b with priority{}("10"), is written before p, \implies(\top, \and(\equals(f(X), b))),
+the equality under a conjunction of one operand with the same attribute. A theory is a set of sentences, so the
+order states nothing, and c9468's argument gives the end unchanged (kk:t12-eq-priority-owise [ruling.kore]: e is a
+ranked equation and p a sentence as written; o, owise, is restricted where e applies, everywhere). The end is
+{w(b)}, as c9468's: the two orders give one answer.
+'''
+
+[[end]]
+finals = ['w{}(b{}())']

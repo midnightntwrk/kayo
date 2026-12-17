@@ -1,0 +1,15 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on c5183,
+# REP6). c9854's text with the \equals's operands commuted (FLOW.toml, relation commute, same_kind).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-INJ-SIDE"
+argument = '''
+The text is c9854's with its equation written \equals(inj{B,T}(b()), k()). \equals is symmetric
+(introduction-to-matching-logic.tex:880-885), so the two texts state one theory, and the argument of
+c9854's end holds word for word: the start k() is final in every model, it denotes inj{B,T}(b())'s
+element, and by criterion (1), the injection counting as a constructor (the ruling (ii)),
+inj{B,T}(b()) is the representative whichever operand is written first. The end is
+{inj{B,T}(b())}.
+'''
+
+[[end]]
+finals = ['inj{SortB{}, SortT{}}(Lblb{}())']

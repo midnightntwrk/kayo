@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c9467-finite-rule-countdown-long (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+c9452-finite-rule-countdown's text from a start sixty steps long. Sixty-one states c(s^i(a), a), i <= 60, each one element
+(kk:t400-ctor-functional); the rule lowers i. c(a, a) matches no source (kk:t396-ctor-attribute-alone), so it is the one final
+(kk:t06-final-configuration), and every run reaches it (kk:t02-step-successors). The end is {c(a, a)}, owed. Its states weigh
+2,501 in all (stateBase() 8 each), past the bounded search's budget, searchBudget() plus the input's weight, so kore.k's search
+ends at unsupported:search-bound before it reaches c(a, a), no final found: a search cut that concluded the finals found so far would
+answer the empty finals, which this end refutes (MUTATIONS search-cut-concludes-finals).
+Its strict and default ends are c9452's by the same theory: open on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and
+kk:t493-injective-attribute-alone, which bear jointly at the rule-written c, s and a terms (each count bound alone makes them one
+element, and with all three absent a model may take either of two as the successor, kk:t423-unstated-fact-conditional-end (7)),
+beside the [default_end] {c(a, a)} under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ['c{}(a{}(),a{}())']

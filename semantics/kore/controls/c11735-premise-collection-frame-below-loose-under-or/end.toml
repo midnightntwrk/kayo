@@ -1,0 +1,23 @@
+# The end the native kore.k must give this control (lane PREMBIND2; review r17 retryprem-review, probe
+# fr5; rule [premise-collection-frame-why]). c11730's premise under a one-disjunct \or(.., \bottom):
+# the same conjunction reached under a disjunction rather than as the premise itself.
+# Killer of MUTATIONS premise-collection-frame-why-dropped (by its end: the mutant answers {two}).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+c11730's text with e1's premise written \or(P, \bottom), P c11730's conjunction. \bottom is
+\not(\top), the empty set, and \or(P1, P2) is \not(\and(\not(P1), \not(P2))), the union of P1's and
+P2's sets (introduction-to-matching-logic.tex:679-684; kk:t745-propositional-connectives-quantifiers).
+So \or(P, \bottom) denotes P's set at every valuation, and the theory is c11730's. c11730's argument
+gives the end: e1 applies at k(m) exactly where k(m) = k({K |-> V}) for some integers K, V
+(kk:t11-eq-applies, kk:t38-collection-patterns [ruling], kk:t750-element-variable (2)), and e2
+gives two elsewhere (kk:t12-eq-priority-owise [ruling.kore]). The end varies across models (k
+constant: one; k one to one: two), so it is the conditioned list below; the run owes no value
+(Outside). Before PREMBIND2 main answered {two}, one model's value.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{})))))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{}))))))))',
+]

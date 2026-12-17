@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c10961-retryprem-ground-left-premise-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): the CONJREAD pre-land review's probe q28, q05's second part
+# alone in AUDIT4's one-conjunct form. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10961-RETRYPREM-GROUND-LEFT-PREMISE-VARIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. One sentence states f: \implies(\in(X0, a), \and(\equals(f(b), a), \top)).
+\and(E, \top) is E at every valuation (\top the carrier, the intersection's unit;
+introduction-to-matching-logic.tex:679-684, 732-736), so the sentence states f(b) = a at each
+valuation where \in(X0, a) holds (kk:t750-element-variable (3)). That premise holds exactly at X0 =
+a's one element (kk:t746-definedness-equality-membership (1)), so there is such a valuation, and
+f(b) = a reads no variable: it holds in every model (kk:t11-eq-applies, one valuation suffices).
+f has no other sentence, so no priority restriction (kk:t12-eq-priority-owise) bears on it at b.
+A model exists (f(b) = a, f(a) and f(c) any one element). No rewrite axiom: the representative is
+the constructor term a (kk:t06-final-configuration). The end is {a}.
+Before RETRYPREM kore.k answered unsupported:unbound-var (retryPrem's retry ran only for variable
+argument patterns).
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

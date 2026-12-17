@@ -1,0 +1,15 @@
+// 08: Bidirectional exact `mapping <->` generating `opcode_decode` and `opcode_encode`.
+enum Op { Stop, Add, Mul }
+
+mapping opcode : U8 <-> Op {
+    0 <-> Op::Stop,
+    1 <-> Op::Add,
+    2 <-> Op::Mul,
+}
+
+test mapping_exact_roundtrip {
+    (
+        (opcode_decode(1), opcode_decode(99)),
+        (opcode_encode(Op::Mul), opcode_decode(opcode_encode(Op::Add)))
+    )
+}

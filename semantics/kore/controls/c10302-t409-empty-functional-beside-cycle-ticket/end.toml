@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c10302-t409-empty-functional-beside-cycle-ticket
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Killer of t836-empty-beside-functional-one-value-unnamed (MUTATIONS.toml; KILLERS lane C3, campaign
+# 059f045): c10301's text with f's one value resting on functional{}() alone, no written one-value
+# sentence.
+module = "C10302-T409-EMPTY-FUNCTIONAL-BESIDE-CYCLE-TICKET"
+argument = '''
+The text. At the one sort SortS{}: a, b, c and d, each with its written one-value sentence, pairwise
+apart by written sentences; f a function symbol marked functional{}(), with no written one-value
+sentence; e1, f(X0) = \bottom where X0 is c, with priority{}("-1"); e3, f(X0) = b where X0 is c, and
+e2, f(X0) = b where X0 is a, neither with a priority mark; q, \implies(\and(\equals(f(c), d),
+\equals(f(a), d)), \equals(d, f(X0))); the rewrite axiom d => f(a); the no-junk sentence
+\or(a, b, c, d). The start is d.
+The points. e1's priority string is no non-negative numeral (kk:t409-priority-not-numeral); its decided
+default (parameter priority-not-a-numeral, unstated) gives e1 a natural number N that no sentence
+names, fixed by each interpretation. e2 and e3 have 50 (kk:t12-eq-priority-owise [ruling.kore]:
+neither mark, 50). q is no equation axiom (t12, 2nd bullet: f's application is its second operand, and
+f has e1, whose number orders against the others, so the mirrored form is not read as an equation):
+a sentence of the theory as written (3rd bullet). kk:t397-functional-attribute-alone's decided default
+(functional-axiom) states that f has exactly one value at every argument.
+f(a). Only e2 applies at a (e1's and e3's premises need c, which is apart from a), so f(a) = b in
+every interpretation (kk:t11-eq-applies).
+f(c). N below 50: e1 restricts e3 at c, so f(c) denotes nothing (kk:t128-eq-rhs-bottom); under the
+functional-axiom f(c) is one element, so no such interpretation is a model
+(kk:t836-written-facts-no-denotation, clause (c), as the ruling (4) names it for functional{}()).
+N at 50: e1 and e3 both apply at c, f(c) empty and b's element at once (t836, clause (a')): no model.
+N above 50: e3 restricts e1 at c, f(c) = b.
+q. In every model f(c) = b, which is apart from d, so q's premise fails and q states nothing.
+A model: S = {a, b, c, d}, f constant at b, N = 51.
+The end. Every model under the defaults has N above 50; d steps to f(a), which is b's element
+(kk:t02-step-successors), and b is final, no rewrite axiom's left side meeting it. The default end is
+{b}. Without t397's functional-axiom the interpretations with N below 50 are models too, with f(c)
+empty, q's premise failing again and f(a) = b, so the end is {b} under either reading of t397. Under
+t409's other readings (unread-is-50 gives the tie; as-integer's -1 gives N below 50) the end differs,
+so it is open on kk:t409-priority-not-numeral, its default end {b}.
+What it kills. kore.k leaves the classes with N at or below 50 out (in each, f(c) is a settled t836 no
+model, met in q's premise beside the unsupported:eq-cycle stop of re-entering f(a), and the no model dominates
+the premise's conjunction) and answers {b}. t836-empty-beside-functional-one-value-unnamed stops
+reading functional{}() at clause (c): below 50, f(c) keeps the empty value, which settled reads as the
+unnamed no model, ranked below the cycle ticket, so the class stops and the fork answers the ticket at
+an Inside owed text whose end is {b}.
+'''
+
+[[end]]
+open = ["kk:t409-priority-not-numeral"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { priority-not-a-numeral = "unstated" }

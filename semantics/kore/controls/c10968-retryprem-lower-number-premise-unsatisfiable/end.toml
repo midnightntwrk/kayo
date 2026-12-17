@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c10968-retryprem-lower-number-premise-unsatisfiable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): kk:t12's priority where the smaller number's equation has a
+# ground argument pattern and a premise that holds at no valuation of a variable it alone binds.
+# Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10968-RETRYPREM-LOWER-NUMBER-PREMISE-UNSATISFIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. f's equation axioms: e1, \implies(\and(\in(X0, a), \in(X0, b)), \equals(f(b), a)), of the
+number 40; e2, \implies(\top, \equals(f(Y), c)), of the number 50.
+e1's premise is the intersection of \in(X0, a) and \in(X0, b) (introduction-to-matching-logic.tex:
+732-736), each holding exactly where X0's element is a's, respectively b's
+(kk:t746-definedness-equality-membership (1)); a and b share no element, so it is empty at every
+valuation of X0 (kk:t750-element-variable (3)), and e1 applies nowhere (kk:t11-eq-applies). e2's
+restriction, A_50 = \not\exists X0 of e1's premise with e1's argument pattern
+(kk:t12-eq-priority-owise [ruling.kore]), is then the carrier at every argument, so e2 states f(Y) = c
+at every Y, b included. A model exists (f constantly c). The representative is the constructor term c
+(kk:t06-final-configuration). The end is {c}. The value a would mean e1's premise was read as holding.
+Before RETRYPREM kore.k answered unsupported:unbound-var at e1 (X0 read unvalued), and the walk stopped
+at the number 40.
+'''
+
+[[end]]
+finals = ['''Lblc{}()''']

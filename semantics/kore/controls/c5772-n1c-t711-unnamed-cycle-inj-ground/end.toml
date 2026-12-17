@@ -1,0 +1,56 @@
+# The end the native kore.k must give the control c5772-n1c-t711-unnamed-cycle-inj-ground (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C5772-N1C-T711-UNNAMED-CYCLE-INJ-GROUND"
+argument = '''
+N1C (2026-12-10): c2091-nonground-t711-occurs-inj's comparison of an element with s of its injection,
+at a ground start. The variable of c2091's start is replaced by f(), a total function with no
+equation, so the start is ground and the element compared is one no sentence names.
+Text K-shaped by hand: kompileShape leaves a text with an injection unshaped (the K-shaping tool,
+hypothesis-left), so the marks and the axioms kompile writes for these declarations (one value,
+one-to-one, no-confusion, the functional axiom of the total function f, and the no-junk axioms of T, U
+and P, U's elements being T's injections) are written as c5771's shaped text writes them; the
+derivation below uses the rewrite axioms, f's functional axiom and the no-junk axioms of T and U.
+The text: sorts T and U with the one subsort pair T < U (inj{T, U}, sortInjection{}(), its subsort
+axiom); T's constructors z and s at (U) : T; a sort P with constructors check at (T, T), found and
+other; f at () : T, function{}() and total{}(), with no equation; and two rewrite axioms,
+check(X, X) => found of priority 40 and check(X, Z) => other of the default priority 50. The start is
+check(f(), s(inj(f()))). The run's sort is P.
+The value of f(). f is total and its functional axiom states that f() denotes exactly one element of
+T; no sentence names which (f has no equation).
+The step. The first axiom applies only where f() and s(inj(f())) are one element. Through the
+injection this is kk:t711-ctor-cycle-through-inj's point, beside kk:t710-ctor-terms-finite's.
+- Under t711's injection-inclusion an injection builds nothing: inj{T, U}(v) is v taken as an element
+  of U (kk:t298-inj-triangle-chains (1)), so the finite construction t710's generated asks of T's
+  elements passes through it, and f() is a finite term t of which s(inj(t)) has t as a proper subterm:
+  the two are apart, the first axiom does not apply, and the second gives other, final
+  (kk:t06-final-configuration): {other}.
+- Under injection-leaf the construction stops at the injection, an element inj(v) being a leaf, so
+  there are models where f() is an element e = s(inj(e)), the first axiom applies there and the state
+  steps to found; under t710's one-step likewise. The theory decides neither, and the end is the
+  conditioned pair of found and other (kk:t423-unstated-fact-conditional-end), not {other}.
+The strict end. The readings of both points part the end, so it is open on
+kk:t711-ctor-cycle-through-inj and kk:t710-ctor-terms-finite. The default end is {other}, under the
+registry's decided readings injection-inclusion (row constructor-cycle-through-injection) and generated
+(row constructor-terms-finite).
+What this control tells. t711-injection-leaf-taken, and the reading one-step of t710 (its mutation
+t710-one-step-taken is retired, MUTATIONS.toml, P3CUT2), leave the comparison undecided; the default
+names other.
+What kore.k reaches. Since N3S4 kore.k reads the cycle at the ground f(), one element by its
+functional axiom, through the injection as at a variable (rule t710-unnamed-value-acyclic, the path's
+injection read by rule t711-injection-inclusion): the two are apart, and the run ends {other}. Before,
+it answered unsupported:eq-silent. Under the mutations t710-unnamed-value-cycle-unread (the cycle unread at a
+ground term) and t711-injection-leaf-taken (the path stopped at the injection) the run is left to the
+match, and here it uses more than kink-flow's work budget, four times this run's polls, so it gives no
+complete answer (kink-flow run --full, N3S4); c5771 kills the first by value, c2091 the second.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t710-ctor-terms-finite", "kk:t711-ctor-cycle-through-inj"]
+
+[default_end]
+finals = ['Lblother{}()']
+defaults = { constructor-cycle-through-injection = "injection-inclusion", constructor-terms-finite = "generated" }

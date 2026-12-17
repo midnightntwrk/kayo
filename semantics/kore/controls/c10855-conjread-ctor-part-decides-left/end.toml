@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10855-conjread-ctor-part-decides-left (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): c1287-kreadctor4-t423-ctor-equation-
+# decides-left with its equation written as two conjuncts of one conclusion. Judged Outside (kayo kore
+# boundary), as c1287 is.
+module = "C10855-CONJREAD-CTOR-PART-DECIDES-LEFT"
+argument = '''
+The text: c1287-kreadctor4-t423-ctor-equation-decides-left's (one sort S; constants a, c and e, and k
+from S to S, no symbol carrying an attribute; the rewrite axiom k(a) => c; the start e), with its one
+equation written \implies(\top, \and(\equals(k(a), e), \equals(e, k(a)))).
+\implies(\top, Q) denotes Q and \and the intersection (introduction-to-matching-logic.tex:680,
+732-736), and \equals is symmetric (tex:880-885), so the sentence states k(a) = e and nothing else:
+c1287's theory. The end is c1287's, by c1287's argument: open on kk:t400-ctor-functional, and in
+default mode (one-value) the conditioned list below.
+What this control tells apart (CONJREAD, rule [conclusion-parts-ctor]). kore.k holds each conjunct as
+an equality, a constructor equation of k, as it holds c1287's bare one, and the split gate must count
+the sentence among the unread where any part is a constructor equation (READCTOR4, rule
+[t423-condnf-ctor-combined]): kore.k uses such an equation at a k-term the evaluation builds, and the
+start e is none. Counted read (mutation conjread-ctor-part-unasked), the gate splits at the start on
+whether e meets k(a), a fact the sentence decides, and answers a list with the branch \and(e,
+\not(k(a))), empty in every model, as kore.k did at c1287 before READCTOR4. That list denotes the
+end's set in every model, so the end rejects it by form, not as a false value. kore.k answers
+unsupported:unstated-fact here, less decided than at c1287 ({c and not k(a)}): the closure reads c1287's
+bare equation (ccSenOf) and no conclusion of two conjuncts.
+'''
+
+[[end]]
+open = "kk:t400-ctor-functional"
+
+[default_end]
+finals = [
+  '''\and{SortS{}}(Lblc{}(), \not{SortS{}}(Lblk{}(Lbla{}())))''',
+]
+defaults = { constructor-term-value-count = "one-value" }

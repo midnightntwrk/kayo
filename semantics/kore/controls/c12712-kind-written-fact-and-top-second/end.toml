@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12712-kind-written-fact-and-top-second (lane THEORY3,
+# review r18 theory3-review T3R-01, probe w1; the ruling FORM-BEFORE-IDEM, amended). Paired with
+# c10708-owedfix-kind-written-left-implies-step in FLOW.toml (relation duplicate, same_kind), and with
+# c12713 (relation commute). Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: c10708-owedfix-kind-written-left-implies-step's, with the sentence
+E = \implies(\top, \equals(\implies(\top, f()), k(a))) written \and(E, \top). \top denotes the whole
+carrier and \and is intersection (kk:t745-propositional-connectives-quantifiers (2)), so \and(E, \top)
+denotes [E] at every valuation and the two texts state one theory. Neither E nor \and(E, \top) is
+kk:t12-eq-priority-owise's written equation form (E's left side is no application, and \and(E, \top)
+is no \implies), so by FORM-BEFORE-IDEM both are read by their plain meaning: \implies(\top, f())
+denotes [f()] (tex:680), so the sentence states f() = k(a) unrestricted. c10708's argument then
+applies word for word: the owise axiom is f's one equation axiom, unrestricted, and states
+f() = k(b); so k(a) = k(b), the start k(b) is k(a)'s element, it steps to done by the rewrite axiom
+(kk:t02-step-successors), and done meets no left side (it is written apart from every k(X0)), so it
+is final (kk:t06-final-configuration). The end is {done} in every model.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

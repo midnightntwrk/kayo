@@ -1,0 +1,50 @@
+# The end the native kore.k must give the control c1565-float-pow-negative-base (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1565-FLOAT-POW-NEGATIVE-BASE"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); pow at (F, F) : F declared with
+hook{}("FLOAT.pow"), function and not total, as K's text declares ^Float (domains.md:1563);
+constructors go and c of one argument, K-shaped; and the one rewrite axiom go => c(pow(-2.0, 3.0)),
+each literal a \dv of F. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+-2.0 and 3.0 are data of binary64 (kk:t90-float-literal-forms (2)), the base negative.
+The value. kk:t826-float-pow-negative-base (settled) states F ^Float G for floats of one format whose
+values are f < 0 and g a positive integer: the real power f^g, the product of g factors f, where it is
+the value of a datum of the format. (-2)^3 = -8, the datum -8.0 of binary64 (t826 point 1).
+kk:t535-float-pow-exact rules positive operands only and is not met.
+The step. c is a constructor, go's rule has no requires and c-terms are no left side, so its one
+successor is final (kk:t06-final-configuration). The end is {c(-8.0p53x11)}, the same under every
+reading of the points the run meets but the count below.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}() (K-shaped). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's one-value axiom, which the K-shaped text writes, is stated (t400
+[ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's functional-axiom, the registry's
+decided default (functional-attribute-meaning), the attribute states one value at every argument. Under
+either the argument above holds, and its end is the [default_end] below. Under at-least-one and
+stated-laws-only together, c's one-value axiom keeps its at-least part alone and no other sentence bounds
+the c-term: it may denote two elements v1 and v2, and go's step, which the rule writes into that c-term,
+reaches v1 alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart; the
+t400 parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. c also carries
+injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)):
+t493's unique-output states the functional pattern for c (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most part of c stands under t397's functional-axiom, t400's one-value, or t493's unique-output
+(the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded
+here). The count is asked at the
+end, where the c-term is final (C1); pow's value is t826's and needs none.
+What kore.k answers. Since FLOATHOSTK its ^Float domain (fGapDom) admits a negative base at a positive
+integer exponent (t826), and its host krust evaluates FLOAT.pow there (FLOATPOW): -8.0, the
+[default_end]'s final.
+What this control tells. Before t826 it killed mutation t535-base-sign-unchecked (fGapDom without the
+base's sign), whose misunderstanding t826 rules in part, retired with it: a negative base at a positive
+integer exponent is stated, at a non-integer exponent it is not (t826 (5)). The end tells a reader that
+drops the base's sign ((-2)^3 read as 8) or takes 3 for the base.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortF{}}("-8.0p53x11"))']

@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c4530-injguard-ctor-eqs-injective-consistent
+# (README.md, "Controls"; INJGUARD, the ruling 1 of 2026-12-04): the module whose theory is
+# read, the end, and the argument for it from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it.
+module = "C4530-INJGUARD-CTOR-EQS-INJECTIVE-CONSISTENT"
+argument = '''
+The text (a bare :N is a line of c4530-injguard-ctor-eqs-injective-consistent.kore): the consistent
+shape of native/controls/c4512-injguard-ctor-eqs-injective-nomodel. One sort S; constants a, b, c, d, s
+and the unary k (:5-10), no symbol carrying an attribute, no overload axiom and no no-junk sentence.
+One-value sentences of a, b, c, d and s (:12-16) and of k at every argument (:17); a and b written apart
+(:19), c and d written apart (:20), s and c written apart (:21); k's written injectivity in kompile's
+\implies form (:23); the written equations k(a) = c (:25) and k(b) = d (:26), bare \equals axioms; one
+rewrite axiom r, s => k(a) (:28). The start is s.
+Every written axiom is a sentence of the theory and holds at every valuation (the ruling of
+2026-12-03). The theory has a model: S the natural numbers, k the successor, a = 0, c = 1, b = 2,
+d = 3, s = 4. Each constant and each k-term is one element (:12-17); a, b are apart, c, d are apart, s,
+c are apart (:19-21); the successor is one-to-one, so :23 holds; k(0) = 1 and k(2) = 3 (:25, :26). The
+pair of equations is separated: their arguments are apart and so are their right sides, as the
+injectivity asks (the ruling 2's consistent case).
+The end. s denotes one element (:16). An element has a successor only by a rewrite axiom
+(kk:t02-step-successors [ruling.kore] (1) and (2)); r applies at s and its successor is k(a)'s set,
+which :25 makes c's in every model (introduction-to-matching-logic.tex:880-885), one element (:14). r
+does not apply at c, which :21 states apart from s, and no other rewrite axiom is written, so c's
+element is final: the end is {c} in every model. No open point bears (no attribute is read: the
+injectivity and every one value are written).
+What kore.k answers. From INJGUARD (the ruling 1 of 2026-12-04) to P3CUT4, k having a written
+no-confusion sentence (:23), kore.k did not give :25's value and answered the ticket unsupported:eq-constructor-confusion
+(rule [injguard-written-no-confusion-holds]) under a FLOW waiver: whether k's written equations and
+its injectivity leave the text a model is P3, which kore.k does not compute. Every fact at k(a) is
+written, so where the text has a model the value holds in every model; P3CUT4 (2026-12-10) cut the
+guard, and kore.k answers {c} here, the end.
+'''
+
+[[end]]
+finals = ["Lblc{}()"]

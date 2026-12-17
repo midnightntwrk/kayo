@@ -1,0 +1,57 @@
+# The end the native kore.k must give the control c870-cases2-t730-string-concat (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C870-CASES2-T730-STRING-CONCAT"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Read (KSHAPE3): the added facts are go apart from c, c one-to-one, SortS{}'s no-junk and cat's one
+value, which its total{}() already states; none names another value.
+The text: a sort T declared with hook{}("STRING.String"); a symbol cat declared with
+hook{}("STRING.concat") at (T, T) : T, function and total; constants go and c of five arguments at
+T; the one-value axioms of go and of every c-term; the apart axiom \not(\and(go, c(X0, .., X4))); and
+the rewrite axiom go => c(cat("ab", "cd"), cat("", "ab"), cat("ab", ""), cat("", ""),
+cat(cat("a", "b"), "c")), each literal a \dv{T}. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+The signature. K's text states STRING.concat at (String, String) : String (domains.md:1725), and
+every sort of cat is declared with STRING.String's sort hook, so cat passes kk:t405-hook-attribute
+[ruling.kore] (2)'s test, and the theory holds the hook's value, one element, at every pair of
+strings (t405 [ruling.kore] (2)).
+The literals. Each \dv of T is the string its literal decodes to (t405 (12)), here printable ASCII
+characters standing for themselves, and "" the string of no characters.
+The values, by kk:t730-string-concat, settled, its points: "ab" +String "cd" = "abcd";
+"" +String "ab" = "ab" and "ab" +String "" = "ab"; "" +String "" = ""; and "a" +String "b" +String
+"c", grouped to the left (its reason (4)), written here cat(cat("a", "b"), "c"), = "abc".
+The step. go steps to c("abcd", "ab", "ab", "", "abc"), one element by c's one-value axiom, and to no
+other (kk:t02-step-successors [ruling.kore] (2) and (3)); no c-term is go's element by the apart
+axiom, so it is final (kk:t06-final-configuration).
+The end: that finals pattern, each string printable ASCII and so written as itself (../SCHEMA.md 2.3,
+"The patterns"). No ticket is answered, cat having a value at every pair of strings.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test
+([ruling.kore] (3)) selects c, a symbol sentence at a sort other than SortK with none of the
+attributes it excludes, and c carries functional{}(). Under t400's one-value, the registry's decided
+default (constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1),
+(4)); under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds
+c("abcd", "ab", "ab", "", "abc") (c's one-to-one axiom relates two c-terms, not the elements of one):
+it may denote two elements v1 and v2, and go's step, which the rule writes into that c-term, reaches
+v1 alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart; the t400
+parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. c also carries
+injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)):
+t493's unique-output states the functional pattern for c (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most part of c stands under t397's functional-axiom, t400's one-value, or t493's unique-output
+(the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded
+here). The count is asked at the
+end, where the c-term is final (C1); cat's values are the hook's and need none. No other unsettled
+entry bears.
+'''
+
+[[end]]
+finals =['''Lblc{}(\dv{SortT{}}("abcd"), \dv{SortT{}}("ab"), \dv{SortT{}}("ab"), \dv{SortT{}}(""), \dv{SortT{}}("abc"))''']

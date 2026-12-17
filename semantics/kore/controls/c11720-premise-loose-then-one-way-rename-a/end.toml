@@ -1,0 +1,31 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-02; rule
+# [premise-one-way-over-loose]). c11720 to c11725: one text whose first equation's variables are
+# renamed injectively six ways, which moves the order canonPat's sorted key visits the premise's
+# three \in conjuncts in (the key reads variable names). c11720 is review r17's probe d06.
+# Killer of MUTATIONS premise-one-way-over-loose-dropped (by determinacy against c11722 to c11725).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. One sort S; constants a, b, one, two and the unary s, each carrying constructor{}() and
+functional{}(), s also injective{}() with its injectivity axiom written; the unary k carrying
+functional{}() alone (no one-way or apart fact); a, b, one, two pairwise apart by written axioms;
+the ternary function f with two equations: e1, f(X0, X1, X2) = one under \in(X1, s(Y)) and
+\in(X2, s(Y)) and \in(X0, k(Y)); e2, priority 60, f(X0, X1, X2) = two under \top. The start is
+f(k(a), s(a), s(b)).
+The end. At X1 = s(a), \in(X1, s(Y)) holds only where Y denotes a's element, and at X2 = s(b),
+\in(X2, s(Y)) only where Y denotes b's (s injective, kk:t396-ctor-attribute-alone with the
+injective{}() attribute and its written axiom; kk:t746-definedness-equality-membership (1)). Y is an
+element variable, one element at each valuation (kk:t750-element-variable (2)), and a and b are
+apart by a written axiom, so no valuation satisfies e1's premise, whatever k denotes: e1 applies
+nowhere at this argument (kk:t11-eq-applies). e2's premise is \top and e1, the only equation of a
+smaller number, does not apply, so e2 applies (kk:t12-eq-priority-owise [ruling.kore], its A_p
+bullets): f(k(a), s(a), s(b)) = two in every model. The end is {two}.
+c11721 to c11725 rename e1's variables X0, X1, X2 injectively. An axiom's free variables are
+universally quantified, so each renaming states the same sentence (DECISIONS PB2-02; kore.k's own
+axAlpha holds such axioms as one). Same theory, same end. Before PREMBIND c11720 and c11721, whose
+names put k's conjunct before the second s conjunct, answered unsupported:unstated-fact, and c11722 to
+c11725 answered {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

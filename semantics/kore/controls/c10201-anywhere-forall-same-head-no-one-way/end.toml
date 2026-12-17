@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c10201-anywhere-forall-same-head-no-one-way
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS-B, the killer of mutation
+# t493-same-head-forall-unread); it has no catalogue entry. kore-k.toml beside it is written from
+# this file in the shape kayo kore expect wrote.
+module = "C10201-ANYWHERE-FORALL-SAME-HEAD-NO-ONE-WAY"
+argument = '''
+The text: native/controls/c116-kdefaults-t493-one-way-unstated's (one sort S; constants a and b,
+which carry no attribute; k of S to S carrying injective{}(); the one-value axioms of a, of b and of
+every k-term; the apart axiom \not(\and(a, b)); the rewrite axiom k(a) => a; the start k(b)), with
+k carrying anywhere{}() beside injective{}() (no function{}(), no constructor{}(), no functional{}())
+and one more sentence, carrying the axiom attribute anywhere{}():
+\forall X0. \implies(\in(X0, a), \equals(k(X0), k(a))), which states k(a) = k(a) at the valuation
+where X0 is a's element and nothing at any other: true in every interpretation.
+Rule 5's pattern (b). kk:t493-injective-attribute-alone's decided injectivity-unless-equated
+(parameter injective-attribute-meaning) states the attribute's no confusion of k with itself except
+at rule 5's named patterns (2026-12-09, Q23); its statement reads an anywhere equation as
+a no-claim axiom with the axiom attribute anywhere{}() whose body is \equals(A, B) read through a
+top-level \forall prefix, one \implies premise and an \and of which some conjunct is the \equals, and
+pattern (b) is an anywhere symbol heading both sides of one of its anywhere equations. The sentence
+above is one: the \forall prefix, then one premise, then \equals(k(X0), k(a)), k heading both sides,
+k carrying anywhere{}() (reason (9): the readings apply at every anywhere symbol). So injective{}()
+states nothing of k beyond the sentences, and no sentence states k's one way.
+kk:t818-kore-anywhere-apart. k is the shape its key names (no function{}(), no constructor{}(), the
+left head of an anywhere equation), and its decided congruence-apart states that two ground terms
+built from k and the sort's constructors are one element where the anywhere equations' congruence
+relates them and apart where it does not. Its reason (7), Scope, names the symbols of the scope: the
+anywhere symbol, the sort's constructors and domain values. S has no symbol carrying constructor{}()
+(a and b carry no attribute) and no domain value, so k(a) and k(b) are no such terms and the reading
+states nothing of them; under its rival written-only nothing is added either. So t818 does not part the end here.
+The end. As at native/controls/c86-kplain-one-way-unstated, whose text this is but for the attribute
+anywhere{}() and the trivial sentence: a and b are apart, but whether k(a) and k(b) share an element
+is unstated. In a model where k is injective, k(b) is final and the end is the finals k(b); in one
+with carrier {0, 1}, a = {0}, b = {1}, k(0) = k(1) = {0}, which satisfies every sentence (the
+anywhere sentence included), k(b) is k(a)'s element and steps to a. So the [default_end] is c86's
+conditioned list: k(b) where it is not k(a)'s element, and a where k(a) and k(b) share an element
+(kk:t423-unstated-fact-conditional-end). Under t493's rival injectivity-axiom k is one way, k(a) and
+k(b) are apart and the end is the finals k(b), so the strict end is open on t493.
+What this control kills. t493-same-head-forall-unread (rule [t493-same-head-forall] gives no
+pattern): taken, the \forall-prefixed equation is no anywhere equation, k keeps the one way
+injective{}() states, and the run ends at the finals k(b), a value the model above refutes
+(measured: mutant kind finals, baseline the unstated fact's ticket unsupported:unstated-fact, which this
+unjudged text accepts beside the end). t493-injectivity-axiom-taken (the equatedSym and sameHeadSym
+operands of [t493-unless-equated-one-way] dropped) answers the finals k(b) here too.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = [
+  '''\and{SortS{}}(Lblk{}(Lblb{}()), \not{SortS{}}(Lblk{}(Lbla{}())))''',
+  '''\and{SortS{}}(Lbla{}(), \not{SortS{}}(Lblk{}(Lbla{}())), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))))''',
+]
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

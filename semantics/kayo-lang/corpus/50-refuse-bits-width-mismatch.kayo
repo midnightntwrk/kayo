@@ -1,0 +1,12 @@
+// 50 (Refusal): `bits![...]` whose field widths do not sum to the source integer width must be refused (`bits-width-mismatch`).
+enum Tiny {
+    Tag(U8),
+}
+
+mapping bad_bits : U8 <-> Tiny {
+    bits![1:2, x:4] <-> Tiny::Tag(x),
+}
+
+test refuse_bits_width_mismatch {
+    bad_bits_decode(0)
+}

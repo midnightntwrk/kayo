@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c11813-ctor-premise-both-bound-written (lane EQORD3,
+# The ruling READCTOR-ORDER of 2026-12-15): a constructor equation under a premise whose variable is an
+# argument of both sides. It is the written-order twin of c11814-ctor-premise-both-bound-mirrored
+# (FLOW.toml, relation reorder, same_kind). Written by hand; it has no catalogue entry. No kore-k.toml:
+# the gate reads this file.
+module = "CTOR-PREMISE-BOTH-BOUND"
+argument = '''
+The text. Sorts A and T; a and b at () : A, each with constructor{}(), functional{}() and injective{}();
+done at () : T and c at (A) : T with the same attributes; k at (A) : T with functional{}() alone (no
+constructor{}(), no function{}(), no injective{}()). The one-value axioms of a, b, done, every c-term
+and every k-term; the no confusion of a and b, of done with every c-term, and of c with itself
+(introduction-to-matching-logic.tex:1017-1027); the axiom
+\forall{R}(X, \implies{R}(\equals{A, R}(X, a), \equals{T, R}(k(X), c(X)))), which carries no attribute;
+and the rewrite axiom c(a) => done. The start is k(a).
+The equation. \equals(X, a) holds exactly where X's element is a's (a is one element;
+kk:t746-definedness-equality-membership [ruling] (1)), and there the conclusion holds exactly where k(X)
+and c(X) are one set, so the axiom holds exactly where k(a) and c(a) are one element. Models exist:
+A = {a, b}, T = {done, c(a), c(b)}, c one to one into T apart from done, k(x) = c(x).
+The step. k(a) is one element (k's and a's one-value axioms), and it is c(a)'s (the equation). The one
+rewrite axiom's left side c(a) holds at that element, so the start's successor is done's element
+(kk:t02-step-successors [ruling.kore] (1), (2)); done is in no left side, so it is final
+(kk:t06-final-configuration). This holds in every model, so the end is the finals {done}. k carries
+no constructor{}() and no injective{}(), so no attribute convention reaches it; c carries
+constructor{}(), and kk:t396-ctor-attribute-alone's convention puts c's terms apart from the other
+constructors' of T (done), which the text writes too, and states nothing of k, which carries none;
+every count is fixed by a written one-value sentence.
+kore.k's reading. The sentence is a constructor equation (section 6, ctorEqForm), no equation axiom of
+kk:t12's form, so its orientation is same-theory (the ruling READCTOR-ORDER of 2026-12-15). The
+premise's variable X is an argument of both sides, so either may be matched, and the canonical
+representative's criteria choose (DECISIONS 2275-2281): each side's variables cover the other's, and
+by (1) c(X), built only from a constructor and a variable, is the representative against k(X), which
+is not. The sentence is held at k with the value c(X) (premSide: premBoth; repSide's repCover), so k(a)
+is evaluated to c(a), where the rewrite axiom's left side matches. c11814 writes the sides swapped: the
+same sentence, the same representative.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

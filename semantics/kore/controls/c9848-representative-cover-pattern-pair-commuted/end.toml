@@ -1,0 +1,16 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP6; the ruling (i) of
+# 2026-12-14, from c5183). c9846's text with the \equals's operands commuted (FLOW.toml, relation
+# commute, same_kind). Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-COVER"
+argument = '''
+The text is c9846's with its one axiom written \equals(g(X, Y), k(X)). \equals is symmetric
+(introduction-to-matching-logic.tex:880-885), so the two texts state one theory, and the argument of
+c9846's end holds word for word: the start g(a, b) is final in every model (no rewrite axiom,
+kk:t02-step-successors, kk:t06-final-configuration), and it is k(a)'s one element. By the ruling (i)
+only k(X), whose variables are among g(X, Y)'s, may stand for the other side, so the end is {k(a)},
+as at c9846. Here the written orientation is the covered one, so this text alone does not tell the
+cover test from the written left head; the pair does.
+'''
+
+[[end]]
+finals = ['Lblk{}(Lbla{}())']

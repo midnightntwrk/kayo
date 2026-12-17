@@ -1,0 +1,78 @@
+# The end the native kore.k must give the control c755-kdbytes6-t539-utf8-rows-utf16-pair (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C755-KDBYTES6-T539-UTF8-ROWS-UTF16-PAIR"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: as c753-kdbytes5-codec-values's, without len and enc, and the one rewrite axiom
+go => c(slen(dec("UTF-8", i2b(27, N8, BE))), slen(dec("UTF-16BE", i2b(4, 3623935746, BE))),
+slen(dec("UTF-16LE", i2b(4, 14156511, BE)))), N8 the integer whose 27 big-endian bytes are 41, DF BF,
+E0 A0 80, EC BF BF, ED 9F BF, EE 80 80, F0 90 80 80, F3 BF BF BF, F4 8F BF BF. The run starts at go.
+The values (kk:t539-bytes-encode-decode-wellformed, settled). The 27 bytes partition, from the left,
+into one sequence of each of Table 3-7's nine rows in order (external_quote[9]; (10)), each at an edge
+of its row's ranges: 41 (00..7F), DF BF (C2..DF 80..BF), E0 A0 80 (E0 A0..BF 80..BF), EC BF BF
+(E1..EC 80..BF 80..BF), ED 9F BF (ED 80..9F 80..BF), EE 80 80 (EE..EF 80..BF 80..BF), F0 90 80 80
+(F0 90..BF 80..BF 80..BF), F3 BF BF BF (F1..F3 80..BF 80..BF 80..BF), F4 8F BF BF (F4 80..8F 80..BF
+80..BF). So the sequence is well-formed, the serialization of a String of nine scalar values, and dec
+is that String (t539 (5)), of length 9. i2b(4, 3623935746, BE) is D8 00 DF 02, at UTF-16BE the units
+D800 then DF02, a unit of D800..DBFF then one of DC00..DFFF: one surrogate pair (Table 3-5,
+external_quote[21]), the code unit sequence of U+10302 (D91, external_quote[6]), so dec is the String
+of U+10302, of length 1. i2b(4, 14156511, BE) is 00 D8 02 DF, at UTF-16LE the same units D800 then
+DF02 (D97, external_quote[12]): length 1. So go steps to c(9, 1, 1), which no rule rewrites
+(kk:t06-final-configuration).
+What this control tells. The UTF-8 recogniser admits each of Table 3-7's rows at the edges its rows
+state, and the UTF-16 recogniser a surrogate pair in either byte order; each is then the host's
+decodeBytes.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test
+([ruling.kore] (3)) selects c, a symbol sentence at a sort other than SortK with none of the attributes
+it excludes, and c carries functional{}(). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1), (4));
+under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds c(9, 1, 1):
+it may denote two elements v1 and v2, and go's step, which the rule writes into c(9, 1, 1), reaches v1
+alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart; the t400
+parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. c also carries
+injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)):
+t493's unique-output states the functional pattern for c (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most part of c stands under t397's functional-axiom, t400's one-value, or t493's unique-output
+(the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded
+here). The count is asked at the
+end, where c(9, 1, 1) is final (C1); the codec values are the hooks' and need none.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12): c's one-value
+axiom is written, so t397, t400 and t493 part no end here, and what the paragraph above says of an
+open strict end on them is superseded.
+The hook at a plain sort (K099, DEEPREVIEW V-R044b). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so each of its three applications is one element of B under every reading
+(kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names them, the
+bytes above, at which the three decodings have a value; under its rest no sentence names them, and
+each is a byte array of any length and content. dec reads them at UTF-8, UTF-16BE and UTF-16LE: at
+an array of odd length it has no value at UTF-16BE or UTF-16LE (kk:t542-decodebytes-partial-code-unit,
+settled), at a well-formed one a value (kk:t539-bytes-encode-decode-wellformed, settled). Both kinds
+of model are models of t207's rest, so under it go's right side has a value in some models and none
+in others, whatever the reading of kk:t541-decodebytes-ill-formed (whose point, an ill-formed array
+of whole code units, rest also meets), and the end differs by model; where it has none, whether go is
+final is kk:t03-applied-rule-blocks's point. So t207 moves the end against hook-carries'
+{c(9, 1, 1)}, and t03 moves it under t207's rest: the strict end is open on t03 and t207, the full
+dependency set (2026-12-10), and t541 parts none. The [default_end] {c(9, 1, 1)}, the finals the
+strict block stated before, verbatim, rests on hook-carries, which names the bytes, so its defaults
+name hook-at-declared-sort; it does not rest on t03, at whose point the decided readings do not meet
+a right side with no value.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort"]
+
+[default_end]
+finals =['Lblc{}(\dv{SortN{}}("9"), \dv{SortN{}}("1"), \dv{SortN{}}("1"))']
+defaults = { hook-at-declared-sort = "hook-carries" }

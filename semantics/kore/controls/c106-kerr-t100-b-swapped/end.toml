@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c106-kerr-t100-b-swapped (README.md, "Controls";
+# KERR-4): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C106-KERR-T100-B-SWAPPED"
+argument = '''
+The text: c99-kerr-t100-unit-unruled's (c98's sentences, no symbol carrying constructor{}(), the
+rewrite axiom x => .E), with kk:t100-ctor-unit's (4)(b) sentence (kore.txt:26) written with both inner
+pairs exchanged: plus(X0, X1) and plus(Y0, Y1) imply plus(Y0 and X0, Y1 and X1). The start is
+plus(x, x).
+Not the erratum. t100 [ruling.kore] (4)(b) takes the inner pairs "strictly in the order written", and
+"A sentence that exchanges the two operands of any inner pair is not of the form"; exchanging them
+without the premise's conjuncts is no renaming of the written form. It is no sentence of t35's or
+t446's form either. So it stays in the theory.
+Its meaning. A conjunction commutes (introduction-to-matching-logic.tex:732-736: the intersection), so
+it states what (b) states, plus's no confusion with itself. With (2)'s unit law, the steps of t100 (3)
+apply: .E and x are one element each (:16, :30) and different (:20); plus(x, .E) and plus(.E, x) are
+both x, so their conjunction is x, while the sentence puts it within plus(.E and x, x and .E), a
+symbol applied to the empty set, which is empty. t100 (4): "A sentence of another form that states the
+negation of the law ... stays in the theory, and the text has no model there by (3)'s principle."
+The end. The theory has no model, so no start has a final configuration in a model of it. The no
+model is ruled by kk:t100-ctor-unit ((3), (4)), a settled entry (README.md, "Controls": an end is
+argued from the entries; the ruling of 2026-11-27 on KERR-3's question). Its construct is also
+kk:t836-written-facts-no-denotation's clause (g): a written injectivity sentence of plus (the exchanged
+sentence (c106.kore:17), which states what (b) states); plus(x, .E) and plus(.E, x) both stated to be
+x's set; their arguments apart at the first position, x and .E being written apart (c106.kore:14); and
+x given an element by its written one-value sentence (c106.kore:20). (g)'s "written sentences" that
+state the two applications, as (f)'s, cover a sentence added by a convention the naming line names (a
+law), KCore's ruling of 2026-12-05: here t100's unit law, no unit axiom being written. Without the law
+the written sentences have a model (the ground terms over .E, x and plus, the two errata left out), so
+t100 is needed beside t836, and the end is nomodel {t100, t836}.
+What kore.k reaches. It reads the sentence as a one-way fact of plus (section 3), and since NOMODEL
+(2026-11-28) its check "no model under the unit law", case (b), meets that fact with the law at plus,
+x being apart from .E (written) and one element (written): nomodel("kk:t100-ctor-unit") before any
+step, a decided id set that names t100 alone, short of this end's (a precision waiver in
+native/FLOW.toml, ticket unsupported:nomodel-convention-unnamed). Before NOMODEL it decided no model only at an application the run evaluates and answered c99's
+interim unsupported:unstated-fact at plus(x, x) against the left side x, under an expectation waiver in
+native/FLOW.toml (ticket unsupported:nomodel-unit-fact), which NOMODEL drops.
+The departing implementation, weighed. The measured llvm-direct leg computes the final plus(x, x)
+(record32, request 3ea7c5550f4203d6; kk:t100-ctor-unit's notes). The exchanged sentence carries
+constructor{}(), under which that backend leaves an axiom out of what it compiles, so its final is
+the answer of a theory without the sentence that leaves this one no model; and a final from a theory
+with no model is supported by nothing (t100 [ruling] (4)). The no model stands.
+'''
+
+[[end]]
+nomodel = ["kk:t100-ctor-unit", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t100-ctor-unit", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

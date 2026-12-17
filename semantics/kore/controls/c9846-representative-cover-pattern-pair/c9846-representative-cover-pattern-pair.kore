@@ -1,0 +1,9 @@
+[]
+module REP-COVER
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}()]
+  symbol Lblb{}() : SortS{} [constructor{}()]
+  symbol Lblk{}(SortS{}) : SortS{} [constructor{}()]
+  symbol Lblg{}(SortS{}, SortS{}) : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lblk{}(X:SortS{}), Lblg{}(X:SortS{}, Y:SortS{})) []
+endmodule []

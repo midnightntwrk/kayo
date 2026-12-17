@@ -1,0 +1,27 @@
+// 04: Non-linear repeated variables, or-patterns `P1 | P2`, at-patterns `x @ P`, and `is`.
+enum Tag { A, B, C }
+
+fn same_pair(p: (U8, U8)) -> Bool {
+    match (p) {
+        (x, x) => true,
+        _ => false,
+    }
+}
+
+fn classify(t: Tag) -> U8 {
+    match (t) {
+        Tag::A | Tag::B => 1,
+        Tag::C => 2,
+    }
+}
+
+fn bind_whole(v: Option<U8>) -> U8 {
+    match (v) {
+        whole @ Option::Some(n) => if (whole is Option::Some(7)) { n + 10 } else { n },
+        Option::None => 0,
+    }
+}
+
+test patterns_nonlinear_or_at {
+    ((same_pair((5, 5)), same_pair((5, 6))), (classify(Tag::B), bind_whole(Option::Some(7))))
+}

@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c822-kddefcite-t448-replaceat-empty-past (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C822-KDDEFCITE-T448-REPLACEAT-EMPTY-PAST"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: c821-kddefcite-t448-replaceat-empty-below's, with the index 3 in place of -1:
+go => c(rat(i2b(2, 0, BE), 3, i2b(0, 0, BE))) and c(X) => d.
+The value of rat(..). dest is two zero bytes and src no bytes (kk:t180-int2bytes-length (2)). replaceAt
+of an empty src at index 3, past dest's length 2 (at index 2 = the length the point would be
+kk:t178-replaceat-end-bound's, row replaceat-end-bound): kk:t448-replaceat-empty-off-range's point
+above the length, decided description by the registry row replaceat-empty-off-range. As at c821, src
+has no byte, so no replaced position lies outside dest and nothing is replaced: rat(..) is dest
+([t448-replaceat-empty-description], replAtDom).
+The end is c821's by the same argument: go steps to c(dest), that to d, and d is final: {d}.
+What this control tells. The other side of the point from c821 (I > L, not I < 0): t448-letter-taken
+gives {} (no value, go's rule blocking under t03's decided default applied-blocks), and
+t448-rest-taken unsupported:eq-silent at the c-term's step (a residual of unknown definedness, ../SCHEMA.md
+2.3, "A value the text names none of"). Neither is {d}.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+The strict block stated `defaults` beside its finals, the earlier shape (README.md, "A control's default-mode end"); STRICTSWEEP moves them to [default_end], where an open strict end names the entry of each parameter its default end rests on: replaceat-empty-off-range's entry kk:t448-replaceat-empty-off-range, whose readings part the end (the argument above finds {} under letter and no list under rest), joins the open set, as ENDCHECK converted c118 and c187.
+The step at a right side with no value. Under t448's letter go's right side has no value, and
+whether go is then final is kk:t03-applied-rule-blocks's point: {} under applied-blocks, {go} under
+undefined-rhs-does-not-block. So t03 moves the end there and is in the strict open set, the full
+dependency set (2026-12-10), which the set above left out. The [default_end] {d} does not rest
+on t03: under t448's description the right side has a value.
+The hook at a plain sort (K099, DEEPREVIEW V-R042a-1). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so each of its applications is one element of B under every reading
+(kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names it, two
+zero bytes and no bytes as above; under its rest no sentence names it, and each is a byte array of
+any length L and N. rat reads the two at the index 3. Where 3 + N < L the start and the end are valid
+indices (kk:t177-bytes-valid-index) and the description names dest with N bytes replaced, a value
+under every reading; where N >= 1 and 3 + N > L the #False sentence is stated and the description
+names no N bytes of dest from 3, so no value (kk:t178-replaceat-end-bound's reason). Both kinds of
+model are models of t207's rest, so under it go steps to a c-term and on to d in some models and
+not in others, whatever the readings of t448 and of kk:t178-replaceat-end-bound (whose point, 3 + N
+= L, rest also meets): no one list. So t207 moves the end against hook-carries' {d}, and t178 parts
+none under rest: the strict end is open on t03, t207 and t448, the full dependency set. The
+[default_end] {d} rests on hook-carries, which names dest and src, so its defaults name
+hook-at-declared-sort.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t448-replaceat-empty-off-range"]
+
+[default_end]
+finals = ["Lbld{}()"]
+defaults = { hook-at-declared-sort = "hook-carries", replaceat-empty-off-range = "description" }

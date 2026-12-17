@@ -1,0 +1,20 @@
+# The end kore.k must give the control c9501-deep-written-equation-sides (README.md, "Controls";
+# READCOST): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text, start and final were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, r14 review A OBS-1 (READCOST): an equation whose two sides are written thirty deep, applied by the start.
+f is a function symbol (function{}()). Its one equation, unconditioned (premise \top) and of no
+priority mark, is f(s^30(b)) = s^30(a). An equation is an axiom of the theory, so in every model the
+start f(s^30(b)) and s^30(a) are one set (kk:t11-eq-applies; no other equation of f stands, so none
+outranks it, kk:t12-eq-priority-owise).
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and
+every one is final (kk:t06-final-configuration). The end is {s^30(a)}, the start's own set, in every
+model; no open point bears.
+Before READCOST the gate read the start's arguments twice at each level and the matcher walked the
+whole pattern at each level of its descent; the run ran out of polls.
+'''
+
+[[end]]
+finals = ['''s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))))))))))))))))))))''']

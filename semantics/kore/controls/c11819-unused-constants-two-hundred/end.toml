@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c11819-unused-constants-two-hundred (lane COST3, a
+# cost control for review r18 blind2-decls finding D2-04; its probe scale-sym-200, copied whole). Its
+# twin c11820-unused-constants-four-hundred is this text with 400 unused constants for 200. Written by
+# hand; kayo judges this end.toml directly (no kore-k.toml). What it guards is the poll count: the run's
+# cost before its first step grows with the declared symbols, whether or not anything mentions them
+# (D2-04: 553,201 polls here at main 6d4dcec6, 1,777,446 at the twin, the frozen bound 2,007,000 met
+# between 400 and 450 constants), so a change that makes a per-symbol table dearer shows here first.
+module = "M"
+argument = '''
+The text. One sort SortTop; the constants a, fin and s0 .. s199 of SortTop, each declared with
+functional{}() and constructor{}() and no other attribute; no sentence but one rewrite axiom,
+a => fin, with no priority attribute. The start is a. Nothing mentions any si.
+The run (kk:t02-step-successors, kk:t01-rule-applies). a meets a => fin's left side, so a steps to
+fin. fin is apart from a (kk:t396-ctor-attribute-alone: both carry constructor{}()), so it meets no
+left side and is final (kk:t06-final-configuration); every run reaches it. The si change none of
+this: they occur in no rewrite axiom and in the start, and the sentences the constructor attribute
+adds over them (no confusion, and under some readings a no junk at SortTop) state only that a, fin
+and the si are distinct and cover SortTop, which neither lets a's rule apply at fin nor adds a rule.
+The end is {fin}.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9452-finite-rule-countdown):
+a and fin carry constructor{}() and functional{}() and no written one-value sentence, and each of
+kk:t400-ctor-functional's one-value and kk:t397-functional-attribute-alone's functional-axiom alone
+makes a and fin one element each, while with both absent fin may be two elements and a model may take
+either alone as the successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so
+each bears with the other absent: the strict end is open on the two, and the end above is the
+[default_end] under their defaults. No symbol carries injective{}(), so
+kk:t493-injective-attribute-alone does not bear.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }
+finals = ['fin{}()']

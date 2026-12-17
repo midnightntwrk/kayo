@@ -1,0 +1,10 @@
+[]
+module REP-INJ-SIDE
+  sort SortB{} []
+  sort SortT{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol Lblb{}() : SortB{} [constructor{}(), functional{}()]
+  symbol Lblk{}() : SortT{} [anywhere{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, inj{SortB{}, SortT{}} (From:SortB{}))) [subsort{SortB{}, SortT{}}()]
+  axiom{R} \equals{SortT{}, R} (Lblk{}(), inj{SortB{}, SortT{}} (Lblb{}())) []
+endmodule []

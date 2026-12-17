@@ -1,0 +1,498 @@
+// Complete self-hosted Abstract Syntax Tree for `kayo-lang`.
+// Constructed directly by the formally-proved `LR(1)` grammar in `syntax.kayo`.
+
+enum KProgram {
+    Program(List<KTopItem>, List<KTestDecl>),
+}
+
+enum KTopItem {
+    Import(Str, KIdList),
+    Const(Str, KType, KExpr),
+    Struct(Str, KOptTypeParams, KFieldDeclList),
+    LinearStruct(Str, KOptTypeParams, KFieldDeclList),
+    AffineStruct(Str, KOptTypeParams, KFieldDeclList),
+    Enum(Str, KOptTypeParams, KVariantList),
+    Fn(KFnDecl),
+    TapesGroup(Str, KTapeDeclList),
+    Machine(KMachineDecl),
+    Compose(KComposeDecl),
+    ExternHook(Str, List<KHookItem>),
+    Law(KLawDecl),
+    Mapping(Str, KType, KType, KMappingArmList),
+    TokensGroup(Str, KTokenDeclList),
+    Grammar(Str, Str, List<KGrammarItemDecl>),
+    Query(Str, KParamList, KType, KBlock),
+}
+
+enum KOptTypeParams {
+    None,
+    Some(KIdList),
+}
+
+enum KAttr {
+    Flag(Str),
+    Arg(Str, Str),
+    Decreases(KExpr),
+}
+
+enum KType {
+    Unit,
+    Bool,
+    U8,
+    U16,
+    U32,
+    U64,
+    I64,
+    U256,
+    Int,
+    Str,
+    Bytes,
+    Named(Str),
+    Generic(Str, KTypeList),
+    Tuple(KType, KTypeList),
+}
+
+enum KFieldDecl {
+    Field(Str, KType),
+}
+
+enum KVariantDecl {
+    Unit(Str),
+    Tuple(Str, KTypeList),
+    Struct(Str, KFieldDeclList),
+    TermUnit(Str),
+    TermTuple(Str, KTypeList),
+    TermStruct(Str, KFieldDeclList),
+}
+
+enum KParam {
+    Param(Str, KType),
+}
+
+enum KFnDecl {
+    Fn(List<KAttr>, Str, KParamList, KType, Option<KExpr>, KBlock),
+    PartialFn(List<KAttr>, Str, KParamList, KType, Option<KExpr>, KBlock),
+}
+
+enum KTapeDecl {
+    Rw(Str, KType),
+    Ro(Str, KType),
+    Spread(Str),
+}
+
+enum KMachineDecl {
+    Machine(Str, Option<KIdList>, Option<KRefines>, Option<Str>, List<KMachineItem>),
+}
+
+enum KRefines {
+    Refines(Str, Str),
+}
+
+enum KMachineItem {
+    Tapes(KTapeDeclList),
+    States(KVariantList),
+    Rule(KRuleDecl),
+    RemoveRule(Str),
+}
+
+enum KRuleDecl {
+    Rule(Str, Option<KParamList>, Option<KType>, KRuleBody, Option<KBlock>),
+    OverrideRule(Str, Option<KParamList>, Option<KType>, KRuleBody, Option<KBlock>),
+}
+
+enum KRuleBody {
+    Plain(KTapeDiffList),
+    TransTuple(KStatePat, Str, KExprList, KTapeDiffList),
+    TransIf(KStatePat, KCondExpr, KStateExpr, KStateExpr, KTapeDiffList),
+    TransBrace(KStatePat, Str, KTapeOrInitList, KRuleSecondBrace),
+}
+
+enum KRuleSecondBrace {
+    None,
+    Diffs(KTapeDiffList),
+}
+
+enum KTapeOrInit {
+    ReadOrInit(Str, KExpr),
+    ReadWild(Str),
+    WriteExpr(Str, KExpr, KExpr),
+    WriteWild(Str, KExpr),
+}
+
+enum KTapeOrInitList {
+    Nil,
+    Single(KTapeOrInit),
+    Cons(KTapeOrInit, KTapeOrInitList),
+}
+
+enum KStatePat {
+    Unit(Str),
+    Tuple(Str, KPatList),
+    Struct(Str, KFieldPatList),
+}
+
+enum KStateExpr {
+    Unit(Str),
+    Tuple(Str, KExprList),
+    Struct(Str, KFieldInitList),
+    If(KCondExpr, KStateExpr, KStateExpr),
+}
+
+enum KTapeDiff {
+    Read(Str, KPat),
+    Write(Str, KPat, KExpr),
+}
+
+enum KComposeDecl {
+    Compose(Str, Option<KRefines>, Option<Str>, List<KComposeItem>),
+}
+
+enum KComposeItem {
+    Tapes(KTapeDeclList),
+    Step(Str, KParamList, Option<KType>, KBlock),
+    OverrideStep(Str, KParamList, Option<KType>, KBlock),
+    Run(KBlock),
+    RemoveStep(Str),
+}
+
+enum KHookItem {
+    FnSig(Str, KParamList, KType),
+    Law(KLawDecl),
+}
+
+enum KLawDecl {
+    Law(Str, KLawBody),
+}
+
+enum KLawBody {
+    ForallSlice(KListPatElemList, Str, Str, KExpr),
+    ForallVals(KParamList, KExpr),
+}
+
+enum KMappingArm {
+    Arm(KPat, KPat),
+}
+
+enum KTokenDecl {
+    Token(List<KAttr>, Str, Option<KType>, Str),
+}
+
+enum KGrammarItemDecl {
+    SpreadTokens(Str),
+    InlineToken(List<KAttr>, Str, Option<KType>, Str),
+    Precedence(List<KPrecLevel>),
+    RuleEmpty(KGrammarRhs),
+    RuleLead(KGrammarSym, List<KGrammarSym>, KGrammarRhs),
+    IdentRule(Str, KGrammarIdentTail),
+}
+
+enum KGrammarIdentTail {
+    NonTermBlock(Str, List<KGrammarItemDecl>),
+    TokCapRule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedOneRule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedOptRule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedMany0Rule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedMany1Rule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedComma0Rule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedComma1Rule(Str, List<KGrammarSym>, KGrammarRhs),
+    NonTermRule(List<KGrammarSym>, KGrammarRhs),
+}
+
+enum KPrecLevel {
+    Left(KQualCtorList),
+    Right(KQualCtorList),
+    NonAssoc(KQualCtorList),
+    Default(KQualCtorList),
+}
+
+enum KQualCtor {
+    Ctor(Str, Str),
+}
+
+enum KQualCtorList {
+    Nil,
+    Single(KQualCtor),
+    Cons(KQualCtor, KQualCtorList),
+}
+
+enum KGrammarSym {
+    Lit(Str),
+    TokCap(Str, Str),
+    NonTerm(Str),
+    TypedOne(Str, Str),
+    TypedOpt(Str, Str),
+    TypedMany0(Str, Str),
+    TypedMany1(Str, Str),
+    TypedComma0(Str, Str),
+    TypedComma1(Str, Str),
+}
+
+enum KGrammarRhs {
+    Ctor(Str, Str, KIdList),
+    UnitCtor(Str, Str),
+    BracketVar(Str),
+}
+
+enum KTestDecl {
+    Test(Str, Option<KHookBindList>, KBlock),
+}
+
+enum KHookBind {
+    Bind(Str, Str, KExprList, KExpr),
+}
+
+enum KPat {
+    Wild,
+    Var(Str),
+    IntLit(Int),
+    HexLit(Str),
+    BoolTrue,
+    BoolFalse,
+    StrLit(Str),
+    Unit,
+    Tuple(KPat, KPatList),
+    List(KListPatElemList),
+    CtorTuple(Str, Str, KPatList),
+    CtorStruct(Str, Str, KFieldPatList),
+    CtorUnit(Str, Str),
+    Struct(Str, KFieldPatList),
+    AnonStruct(KFieldPatList),
+    Bits(KBitFieldList),
+    At(Str, KPat),
+    Or(KPat, KPat),
+}
+
+enum KListPatElem {
+    Elem(KPat),
+    RestWild,
+    RestBind(Str),
+}
+
+enum KFieldPat {
+    Shorthand(Str),
+    Field(Str, KPat),
+}
+
+enum KBitField {
+    Lit(Int, Int),
+    HexLit(Str, Int),
+    Var(Str, Int),
+}
+
+enum KFieldInit {
+    Shorthand(Str),
+    Init(Str, KExpr),
+    Spread(KExpr),
+}
+
+enum KListElem {
+    Expr(KExpr),
+    Spread(Str),
+}
+
+enum KListElemList {
+    Nil,
+    Single(KListElem),
+    Cons(KListElem, KListElemList),
+}
+
+enum KBlock {
+    Empty,
+    Tail(KExpr),
+    ExprSeq(KExpr, KBlock),
+    StmtSeq(KStmt, KBlock),
+}
+
+enum KStmt {
+    Let(KPat, Option<KType>, KExpr),
+    Requires(KExpr),
+    Emit(KExpr),
+    Discard(KExpr),
+    While(KCondExpr, KBlock),
+    For(KPat, KCondExpr, KBlock),
+    ForParen(KPat, KExpr, KBlock),
+    Expr(KExpr),
+}
+
+enum KMatchArm {
+    Arm(KPat, Option<KBlock>, KExpr),
+}
+
+enum KHandleArm {
+    Arm(KStatePat, KExpr),
+}
+
+// Condition expression (omits unparenthesized `Enum::Variant { ... }` to prevent `{` shift/reduce
+// conflict before `if`/`while` blocks in strict `LALR(1)`!).
+enum KCondExpr {
+    Wrap(KExpr),
+}
+
+enum KExpr {
+    Unit,
+    IntLit(Int),
+    HexLit(Str),
+    BoolTrue,
+    BoolFalse,
+    StrLit(Str),
+    Var(Str),
+    Block(KBlock),
+    Tuple(KExpr, KExprList),
+    List(KListElemList),
+    StructLit(Str, KFieldInitList),
+    Call(Str, KExprList),
+    QualPath(Str, Str),
+    QualCall(Str, Str, KExprList),
+    QualStruct(Str, Str, KFieldInitList),
+    MachineInit(Str, KFieldInitList),
+    MachineRun(Str, KFieldInitList),
+    Field(KExpr, Str),
+    MethodCall(KExpr, Str, KExprList),
+    Try(KExpr),
+    Handle(KExpr, KHandleArmList),
+    IsPat(KExpr, KPat),
+    Neg(KExpr),
+    Not(KExpr),
+    Mul(KExpr, KExpr),
+    Div(KExpr, KExpr),
+    Rem(KExpr, KExpr),
+    Add(KExpr, KExpr),
+    Sub(KExpr, KExpr),
+    Concat(KExpr, KExpr),
+    Shl(KExpr, KExpr),
+    Shr(KExpr, KExpr),
+    BitAnd(KExpr, KExpr),
+    BitXor(KExpr, KExpr),
+    BitOr(KExpr, KExpr),
+    Eq(KExpr, KExpr),
+    Ne(KExpr, KExpr),
+    Lt(KExpr, KExpr),
+    Le(KExpr, KExpr),
+    Gt(KExpr, KExpr),
+    Ge(KExpr, KExpr),
+    And(KExpr, KExpr),
+    Or(KExpr, KExpr),
+    Implies(KExpr, KExpr),
+    Pipe(KExpr, KExpr),
+    Assign(KExpr, KExpr),
+    If(KCondExpr, KBlock, Option<KExpr>),
+    Match(KCondExpr, KMatchArmList),
+    Lambda(KIdList, KExpr),
+    Forall(Str, Str, KExpr),
+    Exists(Str, Str, KExpr),
+    Let(KPat, Option<KType>, KExpr, KExpr),
+}
+
+enum KIdList {
+    Nil,
+    Single(Str),
+    Cons(Str, KIdList),
+}
+
+enum KTypeList {
+    Nil,
+    Single(KType),
+    Cons(KType, KTypeList),
+}
+
+enum KFieldDeclList {
+    Nil,
+    Single(KFieldDecl),
+    Cons(KFieldDecl, KFieldDeclList),
+}
+
+enum KVariantList {
+    Nil,
+    Single(KVariantDecl),
+    Cons(KVariantDecl, KVariantList),
+}
+
+enum KParamList {
+    Nil,
+    Single(KParam),
+    Cons(KParam, KParamList),
+}
+
+enum KTapeDeclList {
+    Nil,
+    Single(KTapeDecl),
+    Cons(KTapeDecl, KTapeDeclList),
+}
+
+enum KTapeDiffList {
+    Nil,
+    Single(KTapeDiff),
+    Cons(KTapeDiff, KTapeDiffList),
+}
+
+enum KMappingArmList {
+    Nil,
+    Single(KMappingArm),
+    Cons(KMappingArm, KMappingArmList),
+}
+
+enum KTokenDeclList {
+    Nil,
+    Single(KTokenDecl),
+    Cons(KTokenDecl, KTokenDeclList),
+}
+
+enum KHookBindList {
+    Nil,
+    Single(KHookBind),
+    Cons(KHookBind, KHookBindList),
+}
+
+enum KPatList {
+    Nil,
+    Single(KPat),
+    Cons(KPat, KPatList),
+}
+
+enum KListPatElemList {
+    Nil,
+    Single(KListPatElem),
+    Cons(KListPatElem, KListPatElemList),
+}
+
+enum KFieldPatList {
+    Nil,
+    Rest,
+    Single(KFieldPat),
+    Cons(KFieldPat, KFieldPatList),
+}
+
+enum KBitFieldList {
+    Nil,
+    Single(KBitField),
+    Cons(KBitField, KBitFieldList),
+}
+
+enum KFieldInitList {
+    Nil,
+    Single(KFieldInit),
+    Cons(KFieldInit, KFieldInitList),
+}
+
+enum KExprList {
+    Nil,
+    Single(KExpr),
+    Cons(KExpr, KExprList),
+}
+
+enum KMatchArmList {
+    Nil,
+    Single(KMatchArm),
+    Cons(KMatchArm, KMatchArmList),
+}
+
+enum KHandleArmList {
+    Nil,
+    Single(KHandleArm),
+    Cons(KHandleArm, KHandleArmList),
+}
+
+enum KOptSemi {
+    None,
+    Semi,
+}

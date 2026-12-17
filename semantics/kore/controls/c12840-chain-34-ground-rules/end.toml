@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c12840-chain-34-ground-rules (lane COST5, a cost
+# control for review r19 blind round 3's finding that a visit matched every rule's left side, so a
+# chain of n ground rules cost n^2 matches). Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml). What it guards is the poll count: on gate7 at main b5b4961a this text reached the
+# poll bound (2,007,000, PollLimit, no answer), and with the rules a visit tries read through the
+# index on the left side's first literal (kore-step.k, "The rules a visit tries") it costs 461,871
+# polls, so a change that brings back a visit matching every rule shows here first.
+module = "C12840-CHAIN-34-GROUND-RULES"
+argument = '''
+The text: a sort S, a sort N declared with hook{}("INT.Int"), k : N -> S declared with no attribute,
+the one-value axiom of every k-term, k's one-way axiom (two k-terms meet only in the k-term of their
+arguments' meet), and the 34 rewrite axioms r0 .. r33, ri being k(\dv{N}("i")) => k(\dv{N}("i+1")),
+each literal written in Int2String's one spelling. The start is k(\dv{N}("0")). No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The literals. "i" writes the integer i, and by kk:t405-hook-attribute [ruling.kore] (3) literals of
+different integers are apart: \not(\and(\dv{N}("i"), \dv{N}("j"))) for i =/= j.
+The states. Each k(\dv{N}("i")) is one element, by k's one-value axiom applied at the one element
+\dv{N}("i") denotes.
+The steps. At the state k(i), 0 <= i <= 33: ri's left side is the state itself, so ri applies, and its
+right side k(i+1) is one element. Every other rule rj, j =/= i, has the left side k(j), which meets k(i)
+only in k(\and(j, i)) by the one-way axiom, the k-term of the empty set, which is empty (a symbol
+applied to the empty set denotes the empty set, introduction-to-matching-logic.tex:704-715): rj does
+not apply. So k(i) has the one successor k(i+1) (kk:t02-step-successors [ruling.kore] (2)).
+At k(34) every rule's left side k(j), 0 <= j <= 33, meets it in the empty set as above, so no rule
+applies and k(34) is final (kk:t06-final-configuration). The run from k(0) passes k(1) .. k(33), each
+with one successor, and ends at k(34).
+The end: the finals pattern k(\dv{N}("34")). No rule has a requires, a priority or an owise, no
+symbol carries an attribute, and no unsettled entry bears: the end is the same in every model.
+'''
+
+[[end]]
+finals = ['''Lblk{}(\dv{SortN{}}("34"))''']

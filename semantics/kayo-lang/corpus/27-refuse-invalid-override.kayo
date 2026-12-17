@@ -1,0 +1,19 @@
+// 27 (Refusal): `override rule` targeting a rule not in the base machine must be refused.
+machine Base {
+    tapes { x: U64 }
+    rule inc { x: v => v + 1 } where { requires v < 1; }
+}
+
+fn id_p(x: U64) -> U64 { x }
+
+machine BadChild refines Base via id_p {
+    override rule nonexistent {
+        x: v => v + 2,
+    } where {
+        requires v < 1;
+    }
+}
+
+test refuse_invalid_override {
+    BadChild::run({ x: 0 }).last.tapes
+}

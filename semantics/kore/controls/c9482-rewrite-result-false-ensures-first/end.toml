@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c9482-rewrite-result-false-ensures-first (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "MAIN"
+argument = '''
+The text: N and B, sorts hooked to INT.Int and BOOL.Bool, and two rewrite axioms from 0, r1 written first: r1,
+0 => \and(1, \equals(false, true)), the form t05 reads as a rule with an ensures (kk:t05-rule-ensures-result;
+kk:t03-applied-rule-blocks [ruling.kore]); r2, 0 => \and(\equals(false, true), 1), the same operands in the other
+order, read as r1 is by the ruling ENSFORM (2026-12-15, amending t03 [ruling.kore]'s first bullet): at a right side
+of two conjuncts, the ensures is the conjunct of the ensures form when the other is no predicate, here
+\equals(false, true), and 1 is the result. The start is 0.
+The Boolean literals false and true are two elements, so \equals(false, true) denotes nothing (kk:t405-hook-attribute,
+kk:t746), and each right side denotes nothing. The left sides of r1 and r2 hold 0 and each result is emptied by its
+ensures, so each applies and gives no successor under either reading of t03 (undefined-rhs-does-not-block: "A result
+emptied by the ensures still applies the rule"; applied-blocks, the registry's default). 0 has a rule that applies
+and no successor, so it is no final configuration (kk:t06-final-configuration), and no state is final: the end is {}.
+The order of the sentences. r1 and r2 differ only in the order of a rewrite's right side's two operands, and since
+ENSFORM they are one read kind, a rule with an ensures (\and is commutative,
+kk:t745-propositional-connectives-quantifiers (2)), so they state one sentence: whether axiomsOnce keeps both or one
+of them (MUTATIONS axiom-key-sorts-rewrite-result, an equivalent row since ENSFORM) changes no step.
+native/controls/c9483-rewrite-result-false-ensures-last is this text with r1 and r2 swapped, and has the same end.
+What kore.k answers. kore.k splits both right sides (rules t05-ensures-split and ensures-split-term-second) and
+answers {} in both orders. Before ENSFORM it read r2 as an ordinary right side and refused it with
+unsupported("unsupported:connective"), and the end was owed under an expectation waiver, now gone.
+'''
+
+[[end]]
+finals = []

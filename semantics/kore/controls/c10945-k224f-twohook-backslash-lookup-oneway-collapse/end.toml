@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c10945-k224f-twohook-backslash-lookup-oneway-collapse
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK: the killer of k224f-kept-free-hookof after hookBeside, which makes hookOf name
+# MAP.lookup at c6297's lk, so that c6297 no longer tells presence from hookOf.
+module = "C10945-K224F-TWOHOOK-BACKSLASH-LOOKUP-ONEWAY-COLLAPSE"
+argument = '''
+The text: native/controls/c6297-k224f-twohook-lookup-oneway-collapse-over-make's, with lk's second hook
+attribute written hook{}("NOSUCH\\hook"). A KORE string's escape \\ writes one backslash
+(kore-syntax.md:31-77; kk:t405-hook-attribute (11)), so the string is NOSUCH\hook, which names no hook
+of K's library (no library hook name holds a backslash).
+lk's operation. A symbol with several hook attributes is interpreted by each known hook it carries,
+and an unknown hook adds nothing (the ruling K224E-B, DECISIONS.md K224F;
+kk:t405-hook-attribute [ruling.kore] (2), (14)). lk is declared with hook{}("MAP.lookup") at
+MAP.lookup's library signature (M, KItem) : KItem, so it is MAP.lookup's operation, as at c6297, and
+c6297's argument holds here word for word: lk's one-way sentence makes KItem one element, then
+c(mk(0, k(0))) = a by g's, and a model exists (c6297's).
+The end. go's rule applies at go, and d(c(mk(0, k(0)))) = d(a) is its one successor; no rule applies
+at d(a), since go is apart from every d-term (kk:t02-step-successors, kk:t06-final-configuration). So
+the end is {d(a)}. unwritable(SortL{}, kk:t356-list-off-range (1)) claims a value of L in the end,
+which no model has (OBLIGATIONS.md T3).
+What it kills. hookOf answers "" at lk (kore.k keeps a hook name holding a backslash as no foreign
+name, so hookBeside names no one hook), though lk is hooked. The mutation k224f-kept-free-hookof
+reads hookOf for presence, sets lk's one-way sentence aside as a free symbol's, and answers
+unwritable here, as it did at c6297 before hookBeside.
+'''
+
+[[end]]
+finals = ['''Lbld{}(Lbla{}())''']

@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c9480-rewrite-result-ensures-first (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "MAIN"
+argument = '''
+The text: N and B, sorts hooked to INT.Int and BOOL.Bool, and two rewrite axioms from 0, r1 written first: r1,
+c8839's 0 => \and(1, \equals(true, true)), its result 1 written first and \equals(true, true) second, the form t05
+reads as an ensures (kk:t05-rule-ensures-result; kk:t03-applied-rule-blocks [ruling.kore]); r2,
+0 => \and(\equals(true, true), 1), the same operands in the other order, read as r1 is by the ruling ENSFORM
+(2026-12-15, amending t03 [ruling.kore]'s first bullet): at a right side of two conjuncts, the ensures is the conjunct
+of the ensures form when the other is no predicate, here \equals(true, true), and 1 is the result. The start is 0.
+The Boolean literal true equals itself, so \equals(true, true) denotes the whole carrier (kk:t405-hook-attribute,
+kk:t746), and each right side denotes 1, however its \and is read. The steps from 0 reach 1 alone, which differs from
+0 and admits no step (kk:t02-step-successors, kk:t06-final-configuration): the end is {1}.
+The order of the sentences. r1 and r2 differ only in the order of a rewrite's right side's two operands, and since
+ENSFORM they are one read kind, a rule with an ensures (\and is commutative,
+kk:t745-propositional-connectives-quantifiers (2)), so they state one sentence: whether axiomsOnce keeps both or one
+of them (a key that sorted the right side's top \and, MUTATIONS axiom-key-sorts-rewrite-result, an equivalent row
+since ENSFORM) changes no step. native/controls/c9481-rewrite-result-ensures-last is this text with r1 and r2
+swapped, and has the same end.
+What kore.k answers. kore.k splits both right sides (rules t05-ensures-split and ensures-split-term-second) and
+answers {1} in both orders. Before ENSFORM it read r2 as an ordinary right side and refused it with
+unsupported("unsupported:connective"), and the end was owed under an expectation waiver, now gone.
+'''
+
+[[end]]
+finals = ['\dv{SortN{}}("1")']

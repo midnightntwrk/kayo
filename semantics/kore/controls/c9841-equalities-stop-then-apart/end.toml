@@ -1,0 +1,39 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, rule
+# [equalities-order-free]; the ruling of 2026-12-14, "sentence order is a same-theory relation").
+# c9841 and c9842 hold one set of sentences in two orders; FLOW.toml pairs them (same_kind). Killer
+# of MUTATIONS equalities-running-result-taken (by determinacy, at the pair).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants a, b, z and d carrying constructor{}(), functional{}() and
+injective{}(), each stated to denote exactly one element, every two of them stated to share none; c
+a constant and h from S to S carrying functional{}() alone; f from S to S carrying function{}(); f's
+one equation axiom f(X0) = b under the premise \in(X0, a); two bare equalities of f, f(a) = h(c) and
+f(a) = z; the rewrite axiom d => f(a). The start is d. c9841 writes the h(c) equality first, c9842
+the z equality first.
+One theory. A text's theory is its set of sentences (2026-12-14), so the two texts have one end.
+No model. a is one element, so \in(a, a) holds and the equation axiom gives f(a) = b at a
+(kk:t11-eq-applies): f(a) denotes b's one element in every model. The bare equality f(a) = z is a
+sentence of the text and holds in every model too (kk:t746-definedness-equality-membership: \equals
+holds where its operands denote one set), so f(a) denotes z's element. b and z are stated to share no
+element. Two values the text's sentences force equal (b and z, each f(a)'s) are apart, so no model
+satisfies the text, whatever the start and whatever f(a) = h(c) says:
+kk:t836-written-facts-no-denotation, clause (e) (an equation axiom that applies, against a written
+sentence that is no equation axiom). The third sentence cannot give the text a model back: a model of
+the whole text is a model of the two sentences that clash.
+What kore.k reaches. Before rule [equalities-order-free] the equalities were folded against the
+running result in sentence order: in c9841 b met h(c) first, an undecided comparison (h(c) is one
+element no sentence names, so whether it is b is not known), whose stop then stood over z's apartness,
+and the answer was that ticket; in c9842 b met z first, the no model, which stood over the stop. Now
+every pair of applying values is compared and any apart pair is the no model, in both orders.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD): the claim that the text's theory has no model
+# under the strict run, kept apart from the end kore.k must answer. Its evidence is this file's argument.
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c11200-rat-add-foreign-ground-match (README.md,
+# "Controls"). Written by hand; it has no catalogue entry. Lane UNNAMED (owed-miss ledger (24)): probe r8 of
+# lane FOREIGNHOOK, promoted, its end re-derived (the probe's undetermined was not the form).
+module = "C11200-RAT-ADD-FOREIGN-GROUND-MATCH"
+argument = '''
+The text: a sort Rat with no sort hook, no sort below it, and not a sort K's text names by its KORE
+name; constructors a and b of Rat, written one-valued and apart; c of Rat into S and d of S,
+written one-valued, c injective (its written injectivity sentence) and apart from d; add at
+(Rat, Rat) : Rat declared with hook{}("RAT.add"), function{}(), functional{}() and total{}(), and its
+one-value sentence written. One rewrite axiom, c(a) => d, ground, with no requires. The start is
+c(add(a, b)).
+What add(a, b) denotes. RAT.add's library graph takes rationals (rat.md:142-155). Rat is not the
+library's Rat, so by the ruling at KILLERS AB5 (Q21, Q26) the graph states nothing at a, b or any
+Rat element: kk:t207-hook-result-sort (7)'s point, settled there. The written one-value sentence
+makes add(a, b) exactly one element of Rat, which no sentence names (lane FOREIGNHOOK, control
+c10943). No sentence relates it to a or b: a model may make it a (M1) or b (M2), each keeping every
+sentence (they agree off add(a, b), and add's graph states nothing there).
+The run. The start T = c(add(a, b)) is one element (c's and add's one-value sentences). The rule's
+left side L = c(a) is ground, so in each model T is within L or shares no element with it, and
+\ceil{S, S}(\and{S}(c(a), c(add(a, b)))) (W2's predicate, ../SCHEMA.md 2.3, its operands in A4's
+order) holds exactly where the rule applies to T (kk:t01-rule-applies, kk:t02-step-successors).
+  - Where it holds: T's successor is d; d is apart from every c-term (the written constructor
+    sentence), so no rule applies there and d is final (kk:t06-final-configuration). Final: d under
+    W2's predicate.
+  - Where it does not: no rule applies to T, and T is final, cut by L (W1, \and{S}(T, \not{S}(L))).
+The conditions are complementary, so the list is one list in every model: in M1 the first holds
+(c(add(a, b)) = c(a)), finals {d}; in M2 the second (c one to one by its written sentence, a apart
+from b), finals {c(add(a, b))}. So the finals vary across models, and since a conditioned list holds
+in each, the end is t423's conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); the
+ruling at FOREIGNHOOK), not undetermined. Each element is defined, so kk:t03-applied-rule-blocks does
+not bear. The spelling is c3482's, W1 and W2 at a ground left side.
+What this control tells. kore.k answered unsupported:unstated-fact: section 5b's hook gate
+([t423-condnf-read]) supplied add's apart and one-way facts as if RAT.add's equations could state
+them at Rat, which the graph does not. Since lane UNNAMED the gate leaves out a symbol whose hook
+states nothing at any of its applications (hookSilentSym). The text is Inside (kayo kore boundary).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblc{}(Lbladd{}(Lbla{}(), Lblb{}())), \not{SortS{}}(Lblc{}(Lbla{}())))''',
+  '''\and{SortS{}}(Lbld{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblc{}(Lbla{}()), Lblc{}(Lbladd{}(Lbla{}(), Lblb{}())))))''',
+]

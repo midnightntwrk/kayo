@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12407-attr-form-owise-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, ledger (40): owise read by name in marksOf); it has no catalogue
+# entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12407-attr-form-owise-payload.kore) is
+native/controls/c12406-attr-form-rule-marks-twin's with the rewrite axiom r (:12) carrying owise{}("x");
+every other sentence and the start top(a) are the same.
+The attribute. kk:t02-step-successors [ruling.kore] (1) reads owise{}() as the number 200
+(kk:t04-rule-priority-owise). owise{}("x") is an attribute no entry gives a meaning
+(kk:t811-function-attribute-arguments (5)): by the ruling of 2026-12-15 (B1M) it states nothing, r is
+c12406's rule of number 50, and the end is c12406's, by its argument: {fin}. (Were it read as
+owise{}(), r would still apply alone at its sort, and the end would be the same.)
+What this control kills.
+  - Mutation attr-form-marks-by-name (owise, simplification and anywhere read by name in marksOf, as
+    before ATTR2): owise{}("x") gives r the unread number, and the mutant answers unsupported:attr at an
+    Inside text whose end {fin} is owed: a ticket against an owed value, and against c12406's {fin}
+    (determinacy).
+'''
+
+[[end]]
+finals = ['fin{}()']

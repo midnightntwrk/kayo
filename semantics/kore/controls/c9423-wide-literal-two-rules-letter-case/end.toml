@@ -1,0 +1,36 @@
+module = "MAIN"
+argument = '''
+K-DET, PL-01 (c) of the pre-land review r14 (with c9422). c9422's text, the second rule's result
+written k(1.0P53X18): the two results are one element, so the theory is c9422's.
+The literals. 1.0p53x18 and 1.0P53X18 are literals of one format, 53 bits of precision and 18 of
+exponent (p and x in either case, domains.md:1484-1490), a format kore.k does not compute on its
+host (outside the host's box, fHostBox) but a format like any other (kk:t141-float-thin-formats).
+Each reads as the rational 1 (kk:t90-float-literal-forms (2)), which is a datum of that format, so
+the literal sentence rounds nothing: one element under every reading of t90's points.
+How the end is written. An end is compared as a set of elements, so its printed form is a function
+of the element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the
+element is decided; the ruling on PL-01 of the pre-land review r14, 2026-12-14). The element is
+decided, so it has one spelling, the one the writer gives a number: the exact decimal of the datum,
+then pNxM, 1.0p53x18.
+The count bounds. Under the registry's defaults (kk:t397-functional-attribute-alone
+functional-axiom, kk:t400-ctor-functional one-value, kk:t493-injective-attribute-alone
+injectivity-unless-equated) each constant of the text and k(1.0p53x18) is one element, the
+constructors
+apart (kk:t396-ctor-attribute-alone under each of its readings, no equation being written). Every
+rule's result is k(1.0p53x18), and the one element of k(1.0p53x18), which no left side matches, is
+the only final
+the start reaches (kk:t02-step-successors, kk:t06-final-configuration). Each of the three count
+bounds alone fixes k(1.0p53x18) at one element. With all absent take two elements for it, the other
+images
+singletons disjoint from them: a model that steps every rule into the first only and one that steps
+it into the second only leave every symbol fixed and change the finals
+(kk:t423-unstated-fact-conditional-end (7)). So each bound bears with the others absent: the strict
+end is open on the three, and the default end is the finals.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ['Lblk{}(\dv{SortF{}}("1.0p53x18"))']

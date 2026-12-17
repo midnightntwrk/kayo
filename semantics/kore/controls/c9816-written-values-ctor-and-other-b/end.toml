@@ -1,0 +1,20 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 3, rule
+# [written-values-order-free]; the rulings of 2026-12-14, "sentence order is a same-theory relation"
+# and "the canonical representative"). c9816 is c9815 with its two equations in the other order;
+# FLOW.toml pairs them (same_kind). Killer of MUTATIONS written-values-first-taken (by the end: the
+# mutant answers {m}).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. As c9815 (native/controls/c9815-written-values-ctor-and-other-a), with the two axioms written
+in the order \equals(g(c), m), \equals(g(c), b). The start is g(c).
+One theory. A text's theory is its set of sentences (2026-12-14, "sentence order is a
+same-theory relation"), so this text has c9815's models and its end.
+The end. g(c), b and m denote one element in every model (kk:t397-functional-attribute-alone; both
+axioms hold), no rewrite axiom applies (kk:t02-step-successors, kk:t06-final-configuration), and the
+text has c9815's model. By the canonical representative (2026-12-14) b, built only from constructors,
+is the representative. The end is {b}. Before rule [written-values-order-free] this text answered {m}.
+'''
+
+[[end]]
+finals = ['b{}()']

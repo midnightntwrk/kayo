@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c10200-setvar-pair-beside-constructor (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS-B, the killer of mutation t411-pair-beside-constructor-sort);
+# it has no catalogue entry. kore-k.toml beside it is written from this file in the shape
+# kayo kore expect wrote.
+module = "C10200-SETVAR-PAIR-BESIDE-CONSTRUCTOR"
+argument = '''
+The text: native/controls/c402-setvar-rhs-both-sides's (one sort S; the constant z, stated to denote
+exactly one element; the unary symbols a and b; the one rewrite axiom r = a(@X) => b(@X), the set
+variable @X free in both sides; the start a(z)), with one more symbol, the constant d of S, which
+carries constructor{}() and is written in no sentence.
+The readings. kk:t411-rewrite-free-set-variable: the registry decides model-condition (parameter
+rewrite-free-set-variable): r is a rule of the step, a step an instance of it at some valuation, and
+at @X = V each element of a(V)'s set has a successor in b(V)'s set. kk:t400-ctor-functional: z, a,
+b and d are declared by symbol sentences with none of function{}(), sortInjection{}(), anywhere{}(),
+macro{}(), macro-rec{}(), alias{}() and alias-rec{}(), so its reader's test selects each, and the
+registry's decided one-value (parameter constructor-term-value-count) makes every z-, a-, b- and
+d-term exactly one element. kk:t396-ctor-attribute-alone: the registry's decided
+constructors-unless-equated (parameter constructor-attribute-meaning) states, at d, which is none of
+rule 5's named patterns (no unit{}(), no assoc{}(), comm{}() or idem{}()), constructors-for-sort's
+facts, among them S's no junk: every element of S is built by a symbol of result S that carries
+constructor{}() (its reason (14)). S has no hook and no hasDomainValues{}(), and no sort is below it,
+so no domain value and no injection is among the generators (kk:t815-dv-outside-domain (1)(b)): d is
+S's one generator.
+The end. d() is one element, say e, and every element of S is d's: S's carrier is {e}. So z = {e},
+and a(e) and b(e), each exactly one element of S, are {e}. At V = {e} r states that e, the element
+of a(V), has a successor in b(V) = {e}: e steps to e, in every model. No configuration reachable from
+the start's element e is final (kk:t06-final-configuration: e has a successor), so the finals are
+none in every model under the defaults: the [default_end] finals []. The strict end is open on t411,
+t396 and t400: under t396's stated-laws-only or no-confusion nothing states S's no junk, S's carrier
+is free, and c402's two-model witness gives two lists of finals (undetermined); under t400's
+at-least-one d() and the a- and b-terms may be several elements, and a model with S = d() = {e1, e2},
+z = {e1}, a(x) = {e1} and b(x) = {e2} at every x has the finals b(z)'s element.
+What this control kills. t411-pair-beside-constructor-sort (svPair without its svNoCtorAt conjunct):
+taken, kore.k shows t411's two-model pair at S and answers undetermined, which states that the
+text's models disagree on the finals; under the defaults they agree on finals [], so the mutant's
+answer is refuted (a value kill, measured: mutant kind undetermined). kore.k keeps the free set
+variable's ticket here; the text is outside the boundary (kayo kore boundary: Outside, unstated
+facts), so the ticket is accepted beside the end.
+'''
+
+[[end]]
+open = ["kk:t411-rewrite-free-set-variable", "kk:t396-ctor-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = []
+defaults = { rewrite-free-set-variable = "model-condition", constructor-attribute-meaning = "constructors-unless-equated", constructor-term-value-count = "one-value" }

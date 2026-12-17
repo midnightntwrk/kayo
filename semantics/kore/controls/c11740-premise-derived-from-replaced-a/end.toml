@@ -1,0 +1,33 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); rule
+# [premise-rederive-after-fix]). c11740 and c11741: one text whose first equation's variable A is
+# renamed D, which moves the order canonPat's name-reading key visits the premise's \in conjuncts in.
+# c11740 is review r17's PREMBIND probe dv1, c11741 its dv2. Here k's conjunct is read first, so B is
+# bound loose at s(a) and W derived from it before \in(C, s(B)) replaces B one way at s(b).
+# Killer of MUTATIONS premise-rederive-after-fix-dropped (by determinacy against c11741).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. One sort S; constants a, b, one, two and the unary s, each carrying constructor{}() and
+functional{}(), s also injective{}() with its injectivity axiom written; the unary k carrying
+functional{}() alone (no one-way or apart fact); a, b, one, two pairwise apart by written axioms;
+the binary function f with two equations: e1, f(A, C) = one under \in(A, k(B)) and \in(B, s(W))
+and \in(C, s(B)) and \equals(W, a); e2, priority 60, f(X0, X1) = two under \top. The start is
+f(k(s(a)), s(s(b))).
+The end. At C = s(s(b)), \in(C, s(B)) holds only where B denotes s(b)'s element (s injective,
+kk:t396-ctor-attribute-alone with the injective{}() attribute and its written axiom;
+kk:t746-definedness-equality-membership (1)); there \in(B, s(W)) holds only where W denotes b's
+element, and \equals(W, a) only where W denotes a's. W is an element variable, one element at each
+valuation (kk:t750-element-variable (2)), and a and b are apart by a written axiom, so no valuation
+satisfies e1's premise, whatever k denotes: e1 applies nowhere at this argument
+(kk:t11-eq-applies). e2's premise is \top and e1, the only equation of a smaller number, does not
+apply, so e2 applies (kk:t12-eq-priority-owise [ruling.kore], its A_p bullets):
+f(k(s(a)), s(s(b))) = two in every model. The end is {two}.
+c11741 renames e1's variable A to D. An axiom's free variables are universally quantified, so the
+renaming states the same sentence (DECISIONS PB2-02; kore.k's own axAlpha holds such axioms as one).
+Same theory, same end. Before PREMBIND2 c11740 answered unsupported:unstated-fact (W kept the loose mark
+and value a it took from B's replaced binding, so \equals(W, a) held and only the stop at B's
+comparison stood) and c11741 answered {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

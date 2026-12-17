@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12974-kore-lean-t307-alpha-renamed-requires:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12974-KORE-LEAN-T307-ALPHA-RENAMED-REQUIRES"
+argument = '''
+c1721-kddefgaps-t307-top-at-bool with the Bool literal true in r1's requires replaced by
+\and(true, \iff(X /\ (X \/ F(A)), X)), where F(v) = \not(\exists v. \equals(v, \top)),
+G(v) = \not(\exists v. \equals(v, \bottom)), and X = F(Z) /\ G(M).
+Because F(A) and F(Z) are alpha-equivalent, X /\ (X \/ F(A)) denotes X in every model,
+\iff(X /\ (X \/ F(A)), X) denotes \top{SortB{}}(), and the right operand denotes exactly
+\dv{SortB{}}("true").
+Bound-variable renaming must not reorder compound operands or change kk:t307-req-predicate-at-bool
+classification: under can-evaluate-to-true r1 applies and yields {Lblb{}()}
+(kk:t02-step-successors, kk:t06-final-configuration); under evaluates-to-true r2 yields {Lblc{}()}.
+The strict end is open on kk:t307-req-predicate-at-bool.
+'''
+
+[[end]]
+open = ["kk:t307-req-predicate-at-bool"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { requires-predicate-at-bool = "can-evaluate-to-true" }

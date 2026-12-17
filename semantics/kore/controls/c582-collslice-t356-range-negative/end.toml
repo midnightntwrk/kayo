@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c582-collslice-t356-range-negative (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C582-COLLSLICE-T356-RANGE-NEGATIVE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the added facts are the one values of q, k, cat, el, nil, size and push, q
+and k one-to-one, and the no-junk axioms of SortKItem{} and SortS{}; rng is not total and gains
+nothing, so the sentence still describes no list at fromFront = -1, and q's one value, over
+elements, gives q at rng's none no value.
+Node COLLSLICE, lane COLL3: LIST.range at a negative count, kk:t356-list-off-range's point
+range(L, -1, 0) at L = k(1), k(2), at the registry's decided default no-value (parameter
+list-off-range; native/DEFAULTS.toml).
+The text: c580's, read as there (t405 [ruling.kore] (2): rng is LIST.range at (L, N, N) : L).
+The start is q(rng(cat(el(k(1)), el(k(2))), -1, 0), nil, nil, k(0), 0).
+The point. range removes fromFront items from the front and fromBack from the back
+(domains.md:1012-1014); it removes no negative number of items, so at fromFront = -1 the sentence
+describes no list, though -1 + 0 is within the list's size (t356 (3)); range is declared function, not
+total (1017). The readings: no-value, the decided default, gives the application no value; rest
+leaves the value to the interpretation; from-back-update states nothing of range, as rest.
+The end, under the default. rng's application has no value, so q at an argument with no value has
+none (kk:t10-fn-innermost (2)): the end is done of the empty set (kk:t07-undefined-initial-term). So
+the control kills a mutant that reads rest at this point (t356-range-rest-taken), and one that tests
+only fromFront + fromBack against the size (c1-list-range-sum-only: rng's value would be the
+sequence k(1), k(2) with no item removed, or other, and the run would end with a final).
+The strict end. Since rest moves the end (the value left to the interpretation, an end no run names),
+the strict end is open on kk:t356-list-off-range, and the default end {} follows from the registry's
+decided reading (row list-off-range, no-value, kcore/open-points.toml).
+'''
+
+[[end]]
+open = "kk:t356-list-off-range"
+
+[default_end]
+finals = []
+defaults = { list-off-range = "no-value" }

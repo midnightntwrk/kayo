@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c10300-nojunk-inj-unwritten-two-generators (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Written as a killer of latent5b-nojunk-inj-off-relation-dropped (MUTATIONS.toml; KILLERS lane c,
+# campaign 059f045): c5971's text with S's no-junk sentence listing two generators, so that S's carrier
+# is not one element and the fact the sentence decides is not read off a one-element sort. The reviewer ruled its
+# kills form-only (DECISIONS.md, "KILLERS lane C2"); it stays as a control and credits no row.
+module = "C10300-NOJUNK-INJ-UNWRITTEN-TWO-GENERATORS"
+argument = '''
+The text. Plain sorts S, X and Q; a, b : S, x0 : X, t : S -> Q and u : Q, with no attribute, each with
+its written one-value sentence; a and b apart, t one-way and t-terms apart from u, by written
+sentences; inj{From, To} : From -> To declared with sortInjection{}() and functional{}(); no
+subsort{X, S}() attribute; the no-junk sentence \or{S}(a, \or{S}(b, \bottom{S}())); the rewrite axioms
+t(a) => u and t(b) => u at Q. The start is t(inj{X, S}(x0)).
+The theory under the decided defaults. inj carries functional{}(), so each of its terms has exactly one
+value at every argument (kk:t397-functional-attribute-alone's default functional-axiom), at the instance
+inj{X, S} too: inj{X, S}(x0) is one element of S. The convention of kk:t399-inj-coherence-convention
+adds nothing at a pair off the written subsort relation ([ruling.kore] (3), (4)), so nothing else is
+stated of it. S's written no-junk sentence states that every element of S is a or b
+(kk:t710-ctor-terms-finite (2), (5)), so inj{X, S}(x0) is a or b, which one the theory leaves open.
+In a model where it is a the start is t(a) and the first rewrite axiom applies; where it is b the start
+is t(b) and the second applies (kk:t02-step-successors). In each, u is final: no rewrite axiom's left
+side meets u, which is apart from every t-term. So every model's finals are {u}. A model: S = {a, b},
+X = {x0}, inj{X, S}(x0) = a, Q = {t(a), t(b), u}. The default end is {u}.
+The strict end. Without t397's functional-axiom inj{X, S}(x0) may denote no element: then the start
+denotes nothing and the end is {} (kk:t07-undefined-initial-term); the end differs between the readings,
+so the strict end is open on t397, and on kk:t400-ctor-functional, whose at-least-one reading leaves u
+two elements.
+What it tells apart, by form only. latent5b-nojunk-inj-off-relation-dropped makes rule
+[latent5b-nojunk-inj-off-relation] hold whatever the start applies, so S's no-junk sentence is set
+aside and the start is split on whether it meets t(a) or t(b), keeping t(inj{X, S}(x0)) final under
+its meeting neither. The sentence puts inj{X, S}(x0) at a or b in every model, so that condition is
+empty in every model and the list denotes {u}: the difference is one of form, not of meaning. The
+boundary checker judges this text unjudged, so a ticket meets the end.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone"]
+
+[default_end]
+finals = ['Lblu{}()']
+defaults = { functional-attribute-meaning = "functional-axiom" }

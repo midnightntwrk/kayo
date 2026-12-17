@@ -1,0 +1,90 @@
+# The end the native kore.k must give the control c173-nomodel-unit-c-unvalued (README.md,
+# "Controls"; NOMODEL, the ruling (2) of 2026-11-28): the module whose theory is read, the
+# end, and the argument for it from the entries' rulings. Written by hand; it has no catalogue
+# entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C173-NOMODEL-UNIT-C-UNVALUED"
+argument = '''
+The text: one sort S; e of no argument, carrying anywhere{}() alone; c of (S, S) to S, carrying
+anywhere{}(), constructor{}() and unit{}(e()); constants a and b with no attribute, each denoting
+exactly one element (their one-value axioms) and not the same one (the apart axiom). No rewrite
+axiom. The start is c(a, e).
+The unit law. c is declared by a symbol sentence with no sort parameter, at (S, S) : S, with exactly
+one unit attribute, unit{}(e()), e a symbol of no argument and result S: kk:t100-ctor-unit
+[ruling.kore] (2)'s convention adds c(K, e()) = K and c(e(), K) = K. anywhere{}() (kk:t490-anywhere-symbol-attribute) is no part of
+that condition.
+The facts. Under kk:t396-ctor-attribute-alone's constructors-for-sort c is one way (its no
+confusion with itself); no other symbol of S carries constructor{}(), so the attribute states no
+apart fact. kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) leaves e and c out, their
+attributes holding anywhere{}(), so t400's default states no one value of either; neither carries
+functional{}(), injective{}() or total{}(), so no other reading gives either a value. a and b are
+selected by t400's test and their one-value sentences are written: one value each under t400's
+one-value, and under at-least-one only the at-least part stands (the ruling of 2026-12-01
+23:20, BYTES2 narrowed); they are apart (written).
+Why no case of kore.k section 3's no-model check holds. (a): c is apart from no symbol (no written
+apart fact names it, and a, b and e carry no constructor{}()). (b): no symbol is apart from e. (c):
+e has no one-value fact. (d) asks c one way, c's term with a value at every argument, and two apart
+symbols of S whose terms have values: the first and the last hold (c's constructor{}(); a and b),
+and c's value is what this text drops. This is (d)'s near miss: one of its conditions fails.
+A model. (d)'s own countermodel: S = {0, 1}, a = {0}, b = {1}, e() = S, c(x, x) = {x} and c(x, y)
+empty for x not y. The law holds: c(K, e()) is the union of c(K, u) over u of S, which is {K}, and so
+is c(e(), K). c is one way: two of its applications meet only where all four arguments are one
+element x, and there both are {x}, within c(x and x, x and x). a and b are one element each and
+different. So the theory has a model, in which c(0, 1) is empty: c has no value at every argument.
+The end. By the law at K = a, c(a, e) denotes what a denotes, in every model (kore.k's unitVal, the
+arguments evaluated first). The text has no rewrite axiom, so a is final
+(kk:t06-final-configuration; kk:t02-step-successors (2)): the finals are {a}. No step is taken, so
+no fact of a's value is asked.
+The end rests on no decided default. Under t396's stated-laws-only c has no one-way fact, and the
+check finds no case still (each of (b) to (d) asks it; (a) asks an apart fact of c); the law still
+gives c(a, e) = a. Under t400's at-least-one, e and c stay out of the test and a and b are valued by
+their existence (valuedAt), so the check reads the same, and the start, which takes no step, reads
+no one value. So the finals are {a} under either reading of each. No t423 (7) pair parts it: the
+finals are the start's own elements, a's set whatever its count, and no step chooses among them, so
+two models differing only at t400 give the finals that the pattern a denotes in each (BYTES2
+narrowed: nothing is open on t400 where the end holds under both models).
+The departing implementation, weighed. The measured reference-k-direct leg keeps c(a, e) unreduced
+(record32, request 89f05358aad9f802; kk:t100-ctor-unit's notes): the law not applied (likely cause:
+the unit law is not applied to a hand-written symbol). A term left as it stands is no value claimed
+for it (t100 [ruling] (4)). {a} stands.
+kk:t710-ctor-terms-finite (FINFOLLOW2, the ruling Q1 of 2026-11-30, ruling (b) not
+narrowed). The model above is a model under t710's one-step only: c(0, 0) = {0} and c(1, 1) = {1}
+make every element c's, which one-step's no junk pattern admits. Under constructors-for-sort and
+under the registry's default constructors-unless-equated (since rel53: the unit law heads an equation
+with c, which withholds c's no confusion only) no junk is stated at c, S's one symbol that carries
+constructor{}(): every element of S is a constructor term, built by c. Under t710's default
+generated (parameter constructor-terms-finite) every element of S is the value of a finite term of
+the family's generators, whose leaves are elements of argument sorts outside the family; S has no
+sort hook, no domain value and no sort below it, so c is its only generator, and c takes S: no finite
+term is at S. e, a and b carry no constructor{}(), so they are no generators, and any element they
+denote is still a constructor term. No carrier is empty (introduction-to-matching-logic.tex:704-707;
+kk:t192-sort-no-constructor (1)), so under generated, at either of those two readings, the theory
+has no model, under every reading of t400. Under no-confusion and stated-laws-only no no junk is
+stated (t710 (5)) and the finals {a} stand, as they do under one-step.
+So t396's and t710's points bear, and t400's does not (the finals {a} under one-step at either of its
+readings, above; no model under generated at either): the strict end is open on t396 and t710. In
+default mode (constructors-unless-equated, generated) the theory has no model: the [default_end] is
+nomodel({kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite}). Both entries are named: the one
+route to it uses t396's no junk, which constructors-unless-equated states, and t710's generated
+reading of it, and neither gives the no model alone (t710 [ruling.kore] (3): finiteness is stated
+only by t396's reading "together with" t710's generated); t396's readings part that no junk
+(stated-laws-only states none), so t396 is named beside t710 in the default end, its reading
+recorded among the defaults, with the strict end open on it (../SCHEMA.md 2.3, the nomodel row, "as
+each entry named rules"; kk:t836-written-facts-no-denotation's naming line by role; K097, which
+corrects the earlier set {t710}). Until FINFOLLOW2 the end
+was the strict finals {a}, read under one-step.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", constructor-terms-finite = "generated" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+under = "default"
+evidence = "argued"

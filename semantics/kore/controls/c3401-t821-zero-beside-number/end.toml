@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c3401-t821-zero-beside-number (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C3401-T821-ZERO-BESIDE-NUMBER"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); max and min at (F, F) : F declared with
+hook{}("FLOAT.max") and hook{}("FLOAT.min"), function and not total, as K's text declares maxFloat and
+minFloat (domains.md:1622-1623); constructors go and c of two arguments, K-shaped; and the one rewrite
+axiom go => c(min(0.0f, 1.0), max(-1.0, -0.0f)), each literal a \dv of F. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+0.0f and -0.0f are data of binary32, of the value 0, and 1.0 and -1.0 data of binary64
+(kk:t90-float-literal-forms (2)); kk:t290-float-literal-neg-zero's decided written-sign makes 0.0f
+the positive and -0.0f the negative zero of binary32.
+The values, by kk:t821-float-max-min-formats (settled), its (3) and (5): the two values of each pair
+differ (0 below 1, -1 below 0), and minFloat and maxFloat are the operand of smaller and of larger
+value, that operand itself, of its own format. So min(0.0f, 1.0) is the datum 0.0f names and
+max(-1.0, -0.0f) the datum -0.0f names, each a zero of binary32. Each application has that one value,
+so c of them is one element, final (kk:t06-final-configuration).
+What this control tells. A reader that brings the two operands into one format, the wider one (t821
+(6)'s reversal: the host's minFloat and maxFloat at two formats, mutation t821-common-format-taken),
+writes zeros of binary64; a reader that takes the
+result for a datum the text does not name (mutation t821-values-differ-unnamed-taken) writes the two
+applications.
+The strict end. t821 names the zero operand itself under each reading of
+kk:t290-float-literal-neg-zero (t821 (5)); but which datum that is, and so how it is written, is t290's
+point: under its rest (mutation t290-rest-taken) 0.0f and -0.0f name zeros the text does not name. So
+the strict end is open on kk:t290-float-literal-neg-zero, and {c(0.0f, -0.0f)} is the default end,
+under t290's decided written-sign (row float-zero-literal-sign).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+kk:t290-float-literal-neg-zero at the operands' own literals does not bear (RECFIX2, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; ENDFIX's ruling that t290 is naming-only at every control; as at native/controls/c2518-floatzero-t814-zero-beside-number and native/controls/c2519-floatzero-t814-one-zero-twice), superseding "The strict end." above. Under every reading of t290, min(0.0f, 1.0) is the datum 0.0f names and max(-1.0, -0.0f) the datum -0.0f names (kk:t821-float-max-min-formats; the zero is the lesser or the greater whatever its sign), so each application with its literals as written denotes that datum pointwise. Its readings only say which datum each zero literal names; none leaves the text without a model or changes a sentence's form. So the list that writes the step's applications as the rule writes them, with the operands' own literals, holds in every model of every reading of t290. The strict end is that list, exact: the rule's right side, read from the parsed rewrite axiom and printed through the binding. The [default_end] beside it spells the end under t290's decided written-sign in kore.k's spelling of the data, and differs from it by meaning (EXACT_STRICT_DEFAULT).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblmin{}(\dv{SortF{}}("0.0f"), \dv{SortF{}}("1.0")), Lblmax{}(\dv{SortF{}}("-1.0"), \dv{SortF{}}("-0.0f")))']
+
+[default_end]
+defaults = { float-zero-literal-sign = "written-sign" }
+finals = ['Lblc{}(\dv{SortF{}}("0.0p24x8"), \dv{SortF{}}("-0.0p24x8"))']

@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c12460-float-quotient-third-at-fifty-two-bits
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-08, the amended HOSTCLAIM).
+module = "C12460-FLOAT-QUOTIENT-THIRD-AT-FIFTY-TWO-BITS"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and div at (F, F) : F declared with
+hook{}("FLOAT.div"), function and not total, as K's text declares /Float. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is div(1.0p52x11, 3.0p52x11).
+The operands. 1.0p52x11 and 3.0p52x11 are literals of the format of precision 52 and 11 exponent bits
+(kk:t90-float-literal-forms (2)); 1 and 3 have at most 52 significant bits and lie in its range, so
+each is a datum of the format (kk:t141-float-thin-formats (2): S * 2^U with 0 <= S < 2^52), of value 1
+and 3.
+The value. The exact quotient 1/3 is no datum (its binary expansion 0.0101.. does not end).
+kk:t804-float-inexact-arithmetic, decided nearest-even (registry parameter
+float-inexact-arithmetic-rounding), states the datum of the operands' format nearest the exact result,
+ties to even. 1/4 <= 1/3 < 1/2, so the data there are S * 2^-53 with 2^51 <= S < 2^52. In integers:
+2^53 = 3 * 3002399751580330 + 2, so 1/3 * 2^53 = 3002399751580330 + 2/3, between the neighbours
+3002399751580330 and 3002399751580331 and above their midpoint (2/3 > 1/2): no tie, the nearest is
+S = 3002399751580331 (2^51 = 2251799813685248 <= S < 2^52). S * 2^-53 is exactly
+0.33333333333333337034076748750521801412105560302734375 (S * 5^53 / 10^53 written out). The start, a
+function application with no rule to step, ends at that datum (kk:t06-final-configuration).
+The readings. t804's other readings (rest; the directed ones) name other values, so the strict end is
+open on t804, and the end above is the [default_end] under the decided nearest-even.
+What kore.k answers. Rule t804-inexact-arithmetic-rounding takes the host's /Float, which
+docs/FLOAT-CONTRACT.md section 3.5 (FLOAT.div, exact box: P <= 16384, E <= 17) states as the exact
+rational rounded once to nearest-even into the operands' format (section 1, single rounding, below 53
+bits included): the end. On kayo gate6 the host computed the binary64 quotient first and rounded again
+into p52x11, giving 0.3333333333333332593184650249895639717578887939453125, one unit below (R18FS-08).
+What this control tells. It holds on a host meeting the contract and not on one that rounds twice.
+'''
+
+[[end]]
+open = ["kk:t804-float-inexact-arithmetic"]
+
+[default_end]
+finals = ['\dv{SortF{}}("0.33333333333333337034076748750521801412105560302734375p52x11")']
+defaults = { float-inexact-arithmetic-rounding = "nearest-even" }

@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12428-attr-form-unit-sort-parameter (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, ATTRFORM-2 and the invariance triage's I3); it has no catalogue
+# entry.
+module = "C12428-ATTR-FORM-UNIT-SORT-PARAMETER"
+argument = '''
+The text is native/controls/c12426-attr-form-unit-twin-dropped's with f carrying
+unit{SortS{}}(Lble{}()); every other sentence and the start f(a, e) are the same.
+The attribute. unit with a sort parameter is a form other than unit{}(E{}()) (kk:t100-ctor-unit; the
+ruling ATTRFORM-2 of 2026-12-15), which states nothing: the text states c12426's theory, and the end is
+c12426's, by its argument, as native/controls/c12427-attr-form-unit-payload argues it.
+What this control kills. Mutation attr-form-unit-by-name, as at c12427: {b}, false, and against c12426
+(determinacy).
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['Lblf{}(Lbla{}(), Lble{}())']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

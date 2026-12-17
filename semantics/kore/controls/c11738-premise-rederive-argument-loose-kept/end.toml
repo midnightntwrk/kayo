@@ -1,0 +1,34 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); rule
+# [premise-rederive-after-fix], withFirst). Y is bound loose by the argument pattern k(Y) (markArgs),
+# and the premise \in(C, s(Y)) then binds it one way at another value, so the conjunction is bound
+# again with Y seeded at s's value. The comparison with the argument's binding is read in the first
+# run only; the run again alone would hold e1 at a valuation no conjunct checks against k(Y).
+# Killer of MUTATIONS premise-rederive-first-verdict-dropped (by its end: the mutant answers {one}).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. One sort S; constants a, b, one, two and the unary s, each carrying constructor{}() and
+functional{}(), s also injective{}() with its injectivity axiom written; the unary k carrying
+functional{}() alone (no one-way or apart fact); a, b, one, two pairwise apart by written axioms.
+The binary function f has e1, f(k(Y), C) = one under \in(C, s(Y)), and e2, priority 60,
+f(X0, X1) = two under \top. The start is f(k(a), s(b)).
+e1 at the start. The equation holds at every valuation (kk:t11-eq-applies): at a valuation where
+k(Y) denotes k(a)'s element, C s(b)'s, and the premise holds, it states f(k(a), s(b)) = one. At
+C = s(b), \in(C, s(Y)) holds only where Y denotes b's element (s injective,
+kk:t396-ctor-attribute-alone with the injective{}() attribute and its written axiom;
+kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)). So e1 applies at the
+start exactly where k(a) and k(b) denote one element (k functional,
+kk:t397-functional-attribute-alone); elsewhere e2, whose only smaller-numbered sibling is e1, gives
+two (kk:t12-eq-priority-owise [ruling.kore], its A_p bullets).
+The end varies across models: where k is constant the condition holds and the start is one; where
+k is one to one it fails (a and b apart) and the start is two. So the end is the conditioned list
+below; with no fact of k the run owes no value (the text is Outside). main answered
+unsupported:unstated-fact; a first cut of PREMBIND2 that judged the conjunction again without the first
+run's verdict answered {one}, one model's value.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}())))))',
+]

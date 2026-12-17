@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c10973-retryprem-bottom-conjunct-no-witness (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane RETRYPREM: c10704's text with the premise's free variable in a sort no symbol builds.
+# Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10973-RETRYPREM-BOTTOM-CONJUNCT-NO-WITNESS"
+argument = '''
+The text: sorts S, A, T, U and V; go at () : S and k at (U) : S; a, b at () : A; c at (A) : T; v, w at
+() : U; each with constructor{}(), functional{}() and injective{}(), and their one-value,
+no-confusion, injectivity and no-junk axioms as kompile writes them; f at (T) : U with function{}(),
+functional{}() and total{}(), and f's one-value axiom. No symbol has V as its result sort or an argument
+sort. Two equation axioms of f:
+e1, priority{}("40"): \implies(\and(\not(\and(\equals{V,R}(Y, Y), \bottom)), \top), \equals(f(c(Z)),
+\and(v, \top))), Y : V free in the premise alone;
+e2, no mark (number 50): \implies(\top, \equals(f(X0), \and(w, \top))).
+The rewrite axiom go => k(f(c(a))). The start is go.
+The premise of e1. At every valuation \and(\equals(Y, Y), \bottom) is the empty set, \bottom being
+empty and \and intersection (introduction-to-matching-logic.tex:679-684, 731-735), whatever Y's value
+is in V's carrier (nonempty in every model, kk:t750-element-variable (2)); its \not is the carrier,
+and \and with \top keeps it. So the premise is \top at every valuation: it holds wherever the
+equation's argument pattern matches (kk:t11-eq-applies).
+The equations. e1 has the smallest number and no sibling restricts it, so f(c(Z)) = v at every
+element Z of A (kk:t12-eq-priority-owise [ruling.kore], 1st bullet; A_40 is \bottom). e2, number 50,
+holds only where e1's argument and premise do not apply (t12's restriction); at every element of the
+form c(z) e1 applies, so e2 states nothing there. So f(c(a)) = v.
+The step. go => k(f(c(a))) gives go the successor k(v) (kk:t02-step-successors [ruling.kore] (2),
+(3)), v being f(c(a))'s one value. No rewrite axiom's left side meets k(v) (the one left side is go,
+apart from every k-term by the written no-confusion axiom), so k(v) is final
+(kk:t06-final-configuration). The end is {k(v)}.
+A model: S = {go, k(v), k(w)}, A = {a, b}, T = {c(a), c(b)}, U = {v, w}, V = {e}, f constantly v, the
+transition go -> k(v). V's carrier bears on no value of the run, and no open entry bears
+(kk:t396-ctor-attribute-alone and kk:t493-injective-attribute-alone add only what the written axioms
+state of the constructors), so this is the strict end.
+What this control tells (measured, lane RETRYPREM). It is c10704 with Y moved to V. Since RETRYPREM
+the premise retry runs at every argument pattern, so read as written (mutation
+owedfix-a2-and-bottom-kept) c10704's premise still finds a witness for Y among A's constructor
+constants and answers c10704's end; V has no witness term, so here the mutant's premise keeps Y
+unbound and the mutant answers unsupported:unbound-var. kore.k reads \and with a \bottom operand as
+\bottom (canonJoin) and \not(\bottom) as \top, so the premise holds no variable.
+'''
+
+[[end]]
+finals = ['''Lblk{}(Lblv{}())''']

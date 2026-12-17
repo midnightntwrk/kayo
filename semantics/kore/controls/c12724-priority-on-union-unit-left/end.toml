@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12724-priority-on-union-unit-left (lane THEORY3;
+# The ruling PRIO-OFF-FORM, 2026-12-15). c12722-priority-on-union-copy-left's text with the first
+# rule's left side written \or(go, \bottom) in place of \or(go, go). Kills MUTATIONS
+# priority-off-form-dropped-operand-read (VALID2; before, priority-off-form-union-unit-taken). Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12722-priority-on-union-copy-left's (its end.toml states it), with the axiom of
+priority{}("40") written \rewrites(\or(go, \bottom), c(plus(1, 2))). The start is go.
+The plain meaning. \bottom denotes the empty set, the unit of union (kk:t745-propositional-
+connectives-quantifiers (3)(a)), so \or(go, \bottom) denotes [go] and the axiom states, by its plain
+meaning, the rewrite of go to c(3).
+The number. As at c12722: t02's written form (kk:t02-step-successors [statement], kore.txt:111-135)
+writes a left side as a meet of the configuration and the requires, and a union of it with \bottom
+is not that form, so by the ruling FORM-BEFORE-IDEM, amended, t409's convention is not read off it.
+The axiom is a rewrite of go with no number, and no entry orders it against go => c(5) at 45. The
+ruling PRIO-OFF-FORM answers the text as a whole with the ticket unsupported:priority-off-form, never a value.
+A reader that took the mark's number would give {c(3)}.
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

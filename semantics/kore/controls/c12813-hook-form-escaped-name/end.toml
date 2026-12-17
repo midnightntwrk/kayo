@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c12813-hook-form-escaped-name (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane HOOKFORM; the text is blind round 3's probe p68, copied whole); it has no catalogue entry.
+module = "P68-HOOK-ESCAPED-NAME"
+argument = '''
+The text is native/controls/c12814-hook-form-exact-alone's theory written with the hooked keywords
+(which state no sentence, t405 (1)), and with the hook strings spelled "INT.\x49nt" and "INT.ad\x64".
+Each is hook's form hook{}("NAME"), one string. A KORE string literal's escapes write characters
+(kore-syntax.md:31-77; kk:t405-hook-attribute (11)): \x49 is I and \x64 is d, so the strings are
+INT.Int and INT.add, and the text states c12814's theory. The end is c12814's: finals [r(2)].
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

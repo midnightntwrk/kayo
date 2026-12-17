@@ -1,0 +1,17 @@
+# The end the native kore.k must give the control c12806-hook-form-ctor-twin (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane HOOKFORM); it has no catalogue entry.
+module = "H-CTOR-NONE"
+argument = '''
+The text: one sort S, two symbols go and a of S with no argument, each carrying constructor{}(),
+functional{}() and injective{}(); the axioms that go and a each denote exactly one element, that no
+element is both (\not(\and(go, a))), and the rewrite axiom go => a. The start is go.
+The derivation uses the written sentences alone. go is one element and the left side of the one rewrite
+axiom, so its successors are a's element (kk:t02-step-successors). a is one element, apart from go by
+the written \not, and go is the only left side, so a has no successor and is final
+(kk:t06-final-configuration). Every model has exactly these transitions from go: finals [a].
+It is the twin of native/controls/c12805-hook-form-ctor-hook-payload (same_theory reprint pair).
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

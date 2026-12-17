@@ -1,0 +1,66 @@
+# The end the native kore.k must give the control c135-kd400-one-value-unselected (README.md,
+# "Controls"; KD-T400: the one-value silence control that c84 was before t400's default): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+#
+# c11754-held-app-one-value-variable-second (lane EQORD, the sweep after review r17 blind1-step5b:
+# section 5's appSentence read a one-value sentence only with the bound variable first): c135's text,
+# copied whole, with go's one-value sentence written \exists Val. \equals(go, Val), nothing else changed
+# (the comments above and the argument below from "The text" on are c135's). No kore-k.toml: the gate
+# reads this file. Its twin is c135 (FLOW.toml, relation reorder, same_kind). Killer of MUTATIONS
+# held-app-one-value-written-order.
+module = "C135-KD400-ONE-VALUE-UNSELECTED"
+argument = '''
+EQORD. This text differs from c135's in one operand order: go's one-value sentence is written
+\exists Val:S. \equals(go, Val) where c135 writes \exists Val:S. \equals(Val, go). \equals{S1, S2}(P, Q)
+denotes the carrier of S2 where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), symmetric in P and Q, so the two sentences hold
+in the same models (go denotes exactly one element), and every other sentence is c135's. So the texts
+have the same models and c135's argument gives this text the same end, undetermined; it reads of the
+sentence only that go is one element. The ruling of 2026-12-14 (corrected the same day) puts \equals
+operand order among the same-theory relations outside an equation axiom's conclusion of kk:t12's
+form; a one-value sentence's \equals sits under an \exists and is none. Before EQORD kore.k answered
+unsupported:unstated-fact here (50,501 polls at main f4c62d6): the held application's allow-list
+(appStated) took the mirrored sentence for one of no listed form.
+c135's argument follows.
+The text: c84's, with d carrying anywhere{}(). One sort S; constants go and d of S, go carrying no
+attribute and d carrying anywhere{}() alone; go's one-value axiom \exists{R}(Val, \equals(Val, go));
+the apart axiom \not(\and(go, d)); and the rewrite axiom go => d. No sentence written states how
+many elements d denotes.
+The step at go. go is one element (its axiom) and go's rule is the only rule; its left side is go
+itself, so it applies (kk:t02-step-successors [ruling.kore] (1) and (2)). Its result d is a successor
+only as far as d denotes exactly one element (t02 [ruling.kore] (3), the result restriction). That is
+d's one-value fact, the one fact this step needs that the text does not write.
+The fact is silent. kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) leaves d out, its
+attributes holding anywhere{}(), so t400 speaks of d under neither reading. d carries neither
+functional{}(), injective{}() nor total{}(), so kk:t397-functional-attribute-alone's,
+kk:t493-injective-attribute-alone's and kk:t464-total-attribute-alone's points are not met; no
+reading of an entry states the fact. kk:t423-unstated-fact-conditional-end (7) rules that a text
+leaving a result's one value unstated has no end of the conditioned kind.
+Writing d's one-value axiom, in the form go's is written, would make the end the finals d.
+The end (L3-COND, owner rulings via the reviewer, 2026-12-01: a ticket is never an end). No sentence
+but the rewrite axiom and the apart axiom writes d, and neither bounds how many elements it denotes,
+so across the text's models d denotes no element of S, one, or several. The three cases:
+- d empty: the rule's right side has no value, and kk:t03-applied-rule-blocks's point bears: under
+  applied-blocks go has no successor and is not final, the finals []; under
+  undefined-rhs-does-not-block go is final, [go].
+- d one element: go steps to it; it is apart from go (the apart axiom), so no rule applies to it,
+  and the finals are [d].
+- d two elements or more: two models alike in every symbol's interpretation, go = {0} and d = {1, 2},
+  0 stepping to 1 alone in one and to 2 alone in the other, both satisfy every sentence (go's element
+  has a successor in d, the result is defined, and only go steps), and their finals {1} and {2}
+  differ while every pattern without \next, \rewrites or \mu denotes one set in both
+  (kk:t423-unstated-fact-conditional-end (7)'s pair).
+So under each reading of t03 the several-element models give two finals no list tells apart, and no
+reading's models fix one list. kk:t400-ctor-functional does not change this: d is outside its test,
+and its at-least-one reading only widens the models, which keep the pair. By
+kk:t423-unstated-fact-conditional-end (7) the text determines no finals list: the end is
+undetermined (../SCHEMA.md 2.3), the shape of c44-h1-bool-not-literal. kore.k answers that end
+(rule t423-held-app-undetermined, section 5a': a held application no sentence bounds, t423 (7)'s
+pair built from a model with d two new elements; UNSTATED2). (Before UNSTATED2 it answered the
+missing fact's ticket unsupported:unstated-fact, under a FLOW.toml expectation waiver.)
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

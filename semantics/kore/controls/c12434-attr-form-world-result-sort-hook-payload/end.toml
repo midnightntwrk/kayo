@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12434-attr-form-world-result-sort-hook-payload
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ruling ATTRFORM-2 at the reader of the ATTR2
+# re-review's A2RR-01); it has no catalogue entry.
+module = "C12434-ATTR-FORM-WORLD-RESULT-SORT-HOOK-PAYLOAD"
+argument = '''
+The text is native/controls/c5905-krules2-t207-world-off-sort-none's, with its module renamed and the
+sort R carrying hook{}(inert{}()); every other sentence and the start go are the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2 of 2026-12-15;
+kk:t405-hook-attribute reads the hook's name, the string kompile writes). hook{}(inert{}()) is that head
+in another form, which states nothing: it names no hook, so R carries no sort hook and no
+hasDomainValues{}(), and the text states c5905's theory. The end is c5905's, by its argument, as
+native/controls/c12431-attr-unread-world-result-sort-label argues it: the finals [] under the defaults,
+the strict end open on t03, t207 and t787.
+What this control kills. Mutation attr-form-world-result-sort-hook-by-name (the sort's hook read by
+name): R is read as hooked, the world-off reading is blocked, and the mutant answers {c(g(5))}, false
+in c5905's countermodel; and against c5905 (determinacy).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t787-io-world-results"]
+
+[default_end]
+finals = []
+defaults = { hook-at-declared-sort = "hook-carries", io-world-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

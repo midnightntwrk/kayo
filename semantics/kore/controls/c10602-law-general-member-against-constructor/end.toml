@@ -1,0 +1,58 @@
+# The end the native kore.k must give the control c10602-law-general-member-against-constructor (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the OVLCLEAN review's probe l1-comm-other-member-general-vs-ctor); it has
+# no catalogue entry.
+module = "C10602-LAW-GENERAL-MEMBER-AGAINST-CONSTRUCTOR"
+argument = '''
+The text: controls/c10600-law-member-itself-against-injection's declarations and sentences (the family g
+at (Exp, Exp) and p at (Int, Int), p carrying comm{}() and g no attribute of a law, the overload axiom
+g(inj(K0), inj(K1)) = p(K0, K1), one, c, done, top, fin), with the rewrite axiom r = top(g(X, Y)) => fin,
+X and Y of Exp. The start is top(c()).
+The point. By top's written one way, r applies at the start exactly where c's element is some g(x, y)'s
+(kk:t02-step-successors (1), (2)).
+  - g and p are members. No reading of kk:t396-ctor-attribute-alone states a member's no confusion (rule
+    [t396-members-left-out]), and kk:t401-inj-ctor-distinct (1) leaves overloaded productions out, so
+    whether c is a g-term is kk:t407-overload-uncovered's point. The family is closed under meets (its
+    argument sorts meet at (Int, Int), where p stands), and the default pick is overload-equal.
+  - At arguments the overload axiom does not cover (some argument no injected integer, such as g(c, c)),
+    overload-equal states g's terms apart from c, and nothing withholds that there: g is no law cell and
+    is more general than p, not more specific.
+  - At covered arguments g(inj(x), inj(y)) is p(x, y)'s element by the overload axiom, and what is stated
+    of it against c is what is stated of p's terms. The ruling OVLCLEAN (2026-12-14), in the scope
+    the PRE-OVLLAW review gave it (2026-12-14), withholds t407's statements at every member that is a law
+    cell or more specific than one. p : Int, Int -> Exp carries comm{}() at a shape where a form of the
+    law is well sorted (its two argument sorts share Int), so p is a law cell, rule 5's pattern (c)
+    (kk:t406-ctor-algebraic-attribute [ruling.kore] (5) (ii)). Nothing is stated of p(x, y) against c.
+Two models of the default theory.
+  - (A) The family's term model, no p-term c's element (and so no g-term). r does not apply, and top(c())
+    is final (kk:t06-final-configuration).
+  - (B) The same, but with p(1, 1) made c's element, and so g(inj(1), inj(1)) = p(1, 1) = c by the
+    overload axiom. Every written sentence holds. So do comm's law at p (p(1, 1) is its own mirror), the
+    statements overload-equal keeps at g's uncovered arguments (no such g-term is c), t396's default no
+    junk (members among the generators) and kk:t710-ctor-terms-finite's generated. r applies at
+    X = Y = inj(1), and the start steps to fin. fin is final: it is apart from top's terms by the written
+    sentence.
+So the finals vary across models: kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, the conditioned
+list (../SCHEMA.md 2.3, W1 and W2).
+The strict end. This is c10600's argument: it is open on kk:t197-overload-ctor and t407 (under either
+distinct, the written overload axiom leaves no model), and on kk:t397-functional-attribute-alone and
+kk:t400-ctor-functional (fin's count).
+What this control tells.
+  - kore.k answers unsupported:overload-uncovered, a ticket. The clean test the outside verdict asks (ovlOutsideFam,
+    ovlFamClean) fails at the law conjunct of ovlAllClean (p carries comm{}()), so the family is closed but
+    not clean. Withholding the outside verdict at g's uncovered arguments too is precision only: kore.k's
+    readers are symbol-level and withhold at the whole family, the sound side.
+  - Dropping that clean test (MUTATIONS.toml ovlfix3-mirror-member-only, rule
+    [t407-overload-equal-outside-family] true) answers the finals {top(c())}. Model (B) refutes that
+    value, so the mutant is killed by value.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = [
+  '''\and{SortTop{}}(top{}(c{}()), \not{SortTop{}}(\exists{SortTop{}}(X:SortExp{}, \exists{SortTop{}}(Y:SortExp{}, top{}(g{}(X:SortExp{}, Y:SortExp{}))))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(c{}()), \exists{SortTop{}}(X:SortExp{}, \exists{SortTop{}}(Y:SortExp{}, top{}(g{}(X:SortExp{}, Y:SortExp{})))))))''',
+]
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

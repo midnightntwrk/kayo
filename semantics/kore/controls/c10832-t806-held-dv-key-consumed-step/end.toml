@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10832-t806-held-dv-key-consumed-step (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry.
+module = "C10832-T806-HELD-DV-KEY-CONSUMED-STEP"
+argument = '''
+Owed miss (9) of the OWED-MISS LEDGER, OWEDDIAG finding 2's addendum (its probe w7-consumed-step); fix lane
+COLLKEY. controls/c10830-t806-held-dv-key-step's text with ok, its facts, and the rule r(false, X) => ok;
+the start go. D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by no sentence
+(kk:t405-hook-attribute (12)).
+Where D has elements, go's right side is the one element r(false, inj(9)) (kk:t401-inj-ctor-distinct (2),
+kk:t806-rangemap-non-int-arguments), go steps to it, r(false, X) => ok applies with X = inj(9), and ok,
+which has a value in every model, is the one final. Where D has none, go's right side denotes nothing
+(kk:t30-hooks-strict (1)) and kk:t03-applied-rule-blocks's point bears: under its decided default
+applied-blocks go is not final and there is no final; under the other reading go is final. So the strict
+end is open on t03, and the default end is ok where D has an element: the finals list of ok under \ceil(D)
+(kk:t423-unstated-fact-conditional-end (5)). An unconditioned {ok} is false where D is empty, and a ticket
+is no answer at this Inside text. r and the range constructor carry constructor{}(), functional{}() and
+injective{}() with no written one-value or no-confusion sentence, so the steps through r(false, inj(9))
+rest on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and kk:t493-injective-attribute-alone:
+the strict end is open on them too, and the default end is under their decided defaults.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['\and{SortS{}}(Lblok{}(), \ceil{SortT{}, SortS{}}(\dv{SortT{}}("x")))']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", injective-attribute-meaning = "injectivity-unless-equated", rule-blocks-with-undefined-result = "applied-blocks" }

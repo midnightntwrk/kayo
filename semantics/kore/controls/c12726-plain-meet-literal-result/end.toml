@@ -1,0 +1,43 @@
+# The ends the native kore.k must give the control c12726-plain-meet-literal-result (lane THEORY3;
+# The ruling FORM-BEFORE-IDEM, amended: t05's ensures reading is keyed on the written form). A right
+# side \or(\and(1, E), \bottom) at the hooked sort of integers, whose read form puts the predicate E
+# before the literal. Kills MUTATIONS ensures-plain-meet-predicate-first-as-ensures. Written by hand;
+# no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. N is the hooked sort INT.Int and B BOOL.Bool, with gt the hooked INT.gt. Two rewrite
+axioms at N: r1 = \rewrites(0, \or(\and(1, E), \bottom)) with no mark (50), E = \equals{B, N}(gt(0, 0),
+true), and r2 = \rewrites(0, 2) with priority{}("60"). The start is the literal 0. Each literal is one
+element of N (kk:t405's numerals: 0, 1 and 2 three integers).
+r1's right side is not t05's form (kk:t05-rule-ensures-result [ruling.kore], as ENSFORM states it:
+a right side of two conjuncts, one of the ensures form and the other no predicate): its top is an
+\or. So by FORM-BEFORE-IDEM, amended, r1 has no ensures, and its right side is read by its plain
+meaning: [1] ∩ [E] ∪ ∅ (kk:t745-propositional-connectives-quantifiers (2), (3)(a)). gt(0, 0) is false
+(INT.gt), so E, a predicate (kk:t746-definedness-equality-membership), denotes nothing, and so does
+r1's right side, at every valuation. R°, the right side without its ensures (kk:t03-applied-rule-
+blocks [ruling.kore]), is that right side itself.
+- 0: r1 and r2 match it (kk:t02-step-successors (1), (2)).
+  - applied-blocks (the registry's decided default, parameter rule-blocks-with-undefined-result,
+    KDEFAULTS (A)): App' is the left side (no requires), which holds at 0; r1 applies, gives no
+    successor, and blocks r2 (60). A rule applies to 0, so it is no final configuration
+    (kk:t06-final-configuration): a dead state. The finals are none.
+  - undefined-rhs-does-not-block: App' = \and(L, \ceil(R°)), and R° is empty, so r1 does not apply at
+    0 and r2 gives 2, which no left side meets (2 is not 0): final. The finals are {2}.
+So the strict end is open on t03, the [default_end] under applied-blocks has no final, and the block
+under undefined-rhs-does-not-block is {2}.
+Reader this control parts from (MUTATIONS.toml): one that read the meet, its predicate first,
+\and(E, 1), as t05's \and(E, Q) (ENSFORM's either order) would take the ensures convention from a
+form not written as t05's: R° = 1 has a value, so under undefined-rhs-does-not-block r1 applies at
+0, gives no successor (E false) and blocks r2: no final there either, where the end is {2}.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ['\dv{SortN{}}("2")']
+
+[default_end]
+finals = []
+defaults = {rule-blocks-with-undefined-result = "applied-blocks"}

@@ -1,0 +1,14 @@
+// 55 (Refusal): Referencing an undeclared tape name inside a machine rule must be refused (`unknown-tape`).
+machine BadTapeRef {
+    tapes {
+        x: U64,
+    }
+
+    rule step {
+        ghost: v => v + 1,
+    }
+}
+
+test refuse_unknown_tape {
+    BadTapeRef::run({ x: 0 })
+}

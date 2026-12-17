@@ -1,0 +1,76 @@
+# The end the native kore.k must give the control c803-minthooks-replaceatmint-host (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C803-MINTHOOKS-REPLACEATMINT-HOST"
+argument = '''
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), M{W} with
+hook{}("MINT.MInt") at one parameter and a plain sort 8; plain sorts E and G with BE and Unsigned
+declared with the symbol attributes of K's BE and Unsigned, their KORE ids the ones kompile writes
+for those constants (LblbigEndianBytes, LblunsignedBytes); i2b, b2i and ratm declared with the
+hooks BYTES.int2bytes, bytes2int and replaceAtMInt, ratm at (B, M{8}, B) : B, an instance of K's
+{Width} declaration (domains.md:2153; kk:t454-sort-parametric-hook-signature, per instance); the
+one-value axioms of go, every c-term, BE and Unsigned; go and c apart; and the one rewrite axiom
+go => c(b2i(ratm(i2b(4, 1633837924, BE), 1p8, i2b(1, 120, BE)), BE, Unsigned)). The run starts at go.
+The values. 1633837924 is 97 * 2^24 + 98 * 2^16 + 99 * 2^8 + 100, so i2b(4, 1633837924, BE) is the
+four bytes 97, 98, 99, 100, and i2b(1, 120, BE) the one byte 120 (kk:t180-int2bytes-length (2)). 1p8
+is in range under both readings of a literal's value (kk:t427-mint-literal-width (2)).
+- ratm at index 1p8 and a src of 1 byte: the top bit is 0, so the unsigned and the signed reading
+  agree (kk:t538-bytes-mint-signedness (3)): replaceAtMInt is the Int replaceAt at index 1, where
+  0 <= 1 and index + N = 2 is a valid index of the 4 bytes, the run inside dest, short of the end
+  (domains.md:2143-2149; not kk:t178-replaceat-end-bound's point, which is index + N equal to the
+  length): dest with byte 1 replaced by src, 97, 120, 99, 100, the host's replaceAtMInt.
+- b2i of 97, 120, 99, 100, most significant first, unsigned (2059-2063): 97 * 2^24 + 120 * 2^16 +
+  99 * 2^8 + 100 = 1635279716.
+So go steps to c(1635279716), which no rule rewrites (kk:t06-final-configuration).
+What this control tells. kore.k applies the host's BYTES.replaceAtMInt where the run lies inside
+dest (bMIntCall); before KDMINTHOOKS the same run answered
+unsupported:bytes-host-unevaluated-replaceatmint. c750 meets replaceAtMInt at t178's end bound,
+which kore.k decides before any host call.
+The count of the right side (T400K2, 2026-12-02; the rulings of 2026-12-01 23:20, BYTES2
+narrowed, and 2026-12-02 07:15, with kk:t423-unstated-fact-conditional-end (7)'s pair). The step's
+right side is headed by c, a symbol kk:t400-ctor-functional's reader's test selects ([ruling.kore]
+(3): a symbol sentence at a result sort other than SortK{}, none of the attributes it excludes), and
+the one sentence that bounds that head's count from above is its written one-value axiom (t400
+[ruling.kore] (1), (4)): no unit law, equation or other sentence of the text bounds it, and c carries
+no functional{}(), so kk:t397-functional-attribute-alone's point is not met at it and t400 alone
+parts the end. Under t400's at-least-one the axiom keeps its at-least part alone, so the final
+right-side term T may denote two elements v1 and v2. Take two models that agree on every symbol, with
+T = {v1, v2}: in one the step reaches v1 alone, in the other v2 alone. Each satisfies every sentence
+that stands under at-least-one (the at-least parts, the apart axioms, the rewrite axiom, which asks
+for a successor in T, and the closure, which steps only into T), their finals differ, and every
+pattern without \next or \rewrites denotes the same set in both. So no pattern list gives the finals
+in every model, and the strict end is open on kk:t400-ctor-functional. Under one-value, the
+registry's decided default (parameter constructor-term-value-count), the end is the finals above, the
+[default_end] below. This paragraph is the same in every control T400K2 opens on t400 alone.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12), so t400
+parts no end here, and what the paragraph above says of an open strict end on it is superseded.
+The hook at a plain sort (K099, DEEPREVIEW V-R044b). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{} and BYTES.bytes2int at (SortB{}, SortE{}, SortG{}) : SortN{},
+their order and sign arguments at the plain sorts SortE{} and SortG{}, not the sorts Endianness and
+Signedness at which K's text states the hooks: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes those signatures kk:t207-hook-result-sort (7)'s point. i2b and b2i carry
+function{}() and total{}(), so each of their applications is one element of its sort under every
+reading (kk:t465-total-with-function). Under t207's decided hook-carries the hooks' operations name
+them, as above; under its rest no sentence names them, and dest and src are byte arrays of any
+lengths L and N. ratm reads them at the index 1: where 1 + N < L the start and the end are valid
+indices and the description gives a value under every reading, and where N >= 1 and 1 + N > L the
+#False sentence is stated and the description names no N bytes of dest from 1, so no value
+(kk:t178-replaceat-end-bound's reason). Both kinds of model are models of t207's rest, so under it
+go's right side has a value in some models and none in others, whatever the readings of
+kk:t178-replaceat-end-bound and kk:t448-replaceat-empty-off-range (whose points, 1 + N = L and an
+empty src past dest, rest also meets), and the end differs by model; where it has none, whether go is
+final is kk:t03-applied-rule-blocks's point. So t207 moves the end against hook-carries'
+{c(1635279716)}, and t03 moves it under t207's rest: the strict end is open on t03 and t207, the full
+dependency set (2026-12-10), and t178 and t448 part none. The [default_end] {c(1635279716)}, the
+finals the strict block stated before, verbatim, rests on hook-carries, which names the bytes and the
+integer, so its defaults name hook-at-declared-sort; it does not rest on t03, at whose point the
+decided readings do not meet a right side with no value.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort"]
+
+[default_end]
+finals =['Lblc{}(\dv{SortN{}}("1635279716"))']
+defaults = { hook-at-declared-sort = "hook-carries" }

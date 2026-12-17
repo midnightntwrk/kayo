@@ -1,0 +1,57 @@
+# The ends the native kore.k must give the control c5551-eqoneway-owise-exists-below-not-one-way
+# (README.md, "Controls"; EQONEWAY): the module whose theory is read, the strict end and the
+# default-mode end, and the argument for them from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5551-EQONEWAY-OWISE-EXISTS-BELOW-NOT-ONE-WAY"
+argument = '''
+The text (a bare :N is a line of c5551-eqoneway-owise-exists-below-not-one-way.kore). Sort S; N and B
+declared with hook{}("INT.Int") and hook{}("BOOL.Bool") (:6, :7), so the \dv of N are the integers and
+those of B the booleans (kk:t405-hook-attribute D); gt the hook INT.gt, a total function (:12). Constants
+go, and c and e of one argument at N, with no attribute (:8-:10); f : S -> N with function{}() alone
+(:11). The one-value axioms of go, of every c-term and of every e-term (:14-:16); the three apart axioms
+(go, c-terms and e-terms pairwise share no element, :18-:20). f's two equation axioms: e1, f(X0) = 1 where
+X0 is in c(X) and X >Int 0, of the number 50 (:22); e2, f(X0) = 0, owise{}(), whose written premise is
+kompile's owise form: no X with X >Int 0 and X0 in c(X), and X0 in Z (:24). The rewrite axiom go =>
+e(f(c(0))) (:26). No sentence states that c is one to one: c carries neither constructor{}() nor
+injective{}(), so neither kk:t396-ctor-attribute-alone nor kk:t493-injective-attribute-alone speaks of
+it, and no \implies(\and(c(X0), c(Y0)), c(\and(X0, Y0))) is written. No name is read.
+The value of f(c(0)). An equation axiom holds at every valuation of its variables (kk:t11-eq-applies);
+e1 has no sibling of a smaller number, and e2's number 200 restricts it by e1's premise under \exists
+(kk:t12-eq-priority-owise [ruling.kore], A_200), which is what its written premise states already. Let s
+be c(0)'s one element. M1, c one to one (S the free terms over go, c and e, N and B the integers and
+booleans, f(c(n)) := 1 at n > 0 and 0 elsewhere, f := 0 at go and every e-term): s is in c(X) at X = 0
+only, where X >Int 0 fails, so e1 states nothing at s, e2's premise holds there and f(s) = 0. M1
+satisfies every sentence. M2, M1 with c(0) and c(5) one element s (f(s) := 1): every one-value and apart
+axiom holds (s is one element, a c-term's, apart from go and every e-term); e1 at X = 5, X0 = s holds its
+premise, so f(s) = 1; e2's premise fails at s (its \exists holds at X = 5), so e2 states nothing there;
+at every other argument M2 is M1. M2 satisfies every sentence. So go steps to e(0)'s element in M1 and to
+e(1)'s in M2, two elements an apart axiom does not part but the hook's integers do (0 and 1 are two
+integers, e one element each): the finals differ across models. Every e-term is final.
+The end (ENDFIX). c's one-value axiom is written, so each c-term is one element in every model, and no
+reading of kk:t400-ctor-functional opens that count (T400-END reversed, 2026-12-12: a reading
+deletes no written sentence). Let P be \ceil(\exists X:N. \and(c(X), c(0), X >Int 0 = true)). P holds
+in a model exactly where some X >Int 0 has c(X) share s, c(0)'s element, that is where e1 states
+f(s) = 1; where P does not hold, e2's restricted premise holds and f(s) = 0. So in every model the
+finals are exactly the elements of the list [e(0) under \not P, e(1) under P]: M1 meets e(0)'s branch
+and M2 meets e(1)'s (the conditioned end of kk:t423-unstated-fact-conditional-end (5), the condition
+binding e1's variable by \exists inside the \ceil, a predicate of ../SCHEMA.md 2.3's shape). No other
+point bears: f has a value at s in every model (e1's or e2's), so kk:t13-fn-no-equation and
+kk:t03-applied-rule-blocks's points are not met. The strict end is that list, exact, and no
+[default_end] stands beside it. The earlier record was open on t400 with the ticket
+unsupported:unstated-fact as its default end. That was no end: a ticket is never one, and the condition
+needs no shape beyond a predicate. Never {e(0)} and never {e(1)}.
+What this control tells. The wrong value {e(0)}, which kore.k at main (181c250614) answered here, comes
+from judging e1's premise, and e2's \exists, at the one valuation X = 0 the match of c(X) against s
+names, without asking c's one-way fact. Since EQONEWAY kore.k answers the ticket (kore.k section 7,
+"A premise judged at one valuation where others may hold": X, which X >Int 0 reads, is bound below c,
+which no fact makes one way, so e1's failed premise is the missing fact's undecided answer, and the walk
+stops at the number 50 before e2 is tried). It kills the mutation eqoneway-loose-fails-dropped (e1 fails,
+e2 applies: {e(0)}), whose answer is not the end. Since ENDFIX kore.k's ticket is not the end either;
+the control is not owed, so no waiver stands.
+'''
+
+[[end]]
+finals = [
+  "\\and{SortS{}}(Lble{}(\\dv{SortN{}}(\"0\")), \\not{SortS{}}(\\ceil{SortS{}, SortS{}}(\\exists{SortS{}}(X:SortN{}, \\and{SortS{}}(Lblc{}(X:SortN{}), Lblc{}(\\dv{SortN{}}(\"0\")), \\equals{SortB{}, SortS{}}(Lblgt{}(X:SortN{}, \\dv{SortN{}}(\"0\")), \\dv{SortB{}}(\"true\")))))))",
+  "\\and{SortS{}}(Lble{}(\\dv{SortN{}}(\"1\")), \\ceil{SortS{}, SortS{}}(\\exists{SortS{}}(X:SortN{}, \\and{SortS{}}(Lblc{}(X:SortN{}), Lblc{}(\\dv{SortN{}}(\"0\")), \\equals{SortB{}, SortS{}}(Lblgt{}(X:SortN{}, \\dv{SortN{}}(\"0\")), \\dv{SortB{}}(\"true\"))))))",
+]

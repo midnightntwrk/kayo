@@ -1,0 +1,140 @@
+// 68: Nested `compose` (`Character` inside `Arena`) + `linear struct TransferAsset`
+// in `compose Exchange` with guard-aware exact-name rule (`vault.withdraw` returns `Option<TransferAsset>`).
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+machine Vault {
+    tapes {
+        balance: U64,
+    }
+
+    // Guarded rule (`requires b >= amt`) automatically returns `Option<TransferAsset>`
+    // under its EXACT name `withdraw` (no `try_` prefix!).
+    rule withdraw(amt: U64) -> TransferAsset {
+        balance: b => b - amt,
+    } where {
+        requires b >= amt;
+        new TransferAsset { amount: amt }
+    }
+
+    rule refund(asset: TransferAsset) {
+        balance: b => b + asset.amount,
+    }
+}
+
+machine Account {
+    tapes {
+        balance: U64,
+    }
+
+    rule deposit(asset: TransferAsset) {
+        balance: b => b + asset.amount,
+    }
+}
+
+compose Exchange {
+    tapes {
+        vault: Vault,
+        accounts: Map<U64, Account>,
+        completed: U64,
+    }
+
+    step transfer(to: U64, amt: U64) {
+        match (vault.withdraw(amt)) {
+            Option::Some(asset) => {
+                match (Map::get_mut(accounts, to)) {
+                    Option::Some(acct) => {
+                        // Linear `asset` moved directly into `acct.deposit` (cannot be dropped or duplicated!)
+                        acct.deposit(asset);
+                        completed = completed + 1;
+                    },
+                    Option::None => {
+                        // Linear `asset` CANNOT be discarded — must be refunded back to `vault`!
+                        vault.refund(asset);
+                    },
+                };
+            },
+            Option::None => {},
+        };
+    }
+}
+
+// Nested `compose` lifecycle: `Character` is itself a Stage-0 machine with `states { Running, terminal Done }`
+// that nests cleanly inside `Arena`'s `Pool<Character>`!
+machine Fighter {
+    tapes {
+        hp: U64,
+    }
+    states { Alive, terminal Dead }
+
+    rule hit(dmg: U64) : Alive -> if hp <= dmg { Dead } else { Alive } {
+        hp: hp => U64::saturating_sub(hp, dmg),
+    }
+}
+
+compose Character {
+    tapes {
+        body: Fighter,
+        turns: U64,
+    }
+
+    run {
+        while (body is Fighter::Alive) {
+            body.hit(5);
+            turns = turns + 1;
+        };
+    }
+}
+
+compose Arena {
+    tapes {
+        roster: Pool<Character>,
+        settled: U64,
+    }
+
+    step spawn_char(hp: U64) {
+        Pool::spawn(roster, Character::init({
+            body: Fighter::init({ hp: hp }),
+            turns: 0,
+        }));
+    }
+
+    step run_all() {
+        let _ = Pool::map_step(roster, |id, ch| ch.run());
+        settled = settled + 1;
+    }
+}
+
+test compose_nested_and_linear_exchange {
+    let accts = Map::insert(Map::empty(), 1, Account::init({ balance: 10 }));
+    let ex = Exchange::init({
+        vault: Vault::init({ balance: 100 }),
+        accounts: accts,
+        completed: 0,
+    })
+    .transfer(1, 40)    // succeeds: vault 60, acct[1] 50, completed 1
+    .transfer(99, 25)   // missing account: linear asset refunded to vault (still 60), completed 1
+    .transfer(1, 500);  // guard fails (`requires b >= amt` returns None): vault 60, acct[1] 50, completed 1
+
+    // Nested `compose Character` spawned into `Arena`'s `Pool<Character>`, executed via `ch.run()`,
+    // and automatically pruned when reaching `Character::Done` (terminal state)!
+    let ar = Arena::init({
+        roster: Pool::empty(),
+        settled: 0,
+    })
+    .spawn_char(12)
+    .run_all();
+    let remaining_in_pool = Pool::len(ar.last.tapes.roster);
+
+    // Also run `Character::run` directly as a standalone Stage-0 machine (3 hits of 5: 12 -> 7 -> 2 -> 0 Dead!)
+    let ch_tr = Character::run({
+        body: Fighter::init({ hp: 12 }),
+        turns: 0,
+    });
+    (
+        (ex.last.tapes.vault.balance, ex.last.tapes.completed),
+        (ch_tr.last.tapes.turns, (ar.last.tapes.settled, remaining_in_pool)),
+    )
+}

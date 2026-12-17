@@ -1,0 +1,27 @@
+# The end kore.k must give the control c9662-overload-axiom-both-orders-even-inverts (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLORIENT, round 2; round 16 review pre-ovlorient, PRE-OVL-01, the rulings of 2026-12-14
+# "The overload axiom's orientation is not semantic" and "a theory is a set of sentences, so two sentences identical
+# after orienting are one"); it has no catalogue entry. kore-k.toml is written beside it from this file.
+module = "C9662-OVERLOAD-AXIOM-BOTH-ORDERS-EVEN-INVERTS"
+argument = '''
+The text (a bare :N is a line of c9662-overload-axiom-both-orders-even-inverts.kore):
+native/controls/c1881-kdjsoninj-t332-even-inverts's text with its overload axiom (:25,
+dblExp(inj{Int, Exp}(K0)) = inj{Int, Exp}(dblInt(K0)), attribute symbol-overload{}(LbldblExp{}(), LbldblInt{}()))
+written a second time at :26 with its two operands commuted, the attribute unchanged. Every other sentence and the
+start run(inj{Int, Exp}(4)) are c1881's.
+\equals{S, R}(A, B) holds at a valuation exactly where A and B denote one set (kk:t746-definedness-equality-
+membership), which is symmetric in A and B, so :26 holds in exactly the models :25 does. A theory is a set of
+sentences: a sentence stated twice states nothing more, and a model of :25 is a model of :25 and :26 together. So
+the text has exactly c1881's models. The attribute, not the operand order, names dblExp the general member and
+dblInt the more specific one (kk:t407-overload-uncovered [ruling.kore] (2); the ruling of 2026-12-14), so both
+copies are one overload axiom with one pair of roles, and t332's reading of the pair is c1881's
+(kk:t332-ovl-fun-lhs-int). c1881's argument then gives the end unchanged: dblInt(2) = 4 (kk:t11-eq-applies), so
+dblExp(inj(2)) = inj(4) (t332 (1)), the first rule run(dblExp(V)) => done(0) applies at V = inj(2) and the owise
+rule gives no successor (kk:t04-rule-priority-owise), and done(0) is one element and final
+(kk:t06-final-configuration): {done(0)}. The end is settled under both of t332's readings, as c1881's is.
+The two texts give one answer and one answer kind.
+'''
+
+[[end]]
+finals = ['Lbldone{}(\dv{SortInt{}}("0"))']

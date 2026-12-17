@@ -1,0 +1,26 @@
+// 30 (Refusal): `assert(law(trace))` fails when a buggy machine violates its 1-step `M::steps` invariant.
+machine BuggyBank {
+    tapes {
+        alice: U64,
+        bob: U64,
+        steps: U64,
+    }
+
+    rule inflate_transfer {
+        alice: a => a - 1,
+        bob: b => b + 2,
+        steps: n => n + 1,
+    } where {
+        requires a > 0;
+        requires n < 1;
+    }
+}
+
+law supply_conserved:
+    forall [s1, s2] in BuggyBank::steps.
+        (s1.tapes.alice + s1.tapes.bob) == (s2.tapes.alice + s2.tapes.bob);
+
+test refuse_law_violated {
+    let t = BuggyBank::run({ alice: 3, bob: 5, steps: 0 });
+    assert(supply_conserved(t))
+}

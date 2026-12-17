@@ -1,0 +1,26 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on mutual
+# cover of 2026-12-14, REP6: where both sides cover each other, criteria 1-2 decide, and a tie keeps
+# the term as written). Killer of MUTATIONS representative-mutual-cover-tie-written. Written by hand;
+# kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-MUTUAL-TIE"
+argument = '''
+The text. One sort S; the constant a carrying constructor{}() and functional{}(); f and h from S to S,
+each carrying functional{}() alone; the one axiom \equals(f(X), h(X)), X an element variable of S; no
+rewrite axiom. The start is f(a).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: S = {0}, a 0, and f and h both the identity, which
+satisfies the axiom; neither f nor h carries constructor{}(). f is functional, so f(a) denotes one
+element (kk:t397-functional-attribute-alone), and at X := a the axiom makes f(a) and h(a) one set
+(introduction-to-matching-logic.tex:880-885). So the final is f(a)'s element in every model.
+Its spelling. The two sides have the one set of variables {X}, so each covers the other (the ruling
+(i)), and by the ruling on mutual cover the criteria choose: (1) neither side is built only from
+constructors, at any instance (neither f nor h carries constructor{}()); (2) each has two nodes; (3)
+on the tie the term as written stays and nothing is rewritten (rule [representative-mutual-cover],
+repBy's tie, repNone). The start f(a) is met as written, so the end is {f(a)}. Held as an equation of
+its written left head f with the value h(X), the start would be rewritten to h(a) and the end spelled
+{h(a)}, the same element: a kill by the end, not by a false value. The tie's result does not read the
+operand order: written \equals(h(X), f(X)) the start f(a) is met as written too.
+'''
+
+[[end]]
+finals = ['Lblf{}(Lbla{}())']

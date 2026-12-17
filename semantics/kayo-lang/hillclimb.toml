@@ -1,0 +1,789 @@
+# Self-hosted `hillclimb.toml` specification & corpus configuration for `kayo-lang`.
+#
+# Run:
+#   kayo hillclimb semantics/kayo-lang --html /tmp/kayo-audit-report.html --next
+#   kayo check     semantics/kayo-lang --mutations semantics/kayo-lang/MUTATIONS.toml
+
+[spec]
+entry = "spec/kayo.toml"
+driver = "source"
+eval = "eval_kayo_source"
+legs = ["core-eval"]
+
+[oracle]
+kind = "kayo-dsl"
+
+[budget]
+time_ms = 15000
+max_depth = 10000
+work_factor = 4
+
+[[end]]
+class = "finished"
+function = "isFinished"
+
+[[end]]
+class = "refused"
+function = "isRefused"
+reason = "refusalReason"
+
+[[projection]]
+name = "result"
+kind = "end"
+compare = ["result"]
+
+# --- Part I: Core Data, Functions, Patterns, Termination & Codecs ---
+
+[[program]]
+id = "01-wrapping-arith"
+file = "corpus/01-wrapping-arith.kayo"
+
+[[program]]
+id = "02-total-div-rem"
+file = "corpus/02-total-div-rem.kayo"
+
+[[program]]
+id = "03-adt-and-struct-update"
+file = "corpus/03-adt-and-struct-update.kayo"
+
+[[program]]
+id = "04-patterns-nonlinear-or-at"
+file = "corpus/04-patterns-nonlinear-or-at.kayo"
+
+[[program]]
+id = "05-try-option-result-fn"
+file = "corpus/05-try-option-result-fn.kayo"
+
+[[program]]
+id = "06-decreases-recursion"
+file = "corpus/06-decreases-recursion.kayo"
+
+[[program]]
+id = "07-collections-map-set-list"
+file = "corpus/07-collections-map-set-list.kayo"
+
+[[program]]
+id = "08-mapping-exact-roundtrip"
+file = "corpus/08-mapping-exact-roundtrip.kayo"
+
+[[program]]
+id = "09-mapping-bits-codec"
+file = "corpus/09-mapping-bits-codec.kayo"
+
+[[program]]
+id = "10-grammar-parse-and-highlight"
+file = "corpus/10-grammar-parse-and-highlight.kayo"
+
+# --- Part II: Tapes, Machines, Refinement, Hooks, Laws & Queries ---
+
+[[program]]
+id = "11-tapes-atomic-swap"
+file = "corpus/11-tapes-atomic-swap.kayo"
+
+[[program]]
+id = "12-tapes-spread-disjoint"
+file = "corpus/12-tapes-spread-disjoint.kayo"
+
+[[program]]
+id = "13-atomic-where-rollback"
+file = "corpus/13-atomic-where-rollback.kayo"
+
+[[program]]
+id = "14-input-driven-rules"
+file = "corpus/14-input-driven-rules.kayo"
+
+[[program]]
+id = "15-refines-override-remove"
+file = "corpus/15-refines-override-remove.kayo"
+
+[[program]]
+id = "16-extern-hook-and-law"
+file = "corpus/16-extern-hook-and-law.kayo"
+
+[[program]]
+id = "17-law-steps-invariant-term"
+file = "corpus/17-law-steps-invariant-term.kayo"
+
+[[program]]
+id = "18-law-runs-reachability"
+file = "corpus/18-law-runs-reachability.kayo"
+
+[[program]]
+id = "19-query-fold-and-last"
+file = "corpus/19-query-fold-and-last.kayo"
+
+[[program]]
+id = "20-query-temporal-hit"
+file = "corpus/20-query-temporal-hit.kayo"
+
+[[program]]
+id = "21-query-temporal-blocked"
+file = "corpus/21-query-temporal-blocked.kayo"
+
+[[program]]
+id = "38-machine-states-typestate"
+file = "corpus/38-machine-states-typestate.kayo"
+
+# --- Part III: Static & Runtime Refusals ---
+
+[[program]]
+id = "22-refuse-readonly-mutation"
+file = "corpus/22-refuse-readonly-mutation.kayo"
+
+[[program]]
+id = "23-refuse-result-try-in-rule"
+file = "corpus/23-refuse-result-try-in-rule.kayo"
+
+[[program]]
+id = "24-refuse-duplicate-tape"
+file = "corpus/24-refuse-duplicate-tape.kayo"
+
+[[program]]
+id = "25-refuse-emit-without-event"
+file = "corpus/25-refuse-emit-without-event.kayo"
+
+[[program]]
+id = "26-refuse-query-in-where"
+file = "corpus/26-refuse-query-in-where.kayo"
+
+[[program]]
+id = "27-refuse-invalid-override"
+file = "corpus/27-refuse-invalid-override.kayo"
+
+[[program]]
+id = "28-refuse-undeclared-hook"
+file = "corpus/28-refuse-undeclared-hook.kayo"
+
+[[program]]
+id = "29-refuse-decreases-violation"
+file = "corpus/29-refuse-decreases-violation.kayo"
+
+[[program]]
+id = "30-refuse-law-violated"
+file = "corpus/30-refuse-law-violated.kayo"
+
+[[program]]
+id = "31-refuse-machine-run-in-world1"
+file = "corpus/31-refuse-machine-run-in-world1.kayo"
+
+[[program]]
+id = "32-refuse-unknown-tokens-group"
+file = "corpus/32-refuse-unknown-tokens-group.kayo"
+
+[[program]]
+id = "36-refuse-unknown-precedence-ctor"
+file = "corpus/36-refuse-unknown-precedence-ctor.kayo"
+
+[[program]]
+id = "37-refuse-int-underflow"
+file = "corpus/37-refuse-int-underflow.kayo"
+
+[[program]]
+id = "39-refuse-missing-state-transition"
+file = "corpus/39-refuse-missing-state-transition.kayo"
+
+[[program]]
+id = "40-refuse-wrong-state-input"
+file = "corpus/40-refuse-wrong-state-input.kayo"
+
+# --- Part IV: End-to-End Mini Flagships ---
+
+[[program]]
+id = "33-flagship-mini-sm83"
+file = "corpus/33-flagship-mini-sm83.kayo"
+
+[[program]]
+id = "34-flagship-mini-evm"
+file = "corpus/34-flagship-mini-evm.kayo"
+
+[[program]]
+id = "35-flagship-mini-battle"
+file = "corpus/35-flagship-mini-battle.kayo"
+
+# --- Part V: Production Types, Collections, Multi-Machine & Extended Refusals ---
+
+[[program]]
+id = "41-u256-arith-and-bytes"
+file = "corpus/41-u256-arith-and-bytes.kayo"
+
+[[program]]
+id = "42-i64-and-width-casts"
+file = "corpus/42-i64-and-width-casts.kayo"
+
+[[program]]
+id = "43-collections-extended-and-patterns"
+file = "corpus/43-collections-extended-and-patterns.kayo"
+
+[[program]]
+id = "44-multi-arg-extern-hook"
+file = "corpus/44-multi-arg-extern-hook.kayo"
+
+[[program]]
+id = "45-fn-requires-and-checked-widths"
+file = "corpus/45-fn-requires-and-checked-widths.kayo"
+
+[[program]]
+id = "46-multi-machine-coroutine-composition"
+file = "corpus/46-multi-machine-coroutine-composition.kayo"
+
+[[program]]
+id = "47-z3-disjoint-guards-and-law"
+file = "corpus/47-z3-disjoint-guards-and-law.kayo"
+
+[[program]]
+id = "48-refuse-non-exhaustive-match"
+file = "corpus/48-refuse-non-exhaustive-match.kayo"
+
+[[program]]
+id = "49-refuse-non-exhaustive-mapping"
+file = "corpus/49-refuse-non-exhaustive-mapping.kayo"
+
+[[program]]
+id = "50-refuse-bits-width-mismatch"
+file = "corpus/50-refuse-bits-width-mismatch.kayo"
+
+[[program]]
+id = "51-refuse-shadowed-rule"
+file = "corpus/51-refuse-shadowed-rule.kayo"
+
+[[program]]
+id = "52-refuse-invalid-remove"
+file = "corpus/52-refuse-invalid-remove.kayo"
+
+[[program]]
+id = "53-refuse-unknown-refines-base"
+file = "corpus/53-refuse-unknown-refines-base.kayo"
+
+[[program]]
+id = "54-refuse-unknown-tapes-group"
+file = "corpus/54-refuse-unknown-tapes-group.kayo"
+
+[[program]]
+id = "55-refuse-unknown-tape"
+file = "corpus/55-refuse-unknown-tape.kayo"
+
+[[program]]
+id = "56-refuse-unknown-machine-state"
+file = "corpus/56-refuse-unknown-machine-state.kayo"
+
+[[program]]
+id = "57-refuse-duplicate-states-block"
+file = "corpus/57-refuse-duplicate-states-block.kayo"
+
+[[program]]
+id = "58-refuse-state-transition-on-stateless"
+file = "corpus/58-refuse-state-transition-on-stateless.kayo"
+
+[[program]]
+id = "59-refuse-unknown-law-machine"
+file = "corpus/59-refuse-unknown-law-machine.kayo"
+
+[[program]]
+id = "60-refuse-invalid-law-domain"
+file = "corpus/60-refuse-invalid-law-domain.kayo"
+
+[[program]]
+id = "61-refuse-u64-overflow"
+file = "corpus/61-refuse-u64-overflow.kayo"
+
+[[program]]
+id = "62-refuse-i64-overflow"
+file = "corpus/62-refuse-i64-overflow.kayo"
+
+[[program]]
+id = "63-refuse-fn-requires-failed"
+file = "corpus/63-refuse-fn-requires-failed.kayo"
+
+# --- Part IV: Stateful `compose`, Dynamic ECS (`Pool<M>` + `terminal`), Linearity (`linear`/`affine`), & Futhark SOACs (`|>`) ---
+
+[[program]]
+id = "64-pipe-and-soacs"
+file = "corpus/64-pipe-and-soacs.kayo"
+
+[[program]]
+id = "65-compose-foldiboy-refines"
+file = "corpus/65-compose-foldiboy-refines.kayo"
+
+[[program]]
+id = "66-compose-ecs-battle-pool"
+file = "corpus/66-compose-ecs-battle-pool.kayo"
+
+[[program]]
+id = "67-compose-sigma-protocol-run"
+file = "corpus/67-compose-sigma-protocol-run.kayo"
+
+[[program]]
+id = "68-compose-nested-character-and-linear-exchange"
+file = "corpus/68-compose-nested-character-and-linear-exchange.kayo"
+
+[[program]]
+id = "69-compose-law-and-z3"
+file = "corpus/69-compose-law-and-z3.kayo"
+
+[[program]]
+id = "70-refuse-private-submachine-tape"
+file = "corpus/70-refuse-private-submachine-tape.kayo"
+
+[[program]]
+id = "71-refuse-wrong-submachine-state"
+file = "corpus/71-refuse-wrong-submachine-state.kayo"
+
+[[program]]
+id = "72-refuse-transition-from-terminal"
+file = "corpus/72-refuse-transition-from-terminal.kayo"
+
+[[program]]
+id = "73-refuse-linear-unconsumed"
+file = "corpus/73-refuse-linear-unconsumed.kayo"
+
+[[program]]
+id = "74-refuse-linear-cannot-discard"
+file = "corpus/74-refuse-linear-cannot-discard.kayo"
+
+[[program]]
+id = "75-refuse-linear-already-consumed"
+file = "corpus/75-refuse-linear-already-consumed.kayo"
+
+[[program]]
+id = "76-refuse-affine-unconsumed"
+file = "corpus/76-refuse-affine-unconsumed.kayo"
+
+[[program]]
+id = "77-compose-emits-and-nested-while"
+file = "corpus/77-compose-emits-and-nested-while.kayo"
+
+[[program]]
+id = "78-transitive-linearity-and-move"
+file = "corpus/78-transitive-linearity-and-move.kayo"
+
+[[program]]
+id = "79-compose-map-step-and-guarded-typestate"
+file = "corpus/79-compose-map-step-and-guarded-typestate.kayo"
+
+[[program]]
+id = "80-refuse-linear-branch-asymmetric"
+file = "corpus/80-refuse-linear-branch-asymmetric.kayo"
+
+[[program]]
+id = "81-refuse-affine-branch-asymmetric"
+file = "corpus/81-refuse-affine-branch-asymmetric.kayo"
+
+[[program]]
+id = "82-refuse-linear-wildcard-drop"
+file = "corpus/82-refuse-linear-wildcard-drop.kayo"
+
+[[program]]
+id = "83-refuse-transitive-linear-drop"
+file = "corpus/83-refuse-transitive-linear-drop.kayo"
+
+[[program]]
+id = "84-refuse-linear-field-borrow"
+file = "corpus/84-refuse-linear-field-borrow.kayo"
+
+[[program]]
+id = "85-refuse-cross-step-typestate"
+file = "corpus/85-refuse-cross-step-typestate.kayo"
+
+[[program]]
+id = "86-refuse-guarded-typestate-union"
+file = "corpus/86-refuse-guarded-typestate-union.kayo"
+
+[[program]]
+id = "87-refuse-unknown-submachine-rule"
+file = "corpus/87-refuse-unknown-submachine-rule.kayo"
+
+[[program]]
+id = "88-refuse-unknown-pool-machine"
+file = "corpus/88-refuse-unknown-pool-machine.kayo"
+
+[[program]]
+id = "89-refuse-compose-emit-without-header"
+file = "corpus/89-refuse-compose-emit-without-header.kayo"
+
+[[program]]
+id = "90-refuse-compose-invalid-override"
+file = "corpus/90-refuse-compose-invalid-override.kayo"
+
+[[program]]
+id = "91-refuse-compose-invalid-remove"
+file = "corpus/91-refuse-compose-invalid-remove.kayo"
+
+[[program]]
+id = "92-refuse-compose-shadowed-step"
+file = "corpus/92-refuse-compose-shadowed-step.kayo"
+
+[[program]]
+id = "93-refuse-compose-unknown-refines-base"
+file = "corpus/93-refuse-compose-unknown-refines-base.kayo"
+
+[[program]]
+id = "94-refuse-duplicate-nonterminal"
+file = "corpus/94-refuse-duplicate-nonterminal.kayo"
+
+[[program]]
+id = "95-refuse-unknown-nonterminal"
+file = "corpus/95-refuse-unknown-nonterminal.kayo"
+
+[[program]]
+id = "96-refuse-grammar-start-type-mismatch"
+file = "corpus/96-refuse-grammar-start-type-mismatch.kayo"
+
+[[program]]
+id = "97-refuse-mixed-grammar-style"
+file = "corpus/97-refuse-mixed-grammar-style.kayo"
+
+[[program]]
+id = "98-struct-eq-and-collection-returns"
+file = "corpus/98-struct-eq-and-collection-returns.kayo"
+
+[[program]]
+id = "99-mapping-multi-arg-and-grammar-ident"
+file = "corpus/99-mapping-multi-arg-and-grammar-ident.kayo"
+
+[[program]]
+id = "100-str-and-u256-stdlib"
+file = "corpus/100-str-and-u256-stdlib.kayo"
+
+[[program]]
+id = "101-multi-nonterminal-grammar"
+file = "corpus/101-multi-nonterminal-grammar.kayo"
+
+
+# --- Hillclimb Metadata, Case Groups & Declared Obligations ---
+
+[hillclimb]
+title = "kayo-lang Self-Hosted Specification"
+min_mutation_kill_pct = 80
+min_obligation_coverage_pct = 100
+require_signed_off = false
+fail_on_bounds_warnings = false
+grammar_class = "lr1"
+
+# User-declared cross-case metamorphic properties (same schema as kayo-check [[property]])
+[[property]]
+name = "linear-valid-vs-field-borrow-distinct"
+description = "Valid transitive linear destructuring (78) and refused linear field borrow (84) must produce distinct outcomes"
+projection = "result"
+relation = "distinct_outputs"
+cases = ["78-transitive-linearity-and-move", "84-refuse-linear-field-borrow"]
+
+[[property]]
+name = "linear-unconsumed-refusals-equivalent"
+description = "All four linear-unconsumed refusal cases (73, 80, 82, 83) must normalize to the exact same static refusal code"
+projection = "result"
+relation = "equivalent_outputs"
+cases = [
+  "73-refuse-linear-unconsumed",
+  "80-refuse-linear-branch-asymmetric",
+  "82-refuse-linear-wildcard-drop",
+  "83-refuse-transitive-linear-drop",
+]
+
+[[group]]
+key = "compose-and-soacs"
+label = "Compose, Pool, Linear & SOACs"
+prefixes = [
+  "64-", "65-", "66-", "67-", "68-", "69-", "70-", "71-", "72-", "73-",
+  "74-", "75-", "76-", "77-", "78-", "79-", "80-", "81-", "82-", "83-",
+  "84-", "85-", "86-", "87-", "88-", "89-", "90-", "91-", "92-", "93-",
+]
+
+[[group]]
+key = "refusals"
+label = "Static & Runtime Refusals"
+contains = ["-refuse-"]
+
+[[group]]
+key = "flagships"
+label = "Mini Flagships"
+contains = ["-flagship-"]
+
+[[group]]
+key = "production"
+label = "Production Features"
+prefixes = ["41-", "42-", "43-", "44-", "45-", "46-", "47-"]
+
+[[group]]
+key = "core-data"
+label = "Core Data, Functions & Codecs"
+prefixes = ["01-", "02-", "03-", "04-", "05-", "06-", "07-", "08-", "09-", "10-"]
+
+[[group]]
+key = "machines-and-laws"
+label = "Machines, Laws & Queries"
+prefixes = ["11-", "12-", "13-", "14-", "15-", "16-", "17-", "18-", "19-", "20-", "21-", "38-"]
+
+[[obligation]]
+id = "compose:pipe-and-soacs"
+category = "Compose & SOACs"
+description = "Left-to-right `|>` pipe and stdlib SOACs (List::map/filter/filter_map/scan/zip, Map::reduce_by_key)"
+cases = ["64-pipe-and-soacs"]
+
+[[obligation]]
+id = "compose:foldiboy-refines"
+category = "Compose & SOACs"
+description = "Multi-round lexical `handle`, `compose refines via`, `override step`, and `remove step`"
+cases = ["65-compose-foldiboy-refines"]
+rules = ["fn::compose_handle_loop", "fn::replace_compose_step", "fn::remove_compose_step"]
+
+[[obligation]]
+id = "compose:ecs-pool-pruning"
+category = "Compose & SOACs"
+description = "Dynamic `Pool<M>` spawn, `Pool::map_step`, `Pool::len`, partial terminal auto-pruning, `Map::map_step`, and `affine` `discard(x)`"
+cases = ["66-compose-ecs-battle-pool"]
+rules = ["fn::eval_pool_map_step_loop", "fn::compose_is_terminal_val", "fn::eval_map_map_step_loop"]
+
+[[obligation]]
+id = "compose:sigma-run"
+category = "Compose & SOACs"
+description = "Finite protocol `compose run { ... }` with typestate transitions and Z3-checked properties"
+cases = ["67-compose-sigma-protocol-run"]
+
+[[obligation]]
+id = "compose:nested-and-linear"
+category = "Compose & SOACs"
+description = "Nested `compose` inside `Pool<M>` and `linear struct` move/consumption semantics"
+cases = ["68-compose-nested-character-and-linear-exchange"]
+
+[[obligation]]
+id = "compose:laws-z3"
+category = "Compose & SOACs"
+description = "Inductive `law` on `compose` machine discharged by live Z3"
+cases = ["69-compose-law-and-z3"]
+
+[[obligation]]
+id = "compose:emits-and-nested-while"
+category = "Compose & SOACs"
+description = "`compose emits Ev` with `emit` statements + nested `while` loop lowering"
+cases = ["77-compose-emits-and-nested-while"]
+
+[[obligation]]
+id = "linearity:transitive-and-field-borrow"
+category = "Linearity"
+description = "Transitive linear structs allow borrowing copyable fields while requiring full destructuring consumption"
+cases = ["78-transitive-linearity-and-move"]
+
+[[obligation]]
+id = "typestate:guarded-union-and-map-step"
+category = "Typestate"
+description = "Guarded sub-machine rule produces `{Idle, Active}` typestate union resolved via `match` inside `Map::map_step`"
+cases = ["79-compose-map-step-and-guarded-typestate"]
+
+[[obligation]]
+id = "core:struct-eq-and-collection-format"
+category = "Core Semantics"
+description = "Struct and struct-variant `==`/`!=` plus sorted canonical formatting of returned `Map`, `Set`, and `Pool<M>`"
+cases = ["98-struct-eq-and-collection-returns"]
+rules = ["fn::val_field_maps_eq", "fn::format_map_entries", "fn::format_set_entries", "fn::format_pool_entries"]
+
+[[obligation]]
+id = "core:mapping-multi-arg-and-ident"
+category = "Core Semantics"
+description = "Bidirectional `mapping` with multi-arg tuple/struct variants plus alphanumeric identifier lexing/highlighting"
+cases = ["99-mapping-multi-arg-and-grammar-ident"]
+rules = ["fn::exprs_to_pat_list", "fn::inits_to_field_pat_list", "fn::instantiate_pat_list", "fn::is_ascii_alnum_b"]
+
+[[obligation]]
+id = "core:str-and-u256-stdlib"
+category = "Core Semantics"
+description = "Full `Str::*`, `Int/U*::to_str`, and `U256::{to_str,to_hex,from_hex}` stdlib parity across all backends"
+cases = ["100-str-and-u256-stdlib"]
+
+[[obligation]]
+id = "grammar:multi-nonterminal-positive"
+category = "Grammar & Tooling"
+description = "Positive multi-nonterminal `grammar` with `..Tokens;`, typed EBNF `?`/`,*`, sub-nonterminal precedence, and `LR(1)` unambiguity"
+cases = ["101-multi-nonterminal-grammar"]
+rules = ["fn::check_grammar_syms_known"]
+
+# All 34 static refusal obligations (100% check.rs + compose.rs coverage)
+
+[[obligation]]
+id = "refusal:affine-unconsumed"
+category = "Static Refusals"
+refusals = ["affine-unconsumed"]
+
+[[obligation]]
+id = "refusal:bits-width-mismatch"
+category = "Static Refusals"
+refusals = ["bits-width-mismatch"]
+
+[[obligation]]
+id = "refusal:duplicate-states-block"
+category = "Static Refusals"
+refusals = ["duplicate-states-block"]
+
+[[obligation]]
+id = "refusal:duplicate-tape"
+category = "Static Refusals"
+refusals = ["duplicate-tape"]
+
+[[obligation]]
+id = "refusal:emit-without-event-tape"
+category = "Static Refusals"
+refusals = ["emit-without-event-tape"]
+
+[[obligation]]
+id = "refusal:invalid-law-domain"
+category = "Static Refusals"
+refusals = ["invalid-law-domain"]
+
+[[obligation]]
+id = "refusal:invalid-override"
+category = "Static Refusals"
+refusals = ["invalid-override"]
+
+[[obligation]]
+id = "refusal:invalid-remove"
+category = "Static Refusals"
+refusals = ["invalid-remove"]
+
+[[obligation]]
+id = "refusal:linear-already-consumed"
+category = "Static Refusals"
+refusals = ["linear-already-consumed"]
+
+[[obligation]]
+id = "refusal:linear-cannot-discard"
+category = "Static Refusals"
+refusals = ["linear-cannot-discard"]
+
+[[obligation]]
+id = "refusal:linear-field-borrow"
+category = "Static Refusals"
+refusals = ["linear-field-borrow"]
+
+[[obligation]]
+id = "refusal:linear-unconsumed"
+category = "Static Refusals"
+refusals = ["linear-unconsumed"]
+
+[[obligation]]
+id = "refusal:machine-run-in-world1"
+category = "Static Refusals"
+refusals = ["machine-run-in-world1"]
+
+[[obligation]]
+id = "refusal:missing-state-transition"
+category = "Static Refusals"
+refusals = ["missing-state-transition"]
+
+[[obligation]]
+id = "refusal:non-exhaustive-mapping"
+category = "Static Refusals"
+refusals = ["non-exhaustive-mapping"]
+
+[[obligation]]
+id = "refusal:non-exhaustive-match"
+category = "Static Refusals"
+refusals = ["non-exhaustive-match"]
+
+[[obligation]]
+id = "refusal:private-submachine-tape"
+category = "Static Refusals"
+refusals = ["private-submachine-tape"]
+
+[[obligation]]
+id = "refusal:query-in-where"
+category = "Static Refusals"
+refusals = ["query-in-where"]
+
+[[obligation]]
+id = "refusal:readonly-tape-mutation"
+category = "Static Refusals"
+refusals = ["readonly-tape-mutation"]
+
+[[obligation]]
+id = "refusal:result-try-in-rule"
+category = "Static Refusals"
+refusals = ["result-try-in-rule"]
+
+[[obligation]]
+id = "refusal:shadowed-rule"
+category = "Static Refusals"
+refusals = ["shadowed-rule"]
+
+[[obligation]]
+id = "refusal:state-transition-on-stateless-machine"
+category = "Static Refusals"
+refusals = ["state-transition-on-stateless-machine"]
+
+[[obligation]]
+id = "refusal:transition-from-terminal-state"
+category = "Static Refusals"
+refusals = ["transition-from-terminal-state"]
+
+[[obligation]]
+id = "refusal:undeclared-hook"
+category = "Static Refusals"
+refusals = ["undeclared-hook"]
+
+[[obligation]]
+id = "refusal:unknown-law-machine"
+category = "Static Refusals"
+refusals = ["unknown-law-machine"]
+
+[[obligation]]
+id = "refusal:unknown-machine-state"
+category = "Static Refusals"
+refusals = ["unknown-machine-state"]
+
+[[obligation]]
+id = "refusal:unknown-pool-machine"
+category = "Static Refusals"
+refusals = ["unknown-pool-machine"]
+
+[[obligation]]
+id = "refusal:unknown-precedence-ctor"
+category = "Static Refusals"
+refusals = ["unknown-precedence-ctor"]
+
+[[obligation]]
+id = "refusal:unknown-refines-base"
+category = "Static Refusals"
+refusals = ["unknown-refines-base"]
+
+[[obligation]]
+id = "refusal:unknown-submachine-rule"
+category = "Static Refusals"
+refusals = ["unknown-submachine-rule"]
+
+[[obligation]]
+id = "refusal:unknown-tape"
+category = "Static Refusals"
+refusals = ["unknown-tape"]
+
+[[obligation]]
+id = "refusal:unknown-tapes-group"
+category = "Static Refusals"
+refusals = ["unknown-tapes-group"]
+
+[[obligation]]
+id = "refusal:unknown-tokens-group"
+category = "Static Refusals"
+refusals = ["unknown-tokens-group"]
+
+[[obligation]]
+id = "refusal:wrong-submachine-state"
+category = "Static Refusals"
+refusals = ["wrong-submachine-state"]
+
+[[obligation]]
+id = "refusal:duplicate-nonterminal"
+category = "Static Refusals"
+refusals = ["duplicate-nonterminal"]
+
+[[obligation]]
+id = "refusal:unknown-nonterminal"
+category = "Static Refusals"
+refusals = ["unknown-nonterminal"]
+
+[[obligation]]
+id = "refusal:grammar-start-type-mismatch"
+category = "Static Refusals"
+refusals = ["grammar-start-type-mismatch"]
+
+[[obligation]]
+id = "refusal:mixed-grammar-style"
+category = "Static Refusals"
+refusals = ["mixed-grammar-style"]

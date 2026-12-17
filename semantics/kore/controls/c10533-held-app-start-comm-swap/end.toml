@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c10533-held-app-start-comm-swap (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Killer of t423-held-app-laws-unread (MUTATIONS.toml; KILLERS lane E7, campaign 059f045): section
+# 5a'''s held start at an F carrying comm{}(), whose rule F(a, b) => F(b, a) reaches no final.
+module = "C10533-HELD-APP-START-COMM-SWAP"
+argument = '''
+The text (a bare :N is a line of c10533-held-app-start-comm-swap.kore): one sort SortK{}, declared with
+no parameter and no attribute (:4); the constants a and b of SortK (:5, :6) and F : SortK, SortK -> SortK
+(:8), each declared by a symbol sentence with no attribute but F's comm{}(); one-value sentences of a and
+b (:10, :11); a written apartness of a and b (:13); one rewrite axiom, F(a, b) => F(b, a) (:15). The
+start is F(a, b).
+The readings. kk:t400-ctor-functional's test speaks only of symbols with a result sort other than
+SortK{} ([ruling.kore] (3)), so it selects none of a, b, F: no convention gives F a count of values, and
+F(a, b) may denote no element, one, or several. No symbol carries constructor{}(), function{}(),
+functional{}(), total{}(), injective{}() or a hook, so kk:t396-ctor-attribute-alone, t397, t465, t493
+and t405 state nothing here. kk:t406-ctor-algebraic-attribute [ruling.kore] (5): F is c : S, S -> S
+with S = SortK and carries comm{}(), so the theory holds F(K1, K2) = F(K2, K1) at every K1, K2 (ruled,
+no reading).
+The end. Take any model; a and b are one element each, u and v (:10, :11), and by the comm law
+F(a, b) and F(b, a) are one set V. If V is empty the start denotes no element and no configuration is
+reached: no final. Otherwise each x in V is in the one rewrite axiom's left side, so it has a successor
+in the right side F(b, a) = V (kk:t02-step-successors [ruling.kore] (1)-(3)); the right side is
+non-empty wherever the left side is, so kk:t03-applied-rule-blocks does not bear. x is no final
+configuration (kk:t06-final-configuration), and every successor of every element of V is in V, the
+rule being the only one: no final is reachable. So in every model the finals from the start are none:
+finals [], with no open point.
+What this control kills. t423-held-app-laws-unread makes appLawFree true: section 5a'' then shows
+t423 (7)'s pair (M' sets F(a, b) to {e0} and F(b, a) to {e1, e2}, which the comm law forbids) and the
+mutant answers undetermined(kk:t423-unstated-fact-conditional-end (7)), which claims two models whose
+finals differ; every model has finals [], so that answer is false (a kill by value, measured: lane E7's
+mini manifest, kind undetermined). kore.k keeps the held start's ticket unsupported:unstated-fact here; the
+text is Unjudged (kayo kore boundary: NoJunkUnstated, LawOnConstructor), so the ticket is accepted
+beside the end.
+'''
+
+[[end]]
+finals = []

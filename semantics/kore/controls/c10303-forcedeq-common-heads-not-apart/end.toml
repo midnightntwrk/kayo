@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10303-forcedeq-common-heads-not-apart (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of t842-carrier-bound-apart-dropped-taken (MUTATIONS.toml; KILLERS lane C4, campaign 059f045):
+# a pigeonhole over a carrier bound where the heads apart from both members of a pair are not apart
+# from each other.
+module = "C10303-FORCEDEQ-COMMON-HEADS-NOT-APART"
+argument = '''
+The text. At the one sort SortD{}: a, b, d and e, symbols with no attribute, each with its written
+one-value sentence; the written apart sentences \not(\and(a, d)), \not(\and(a, e)), \not(\and(b, d))
+and \not(\and(b, e)), and no other; the bound sentence \forall X, Y, Z, W. \or of the six equalities
+of two of them (D has at most three elements); the rewrite axiom d => a. The start is e.
+What the theory states of e and d. Each constant is one element (the written one-value sentences). No
+sentence keeps a apart from b, nor d apart from e, and none equates two constants. Two models:
+(1) D = {1, 2, 3}, a = b = 1, d = 2, e = 3; (2) D = {1, 2}, a = b = 1, d = e = 2. Each satisfies every
+sentence: at most three elements, and a and b apart from d and e. So whether e is d's element is a
+fact the theory leaves open: it holds in (2) and fails in (1). The bound forces no equality of d and
+e: a pigeonhole would need three elements pairwise apart beside them, and a and b, the only constants
+apart from both, may be one element (as in both models).
+The step. The rewrite axiom applies at e exactly where e is d's element (kk:t02-step-successors): in
+(2) e steps to a, and a is final, d being apart from a (the written \not(\and(a, d))), so no left side
+meets it (kk:t06-final-configuration); in (1) no left side meets e, and e is final. So the end is a
+over the models where e is d and e over those where it is not: the conditional end of
+kk:t423-unstated-fact-conditional-end, settled, its finals each under its condition.
+The end is the same under every reading of every registry point this text touches (it carries no
+attribute, no hook, no priority and no sort parameter), so it is not open.
+What it kills. t842-carrier-bound-apart-dropped-taken makes cbPick keep every later head whether or not
+it is apart from the one chosen, so the forced-equality pigeonhole (rule forcedeq-pigeonhole) counts a
+and b as two pairwise apart heads beside the pair d, e: two against the bound's three less one, so it
+puts d = e among the facts. The mutant then steps e to a unconditionally and answers {a}, which model
+(1) refutes (there e is final and a is not e's successor): a wrong value at a text with a model.
+'''
+
+[[end]]
+finals = ['\and{SortD{}}(Lbla{}(), \ceil{SortD{}, SortD{}}(\and{SortD{}}(Lble{}(), Lbld{}())))', '\and{SortD{}}(Lble{}(), \not{SortD{}}(Lbld{}()))']

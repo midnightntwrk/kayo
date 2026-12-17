@@ -1,0 +1,21 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01, its case of two
+# element variables). c11708 against c11709: the premise \in(X0, Y) in the two operand orders, the
+# argument variable X0 valued and Y read by the right side.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11700's signature and facts; the function f with one equation, f(X0) = s(Y) under the
+premise \in(X0, Y). The start is f(a).
+The end. An element variable denotes one element at each valuation
+(kk:t750-element-variable (2)), so \in(X0, Y), \ceil(\and(X0, Y))
+(kk:t746-definedness-equality-membership (1)), holds exactly where X0 and Y denote the same
+element. At X0 = a it holds exactly at Y = a. The equation holds at every valuation
+(kk:t11-eq-applies), so at X0 = a, Y = a it states f(a) = s(a), and no other valuation with X0 = a
+satisfies the premise; f has one equation (kk:t12-eq-priority-owise [ruling.kore]). s(a) is a
+constructor term, functional, final. The end is {s(a)}.
+c11709 writes \in(Y, X0): the same set at every valuation (\and commutes; DECISIONS 2026-12-14, \in
+operand order is in F2's list). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lbls{}(Lbla{}())']

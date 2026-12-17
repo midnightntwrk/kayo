@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10912-law-variant-lower-number (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, from lane KILLERS E7's probe c10530-law-variant-lower-number-total, the
+# evidence of mutation t12-law-variant-no-model-kept); it has no catalogue entry.
+module = "C10912-LAW-VARIANT-LOWER-NUMBER"
+argument = '''
+The text (a bare :N is a line of c10912-law-variant-lower-number.kore): one sort S; the constants a and
+b (:5, :6) and c : S, S -> S with constructor{}(), functional{}() and comm{}() (:8), no commutativity
+axiom written; f : S -> S with function{}(), functional{}() and total{}() (:10); one-value sentences of a,
+b, every c-term and every f-term (:12-:15); a written apartness of a and b (:17); e1, priority 10,
+f(X0) = a where X0 is in c(a, Y) (:19); e2, priority 50, f(X0) = \bottom where X0 is in c(b, a) (:21). No
+rewrite axiom. The start is f(c(b, a)).
+The law. c is c : S, S -> S and carries comm{}(), so kk:t406-ctor-algebraic-attribute [ruling.kore] (5)
+adds c(K1, K2) = c(K2, K1) (settled, no reading), and c(b, a) and c(a, b) are one set, one element w by
+c's one-value sentence, in every model.
+The value. e1's premise holds at w: w is in c(a, Y) at Y = b. So e1 applies at w (kk:t11-eq-applies) and,
+of the smallest number, is unrestricted: f(w) = a. e2's premise holds at w too, but A_50 holds there (e1's
+premise under the matching Y = b; kk:t12-eq-priority-owise [ruling.kore]: a sibling of a smaller number
+restricts wherever its premise holds under some matching), so e2 states nothing at w. The end is {a}, a
+constructor term; no rewrite axiom is written, so it is final (kk:t06-final-configuration). The text has a
+model: S = {a, b, k}, c constant k, f constant a (e2 is restricted at k, the only element its premise
+admits). No unsettled entry bears: every symbol's count is written, and t12 is settled.
+What kore.k answers, and what this control tells apart.
+  - Before lane CONVLAW, kore.k's law variants were c(b, a), at which e1 is undecided (c is a law cell, so
+    no one-way fact parts c(b, a) from c(a, Y)) and the walk stops with unsupported:unstated-fact, and c(a, b),
+    at which e1 applies and gives a; with two numbers only a fork stood, and the answer was the ticket
+    unsupported:eq-convention-law-lhs.
+  - Since CONVLAW a value one variant gives is the application's (lawValued): {a}.
+  - The text is Unjudged (LawOnConstructor, ManyValuedRightSide), so the ticket is accepted beside the
+    end, and mutation law-variant-value-unread, which answers it again, is not killed here.
+  - Mutation t12-law-variant-no-model-kept (every variant's settled no model kept at several numbers)
+    answers {a} here too: no variant meets a settled no model.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

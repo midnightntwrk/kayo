@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c11468-attr-form-claim-sort-parameter (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM: the claim mark simplification read by its head's name, its sort
+# parameter ignored, the class of blind round 17's B1M-01..03; the ruling of 2026-12-15); it has no
+# catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c11468-attr-form-claim-sort-parameter.kore): the sorts S and Top; the
+constant a of S with constructor{}() and functional{}() (:5); top : S -> Top with constructor{}() and
+functional{}() (:6); the constant fin of Top with constructor{}() and functional{}() (:7); one-value
+sentences of a, fin and every top-term (:8-:10); written apartness of fin from every top-term, carrying
+constructor{}() as kompile writes it (:11); one rewrite axiom r,
+top(a) => fin, carrying simplification{SortS{}}() (:12). The start is top(a).
+The attribute. kk:t217-simp-ens reads a sentence carrying the claim mark simplification{}() (or
+simplification{}("N"), the form kompile writes) as a claim, no sentence of the theory.
+simplification{SortS{}}() is an attribute no entry gives a meaning (kk:t811-function-attribute-arguments
+(5)), so by the ruling of 2026-12-15 it states nothing: r is a rewrite axiom of the theory, as the same
+sentence with no attribute is, and its number is the default's (it carries no priority).
+The step. r applies at the start top(a), its own left side (kk:t02-step-successors), and its successor is
+fin. fin is written apart from every top-term (:11), so no rule applies at fin, which is final
+(kk:t06-final-configuration). The end is {fin}, read from written sentences alone (r alone at its sort,
+so no rule's number bears). The text is Inside and the end owed. Until ATTR2 kore.k answered
+unsupported:attr here (marksOf read simplification by name), N3 debt under a waiver; since ATTR2 marksOf
+reads the claim mark in its declared form alone, kore.k answers {fin}, and the waiver is removed. It is a
+same_theory pair with native/controls/c12406-attr-form-rule-marks-twin (relation reprint, same_kind).
+  - Mutation attr-form-marks-by-name (marksOf's heads read by name, as before ATTR2) answers
+    unsupported:attr here, a ticket against the owed {fin}.
+What this control kills.
+  - Mutation attr-form-claim-by-name (the claim mark read by its head's name in any form, as before):
+    r is dropped as a claim, no rule applies at the start, and the mutant answers {top(a)}, false: r is
+    a sentence of the theory and steps top(a) to fin in every model. Killed by value.
+'''
+
+[[end]]
+finals = ['fin{}()']

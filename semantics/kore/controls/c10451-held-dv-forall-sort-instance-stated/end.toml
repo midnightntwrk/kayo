@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c10451-held-dv-forall-sort-instance-stated (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of keeps2-dv-sort-instance-unread (MUTATIONS.toml; KILLERS lane D6, campaign 059f045): c7125's
+# sort-parametric sentence in a spelling no value reader takes, so test (3) alone stands between the
+# held \dv and t423 (7)'s undetermined.
+module = "C10451-HELD-DV-FORALL-SORT-INSTANCE-STATED"
+argument = '''
+The text: native/controls/c7125-keeps2-held-dv-sort-instance-stated's (N with INT.Int's sort hook, plus
+at INT.add's signature, go and c(N) constructors of S with their facts and S's no-junk sentence; the rule
+go => c(plus(1, D)), D = \dv{SortN{}}("7.0"), no literal of N's domain), its last axiom written
+axiom{Z} \forall{Z}(W:Z, \equals{Z, Z}(\dv{Z}("7.0"), \dv{Z}("1"))) in place of the bare \equals. The
+start is go.
+What the new axiom states. An axiom is stated at every assignment of its sort variables
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (3)); its instances are at N and at S. W is not
+free in the body, so at a valuation \forall W. Q denotes Q's set where Z's carrier is non-empty (the
+intersection over the carrier of a set that does not vary). N's carrier is the integers by its hook, and
+S's holds go's element (its one-value axiom), so at both instances the sentence states the \equals. At
+Z = N it states D = \dv{SortN{}}("1"), the integer 1 (kk:t405-hook-attribute [ruling.kore] (2), (3)): D
+is that one element in every model; t405 (11) leaves a non-literal \dv constrained by the written
+sentences only, and this one constrains it. At Z = S the two \dv are of a sort with neither hook nor
+hasDomainValues{}(): under kk:t815-dv-outside-domain's no-sentence (the registry's decided default,
+DEFAULTS.toml) such a \dv is valid and held as written, constrained by the text's sentences alone, so
+both may denote one element and the instance has a model (S = {go, c(n)}, the two \dv one c-term), as
+at c7125. Under t815's other reading, not-valid, \dv{S}("7.0") is no valid pattern and the text is
+refused naming t815.
+The end under the default. plus(1, D) = 2, go's rule applies at go and c(2) is its one successor; go
+is apart from every c-term, so no rule applies there (kk:t02-step-successors,
+kk:t06-final-configuration). The end is {c(2)}. Strict: open on t815, its readings parting the end
+(finals against refused).
+What this control tells. Test (3) of the held \dv's undetermined end (kore.k section 5a, heldFree)
+reads a sentence's \dv at every instance of its sort variables (sameDv, sortInstOf), so it finds D in
+this axiom and kore.k keeps the unstated fact's ticket unsupported:unstated-fact, which claims nothing (the
+text is Unjudged: the boundary checker does not read the \forall). The mutation
+keeps2-dv-sort-instance-unread compares the sorts as written, misses the axiom, and answers
+undetermined(kk:t423-unstated-fact-conditional-end (7)), which claims two models with different finals;
+every model has the finals {c(2)}, so that is a false answer, a kill by value (the OUTSIDE-ONLY ruling:
+T3 applies at Unjudged texts too). c7125 itself no longer tells the two apart: kore.k answers {c(2)}
+there under the head and the mutant alike (measured, lane D6), so the held \dv's test (3) is not what
+decides it.
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortN{}}("2"))']
+defaults = { dv-outside-domain = "no-sentence" }

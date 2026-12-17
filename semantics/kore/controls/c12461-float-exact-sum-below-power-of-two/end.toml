@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12461-float-exact-sum-below-power-of-two
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15, the amended HOSTCLAIM).
+module = "C12461-FLOAT-EXACT-SUM-BELOW-POWER-OF-TWO"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and add at (F, F) : F declared with
+hook{}("FLOAT.add"), function and not total, as K's text declares +Float. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is
+add(3377699720527871.0p52x11, 1125899906842624.0p52x11).
+The operands. Both are literals of the format of precision 52 and 11 exponent bits
+(kk:t90-float-literal-forms (2)). 3377699720527871 = 3 * 2^50 - 1 lies between 2^51 and 2^52, so it
+has 52 significant bits; 1125899906842624 = 2^50 has one. Each is a datum of the format
+(kk:t141-float-thin-formats (2): S * 2^U with S < 2^52), of the integer value written.
+The value. The exact sum is 3 * 2^50 - 1 + 2^50 = 2^52 - 1 = 4503599627370495: 52 significant bits,
+all ones, below the format's largest value, so it is itself a datum of p52x11 (S = 2^52 - 1, U = 0).
++Float at two data of one format whose exact result is a datum is that datum (kk:t804's "What is
+stated"; its decided nearest-even agrees, the nearest datum of a datum being itself). The start, a
+function application with no rule to step, ends at 4503599627370495.0p52x11
+(kk:t06-final-configuration).
+What kore.k answers. The reader keeps both literals (fDatum: host Int2Float of the significand and
+power-of-two scalings, each exact by docs/FLOAT-CONTRACT.md section 3.2, FLOAT.int2float's single
+rounding of a value that is a datum), and the sum is the host's +Float (fArithCls, fcExact), which
+section 3.5 (FLOAT.add, exact box) states as the exact sum rounded once: here the sum itself. On kayo
+gate6 the host found the binade of 2^52 - 1 from a floating-point log2 (52.0) and returned 2^52.
+What this control tells. It holds on a host meeting the contract and not on one that misbuilds a
+datum just below a power of two at a format of its own.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("4503599627370495.0p52x11")']

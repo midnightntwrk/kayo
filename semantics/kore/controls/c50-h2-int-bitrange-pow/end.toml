@@ -1,0 +1,61 @@
+# The end the native kore.k must give the control c50-h2-int-bitrange-pow (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C50-H2-INT-BITRANGE-POW"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: the added axioms are go's and c's (apart, one-to-one, no junk); bits, sbits and pow, not
+total, gain no one-value axiom, so they state nothing of the values the argument derives.
+The text: a sort N declared with hook{}("INT.Int"); symbols bits and sbits declared with
+hook{}("INT.bitRange") and hook{}("INT.signExtendBitRange") at (N, N, N) : N, and pow with
+hook{}("INT.pow") at (N, N) : N, each function{}() and no total{}(); constants go and c of four
+arguments at N; the one-value axioms of go and of every c-term; the apart axiom
+\not(\and(go, c(X0, .., X3))); and the rewrite axiom
+go => c(bits(13, 1, 2), sbits(13, 1, 2), pow(-2, 3), pow(10, 20)), each argument a \dv{N}. No name is
+read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The signatures. K's text states INT.bitRange and INT.signExtendBitRange at (Int, Int, Int) : Int
+(domains.md:1318-1319) and INT.pow at (Int, Int) : Int (domains.md:1250), and every sort of the three
+symbols is declared with INT.Int's sort hook, so each passes kk:t405-hook-attribute [ruling.kore]
+(2)'s test.
+The bit ranges, by kk:t201-int-bitrange, settled. bitRangeInt(I, IDX, LEN) is (I >>Int IDX) modInt
+(1 <<Int LEN) at every integer argument (domains.md:1438), with a value for IDX >= 0 and LEN >= 0;
+signExtendBitRangeInt(I, IDX, LEN) is (bitRangeInt(I, IDX, LEN) +Int (1 <<Int (LEN -Int 1))) modInt
+(1 <<Int LEN) -Int (1 <<Int (LEN -Int 1)) (domains.md:1440), with a value for IDX >= 0 and LEN >= 1.
+At 13, 1, 2 both have one: bitRangeInt(13, 1, 2) = (13 >>Int 1) modInt 4 = 6 modInt 4 = 2, and
+signExtendBitRangeInt(13, 1, 2) = (2 +Int 2) modInt 4 -Int 2 = -2 (t201's points; the shifts by
+kk:t200-int-shift-log2, the remainders by kk:t31-int-division).
+The powers. ^Int is the exponentiation of two integers (domains.md:1228); at B >= 0, A ^Int B is the
+integer A to the power B, what every reading of kk:t202-int-pow-negative shares (its (1): (-2) ^Int 3
+= -8). So pow(-2, 3) = -8 and pow(10, 20) = 100000000000000000000, an integer beyond every 64-bit
+width (Int is the integers, kk:t405-hook-attribute D). t202's point, B < 0, is not met.
+The step. go steps to c(2, -2, -8, 100000000000000000000), one element by c's one-value axiom, and to
+no other (kk:t02-step-successors [ruling.kore] (2) and (3)); no c-term is go's element by the apart
+axiom, so it is final (kk:t06-final-configuration).
+The end: that finals pattern, each value in its one spelling, Int2String's (domains.md:1822-1823).
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes (bits, sbits and
+pow, hooked functions, it does not select), and c carries functional{}() (the K-shape's marks). Under
+t400's one-value, the registry's decided default (constructor-term-value-count), c's written one-value
+axiom is stated (t400 [ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's
+functional-axiom, the registry's decided default (functional-attribute-meaning), the attribute states
+one value at every argument. Under either the argument above holds, and its end is the [default_end]
+below. Under at-least-one and stated-laws-only together, c's one-value axiom keeps its at-least part
+alone and no other sentence bounds the c-term: it may denote two elements v1 and v2, and go's step,
+which the rule writes into that c-term, reaches v1 alone in one model and both in another (as at
+native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so no pattern list
+gives the finals in every model. c also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional pattern
+for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part,
+and t493's other readings state an injectivity or nothing, and no value count, so the two-element
+model stands under them. The three points part the end only together, so the strict end is open on
+{t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's one-value, or
+t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set
+{t397, t400} is superseded here). The count is asked at the end, where the c-term is final (C1); the four values are the
+settled entries' and need none. No other unsettled entry bears.
+'''
+
+[[end]]
+finals =['''Lblc{}(\dv{SortN{}}("2"), \dv{SortN{}}("-2"), \dv{SortN{}}("-8"), \dv{SortN{}}("100000000000000000000"))''']

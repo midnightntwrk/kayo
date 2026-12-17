@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c11401-list-make-past-host-size-rule
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane MAKEGUARD, blind review r17 finding R17H-01 (probe <review-probe>).
+module = "C11401-LIST-MAKE-PAST-HOST-SIZE-RULE"
+argument = '''
+The text: N hooked INT.Int, L hooked LIST.List with its unit, element and concatenation symbols, the
+constructors go, c(L) and a, and make(N, KItem) hooked LIST.make, declared function. One rewrite
+axiom, go => c(make(2147483648, a)); the start is go.
+The value. make's arguments are an Int literal at least 0 and a, a constructor constant, one element
+in every model (its one-value axiom). kk:t356-list-off-range [ruling.kore] (1) states makeList(n, v)
+at n >= 0 under every reading of its open points ((3) and (6) open only n < 0): the list of n items
+each v. So make(2147483648, a) denotes exactly one list, of 2^31 items each a, and c(make(..)) one
+element of S.
+The end. go matches the one axiom's left side, so the one successor is c(make(2147483648, a)); no
+axiom's left side matches c(..), so that state is final, and its pattern, written in the text's own
+symbols, denotes it (kk:t06-final-configuration (1); SCHEMA 2.3). The end is that one final.
+What kore.k answers. Building the list is past the host's work allowance (hostIntBits, 2^24; OBLIGATIONS
+T2), so kore.k holds the application as written (kore-collections.k rule list-make-past-host-held, the
+MAKEGUARD ruling), and the held head has its one value at the literal count (pastHead's LIST.make
+rule), so the successor is this end (measured). Main 1436404, which asked the host, ended stuck with
+an unreduced shownEnd(..) at 82,123 polls (R17H-01), a halt with no Answer that T2 forbids.
+What it kills. Mutations list-make-past-host-unguarded (stuck, as main), list-make-past-host-ticket-taken
+(the host-size ticket) and list-make-past-one-value-unread (unsupported:unstated-fact, the held head's
+missing one-value fact).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))']

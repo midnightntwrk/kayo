@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c10305-cc-merged-implies-equation-inside (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of unstg2-cc-meets-dropped (MUTATIONS.toml; KILLERS lane C7, campaign 059f045): the ground
+# congruence closure's positive verdict (ccMerged) at an Inside owed text. It is INSIDE403's probe p7
+# (c10403's Inside variant, the equation spelled \implies(\top, ..)) without the two no-junk sentences.
+module = "C10305-CC-MERGED-IMPLIES-EQUATION-INSIDE"
+argument = '''
+The text: sorts A and T; constructors a, b : A and done : T, each with its one-value axiom; k : A -> T
+with anywhere{}(), functional{}() and injective{}(), and its one-value axiom; a apart from b and done
+apart from every k-term (the written \not(\and(..)) axioms); the equation \implies(\top, k(a) = k(b))
+with anywhere{}(); and the one rewrite axiom k(a) => done. No no-junk sentence is written. The start
+is k(b).
+The boundary judges the text Inside, with the repair same-head-anywhere-injective at the equation:
+k's injective{}() is withheld where an equation of k's own equates two k-terms (kk:t493: injective
+unless equated). Read with it, k(a) = k(b) and a apart from b would leave no model.
+What is stated of the start. \implies(\top, Q) holds exactly where Q does, so the equation states
+\equals(k(a), k(b)) at every valuation (kk:t11-eq-applies; both sides ground): k(a) and k(b) are one
+set in every model, and k(b) is one element (k's and b's one-value axioms). So the start is within
+the rewrite axiom's left side in every model, and the axiom applies there (kk:t02-step-successors
+(1), (2)). Its right side done is one element apart from every k-term, so no left side holds it:
+done is final (kk:t06-final-configuration). There is no other rewrite axiom.
+A model: A = {a, b}, T = {done, e}, k(a) = k(b) = e, e => done. Every sentence holds, so the end
+is not vacuous.
+The end: {done}, with no condition. No fact is left open (the equation decides the meet), so
+kk:t423-unstated-fact-conditional-end (6)(ii) is not met; a split on the meet is no end (../SCHEMA.md
+2.3, W1), and the missing fact's ticket is no end at an Inside owed text.
+What the control tells apart. Forced equalities (kore-step.k, rule forcedeq-written) read the bare
+\equals form only, so the matcher leaves k(a) against k(b) undecided. The ground congruence closure
+reads the equation (ccSenRanked: an \implies(\top, ..) equation of k with no sibling of a smaller
+number), no unread sentence meets the fact's set, and the closure puts k(a) and k(b) in one class
+(ccMerged); rule [t12-ctor-equation-closure-meets] reads that as the match, and kore.k answers {done}.
+The mutant unstg2-cc-meets-dropped drops that rule: the verdict stays undecided, the split is tried,
+and the gate, whose closure merges the two (ccMerged, not ccOpen), keeps unsupported:unstated-fact: a ticket
+at an Inside owed end (measured, KILLERS lane C7, gate2).
+Fragile: once canonPat reads \implies(\top, Q) as Q (INSIDE403's ruling A2, lane OWEDFIX), forced
+equalities decide the match here before the closure, and the kill is lost; re-check it then. With
+T's or A's no-junk sentence written (as kompile writes them), ccScanOf's unread rule withholds the
+positive verdict (INSIDE403 cause 1) and kore.k tickets; that is OWEDFIX A1's business, not this
+control's.
+'''
+
+[[end]]
+finals = [
+  '''Lbldone{}()''',
+]

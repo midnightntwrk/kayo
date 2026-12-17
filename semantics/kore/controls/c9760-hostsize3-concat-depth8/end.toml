@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9760-hostsize3-concat-depth8 (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-01 of the review r16/pre-hostsize2; the r16 ruling
+# N3-debt). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text: N hooked INT.Int, B hooked BYTES.Bytes, the endianness constants, i2b hooked BYTES.int2bytes, cat hooked BYTES.concat. The start nests cat eight deep over i2b(2097153, 0, bigEndianBytes) with the one-byte literal "a" on the right at each level.
+bigEndianBytes identifies big endian by kk:t790-hook-constant-recognition, and i2b(2097153, 0, big endian) is one sequence of 2097153 bytes by kk:t180-int2bytes-length (1)-(2).
+By kk:t720-bytes-empty-length-concat-reverse each concatenation of two sequences is one sequence, so each cat level, and the start, denotes exactly one sequence (of 2097161 bytes).
+No rewrite axiom applies, so the start as written, which denotes that one element in every model, is the only final by kk:t06-final-configuration (1) (SCHEMA 2.3: a held application past the host's allowance is written as the text wrote it).
+What this control tells. The sequence is past kore.k's host allowance, so kore.k holds each level as written; each level reads its operands once (pastRds), so the depth costs a reading per level, not 2^depth (PRE-HS2-01: the round-2 reader reached the poll bound at depth 8).
+'''
+[[end]]
+finals = ['cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a"))']

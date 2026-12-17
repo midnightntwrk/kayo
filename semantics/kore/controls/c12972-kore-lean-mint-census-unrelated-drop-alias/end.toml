@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12972-kore-lean-mint-census-unrelated-drop-alias:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12972-KORE-LEAN-MINT-CENSUS-UNRELATED-DROP-ALIAS"
+argument = '''
+c3650-param5-t823-no-width extended with a claim writing 0p16 at SortMInt{SortW{}}, an active
+tautology applying boot{}(Lblgo{}()) where boot{}(X:SortS{}) := Lblgo{}() drops its argument, and an
+unrelated unused parametric alias lit{W}() := \dv{SortMInt{W}}("0p8").
+By kk:t454-sort-parametric-hook-signature (4) and reason (6), SortW{} is marked unambiguously with
+width 16 by the written literals at SortMInt{SortW{}}. Because lit{W} is never applied and boot
+cannot reach lit, neither alias introduces any competing width suffix for SortW{}.
+Consequently all four MInt hook applications at SortW{} evaluate at width 16 (kk:t555-mint-integer,
+kk:t562-mint-round, kk:t556-mint-bitwidth), stepping go to c(5p16, 5p16, 5p8, 16)
+(kk:t02-step-successors [ruling.kore] (2), (3)), which is apart from go and final
+(kk:t06-final-configuration).
+'''
+
+[[end]]
+finals = ["Lblc{}(\\dv{SortMInt{SortW{}}}(\"5p16\"), \\dv{SortMInt{SortW{}}}(\"5p16\"), \\dv{SortMInt{Sort8{}}}(\"5p8\"), \\dv{SortInt{}}(\"16\"))"]

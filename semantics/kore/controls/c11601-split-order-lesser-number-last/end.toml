@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c11601-split-order-lesser-number-last (lane
+# SPLITORD, review r17 blind1-step finding R17S-01, a K-DET of sentence order; its probe
+# q2b-prio-swapped, copied whole): c11600-split-order-lesser-number-first's text with its two last
+# rewrite axioms, d(m) => e at priority 10 and d(n) => c at priority 20, written in the other order,
+# nothing else changed. A text's theory is its set of sentences and priority an attribute, never a
+# position (2026-12-14, "sentence order is a same-theory relation"), so this text states c11600's
+# theory and its end is c11600's, argued below as there (FLOW.toml pairs the two, same_kind). The pair
+# kills MUTATIONS split-rule-first-written. Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml).
+module = "M"
+argument = '''
+The text: c11600's, with d(n) => c [priority 20] written before d(m) => e [priority 10]. S's symbols
+go, e, c, h, d(F), r(F, F) carry constructor{}(), functional{}() and injective{}() with their written
+one-value axioms, are written pairwise apart, d and r one way, S's no-junk sentence written; F's
+constants k, m and n carry no attribute and have their written one-value axioms and no other
+sentence; go => d(k) has no priority mark (50). The start is go.
+Counts: every symbol's one-value sentence is written, so each ground term is one element in every
+model under either reading of kk:t400-ctor-functional ([ruling.kore] (1)); the strict end is the end
+below.
+The run, as at c11600 (kk:t02-step-successors, kk:t01-rule-applies, kk:t04-rule-priority-owise, the
+numbers read from the attributes, never from the place of the axiom): go steps to d(k) alone. At
+d(k), Pm = \ceil(\and(d(k), d(m))) and Pn = \ceil(\and(d(k), d(n))) are predicates no sentence
+decides (kk:t423-unstated-fact-conditional-end (5), (6)(ii)). Where Pm holds, the rule of number 10
+applies and the rule of 20 gives no successor, whatever Pn is: e. Where Pm fails and Pn holds: c.
+Where both fail, d(k) is final (kk:t06-final-configuration). e and c meet no left side: final.
+The end: e under Pm; c under \not Pm and Pn; d(k) cut by d(m) and d(n) (W1). In each model exactly
+one condition holds, and its final is the model's one final (../SCHEMA.md 2.3, CONDNF; (5)).
+The spelling. The axiom of number 20 is the first in the rules' list here. Split on Pn first, both
+branches keep Pm open and split again, and the list is e under Pm and Pn, e under Pm and \not Pn, c
+under \not Pm and Pn, and the cut d(k): equal in every model to the list below (the two e-finals
+together denote e exactly where Pm holds). Both nestings are exact splits of the same models, so the
+choice is a spelling ([split-rule-order-free], kore-step.k section 5b); it must not follow the
+written order, and kore.k takes the least number first, which writes the list below in both orders.
+Before that rule this text answered the four-final list (r17 blind1-step R17S-01: 810,427 polls,
+102 steps, against c11600's three finals at 633,655), so the two texts of one theory answered
+kast-unequal lists.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm{}()))))',
+  '\and{SortS{}}(Lblc{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lbln{}()))))',
+  '\and{SortS{}}(Lbld{}(Lblk{}()), \not{SortS{}}(Lbld{}(Lblm{}())), \not{SortS{}}(Lbld{}(Lbln{}())))',
+]

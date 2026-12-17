@@ -1,0 +1,58 @@
+# The end the native kore.k must give the control c4256-h2none5-t542-decode-partial-written-one-value
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane H2NONE5, c752-kdbytes5-t542-decode-partial's point in
+# c4245-h2none4-t541-decode-ill-formed-written-one-value's frame, dec's one-value sentence written and c
+# over the String; end restated by lane KDONEVALNM, KCore's ruling of 2026-12-05); it has no catalogue
+# entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C4256-H2NONE5-T542-DECODE-PARTIAL-WRITTEN-ONE-VALUE"
+argument = '''
+The text: c4245-h2none4-t541-decode-ill-formed-written-one-value's (B hooked BYTES.Bytes, N INT.Int, T
+STRING.String, E a plain sort with the one constructor bigEndianBytes; i2b total with its one-value
+sentence; dec from T, B to T declared function{}() and hook{}("BYTES.decodeBytes"), not total, with its
+one-value sentence written, \exists Val. Val = dec(K0, K1) at every argument (:18), K0 and K1 free; go
+and c(T) constructors, each one element, apart), with go's one rewrite axiom
+go => c(dec("UTF-16LE", i2b(1, 65, bigEndianBytes))). No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)): T is String's domain and B Bytes's by their sort hooks.
+The text has no model, under every reading (KCore's ruling, 2026-12-05, KDONEVALNM, the c4111
+pattern). Take K0 = "Latin-1" and K1 the empty Bytes, elements of T and B (t405 [ruling] (D)). (1) The
+written sentence at those arguments states dec("Latin-1", .Bytes) to be exactly one element of T
+(introduction-to-matching-logic.tex:960-964). (2) The hook: dec is BYTES.decodeBytes, and at an encoding
+name that is none of the five domains.md lists, decodeBytes has no value, whatever the Bytes, .Bytes
+included (kk:t540-bytes-encoding-unlisted-name, settled, its statement and its third point,
+decodeBytes("Latin-1", .Bytes)), so dec("Latin-1", .Bytes) is the empty set (t405 [ruling] (B)). No
+subset of T's carrier is both empty and one element, so (2) beside (1) leaves no interpretation of dec
+(tex:704-713): the text has no model whatever its rules and start, and no unsettled entry's reading is
+used. The run's own application at the one byte 41, no whole UTF-16 code unit, has no value too
+(kk:t542-decodebytes-partial-code-unit, settled by the ruling Q55 (a2), 2026-12-11), which gives a
+second route to the same no model and does not change the end.
+Which entries the end names. The no model is kk:t836-written-facts-no-denotation's clause (c) in its
+hook form, the hook's no value beside a written one-value sentence; t836 is named alone. t540 and t405
+supply the premise, the stated absence, and are not named (t836's statement, "Recorded likewise, not
+named"). dec carries no total{}(), so kk:t465-total-with-function does not state the one value. The
+strict end is nomodel(kk:t836-written-facts-no-denotation), and the end under the registry's defaults
+is the same, with no reading recorded: both routes are reading-free (before POSTQ55 the route
+through the partial code unit needed the decided row decodebytes-partial-code-unit, and KCore's RANK
+rule put it on no inclusion-minimal route).
+Before KDONEVALNM the strict end was open on t542, and the default end
+nomodel(kk:t836-written-facts-no-denotation) with decodebytes-partial-code-unit recorded no-value: only
+the run's own application was read, and the settled no value at an unlisted name missed.
+What kore.k reads. kore.k meets the clash only at the application the run reaches,
+dec("UTF-16LE", 41): the text's stated no value there (rule t542-decodebytes-partial-stated-no-value,
+h2NoneStated) beside the one value from the written sentence, rule t836-hook-no-value-no-model. The
+no model is the same, so its answer meets the end. (Before POSTQ55 kore.k took the decided route, the
+row's h2NoneDecided and rule t836-decided-no-value-written-no-model.)
+What this control kills. t542-decodebytes-partial-stated-unread: the stated no value read as the
+unsorted one, the application empty with the clash unread, go's rule applied with no successor (the
+decided default applied-blocks), {}, not the no model.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

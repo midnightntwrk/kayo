@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c11603-split-order-three-numbers-descending (lane
+# SPLITORD, review r17 blind1-step findings R17S-01 and R17S-02; its probe p3-desc, copied whole):
+# c11602-split-order-three-numbers-ascending's text with its three last rewrite axioms written in
+# descending order of priority (30, 20, 10), nothing else changed. A text's theory is its set of
+# sentences and priority an attribute, never a position (2026-12-14, "sentence order is a
+# same-theory relation"), so this text states c11602's theory and its end is c11602's, argued below
+# as there (FLOW.toml pairs the two, same_kind). Written by hand; kayo judges this end.toml directly
+# (no kore-k.toml).
+module = "M"
+argument = '''
+The text: c11602's, with d(m3) => h [30], d(m2) => c [20] and d(m1) => e [10] written in that order.
+S's symbols carry constructor{}(), functional{}() and injective{}() with their written one-value
+axioms, are written pairwise apart, d and r one way, S's no-junk sentence written; F's constants k,
+m1 to m4 carry no attribute and have their written one-value axioms and no other sentence; go => d(k)
+has no priority mark (50). The start is go.
+Counts: every symbol's one-value sentence is written, so each ground term is one element in every
+model under either reading of kk:t400-ctor-functional ([ruling.kore] (1)); the strict end is the end
+below.
+The run, as at c11602 (kk:t02-step-successors, kk:t01-rule-applies, kk:t04-rule-priority-owise, the
+numbers read from the attributes, never from the place of the axiom): go steps to d(k) alone; at
+d(k) each Pi = \ceil(\and(d(k), d(mi))) is a predicate no sentence decides
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii)); the least number among the rules that apply
+gives the successor: e where P1 holds, c where P1 fails and P2 holds, h where P1 and P2 fail and P3
+holds; d(k) final where all three fail (kk:t06-final-configuration); e, c and h final.
+The end: e under P1; c under \not P1 and P2; h under \not P1, \not P2 and P3; d(k) cut by d(m1),
+d(m2) and d(m3) (W1). In each model exactly one condition holds and its final is the model's one
+final (../SCHEMA.md 2.3, CONDNF; (5)).
+The spelling, and why this text was a finding. Every order of the three splits gives a list equal in
+every model ([split-rule-order-free], kore-step.k section 5b). Split in the rules' written order
+(30, then 20, then 10), each branch keeps the lesser numbers open and splits on them again: a full
+tree of eight leaves, whose cost passed the poll bound with no answer (r17 blind1-step R17S-02:
+PollLimit at 2,007,000; under a raised bound 8 finals at 2,106,900 polls, 186 steps), while the
+ascending text answered at 1,183,312. kore.k now takes the least number first in either order, so
+this text is split as a chain of three and answers the list below, c11602's.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}()))))',
+  '\and{SortS{}}(Lblc{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm2{}()))))',
+  '\and{SortS{}}(Lblh{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}())))), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm2{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm3{}()))))',
+  '\and{SortS{}}(Lbld{}(Lblk{}()), \not{SortS{}}(Lbld{}(Lblm1{}())), \not{SortS{}}(Lbld{}(Lblm2{}())), \not{SortS{}}(Lbld{}(Lblm3{}())))',
+]

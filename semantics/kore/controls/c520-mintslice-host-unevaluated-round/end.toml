@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c520-mintslice-host-unevaluated-round (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C520-MINTSLICE-HOST-UNEVALUATED-ROUND"
+argument = '''
+The text: a sort M{W} declared with hook{}("MINT.MInt"), sorts Eight and Sixteen with no attribute;
+round (MINT.round) at (M{Eight}) : M{Sixteen}; constants go and c of one argument at M{Sixteen}; the
+one-value axioms of go and of every c-term; the apart axiom \not(\and(go, c(X1))); and the one
+rewrite axiom go => c(round(\dv{M{Eight}}("5p8"))). No name is read (kk:t405-hook-attribute
+[ruling.kore] (1)).
+What K's text states. round's declaration is an instance of roundMInt's, {Width1, Width2}
+MInt{Width1} ::= roundMInt(MInt{Width2}) (domains.md:3066): two width parameters, so its argument
+and its result are MInt at two instances (kk:t454-sort-parametric-hook-signature, settled). 5p8 is
+the machine integer of width 8 and value 5 under both readings (kk:t427-mint-literal-width (2), (3)).
+roundMInt gives the argument's low-order bits truncated or zero-extended to the result's width
+(3059-3063; kk:t562-mint-round); which width the sort M{Sixteen} writes no sentence says (t454 (6), t427 (4)).
+What kore.k answers. The value turns on the width SortSixteen writes: no MInt literal reaches
+M{Sixteen} (kk:t454-sort-parametric-hook-signature [ruling.kore] (4)), and SortSixteen, whose name is
+no numeral after Sort and which carries no nat, is given a width by no reading of
+kk:t800-mint-kore-width ((8)), its decided by-name among them; what MINT.round gives there is
+kk:t207-hook-result-sort (7)'s point. Since MINTHOST (2026-11-30) kore.k reads the result's width by
+name (resultWidth, as at lengthMInt) and applies the host's MINT.round, which krust evaluates since
+main 48414cea98; where the name writes no width the application answers unsupported:mint-width
+(widthValue at rwNone), the open point's ticket. Before MINTHOST the end was the hook's host ticket,
+unsupported:mint-host-unevaluated-round, now retired; c2152 holds round's stated values at result
+sorts whose names write their widths. This end is open work, never coverage: it moves when t800 (8)
+or t207 (7) rules a width for such a sort.
+The end by meaning (Q23SWEEP2, 2026-12-12, from BLIND-2). round carries function{}() and total{}() and is hooked, so it has exactly one value at its argument (kk:t465-total-with-function), under every reading of kk:t207-hook-result-sort (7) and of kk:t800-mint-kore-width; which value is unnamed where no reading gives M{Sixteen} a width. go and c have their written one-value sentences and are written apart, and no rule's left side meets a c-term. So the list that holds round's application as the step writes it holds in every model of every reading (../SCHEMA.md 2.3, "Naming alone parts nothing"), and the end is that list, exact: the rule's right side as written, printed through the binding. The ticket unsupported:mint-width stays what kore.k may answer outside the boundary; it was never the end.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblround{}(\dv{SortM{SortEight{}}}("5p8")))']

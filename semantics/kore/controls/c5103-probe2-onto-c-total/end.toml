@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c5103-probe2-onto-c-total (README.md, "Controls";
+# PROBE2 (2), 2026-12-04: WTONTO with c's element from its attributes): the module whose theory is
+# read, the end, and the argument for it from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5103-PROBE2-ONTO-C-TOTAL"
+argument = '''
+The text: native/controls/c5101-probe2-onto-c-unvalued's with c declared with total{}() alone. So c of
+T carries total{}(), no sentence names c, and the rest is c5080's: the one sortInjection symbol inj,
+a1 of A with its one-value sentence, the subsort sentence of A < T written with inj, the no-junk
+sentence \or{T}(\exists V:A. inj{A,T}(V), \bottom{T}()) [constructor{}()], go => done, start go.
+The convention. total{}() is none of the attributes kk:t401-inj-ctor-distinct [ruling.kore] (4)'s
+scope test excludes, so, as at c5101, \not{T}(\and{T}(c, inj{A,T}(Y0:A))) is in the theory (settled),
+one sortInjection{}() symbol being declared.
+c's element. c passes kk:t400-ctor-functional [ruling.kore] (3)'s reader's test, which does not read
+total{}(), and under each of its readings c has at least one element ([ruling.kore] (4)). Under
+kk:t464-total-attribute-alone's at-least-one (the default) total{}() states the same, and under its
+states-nothing nothing; either way t400's at-least-one stands. So c's element rests on no default.
+The theory has no model, as at c5101: the no-junk sentence puts c's element in inj's image, which
+t401's sentence denies (t401 [ruling.kore] (7)), under every reading of every entry. t464's point
+does not bear, t400 admitting c's element under every reading.
+T836I (KCore's t836 (i) ruling, 2026-12-04). kk:t836-written-facts-no-denotation's clause (i) states
+this no model too: its (6i) first form, the membership alone. The written no-junk sentence puts every
+element of T in its one disjunct's set, which binds V, so the second form, which counts ground t_i,
+does not reach it and the first needs no count. c is an application of T apart from that disjunct by
+t401's settled convention, which (6i)'s narrowing admits as the apartness, and c has an element (t400's
+at-least part, under every reading): a subset no subset is. No at-most part is used.
+The ids, by role, as at c5101 (T400UNNAME, KCore's ruling confirmed and relayed by the reviewer,
+2026-12-05): an entry that supplies a count of values is recorded where the count the route uses
+differs between its readings; a count every reading gives is neither named nor recorded. t401's
+convention supplies the apartness, so t401 is named beside t836. t400 supplies c's element, and the
+route uses only its at-least part, which both of its readings give, so t400 is neither named nor
+recorded. t464 bears neither end, so it too is neither named nor recorded: its point does not bear
+(above), the route using no value count of total{}(). The strict end decides it:
+nomodel(kk:t401-inj-ctor-distinct, kk:t836-written-facts-no-denotation), the end in both modes, with
+no default end beside it. (Before T400UNNAME the end named {t400, t401, t836} in both modes; from
+T400UNNAME to CATFLIP the strict end was open on t400 and the default end recorded its one-value.)
+What this control tells: as c5101, with the attribute total{}() that kore.k's t464 rules read.
+'''
+
+[[end]]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c4240-h2none3-t175-replace-negative-written-one-value
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane H2NONE3, c203-strslice-t175-replace-no-value's text with rep's
+# one-value sentence written, as c4216-h2none-t202-pow-negative-written-one-value does for pow); it has
+# no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C4240-H2NONE3-T175-REPLACE-NEGATIVE-WRITTEN-ONE-VALUE"
+argument = '''
+The text: c203-strslice-t175-replace-no-value's, with rep's one-value sentence written, \exists Val.
+Val = rep(K0, K1, K2, K3) at every K0, K1, K2 of T and K3 of N; rep is declared function{}() and
+hook{}("STRING.replace"), and go's one rewrite axiom is go => c(rep("aaa", "a", "b", -1)). No name is
+read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+Two things are said of rep("aaa", "a", "b", -1). (1) The written one-value sentence: it is exactly one
+element of T (introduction-to-matching-logic.tex:960-964), a written functional axiom, existence basis
+(a) of the ruling of 2026-12-01 23:50. (2) The hook: K's text leaves replace at a negative count
+open (kk:t175-replace-negative-count, unsettled: readings no-value, some-value and rest). The text does
+not state the absence.
+The strict end. Under no-value the hook gives the application none, which (1) contradicts: under that
+reading the text has no model. Under some-value and rest nothing states which string it is, and the end
+is {c(rep("aaa", "a", "b", -1))}. The readings part the end, so the strict block is open on
+kk:t175-replace-negative-count.
+The default end. The registry decides replace-negative-count's no-value. The [default_end] is the end
+under the registry's defaults (../SCHEMA.md 2.3), and the row is a flat reading (REACH: KCore's
+reading, checked by the reviewer against kk:t441-mint-division-by-zero,
+kk:t447-replaceat-memset-negative-start, kk:t296-total-silent-hook, c4111, c4247 and c4262,
+2026-12-05): t175 has no scope clause that limits its no-value to texts silent about rep's one value,
+and kk:t296-total-silent-hook (5) limits t296 to points where no prose states a value, so it yields no
+other entry's decided reading. Under no-value rep("aaa", "a", "b", -1) is the empty set
+(kk:t405-hook-attribute [ruling] (B)) and (1) makes it exactly one element of T; no subset of T's
+carrier is both (introduction-to-matching-logic.tex:704-713, 960-964), so under the default assignment
+the text has no model: kk:t836-written-facts-no-denotation's clause (c) in its hook form. t836, the
+entry that states the no model, is named alone; t175's reading is recorded among the defaults. The
+[default_end] is nomodel(kk:t836-written-facts-no-denotation). kore.k reads it at rule
+t175-replace-no-value (h2NoneDecided) and rule t836-decided-no-value-written-no-model.
+What this control kills. t175-decided-no-value-unsorted-taken: the decided no value read as the
+unsorted one, the application empty with the clash unread, go's rule applied with no successor (the
+decided default applied-blocks), {}, not the no model.
+'''
+
+[[end]]
+open = ["kk:t175-replace-negative-count"]
+
+[default_end]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+defaults = { replace-negative-count = "no-value" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

@@ -1,0 +1,14 @@
+# The end the native kore.k must give this control (lane REP9, PRE-REP-01 of r16/pre-rep). c9856's
+# sentences with the growing equation \equals(c(X, Y), c(s(X), b)) written first (the review's probe
+# t2-4r); FLOW.toml pairs it with c9856 (reorder, same_kind). The argument is c9856's end.toml.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+One theory with native/controls/c9856-held-class-terminating-first, whose argument holds here
+unchanged: the end is {c(a, a)}, the term as written, since the sixteen h_i(X) form the first class
+of c's held equations, each gives a value, and they tie. Before lane REP9 this order answered the
+cut's ticket unsupported:search-bound at 1,067,513 polls.
+'''
+
+[[end]]
+finals = ['c{}(a{}(), a{}())']

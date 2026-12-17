@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12967-kore-lean-diagonal-alias-top-arg:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12967-KORE-LEAN-DIAGONAL-ALIAS-TOP-ARG"
+argument = '''
+c91-alias-applied extended with diagonal alias
+diag{}(X:SortS{}, Y:SortS{}) := \exists{SortS{}}(Z:SortS{}, \and{SortS{}}(\in{SortS{}, SortS{}}(X, Z), \equals{SortS{}, SortS{}}(Z, Y)))
+and axiom \not{SortS{}}(diag{}(\top{SortS{}}(), \top{SortS{}}())).
+By kk:t419-alias-sentence (3) and kk:t480-alias-sort-instance, diag(\top, \top) expands by
+substitution to \exists Z. (\top \in Z /\ Z = \top). Because a and b are distinct elements of
+SortS{}, the carrier has at least two elements, so no singleton Z equals \top: the expanded pattern
+is empty, and its negation holds in the two-element model with distinct a and b and edge a -> b.
+Interpreting diag as a pointwise symbol instead would make diag(\top, \top) cover the whole carrier
+and contradict the negative axiom.
+From id(a) = a, the rule a => b steps to b (kk:t02-step-successors [ruling.kore] (2), (3)), which is
+final (kk:t06-final-configuration). Under kk:t400-ctor-functional = one-value, the end is {Lblb{}()}.
+'''
+
+[[end]]
+finals = ["Lblb{}()"]

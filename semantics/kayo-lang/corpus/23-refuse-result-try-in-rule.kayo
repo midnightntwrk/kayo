@@ -1,0 +1,20 @@
+// 23 (Refusal): Using `?` on a `Result` inside a machine rule `where` block must be refused.
+fn fail_res() -> Result<U64, Str> {
+    Result::Err("boom")
+}
+
+machine BadTry {
+    tapes { x: U64 }
+
+    rule bad_rule {
+        x: v => v + 1,
+    } where {
+        requires v < 1;
+        let y = fail_res()?;
+        requires y > 0;
+    }
+}
+
+test refuse_result_try_in_rule {
+    BadTry::run({ x: 0 }).last.tapes
+}

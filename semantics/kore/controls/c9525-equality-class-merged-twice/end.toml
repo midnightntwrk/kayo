@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c9525-equality-class-merged-twice (README.md, "Controls";
+# THEORYLOAD, R15TL-01): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. Its text and start were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, R15TL-01 (r15 pre-land review of THEORYLOAD): congruence through a class merged twice, the killer of the mutation
+row forcedeq-congruence-holders-dropped.
+b is a constructor with functional{}(); c, d, x, y, e and h carry functional{}(); k is a function symbol
+(function{}()). The sentences \equals(c, d), \equals(x, y), \equals(d, x), \equals(h(c), e) and \equals(k(h(x)), b)
+are bare equalities, no equation axioms (kk:t12-eq-priority-owise [ruling.kore], the key), and sentences of the
+theory as written: each makes its two sides one set in every model (introduction-to-matching-logic.tex:880-885).
+One set is an equivalence, so c, d, x and y are one set. A symbol's application to a set is the union of its
+applications at the set's elements (tex:704-715, the pointwise extension), so h(c) and h(x) are one set; with
+\equals(h(c), e), e and h(x) are one set, so k(e) and k(h(x)) are, and with \equals(k(h(x)), b) the start k(e) denotes
+b's set. These are the steps of the ground congruence closure G1b (2026-12-02; recorded in DECISIONS 2026-12-14)
+rules sound in every model.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and every one is
+final (kk:t06-final-configuration). The end is {b}, the start's own set, in every model; no open point bears.
+'''
+
+[[end]]
+finals = ['b{}()']

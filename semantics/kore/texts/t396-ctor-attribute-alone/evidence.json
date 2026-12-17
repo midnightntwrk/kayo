@@ -1,0 +1,14 @@
+{
+ "implementations": {},
+ "inputs": {
+  "answer": "a3fb9332a34834df32ed2ca937842c5c6cce2ae391d6ade946f18f40219e9201",
+  "t396-ctor-attribute-alone.k": "19cf03445c8b83517d977d11bd7202681291ab135eacef1c002b899a3563e14a"
+ },
+ "kompile": {
+  "command": "kompile --backend haskell t396-ctor-attribute-alone.k -o out  (cwd: a copy of the entry's directory)",
+  "exit": 0,
+  "kore.txt": "8567da29d8cc94177184e2093c63331a32feaec9da91988b13b5b7c53e0cbaa7",
+  "message": null,
+  "release": "K v7.1.337"
+ }
+}

@@ -1,0 +1,36 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 2, r16 backlog R2C-03, a
+# K-DET of sentence order). c9811 and c9812 hold one set of sentences in two orders; FLOW.toml pairs
+# them (same_kind). Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "R2C-03"
+argument = '''
+The text. One sort S; constants a, b and d carrying constructor{}(), functional{}() and
+injective{}(), each stated to denote exactly one element, no two stated to share one, and the
+no-junk sentence a \/ b \/ d; f from S to S, which carries function{}(); three equation axioms of f,
+none carrying a priority or owise attribute, each with the premise \in(X0, a): f(X0) = \bottom
+(written \and(\bottom, \top)), f(X0) = b, and f(X0) = a; and the rewrite axiom d => f(a). The start is
+d. c9811 writes f's three equations in the order \bottom, b, a; c9812 in the order b, a, \bottom.
+One theory. A text's theory is its set of sentences, and priority is an explicit attribute, never an
+order (2026-12-14, "sentence order is a same-theory relation"; DECISIONS F2), so the two texts
+state one theory and have one end.
+No model. The three equations have one number (no priority attribute: kk:t409-priority-not-numeral's
+default), so none restricts another (kk:t12-eq-priority-owise [ruling.kore]), and at a each holds as
+written (kk:t11-eq-applies; a is one element, so \in(a, a) holds). So f(a) denotes the empty set
+(\and(\bottom, \top) denotes nothing, kk:t128-eq-rhs-bottom) and b's set, which b's one-value axiom
+makes one element. No set is both empty and non-empty (introduction-to-matching-logic.tex:704-713),
+so no model satisfies the text, whatever the start: kk:t836-written-facts-no-denotation, clause (a')
+(two equations of one number applying at one argument, one stating the application empty by its
+right side's form, the other a set a written one-value sentence gives an element). f(a) = b beside
+f(a) = a, a and b apart, is a second reason by the same entry (clause (e)'s kind).
+What kore.k reaches. Before rule [meet-empty-each-value] the members' values were folded in
+sentence order: with \bottom first the empty value met the two values b and a together, for which
+sameSets had no rule (unsupported:eq-non-ground, a sound ticket); with \bottom last it met a alone, a no model by
+t836. Now the empty value is judged against each value, so both orders reach t836's no model.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

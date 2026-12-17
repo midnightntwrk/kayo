@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12713-kind-written-fact-and-top-first (lane THEORY3,
+# review r18 theory3-review T3R-01, probe w2; the ruling FORM-BEFORE-IDEM, amended). Paired with
+# c12712-kind-written-fact-and-top-second in FLOW.toml (relation commute, same_kind). Kills MUTATIONS
+# written-kind-unit-looked-into. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: c12712-kind-written-fact-and-top-second's, with the conjunction \and(E, \top) written
+\and(\top, E), E = \implies(\top, \equals(\implies(\top, f()), k(a))). \and is commutative
+(kk:t745-propositional-connectives-quantifiers (2): intersection at every valuation), so the two texts
+state one theory, and c12712's argument applies word for word: neither sentence is
+kk:t12-eq-priority-owise's written equation form, both read by their plain meaning as f() = k(a)
+unrestricted, so k(a) = k(b) by the owise axiom, the start k(b) steps to done
+(kk:t02-step-successors), and done is final (kk:t06-final-configuration). The end is {done} in every
+model. Before THEORY3's review fix the mark was placed by the first operand as written, here \top,
+so the whole \implies was marked and the fact f() = k(a) unread: kore.k answered a conditioned list.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

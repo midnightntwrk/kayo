@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12906-bare-equality-owise (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-03 and its probe e2); it has no
+# catalogue entry.
+module = "M"
+argument = '''
+The text is native/controls/c12905-bare-equality-unmarked's, with its bare equality r(X) = g carrying
+owise{}(); every other sentence and the start are the same.
+The mark. kk:t12-eq-priority-owise [ruling.kore] ranks only an equation axiom, \implies(P,
+\equals(f(..), Q)): "No other axiom is one, whatever it states: neither a bare \equals{S,R}(f(T1, ...,
+Tn), Q) ...", and such an axiom "is neither restricted nor a competitor under this convention ... its
+marks give it no rank here ... Any other such axiom is a sentence of the theory as written". So owise{}()
+on the bare equality restricts nothing, the sentence is r(X) = g as c12905 writes it, and the text states
+c12905's theory (the ruling on blind round 3's B3TM-03).
+The end is c12905's, by its argument: the finals [].
+What this control kills. Mutation bare-equality-marks-withhold (the marks withhold the bare equality,
+plainSen as before): the equality is unread and the run answers unsupported:list-unwritten where its
+twin c12905 answers [] (same_theory reprint pair, same_kind, determinacy). The text is Outside the
+boundary, as c12905's is, so the kill is the pair's.
+'''
+
+[[end]]
+finals = []

@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c12961-apply-marked-key-equation-argument (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry.
+module = "C12961-APPLY-MARKED-KEY-EQUATION-ARGUMENT"
+argument = '''
+Ledger (9) residue (the COLLKEY review's w5); fix lane COLL2. controls/c10832-t806-held-dv-key-consumed-step's
+text with r's rule removed, hf : B -> S a function{}() symbol with the one equation hf(X0) = ok where X0 is
+false (\in(X0, false), kk:t746-definedness-equality-membership (1)), and the one rule go => hf(in_keys(inj(D),
+M)), M = [0, 10) |-> 1. D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by no sentence
+(kk:t405-hook-attribute (12)).
+Where D has an element d, inj{T,KItem}(d) is no Int (kk:t401-inj-ctor-distinct (2)), so in_keys is false at
+every element (kk:t806-rangemap-non-int-arguments): hf's argument is the one element false, the equation's
+premise holds there and states hf(false) = ok (kk:t12-eq-priority-owise: the one equation, so the least
+number), and the right side is ok, which has a value in every model (its functional sentence) and is final
+(no rule applies to it). Where D has none, inj(D) and in_keys denote nothing (kk:t30-hooks-strict (1)), and
+so does hf's application (application is extended to sets pointwise, introduction-to-matching-logic.tex:
+728-730), and kk:t03-applied-rule-blocks's point bears: under its decided default applied-blocks go is not
+final and there is no final; under the other reading go is final. So the strict end is open on t03, and the
+default end is ok where D has an element: the finals list of ok under \ceil(D)
+(kk:t423-unstated-fact-conditional-end (5)), as at c10832. An unconditioned {ok} is false where D is empty.
+The range constructor carries constructor{}(), functional{}() and injective{}() with no written one-value
+or no-confusion sentence, so that the range is one range rests on kk:t397-functional-attribute-alone,
+kk:t400-ctor-functional and kk:t493-injective-attribute-alone: the strict end is open on them too, and the
+default end is under their decided defaults (as at c10832).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['\and{SortS{}}(Lblok{}(), \ceil{SortT{}, SortS{}}(\dv{SortT{}}("x")))']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", injective-attribute-meaning = "injectivity-unless-equated", rule-blocks-with-undefined-result = "applied-blocks" }

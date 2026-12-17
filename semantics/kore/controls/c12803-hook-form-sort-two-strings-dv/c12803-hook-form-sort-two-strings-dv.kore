@@ -1,0 +1,5 @@
+[]
+module H-C80-TWO
+  // SortInt carries the head hook with two strings: not hook's form, so it names no hook
+  sort SortInt{} [hook{}("INT.Int", "x")]
+endmodule []

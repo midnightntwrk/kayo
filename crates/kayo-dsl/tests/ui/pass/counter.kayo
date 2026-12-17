@@ -1,0 +1,18 @@
+// UI pass fixture: checked U8 counter with match and tapes.
+enum Op { Inc, Reset }
+
+fn next_val(op: Op, x: U8) -> U8 {
+    match op {
+        Op::Inc => U8::wrapping_add(x, 1),
+        Op::Reset => 0,
+    }
+}
+
+machine Counter {
+    tapes { x: U8 }
+    rule tick {
+        x: v => next_val(Op::Inc, v),
+    } where {
+        requires v < 255;
+    }
+}

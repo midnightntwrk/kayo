@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12717-nojunk-one-generator-bare (lane THEORY3,
+# review r18 theory3-review T3R-02, probe o2; the ruling FORM-BEFORE-IDEM, amended). Paired with
+# c12300-nojunk-one-generator-written-twice in FLOW.toml (relation duplicate, same_kind). Kills
+# MUTATIONS normread-bare-generator-sentence-unwrapped. Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text: c12300-nojunk-one-generator-written-twice's text with one change: D's no-junk sentence is
+the bare application c() in place of \or{D}(c(), c(), \bottom{D}()). Everything else is as there: c
+and e of D and t(D) and u of T each with a written one-value sentence, t one way, t and u apart, T's
+no-junk sentence, the one rewrite axiom t(c) => u, the start t(e).
+D. An axiom holds where its pattern denotes the whole carrier (tex:767-768), so the axiom c() states
+[c] = D in every model, as c12300's \or{D}(c(), c(), \bottom{D}()) does, which denotes
+[c] ∪ [c] ∪ ∅ = [c] (kk:t745-propositional-connectives-quantifiers (2), (3)(a)): the two texts state
+one theory. c's written one-value sentence makes [c] one element, so D has exactly one element, and
+e's written one-value sentence makes [e] one element of D, so [e] = [c]. No default is read: each
+one-value fact is a written sentence.
+The run (kk:t01-rule-applies, kk:t02-step-successors), as at c12300. [t(e)] = [t(c)], one element;
+the left side t(c) denotes it, so the axiom applies and the one successor is u. u is written apart
+from every t-term, so no rule applies at u and it is final (kk:t06-final-configuration); t(e) is not
+final. The end is {u} in every model. The text has c12300's model: D = {0}, T = {t0, u0},
+c = e = 0, t(0) = t0, u = u0, the rewrite relation t0 -> u0.
+Before THEORY3's review fix kore.k answered the ticket unsupported:eq-silent: the no-junk readers ask an
+explicit disjunction, and the bare sentence was read as written.
+'''
+
+[[end]]
+finals = ['Lblu{}()']

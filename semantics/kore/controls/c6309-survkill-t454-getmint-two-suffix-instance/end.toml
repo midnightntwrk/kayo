@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c6309-survkill-t454-getmint-two-suffix-instance (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane SURVKILL, DEEPREVIEW verify/SURVIVORS.toml row t454-census-parted-width-unread); it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6309-SURVKILL-T454-GETMINT-TWO-SUFFIX"
+argument = '''
+The start is go. Its rewrite uses 1p8 as the index of gm{SortW}, and the rewrite from d(0p16) writes the other suffix at SortM{SortW}.
+The three apart axioms separate go, every c-term and every d-term. Thus the d rule never fires from go or any successor, but its literal still counts (kk:t454-sort-parametric-hook-signature (4), reason (6)).
+SortW has no width in its name. With both 8 and 16 written, t454 and kk:t427-mint-literal-width (4) leave the width unsettled.
+Let R be the right side of the go rule below. At width 8, LIST.getMInt selects k(2) at unsigned index 1 of [k(1), k(2)], so R denotes c(k(2)).
+If no single width passes the signature test, the hook supplies no equation (kk:t405-hook-attribute (2), (14)).
+Only function is declared for gm, with no one-value axiom. Under kk:t468-rand-uuid-results at rest the application may then have one value or none.
+The written one-value facts for go, k and c and the apart axioms make every element of R final. With applied-blocks these are exactly the finals, even when R is empty.
+With undefined-rhs-does-not-block one adds go precisely when R is empty. Both descriptions hold across t454 and t468, including the readings requiring a value or requiring none (Q23, Q64).
+Only kk:t03-applied-rule-blocks parts the end. In a model with disjoint constructor images and the unconstrained gm instance everywhere empty, it decides between no finals and go alone.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortW{}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

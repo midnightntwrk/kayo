@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c10655-t193-list-unit-right-reflexive-kept-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane KILLERS AB3's probe c10193 (campaign 059f045), an Inside owed text where main answered
+# unsupported:hook-eq (DECISIONS, "AB3's N4 FINDING"); a control since the HOOKSENT ruling (# 2026-12-14, (a)): a kept or unread hook sentence never blocks a hook's result.
+module = "C10655-T193-LIST-UNIT-RIGHT-REFLEXIVE-KEPT-APPLIED"
+argument = '''
+The text. c10650's, with the sentence \equals(concat(K, unit()), concat(K, unit())), K an element
+variable of T (hook LIST.List), in place of c10650's.
+The sentence. Both operands are one term, so it is true at every valuation in every model
+(introduction-to-matching-logic.tex's \equals: two patterns of one set); it adds nothing
+(kk:t193-hook-eq-user). Whatever kore.k makes of it, the end below rests on the other sentences alone,
+and a sentence only removes models (Mod(T) within Mod(T \ S)).
+The run. c10650's: a([1, 2]) steps by a(concat(elem(X), F)) => b(X, F) at X = 1, F = [2] alone
+(kk:t34-collection-values [ruling.kore] (2)(c)), and b(1, [2]) is final (kk:t02-step-successors,
+kk:t06-final-configuration). A model exists: the standard lists.
+What it kills. A reader that stops a hook's value where a sentence it keeps applies the symbol
+answers unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblb{}(\dv{SortKItem{}}("1"), Lblelem{}(\dv{SortKItem{}}("2")))']

@@ -1,0 +1,104 @@
+# The end the native kore.k must give the control c2206-worseev-t12-default-nomodel-beside-ticket
+# (README.md, "Controls"; WORSEEV, the principle of 2026-11-30): the module whose theory is
+# read, the end, and the argument for it from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C2206-WORSEEV-T12-DEFAULT-NOMODEL-BESIDE-TICKET"
+argument = '''
+The text: native/controls/c2069-kreadctor7-t12-premise-no-model's clash of an equation axiom and a bare
+equality, its two values made apart by an attribute's decided default instead of by written sentences,
+beside a ticket. One sort S; constants a, b and go carrying constructor{}(), functional{}() and
+injective{}(), each stated to denote exactly one element and no two stated to share one; j from S to S,
+which carries injective{}() alone, each j-term stated to denote exactly one element; d from S, S to S,
+which carries no attribute, its terms stated one element each and apart from go; f from S to S, which carries
+function{}(); h from S to S, which carries function{}() and total{}() with no one-value axiom and no
+equation axiom; e, the equation axiom f(X0) = j(X0) where X0 is a; q, the bare equality
+\equals(f(a), j(b)); and the rewrite axiom go => d(h(go), f(a)). The start is go.
+f(a). e has no sibling and its premise holds at a: f(a) = j(a). q is no equation axiom and is a
+sentence of the theory as written (kk:t12-eq-priority-owise [ruling.kore], 2nd and 3rd bullets): f(a)
+and j(b) denote one set. Whether j(a) and j(b) are two elements is what no written sentence states: a
+and b are apart, but only injective{}() on j speaks of j's terms at apart arguments, and what that
+attribute states alone is kk:t493-injective-attribute-alone's open point, which the registry decides
+injectivity-unless-equated (KCore rel44b): no confusion of j with itself, j carrying injective{}()
+alone and so being none of rule 5's named patterns (no unit cell, no same-head anywhere symbol, no law
+cell, 2026-12-09, Q23), whatever equations it heads. Under that decided default j(a) and j(b) are apart, and the text
+has no model there (t12's 3rd bullet). Under t493's reading attribute-only the attribute states
+nothing, and the model S = {0, 1, 2, 3}, a = 0, b = 1, go = 2, and j(x) = f(x) = 3, d(x, y) = 3 and
+h(x) = 0 at every x and y, with 2 stepping to 3, satisfies every written sentence: the one-value and
+apart sentences, e (f(a) = 3 = j(a)), q (f(a) = 3 = j(b)) and the rewrite axiom; d and j carry no
+attribute another entry reads as distinctness. So the text has a model there, and the no model rests
+on the decided default.
+h(go): no equation of h applies, and h carries function{}() and total{}(): h(go) is exactly one
+element, which no sentence names (kk:t465-total-with-function, settled). No ticket is the end there.
+The end under attribute-only. f(a) is j(a) by e, one element, and j(b) by q; h(go) is one element;
+so go steps to d(h(go), f(a)), one element by d's one-value axiom under kk:t400-ctor-functional's
+one-value, apart from go, to which no rule applies: the finals {d(h(go), f(a))}. Under t400's
+at-least-one, d's written one-value axiom keeps its at-least part alone (d is declared by a symbol
+sentence with no attribute, so t400's reader's test selects it), so d(h(go), f(a)) may be two
+elements, go steps to one of them in one model and to the other in another, every pattern without
+\next or \rewrites denoting the same set in both: no list is the end there
+(kk:t423-unstated-fact-conditional-end (7)).
+The strict end. Under t493's injectivity-unless-equated the text has no model whatever t400 reads
+(j(a) and j(b) are non-empty under both readings, apart, and both f(a)); under attribute-only it has
+the finals above under one-value and no end of the finals kind under at-least-one. So t493's point
+bears (no model against finals) and so does t400's (finals against none, under attribute-only): the
+strict end is open on kk:t400-ctor-functional and kk:t493-injective-attribute-alone. Under the
+registry's decided default injectivity-unless-equated (injective-attribute-meaning), at either
+reading of t400, the text has no model: an equation axiom and a bare equality give one
+application two apart values, the no model kk:t836-written-facts-no-denotation states (its clause
+(e), on e5-entries3, an equation axiom that applies against a written \equals; the ruling of
+2026-12-01, NOMODELSET: the end names the entry that states the no model, and
+kk:t12-eq-priority-owise's 3rd bullet, named before, gives the restriction it rests on). The
+apartness of j(a) and j(b) that the no model uses is supplied by t493's convention, its default
+injectivity-unless-equated stating j's no confusion with itself, and no written sentence supplies it
+(attribute-only has a model, above). By t836's naming line by role (KCore, 2026-12-05; ENDS493B,
+KCore): an entry whose convention supplies an apartness, an injectivity, a no junk or a
+law that the no model uses is named beside t836, and t493 here supplies an injectivity; the only route
+to the no model needs that reading, so the ids are its rank's: nomodel(["kk:t493-injective-attribute-alone",
+"kk:t836-written-facts-no-denotation"]), the [default_end] below (nomodel {t836} alone before ENDS493B).
+That route uses no count of values (DEFREC, KCore's rule Q-K2, 2026-12-05): e applies at each
+element of a, whatever a's count (its \in premise binds X0 to each), so f(a) and j(a) are one set; q makes f(a) and j(b) one set; and j's no confusion
+with itself puts j(a) and j(b) apart, since a and b share no element, at every count of j's values.
+j(a) and j(b) need only an element each, which every reading of t400 gives. So the [default_end]
+records no t400 reading: t400 bears only under attribute-only, a difference between ends there.
+What kore.k reaches. Since T465 (2026-12-01) kore.k gives h(go) t465's one value (rule
+t465-total-function-one-value), no ticket stands beside the no model, and it answers the
+[default_end], nomodel(["kk:t836-written-facts-no-denotation"]) (krust krun of the kore.k of kdt465
+merged with main at 2200662f70, and answer.ts --expect, T465RESTACK; e against q is the shape of
+rule [t836-equality-against-equations]); the FLOW.toml waiver is removed. Since ENDS493B the
+[default_end] also names t493 and kore.k's nomodel {t836} is a decided id set, a strict subset of the
+end's, under a FLOW.toml precision waiver (ticket unsupported:theory-injection-apartness-unnamed; krust 75ce2b3a34,
+answer.ts --expect, ENDS493B). So this control no longer shows
+a no model beside a ticket. Before T465 it answered unsupported("KK-EQ-TOTAL-ATTR") at h(go) (krust krun of kdreadctor's
+kore.k at 986c6a16e7 and of kdworseev's, answer.ts, WORSEEV): by the principle (WORSEEV) a no
+model that is not on the text alone does not dominate a ticket beside it, and kore.k cannot tell this
+no model from c2069's, which rests on written apart facts (rule [worseev-other-id-not-text];
+native/TICKETS.toml unsupported:nomodel-beside-ticket). That answer stood under a native/FLOW.toml expectation
+waiver. Since WORSEUNION2 (the ruling of 2026-12-04) that principle is replaced: a settled no
+model, derived under the readings the run is under (here the decided defaults), dominates every
+ticket beside it (rule [worseev-text-nomodel-rank]), so even with h(go)'s ticket kore.k would answer
+this no model; unsupported:nomodel-beside-ticket keeps only a no model by no settled id. Until the end was stated by meaning (the ruling of 2026-12-01: a ticket is never an
+end, and t465 gives h(go) its value) this control expected that ticket, and so killed the mutation
+worseev-t12-text-alone-taken (MUTATIONS.toml), which answers that no model (named by t836 since NOMODELSET) here
+(krust krun of the mutant's own kcompile and answer.ts, WORSEEV): that answer is now this control's
+default end, so the control no longer kills it by its end. Since T465 kore.k answers that end too, and
+the mutant's own kcompile answers it here as well (krust krun and answer.ts --expect, T465RESTACK):
+no kill at all.
+Two probes of this text with h(go) replaced by go (WORSEEV, krust krun and answer.ts): it answers
+nomodel("kk:t12-eq-priority-owise") (kk:t836-written-facts-no-denotation since NOMODELSET), and with j's injective{}() also removed it answers
+unsupported("unsupported:unstated-fact"), so the no model rests on that attribute's decided default.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+nomodel = ["kk:t493-injective-attribute-alone", "kk:t836-written-facts-no-denotation"]
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t493-injective-attribute-alone", "kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

@@ -1,0 +1,23 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review, probe u2; rule [premise-rederive-after-fix], seedFixed, redoSeeds).
+# The premise holds a variable bound by a nested binder, \exists Z, that no pass binds.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms) and
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(A, C) = one under \in(A, k(B)) and
+\in(B, s(W)) and \in(C, s(B)) and \equals(W, a) and \exists Z. \equals(Z, C), and e2, priority 60, f(X0, X1) = two
+under \top. The start is f(k(s(a)), s(s(a))).
+The valuation. At C = s(s(a)), \in(C, s(B)) holds only where B denotes s(a) (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); there \in(B, s(W)) holds only at W = a, so \equals(W, a) holds, and
+\in(A, k(B)) holds at A = k(s(a)) whatever k denotes (k functional: k(s(a)) denotes one element).
+The end. \exists Z. \equals(Z, C) holds at every valuation (C an element variable denotes one
+element, take Z to it; kk:t750-element-variable (2)). So e1's premise holds at that valuation, e1
+applies (kk:t11-eq-applies), and its priority 50 goes before e2's 60 (kk:t12-eq-priority-owise
+[ruling.kore]). The end is {one} in every model.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

@@ -1,0 +1,30 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP6; the ruling (ii) of
+# 2026-12-14, from c5183: injections count as constructors for criterion 1). Killer of MUTATIONS
+# representative-injection-not-constructor. Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml).
+module = "REP-INJ"
+argument = '''
+The text. Sorts B and T; the one symbol inj of the prelude's shape carrying sortInjection{}(); at B the
+constant b and at T c from T to T, each carrying constructor{}(); at T the constant e with no
+attribute; the subsort sentence of B < T with the attribute subsort{B, T}(), written with inj; the one
+axiom \equals(e, c(inj{B,T}(b))); no rewrite axiom. The start is e.
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). b is one element (kk:t400-ctor-functional's default), the subsort
+sentence makes inj{B,T}(b) one element of T, and c of it is one element, so the axiom makes e that
+element (introduction-to-matching-logic.tex:880-885). The text has models: T generated apart by c over
+the injected elements of B, and e := c(inj{B,T}(b)); kk:t401-inj-ctor-distinct's convention sets e's
+elements apart from inj{B,T}'s, which holds, since c(inj{B,T}(b)) is c's and c is apart from the
+injection. So the final is c(inj{B,T}(b))'s element in every model.
+Its spelling. e and c(inj{B,T}(b)) name one element. By the canonical representative criterion (1)
+a term built only from constructors and domain values comes first, and by ruling (ii) an injection of
+such a term is such a term: criterion (1) chooses a spelling in normal form and claims no apartness,
+so t400 (3)'s leaving sortInjection{}() out of no-confusion does not bear on it. So
+c(inj{B,T}(b)) is the representative against e (no constructor{}()), though e is the smaller by node
+count (one node against three), and the end is {c(inj{B,T}(b))} (rule
+[representative-injection-constructor], ctorOnly). With the injection read as no constructor neither
+side passes (1), node count picks e, and the end is spelled {e}, the same element: a kill by the end,
+not by a false value.
+'''
+
+[[end]]
+finals = ['Lblc{}(inj{SortB{}, SortT{}}(Lblb{}()))']

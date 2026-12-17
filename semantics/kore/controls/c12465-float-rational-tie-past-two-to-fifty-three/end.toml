@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12465-float-rational-tie-past-two-to-fifty-three
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-04, the amended HOSTCLAIM).
+module = "C12465-FLOAT-RATIONAL-TIE-PAST-TWO-TO-FIFTY-THREE"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and r2f at
+(N, N, N, N) : F declared with hook{}("FLOAT.rat2float"), function and not total, as K's text declares
+#Rat2Float. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is
+r2f(27021597764222979, 3, 53, 11): numerator, denominator, and binary64's fields.
+The value. kk:t827-rat2float-nonpositive-denominator (settled) states the hook at the pair's quotient,
+and kk:t537-rat2float-nearest (3), (4) the float of the format nearest that rational, a tie to the even
+significand (stated under both readings of its one open point, above-range, which this quotient does
+not meet). In integers: 3 * 9007199254740993 = 27021597764222979, so the quotient is exactly
+2^53 + 1. Between 2^53 and 2^54 the data of binary64 are the multiples of 2; 2^53 + 1 is the midpoint
+of 2^53 = 2 * 2^52 and 2^53 + 2 = 2 * (2^52 + 1), a tie, and of the significands 2^52 and 2^52 + 1 the
+even one is 2^52. The value is 2^53 = 9007199254740992. The start, a function application with no rule
+to step, ends at 9007199254740992.0p53x11 (kk:t06-final-configuration).
+What kore.k answers. Rule t827-rat2float-nonzero-denominator takes the host's FLOAT.rat2float, which
+docs/FLOAT-CONTRACT.md section 3.2 (exact box) states as numer / denom rounded once to nearest-even by
+exact integer division and an exact comparison of twice the remainder: the end. On kayo gate6 the host
+divided the two integers as binary64 numbers (27021597764222979 became 27021597764222980) and returned
+9007199254740994, the odd neighbour of the tie (R18FS-04).
+What this control tells. It holds on a host meeting the contract and not on one that divides in
+binary64.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("9007199254740992.0p53x11")']

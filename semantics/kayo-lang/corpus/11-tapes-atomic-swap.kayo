@@ -1,0 +1,20 @@
+// 11: `machine`, `tapes`, `readonly` input tape, and simultaneous atomic `before => after` swap.
+machine Swapper {
+    tapes {
+        readonly bonus: U64,
+        a: U64,
+        b: U64,
+        done: Bool,
+    }
+
+    rule swap_once {
+        a: x => y + bonus,
+        b: y => x,
+        // rule can only trigger once (if done is `false`)
+        done: false => true,
+    }
+}
+
+test tapes_atomic_swap {
+    Swapper::run({ bonus: 2, a: 10, b: 100, done: false }).last.tapes
+}

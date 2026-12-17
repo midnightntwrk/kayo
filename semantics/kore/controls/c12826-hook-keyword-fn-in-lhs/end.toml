@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12826-hook-keyword-fn-in-lhs (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the ruling KEYWORD-UNREAD of 2026-12-15; the text is the
+# HOOKFORM review's probe l4, copied whole); it has no catalogue entry.
+module = "L4"
+argument = '''
+The text is native/controls/c12827-hook-keyword-fn-in-lhs-twin's with f declared by a hooked-symbol
+sentence in place of a symbol sentence; f's attributes (function{}(), functional{}(), total{}(), no
+hook), every other sentence and the start are the same.
+The keyword. kk:t405-hook-attribute [ruling.kore] (2): "kore-syntax.md gives neither keyword a
+meaning; the hook's name is in the attribute". f carries no hook attribute, so no hook convention
+adds a sentence at f (the ruling KEYWORD-UNREAD). kk:t400-ctor-functional (3) and
+kk:t401-inj-ctor-distinct's test leave f out in both texts (function{}()), and f's one value is
+written in both. So the text states c12827's theory, and the end is c12827's.
+Before KEYWORD-UNREAD kore.k answered unsupported:hook-lhs here (lhsFnHead read the keyword through
+isPlainSym) and [d] at the twin: a K-DET pair (the HOOKFORM review's HF-01; the probes l1 and l2, with
+an equation or a non-form hook head beside, answered the same ticket).
+What this control kills. Mutation hook-keyword-read, as at c12822.
+'''
+
+[[end]]
+finals = ['Lbld{}()']

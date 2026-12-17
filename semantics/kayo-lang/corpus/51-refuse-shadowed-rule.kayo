@@ -1,0 +1,18 @@
+// 51 (Refusal): Declaring two rules with the same name without `override rule` must be refused (`shadowed-rule`).
+machine DupRule {
+    tapes {
+        x: U64,
+    }
+
+    rule step {
+        x: v => v + 1,
+    }
+
+    rule step {
+        x: v => v + 2,
+    }
+}
+
+test refuse_shadowed_rule {
+    DupRule::run({ x: 0 })
+}

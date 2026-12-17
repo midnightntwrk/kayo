@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c10979-retryprem-guarded-term-premise-shut-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM, from the pre-land review's probe s03 (<review-probe>).
+# Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10979-RETRYPREM-GUARDED-TERM-PREMISE-SHUT-VARIABLE"
+argument = '''
+The text: a, b and c are constants of S with constructor{}(), functional{}() and injective{}(), one
+value each (their one-value axioms), pairwise apart (the written no-confusion axioms) and covering S
+(the no-junk \or(a, b, c)). f is a total function of S to S with no hook, one value at each argument
+(its one-value axiom). f's equation axioms: e1, priority{}("40"): \implies(\equals(\and(b, \in(X0,
+a), \not(\in(X0, b))), \bottom), \equals(f(b), a)), X0 free in the premise alone; e2,
+priority{}("50"): \implies(\top, \equals(f(Y), c)). The start is f(b).
+The premise of e1. \in(X0, a) and \not(\in(X0, b)) are predicates: at a valuation each is the
+carrier or empty (kk:t745-propositional-connectives-quantifiers (2)). \in(X0, a) is the carrier
+exactly where X0's element is a's, \in(X0, b) where it is b's
+(kk:t746-definedness-equality-membership (1); X0 denotes one element, kk:t750-element-variable (2)),
+and a and b share no element (the no-confusion axiom). So the conjunction \and(b, \in(X0, a),
+\not(\in(X0, b))) is b's set at X0 = a and empty at X0 = b and at X0 = c, and the premise, its
+equality with \bottom, fails at X0 = a and holds at X0 = b and at X0 = c. It holds at some valuation,
+so e1 applies at b (kk:t11-eq-applies; kk:t750-element-variable (3)): f(b) = a. e2, number 50, holds
+only where e1's argument and premise do not apply (kk:t12-eq-priority-owise [ruling.kore], A_50); at b
+e1 applies, so e2 states nothing there. f(b)'s one value is a, and no rule rewrites, so the end is
+{a} (kk:t06-final-configuration).
+A model: S = {a, b, c}, f(b) = a and f = c elsewhere. No open entry bears, so this is the strict end.
+What this control tells (measured: the review on gate5, and lane RETRYPREM). X0 is free in the
+guard of the term b, which jdg judges as a subpattern conjunction (evAndSplit), where X0, unvalued,
+is shut (EQWIT2's wShut). kore.k leaves it unbound there, the premise's reading names X0 unbound,
+and the premise retry finds the witness X0 = b: {a}. It kills the mutation
+t746-in-unvalued-one-element-shut-bound: binding the shut X0 to a's element from \in(X0, a) judges
+the guard at that one valuation, where it holds; the conjunction is b's set, the premise fails, and
+the mutant answers e2's {c}. kore.k at 1436404 answered unsupported:unbound-var.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

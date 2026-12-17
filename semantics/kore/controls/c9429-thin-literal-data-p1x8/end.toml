@@ -1,0 +1,28 @@
+module = "MAIN"
+argument = '''
+PL-04 of the pre-land review r14: thin data other than 1.0 and the zeros, at p1x8. The start is t of
+three Float literals of p1x8; the text has no rewrite axiom, so every element of the start is final
+(kk:t02-step-successors, kk:t06-final-configuration) whatever t's count: the finals denote the
+start.
+p1x8 is a format like any other (kk:t141-float-thin-formats, settled; p and x in either case,
+domains.md:1484-1490). Under kk:t525-float-bounds-no-positive-datum (3)'s decided ieee-encoding its
+finite positive data are 2^e at the exponent codes E = e + emax, 1 <= E <= 2 emax, emax = 127. Each
+literal names the datum its rational rounds to (kk:t90-float-literal-forms (2)):
+- 2.4e-38p1x8: 2.4 * 10^-38 lies between 2^-126 (about 1.18e-38) and 2^-124 (about 4.70e-38), and
+  2^-125 (about 2.35e-38) is the datum nearest (the midpoints 1.76e-38 and 3.53e-38 lie on either
+  side): code E = 2, the datum 2^-125, whose exact decimal is
+0.00000000000000000000000000000000000002350988701644575015937473074444491355637331113544175043017503412556834518909454345703125.
+- 8p1x8: 8 = 2^3, code E = 130 (mid range): 8.0.
+- -0.8E1P1X8: -8 (0.8 times 10^1, with the sign written; t90 (2) reads the sign with the rational),
+  the datum -2^3, code E = 130 with the sign: -8.0.
+With one bit of precision a datum has no trailing bits, so its sign, its format and its code decide
+it
+in every model (t141; t525 (3)).
+How the end is written. An end is compared as a set of elements, so its printed form is a function
+of the element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the
+element is decided). Each element is decided, so each has its one spelling, the one the writer gives
+a number: the sign, the datum's exact decimal, then p1x8.
+'''
+
+[[end]]
+finals = ['Lblt{}(\dv{SortF{}}("0.00000000000000000000000000000000000002350988701644575015937473074444491355637331113544175043017503412556834518909454345703125p1x8"), \dv{SortF{}}("8.0p1x8"), \dv{SortF{}}("-8.0p1x8"))']

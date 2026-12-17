@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12705-onevalue-alpha-copy-in-or (lane THEORY3,
+# invariance triage r18 family L1, probe k4; the rulings NORMREAD-IDEM and FORM-BEFORE-IDEM of
+# 2026-12-15). Paired with c7782-hostsize2-int2bytes in FLOW.toml (relation rename, same_kind). Kills
+# MUTATIONS normread-idem-alpha-copies-kept and normread-one-operand-or-kept (it needs both the
+# renamed copy dropped and the one-operand \or read). Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "HOSTSIZE2"
+argument = '''
+The text: c7782-hostsize2-int2bytes's, with bigEndianBytes' one-value sentence written
+\or(\exists V. \equals(V, bigEndianBytes()), \exists W. \equals(W, bigEndianBytes())). The two
+disjuncts denote one set at every valuation (\exists binds its variable whatever its name,
+kk:t745-propositional-connectives-quantifiers (2)), and a union of a set with itself is that set
+((3)(a)): the two texts state one theory, and the sentence, keyed by no entry on its written form, is
+read by its plain meaning (the ruling FORM-BEFORE-IDEM). c7782's argument then applies word for word
+(kk:t790-hook-constant-recognition, kk:t180-int2bytes-length (1)-(2),
+kk:t720-bytes-empty-length-concat-reverse (3), kk:t06-final-configuration): the end is the integer
+2^60.
+'''
+
+[[end]]
+finals = ['\dv{SortN{}}("1152921504606846976")']

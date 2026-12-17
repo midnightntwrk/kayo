@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c10402-c10reads2-onepoint-below-ceil (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane KILLERS D3): controls/c8520-burneq-comm-result with a function f from S into a
+# new sort W added, its two sentences c10's (controls/c4872-c10reads2-nested-onepoint) at S, the owise
+# premise's one-point \exists over the no-junk sort S with three conjuncts other than \top.
+module = "C10402-C10READS2-ONEPOINT-BELOW-CEIL"
+argument = '''
+The text: c8520's text (controls/c8520-burneq-comm-result) and its start, with a sort W, its constructors w1 and w2 with their one-value sentences, and f from S to W, which carries function{}(). Two sentences give f values: e, f(X0) = w1 where X0 is a, with priority{}("250"); and e', f(X0) = w2 with owise{}(), whose premise is \not(\or(\exists Y:S. B, \bottom)) beside X0 in Z, B = \and(\top, \and(\ceil(Y), \and(X0 in Y, \and(Y in a, \top)))).
+The premise. \and is intersection and \top the whole carrier (kk:t745-propositional-connectives-quantifiers). Y is an element variable (kk:t750-element-variable), so \ceil(Y) is the whole carrier at every valuation, and X0 in Y and Y in a are the whole carrier where X0, Y and a are one element and empty elsewhere (kk:t746-definedness-equality-membership). So \exists Y. B holds exactly where X0 is a's element, and e''s premise holds exactly where X0 is not a's element. e' enters as written beside its sibling e of a larger number (kk:t12-eq-priority-owise [ruling.kore]; kk:t426-eq-owise-beside-numbered-sibling (6)).
+W and f constrain nothing c8520's end reads. Every model of c8520's theory extends to a model of this one: take W = {w1, w2} with w1 and w2 apart, f(a) = w1 and f(b) = w2; e holds at X0 = a, and e' holds since its premise is empty at a and its conclusion holds at b. Every model of this theory restricted to c8520's symbols is a model of c8520's theory. The start does not hold f, and no rewrite axiom holds f or a sort W term. So the models agree on every set the end is read from, and the end is c8520's, argued there: the conditioned list, d under the meet of the start with the union of the diagonal g terms, and the start under that union's complement (kk:t17-nonlinear, kk:t02-step-successors, kk:t06-final-configuration).
+What this control tells (lane KILLERS D3; MUTATIONS.toml c10reads2-nojunk-onepoint-depth1). canonAxioms drops \top and writes B's three conjuncts as \and(\ceil(Y), \and(..)), \ceil ranked before \in, so the \in(X0, Y) conjunct is no operand of the body's outer \and. A reading of the one-point \exists that looks only at those operands does not see it, classes e' 0 at S, and the set-aside of S's no-junk sentence fails where this end needs it.
+'''
+
+[[end]]
+finals = [
+  '\and{V{}}(d{}(), \ceil{V{}, V{}}(\and{V{}}(g{}(k{}(Lbla{}(), Lblb{}()), k{}(Lblb{}(), Lbla{}())), \exists{V{}}(X:U{}, g{}(X:U{}, X:U{})))))',
+  '\and{V{}}(g{}(k{}(Lbla{}(), Lblb{}()), k{}(Lblb{}(), Lbla{}())), \not{V{}}(\exists{V{}}(X:U{}, g{}(X:U{}, X:U{}))))',
+]

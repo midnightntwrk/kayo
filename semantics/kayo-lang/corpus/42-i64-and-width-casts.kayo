@@ -1,0 +1,15 @@
+// 42: Signed `I64` arithmetic/comparison plus explicit fixed-width casts (`U8`/`U16`/`U32`/`U64`/`U256`).
+fn signed_step(a: I64, b: I64) -> I64 {
+    if a < b { a + b } else { b - a }
+}
+
+fn signed_and_casts(x: U8, y: U16, z: U32) -> (I64, U64, U256) {
+    let c = signed_step(-10, 25);
+    let wide64 = U8::to_u64(x) + U16::to_u64(y) + U32::to_u64(z);
+    let wide256 = U256::from_u64(wide64);
+    (c, wide64, wide256)
+}
+
+test i64_and_width_casts {
+    signed_and_casts(7, 300, 1000)
+}

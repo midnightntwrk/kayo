@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12409-attr-form-equation-owise-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, ledger (40): owise read by name at eqPlainNum and marksOf); it has
+# no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12409-attr-form-equation-owise-payload.kore) is
+native/controls/c12410-attr-form-equation-owise-payload-twin's with the sentence f(b) = a (:14) carrying
+owise{}("x"); every other sentence and the start top(f(a)) are the same.
+The attribute. owise{}() is the mark kk:t02-step-successors [ruling.kore] (1) and kk:t12-eq-priority-owise
+read as the number 200. owise{}("x") is an attribute no entry gives a meaning
+(kk:t811-function-attribute-arguments (5)): by the ruling of 2026-12-15 (B1M) it states nothing, and the
+text states c12410's theory. The end is c12410's, by its argument: {top(b)}.
+What this control kills.
+  - Mutation attr-form-marks-by-name: owise{}("x") gives :14 the unread number, as before ATTR2, where
+    kore.k at main 43779092 answered unsupported:attr here, a ticket against the owed {top(b)}. Killed
+    by value.
+  - Mutation attr-form-equation-owise-by-name (eqPlainNum reads owise by name) is not killed here: the
+    mutant leaves the mirrored b = f(a) unoriented and still answers {top(b)} (measured on gate6).
+'''
+
+[[end]]
+finals = ['top{}(b{}())']

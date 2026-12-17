@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c10513-t11-not-in-beside-next (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Killer of t11-negated-free-variable-bound (MUTATIONS.toml; KILLERS lane E5, campaign 059f045):
+# c6314's text, the \not'd conjunction of e1's premise holding a second conjunct whose judgment stops
+# with a construct's ticket whatever Y is.
+module = "C10513-T11-NOT-IN-BESIDE-NEXT"
+argument = '''
+The text: native/controls/c6314-survkill-t11-negated-free-variable's, with e1's premise
+\not(\and(\in(X0, c(Y)), \next(\top))) in place of \not(\and(\in(X0, c(Y)), \top)). So: constructors go,
+k : U -> S of S, a, b of A, c : A -> T of T, v, w of U, with their one-value, apartness, injectivity and
+no-junk axioms (A's carrier is {a, b}); f : T -> U a total function (function{}(), functional{}(),
+total{}(), its functional axiom written); e1, priority 40: f(X0) = v under that premise, Y a free element
+variable of A; e2, number 50 (no mark): f(X0) = w; the rewrite go => k(f(c(a))). The start is go.
+e1 at c(a). An axiom with a free variable holds at every valuation of it
+(kk:t750-element-variable (3)). At Y = b, \in(c(a), c(b)) is empty (kk:t746 (1); c one to one, a and b
+apart). A conjunction with an empty conjunct is empty, whatever its other conjunct denotes, so the \and
+is empty whatever \next(\top) denotes, its \not is the whole carrier (kk:t745 (2)), and e1's premise
+holds. So e1 applies at c(a) (kk:t11-eq-applies: its premise holds at some valuation) and f(c(a)) = v in
+every model.
+e2 at c(a). e2 enters with \not(A_p) (kk:t12-eq-priority-owise [ruling.kore]); A_p holds e1's premise
+with Y bound by \exists, which holds at X0 = c(a) (Y = b), so e2 states nothing at c(a).
+The run. The model with f constant v meets every sentence. go has the one successor k(f(c(a))) = k(v),
+one element, and no left side holds a k-term, so it is final (kk:t06-final-configuration): {k(v)}.
+What this control tells. The labelled rule [t11-negated-free-variable-unbound] stops on e1's premise with
+unsupported:unbound-var, the one spelling retryPrem and tryWitness retry: the witness search judges the
+premise at Y = a (the \in holds, the \next conjunct stops, the premise stops) and at Y = b (the \in
+fails, so the \and fails and its \not holds), finds b, and e1 applies. t11-negated-free-variable-bound
+judges the \not at Y unvalued: the \in conjunct reads Y and stops with unsupported:unbound-var, the \next
+conjunct stops with unsupported:connective, the conjunction keeps the construct ticket String order puts
+first (CONNECTIVE), its \not keeps that stop, and no retry reads it: the mutant answers the ticket
+unsupported:connective where the end is {k(v)}. The boundary checker judges the text Inside, and no
+[[p3]] record applies, so the end is owed and the ticket is a kill under the kill rule (KILLERS AB2).
+'''
+
+[[end]]
+finals = ['Lblk{}(Lblv{}())']

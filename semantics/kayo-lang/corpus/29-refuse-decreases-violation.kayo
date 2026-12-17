@@ -1,0 +1,13 @@
+// 29 (Refusal): A `#[decreases(expr)]` recursive `fn` whose measure does not strictly decrease must be refused.
+#[decreases(n)]
+fn bad_rec(n: U64, fuel: U64) -> U64 {
+    if (fuel == 0) {
+        n
+    } else {
+        bad_rec(n, fuel - 1)
+    }
+}
+
+test refuse_decreases_violation {
+    bad_rec(5, 2)
+}

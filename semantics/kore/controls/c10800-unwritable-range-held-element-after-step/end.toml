@@ -1,0 +1,58 @@
+# The end the native kore.k must give the control c10800-unwritable-range-held-element-after-step
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane HELDDV, owed miss (7) of the OWED-MISS LEDGER: KILLERS lane AB4's probe c10156, with the end
+# KILLERS lane AB5 re-derived (AB5-1). Control of rule [unwritable-dropped-items-residual].
+module = "C10800-UNWRITABLE-RANGE-HELD-ELEMENT-AFTER-STEP"
+argument = '''
+The text: native/controls/c6282-k224c-range-held-element's, with a constructor go of S (its one-value
+sentence, its apartness from every r-term, and S's no-junk sentence listing it beside r, all written)
+and one rewrite axiom go => R, R = r(rg(el(k(D)), 1, 0)), D = \dv{SortN{}}("x"), rg hooked LIST.range
+and el LIST.element. No symbol is hooked LIST.unit or LIST.concat. The start is go.
+D. N carries hook{}("INT.Int"), and "x" decodes to no literal of Int, so no literal sentence of
+kk:t405-hook-attribute [ruling.kore] speaks of D ("A \dv of S whose decoded string is no literal of
+Int has none of these sentences"), and no other sentence of the text names it. So D denotes any
+subset of Int's carrier: empty in some model, one element in some, two in some.
+R's value. A symbol's interpretation is extended to sets pointwise (kk:t30-hooks-strict). At each
+element d of D, k(d) is one element, el(k(d)) the one-item list, and rg of it at 1 and 0 the empty
+list (kk:t356-list-off-range [ruling.kore] (1)): the same element whatever d is. So R denotes the one
+element r(.List) wherever D is non-empty, however many elements D has, and nothing where D is empty.
+R denotes at most one element in every model.
+The step. The one rewrite axiom's left side is go, and go is one element apart from every r-term, so
+no rule applies at any element R denotes; R's elements are final (kk:t06-final-configuration). The
+axiom enters with \ceil of its right side (kk:t02-step-successors [ruling.kore] (3), the result
+restriction): where D is non-empty go's one successor is r(.List) (the closure admits none other);
+where D is empty the instance asks nothing and go has no successor by it.
+Whether go is final where D is empty is kk:t03-applied-rule-blocks's point: App_go is go under
+applied-blocks, and go /\ \ceil(R) under undefined-rhs-does-not-block (t03 [ruling.kore], "App' at
+any written rule"; t06 [ruling.kore]: final is no element of any rule's App).
+- Default, applied-blocks (KDEFAULTS, parameter rule-blocks-with-undefined-result): go is no final
+  configuration and has no successor where D is empty. Fin is R's denotation in every model: finals
+  [R], the definedness condition carried by the pattern itself (../SCHEMA.md 2.3, finals; as at
+  c742's unnamed-or-none block and c6282's start).
+- Under undefined-rhs-does-not-block: where D is empty the rule fails at go, and go is final. Fin is
+  R's denotation, together with go under \not(\ceil(rg(..))), the complementary condition: c742's
+  joint block's shape (measured by lane HELDDV on a scratch reading document: kore.k answers those
+  two finals there).
+The two readings give different finals in a model where D is empty, so the strict end is open on t03.
+No more decided end. unwritable(SortL{}, kk:t356-list-off-range (1)) is false: it claims a value in
+Fin of every model, and where D is empty Fin is empty (OBLIGATIONS.md T3; c6282's argument). No
+constructor term denotes R's element where it has one: L's signature holds no unit symbol, so the
+empty list has no term of the text's symbols but an application of rg (or el and rg) as here. So
+the representative ruling (KILLERS D5: a residual is not the owed end where a constructor
+representative exists) does not move the end off R, and R as written is the end. kore.k at c6282, the
+zero-step start R, answers finals [R].
+What this control tells. Before lane HELDDV kore.k answered unsupported:unstated-fact (K224C's items test,
+[k224c-unwritable-items-hold]: the unwritable range holds an item lacking D's fact). Rule
+[unwritable-dropped-items-residual] reads that the range keeps none of the list's items, so the
+application is none or one element in every model, a residual of unknown definedness, which the step
+reads under applied-blocks as the successor it is: finals [R].
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = ['''Lblr{}(Lblrg{}(Lblel{}(Lblk{}(\dv{SortN{}}("x"))), \dv{SortN{}}("1"), \dv{SortN{}}("0")))''']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

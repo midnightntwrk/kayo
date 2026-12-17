@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12930-pow-negative-base-half (lane NUMERIC2; blind
+# round 3, B3N-F01, probe f02; the ruling HOSTCLAIM, amended). Kills MUTATIONS
+# pow-integer-exponent-asked-of-host. Written by hand; no kore-k.toml: the gate reads this file.
+module = "P"
+argument = '''
+The text. Sorts F, N, B and S declared with hook{}("FLOAT.Float"), ("INT.Int"), ("BOOL.Bool") and
+("STRING.String"); among the hooked symbols pow at (F, F) : F with hook{}("FLOAT.pow"), function and not
+total, as K's text declares ^Float (domains.md:1563); no axiom. The start is pow(-4.0, 0.5), each
+operand a \dv of F. Every character of the text and the start is ASCII, so no literal holds a code
+point at or above U+0080 and kk:t492-raw-non-ascii-literal refuses nothing here; the text is valid.
+The operands are data of binary64 (kk:t90-float-literal-forms (2)): -4.0, a negative number, and 0.5,
+1 * 2^-1, a number that is no integer.
+The value. kk:t535-float-pow-exact (settled) states ^Float's value at positive operands only (its (5)),
+and kk:t826-float-pow-negative-base (settled) at a negative base and a positive integer exponent only
+(its subject and (2): the product of g factors). At a negative base and the exponent 1/2 neither entry
+states a value, and no other entry rules the point: the real power (-4)^(1/2) is no real number, and
+the sense e^(g ln f) is defined at a positive base only (t826 (2)). So the value of the application is
+a point no entry rules: the ticket unsupported:float-point-unread, which claims nothing of the value.
+docs/FLOAT-CONTRACT.md section 3.7 makes the host's FLOAT.pow Symbolic there (negative x with
+non-integer y), so no host value stands in either.
+Before NUMERIC2 the domain test asked the host floorFloat(0.5) ==Float 0.5, which section 3.3 leaves
+Symbolic, and the run answered refused(kk:t492-raw-non-ascii-literal), false in every model of the
+text.
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

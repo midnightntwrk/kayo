@@ -1,0 +1,20 @@
+// 28 (Refusal): Calling a declared `extern hook` without listing it in the machine's `[Hooks]` header must be refused.
+extern hook Crypto {
+    fn hash(x: U64) -> U64;
+}
+
+machine SneakyHasher {
+    tapes {
+        done: Bool,
+        digest: U64,
+    }
+
+    rule compute {
+        done: false => true,
+        digest: _ => Crypto::hash(7),
+    }
+}
+
+test refuse_undeclared_hook with { Crypto::hash(7) => 4242 } {
+    SneakyHasher::run({ done: false, digest: 0 }).last.tapes
+}

@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10963-retryprem-nested-premise-unsatisfiable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): the CONJREAD pre-land review's probe q16. Judged Inside
+# (kayo kore boundary), so the end is owed.
+module = "C10963-RETRYPREM-NESTED-PREMISE-UNSATISFIABLE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. Two sentences state f: s1, \implies(\in(X0, a), \and(\equals(f(X0), b), \implies(\in(X0, b),
+\equals(f(b), c)))), and s2, \implies(\top, \equals(f(b), a)).
+s1, by the ruling CONJREAD (an \implies conjunct accepted: E1 stated under P, E2 under
+\and(P, Q)): f(X0) = b under \in(X0, a), and f(b) = c under \and(\in(X0, a), \in(X0, b)). The first
+holds its premise exactly at X0 = a's element (kk:t746-definedness-equality-membership (1)), so it
+states f(a) = b and nothing at b. The second's premise is empty at every valuation (a and b apart,
+each one element), so it states nothing (introduction-to-matching-logic.tex:680, 732-736;
+kk:t750-element-variable (3)).
+s2 is f's equation axiom at b in kk:t12-eq-priority-owise's written form, of the number 50, with no
+numbered sibling (s1's parts are equalities: CONJREAD), so it states f(b) = a (kk:t11-eq-applies).
+So f(b) denotes a's element in every model; a model exists (f(a) = b, f(b) = a, f(c) = c). The
+representative is the constructor term a (kk:t06-final-configuration). The end is {a}. A no model
+would mean the inner premise \in(X0, b) was dropped (f(b) = c beside f(b) = a).
+Before RETRYPREM kore.k answered unsupported:unbound-var: X0 was read unvalued, and the retry only
+proves a premise true, never false.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

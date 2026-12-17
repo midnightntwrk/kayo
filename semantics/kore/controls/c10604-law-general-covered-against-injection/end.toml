@@ -1,0 +1,74 @@
+# The end the native kore.k must give the control c10604-law-general-covered-against-injection (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the PRE-OVLLAW review's probe f6-c10604-as-argued, which puts comm{}() on
+# the general member as this control's argument always meant); it has no catalogue entry.
+module = "C10604-LAW-GENERAL-COVERED-AGAINST-INJECTION"
+argument = '''
+The text: sorts Int, Exp and Top, Int below Exp (the subsort axiom: inj{Int,Exp} of each element of Int is
+one element; inj carries sortInjection{}() and injective{}()). a and b of Int, c of Exp: constants carrying
+constructor{}() and functional{}(), each one element by a written sentence. g at (Exp, Exp) and p at
+(Int, Int), both of result Exp, carrying constructor{}() and functional{}(), each one element at every
+argument by a written sentence; g also carries comm{}(), p no attribute of a law. The overload axiom
+g(inj(K0), inj(K1)) = p(K0, K1) with symbol-overload{}(g(), p()). The harness top : Exp -> Top and fin of
+Top, both carrying constructor{}() and functional{}(), top's one way and top apart from fin written. One
+rewrite axiom r = top(inj{Int,Exp}(X)) => fin. The start is top(g(inj(a()), inj(a()))).
+The point. The overload axiom at K0 = K1 = a makes the start's g-term p(a, a)'s element, and p(a, a) has one
+element by its written sentence. So, by top's written one way, r applies at the start exactly where
+p(a, a)'s element is some inj{Int,Exp}(x)'s (kk:t02-step-successors (1), (2)). No written sentence relates
+p's terms to the injection's. kk:t401-inj-ctor-distinct (1) leaves overloaded productions out, and no
+reading of kk:t396-ctor-attribute-alone states a member's no confusion (rule [t396-members-left-out]). So
+the pair is kk:t407-overload-uncovered's point. The family is closed under meets (its argument sorts meet at
+(Int, Int), where p stands), and the default pick is overload-equal.
+The ruling. The ruling OVLCLEAN (2026-12-14), in the scope the PRE-OVLLAW review gave it (2026-12-14): t407's overload-equal statements are withheld at every member that is a law cell or more
+specific than one.
+  - g : Exp, Exp -> Exp carries comm{}() at S, S -> S, so kk:t406-ctor-algebraic-attribute [ruling.kore]
+    (5) adds g(K1, K2) = g(K2, K1), and g is a law cell (rule 5's pattern (c)).
+  - p is more specific than g: the overload axiom carries g's law down to p's terms, p(x, y) =
+    g(inj(x), inj(y)) = g(inj(y), inj(x)) = p(y, x) in every model. So the injectivity overload-equal would
+    state of p is false wherever x and y differ, and its no-confusion statements are about terms the
+    text's own law equates. They are withheld at p.
+  - Nothing is stated of p(a, a) against the injection.
+Two models of the default theory.
+  - (A) The family's term model modulo the law (p(x, y) and p(y, x) one element, g likewise, g at injected
+    integers being p's elements), no p-term or g-term an injected integer. Every written sentence holds; r
+    does not apply, and the start is final (kk:t06-final-configuration).
+  - (B) The same, but with p(a, a), g(inj(a), inj(a)) and inj(a) one element. Every written sentence holds.
+    So do the law (p(a, a) and g(inj(a), inj(a)) are their own mirrors), t396's default no junk, which counts
+    members among the generators, and kk:t710-ctor-terms-finite's generated. r applies, and the start steps
+    to fin, final: the written sentence keeps it apart from top's terms, so r's left side does not meet it.
+So the finals vary across models: kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, the conditioned
+list (../SCHEMA.md 2.3, W1 and W2), written with the start as given: the start cut by r's left side, and
+fin under the start meeting it.
+The strict end.
+  - Under t407's overload-equal-covered-only and as-written nothing is stated of the pair either, and the
+    end is the same list.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at any
+    argument. But the written overload axiom makes g(inj(a), inj(a)) and p(a, a) one element, and each has
+    one by its written sentence. So there is no model.
+  - So the strict end is open on t197 and t407.
+  - fin carries constructor{}() and functional{}() and no written one-value sentence. Under
+    kk:t400-ctor-functional's at-least-one and kk:t397-functional-attribute-alone's stated-laws-only
+    together, fin may denote two elements that one model reaches alone and another both of. So the strict
+    end is open on t397 and t400 too (as at controls/c10600-law-member-itself-against-injection), and the
+    default end is under their defaults.
+What kore.k answers. unsupported:overload-uncovered, a ticket. injOvlApart reads the start's head g:
+  - ovlLeaf(g) fails, since p's argument sorts lie below g's (ovlLeafAll), and since lane OVLLAW also at
+    the family's law test (ovlFamLaw);
+  - the clean disjunct fails at ovlAllClean's law conjunct;
+  - ovlInjUnclean answers the ticket.
+With the clean test's law conjunct dropped (ovlLeaf(g) fails at ovlLeafAll either way), injOvlApart would
+read the start's g-term apart from the injection through its clean disjunct and answer the finals {top(g(inj(a()), inj(a())))}, a value model (B)
+refutes. That is argued, not measured at this text: the OVLCLEAN review's spec copy kC (ovlFamClean true)
+was measured on this control's earlier text, which put comm{}() on p, and no row of MUTATIONS.toml makes
+that edit.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = [
+  '''\and{SortTop{}}(top{}(g{}(inj{SortInt{}, SortExp{}}(a{}()), inj{SortInt{}, SortExp{}}(a{}()))), \not{SortTop{}}(\exists{SortTop{}}(X:SortInt{}, top{}(inj{SortInt{}, SortExp{}}(X:SortInt{})))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(g{}(inj{SortInt{}, SortExp{}}(a{}()), inj{SortInt{}, SortExp{}}(a{}()))), \exists{SortTop{}}(X:SortInt{}, top{}(inj{SortInt{}, SortExp{}}(X:SortInt{}))))))''',
+]
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

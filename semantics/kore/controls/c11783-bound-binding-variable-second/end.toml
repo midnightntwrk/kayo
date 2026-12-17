@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c11783-bound-binding-variable-second (lane EQORD
+# round 2, ledger (37): section 8's fnBoundRen read an equation's binding premise only as \in(Xi, Vi),
+# the argument variable first): c8030-ctlland-t244-step-bound-dropped's text, copied whole, with f's
+# premise conjunct written \in(VarX, X0) for \in(X0, VarX), nothing else changed. No kore-k.toml: the
+# gate reads this file. Its twin is c8030 (FLOW.toml, relation reorder, same_kind). Killer of
+# MUTATIONS bound-binding-written-order.
+module = "T244-STEP-BOUND-DROPPED"
+argument = '''
+EQORD round 2. This text differs from c8030's in one operand order: f's equation has the premise
+conjunct \in{N, R}(VarX, X0) where c8030 writes \in{N, R}(X0, VarX). \in{S1, S2}(P, Q) denotes the
+carrier of S2 where [P] and [Q] share an element and the empty set elsewhere, \ceil{S1, S2}(\and{S1}(P,
+Q)) (kk:t746-definedness-equality-membership [ruling] (1)), and \and is commutative, so the two
+premises denote one set at every valuation and the two equation axioms hold in the same models; the
+equation's head f(X0) and its right side are as written in both. The premise of an equation is no
+equation axiom's conclusion, where alone the ruling of 2026-12-14 (corrected the same day) makes
+operand order positional; elsewhere it is a same-theory relation. Every other sentence is c8030's, so
+the texts have the same models and c8030's argument gives this text the same ends. Before EQORD round
+2 kore.k answered unsupported:unstated-fact here (138,635 polls at main cf9b0f35): the mirrored binding was
+a binding of another shape (fnBoundRen's [owise]), so kk:t244-eq-many-valued-no-functional's bound
+was not read.
+c8030-ctlland-t244-step-bound-dropped's argument follows.
+The membership premise binds VarX to X0 with no further constraint. The equation states equality of f(n) and g(n) for each integer n by kk:t11-eq-applies (1) and kk:t244-eq-many-valued-no-functional reasons (2)-(3).
+The function attribute bounds f(0) by one element (t244 (5)), so g(0) has at most one element too.
+The total attribute on g without function supplies at least one under kk:t464-total-attribute-alone reason (5), reading at-least-one. The macro mark excludes g from the constructor test of kk:t400-ctor-functional [ruling.kore] (3). There is no macro rule or independent functional sentence for g.
+Thus the rule gives exactly done(g(0)) by kk:t02-step-successors [ruling.kore] (2)-(3). The written one-value and apartness facts make this a singleton disjoint from go and final by kk:t06-final-configuration reason (1).
+Under states-nothing, g may be everywhere empty and the successor need not exist. Then kk:t03-applied-rule-blocks reasons (1)-(4) distinguish no final under applied-blocks from go itself under undefined-rhs-does-not-block.
+'''
+
+[[end]]
+open = ["kk:t464-total-attribute-alone", "kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lbldone{}(Lblg{}(\dv{SortN{}}("0")))']
+defaults = { total-attribute-meaning = "at-least-one" }

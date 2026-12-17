@@ -1,0 +1,50 @@
+# The end the native kore.k must give the control c10883-function-constructor-symbol-against-constructor
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FNLHS; the FNLHS pre-land review's probe p34, finding F1): a
+# symbol carrying function{}() and constructor{}() both, met against a constructor at a match.
+module = "C10883-FUNCTION-CONSTRUCTOR-SYMBOL-AGAINST-CONSTRUCTOR"
+argument = '''
+The text: sorts S and T; a constant c of S with constructor{}() and functional{}(); a constant b of S
+with function{}() and constructor{}(), no equation, and a written sentence stating that it denotes one
+element; T's constructors st over S (constructor{}(), functional{}(), injective{}()) and done (its one
+value written), done apart from every st-term (written); the rewrite axiom st(c) => done, whose left
+side writes no function symbol. S has no sort hook, no domain value and no sort below it. The start is
+st(b).
+The values. c is one element (functional{}(), kk:t397-functional-attribute-alone's decided default;
+kk:t400-ctor-functional). b is one element by its written sentence (no equation gives it a value:
+kk:t13-fn-no-equation's decided default rest).
+b against c. kk:t396-ctor-attribute-alone keys every clause on the productions without the function
+attribute (the rulings of 2026-12-15 on the FNLHS review's F1 and on this control): it states no
+apartness and no one-way fact of b, which carries function{}(), and b is no generator of S's no junk
+(t396 (14), as for a function overload member). No written sentence parts b from c, or equates them.
+The step at st(b). The left side st(c) denotes st at c's element (kk:t02-step-successors [ruling.kore]
+(1)-(3)). Where b is c, st(b) is that element, the axiom applies, and the one successor is done, final
+(done apart from every st-term, kk:t06-final-configuration). Where b is not c, st is one way
+(constructor{}() under t396's decided default, st carrying no function{}(); injective{}() too), so st(b)
+is not in the left side, no axiom applies, and st(b) is final.
+Which holds is t396's point, at its no junk (reason (14), "The readings part on it"):
+  - constructors-unless-equated (the registry's decided default, parameter constructor-attribute-meaning)
+    and constructors-for-sort state S's no junk with c its only generator: no symbol of result S but c
+    and b, b carrying function{}(), and no injection into S and no domain value. So S has c's element
+    alone, b's one element is it, and the end is {done} in every model of the theory (one exists:
+    S = {c}, b = c, T the st-term and done).
+  - stated-laws-only and no-confusion state no no junk: the model S = {c}, b = c and the model
+    S = {c, x}, b = x both satisfy every sentence, and the end is kk:t423-unstated-fact-conditional-end
+    (5)'s conditioned list (st(b) cut by st(c), done under the predicate that st(b) meets st(c)).
+So the strict end is open on kk:t396-ctor-attribute-alone, and the default end, under its decided
+default constructors-unless-equated, is {done}.
+kore.k answers the conditioned list, true in every model but less decided than {done}: kore.k reads
+t396's no junk at no match (kore-theory.k section 3, "No junk is read by no rule that gives an end"),
+so it does not equate b with S's only generator. An owed miss, waived in FLOW.toml as N3 (owed-miss
+ledger (21)).
+What this control kills: t396-function-constructor-facts-taken, which reads t396's facts at b as at any
+symbol carrying constructor{}(): b apart from c, so st(b) final and the answer {st(b)}, false in every
+model under the default (b is c) and in the model b = c under the other readings.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

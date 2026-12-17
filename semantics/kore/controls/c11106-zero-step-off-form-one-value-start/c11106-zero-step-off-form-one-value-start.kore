@@ -1,0 +1,15 @@
+[]
+module C11106-ZERO-STEP-OFF-FORM-ONE-VALUE-START
+  sort SortA{} []
+  sort SortB{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  // a is a function symbol
+  symbol Lbla{}() : SortA{} [function{}()]
+  symbol Lblb{}() : SortB{} []
+  // a's written one-value sentence: a() denotes exactly one element
+  axiom{R} \exists{R} (Val:SortA{}, \equals{SortA{}, R} (Val:SortA{}, Lbla{}())) []
+  // no sentence carries subsort{SortA{}, SortB{}}()
+  // b's written one-value sentence: b() denotes exactly one element
+  axiom{R} \exists{R} (Val:SortB{}, \equals{SortB{}, R} (Val:SortB{}, Lblb{}())) []
+  axiom{R} \equals{SortB{}, R} (inj{SortA{}, SortB{}}(Lbla{}()), Lblb{}()) []
+endmodule []

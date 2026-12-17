@@ -1,0 +1,26 @@
+[package]
+name = "kayo-symbolic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Native symbolic KORE execution, matching, simplification, Z3 SMT integration, and confluence engine"
+
+[features]
+default = []
+wasm-hooks = ["kayo-hooks/wasm-hooks"]
+
+[dependencies]
+blake3 = { workspace = true }
+kayo-bundle = { workspace = true }
+kayo-hooks = { workspace = true }
+kayo-kore = { workspace = true }
+num-bigint = { workspace = true }
+num-traits = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

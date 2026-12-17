@@ -1,0 +1,29 @@
+# The end kore.k must give the control c9540-equation-concrete-smt-lemma-taken (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A real shape whose attributes decide nothing but whose equation decides the end: KEVM's chop, the sole
+defining equation of a total function carrying concrete{}() and smt-lemma{}() (KEVM 5dd05ea,
+ETHEREUM-SIMULATION#11543, word.md; the one equation of KEVM with both keys). Cut to that equation, the
+modInt hook it calls and the functional sentence kompile writes of chop; Source and Location dropped.
+The text: Int with hook{}("INT.Int"); modInt with hook{}("INT.emod"); chop : Int -> Int declared
+function, functional and total; chop's one-value sentence; the equation e, chop(X0) = I modInt 2^256
+where X0 is in I, carrying concrete{}() and smt-lemma{}(). No rewrite axiom. The start is
+chop(2^256 + 5), ground.
+The keys. kk:t12-eq-priority-owise [ruling.kore] (settled; the form is the key, ruled 2026-11-25) decides the
+equation case: an axiom \implies{R}(P, \equals{S,R}(f(T1, .., Tn), Q)) with no simplification
+attribute is an equation axiom of f and enters the theory whatever its other attributes (2026-12-14). smt-lemma is an author's mark for a solver: "the equation is an axiom of the theory with or without
+the mark" (2026-12-10, DECISIONS.md "Metadata attributes state no fact"). concrete and symbolic are no attributes t12's form names, so they leave such an axiom an equation of its function. So e is an equation of chop as
+written.
+The value. e's premise binds I to the start's argument, so e applies (kk:t11-eq-applies): chop(2^256 + 5)
+is (2^256 + 5) modInt 2^256, which INT.emod states to be 5 (kk:t405-hook-attribute [ruling.kore] (2),
+(3); kk:t31-int-division), one element, agreeing with chop's one-value sentence. No rewrite axiom
+stands at Int, so the start's one element is final (kk:t06-final-configuration). The end: {5}.
+What this control tells. A reader that kept the equation out of the theory for either key (a solver
+lemma read as no sentence, or concrete read as a simplification's matching control) leaves chop with
+no equation, and the end names no 5: chop's value is then an unnamed Int (kk:t14-total-no-equation).
+'''
+
+[[end]]
+finals = ['\dv{SortInt{}}("5")']

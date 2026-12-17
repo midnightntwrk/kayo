@@ -1,0 +1,71 @@
+# The end the native kore.k must give the control c132-kd400-t493-injective-unselected (README.md,
+# "Controls", "A control's default-mode end"; KD-T400, the ruling (A) of 2026-11-27; t493's
+# default since KCore's rel44b, 2026-11-29): the module whose theory is read, the ends, and the
+# argument for them from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C132-KD400-T493-INJECTIVE-UNSELECTED"
+argument = '''
+The text: c114's, with k also carrying anywhere{}(). One sort S; constants a and b, each denoting
+exactly one element (their one-value axioms); k of S to S carrying injective{}() and anywhere{}(),
+with no constructor{}(), no functional{}() and no sentence of its value or its injectivity; the
+apart axiom \not(\and(a, k(K0))); and the rewrite axiom a => k(b).
+The point. The step from a to k(b) needs k(b) to denote one element (the result restriction,
+kk:t02-step-successors [ruling.kore] (3)). b is one element. kk:t400-ctor-functional's reader's
+test ([ruling.kore] (3)) leaves k out, its attributes holding anywhere{}(), so t400's default
+one-value states nothing of k; k carries no functional{}(), so kk:t397-functional-attribute-alone's
+point is not met. Whether k(b) is one element is whether injective{}() on k states it:
+kk:t493-injective-attribute-alone's open point (k carries anywhere{}(), so the entry's readings
+reach it, its reason (9)).
+The readings. Under unique-output the attribute states "the functional pattern for the symbol
+(introduction-to-matching-logic.tex:960-964), and no injectivity": k(b) is one element, a steps to
+k(b), and k(b) has no successor (the one rule's left side a and k(b) are apart by the written axiom,
+kk:t06-final-configuration), so the end is the finals k(b). Under attribute-only, injectivity-axiom
+and injectivity-unless-equated (the registry's default, parameter injective-attribute-meaning,
+KCore's rel44b) the attribute states no value count of k ("this reading states no value count";
+injectivity-axiom states the no confusion alone, attribute-only nothing), and no sentence states
+one: k(b) is one element in some models and in others none (carrier {0, 1}, a = {0}, b = {1}, k(1)
+= {1} or k(1) = {}, each satisfying every written sentence, k's injectivity included, since a
+relation that gives two different elements disjoint sets is one way). Where k(b) is one element a
+steps to it and the end is the finals k(b); where it is none, the step's right side denotes no
+element and a has no successor, so the end is the finals a. The ends differ by models, and no
+reading of another entry the text reaches decides between them. That is the unstated fact's case:
+kk:t423-unstated-fact-conditional-end rules a conditioned finals list there, which no executor
+emits before its normal form is ruled (../SCHEMA.md 2.3), and the interim answer is
+unsupported("unsupported:unstated-fact").
+So t493's point bears, and the strict end is open on it. Until L3-COND the default-mode end was
+that interim ticket. The mutation t493-unique-output-taken gives k its one value and the finals
+k(b), which is not the default end below.
+The default-mode end by meaning (L3-COND, owner rulings via the reviewer, 2026-12-01: a ticket is never
+an end). Under injectivity-unless-equated, the registry's default, the attribute states k's no
+confusion with itself (no sentence equates k's terms) and no value count, so k(b) may also be two
+elements: injectivity speaks of applications at different arguments and bounds no one application.
+The three cases:
+- k(b) empty: the rule's right side has no value, and kk:t03-applied-rule-blocks's point bears:
+  under applied-blocks a has no successor and is not final, the finals []; under
+  undefined-rhs-does-not-block a is final, [a] (the finals a above).
+- k(b) one element: a steps to it, final, [k(b)].
+- k(b) two elements: two models alike in every symbol's interpretation, carrier {0, 1, 2}, a = {0},
+  b = {1}, k(1) = {1, 2} and k(x) = {} elsewhere, in one 0 stepping to 1 alone and in the other to
+  2 alone, each satisfy every sentence under the default (the one-value axioms of a and b, the apart
+  axiom, k one way, the rewrite axiom and the closure), and their finals {1} and {2} differ while
+  every pattern without \next, \rewrites or \mu denotes one set in both:
+  kk:t423-unstated-fact-conditional-end (7)'s pair.
+So under each reading of t03 the two-element models give two finals no list tells apart, and no
+reading's models fix one list; kk:t400-ctor-functional's at-least-one (a and b are in its test,
+k is not) only widens the models, which keep the pair. By t423 (7) the text under t493's default
+determines no finals list: the default-mode end is undetermined (../SCHEMA.md 2.3), the shape of
+c44-h1-bool-not-literal. kore.k answers that end (rule t423-held-app-undetermined, section 5a': a
+held application no sentence bounds, t423 (7)'s pair built from a model with k(b) two new elements;
+UNSTATED2). (Before UNSTATED2 it answered the missing fact's ticket unsupported:unstated-fact, under a
+FLOW.toml expectation waiver.)
+c114's k, which carries injective{}() alone, is a symbol t400's test selects: there t400's default
+gives k(b) its one value under every reading of t493, so this text, not c114's, tells unique-output
+from the others.
+'''
+
+[[end]]
+open = "kk:t493-injective-attribute-alone"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

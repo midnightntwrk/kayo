@@ -1,0 +1,20 @@
+// 96 (Refusal): The first nonterminal block's AST type must match the grammar header type.
+enum Prog {
+    Done,
+}
+
+enum Other {
+    Unit,
+}
+
+grammar BadStart -> Prog {
+    token Ok : Str = "ok";
+
+    Start -> Other {
+        "ok" => Other::Unit;
+    }
+}
+
+test refuse_grammar_start_type_mismatch {
+    0
+}

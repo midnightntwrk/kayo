@@ -1,0 +1,37 @@
+# The end the native kore.k must give this control (lane REP9, PRE-REP-01 of r16/pre-rep; rules
+# [written-values-order-free], [written-values-first-class-valued], [written-value-over-stop]; the
+# ruling on PRE-REP-01, "the meet: a value stands over a stop", and of 2026-12-14, "sentence order is
+# a same-theory relation"). c9856 and c9857 hold one set of sentences in two orders; FLOW.toml pairs
+# them (same_kind). The review's probes t2-4 (c9856's order) and t2-4r (c9857's).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants a and b and the unary s carrying constructor{}() and functional{}();
+sixteen unary h0 to h15 and the binary c carrying functional{}() alone; sixteen axioms
+\equals(c(X, Y), h_i(X)) and one \equals(c(X, Y), c(s(X), b)); no rewrite axiom. The start is
+c(a, a). c9856 writes the sixteen terminating equations first, c9857 the growing one first.
+One theory. A text's theory is its set of sentences (2026-12-14), so the two texts have one set
+of models and one end.
+The end. c, h_i, a and s are functional, so every term here denotes one element
+(kk:t397-functional-attribute-alone). By the axioms, c(a, a) denotes one element with h_i(a) for
+every i, and with c(s(a), b). No rewrite axiom applies, so the start is final
+(kk:t02-step-successors, kk:t06-final-configuration). The text has models: S the terms built from
+a, b and s (a, b and s free, as constructors-unless-equated states, kk:t396-ctor-attribute-alone),
+c(x, y) and every h_i(x) the element a.
+Its spelling. Each axiom is held as c's equation toward its right side (variable cover: the right
+side's variables are among the left side's; the ruling (i) of 2026-12-14). In the canonical order
+on held right sides (the ruling on PRE-REP-01: cover, then built only from constructors, then
+fewer nodes) the sixteen h_i(X) form one class of two nodes, before c(s(X), b) of four. That class
+is judged whole: each h_i(a) is a value, no two are read apart (no fact sets an h_i(a) apart), and
+the sixteen tie under the representative's criteria (none built only from constructors, two nodes
+each), so the term as written stays (the criterion 3). The walk ends at that class, and the growing
+equation is not judged. So the end is {c(a, a)} in both orders, within the poll bound.
+Before. Every held equation was judged at every frame of the bounded search, and a stop stood over a
+value: c9856's order ran to the poll bound (PollLimit at 2,007,000), c9857's answered the cut's
+ticket unsupported:search-bound (r16/pre-rep, PRE-REP-01). Main c2a64fb, which takes the first written
+equation that applies, answers {h0(a)} for c9856's order, the same element spelled by sentence
+order.
+'''
+
+[[end]]
+finals = ['c{}(a{}(), a{}())']

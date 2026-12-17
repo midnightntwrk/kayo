@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12702-noconfusion-written-twice-in-or (lane THEORY3,
+# invariance triage r18 family D1, probe h05; the rulings NORMREAD-IDEM and FORM-BEFORE-IDEM of
+# 2026-12-15). Paired with c12700 in FLOW.toml (relation duplicate, same_kind). Kills MUTATIONS
+# normread-one-operand-or-kept. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text: c12700-onevalue-written-once's, with c's no-confusion sentence
+\implies(\and(c(X0), c(Y0)), c(\and(X0, Y0))) written as the \or of two copies of itself. \or{S}(P, P)
+denotes [P] at every valuation (kk:t745-propositional-connectives-quantifiers (2), (3)(a)), so the two
+texts state one theory. The sentence is no erratum of kk:t100-ctor-unit (4) (its written form is no
+form that entry names), no equation axiom and no rewrite axiom, so by FORM-BEFORE-IDEM it is read by
+its plain meaning: c is injective. c12700's argument then applies word for word: go steps to
+c(plus(1, 2)), c(3)'s element, final (kk:t06-final-configuration). The end is {c(3)} in every model.
+Before THEORY3 kore.k answered c(plus(1, 2)) unevaluated.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("3"))']

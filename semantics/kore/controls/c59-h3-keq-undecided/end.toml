@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c59-h3-keq-undecided (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C59-H3-KEQ-UNDECIDED"
+argument = '''
+The text: c58-h3-keq-ctors-apart's, with a constant e at KItem in b's place and no apart axiom of a
+and e: sorts K and KItem, named SortK{} and SortKItem{}; a sort B declared with hook{}("BOOL.Bool");
+go, dotk, c at (B), kseq at (KItem, K) : K, a and e at KItem; eqk declared with hook{}("KEQUAL.eq")
+at (K, K) : B; the one-value axioms of go, dotk, a, e and every c- and kseq-term;
+\not(\and(go, c(X0))); kseq's one-way axiom; and the rewrite axiom
+go => c(eqk(kseq(a, dotk), kseq(e, dotk))). No symbol carries an attribute but eqk. No name is read
+but the argument sorts' SortK{} (kk:t405-hook-attribute [ruling.kore] (2)).
+The signature passes t405 [ruling.kore] (2)'s test as c56-h3-keq-true's does, with
+kk:t32-keq-ite's value: true where the arguments denote one element, false where they denote
+different ones.
+The arguments. kseq(a, dotk) and kseq(e, dotk) each denote one element. Whether they are the same
+element rests on whether a and e are, and no sentence says: a and e are written differently, which
+states nothing (t32 reason (2): ==K receives the elements, not the way they are written), and no
+apart or equality axiom names them. So in some models of the theory eqk of them is true and in others
+false: the value is the missing apart fact's, and the end would carry it as a condition,
+kk:t423-unstated-fact-conditional-end's kind, whose conditioned end no executor carries until the
+normal form of a conditioned pattern is ruled (../SCHEMA.md 2.3, "The patterns"). Neither a nor e
+carries constructor{}(), so kk:t396-ctor-attribute-alone's point is not met (README.md, "The step",
+Matching).
+Until L3-COND the end was unsupported("unsupported:unstated-fact"), the interim answer where an apart
+fact is missing; a false here would read the two spellings as two elements, which K's text does not
+state.
+The end by meaning (L3-COND, owner rulings via the reviewer, 2026-12-01: a ticket is never an end).
+Under kk:t400-ctor-functional's default one-value (its test selects go, c, kseq, dotk, a and e) the
+theory is fixed, and whether a and e are one element is a fact it does not decide:
+kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, whose end (5) is one conditioned list, the
+condition that fact written as a pattern of the text's symbols. kseq's one-way axiom makes
+kseq(a, dotk) and kseq(e, dotk) one element exactly where a and e are, so eqk's value is true where
+a and e share an element and false where they do not (t32). In both cases the result is one
+element, go steps to it (c's one-value axiom), and it is final (apart from go). So the end is c(true)
+under \ceil of the meet of a and e, and c(false) under its \not, each predicate at the end's sort
+(a and e being of KItem, \ceil{SortKItem{}, SortS{}}): in every model one of the two denotes
+the final and the other nothing. kk:t03-applied-rule-blocks does not bear: every right side has a
+value.
+t400's point bears (as at c14-t14-silent). Under at-least-one a may be two elements, a = {x, y} and
+e = {x}; then kseq(a, dotk) holds two elements, eqk of the pair holds true and false, and c of it
+both c(true) and c(false); two models alike in every symbol's interpretation, go stepping to c(true)
+alone in one and to c(false) alone in the other, satisfy every kept sentence, and their finals
+differ while every pattern without \next, \rewrites or \mu denotes one set in both: t423 (7)'s pair.
+So the strict end is open on kk:t400-ctor-functional, and its default gives the [default_end]
+below. Since UNSTG4 kore.k answers it (rules t423-meet-keq-ask and t423-meet-split); until then it
+answered unsupported:unstated-fact, under a FLOW.toml expectation waiver.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblc{}(\dv{SortB{}}("true")), \ceil{SortKItem{}, SortS{}}(\and{SortKItem{}}(Lbla{}(), Lble{}())))''',
+  '''\and{SortS{}}(Lblc{}(\dv{SortB{}}("false")), \not{SortS{}}(\ceil{SortKItem{}, SortS{}}(\and{SortKItem{}}(Lbla{}(), Lble{}()))))''',
+]

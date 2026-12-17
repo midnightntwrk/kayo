@@ -1,0 +1,59 @@
+# The end the native kore.k must give the control c10707-owedfix-closure-congruence-beside-nojunk
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Pre-land review of lane OWEDFIX (the ruling A1 on INSIDE403): the Inside killer of the
+# mutation owedfix-a1-unread-blocks-merged. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10707-OWEDFIX-CLOSURE-CONGRUENCE-BESIDE-NOJUNK"
+argument = '''
+The text: sorts A, B and T; a and b at () : A, done and c at () : T, each with constructor{}(),
+functional{}() and injective{}(); k at (A) : B with anywhere{}(), functional{}() and injective{}();
+m at (B) : T with anywhere{}() and functional{}(); neither k nor m carries constructor{}() or
+function{}(). The one-value axioms of a, b, done, c, every k-term and every m-term; the no-confusion
+axioms of a and b, of done and c, and of done and every m-term; the no-junk sentences of A (a, b),
+B (the k-terms) and T (done, c and the m-terms); the anywhere axioms
+\implies(\top, \equals(\and(k(a), \top), k(b))) and \implies(\top, \equals(\and(m(k(a)), \top), c)),
+each with anywhere{}(); the rewrite axiom m(k(b)) => done. The start is c. It is kompile's form of a
+K text with the anywhere rules k(a) => k(b) and m(k(a)) => c and the rule m(k(b)) => done
+(kk:t818-kore-anywhere-apart [ruling.kore] (1)'s shape, as at c10700).
+The theory. \implies(\top, Q) denotes what Q does at every valuation and \and(t, \top) what t does
+(introduction-to-matching-logic.tex:679-684, 731-735), so the two anywhere axioms state
+\equals(k(a), k(b)) and \equals(m(k(a)), c): in every model k(a) and k(b) are one set (tex:880-885),
+one element by k's one-value axiom, and m(k(a)) is c's element. A symbol's application to a set is
+the union of its applications at the set's elements (tex:704-715), so m(k(b)) is m(k(a)): m(k(b)) is
+c's element in every model. No sentence writes m(k(b)) equal to anything: the fact is the congruence
+alone. Neither k nor m carries function{}(), so neither axiom is an equation axiom of
+kk:t12-eq-priority-owise and neither has a number.
+The step. The start c is m(k(b))'s element, so the left side of m(k(b)) => done meets it, and the
+successor is done's element (kk:t02-step-successors [ruling.kore] (2), (3)). At done the left side
+does not meet: m(k(b)) is c's one element, and done and c are apart by the written no-confusion axiom
+(as are done and every m-term). So done is final (kk:t06-final-configuration), and the end is {done}.
+The readings. kk:t493-injective-attribute-alone's decided injectivity-unless-equated states nothing of
+k (rule 5's pattern (b): k heads both sides of one of its anywhere equations); m carries no
+injective{}() and is not keyed. Under the rival injectivity-axiom, k(a) = k(b) makes a and b share an
+element, which their written no-confusion denies: no model. So the strict end is open on t493, and
+the [default_end] is {done}. kk:t818-kore-anywhere-apart's readings do not part it: the apartness of
+done from c and from m(..) is written, and c and m(k(a)) are equated by the text. A model:
+A = {a, b}, B = {e}, k(a) = k(b) = e, T = {done, c}, m(e) = c, the transition c -> done.
+What it tells apart. The matcher leaves m(k(b)) against c unstated (m is no constructor, and no
+sentence writes the pair). forcedeq-written reads the two written equalities, and its closure is
+taken over the terms those hold and their subterms (k(a), k(b), a, b, m(k(a)), c); m(k(b)) is none of
+them, so no forced pair is recorded for it, with or without the A2. The ground congruence closure of
+section 5b ([t12-ctor-equation-closure-meets]) takes its universe from the equations and from L and
+T, so it holds m(k(b)), merges it with m(k(a)) by congruence, and with c. The written no-junk
+sentences of A, B and T, which no reader takes, meet the fact's set. With the A1 the merged verdict
+stands beside them and kore.k gives {done}; with the scan failing at an unread sentence (the mutation
+owedfix-a1-unread-blocks-merged, and kore.k before OWEDFIX) it answers unsupported:unstated-fact at this
+owed end (measured in the pre-land review: tip b7752c2 {done}, 165,165 polls; the mutant and the
+merge base 31f4d98 the ticket). Since lane NJGUARD (owed-miss ledger (17)) the closure's scan reads
+the no-junk sentences section 5b sets aside, and these three are, so the mutant answers {done} here
+too; its Inside killer is c10893-closure-congruence-beside-kept-nojunk, where B's no-junk sentence is
+not set aside.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

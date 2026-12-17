@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c10871-lhs-function-constant-same-term (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS; OWEDDIAG-4's probe f2): a function constant in a rewrite
+# axiom's left side, the start the left side itself.
+module = "C10871-LHS-FUNCTION-CONSTANT-SAME-TERM"
+argument = '''
+The text is c10870's: a, b and e function constants of S with no equation, each stated to denote one
+element; a apart from b and from e (written); S of at most two elements; st and done T's constructors;
+the rewrite axiom st(b) => done. The start is st(b), the left side as written.
+b is one element in every model (its written one-value sentence; kk:t13-fn-no-equation's decided
+default rest gives no other value), so st(b) is one element, and the left side st(b) denotes exactly
+that element (kk:t02-step-successors [ruling.kore] (1)-(3); the ruling FNLHS). The axiom applies
+and the one successor is done, which is apart from every st-term (written) and so final
+(kk:t06-final-configuration). The end is {done} in every model. No open point bears.
+How kore.k reads it: rule [t02-lhs-function-read] keeps st(b) as written (b read by its facts), and
+the matcher meets b against b, one term. Kills t02-lhs-function-unread (its ticket at this Inside
+text).
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

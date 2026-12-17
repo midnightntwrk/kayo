@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12828-hook-form-param-fn-writer-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15; the
+# text is the HOOKFORM review's probe w8, copied whole); it has no catalogue entry.
+module = "W8"
+argument = '''
+The text is native/controls/c12829-hook-form-param-fn-writer-twin's with w carrying hook{}(inert{}())
+beside function{}(); every other sentence and the start are the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). hook{}(inert{}()) is
+the head in another form: it names no hook and states nothing (ATTR-UNREAD), so w is a symbol of no
+hook, as at c12829, and the text states c12829's theory. The end is c12829's.
+Before lane HOOKFORM kore.k answered unsupported:coll-unwritten here: paramWriter took w for a writer
+by the head's name (measured by the HOOKFORM review, HF-02), against c12829's unwritable.
+What this control kills. Mutation hook-form-param-writer-by-name: paramWriter reads the hook by the
+head's name, and the mutant answers the ticket at an Inside text whose end is unwritable.
+'''
+
+[[end]]
+unwritable = { sort = "SortK{}", entry = "kk:t778-ffi-hooks-ffitype" }

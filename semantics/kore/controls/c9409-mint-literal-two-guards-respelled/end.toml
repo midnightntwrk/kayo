@@ -1,0 +1,28 @@
+module = "G"
+argument = '''
+K-DET, R14B-05 (with c9408). c9408's text, the second guard's literal written 003P8. The text
+(adapted from c8062): constructors go, m, n, c and d of S with their one-value, no-confusion and
+no-junk axioms; p of MInt{8} to Bool, total and functional with its functional axiom and no
+equation, so p(3p8) is true in some models and false in others. Rules: go => m; m guarded by p(3p8)
+= true => n and n guarded by the same guard => m, at the default priority; m => c and n => d at
+priority 200. Where p(3p8) is true, m and n step to each other alone (the guarded rules apply, so
+the priority-200 ones do not: kk:t02-step-successors, the numbers premise) and nothing the start
+reaches is final. Where it is false, go steps to m and m to c, which is final
+(kk:t06-final-configuration); n is never reached. So the finals are c under not p(3p8) = true
+(kk:t423-unstated-fact-conditional-end (5)). The two guards are one predicate (below), so where the
+first holds the second does too: no final stands under the first and not the second.
+The literals. "3p8" and "003P8" are MInt literals at SortM{SortEight}: an Int literal 3 (leading
+zeros read as intLit reads them, kk:t405-hook-attribute reason (11)), p in either case, the width 8
+(domains.md:2878-2891). SortEight's name writes no width, and the literals at it write 8
+(kk:t800-mint-kore-width (3a), (4): under every reading of its point). 3 is in range under both
+readings of kk:t427-mint-literal-width ((2): 0 <= 3 and 6 < 2^8), so both are the machine integer
+whose unsigned reading is 3, one element, under every reading.
+How the end is written. An end is compared as a set of elements, its printed form a function of the
+element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the element is
+decided). The element is decided, so the guard's literal, which the conditioned finals hold, is
+written in its one spelling, the unsigned reading, a lowercase p and the width: 3p8, in both texts
+of the pair.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblc{}(), \not{SortS{}}(\equals{SortB{}, SortS{}}(Lblp{}(\dv{SortM{SortEight{}}}("3p8")), \dv{SortB{}}("true"))))']

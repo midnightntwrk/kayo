@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c11106-zero-step-off-form-one-value-start (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, the ruling 1 on the zero-step reader): c4562's text with
+# a's one-value sentence written, so the start is one element by a written fact.
+module = "C11106-ZERO-STEP-OFF-FORM-ONE-VALUE-START"
+argument = '''
+The text: c4562-gateread2-t413-inj-no-basis's with one sentence added, a's one-value sentence: inj
+declared with sortInjection{}() alone; a of SortA with function{}(), b of SortB with no attribute; no
+subsort attribute anywhere; the one-value sentences of a and b; inj{A, B}(a()) = b(). No rewrite axiom
+stands. The start is a().
+The end. No rewrite axiom is written, so no state has a successor (kk:t02-step-successors
+[ruling.kore] (2), the closure with no disjunct), each state a() denotes is final
+(kk:t06-final-configuration), and the end is {a()} in every model: a() is one element (its written
+one-value sentence) and the start as written denotes exactly it. The theory has a model: a() one
+element e, b() one element f, and inj{A, B} giving e the set {f} (kk:t413-inj-no-subsort-pair [ruling]
+(2): a relation the text constrains by its written sentences alone). The end {a()} is strict.
+The argument reads no fact of a beyond its being a function symbol with no equation and no equality:
+c4562's end holds with a's one-value fact absent, and this one with it present.
+What it kills. zero-step-off-form-one-value-absent-asked: the zero-step reader asks a's one-value fact
+absent before it holds the start (kore.k before the FORCEDEQ ruling 1), so with the fact written it
+keeps the unread sentence's ticket unsupported:eq-off-form against these finals.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

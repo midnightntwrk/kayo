@@ -1,0 +1,10 @@
+// 62 (Refusal): Fixed-width checked `I64` addition overflowing `I64::MAX` must refuse (`int-overflow`).
+const I64_MAX: I64 = 9223372036854775807;
+
+fn boom() -> I64 {
+    I64_MAX + 1
+}
+
+test refuse_i64_overflow {
+    boom()
+}

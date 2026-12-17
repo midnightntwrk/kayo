@@ -1,0 +1,72 @@
+// 34 (Flagship): Mini-EVM with `extern hook EvmCrypto`, `tapes` spread, `readonly` gas schedule,
+// `emits`, 1-step `MiniEvm::steps` termination `law`, and streaming gas `query` in one test!
+extern hook EvmCrypto {
+    fn keccak(x: U64) -> U64;
+}
+
+enum EvmOp { Push(U64), Add, Hash }
+enum EvmEvent { Op { cost: U64 } }
+
+tapes EvmStack { stack: List<U64> }
+tapes EvmGas   { gas: U64 }
+
+machine MiniEvm [EvmCrypto] emits EvmEvent {
+    tapes {
+        ..EvmStack,
+        ..EvmGas,
+        readonly g_base: U64,
+        readonly g_hash: U64,
+        code: List<EvmOp>,
+    }
+
+    rule exec_push {
+        code: [EvmOp::Push(v), rest @ ..] => rest,
+        stack: st => [v, st @ ..],
+        gas: g => g - g_base,
+    } where {
+        requires g >= g_base;
+        emit EvmEvent::Op { cost: g_base };
+    }
+
+    rule exec_add {
+        code: [EvmOp::Add, rest @ ..] => rest,
+        stack: [a, rest1 @ ..] => match (rest1) { [b, tail @ ..] => [a + b, tail @ ..], _ => rest1 },
+        gas: g => g - g_base,
+    } where {
+        requires g >= g_base;
+        requires List::len(rest1) >= 1;
+        emit EvmEvent::Op { cost: g_base };
+    }
+
+    rule exec_hash {
+        code: [EvmOp::Hash, rest @ ..] => rest,
+        stack: [x, tail @ ..] => [EvmCrypto::keccak(x), tail @ ..],
+        gas: g => g - g_hash,
+    } where {
+        requires g >= g_hash;
+        emit EvmEvent::Op { cost: g_hash };
+    }
+}
+
+law evm_gas_strictly_decreases:
+    forall [s1, s2] in MiniEvm::steps.
+        s2.tapes.gas < s1.tapes.gas;
+
+query total_gas(trace: Trace<MiniEvm>) -> U64 {
+    List::fold(trace, 0, |acc, step| match (step.event) {
+        Option::Some(EvmEvent::Op { cost }) => acc + cost,
+        _ => acc,
+    })
+}
+
+test flagship_mini_evm with { EvmCrypto::keccak(42) => 9001 } {
+    let t = MiniEvm::run({
+        code: [EvmOp::Push(10), EvmOp::Push(32), EvmOp::Add, EvmOp::Hash],
+        stack: [],
+        gas: 100,
+        g_base: 3,
+        g_hash: 30,
+    });
+    assert(evm_gas_strictly_decreases(t));
+    (total_gas(t), t.last.tapes.stack)
+}

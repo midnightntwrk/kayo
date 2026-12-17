@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10944-t207-range-element-foreign-value-same
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK, owed-miss ledger (12): control c10157's text with the start g(e1, e1). kore.k
+# answered unsupported:hook here, a ticket at an Inside owed end.
+module = "C10944-T207-RANGE-ELEMENT-FOREIGN-VALUE-SAME"
+argument = '''
+The text: native/controls/c10157-range-element-foreign-value-meet's. elem carries
+RANGEMAP.elementRng at (Range, V) : R, V a sort below no sort, so no element of V is a KItem; elem is
+declared total beside function{}(), with its one-value sentence written. The start is g(e1, e1),
+e1 = elem([0, 1), v), the range bounds Ints injected into KItem along the written pair N < KItem.
+What e1 denotes. elementRng's library graph takes a Range and a KItem (domains.md:525), and v's
+element is no KItem: the graph is at a declared argument sort that is not the library's, at the
+library's arity, and by the ruling at lane KILLERS AB5 (DECISIONS.md "KILLERS AB5";
+DEEPREVIEW Q21, Q26) it states nothing at that foreign element, which is not "no value". elem's
+one-value sentence makes e1 exactly one element of R in every model, which no sentence names.
+The end. g(X, X) => b is the one rule. The start's two arguments are one term, so one element in
+every model, and g(e1, e1) is an instance of g(X, X) at X = e1: the rule applies, and its one
+successor b is final, b being apart from every g-term (written; kk:t02-step-successors,
+kk:t06-final-configuration). The finals are [b] in every model, whichever range map e1 is; the
+text has a model (any range map for e1).
+What it kills. Mutation t207-element-range-foreign-value-ticket keeps the gate's ticket at r|->'s
+foreign value and answers unsupported:hook at this Inside owed text.
+'''
+
+[[end]]
+finals = ['Lblb{}()']

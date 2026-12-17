@@ -1,0 +1,5 @@
+[package]
+name = "diamond-import-corpus"
+version = "0.1.0"
+edition = "kayo-2026"
+entry = "main.kayo"

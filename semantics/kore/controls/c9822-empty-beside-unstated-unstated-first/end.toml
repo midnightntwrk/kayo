@@ -1,0 +1,43 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, the soundness and
+# order-freedom of [meet-empty-each-value]; rule [t836-empty-tie-beside-stop]). c9821 and c9822 hold
+# one set of sentences in two orders; FLOW.toml pairs them (same_kind). Written by hand; kayo judges
+# this end.toml directly (no kore-k.toml).
+module = "EMPTY-BESIDE-UNSTATED"
+argument = '''
+The text. One sort S; constants a, b and d carrying constructor{}(), functional{}() and
+injective{}(), each stated to denote exactly one element, no two stated to share one; a constant u
+carrying anywhere{}() alone, of which no sentence states how many elements it denotes (anywhere{}()
+leaves it out of kk:t400-ctor-functional's reader's test, as at c135); f from S to S, which carries
+function{}(); three equation axioms of f, none carrying a priority or owise attribute, each with the
+premise \in(X0, a): f(X0) = \bottom (written \and(\bottom, \top)), f(X0) = b, and f(X0) = u; and
+the rewrite axiom d => f(a). The start is d. c9821 writes f's equations in the order \bottom, b, u;
+c9822 in the order u, \bottom, b.
+One theory. A text's theory is its set of sentences, and priority is an explicit attribute, never an
+order (2026-12-14, "sentence order is a same-theory relation"; DECISIONS F2), so the two texts
+state one theory and have one end.
+No model. The three equations have one number (no priority attribute: kk:t409-priority-not-numeral's
+default), so none restricts another (kk:t12-eq-priority-owise [ruling.kore]), and at a each holds as
+written (kk:t11-eq-applies; a is one element, so \in(a, a) holds). Two of them suffice: f(a) denotes
+the empty set (\and(\bottom, \top) denotes nothing, kk:t128-eq-rhs-bottom) and b's set, which b's
+written one-value axiom makes one element. No set is both empty and non-empty
+(introduction-to-matching-logic.tex:704-713), so no model satisfies those two sentences, and so none
+satisfies the text, whatever u denotes and whatever the start: kk:t836-written-facts-no-denotation,
+clause (a') (two equations of one number applying at one argument, one stating the application empty
+by its right side's form, the other a set a written one-value sentence gives an element). u's
+unstated count bears on no model: the third equation only adds f(a) = u to a theory that already has
+none.
+What kore.k reaches. Before rule [t836-empty-tie-beside-stop] the members' values were folded in
+sentence order: in c9821's order the empty value was judged against b (the interim no model) and u
+(u's unstated one value, unsupported:unstated-fact), and the ticket outranked the interim no model, so the
+end was that ticket (sound, less decided); in c9822's order u met the no model of \bottom and b and
+was dropped beside it, and t836 named it. Clause (a')'s test reads the members as a set, so it is now
+read at a stop as at the interim no model, and both orders reach t836's no model.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

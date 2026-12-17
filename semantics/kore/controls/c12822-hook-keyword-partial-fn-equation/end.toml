@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12822-hook-keyword-partial-fn-equation (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the ruling KEYWORD-UNREAD of 2026-12-15; the text is the
+# HOOKFORM review's probe k6, copied whole); it has no catalogue entry.
+module = "K6"
+argument = '''
+The text is native/controls/c12823-hook-keyword-partial-fn-equation-twin's with f declared by a
+hooked-symbol sentence in place of a symbol sentence; every attribute, every other sentence and the
+start are the same. f carries function{}() and no hook attribute, and no total{}().
+The keyword. kk:t405-hook-attribute [ruling.kore] (2): "kore-syntax.md gives neither keyword a
+meaning; the hook's name is in the attribute". f carries no hook attribute, so no convention keyed on
+a hook adds a sentence at f, and the keyword adds none (the ruling KEYWORD-UNREAD). The entries whose
+reader's test names the sentence kind do not bear: kk:t400-ctor-functional (3) and
+kk:t401-inj-ctor-distinct's test leave f out in both texts (f carries function{}()), and
+kk:t13-fn-no-equation's point is the value of a function at an argument no equation covers, while f's
+equation covers every argument. So the text states c12823's theory and the end is c12823's.
+The end. N is hooked INT.Int, add hooked INT.add at (N, N) : N, total, so add(1, 1) is the integer 2
+(t405 (2), A). f's equation, \in(X0, X) -> f(X0) = add(X, 1), at X0 = X = 1 gives f(1) = 2, one
+element. r(f(1)) is r(2), r a constructor with its one value written, and no rewrite holds it: final
+(kk:t06-final-configuration). The finals are [r(2)].
+Before KEYWORD-UNREAD kore.k answered unsupported:hook here (declGate read the keyword) and c12823's
+value at its twin: a K-DET pair (the HOOKFORM review's HF-01).
+What this control kills. Mutation hook-keyword-read: isPlainSym and declGate read the keyword, and the
+mutant answers the gate's ticket at an Inside text whose end is a value.
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("2"))']

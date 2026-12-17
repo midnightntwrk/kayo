@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c10654-t336-ite-untaken-app-kept-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane KILLERS AB3's probe c10192 (campaign 059f045), an Inside owed text where main answered
+# unsupported:hook-eq (DECISIONS, "AB3's N4 FINDING"); a control since the HOOKSENT ruling (# 2026-12-14, (a)): a kept or unread hook sentence never blocks a hook's result.
+module = "C10654-T336-ITE-UNTAKEN-APP-KEPT-APPLIED"
+argument = '''
+The text. c10653's, with the sentence \implies(\top, \equals(ite{N}(true, X, ite{N}(B, X, X)), X)),
+X of N (hook INT.Int), B of B (hook BOOL.Bool), in place of c10653's.
+The sentence. ite{N}(B, X, X) is X at both values of B (kk:t32-keq-ite), so it has a value at every
+valuation, and the outer conditional is X (t32; kk:t30-hooks-strict): the sentence is true and adds
+nothing to the hook (kk:t336-ite-own-hook reason (4); kk:t193-hook-eq-user). Its branch not taken is
+an application, which kore.k does not decide true (rule t336-ite-sentence-true): the sentence stays
+unread. Whatever kore.k makes of it, the end below rests on the other sentences alone, and a sentence
+only removes models (Mod(T) within Mod(T \ S)).
+The run. go steps to c(ite(true, 1, 2)), that is c(1) (t32), which is final
+(kk:t06-final-configuration). A model exists: the standard integers and Booleans.
+What it kills. A reader that stops ite's value where a sentence it leaves unread applies ite answers
+unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

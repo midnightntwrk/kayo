@@ -1,0 +1,21 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review, probe u4b; rule [premise-rederive-after-fix], seedFixed, redoSeeds).
+# c11756 with e1's variable A renamed to D (DECISIONS PB2-02: the same sentence).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms) and
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(D, C) = one under \in(D, k(B)) and
+\in(B, s(W)) and \in(C, s(B)) and \equals(W, a) and \equals(Q, a), and e2, priority 60, f(X0, X1) = two
+under \top. The start is f(k(s(a)), s(s(a))).
+The valuation. At C = s(s(a)), \in(C, s(B)) holds only where B denotes s(a) (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); there \in(B, s(W)) holds only at W = a, so \equals(W, a) holds, and
+\in(D, k(B)) holds at D = k(s(a)) whatever k denotes (k functional: k(s(a)) denotes one element).
+The end. As c11756's: e1 applies at Q = a and the end is {one} in every model; outside the
+boundary, so its document accepts the ticket kore.k reaches; the same answer kind as c11756.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

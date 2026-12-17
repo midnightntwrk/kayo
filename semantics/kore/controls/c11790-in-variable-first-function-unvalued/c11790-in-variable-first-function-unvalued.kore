@@ -1,0 +1,13 @@
+[]
+module C11790-IN-VARIABLE-FIRST-FUNCTION-UNVALUED
+  // k and ok constructors with their one-value and apartness axioms; h a function with no equation and no one-value fact
+  sort SortS{} []
+  symbol Lblk{}(SortS{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblok{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblh{}() : SortS{} [function{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblok{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblk{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblok{}(), Lblk{}(X0:SortS{}))) [constructor{}()]
+  // k(X) steps to ok where X's element is h()'s, the membership with the variable first; the start is k(h())
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblk{}(X:SortS{}), \in{SortS{}, SortS{}} (X:SortS{}, Lblh{}())), Lblok{}()) []
+endmodule []

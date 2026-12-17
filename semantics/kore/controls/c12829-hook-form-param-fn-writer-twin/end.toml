@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12829-hook-form-param-fn-writer-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM; the text is the HOOKFORM review's probe w9, copied whole); it
+# has no catalogue entry.
+module = "W9"
+argument = '''
+The text is native/controls/c3660-ffifree-t778-free-unwritable's (sorts S, K and KItem, constants go
+of S and a of KItem, c(K) : S, fr hooked FFI.free at (SortKItem{}) : SortK{} with function{}() and no
+total{}(), and the rewrite go => c(fr(a)), with the constructor sentences of S and KItem) and one more
+symbol, w{P}(P) : SortK{}, sort-parametric, with function{}() and no other attribute, no equation, and
+applied in no sentence and not in the start.
+w adds no value. It carries no hook, so no hook convention adds a sentence at it (kk:t405-hook-attribute
+[ruling.kore] (2)); function{}() states at most one value of each application (kk:t244's convention)
+and no sentence names one. No sentence the step reads applies w, so c3660's argument stands: fr(a) is
+.K in every model (kk:t778-ffi-hooks-ffitype (2), at the sorts K's text states FFI.free at), go steps to
+c(.K) alone, final.
+The end. .K's one writing in a text's symbols is dotk{}() (kk:t104-kseq-attributes), which the text does
+not declare. ../SCHEMA.md 2.3's unwritable row asks that the text's signature name no symbol to write
+the value, the writer found by its hook; w has no hook, so it is no writer. The end is unwritable at
+sort SortK{} and entry t778, c3660's.
+'''
+
+[[end]]
+unwritable = { sort = "SortK{}", entry = "kk:t778-ffi-hooks-ffitype" }

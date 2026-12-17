@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c11755-cover-premise-variable-second (lane EQORD, the
+# sweep after review r17 blind1-step5b: section 5's coversArm read an equation premise's membership
+# only as \in(X, A), the argument variable first): c8710-r10eq-priority-cover's text, copied whole, with
+# the priority-10 equation's premise written \in(a, X) for \in(X, a), nothing else changed. The
+# argument below from "R10EQ-01" on is c8710's. No kore-k.toml: the gate reads this file. Its twin is
+# c8710 (FLOW.toml, relation reorder, same_kind). Killer of MUTATIONS cover-premise-written-order.
+module = "COVER"
+argument = '''
+EQORD. This text differs from c8710's in one operand order: f's priority-10 equation has the premise
+\in{D, R}(a, X) where c8710 writes \in{D, R}(X, a). \in{S1, S2}(P, Q) denotes the carrier of S2 where
+[P] and [Q] share an element and the empty set elsewhere, \ceil{S1, S2}(\and{S1}(P, Q))
+(kk:t746-definedness-equality-membership [ruling] (1)), and \and is commutative, so the two premises
+denote one set at every valuation of X, and the two equation axioms hold in the same models; their
+priority attribute, the equation's head f(X) and its right side are as written in both. The premise
+of an equation is no equation axiom's conclusion, where alone the ruling of 2026-12-14 (corrected the
+same day) makes operand order positional; elsewhere it is a same-theory relation. Every other sentence
+is c8710's, so the texts have the same models and c8710's argument, which reads of this premise only
+that it holds exactly where X is a's element, gives this text the same open points and the same
+default end. Before EQORD kore.k answered unsupported:eq-silent here (80,087 polls at main f4c62d6): the written
+cover's case a was not read as covered by the priority-10 equation (coversArm's [owise]), so f's empty
+family (terminalUnary, section 5) was not recognised.
+c8710's argument follows.
+R10EQ-01. The written facts make a and b distinct singletons covering D, h a singleton of D
+and go a singleton of P. Read the priority restriction A_p of kk:t12-eq-priority-owise
+[ruling.kore] at each equation's own argument. Membership means nonempty intersection
+(kk:t746-definedness-equality-membership (1)).
+At 10, f(a) is empty. At 20 the argument is top, so the 10 witness X = a disables the
+whole equation. At 50 the argument b meets top and 20's WRITTEN premise is true. Hence 50
+is disabled at b even though 20 was disabled. The explanation in t12 about substituting
+restricted premises would require a to meet b here. Intersection is not transitive.
+The formula for A_p explicitly uses written premises. No equation constrains f(b).
+Under rest (kk:t13-fn-no-equation), take D = {a,b}, h = b, P = {go,p}, f(a) empty and
+f(b) = {p}. With just go -> p this is a model and p is final, refuting empty finals.
+Changing f(b) to empty gives a model with no edge and, under applied-blocks, no final.
+Closure-none would remove the first possibility. When the result is empty,
+undefined-rhs-does-not-block would instead leave go final (kk:t03-applied-rule-blocks).
+Under the defaults go always applies. Every element of f(h()) is reached. A return to go
+adds no state and go is never final. Every other reached element is final because there
+is no other rule (kk:t02-step-successors and kk:t06-final-configuration).
+Thus the set difference below is exact even when h = a or f(b) = {go}.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t13-fn-no-equation"]
+
+[default_end]
+finals = ['\and{SortP{}}(Lblf{}(Lblh{}()), \not{SortP{}}(Lblgo{}()))']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks", function-application-without-equation = "rest" }

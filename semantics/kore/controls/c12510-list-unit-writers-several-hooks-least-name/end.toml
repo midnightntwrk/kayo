@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12510-list-unit-writers-several-hooks-least-name
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, owed-miss ledger (47) (roleBefore's unbracketed ==Bool): c7130's text with zunit carrying a
+# second, foreign hook, so that both unit writers are of the second kind.
+module = "C12510-LIST-UNIT-WRITERS-SEVERAL-HOOKS-LEAST-NAME"
+argument = '''
+The text is c7130's (native/controls/c7130-keeps3-functional-unit-taken-first) with zunit declared
+hook{}("LIST.unit"), hook{}("OTHER.hook"): the rule is go => d(c(mk(0, k(0)))) and the start go.
+The units. nil() (LIST.unit and NOSUCH.hook) and zunit() (LIST.unit and OTHER.hook) are each the empty
+list in every model (kk:t405-hook-attribute [ruling.kore] (2), K224E-B: the unknown hook adds
+nothing; kk:t34-collection-values (3)), so both write mk(0, k(0)) (kk:t356-list-off-range [ruling.kore]
+(1)), and c(mk(0, k(0))) is c of the empty list.
+The end. go steps to d(c(mk(0, k(0)))), where no rule applies (go apart from every d-term;
+kk:t02-step-successors, kk:t06-final-configuration). So the end is {d(c(E))}, E the empty list, which
+d(c(nil())) and d(c(zunit())) both denote.
+The writing. kore.k writes the empty list with one of the role's symbols, taking a writer of one hook
+attribute first, then the least by name (kore.k section 12, roleBefore, roleOne; owed-miss ledger
+(47), the ruling). Neither unit here is of one hook attribute, so the least name is taken:
+Lblnil < Lblzunit, and the end is written d(c(nil())). The order is a strict total order on the
+candidates, so the writing does not hang on the order the candidates are visited in.
+What it kills. Mutation role-before-kind-unbracketed (the ==Bool written without its brackets, which
+makes every pair of second-kind writers ordered both ways, so the visit order chooses).
+'''
+
+[[end]]
+finals = ['Lbld{}(Lblc{}(Lblnil{}()))']

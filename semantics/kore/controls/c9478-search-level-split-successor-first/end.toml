@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c9478-search-level-split-successor-first (README.md, "Controls"): the module whose
+# theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. Its finals are printed from the text by the k-rust
+# binding. Its documents are written beside it from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+The text: sorts S, and F, N and Str declared with hook{}("FLOAT.Float"), hook{}("INT.Int") and
+hook{}("STRING.String"); constants go, a, m and y, and s, w, v and big of one argument, each with constructor{}() and
+functional{}() (the unary ones also injective{}()); h of three arguments, a function, with three equations,
+h(X, s(Y), Z) = h(X, Y, Z), h(s(X), a, Z) = h(X, Z, Z) and h(a, a, Z) = a; root declared with hook{}("FLOAT.root"), a
+function and not total. Five rewrite axioms: go => m written before go => y, y => big(D) with D a \dv of Str of 640 characters,
+m => w(root(2.0, 2)) and w(X) => v(h(s^3(a), s^2(a), s^3(a))). The start is go.
+The values. h's equations apart by their second and first arguments, each applies where it matches, and each lowers
+the triple's order, so h(s^3(a), s^2(a), s^3(a)) is a (kk:t12-eq-priority-owise [ruling.kore]: no two overlap).
+root(2.0, 2) is kk:t843-float-root-inexact's point, as at native/controls/c741-resid-dropped-by-step: under
+nearest-even, the registry's decided default (float-root-inexact-rounding), it is one datum, the binary64 nearest the
+square root of 2; under unnamed-or-none it is nothing or one Float, per interpretation.
+The end, under nearest-even. go steps to m and to y (kk:t02-step-successors); y to big(D), to which no rule applies,
+final (kk:t06-final-configuration); m to w of the root's datum, which steps to v(h(..)), v(a), final. Every constructor
+term is one element (kk:t400-ctor-functional) and no two share one (kk:t396-ctor-attribute-alone). The root having
+its value in every model, m's right side never denotes nothing and kk:t03-applied-rule-blocks' point is not met:
+the end is {big(D), v(a)} under either reading of t03.
+The strict end. As at c741, t843's readings part the end alone (under unnamed-or-none, v(a) holds only where the root
+has a value, the condition \ceil(root(2.0, 2)) dropped by w(X)'s right side), and t03's part it jointly with
+unnamed-or-none (m final where the root has none, under undefined-rhs-does-not-block): open on t03 and t843. The
+default end is {big(D), v(a)}, and so is the end under kk:t03-applied-rule-blocks#undefined-rhs-does-not-block,
+the other points at their defaults.
+The count points bear too (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): the constructors the rules
+write carry no written one-value sentence, and each of kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's
+functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes those terms one element, while with all three
+absent v(a) or big(D) may be two elements and a model may take either alone as the successor, changing the finals
+(kk:t423-unstated-fact-conditional-end (7)), so the strict end is open on them as well, and the [default_end] rests on their defaults.
+The order of go's rules. native/controls/c9479-search-level-split-successor-last is this text with go's two rules swapped. The order of a theory's sentences states
+nothing, and the end is the same. What kore.k answers: in both documents the bounded search (section 5) ends at
+unsupported:search-bound in both orders within the poll bound, measured; the argued end is owed. Before lane BOUND's fourth
+round (9af8c60) a later state of a search level was visited with the share the state before it had left, and the
+order with go => y first reached {big(D), v(a)} in both documents while the other ended at the ticket (review r15
+pre-bound3, PB3-03). The gate does not catch that effect here: a ticket on one side of a pair is no disagreement, and
+the documents of the order that reaches the end hold with their waiver reported lapsed. The pair records that both
+orders give one answer.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone", "kk:t843-float-root-inexact"]
+
+[default_end]
+defaults = { float-root-inexact-rounding = "nearest-even", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals = ["big{}(\n  \\dv{Str{}}(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")\n)","v{}(a{}())"]
+
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ["big{}(\n  \\dv{Str{}}(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")\n)","v{}(a{}())"]

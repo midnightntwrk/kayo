@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12605-raw-tab-literal-alone (the twin of the cost
+# control c12604-raw-tab-literal-beside-long-printable, review r18 blind2-validate finding B2V-01; its
+# probe t06-tab-alone). Written by hand; its kore-k.toml is written from it by kayo expect.
+module = "C12605-RAW-TAB-LITERAL-ALONE"
+argument = '''
+The text. One sort SortS{} with the attribute note{}("a<TAB>b"), its literal writing U+0009, a tab,
+as itself between a and b; one constant Lbla{}() of it with the attribute note{}("a"). Nothing else.
+The start is Lbla{}().
+Validity. A string literal holds only escape sequences and the printable ASCII characters U+0020
+through U+007E other than '"' and '\' (kore-syntax.md:17-29, <char>); U+0009 is below U+0020. So
+the sort's attribute literal is no <string-literal> and the text conforms to no <definition>: it is
+not a valid KORE definition (kk:t807-string-literal-control-character (1), (3)). No literal holds a
+character at or above U+0080, so kk:t492-raw-non-ascii-literal's refusal does not stand.
+An invalid text is refused naming the entry that rules it, before any entry of the validity family
+(kk:t807 (5)). The end is refused("kk:t807-string-literal-control-character").
+'''
+
+[[end]]
+refused = "kk:t807-string-literal-control-character"

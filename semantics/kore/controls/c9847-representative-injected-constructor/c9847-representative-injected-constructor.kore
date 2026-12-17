@@ -1,0 +1,11 @@
+[]
+module REP-INJ
+  sort SortB{} []
+  sort SortT{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol Lblb{}() : SortB{} [constructor{}()]
+  symbol Lblc{}(SortT{}) : SortT{} [constructor{}()]
+  symbol Lble{}() : SortT{} []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, inj{SortB{}, SortT{}} (From:SortB{}))) [subsort{SortB{}, SortT{}}()]
+  axiom{R} \equals{SortT{}, R} (Lble{}(), Lblc{}(inj{SortB{}, SortT{}} (Lblb{}()))) []
+endmodule []

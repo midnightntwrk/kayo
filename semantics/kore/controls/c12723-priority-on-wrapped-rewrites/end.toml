@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c12723-priority-on-wrapped-rewrites (lane THEORY3,
+# review r18 theory3, probe s2; the ruling PRIO-OFF-FORM, 2026-12-15).
+# c11600-split-order-lesser-number-first's text with each of its two numbered rules written
+# \and(R, \top); on main (99b91de9) kore.k answered {d(k)}, the wrapped axioms being read as no rules.
+# That answer is no T3 ("THEORY3 LANDED"): under t02 (2) an axiom whose written top is not
+# \rewrites is a fact, not a rule, and no competitor; where k = m the fact contradicts the rules and
+# no model has it, so {d(k)} holds in every model. The ticket at the kind arm is sound but
+# conservative. The argument below states both readings. Kills MUTATIONS
+# priority-off-form-kind-taken by its end. Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c11600-split-order-lesser-number-first's (its end.toml states the signature, the apartness,
+one-value and no-junk sentences), with the two axioms of priority{}("10") and priority{}("20")
+written \and{S}(\rewrites{S}(d(m), e), \top{S}()) and \and{S}(\rewrites{S}(d(n), c), \top{S}()). The
+rule go => d(k), with no mark, is written as at c11600. The start is go.
+The plain meaning. \and(R, \top) denotes [R] at every valuation (kk:t745-propositional-connectives-
+quantifiers (2), the carrier is the unit of intersection), so each wrapped axiom states, by its
+plain meaning, that every instance of its left side has a successor in its right side.
+The number. A rule's number is a convention: kk:t02-step-successors (1) restricts a written rewrite
+axiom by its number, and (2) takes the rewrite axioms by their kind as written (a written axiom that
+is not a rewrite axiom is none of the r_i and no competitor in (1)); the ruling FORM-BEFORE-IDEM,
+amended, keys t409's and t04's conventions on t02's written form. A sentence written \and(R, \top) is
+no written rewrite axiom, so the marks priority{}("10") and priority{}("20") state the number of no
+written rule, and by its plain meaning each wrapped axiom is a rewrite with no rank. No entry states
+how such a sentence orders against the rules beside it: where k and m (or k and n) are one element,
+whether d(k) steps to e, to c, or to both. Taking the marks' numbers reads the convention off a form
+t02 does not key it on; leaving the wrapped axioms out of the step, as main did, drops their
+successors: main answered d(k) final, unconditioned. Read as rewrites with no rank, as the ruling
+reads them, in a model with k = m the axiom states that d(k) has a successor in e, so that end is
+false. (Read instead as no rewrite axiom at all, t02 (2)'s last bullet, a wrapped axiom that demands
+a successor the closure denies leaves no model where k = m, and {d(k)} would hold in every model;
+the ticket needs neither reading.) the ruling PRIO-OFF-FORM answers such a text as a whole with the
+ticket unsupported:priority-off-form, and never a value.
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c11820-unused-constants-four-hundred (lane COST3, a
+# cost control for review r18 blind2-decls finding D2-04; its probe scale-sym-400, copied whole). It is
+# c11819-unused-constants-two-hundred's text with the 400 unused constants s0 .. s399 for s0 .. s199,
+# nothing else changed. Written by hand; kayo judges this end.toml directly (no kore-k.toml). It guards
+# the poll count, as its twin does (D2-04: 1,777,446 polls here at main 6d4dcec6, against the frozen
+# bound 2,007,000).
+module = "M"
+argument = '''
+c11819-unused-constants-two-hundred's argument, with s0 .. s399 for s0 .. s199: the si occur in no
+rewrite axiom and in the start, and the sentences the constructor attribute adds over them state only
+that a, fin and the si are distinct and cover SortTop, so a steps to fin only and fin is final
+(kk:t02-step-successors, kk:t396-ctor-attribute-alone, kk:t06-final-configuration). The end is
+{fin}. The strict end is open on kk:t397-functional-attribute-alone and kk:t400-ctor-functional, as
+there, and the end above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }
+finals = ['fin{}()']

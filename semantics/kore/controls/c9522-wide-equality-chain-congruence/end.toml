@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c9522-wide-equality-chain-congruence (README.md, "Controls";
+# THEORYLOAD): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text, start and final were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, R14C-01 (r14 review C, THEORYLOAD): a chain of forty ground equalities, whose value at the start follows only through
+transitivity along the chain and congruence under two symbols.
+c1 to c40, e and g carry functional{}(); b is a constructor with functional{}(); k is a function symbol
+(function{}()). The sentences \equals(c_i, c_i+1) for i = 1 to 39, \equals(g(c1), e) and \equals(k(g(c40)), b) are
+bare equalities, no equation axioms (kk:t12-eq-priority-owise [ruling.kore], the key), and sentences of the theory as
+written: each makes its two sides one set in every model (introduction-to-matching-logic.tex:880-885).
+One set is an equivalence, so c1 and c40 are one set. A symbol's application to a set is the union of its
+applications at the set's elements (tex:704-715, the pointwise extension), so g(c1) and g(c40) are one set, and with
+\equals(g(c1), e) so are e and g(c40); then k(e) and k(g(c40)) are one set, and with \equals(k(g(c40)), b) the start
+k(e) denotes b's set. These are the steps of the ground congruence closure G1b (2026-12-02; recorded in DECISIONS
+2026-12-14) rules sound in every model.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and every one is
+final (kk:t06-final-configuration). The end is {b}, the start's own set, in every model; no open point bears.
+Before THEORYLOAD kore.k computed that closure over every pair of its 45 terms, testing every third term for
+transitivity at each pair, so loading this theory ran out of polls before the start was read.
+'''
+
+[[end]]
+finals = ['b{}()']

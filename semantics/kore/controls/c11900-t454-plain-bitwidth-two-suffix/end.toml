@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c11900-t454-plain-bitwidth-two-suffix (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (blind round 2, B2M-01, the reviewer's probe t4); it has no catalogue entry.
+# kayo writes its case from this file. It is the control of the mutation t454-plain-width-unruled-dropped
+# (MUTATIONS.toml): MINT.bitwidth declared without sort parameters, the plain twin of the instance
+# t454-census-parted-width-unread reads.
+module = "C11900-T454-PLAIN-BITWIDTH-TWO-SUFFIX"
+argument = '''
+The text: a sort M{W} declared with hook{}("MINT.MInt"), a sort X whose name writes no width (no numeral
+after Sort, no nat{}), Int declared with hook{}("INT.Int"), a constructor c2 at (Int, M{X}), and bw at
+(M{X}) : Int with hook{}("MINT.bitwidth"), declared without sort parameters and function alone: no
+equation, no one-value sentence. The start is c2(bw(1p8), 3p16).
+The width X writes. Two MInt literals sit at M{X} in the start, of suffixes 8 and 16. A start is a pattern
+over the text's signature, so each literal marks X (kk:t454-sort-parametric-hook-signature [ruling.kore]
+(4) and reason (6); kk:t800-mint-kore-width (3a)). t454 (4) gives X a width at each suffix and rules no
+case where they differ, and kk:t800-mint-kore-width (8), kk:t829-mint-literal-suffix-against-marks (9) and
+kk:t427-mint-literal-width (4) leave a sort carrying two widths open.
+The hook. bw declared without sort parameters is the instance of the library's bitwidthMInt{Width} at its
+own sorts (t454 (1)), and t454 (2) tests that instance by its sorts. Whether MINT.bitwidth states a value
+at (M{X}) : Int is that open point: under a reading that takes the width per application from the
+operand's suffix the hook gives bw(1p8) the value 8; under one where M{X} has no single width, the
+signature test is not passed, the hook adds no sentence (kk:t405-hook-attribute [ruling.kore] (2), (14)),
+and bw is a function the text leaves free there. A model of the second reading: M{X}'s carrier the
+machine integers of 16 bits, 3p16 the integer 3, bw the constant 16, c2 free. Every sentence holds and the
+start denotes c2(16, 3); the value c2(8, 3p16) denotes c2(8, 3), another element. So 8 is no end.
+The end. The ruling on DEEPREVIEW Q35, (c) (DECISIONS.md): two suffixes on one width-less MInt sort is
+left unruled, and the answer is ticketMIntWidth, unsupported:mint-width, at the parametric declaration's
+instance (rule t454-instance-width-unruled) and, the same point, at a declaration without sort parameters
+(rule t454-plain-width-unruled). The BURN-HOST adjudication (DECISIONS.md, 2026-12-13) keeps that
+interim ticket as the answer where the end stays open on t454; the residual reading of this start (the
+start as written, the application held, at rest under kk:t468-rand-uuid-results) is the form a later
+removal of the ticket would argue, not this control's end.
+What this control tells. The plain path reading the operand's suffix as the width (the mutant answers
+the finals c2(8, 3p16)), where the instance path already answers the ticket (the reviewer's t5).
+'''
+
+[[end]]
+unsupported = "unsupported:mint-width"

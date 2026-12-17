@@ -1,0 +1,17 @@
+// 92: Refusal — duplicate `step` name without `override step` (`shadowed-rule`).
+
+compose BadDup {
+    tapes {
+        n: U64,
+    }
+    step tick() {
+        n = n + 1;
+    }
+    step tick() {
+        n = n + 2;
+    }
+}
+
+test refuse_compose_shadowed_step {
+    BadDup::init({ n: 0 }).tick()
+}

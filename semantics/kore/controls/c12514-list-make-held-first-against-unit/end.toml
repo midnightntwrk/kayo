@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12514-list-make-held-first-against-unit
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, review r17 coll-review COLL-R2 (its probe e01): the held make written first, which the
+# lane's first form read only as the second operand (unsupported:unstated-fact). Its twin is c12513.
+module = "C12514-LIST-MAKE-HELD-FIRST-AGAINST-UNIT"
+argument = '''
+The text is c12511's (the review's CR text; see its argument). The start is
+s(make(2147483648, a), lu()), c12513's start with its two arguments in the other order.
+The values. make(2^31, a) is the one list of 2^31 items each a (kk:t356-list-off-range [ruling.kore]
+(1)); lu() is the empty list. So the start is one element.
+The step. The only axiom with an s-term left side is s(X, X) => d(a), which applies exactly where the
+two arguments share an element. Two elements share one or not whichever is written first; the two
+lists have different numbers of items, so they are different elements (kk:t34-collection-values
+[ruling.kore] (2)(c)) and share none in any model. No axiom applies, so the start is final
+(kk:t06-final-configuration (1)), and the end is the start as written, as at c12513.
+What kore.k answers. The comparison reads the two counts (rule t34-held-list-count-apart), so the order
+of the operands does not matter; it answers this end (measured). Main 8ac7987e and the lane's first
+form answered unsupported:unstated-fact here.
+What it kills. Mutation list-make-held-unit-unread.
+'''
+
+[[end]]
+finals = ['Lbls{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()), Lbllu{}())']

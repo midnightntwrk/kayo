@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10153-t90-nan-spelling-sort-variable (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS AB2, the killer of
+# t90-nan-literal-identity-spelling-distinct-taken). kore-k.toml beside it is written from this file in
+# the shape kayo kore expect wrote.
+module = "C10153-T90-NAN-SPELLING-SORT-VARIABLE"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and one rewrite axiom at every sort X,
+axiom{X} \rewrites{X}(\dv{X}("NaNd"), \dv{X}("1.0")). The start is \dv{F}("NaN"). No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The axiom. An axiom is stated at every assignment of its sort variables
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (3)), so at X = F it is the rewrite axiom
+\dv{F}("NaNd") => \dv{F}("1.0"). The configuration is of sort F; an instance at another sort is a
+rewrite axiom of that sort and applies to no configuration of F.
+The literals. NaN and NaNd are strings of FLOAT-SYNTAX's third production, NaN and an optional suffix
+(domains.md:1497), whose suffix names the format (1484-1490): no suffix and d both name binary64.
+kk:t90-float-literal-forms (3) states that every NaN literal of a format denotes one element of that
+format, whatever its spelling (as c930-kdnank-nan-spelling-keq argues), so NaN and NaNd denote one
+element. 1.0 is a number of the first production, binary64's datum 1 (t90 (1), (2)), a finite datum
+and so not the NaN element.
+The steps. The start's element is the left side's, so the axiom applies there and the one successor
+is 1.0's element (kk:t02-step-successors (1), (2)); at that element the left side's element, a NaN,
+is another, so no axiom applies, and it is final (kk:t06-final-configuration). Which sign that NaN has
+(t90's point nan-literal-sign) does not bear: whatever its sign it is one element and not 1. The end
+is {1.0}, written in kore.k's one spelling of that datum. No unsettled entry bears.
+What this control tells. kore.k respells a Float \dv into its one spelling where its sort is ground
+(canonDv, canonLit's domainSort test), so the left side's NaNd at the sort variable X is kept as
+written and the step compares two spellings of one element (dvMatchBy at two NaN literals, rule
+t90-nan-literal-spellings-one). t90-nan-literal-identity-spelling-distinct-taken parts every two
+spellings there, so no axiom applies at the start and the run ends {NaN} against {1.0}: a kill by
+value. c930, c931 and c932's literals are all at a ground sort, respelled before they meet, so they no
+longer tell the mutant.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("1.0")']

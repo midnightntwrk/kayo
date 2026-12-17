@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c5973-latent5b-couple-hooked-bound-decides (README.md,
+# "Controls"; LATENT5B, K185): written by hand; kayo kore expect writes kore-k.toml beside it.
+module = "C5973-LATENT5B-COUPLE-HOOKED-BOUND-DECIDES"
+argument = '''
+The text. native/controls/c5960-sentclass-attr-inj-bound-decides's, with w declared by the
+hooked-symbol keyword and carrying constructor{}() and functional{}(), no hook{}() attribute and no
+written sentence: w : E -> W. Sorts T, E and W; constants a and b at E, st : E -> T and done : T, each
+with its written one-value axiom and no attribute; the sentence \forall X:W. \forall Y:W. X = Y; the
+rewrite axiom st(a) => done at T. The start is st(b).
+The theory under the decided defaults. w heads the left side of no equation, so
+kk:t396-ctor-attribute-alone's default constructors-unless-equated states w's one way from the
+attribute as the declaration carries it; the keyword states no fact and removes none.
+kk:t397-functional-attribute-alone's default functional-axiom states that a term of w has exactly one
+value at every argument. The written sentence holds where it denotes the whole carrier, so W has
+exactly one element (carriers are not empty). For any two elements x and y of E, w(x) and w(y) are
+each that one element, so they meet, and by w's one way x and y are one element. So a and b denote one
+element, st(b) is st(a), the rewrite axiom applies (kk:t02-step-successors), and the run steps to
+done. Whether done is final is not decided (K215, as at
+native/controls/c5960-sentclass-attr-inj-bound-decides): no sentence or attribute makes done apart
+from st(a). Where done is st(a) the rewrite axiom applies at done with result done, so no reached
+state is final (kk:t06-final-configuration) and the end is empty; where it is not, the end is {done}.
+Models of each: E = {v}, W = {w(v)}, T = {st(v), done} with the two apart, and the same with T = {t},
+st(v) = done = t. The default end is the one conditioned final \and(done, \not st(a)), which denotes
+the end in both (the record said {done}).
+The strict end. Without t396's one way, w constrains nothing of E: E may have two elements, a and b
+apart, and st(b) is then final where it is not st(a). The end differs between t396's readings, so the
+strict end is open on t396. kk:t397-functional-attribute-alone parts nothing (the record opened on it
+too): every t396 reading gives a term of w at least one value, and W has one element, so w(x) is
+that element under t397's stated-laws-only as under functional-axiom.
+Why it is a LATENT5B control. Rule [sentclass-attr-injection-couples] as kore.k at main fbeb2af8c8
+writes it forms a coupling group only for a declaration written with the symbol keyword, so W never
+joins the closure {T, E}, the sentence at W is set aside ([t423-condnf-unread]), and kore.k splits and
+answers the conditioned list of st(b) and done (kink-flow --baselines-only, does-not-hold). With the
+group keyed on the two facts alone, whatever the keyword, W is in the closure, the sentence at W bears,
+and kore.k keeps the ticket, an answer the boundary accepts outside it.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['\and{SortT{}}(Lbldone{}(), \not{SortT{}}(Lblst{}(Lbla{}())))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

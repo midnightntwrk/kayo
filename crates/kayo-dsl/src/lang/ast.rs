@@ -1,0 +1,1354 @@
+#![forbid(unsafe_code)]
+//! Surface AST matching finalized `kayo-lang` (`docs/dsl-design.md` & `semantics/kayo-lang/spec/`).
+
+use crate::lang::span::Span;
+use crate::lang::u256::KayoU256;
+use serde::Serialize;
+
+/// Top-level parsed `.kayo` module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Program {
+    /// World-1 & World-2 declarations.
+    pub items: Vec<TopItem>,
+    /// Named World-2 `test` blocks (ignored on module import).
+    pub tests: Vec<TestDecl>,
+}
+
+/// Top-level declaration item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TopItem {
+    /// `import mod::{a, b};`
+    Import {
+        /// Module name.
+        module: String,
+        /// Imported item names (empty means all public items).
+        names: Vec<String>,
+        /// Source span.
+        span: Span,
+    },
+    /// `const NAME: Type = Expr;`
+    Const {
+        /// Constant name.
+        name: String,
+        /// Declared type.
+        ty: TypeExpr,
+        /// Constant initializer expression.
+        value: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `struct Name[<T>] { fields }`
+    Struct(StructDecl),
+    /// `enum Name[<T>] { variants }`
+    Enum(EnumDecl),
+    /// `[#[decreases(expr)]] [partial] fn name(params) -> Ret [requires e] { body }`
+    Fn(Box<FnDecl>),
+    /// `tapes Group { decls }`
+    TapesGroup {
+        /// Group name.
+        name: String,
+        /// Tape declarations (may include `..OtherGroup` spreads).
+        decls: Vec<TapeDecl>,
+        /// Source span.
+        span: Span,
+    },
+    /// `extern hook Name { fn ...; law ...; }`
+    ExternHook(HookDecl),
+    /// `law name: LawBody;`
+    Law(LawDecl),
+    /// `mapping name : Src <-> Dst { arms }`
+    Mapping(MappingDecl),
+    /// `tokens Group { decls }`
+    TokensGroup {
+        /// Token group name.
+        name: String,
+        /// Token declarations.
+        decls: Vec<TokenDecl>,
+        /// Source span.
+        span: Span,
+    },
+    /// `grammar Name -> AstType { decls }`
+    Grammar(GrammarDeclBlock),
+    /// `machine Name [Hooks] [refines Base via proj] [emits Ev] { items }`
+    Machine(MachineDecl),
+    /// `compose Name [Hooks] [refines Base via proj] [emits Ev] { items }`
+    Compose(ComposeDecl),
+    /// `query name(params) -> Ret { body }`
+    Query(QueryDecl),
+}
+
+/// Type expression.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub enum TypeExpr {
+    /// `Unit`
+    Unit,
+    /// `Bool`
+    Bool,
+    /// `U8`
+    U8,
+    /// `U16`
+    U16,
+    /// `U32`
+    U32,
+    /// `U64`
+    U64,
+    /// `I64`
+    I64,
+    /// `U256`
+    U256,
+    /// `Int`
+    Int,
+    /// `Str`
+    Str,
+    /// `Bytes`
+    Bytes,
+    /// `Option<T>`
+    Option(Box<TypeExpr>),
+    /// `Result<T, E>`
+    Result(Box<TypeExpr>, Box<TypeExpr>),
+    /// `List<T>`
+    List(Box<TypeExpr>),
+    /// `Trace<M>`
+    Trace(Box<TypeExpr>),
+    /// `Map<K, V>`
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    /// `Set<T>`
+    Set(Box<TypeExpr>),
+    /// `Pool<M>` (auto-keyed dynamic machine collection inside `tapes`)
+    Pool(Box<TypeExpr>),
+    /// `(A, B)`
+    Tuple(Box<TypeExpr>, Box<TypeExpr>),
+    /// User-defined or generic type `Name` / `Name<T, ...>`
+    Named(String, Vec<TypeExpr>),
+}
+
+/// Struct field declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldDecl {
+    /// Field name.
+    pub name: String,
+    /// Field type.
+    pub ty: TypeExpr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Delivery / consumption linearity discipline on a `struct` type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum Linearity {
+    /// Default copyable / broadcast value (0..N uses).
+    #[default]
+    Copyable,
+    /// `affine struct`: must be consumed at most once (0 or 1 use; explicit `discard(x)` allowed).
+    Affine,
+    /// `linear struct`: must be consumed exactly once (`discard(x)` forbidden).
+    Linear,
+}
+
+/// `[linear | affine] struct` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructDecl {
+    /// Struct name.
+    pub name: String,
+    /// Linearity qualifier (`Copyable`, `Affine`, or `Linear`).
+    pub linearity: Linearity,
+    /// Generic type parameters.
+    pub type_params: Vec<String>,
+    /// Struct fields.
+    pub fields: Vec<FieldDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Enum / machine-state variant payload shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum VariantKind {
+    /// Unit variant: `Halted`
+    Unit,
+    /// Tuple variant: `Add(Arith, Arith)`
+    Tuple(Vec<TypeExpr>),
+    /// Struct variant: `Ld { dst: U8, src: U8 }`
+    Struct(Vec<FieldDecl>),
+}
+
+/// Variant declaration inside an `enum` or `states { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VariantDecl {
+    /// Variant name.
+    pub name: String,
+    /// Whether marked `terminal` inside `states { ... }` (auto-pruned by `Pool<M>`).
+    pub is_terminal: bool,
+    /// Variant payload kind.
+    pub kind: VariantKind,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `enum` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EnumDecl {
+    /// Enum name.
+    pub name: String,
+    /// Generic type parameters.
+    pub type_params: Vec<String>,
+    /// Variants.
+    pub variants: Vec<VariantDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Function / query / law parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Param {
+    /// Parameter name.
+    pub name: String,
+    /// Parameter type.
+    pub ty: TypeExpr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Pure or partial function declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FnDecl {
+    /// Function name.
+    pub name: String,
+    /// Generic type parameters.
+    pub type_params: Vec<String>,
+    /// Whether marked `partial fn`.
+    pub is_partial: bool,
+    /// Optional termination measure from `#[decreases(expr)]`.
+    pub decreases: Option<Expr>,
+    /// Optional refinement precondition (`requires expr`).
+    pub requires: Option<Expr>,
+    /// Parameters.
+    pub params: Vec<Param>,
+    /// Return type.
+    pub ret_ty: TypeExpr,
+    /// Body expression.
+    pub body: Expr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Tape declaration inside `tapes Group { ... }` or `machine { tapes { ... } }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TapeDecl {
+    /// Mutable or `readonly` tape `name: Type`.
+    Field {
+        /// Tape name.
+        name: String,
+        /// Whether marked `readonly`.
+        readonly: bool,
+        /// Tape type.
+        ty: TypeExpr,
+        /// Source span.
+        span: Span,
+    },
+    /// Disjoint spread `..GroupName`.
+    Spread {
+        /// Referenced tape group name.
+        group: String,
+        /// Source span.
+        span: Span,
+    },
+}
+
+/// `extern hook` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HookDecl {
+    /// Hook namespace name.
+    pub name: String,
+    /// Hook operations.
+    pub fns: Vec<HookFnSig>,
+    /// Hook algebraic laws.
+    pub laws: Vec<LawDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Signature of a foreign hook function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HookFnSig {
+    /// Operation name.
+    pub name: String,
+    /// Parameters.
+    pub params: Vec<Param>,
+    /// Return type.
+    pub ret_ty: TypeExpr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// `law` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LawDecl {
+    /// Law name.
+    pub name: String,
+    /// Law body.
+    pub body: LawBody,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Uniform `forall` + `==>` law body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum LawBody {
+    /// Plain boolean expression.
+    Expr(Expr),
+    /// `forall a: T, ... . expr`
+    ForallVal {
+        /// Quantified parameters.
+        params: Vec<Param>,
+        /// Predicate body.
+        body: Expr,
+    },
+    /// `forall [s1, s2] in M::steps. expr`
+    Steps {
+        /// Pre-step binding name.
+        s1: String,
+        /// Post-step binding name.
+        s2: String,
+        /// Machine name.
+        machine: String,
+        /// Domain kind (`"steps"`).
+        kind: String,
+        /// Predicate body.
+        body: Expr,
+    },
+    /// `forall [first, [mid @] .., last] in M::runs. expr`
+    Runs {
+        /// Initial step binding.
+        first: String,
+        /// Optional intermediate slice binding (`mid @ ..`).
+        mid: Option<String>,
+        /// Final step binding.
+        last: String,
+        /// Machine name.
+        machine: String,
+        /// Domain kind (`"runs"` or `"traces"`).
+        kind: String,
+        /// Predicate body.
+        body: Expr,
+    },
+}
+
+/// Bit-field element inside `bits![...]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum BitField {
+    /// Constant bit tag `val:width`.
+    Lit {
+        /// Tag value.
+        value: i128,
+        /// Bit width.
+        width: u32,
+        /// Source span.
+        span: Span,
+    },
+    /// Variable capture `name:width`.
+    Var {
+        /// Variable name.
+        name: String,
+        /// Bit width.
+        width: u32,
+        /// Source span.
+        span: Span,
+    },
+}
+
+/// Bidirectional `mapping` arm `lhs <-> rhs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MappingArm {
+    /// Encoded / wire pattern.
+    pub lhs: Pat,
+    /// Structured / AST pattern.
+    pub rhs: Pat,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Bidirectional `mapping name : Src <-> Dst { arms }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MappingDecl {
+    /// Mapping base name (generates `*_decode` and `*_encode`).
+    pub name: String,
+    /// Encoded wire type.
+    pub src_ty: TypeExpr,
+    /// Decoded AST type.
+    pub dst_ty: TypeExpr,
+    /// Bidirectional arms.
+    pub arms: Vec<MappingArm>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Token attribute (`#[skip]`, `#[highlight(scope)]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum AttrItem {
+    /// `skip`
+    Skip,
+    /// `highlight(scope)`
+    Highlight(String),
+}
+
+/// Lexical token declaration inside `tokens Group { ... }` or inline `token ...;` in `grammar`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenDecl {
+    /// Attributes (`#[skip]`, `#[highlight(scope)]`).
+    pub attrs: Vec<AttrItem>,
+    /// Token name.
+    pub name: String,
+    /// Optional value type (omitted on `#[skip]` tokens).
+    pub ty: Option<TypeExpr>,
+    /// Regex pattern string.
+    pub pattern: String,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Associativity in `precedence { ... }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Assoc {
+    /// `left`
+    Left,
+    /// `right`
+    Right,
+    /// `non_assoc`
+    NonAssoc,
+}
+
+/// Single line inside `precedence { ... }` (ordered tightest to loosest).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrecLevel {
+    /// Associativity (defaults to `Right` when omitted).
+    pub assoc: Assoc,
+    /// Constructors `(EnumName, VariantName)` at this precedence level.
+    pub ctors: Vec<(String, String)>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Multiplicity / EBNF repetition qualifier on a typed nonterminal reference in a grammar rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GrammarRepeat {
+    /// Single occurrence: `x: Nt`
+    One,
+    /// Optional occurrence: `x: Nt?` -> `Option<NtAst>`
+    Opt,
+    /// Zero or more: `x: Nt*` -> `List<NtAst>`
+    Many0,
+    /// One or more: `x: Nt+` -> `List<NtAst>`
+    Many1,
+    /// Zero or more separated by `sep`: `x: Nt,*` or `x: Nt("sep")*` -> `List<NtAst>`
+    Sep0(String),
+    /// One or more separated by `sep`: `x: Nt,+` or `x: Nt("sep")+` -> `List<NtAst>`
+    Sep1(String),
+}
+
+/// Item on the LHS of a `syntax => AST;` grammar production.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GrammarItem {
+    /// Literal keyword/operator/delimiter string (e.g. `"+"`, `"("`, `"rule"`).
+    Lit(String),
+    /// Named lexical token capture `TokName(var)`.
+    TokCap {
+        /// Token name.
+        tok_name: String,
+        /// Captured variable name.
+        var: String,
+    },
+    /// Recursive nonterminal variable binding `a` (refers to the enclosing nonterminal).
+    NonTerm(String),
+    /// Typed nonterminal (or token) reference with optional EBNF repetition (`x: Expr`, `ps: Param,*`).
+    TypedNonTerm {
+        /// Captured variable name.
+        var: String,
+        /// Target nonterminal or token name.
+        nonterm: String,
+        /// Repetition qualifier.
+        repeat: GrammarRepeat,
+    },
+}
+
+/// RHS of a `syntax => AST;` grammar rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GrammarRhs {
+    /// Constructor with arguments: `Enum::Variant(a, b)`
+    Ctor {
+        /// Enum type name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+        /// Bound argument names.
+        args: Vec<String>,
+    },
+    /// Unit constructor: `Enum::Variant`
+    UnitCtor {
+        /// Enum type name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+    },
+    /// Bare variable pass-through (grouping bracket): `"(" a ")" => a;`
+    BracketVar(String),
+}
+
+/// Item inside `grammar Name -> AstTy { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GrammarItemDecl {
+    /// `..TokensGroup;`
+    SpreadTokens {
+        /// Referenced `tokens` group name.
+        group: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `[attrs] token Name : Ty = "regex";`
+    InlineToken(TokenDecl),
+    /// `precedence { ... }`
+    Precedence {
+        /// Precedence levels tightest -> loosest.
+        levels: Vec<PrecLevel>,
+        /// Source span.
+        span: Span,
+    },
+    /// `items => rhs;`
+    Rule {
+        /// Concrete syntax items.
+        items: Vec<GrammarItem>,
+        /// Target AST constructor or bracket pass-through variable.
+        rhs: GrammarRhs,
+        /// Source span.
+        span: Span,
+    },
+    /// Named nonterminal block inside a multi-nonterminal `grammar`:
+    /// `NtName -> AstTy { rules... [precedence { ... }] }`
+    NonTermBlock {
+        /// Nonterminal name.
+        name: String,
+        /// Target AST type produced by this nonterminal.
+        ast_ty: String,
+        /// Rules and optional `precedence { ... }` blocks for this nonterminal.
+        items: Vec<GrammarItemDecl>,
+        /// Source span.
+        span: Span,
+    },
+}
+
+/// `grammar Name -> AstTy { ... }` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GrammarDeclBlock {
+    /// Grammar name (generates `*_parse` and `*_highlight`).
+    pub name: String,
+    /// Target AST enum type.
+    pub ast_ty: String,
+    /// Grammar body items.
+    pub items: Vec<GrammarItemDecl>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Typestate pattern on the left of `From -> To` in a rule header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum StatePat {
+    /// Unit state `Running`.
+    Unit(String),
+    /// Tuple state `Waiting(x)`.
+    Tuple(String, Vec<Pat>),
+    /// Struct state `WaitingJoypad { dst_reg }`.
+    Struct(String, Vec<FieldPat>),
+}
+
+/// Typestate expression on the right of `From -> To` in a rule header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum StateExpr {
+    /// Unit state `Halted`.
+    Unit(String),
+    /// Tuple state `Waiting(expr)`.
+    Tuple(String, Vec<Expr>),
+    /// Struct state `WaitingJoypad { dst_reg: r }`.
+    Struct(String, Vec<(String, Expr)>),
+    /// Conditional target state `if (cond) { StateA } else { StateB }`.
+    If {
+        /// Branch condition (may reference rule `where` bindings & tapes).
+        cond: Box<Expr>,
+        /// Target state when `cond` is true.
+        then_st: Box<StateExpr>,
+        /// Target state when `cond` is false.
+        else_st: Box<StateExpr>,
+    },
+}
+
+/// Explicit rule state transition `: From -> To`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StateTrans {
+    /// Source state pattern.
+    pub from: StatePat,
+    /// Target state expression.
+    pub to: StateExpr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Tape match / update inside a `rule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TapeDiff {
+    /// Tape name.
+    pub tape: String,
+    /// Pre-step pattern.
+    pub pat: Pat,
+    /// Optional post-step expression (`None` for read-only match).
+    pub after: Option<Expr>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Clause inside a rule's `where { ... }` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum WhereClause {
+    /// `requires expr;`
+    Requires(Expr, Span),
+    /// `let pat = expr;`
+    Let(Pat, Expr, Span),
+    /// `emit expr;`
+    Emit(Expr, Span),
+}
+
+/// Rule declaration (regular or `override`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleDecl {
+    /// Rule name.
+    pub name: String,
+    /// Whether `override rule`.
+    pub is_override: bool,
+    /// Whether declared with explicit `(...)` parameter list (even if 0-arg `rule poll() -> U8`).
+    pub has_input_parens: bool,
+    /// Primary host input parameter `(arg: Ty)` (for 1-arg compatibility).
+    pub input: Option<(String, TypeExpr)>,
+    /// Additional input parameters (2nd, 3rd, ... parameters on multi-arg callable rules).
+    pub extra_inputs: Vec<(String, TypeExpr)>,
+    /// Optional typestate transition `: From -> To`.
+    pub state_trans: Option<StateTrans>,
+    /// Optional return type `-> RetTy` (used when invoked as a callable rule from `compose`).
+    pub ret_ty: Option<TypeExpr>,
+    /// Simultaneous tape diffs.
+    pub diffs: Vec<TapeDiff>,
+    /// Atomic `where` clauses.
+    pub where_clauses: Vec<WhereClause>,
+    /// Optional trailing return expression in `where { ...; ret_expr }`.
+    pub ret_expr: Option<Expr>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Arm in a `compose` lexical handler `cpu.mcycle() handle { WaitingMem { addr } => { ... } }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeHandleArm {
+    /// Matched sub-machine yield state pattern.
+    pub state_pat: StatePat,
+    /// Handler body statements.
+    pub body: Vec<ComposeStmt>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Statement inside a `compose` `step` or `run` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ComposeStmt {
+    /// `let pat [: Type] = expr;`
+    Let {
+        /// Bound pattern.
+        pat: Pat,
+        /// Optional explicit type annotation.
+        ty: Option<TypeExpr>,
+        /// Initializer expression.
+        value: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `tape = expr;`
+    Assign {
+        /// Target tape name (plain data tape or collection tape).
+        target: String,
+        /// New value expression.
+        value: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// Expression statement (`timer.tick(4);`, `Pool::spawn(...);`, `cpu.mcycle() handle { ... };`).
+    Expr {
+        /// Expression to execute.
+        expr: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `if (cond) { then_body } [else { else_body }]`
+    If {
+        /// Branch condition.
+        cond: Expr,
+        /// Then statements.
+        then_body: Vec<ComposeStmt>,
+        /// Else statements.
+        else_body: Vec<ComposeStmt>,
+        /// Source span.
+        span: Span,
+    },
+    /// `match (scrutinee) { pat => { ... }, ... }`
+    Match {
+        /// Scrutinee expression (may be a sub-machine variable, `Map::get_mut`, `Option`, etc.).
+        scrutinee: Expr,
+        /// Match arms.
+        arms: Vec<(Pat, Vec<ComposeStmt>)>,
+        /// Source span.
+        span: Span,
+    },
+    /// `for pat in iter { body }`
+    For {
+        /// Loop element pattern.
+        pat: Pat,
+        /// Iterable expression (`List<T>` or `Map<K, V>`).
+        iter: Expr,
+        /// Loop body statements.
+        body: Vec<ComposeStmt>,
+        /// Source span.
+        span: Span,
+    },
+    /// `while (cond) { body }` (inside `run { ... }` for scoped lifecycles).
+    While {
+        /// Loop condition.
+        cond: Expr,
+        /// Loop body statements.
+        body: Vec<ComposeStmt>,
+        /// Source span.
+        span: Span,
+    },
+    /// `discard(expr);`
+    Discard {
+        /// Value to explicitly discard (must be `affine` or `copyable`, forbidden on `linear`).
+        expr: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `emit expr;` (requires `compose Name emits Ev`)
+    Emit {
+        /// Emitted event expression.
+        expr: Expr,
+        /// Source span.
+        span: Span,
+    },
+}
+
+/// Repeatable `step <name>[(params)] { body }` declaration inside `compose`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeStepDecl {
+    /// Step name.
+    pub name: String,
+    /// Whether `override step`.
+    pub is_override: bool,
+    /// Optional input parameters.
+    pub params: Vec<Param>,
+    /// Step body statements.
+    pub body: Vec<ComposeStmt>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Item inside a `compose` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ComposeItem {
+    /// `tapes { ... }` (plain data tapes, sub-machines, `Map<K, M>`, `Pool<M>`, `..Group`).
+    Tapes(Vec<TapeDecl>, Span),
+    /// `step` or `override step`.
+    Step(Box<ComposeStepDecl>),
+    /// `remove step name;`
+    RemoveStep(String, Span),
+    /// Finite sequential `run { ... }` lifecycle (ends in `terminal Done`).
+    Run(Vec<ComposeStmt>, Span),
+}
+
+/// Stateful `compose` declaration (elaborates to a Stage 0 [`CoreMachine`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComposeDecl {
+    /// Composition name.
+    pub name: String,
+    /// Allowed `extern hook` capabilities `[HookA, HookB]`.
+    pub hooks: Vec<String>,
+    /// Optional `refines Base via proj`.
+    pub refines: Option<(String, String)>,
+    /// Optional `emits EventType`.
+    pub emits: Option<TypeExpr>,
+    /// Composition body items.
+    pub items: Vec<ComposeItem>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Item inside a `machine` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum MachineItem {
+    /// `tapes { ... }`
+    Tapes(Vec<TapeDecl>, Span),
+    /// Consolidated `states { ... }`
+    States(Vec<VariantDecl>, Span),
+    /// `rule` or `override rule`
+    Rule(Box<RuleDecl>),
+    /// `remove rule name;`
+    RemoveRule(String, Span),
+}
+
+/// `machine` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MachineDecl {
+    /// Machine name.
+    pub name: String,
+    /// Allowed `extern hook` capabilities `[HookA, HookB]`.
+    pub hooks: Vec<String>,
+    /// Optional `refines Base via proj`.
+    pub refines: Option<(String, String)>,
+    /// Optional `emits EventType`.
+    pub emits: Option<TypeExpr>,
+    /// Machine items.
+    pub items: Vec<MachineItem>,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Downstream World-2 `query` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QueryDecl {
+    /// Query name.
+    pub name: String,
+    /// Parameters (typically `trace: Trace<M>`).
+    pub params: Vec<Param>,
+    /// Return type.
+    pub ret_ty: TypeExpr,
+    /// Body expression.
+    pub body: Expr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Mock hook binding `Hook::op(arg1, ...) => res` inside `with { ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HookBind {
+    /// Hook namespace.
+    pub hook: String,
+    /// Hook operation name.
+    pub op: String,
+    /// Mock input argument expressions.
+    pub args: Vec<Expr>,
+    /// Mock result expression.
+    pub result: Expr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Named World-2 `test` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestDecl {
+    /// Test name.
+    pub name: String,
+    /// Optional `with { ... }` hook bindings.
+    pub hook_binds: Vec<HookBind>,
+    /// Body expression.
+    pub body: Expr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Field pattern inside struct or struct-variant patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum FieldPat {
+    /// `field: pat`
+    Named(String, Pat),
+    /// Shorthand `field`
+    Shorthand(String),
+    /// Rest wildcard `..`
+    Rest,
+}
+
+/// Pattern in `match`, `let`, `rule`, `mapping`, `is`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Pat {
+    /// `_`
+    Wild(Span),
+    /// Integer literal (possibly negated).
+    Int(i128, Span),
+    /// Large unsigned 256-bit integer literal (> `i128::MAX`).
+    BigInt(KayoU256, Span),
+    /// Boolean literal.
+    Bool(bool, Span),
+    /// String literal.
+    Str(String, Span),
+    /// Variable binding (non-linear if repeated).
+    Var(String, Span),
+    /// At-pattern `x @ pat`.
+    At(String, Box<Pat>, Span),
+    /// Or-pattern `p1 | p2`.
+    Or(Box<Pat>, Box<Pat>, Span),
+    /// `Option::Some(p)`
+    Some(Box<Pat>, Span),
+    /// `Option::None`
+    None(Span),
+    /// `Result::Ok(p)`
+    Ok(Box<Pat>, Span),
+    /// `Result::Err(p)`
+    Err(Box<Pat>, Span),
+    /// Tuple `(p1, p2)`
+    Tuple(Box<Pat>, Box<Pat>, Span),
+    /// Enum unit / tuple constructor `E::V` or `E::V(ps...)`
+    Ctor {
+        /// Enum name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+        /// Tuple subpatterns (empty for unit).
+        args: Vec<Pat>,
+        /// Source span.
+        span: Span,
+    },
+    /// Enum struct constructor `E::V { fields }`
+    CtorStruct {
+        /// Enum name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+        /// Field patterns.
+        fields: Vec<FieldPat>,
+        /// Source span.
+        span: Span,
+    },
+    /// Named or anonymous struct pattern `[S] { fields }`
+    Struct {
+        /// Optional struct name (`None` for anonymous `{ f, .. }`).
+        name: Option<String>,
+        /// Field patterns.
+        fields: Vec<FieldPat>,
+        /// Source span.
+        span: Span,
+    },
+    /// Bit-field pattern `bits![...]`.
+    Bits(Vec<BitField>, Span),
+    /// Empty list `[]`.
+    ListEmpty(Span),
+    /// Singleton list `[p]`.
+    ListSingle(Box<Pat>, Span),
+    /// Head + tail list `[p, tl @ ..]`, `[p, ..]`, `[p1, p2, tl @ ..]`, or `[p1, p2]`.
+    ListCons {
+        /// Head pattern.
+        head: Box<Pat>,
+        /// Tail pattern (`Pat::Wild` for `..`, `Pat::Var(rest)` for `rest @ ..`, or nested `ListCons`/`ListSingle`).
+        tail: Box<Pat>,
+        /// Source span.
+        span: Span,
+    },
+}
+
+/// Clause inside a temporal trace `match (trace) { [.., s1, mid @ .., s2, ..] where { ... } => ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum QueryClause {
+    /// `requires expr;`
+    Requires(Expr, Span),
+    /// `requires forall m in mid. pred;`
+    RequiresForall {
+        /// Element variable name.
+        var: String,
+        /// Mid-slice identifier.
+        list_id: String,
+        /// Predicate.
+        pred: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `let pat = expr;`
+    Let(Pat, Expr, Span),
+}
+
+/// Arm in `handle { StatePat => input_rule(arg), ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandleArm {
+    /// Matched machine state pattern.
+    pub state_pat: StatePat,
+    /// Input rule name to invoke.
+    pub rule_name: String,
+    /// Argument expression passed to the input rule.
+    pub arg: Expr,
+    /// Source span.
+    pub span: Span,
+}
+
+/// Unary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum UnOp {
+    /// `!`
+    Not,
+    /// `-`
+    Neg,
+}
+
+/// Binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum BinOp {
+    /// `+`
+    Add,
+    /// `-`
+    Sub,
+    /// `*`
+    Mul,
+    /// `/`
+    Div,
+    /// `%`
+    Rem,
+    /// `&`
+    BitAnd,
+    /// `|`
+    BitOr,
+    /// `^`
+    BitXor,
+    /// `<<`
+    Shl,
+    /// `>>`
+    Shr,
+    /// `++`
+    Concat,
+    /// `==`
+    Eq,
+    /// `!=`
+    Ne,
+    /// `<`
+    Lt,
+    /// `<=`
+    Le,
+    /// `>`
+    Gt,
+    /// `>=`
+    Ge,
+    /// `&&`
+    And,
+    /// `||`
+    Or,
+    /// `==>`
+    Implies,
+}
+
+/// Expression AST node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Expr {
+    /// `()`
+    Unit(Span),
+    /// Integer literal.
+    Int(i128, Span),
+    /// Large unsigned 256-bit integer literal (> `i128::MAX`).
+    BigInt(KayoU256, Span),
+    /// Boolean literal.
+    Bool(bool, Span),
+    /// String literal.
+    Str(String, Span),
+    /// Variable or constant reference.
+    Var(String, Span),
+    /// Tuple `(a, b)`.
+    Tuple(Box<Expr>, Box<Expr>, Span),
+    /// `(forall x in list_id. pred)`
+    Forall {
+        /// Bound element name.
+        var: String,
+        /// List variable name.
+        list_id: String,
+        /// Predicate body.
+        pred: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `(exists x in list_id. pred)`
+    Exists {
+        /// Bound element name.
+        var: String,
+        /// List variable name.
+        list_id: String,
+        /// Predicate body.
+        pred: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `Option::Some(e)`
+    Some(Box<Expr>, Span),
+    /// `Option::None`
+    None(Span),
+    /// `Result::Ok(e)`
+    Ok(Box<Expr>, Span),
+    /// `Result::Err(e)`
+    Err(Box<Expr>, Span),
+    /// `Machine::init({ fields }) [with { hooks }]`
+    MachineInit {
+        /// Machine name.
+        machine: String,
+        /// Initial tape values.
+        fields: Vec<(String, Expr)>,
+        /// Optional hook overrides.
+        hook_binds: Vec<HookBind>,
+        /// Source span.
+        span: Span,
+    },
+    /// `Machine::run({ fields }) [handle { arms }] [with { hooks }]`
+    MachineRun {
+        /// Machine name.
+        machine: String,
+        /// Initial tape values.
+        fields: Vec<(String, Expr)>,
+        /// Optional mid-run effect handler arms.
+        handle_arms: Vec<HandleArm>,
+        /// Optional hook overrides.
+        hook_binds: Vec<HookBind>,
+        /// Source span.
+        span: Span,
+    },
+    /// `List::fold(list, init, |acc, elem| body)`
+    ListFold {
+        /// List or `Trace<M>` expression.
+        list: Box<Expr>,
+        /// Initial accumulator expression.
+        init: Box<Expr>,
+        /// Accumulator variable name.
+        acc_var: String,
+        /// Element variable name.
+        elem_var: String,
+        /// Step expression.
+        body: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Qualified call `Ns::op(args...)` (builtins, hooks, enum tuple ctors) or unit ctor `Ns::Variant`
+    QualCall {
+        /// Namespace / enum / width type name.
+        ns: String,
+        /// Operation or variant name.
+        op: String,
+        /// Arguments (`None` for unit `E::V`, `Some(args)` for `Ns::op(...)`).
+        args: Option<Vec<Expr>>,
+        /// Source span.
+        span: Span,
+    },
+    /// Enum struct constructor `E::V { f: e, ... }`
+    CtorStruct {
+        /// Enum name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+        /// Field initializers.
+        fields: Vec<(String, Expr)>,
+        /// Source span.
+        span: Span,
+    },
+    /// Struct literal `new S { [..base,] f: e, ... }`
+    StructLit {
+        /// Struct name.
+        name: String,
+        /// Optional update base `..base`.
+        base: Option<Box<Expr>>,
+        /// Field initializers.
+        fields: Vec<(String, Expr)>,
+        /// Source span.
+        span: Span,
+    },
+    /// List literal `[e1, e2, ...]`
+    List(Vec<Expr>, Span),
+    /// List cons `[hd, tl @ ..]`
+    ListCons {
+        /// Head expression.
+        head: Box<Expr>,
+        /// Tail list expression.
+        tail: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Plain function / query / law call `f(args...)`
+    Call {
+        /// Callee name.
+        callee: String,
+        /// Arguments.
+        args: Vec<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Method call on trace `base.method(args...)` (`.resume()`, `.<input_rule>(arg)`)
+    MethodCall {
+        /// Receiver expression.
+        base: Box<Expr>,
+        /// Method / input rule name.
+        method: String,
+        /// Arguments.
+        args: Vec<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Field or trace projection `base.field` (`.tapes`, `.state`, `.event`, `.last`, `.first`, struct field)
+    Field {
+        /// Receiver expression.
+        base: Box<Expr>,
+        /// Field name.
+        field: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `?` propagation.
+    Try(Box<Expr>, Span),
+    /// `assert(cond)` or `assert(cond); rest`
+    Assert {
+        /// Condition expression.
+        cond: Box<Expr>,
+        /// Optional continuation expression.
+        rest: Option<Box<Expr>>,
+        /// Source span.
+        span: Span,
+    },
+    /// `let pat [: Type] = value; body`
+    Let {
+        /// Pattern.
+        pat: Pat,
+        /// Optional explicit type annotation.
+        ty: Option<Box<TypeExpr>>,
+        /// Bound expression.
+        value: Box<Expr>,
+        /// Body expression.
+        body: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `if (cond) { then_br } else { else_br }`
+    If {
+        /// Condition.
+        cond: Box<Expr>,
+        /// Then branch.
+        then_br: Box<Expr>,
+        /// Else branch.
+        else_br: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// `match (scrutinee) { pat => body, ... }`
+    Match {
+        /// Scrutinee expression.
+        scrutinee: Box<Expr>,
+        /// Match arms.
+        arms: Vec<(Pat, Expr)>,
+        /// Source span.
+        span: Span,
+    },
+    /// Temporal slice match `match (trace) { [.., s1, mid @ .., s2, ..] where { ... } => t, _ => f }`
+    TemporalMatch {
+        /// Trace expression.
+        trace: Box<Expr>,
+        /// First step variable.
+        s1: String,
+        /// Intermediate slice variable.
+        mid: String,
+        /// Second step variable.
+        s2: String,
+        /// Temporal `where` clauses.
+        clauses: Vec<QueryClause>,
+        /// Expression when pattern matches.
+        then_br: Box<Expr>,
+        /// Fallback expression (`_ => ...`).
+        else_br: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Unary operation.
+    Unary {
+        /// Operator.
+        op: UnOp,
+        /// Operand.
+        expr: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Binary operation.
+    Binary {
+        /// Operator.
+        op: BinOp,
+        /// Left operand.
+        lhs: Box<Expr>,
+        /// Right operand.
+        rhs: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Pattern test `expr is pat`.
+    IsPat {
+        /// Subject expression.
+        expr: Box<Expr>,
+        /// Pattern to test.
+        pat: Pat,
+        /// Source span.
+        span: Span,
+    },
+    /// Explicit named discard `discard(expr)` (valid on `affine`/copyable; refused on `linear`).
+    Discard(Box<Expr>, Span),
+    /// Lambda expression `|p1, p2| body` (used in stdlib SOACs `List::*`, `Map::*`, `Pool::*`).
+    Lambda {
+        /// Parameter patterns.
+        params: Vec<Pat>,
+        /// Lambda body expression.
+        body: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Lexically handled sub-machine call `cpu.mcycle() handle { WaitingMem { addr } => { ... } }`.
+    MethodHandle {
+        /// Receiver expression.
+        base: Box<Expr>,
+        /// Method name (e.g. `step`, `run`, `mcycle`, `instr`).
+        method: String,
+        /// Arguments.
+        args: Vec<Expr>,
+        /// Handler arms.
+        arms: Vec<ComposeHandleArm>,
+        /// Source span.
+        span: Span,
+    },
+}
+
+impl Expr {
+    /// Return the source [`Span`] of this expression.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Unit(s)
+            | Self::Int(_, s)
+            | Self::BigInt(_, s)
+            | Self::Bool(_, s)
+            | Self::Str(_, s)
+            | Self::Var(_, s)
+            | Self::Tuple(_, _, s)
+            | Self::Forall { span: s, .. }
+            | Self::Exists { span: s, .. }
+            | Self::Some(_, s)
+            | Self::None(s)
+            | Self::Ok(_, s)
+            | Self::Err(_, s)
+            | Self::MachineInit { span: s, .. }
+            | Self::MachineRun { span: s, .. }
+            | Self::ListFold { span: s, .. }
+            | Self::QualCall { span: s, .. }
+            | Self::CtorStruct { span: s, .. }
+            | Self::StructLit { span: s, .. }
+            | Self::List(_, s)
+            | Self::ListCons { span: s, .. }
+            | Self::Call { span: s, .. }
+            | Self::MethodCall { span: s, .. }
+            | Self::Field { span: s, .. }
+            | Self::Try(_, s)
+            | Self::Assert { span: s, .. }
+            | Self::Let { span: s, .. }
+            | Self::If { span: s, .. }
+            | Self::Match { span: s, .. }
+            | Self::TemporalMatch { span: s, .. }
+            | Self::Unary { span: s, .. }
+            | Self::Binary { span: s, .. }
+            | Self::IsPat { span: s, .. }
+            | Self::Discard(_, s)
+            | Self::Lambda { span: s, .. }
+            | Self::MethodHandle { span: s, .. } => *s,
+        }
+    }
+}

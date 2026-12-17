@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12302-split-renamed-left-side-written-alike (lane
+# THEORY, owed-miss ledger (34)): c11604-split-order-equal-keys-x-first's text with the second rewrite
+# axiom's variable Y renamed X, so both left sides are written r(X, X). An axiom's free variables are
+# its own and universally quantified, so an injective renaming of them states the same sentence (# DECISIONS PB2-02); the two texts state one theory and owe one end (FLOW.toml pairs them, relation
+# rename, same_kind). The pair kills MUTATIONS split-condition-renamed-twin-kept and
+# split-cut-renamed-twin-kept. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text and the run are c11604-split-order-equal-keys-x-first's, whose argument applies word for
+word: the rewrite axioms go => r(k, m), r(X, X) => e and r(X, X) => c, all of number 50, at the start
+go. go steps to r(k, m), one element. Both left sides' instances are \exists X. r(X, X)'s set, and
+r(k, m) is in it exactly where k and m are one element of F, which no sentence states. So the one
+predicate P = \ceil(\and(r(k, m), \exists X. r(X, X))) decides both rules
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii), (7)): where P holds both apply and r(k, m) has
+the successors e and c; where it fails r(k, m) is final (kk:t06-final-configuration). e and c meet no
+left side: final.
+So in every model the finals are e and c where k = m, and r(k, m) where k is not m.
+The list (../SCHEMA.md 2.3, CONDNF): e and c each under P, and r(k, m) cut by \exists X. r(X, X)
+(W1). In each model either P holds and e and c are its finals, or P fails and the cut is its one
+final. Each condition is written once, the two rules' W2 predicates and W1 cuts being one pattern.
+The text has models: F with one element (k = m = n) and with three; S the free term algebra over go,
+e, c, h, d and r; the rewrite relation as above.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblc{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{})))))''',
+  '''\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{})))))''',
+  '''\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \not{SortS{}}(\exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{}))))''',
+]

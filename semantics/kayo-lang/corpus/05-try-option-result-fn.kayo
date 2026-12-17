@@ -1,0 +1,19 @@
+// 05: `?` propagation for both `Option` and `Result` inside pure `fn`.
+fn checked_sub(a: U64, b: U64) -> Result<U64, Str> {
+    if (a < b) { Result::Err("underflow") } else { Result::Ok(a - b) }
+}
+
+fn sub_twice(a: U64, b: U64, c: U64) -> Result<U64, Str> {
+    let x = checked_sub(a, b)?;
+    let y = checked_sub(x, c)?;
+    Result::Ok(y)
+}
+
+fn maybe_inc(o: Option<U64>) -> Option<U64> {
+    let v = o?;
+    Option::Some(v + 1)
+}
+
+test try_option_result_fn {
+    ((sub_twice(10, 3, 2), sub_twice(5, 8, 1)), (maybe_inc(Option::Some(9)), maybe_inc(Option::None)))
+}

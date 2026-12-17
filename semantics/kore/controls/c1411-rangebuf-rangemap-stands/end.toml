@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c1411-rangebuf-rangemap-stands (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1411-RANGEBUF-RANGEMAP-STANDS"
+argument = '''
+Lane RANGE3: a range map term standing in a configuration.
+The text: as c1408's, r a constructor at (R) : S, with no operation beside rcat, elem and runit. Write n
+for inj{SortN{}, SortKItem{}}(\dv{SortN{}}("n")) and [a, b) for LblRangeMap'Coln'Range{}(a, b).
+The start is r(rcat([5, 7) r|-> 2, [0, 2) r|-> 1)): two pairs whose ranges are apart, so the
+concatenation has a value (t355 (1); kk:t735-rangemap-unit-in-keys-or-default), the range map binding 0
+and 1 to 1 and 5 and 6 to 2. No rule applies to r, so the start is final.
+The value. Each element is at a proper range, so it has a value under every reading of
+kk:t469-rangemap-element-choice-writings (3), and the two pairs neither overlap nor are contiguous, so
+neither t355's overlap point nor t469 (5)'s split writing is met: the concatenation denotes one range
+map in every model. r is a constructor, so r at it denotes one element, and the start denotes it.
+The end: the one final, the start, which denotes the end in every model. ../SCHEMA.md 2.3's normal form
+of a library collection keys on SET, MAP and LIST only, so no other writing of a RangeMap is the end's;
+the start's writing is kept (RANGEMAP values are the text's own terms, the ruling of
+2026-11-29).
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))))''']

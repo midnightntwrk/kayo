@@ -1,0 +1,36 @@
+// 47: Machine with Z3-provably disjoint rule guards + inductive `M::steps` supply conservation law.
+machine DisjointStepper {
+    tapes {
+        x: U64,
+        y: U64,
+        fuel: U64,
+    }
+
+    rule transfer_left {
+        x: a => a - 1,
+        y: b => b + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        requires a > b;
+    }
+
+    rule transfer_right {
+        x: a => a + 1,
+        y: b => b - 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        requires a < b;
+    }
+}
+
+law sum_conserved:
+    forall [s1, s2] in DisjointStepper::steps.
+        s1.tapes.x + s1.tapes.y == s2.tapes.x + s2.tapes.y && s2.tapes.fuel < s1.tapes.fuel;
+
+test z3_disjoint_guards_and_law {
+    let tr = DisjointStepper::run({ x: 6, y: 2, fuel: 10 });
+    assert(sum_conserved(tr));
+    (tr.last.tapes.x, tr.last.tapes.y, tr.last.tapes.fuel)
+}

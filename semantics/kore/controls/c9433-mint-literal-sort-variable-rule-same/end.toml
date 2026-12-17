@@ -1,0 +1,39 @@
+module = "MAIN"
+argument = '''
+PL-06 of the pre-land review r14. The start is \dv{SortM{Sort16{}}}("003P8"), the rule's own text at
+the instance.
+The text: SortM{W} hooked to MINT.MInt, Sort16 a sort with no attribute, and one sort-parametric
+rule, axiom{R} \rewrites{SortM{R}}(\dv{SortM{R}}("003P8"), \dv{SortM{R}}("4p8")). No symbol is
+declared, so no one-value, apart or no-junk axiom is written.
+The literals. Sort16's name writes the width 16 (kk:t800-mint-kore-width's by-name). A literal whose
+suffix writes 8 differs from it: that is kk:t829-mint-literal-suffix-against-marks's point, and its
+readings part.
+- literal-width: SortM{Sort16{}} holding 3p8, 003P8 and 4p8 as machine integers of 8 bits, the start
+and the rule's instance at R := Sort16 have one left side's element, 3, and the start steps to 4p8's
+element, which no left side matches: one finals list.
+- marks-width (the registry's decided default, row mint-literal-suffix-against-marks):
+SortM{Sort16{}} is MInt{16}, and each \dv at it is no literal of it, kk:t815-dv-outside-domain's
+case (a) (t829 (5)). Under t815's not-valid the text is refused naming t815. Under no-sentence (the
+registry's decided default, row dv-outside-domain) each \dv is a pattern of MInt{16} that only the
+text's sentences constrain, and the one sentence that writes them, the rewrite axiom, constrains the
+transitions, not what they denote: across the text's models the start, the left side and the right
+side denote any subsets of the carrier. Where the start and the left side share no element the start
+is final; where they are one element and the right side another, the start steps to it: the finals
+differ while every pattern without \rewrites denotes one set in both, so the text determines no
+finals list (kk:t423-unstated-fact-conditional-end (7); c1582's argument at a slice).
+So t829 and t815 bear, and the strict end is open on both; under the registry's defaults
+(marks-width, no-sentence) the end is undetermined.
+What it tells (PL-06 of the pre-land review r14, the ruling to take the safe side). kore.k reads an
+MInt literal where sentences are read only at a sort with no sort variable (canonLit, sortGround):
+under R the width is not known, so "003P8" and "3p8" are not one element at every instance, and the
+rule's left side is kept as written. kore.k answers unsupported:unstated-fact here with the guard and
+without it (measured), a ticket, not this end: recorded as FLOW.toml's expectation waiver
+(2026-12-14), which also notes that the boundary checker judging the text inside may be its gap.
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain", "kk:t829-mint-literal-suffix-against-marks"]
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { mint-literal-suffix-against-marks = "marks-width", dv-outside-domain = "no-sentence" }

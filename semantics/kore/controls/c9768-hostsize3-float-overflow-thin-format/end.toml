@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9768-hostsize3-float-overflow-thin-format (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-02 of the review r16/pre-hostsize2; its spelling corrected
+# in round 4). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "HOSTSIZE2"
+argument = '''
+The text is c7786's. The start 1.0e1000000001p1x5 is the rational 10^1000000001 at the thin format of precision 1 and 5 exponent bits.
+The decimal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2); kk:t141-float-thin-formats (2) gives the format of positive fields its data and its two infinities. At precision 1 the data are 0 and the powers 2^e up to 2^emax, emax = 2^4 - 1 = 15, and 10^1000000001 is far above 2^(emax + 1) and so above the midway point 3 * 2^(emax - 1), so no tie is read and no t141 open point bears on it. The literal is at t90's point out-of-range-literal.
+Every reading of that point is a function of the literal's rational value and format alone (t90 (2)-(3)), so any spelling of that rational and format names the start's element under each reading.
+One element is written in one spelling that denotes it under every reading (DECISIONS Q20 (a); the corrected ruling on PRE-HS2-02, 2026-12-14): past the host's allowance, the rational's canonical scientific spelling, 1.0e+1000000001p1x5.
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading.
+What this control tells. A thin format is one kore.k does not compute, so the literal is spelled by fOutBy (rule t90-uncomputed-far-overflow-scientific-spelling), not by c7786's dvSpell rule (lane HOSTSIZE round 4).
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.0e+1000000001p1x5")']

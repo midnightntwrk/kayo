@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c10510-listhole-nojunk-set-constants-decide (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Written as the killer of listhole-nojunk-coll-closed-dropped (MUTATIONS.toml; KILLERS lane E3, campaign
+# 059f045); the gate's kill here is form-only and not credited (the ruling KILLERS E3; see the row and
+# "What it kills" below). A text with a model where KItem's no-junk sentence decides a step's fact through the carrier of a Set
+# over KItem, and two Set constants no hook gives.
+module = "C10510-LISTHOLE-NOJUNK-SET-CONSTANTS-DECIDE"
+argument = '''
+The text. A plain sort KItem with one constant a and its one-value axiom; a sort Set hooked SET.Set whose
+unit, element (at KItem) and concatenation are the hooked symbols unit, el and cat as kompile writes a
+Set's; constants s1 and s2 of Set, no attribute, each with its one-value axiom; the written sentences
+\not(\and(s1, unit())) and \not(\and(s2, unit())); a plain sort T with st : Set -> T and done : T, no
+attribute, each with its one-value axiom, and \not(\and(st(X0), done)); KItem's no-junk sentence
+\or{KItem}(a(), \bottom{KItem}()); and the rewrite axiom st(s1) => done. The start is st(s2).
+The theory. Every element of KItem is in a's set (a disjunction denotes the union of its disjuncts, and
+an axiom holds only where it denotes the whole carrier), and a's set is one element e (its written
+one-value axiom; the count is fixed by that written sentence, so it does not move with
+kk:t400-ctor-functional), so KItem's carrier is {e}. Set is hooked SET.Set with its unit, element and
+concatenation named and its element at KItem, so it passes kk:t405-hook-attribute [ruling.kore] (2)'s
+test, and its elements are the finite sets of KItem's elements, unit the empty one and el the singleton
+(kk:t34-collection-values [ruling.kore] (2), (3), settled): here the two sets {} and {e}. s1 and s2 are
+one element each, and each is apart from unit's, the empty set, so each is {e}: s1 and s2 denote one
+element.
+The run. The start st(s2) is st(s1), one element (st's one-value axiom), so the rewrite axiom's left side
+meets it in every model and it steps to done (kk:t02-step-successors (1), (2)); no other rewrite axiom
+exists. done is one element apart from every st-term, so no left side meets it and it is final
+(kk:t06-final-configuration). So every model's finals are {done}. A model: KItem = {e}, Set = {{}, {e}},
+s1 = s2 = {e}, T = {st({}), st({e}), done} pairwise distinct. No open entry bears, so this is the strict
+end.
+What it kills. Without the no-junk sentence the text has models where KItem has two elements, s1 = {e1}
+and s2 = {e2}, and the start is final; the no-junk sentence's one effect here is to decide that s1 meets
+s2. kore.k sets the no-junk sentence aside only where restricting KItem to a's image keeps a structure
+(rule [listhole-nojunk-coll-closed]): s1 and s2 are constants of a collection sort over KItem that no
+hook gives, so they need not keep their values among the restricted sets, the sentence is held as
+bearing, and kore.k answers the ticket. listhole-nojunk-coll-closed-dropped passes s1 and s2, sets the
+sentence aside, splits on whether st(s2) meets st(s1), and answers the conditioned list holding
+st(s2) final under the meet's negation: a final under a condition that holds in no model, against
+{done} (measured on a scratch copy of kore.k with the edit applied, KILLERS lane E3). The boundary
+checker judges the text Outside (st carries no one-way sentence), so a ticket meets the end. The
+gate rejects the mutant's list because the end's acceptance compares conditioned lists by form; by
+meaning the list is the end, since its extra final sits under a condition no model meets, so the kill
+is form-only and not credited (the ruling KILLERS E3). The control stays for kore.k's own answer.
+Since lane NJGUARD (owed-miss ledger (5); KILLERS E5's Inside twin c10890-set-constants-split-beside-
+nojunk, where the split is the end) kore.k no longer asks the collection-closure test, so it answers
+the mutant's conditioned list here, under a precision waiver in FLOW.toml: by meaning the list is the
+end above.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

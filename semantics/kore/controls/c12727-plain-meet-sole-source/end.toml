@@ -1,0 +1,39 @@
+# The ends the native kore.k must give the control c12727-plain-meet-sole-source (lane THEORY3; the
+# ruling FORM-BEFORE-IDEM, amended). One rewrite axiom whose left side is a variable and whose right
+# side is the plain meet \or(\and(s(X), E), \bottom), E = isGo(X) = true. Written for MUTATIONS
+# plain-meet-sole-source-read-total, which it does not kill (the row records why). Written by hand;
+# no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. S has the constructors go and s(S), each declared constructor{}(), functional{}() and
+injective{}() with its written one-value axiom; go and s(..) are written apart and s one way. B is the
+hooked BOOL.Bool. isGo(S) : B is a total function with two equation axioms, isGo(go) = true and
+isGo(s(X0)) = false (kk:t12-eq-priority-owise's form, no marks). One rewrite axiom, no mark:
+r = \rewrites(X:S, \or(\and(s(X), E), \bottom)), E = \equals{B, S}(isGo(X), true). The start is go.
+r's right side is not t05's form (its top is an \or; kk:t05-rule-ensures-result [ruling.kore], as
+ENSFORM states it), so by FORM-BEFORE-IDEM, amended, it has no ensures and is read by its plain
+meaning, [s(X)] ∩ [E] ∪ ∅ (kk:t745-propositional-connectives-quantifiers (2), (3)(a)): s(X) where
+isGo(X) is true and nothing where it is false (E a predicate, kk:t746). R° (kk:t03-applied-rule-blocks
+[ruling.kore]) is that right side itself.
+- go: r's left side X meets every element (kk:t02-step-successors (1), (2)); isGo(go) = true by the
+  first equation, so the right side is s(go), one element (s one-valued): go steps to s(go).
+- s(go): r matches; isGo(s(go)) = false by the second equation, so the right side is empty there:
+  - applied-blocks (the registry's decided default, KDEFAULTS (A)): App' is the left side, which
+    holds; r applies and gives no successor, so s(go) is a dead state, no final
+    (kk:t06-final-configuration). The finals are none.
+  - undefined-rhs-does-not-block: App' = \and(L, \ceil(R°)), and R° is empty at X = s(go), so r does
+    not apply there, no rule does, and s(go) is final (t06). The finals are {s(go)}.
+So the strict end is open on t03, the [default_end] under applied-blocks has no final, and the block
+under undefined-rhs-does-not-block is {s(go)}.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ['Lbls{}(Lblgo{}())']
+
+[default_end]
+finals = []
+defaults = {rule-blocks-with-undefined-result = "applied-blocks"}

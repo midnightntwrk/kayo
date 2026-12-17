@@ -1,0 +1,17 @@
+# The end the native kore.k must give the control c10400-left-and-top-equality-only-value (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane KILLERS D): an inside counterpart of c4146-unreadeq2-left-and-top-premise
+# (outside the boundary by its equated constructor): the sentence whose left side is written
+# \and(f(X0), \top) is the only sentence that gives f a value, and its right side is a domain value.
+module = "C10400-LEFT-AND-TOP-EQUALITY-ONLY-VALUE"
+argument = '''
+The text: a sort A whose only element is the constructor a; the hooked sort N of INT.Int; a sort S with the constructors w over N and r over A, injective, apart, and S's only elements; f from A to N, which carries function{}(); the sentence q, \implies(\top, \equals(\and(f(X0), \top), \dv{N}("1"))); and the rewrite axiom w(1) => r(a). The start is w(f(a)).
+What q states. \top{N} denotes the whole carrier of N, so \and(f(X0), \top) denotes what f(X0) does at every valuation (ml-meaning, introduction-to-matching-logic.tex:732-736), and the premise \top holds at every valuation. So q states f(X0) = 1 at every X0, f(a) = 1 among them.
+q is no equation axiom: kk:t12-eq-priority-owise [ruling.kore] keys one on its written form, the application f(T1..Tn) the first operand of \equals, and q's first operand is an \and ("No other axiom is one, whatever it states"). By its 3rd bullet q is a sentence of the theory as written, with no number, and nothing restricts it.
+So in every model w(f(a)) is w(1), and the rewrite axiom's left side w(1) matches it with no variable to bind.
+By kk:t02-step-successors (1) the sole successor is r(a). No rewrite axiom's left side meets r(a), since w and r are apart, so r(a) is final by kk:t06-final-configuration (1).
+No open point bears: every fact used is a written sentence.
+'''
+
+[[end]]
+finals = ['Lblr{}(Lbla{}())']

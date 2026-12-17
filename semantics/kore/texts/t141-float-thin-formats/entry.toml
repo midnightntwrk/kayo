@@ -1,0 +1,61 @@
+id = "t141-float-thin-formats"
+kind = "text"
+family = "float"
+subject = "Float formats pNxM with a precision or an exponent width of 1 (p1x8, p24x1): whether they are formats like any other."
+retro = ["FL2"]
+
+[text]
+declaration = { source = "domains", locator = "k-distribution/include/kframework/builtin/domains.md:1474-1476 (K 7.1.337)", quote = "and an integer. The expoennt is followed by an optional suffix, which can be either `f`, `F`, `d`, `D`, or `pNxM` where `N` and `M` are positive integers. `p` and `x` can be either upper or lowercase." }
+kompile = "not-run"
+
+[ruling]
+status = "settled"
+form = "means"
+statement = "A format pNxM with N = 1 or M = 1 is a format like any other: a literal with that suffix has a value, Infinity and NaN have a literal at it, and each operation is stated at its data where its sentence, which speaks of a float and names no format, states it at the data of any format; isNaN(NaNp1x2) is true. An example at a literal of one format is no such sentence: it states its own instance. What depends on the data of such a format alone (a tie between two data at p = 1, maxValueFloat(1, 1), minValueFloat(1, 1)) is not ruled by this entry."
+reason = '''
+(1) The suffix pNxM names N bits of precision and M bits of exponent, N and M positive integers (domains.md:1474-1476, 1486-1488). 1 is a positive integer.
+(2) The value of a literal is given for every suffix (1478-1483), and the tokens Infinity and NaN take every suffix (1496-1497).
+(3) No sentence of an operation of the section names a format or excludes one: each speaks of a float, or of two floats. The examples of 1553-1554 speak of the literal 0.0, which names its format, binary64 (1485-1486); they state their own instances and are not sentences of that kind.
+(4) isNaN checks whether a Float value is Not-a-Number (1541, 1544): at NaNp1x2 it is true.'''
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1474-1476 (K 7.1.337)"
+quote = "and an integer. The expoennt is followed by an optional suffix, which can be either `f`, `F`, `d`, `D`, or `pNxM` where `N` and `M` are positive integers. `p` and `x` can be either upper or lowercase."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1484-1488 (K 7.1.337)"
+quote = "A suffix of `f` or `f` represents the IEEE `binary32` format. A suffix of `d` or `D`, or no suffix, represents the IEEE `binary64` format. A suffix of `pNxM` (either upper or lowercase) specifies exactly `N` bits of precision and `M` bits of exponent. The number of bits of precision is assumed to include any optional `1` that precedes the IEEE 754 mantissa. In other words, `p24x8`"
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1478-1490 (K 7.1.337)"
+quote = "The value of a floating-point literal is computed as follows: First the mantissa is read as a rational number. Then it is multiplied by 10 to the power of the exponent, which is interpreted as an integer, and defaults to zero if it is not present. Finally, it is rounded to the nearest possible value in a floating-point type represented like an IEEE754 floating-point type, with the number of bits of precision and exponent specified by the suffix. A suffix of `f` or `f` represents the IEEE `binary32` format. A suffix of `d` or `D`, or no suffix, represents the IEEE `binary64` format. A suffix of `pNxM` (either upper or lowercase) specifies exactly `N` bits of precision and `M` bits of exponent. The number of bits of precision is assumed to include any optional `1` that precedes the IEEE 754 mantissa. In other words, `p24x8` is equal to the IEEE `binary32` format, and `p53x11` is equal to the IEEE `binary64` format."
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:1496-1497 (K 7.1.337)"
+quote = 'syntax Float ::= r"[\\+\\-]?Infinity([fFdD]|([pP][0-9]+[xX][0-9]+))?" [token, prec(3)] syntax Float ::= r"NaN([fFdD]|([pP][0-9]+[xX][0-9]+))?" [token, prec(3)]'
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1541 (K 7.1.337)"
+quote = "You can check whether a `Float` value is infinite or Not-a-Number."
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:1544-1545 (K 7.1.337)"
+quote = "syntax Bool ::= isNaN(Float) [function, total, smt-hook(fp.isNaN), hook(FLOAT.isNaN)] | isInfinite(Float) [function, total]"
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1552-1559 (K 7.1.337)"
+quote = "* Compute the unary negation `--Float` of a float. `--Float X` is distinct from `0.0 -Float X`. For example, `0.0 -Float 0.0` is positive zero. `--Float 0.0` is negative zero. * Compute the exponentation `^Float` of two floats. * Compute the product `*Float`, quotient `/Float`, or remainder `%Float` of two floats. The remainder is computed based on rounding the quotient of the two floats to the nearest integer. * Compute the sum `+Float` or difference `-Float` of two floats."
+
+[[note]]
+implementation = "llvm"
+text = "Evidence at points this entry leaves unruled, the bounds of thin formats. KCore's PROBE5 (crates/k-rust/tests/fixtures/reference/hooks/README.md, 'PROBE5', evidence-float5-cases.llvm.out, on main at 42113b1ebe) measured K 7.1.337's LLVM backend's minValueFloat / maxValueFloat: p1x2 1 / 2, p1x3 1/4 / 8, p2x2 1/2 / 3, p2x1 1 / 2, p3x1 1/2 / 2, and at p1x1 Infinityp1x1 / a zero. Against IEEE 754's binary encoding at those widths (bias and largest exponent emax = 2^(M-1) - 1, least normal exponent 1 - emax, N - 1 trailing bits): p1x2 gives 1 / 2, p1x3 1/4 / 8, p2x2 1/2 / 3, p2x1 1 / 1 (one subnormal value, no normal one), p3x1 1/2 / 3/2, p1x1 no positive finite datum / a zero. At M = 1 the bias is 2^0 - 1 = 0, the exponent field's one code 1 is all ones (the infinities and NaN), and its code 0 holds the subnormal values 0.f times 2^(1 - bias) = 2 times 0.f: at p2x1 f is one bit, so the one positive finite value is 2 times 1/2 = 1; at p3x1 f is two bits, so the values are 1/2, 1 and 3/2. So LLVM takes the encoding's bounds at every format measured with M >= 2, and departs from it at M = 1 only: the maxima at p2x1 and p3x1 are 2, and p1x1 is kk:t525-float-bounds-no-positive-datum's defect. LLVM's width-1 maximum of 2 is a recorded defect, not a reading: KCore's PROBE6 (crates/k-rust/tests/fixtures/reference/hooks/README.md:268-301, 'PROBE6', and evidence-float6-cases.llvm.out, at 24e1c9e80c) measured, at both p2x1 and p3x1, M = maxValueFloat(N, 1) printed as 2 (lines 3, 109), ==Float the literal 2.0 of the format and <Float its Infinity, and Float2Int of it 2; but M +Float 0.0 (lines 15, 121) and M *Float 1.0 (lines 100, 206) are that Infinity, and Float2Int of each aborts with 'Not a finite number' (evidence-float6-cases.llvm.err:1). A value that is finite and below the infinity, and equal to it once zero is added or one multiplied, contradicts LLVM's own answers, whatever scale the width-1 encoding is given (README.md:270-272, 290-291). At p2x2 it is consistent: M is 3, above the literal 2.0 (README.md:293-294). By its source (llvm-backend runtime/arithmetic/float.cpp:11-19, 30-37, 270-287) the format's MPFR emax is 1 at M = 1, and maxValueFloat's subnormal rounding moves the value below infinity to 2, above that emax [source], which accounts for it. krust refuses FLOAT.maxValue and every literal of exponent width 1 (README.md:296-297), and the Haskell backend has no FLOAT hooks (README.md:301). So no backend gives a reading at exponent width 1, and whatever an entry rules of the bounds of thin formats with M = 1 rests on the text alone."
+
+[rules]
+hook = ["FLOAT.isNaN"]

@@ -1,0 +1,14 @@
+{
+ "implementations": {},
+ "inputs": {
+  "answer": "1b09453fab730f83c6515c867fb636bcb7cc0a26da077ade5a8473357e85942e",
+  "lst.k": "0d25002296928a8d5068609ca08b70fd118161a3d6cc77b33da3ecf5260d078d"
+ },
+ "kompile": {
+  "command": "kompile --backend haskell lst.k -o out  (cwd: a directory holding lst.k alone, the RULINGS-CONS lane's scratch kompile)",
+  "exit": 0,
+  "kore.txt": "681a443309dc8c244e4c0cae3f6ecda1873f3ace2540e9fa4aa1b9a15e168e91",
+  "message": null,
+  "release": "K v7.1.337"
+ }
+}

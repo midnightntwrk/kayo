@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12812-hook-form-exact-beside-foreign-two-strings
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-03; the text is its probe p66,
+# copied whole); it has no catalogue entry.
+module = "P66-HOOK-BESIDE-FOREIGN-NONSTRING"
+argument = '''
+The text is native/controls/c12814-hook-form-exact-alone's theory written with the hooked keywords
+(which state no sentence, t405 (1)), and with add carrying hook{}("NOSUCH.x", "y") beside
+hook{}("INT.add").
+The attribute. Two strings are the head in another form than hook{}("NAME") (the ruling ATTRFORM-2):
+it names no hook, foreign or not, and states nothing (ATTR-UNREAD; the ruling on B3HC-03), so add
+carries hook{}("INT.add") alone. The end is c12814's: finals [r(2)].
+Before lane HOOKFORM kore.k answered unsupported:hook here, though hook{}("NOSUCH.x") in the form beside
+INT.add was read (FOREIGNHOOK, c10941): against c12814, a K-DET pair.
+What this control kills. Mutation hook-form-name-by-name, as at c12809.
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

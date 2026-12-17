@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12400-attr-form-overload-top-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, blind round 2's D2-01, T3: the reviewer's probe
+# top2-anywhere-sortparam, with its countermodel); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12400-attr-form-overload-top-sort-parameter.kore) is
+native/controls/c12401-attr-form-overload-top-sort-parameter-twin's with the \top axiom (:13) carrying
+symbol-overload{SortT{}}(Lblc{}(), Lble{}()); every other sentence and the start c are the same.
+The attribute. kk:t407-overload-uncovered [ruling.kore] (2) and kk:t401-inj-ctor-distinct
+[ruling.kore] (4) take a family's members from the arguments of a symbol-overload{}() attribute; the
+ruling of 2026-12-15 (B1M, extended to symbol-overload) makes the declared form
+symbol-overload{}(app, app), with no sort parameter. symbol-overload{SortT{}}(..) is an attribute no
+entry gives a meaning (kk:t811-function-attribute-arguments (5) leaves such forms unruled, and only
+function has a by-name row): it states nothing, names no family, and the text states c12401's theory.
+The end is then c12401's, by its argument: c where c is not inj{S,T}(a), e where c meets it
+(kk:t423-unstated-fact-conditional-end, settled).
+What this control kills.
+  - Mutation attr-form-overload-by-name (the overload attribute read by its head's name in any form, as
+    before ATTR2): ovlTopAttrs records c and e as members of a family, t407's decided default
+    overload-equal parts c from inj{S,T}(a) (rule [t407-overload-equal-injection]), and the mutant
+    answers {c} with no condition. The model (1) of c12401's argument (S = {s}, T = {x, y}, a = s,
+    inj(s) = x, c = x, e = y, x stepping to y) satisfies every sentence of this text, and there c steps
+    to e: the finals are {e}, so {c} is false (blind round 2's D2-01 countermodel). Measured on gate6:
+    the gate grades {c} against this conditioned end as residual, and the kill counts by determinacy
+    against c12401 (same_theory reprint pair).
+'''
+
+[[end]]
+finals = ['\and{SortT{}}(Lblc{}(), \not{SortT{}}(inj{SortS{}, SortT{}}(Lbla{}())))', '\and{SortT{}}(Lble{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblc{}(), inj{SortS{}, SortT{}}(Lbla{}()))))']

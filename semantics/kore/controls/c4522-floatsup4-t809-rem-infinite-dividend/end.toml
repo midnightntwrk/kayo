@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c4522-floatsup4-t809-rem-infinite-dividend (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C4522-FLOATSUP4-T809-REM-INFINITE-DIVIDEND"
+argument = '''
+The text: c3934-floatnan3-rem-nan-operand's, with the one rewrite axiom go => c(rm(Infinity, 3.0)),
+each literal a \dv of F of binary64. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The value. Under kk:t144-float-comparisons's decided ends (registry parameter
+float-infinity-token-order) the token Infinity is the end beyond every finite value, and no integer n
+makes Infinity - 3n a number: kk:t809-float-rem-special-operands's point infinite-dividend (its (5)),
+readings infinite-dividend-no-value and infinite-dividend-nan, decided infinite-dividend-nan
+(registry parameter float-rem-infinite-dividend): a NaN of binary64 whose datum no sentence names,
+written as the unnamed application rm(Infinity, 3.0), as c3934 writes its NaN (the token argument
+in its one spelling, Infinityp53x11, the number in its datum's exact expansion). Under
+infinite-dividend-no-value go's step has no successor under t03's decided applied-blocks, {}. Under
+t144's rest the point does not arise as stated. The strict end is open on t809, t144 and t03.
+What kore.k answers: rule t809-infinite-dividend-nan (FLOATSUP4), the unnamed NaN.
+What this control tells. Under t809-infinite-dividend-infinite-dividend-no-value-taken kore.k gives {}, a no-model
+against a value, so the control kills it by value.
+Spelling (N3EQ3, the ruling of 2026-12-10, DECISIONS.md: one spelling per element). The end writes each
+token Infinity in its one spelling, [-]Infinity and the format's pNxM (Infinityp53x11 for the text's
+Infinity, no suffix being binary64, domains.md:1484-1490): the same element
+(t90-infinity-token-spellings-one), a printing change, not a value change.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The [default_end]'s defaults (lane STRICTSWEEP3; the ruling of 2026-12-11: a defaults key is one the
+default end rests on, as at c1532).
+- rule-blocks-with-undefined-result leaves them. Under infinite-dividend-nan rm(Infinity, 3.0) is a
+  NaN of binary64, so go's rule has a right side with a value and t03's point is not met. t03 stays in
+  the strict open set, since it parts the end under infinite-dividend-no-value.
+- float-infinity-token-order leaves them. The final writes the application rm(Infinity, 3.0), not a
+  value named by a token, and that application has a value under t144's rest too, the other points at
+  their decided defaults. There Infinity names some datum x of binary64, and rm(x, 3.0) has a value
+  whatever x is: at a finite x by kk:t536-float-rem-non-tie, whose zero results have a value under
+  each reading of t809's zero-result-sign; at an infinite x by infinite-dividend-nan; at a NaN by
+  nan-operand-nan. So go's one successor is c of that application in every model under rest as under
+  ends, and the default end holds under both. t144 stays in the strict open set, since it parts the
+  end under infinite-dividend-no-value: {} under ends, c of the application where x is finite under
+  rest.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t144-float-comparisons", "kk:t809-float-rem-special-operands"]
+
+[default_end]
+finals = ['Lblc{}(Lblrm{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("3.0p53x11")))']
+defaults = { float-rem-infinite-dividend = "infinite-dividend-nan" }

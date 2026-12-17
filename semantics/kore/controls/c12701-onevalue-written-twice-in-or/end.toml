@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12701-onevalue-written-twice-in-or (lane THEORY3,
+# invariance triage r18 family D1, probe h02; the rulings NORMREAD-IDEM and FORM-BEFORE-IDEM of
+# 2026-12-15). Paired with c12700 in FLOW.toml (relation duplicate, same_kind). Kills MUTATIONS
+# normread-one-operand-or-kept. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text: c12700-onevalue-written-once's, with c's one-value sentence written
+\or(\exists Val. \equals(Val, c(K0)), \exists Val. \equals(Val, c(K0))), the same sentence twice under one
+\or. \or{R}(P, P) denotes [P] ∪ [P] = [P] at every valuation
+(kk:t745-propositional-connectives-quantifiers (2), (3)(a)), so the axiom holds in exactly the models
+the sentence written once holds in: the two texts state one theory. No entry keys this sentence on its
+written form (it is no erratum of kk:t100-ctor-unit (4), no equation axiom of kk:t12-eq-priority-owise
+and no rewrite axiom), so by FORM-BEFORE-IDEM it is read by its plain meaning, the one-value sentence.
+So c12700's argument applies word for word: go steps to c(plus(1, 2)), c(3)'s element, which is final
+(kk:t06-final-configuration). The end is {c(3)} in every model. Before THEORY3 kore.k read the axiom
+as a one-operand \or, a form no one-value reader takes, and answered c(plus(1, 2)) unevaluated, a less
+decided spelling of the same element.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("3"))']

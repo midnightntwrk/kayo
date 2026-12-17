@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c12907-bare-equality-priority (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-03 and its probe e3);
+# it has no catalogue entry.
+module = "M"
+argument = '''
+The text is native/controls/c12905-bare-equality-unmarked's, with its bare equality r(X) = g carrying
+priority{}("40"); every other sentence and the start are the same.
+The mark. As at native/controls/c12906-bare-equality-owise: kk:t12-eq-priority-owise [ruling.kore]
+ranks only an equation axiom of the form \implies(P, \equals(f(..), Q)); a bare \equals is none, its
+marks give it no rank, and it is a sentence of the theory as written. (kk:t409-priority-not-numeral's
+forms speak of a rule's number, which a bare equality does not have.) So the text states c12905's
+theory.
+The end is c12905's, by its argument: the finals [].
+What this control kills. Mutation bare-equality-marks-withhold, as at c12906: a ticket against c12905's
+[] (determinacy).
+'''
+
+[[end]]
+finals = []

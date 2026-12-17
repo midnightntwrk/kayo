@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c9460-growing-rule-free-variable (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+T2, R14A-02. At every valuation of Z the start c(a, Z) is one element of c's image (kk:t750-element-variable,
+kk:t400-ctor-functional). The one rule c(X, Y) => c(s(X), Y) has no requires and applies at every such element, its result again
+one (kk:t02-step-successors). Every reached state steps again, so there is no final at any valuation
+(kk:t06-final-configuration): the end is the empty finals.
+What kore.k answers: the bounded search (kore.k section 5) ends at unsupported:search-bound within the poll bound; the text is outside
+the boundary (a start with a free variable), so the ticket is accepted beside the end.
+'''
+
+[[end]]
+finals = []

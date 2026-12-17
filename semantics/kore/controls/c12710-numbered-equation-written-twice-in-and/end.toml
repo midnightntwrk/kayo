@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12710-numbered-equation-written-twice-in-and (lane
+# THEORY3, invariance triage r18 probe p4 (finding P4); the ruling FORM-BEFORE-IDEM of 2026-12-15:
+# "P4's nomodel stands"). Paired with c12709 in FLOW.toml (relation duplicate, same_kind). Written by
+# hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text: c12709-numbered-equation-written-twice-in-or's, with the priority-40 sentence written
+\and(E, E) in place of \or(E, E), E being \implies(\top, \equals(f(), a)). \and(E, E) denotes [E]
+(kk:t745-propositional-connectives-quantifiers (2)), as \or(E, E) does, so the two texts state one
+theory. \and(E, E) is not kk:t12-eq-priority-owise's written equation form, so by FORM-BEFORE-IDEM (and
+CONJREAD: a bare \and of equations is held as equalities, never numbered) it is no equation axiom and
+states f() = a unrestricted. The priority-50 axiom, f's only equation axiom, is restricted by nothing
+and states f() = b. With a and b written apart the written facts have no denotation
+(kk:t836-written-facts-no-denotation): no model. The end is nomodel.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

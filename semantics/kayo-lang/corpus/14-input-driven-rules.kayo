@@ -1,0 +1,26 @@
+// 14: Input-driven machine rules (`rule apply_cmd(cmd: Cmd)`) driven explicitly via `Calc::init(...).apply_cmd(...)`.
+enum Cmd {
+    Add(U64),
+    Mul(U64),
+}
+
+machine Calc {
+    tapes {
+        acc: U64,
+    }
+
+    rule apply_cmd(cmd: Cmd) {
+        acc: a => match (cmd) {
+            Cmd::Add(n) => a + n,
+            Cmd::Mul(n) => a * n,
+        },
+    }
+}
+
+test input_driven_rules {
+    let t = Calc::init({ acc: 2 })
+        .apply_cmd(Cmd::Add(5))
+        .apply_cmd(Cmd::Mul(3))
+        .apply_cmd(Cmd::Add(1));
+    t.last.tapes
+}

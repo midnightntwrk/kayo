@@ -1,0 +1,74 @@
+# The end the native kore.k must give the control c10606-law-general-cycle-member-unstated (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the OVLCLEAN review's probe c5-cycle-comm-general); it has no catalogue
+# entry.
+module = "C10606-LAW-GENERAL-CYCLE-MEMBER-UNSTATED"
+argument = '''
+The text: controls/c4923-ovlctrl-member-written-free-acyclic's declarations, with three changes:
+  - Q carries comm{}() beside anywhere{}() and functional{}();
+  - the family is linked by the written overload axiom Q(inj{V,T}(K0), K1) = L(K0, K1), with
+    symbol-overload{}(Q(), L()), not by a \top axiom;
+  - L's one way and L apart from z are not written.
+So: sorts T, V and P, V below T (the subsort axiom). v of V and z of T carry constructor{}() and
+functional{}(); Q at (T, T); L at (V, T) carries constructor{}() and functional{}(); check at (T, T), found
+and other of P carry constructor{}(). Each symbol has one value at every argument by a written sentence. r1
+is check(X, X) => found, of priority "40"; r2 is check(X, Z) => other. The start is check(Y, L(v, Y)), Y an
+element variable of T.
+The point, as at c4923. r2 matches the start at every valuation, and r1 where y = L(v, y): check is one way
+and found and other are apart from check's terms, under every reading of kk:t396-ctor-attribute-alone, since
+check, found and other are no members and head no equation. "40" is digits only, the number 40
+(kk:t02-step-successors (1)). That is no priority attribute of kk:t409-priority-not-numeral's form, so t409
+does not bear, and r1 is tried before r2.
+  - Whether y = L(v, y) has a solution turns on L's freedom.
+  - No written sentence states L's freedom, and t396 states no member's no confusion under any reading
+    (rule [t396-members-left-out]).
+  - The family {Q, L} is closed under meets: (T, T) and (V, T) meet at (V, T), where L stands. Its default
+    pick, kk:t407-overload-uncovered#overload-equal, would state L one way and apart from inj{V,T}(v), from
+    z and from Q's uncovered terms. With t396's no junk and kk:t710-ctor-terms-finite's generated, that
+    makes the equation have no solution (c4923's least-term argument).
+The ruling, at a family with a law cell. The ruling OVLCLEAN (2026-12-14) withholds t407's
+overload-equal statements at a member that is a law cell. Its consequence names this text among the
+witnesses that the law conjunct of the clean test is needed.
+  - Q : T, T -> T carries comm{}() at S, S -> S, so kk:t406-ctor-algebraic-attribute [ruling.kore] (5)
+    adds Q(K1, K2) = Q(K2, K1), and Q is a law cell (rule 5's pattern (c)).
+  - Through the overload axiom the law reaches L's terms: L(v, t) = Q(inj(v), t) = Q(t, inj(v)). For t no
+    injected V-element, that is a Q-term at uncovered arguments, which overload-equal would state apart
+    from every L-term. So the statements are withheld at L as at Q, the scope ovlAllClean's law conjunct
+    reads.
+  - Nothing states L's freedom.
+Two models of the default theory.
+  - (A) T the finite terms of z, inj(v), L and Q modulo the law and the overload axiom, L free. There
+    y = L(v, y) has no solution, and the start steps to other alone at every valuation.
+  - (B) T = {z, i, y0}, with i the element of inj(v), and L(v, z) = L(v, i) = L(v, y0) = y0. Q(i, t) and
+    Q(t, i) are L(v, t), and Q is y0 elsewhere. Every written sentence holds, and so do comm's law, t396's
+    default no junk (members among the generators: y0 is L(v, z)'s value) and t710's generated. check,
+    found and other are free over P. At Y = y0 the start is check(y0, y0): r1 applies and it steps to
+    found. At Y = z or i it steps to other.
+So the finals vary across models: kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, the conditioned
+list (../SCHEMA.md 2.3, W2): found under the start meeting r1's left side, and other under its negation.
+The strict end.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at any
+    argument, but the written overload axiom makes Q(inj(v), t) and L(v, t) one element. So there is no
+    model.
+  - Under overload-equal-covered-only and as-written the list stands.
+  - So the strict end is open on t197 and t407.
+  - The list is exact in every model whatever t396 and t710 read, so they do not move it.
+  - Every symbol's one value is written, so t397 and t400 do not move it either.
+What kore.k answers. The list itself:
+  - cycOvlFree's clean test (ovlFamClean) fails at ovlAllClean's law conjunct;
+  - the cycle reader decides nothing;
+  - section 4b splits.
+With the clean test dropped (the OVLCLEAN review's spec copies kC and kD, kD dropping ovlFamClean from
+rule [t407-overload-equal-cycle-member]), kore.k answered the finals {other}. Model (B) refutes that value
+at Y = y0. No row of MUTATIONS.toml makes that edit.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = [
+  '''\and{SortP{}}(Lblfound{}(), \ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Y:SortT{}, LblL{}(Lblv{}(), Y:SortT{})), \exists{SortP{}}(X:SortT{}, Lblcheck{}(X:SortT{}, X:SortT{})))))''',
+  '''\and{SortP{}}(Lblother{}(), \not{SortP{}}(\ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Y:SortT{}, LblL{}(Lblv{}(), Y:SortT{})), \exists{SortP{}}(X:SortT{}, Lblcheck{}(X:SortT{}, X:SortT{}))))))''',
+]
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

@@ -1,0 +1,72 @@
+# The end the native kore.k must give the control c10891-cc-open-beside-nojunk-both (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Owed-miss ledger (17) (the ruling at KILLERS C7 LANDED; KILLERS lane C7's probe corp2
+# c10306-cc-open-equation-third-constant-inside, its \ceil operands put in W2's order): the ground
+# congruence closure's open verdict beside written no-junk sentences, at an Inside owed text. Killer of
+# cc-open-nojunk-set-aside-scanned (MUTATIONS.toml).
+#
+# c11750-cc-one-value-variable-second (lane EQORD, review r17 blind1-step5b finding S5B-01, a K-DET of
+# \equals operand order): c10891's text, copied whole, with c's one-value sentence written
+# \exists Val. \equals(c, Val) for \exists Val. \equals(Val, c), and nothing else changed (the comments
+# above and the argument below from "The text" on are c10891's, kept as its argument). Its twin is
+# c10891 itself (FLOW.toml pairs them, relation reorder, same_kind). Killer of MUTATIONS
+# cc-one-value-written-order.
+module = "C10891-CC-OPEN-BESIDE-NOJUNK-BOTH"
+argument = '''
+EQORD. This text differs from c10891's in one operand order: c's one-value sentence is written
+\exists Val:A. \equals(c, Val) where c10891 writes \exists Val:A. \equals(Val, c). \equals{S1, S2}(P, Q)
+denotes the carrier of S2 where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), symmetric in P and Q, so the two sentences
+denote one set at every valuation and hold in the same models; every other sentence is c10891's. So
+the two texts have the same models, and the end below, c10891's, is argued for this text by c10891's
+argument word for word: it reads of c's sentence only that c denotes exactly one element. The ruling
+of 2026-12-14 (corrected the same day) puts \equals operand order among the same-theory relations
+outside an equation axiom's conclusion of kk:t12's form; a one-value sentence's \equals sits under an
+\exists and is none. Before EQORD kore.k answered unsupported:unstated-fact here (147,364 polls at main
+f4c62d6, probe cc6 of the review): the closure's scan read the mirrored one-value sentence as no
+sentence of its kinds (ccSenOf's [owise], ccBad), the scan failed and the gate kept its ticket.
+c10891's argument follows.
+The text: c10306-cc-open-third-constant-inside's, with the two no-junk sentences kompile writes:
+\or{A}(a, b, c, \bottom) and \or{T}(done, \exists X0:A. k(X0), \bottom). The constructors a, b, c
+and done, k with anywhere{}(), the one-value axioms, the apart axioms (a, b and c pairwise; done apart
+from every k-term), the equation k(a) = k(b) (anywhere{}(), bare) and the one rewrite axiom
+k(a) => done are c10306's. The start is k(c).
+The boundary judges the text Inside (kayo kore boundary: verdict Inside, one repair), with c10306's
+repair same-head-anywhere-injective: k's injective{}() is withheld, since an equation of k's own
+equates two k-terms (kk:t493: injective unless equated).
+The no-junk sentences. A disjunction denotes the union of its operands, and an axiom holds where it
+denotes the whole carrier (introduction-to-matching-logic.tex:732-736), so A's sentence states that
+every element of A is a's, b's or c's, and T's that every element of T is done's or k's value at an
+element of A (kk:t710: the one-step property, and nothing else).
+What is stated of the start. k(c) is one element. Whether it is k(a)'s element is a fact the theory
+does not decide: two models satisfy every sentence, A = {a, b, c} in both:
+  M1: T = {done, e1, e2}, k(a) = k(b) = e1, k(c) = e2;
+  M2: T = {done, e1}, k(a) = k(b) = k(c) = e1.
+In each, c10306's sentences hold as c10306's argument shows; A's no-junk sentence holds (A is a's, b's
+and c's elements), and T's holds (M1: e1 is k(a), e2 is k(c); M2: e1 is k(a)), so every element of T
+is done or a k-term. Nothing states k injective. In M1 the start is outside the left side k(a), so no
+rule applies and k(c) is final (kk:t06-final-configuration); in M2 it is within it, steps to done, and
+done is final (apart from every k-term, so from k(a)). So the fact is kind (ii) of
+kk:t423-unstated-fact-conditional-end (6), and (7)'s limit is not met: the start is one element and
+the right side done one element, holding no variable.
+The end: the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3,
+W1 and W2): k(c) final under the cut, where it shares no element with k(a), and done final under W2's
+predicate that k(a) and the start meet (the \and's operands in A4's order, the left side first). In
+every model the finals are exactly the one whose condition holds there.
+What the control tells apart. As at c10306, the written equation bears at section 5b's gate, and the
+ground congruence closure leaves k(c) and k(a) in two classes with no clash (ccOpen). Before this
+control, the closure's scan counted the two no-junk sentences as unread sentences that meet the set,
+so ccUnreadOff turned the open verdict to ccOff and kore.k answered unsupported:unstated-fact (measured,
+lane NJGUARD, at main 48854c5). The scan now reads the sentences section 5b's set-aside leaves
+(ccVerdictRel): both no-junk sentences are set aside there, so the open verdict stands and kore.k
+writes the list. The mutant cc-open-nojunk-set-aside-scanned scans every unread sentence again and
+keeps the ticket at this Inside owed end.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lblk{}(Lblc{}()), \not{SortT{}}(Lblk{}(Lbla{}())))''',
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblk{}(Lbla{}()), Lblk{}(Lblc{}()))))''',
+]

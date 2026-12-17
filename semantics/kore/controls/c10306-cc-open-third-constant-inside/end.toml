@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c10306-cc-open-third-constant-inside (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of unstg2-cc-open-dropped (MUTATIONS.toml; KILLERS lane C7, campaign 059f045): the ground
+# congruence closure's open verdict (ccOpen) at an Inside owed text, where a written equation meets
+# the split's closed set.
+module = "C10306-CC-OPEN-THIRD-CONSTANT-INSIDE"
+argument = '''
+The text: c10305's sorts and symbols with a third constructor c : A (its one-value axiom, apart from
+a and from b); the equation k(a) = k(b) with anywhere{}(), written bare; the one rewrite axiom
+k(a) => done. No no-junk sentence is written. The start is k(c).
+The boundary judges the text Inside, with c10305's repair same-head-anywhere-injective: k's
+injective{}() is withheld, since an equation of k's own equates two k-terms (kk:t493: injective
+unless equated).
+What is stated of the start. k(c) is one element. Whether it is k(a)'s element is a fact the theory
+does not decide. Two models satisfy every sentence, with A = {a, b, c} in both:
+  M1: T = {done, e1, e2}, k(a) = k(b) = e1, k(c) = e2;
+  M2: T = {done, e1}, k(a) = k(b) = k(c) = e1.
+In each, the one-value axioms, the apart axioms (a, b and c pairwise; done apart from every k-term)
+and the equation hold, and nothing states k injective. In M1 the start is outside the left side
+k(a), so no rule applies and k(c) is final (kk:t06-final-configuration); in M2 it is within it,
+steps to done, and done is final (apart from every k-term). So the fact is kind (ii) of
+kk:t423-unstated-fact-conditional-end (6), and (7)'s limit is not met: the start is one element and
+the right side done one element, holding no variable.
+The end: the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3,
+W1 and W2): k(c) final under the cut, where it shares no element with k(a), and done final under W2's
+predicate that k(a) and the start meet (the \and's operands in A4's order). In every model the
+finals are exactly the one whose condition holds there.
+What the control tells apart. The matcher leaves k(c) against k(a) undecided (forced equalities
+merge k(a) and k(b) only). The written equation is a constructor equation of k, a symbol of the
+fact's closed set, so section 5b's gate finds it bearing; the ground congruence closure of the read
+equations leaves k(c) and k(a) in two classes with no clash (ccOpen), and rule [t423-condnf-cc-open]
+passes the gate with the equation set aside: kore.k splits and writes the list. The mutant
+unstg2-cc-open-dropped drops that rule and keeps unsupported:unstated-fact: a ticket at an Inside owed
+end (measured, KILLERS lane C7, gate2).
+Why no no-junk sentence. With A's or T's no-junk sentence written (kompile's spelling), ccScanOf's
+unread rule makes the closure decide nothing and kore.k keeps the ticket, though the two models above
+satisfy both sentences (A = {a, b, c}; T is done and k-terms). That is an owed miss of kore.k,
+reported by KILLERS lane C7 with its probes, not this control's subject.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lblk{}(Lblc{}()), \not{SortT{}}(Lblk{}(Lbla{}())))''',
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblk{}(Lbla{}()), Lblk{}(Lblc{}()))))''',
+]

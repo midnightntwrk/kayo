@@ -1,0 +1,41 @@
+# The end the native kore.k must give the control c10910-comm-function-head-no-sibling (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, from lane KILLERS D5's probe c10405-acfix-comm-function-head-no-sibling,
+# owed-miss ledger item (6)); it has no catalogue entry.
+module = "C10910-COMM-FUNCTION-HEAD-NO-SIBLING"
+argument = '''
+The text (a bare :N is a line of c10910-comm-function-head-no-sibling.kore): one sort S; the
+constructors a, b and one (:4-:6), each with its one-value sentence (:10-:12), written pairwise apart
+(:14-:16), and a no-junk sentence naming the three (:20); f : S, S -> S declared with comm{}() and
+function{}() (:8), no commutativity axiom written; one equation e1, f(X0, X1) = one where X0 is a (:18). No
+rewrite axiom. The start is f(b, a).
+The law. f is c : S, S -> S declared by a symbol sentence and carries comm{}(), so
+kk:t406-ctor-algebraic-attribute [ruling.kore] (5) adds f(K1, K2) = f(K2, K1) at every K1, K2 (settled, no
+reading). Application is extended pointwise, so f(b, a) and f(a, b) are one set in every model.
+The value. At the arguments a, b e1's premise holds (X0 = a, X1 = b, Y = b), so e1 states f(a, b) = one
+(kk:t11-eq-applies); e1 is f's only equation, so no sibling restricts it (kk:t12-eq-priority-owise
+[ruling.kore], A_p is \bottom). So f(b, a) denotes one's element in every model, and one, a constructor
+term, is its representative. No rewrite axiom is written, so f(b, a) is final where it has an element
+(kk:t06-final-configuration). The text has a model: S = {a, b, one}, f constant one.
+The strict end. At the arguments b, a no equation of f applies (e1's premise needs X0 in a, and b is
+written apart from a): that is kk:t13-fn-no-equation's shape, and t13 is unsettled. Under its default
+rest, and under any-member, f(b, a) has none or one value as the interpretation gives, and the law forces
+one's. Under closure-none, read literally at those arguments, f(b, a) has no value, which the law and e1
+contradict, so the text has no model and every end holds there vacuously; read as not bearing where
+another sentence of the theory fixes the value (t13 [ruling.kore], "where nothing else in the theory
+bears"), it is {one} again. So {one} is the end under every reading of t13 (as c10751 argues of its
+constants), and the end below is strict.
+What kore.k answers, and what this control kills.
+  - Before lane CONVLAW, kore.k judged f at both law-equal argument tuples (ACFIX's lawVariants), got the
+    residual of t13's rest at (b, a) and the value one at (a, b), and kept the fork: the residual
+    {f(b, a)}, which denotes one's element in every model but is not the end (the ruling at KILLERS
+    D5: a residual is not accepted at an owed end; owed-miss ledger item (6)). The text is Inside and the
+    end a value, so that was an owed miss.
+  - Since CONVLAW a value one variant gives is the application's (lawValued): {one}.
+  - Mutation law-variant-value-unread (the join alone) answers the residual again: killed here.
+  - Mutation acfix-law-at-lhs-unread judges the written tuple alone, where no equation applies, and
+    answers the residual too: killed here.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

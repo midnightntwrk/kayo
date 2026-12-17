@@ -1,0 +1,13 @@
+// 31 (Refusal): Calling `Machine::run(...)` inside World 1 (`fn` or `rule`) must be refused statically (even when uncalled).
+machine Sub {
+    tapes { x: U64 }
+    rule inc { x: v => v + 1 } where { requires v < 1; }
+}
+
+fn illegal_nested_run(n: U64) -> U64 {
+    Sub::run({ x: n }).last.tapes.x
+}
+
+test refuse_machine_run_in_world1 {
+    42
+}

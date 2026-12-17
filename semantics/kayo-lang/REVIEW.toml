@@ -1,0 +1,460 @@
+# Kayo content-hashed corpus sign-off ledger (`kayo dsl review` / `kayo dsl audit`).
+# Unchanged entries stay approved across rebases; editing a file invalidates only that entry.
+
+schema = 1
+
+[cases.01-wrapping-arith]
+blake3 = "60808f7a21743aeb32ffb7372063d6b7ce2e5935f269344a6f46f84f58e6c066"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.02-total-div-rem]
+blake3 = "155bc02d1e5ab4561ea35254bf75806d8bb21c13fbceaed7f3aea355d007d7b3"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.03-adt-and-struct-update]
+blake3 = "f1875e8cd34a2393e1c70898cbe7ccd244f6d9ea805cdfde47b6426e8b1325f4"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.04-patterns-nonlinear-or-at]
+blake3 = "39454569410e67d83ddfbaf6b6721c9eb1e952569bbf27b4ada1f871f8081a5e"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.05-try-option-result-fn]
+blake3 = "ff293ea61c406f53d7a9162f9fa627b37e1f333ade3e5d3b427c38ccd9ef5955"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.06-decreases-recursion]
+blake3 = "2ea94afb8b03c5e5cd06f0ab24c60bcdd46fe34cb26b6a306270cf78c62ea42d"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.07-collections-map-set-list]
+blake3 = "cb95132f078a6f30058d71a4eab83b4bb40982dba232a4e2f180056d5d14a080"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.08-mapping-exact-roundtrip]
+blake3 = "7edf4634e1bac7fc851c4f13adc788d1500ed84bc46ebf0559a178e37599f88c"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.09-mapping-bits-codec]
+blake3 = "316af85ce69cb3c670edb8d73366e908f851ffaf79933dfe0b7cf83d21ab9669"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.10-grammar-parse-and-highlight]
+blake3 = "f75e34aac583a855d1358e18d742ea7e1737c038c722d8ff95a65382c8263b23"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.11-tapes-atomic-swap]
+blake3 = "9fa2fb13b751d5a3344d7ea75ba1303994859b1b9ccd389c0ca71fa52b5e27f2"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.12-tapes-spread-disjoint]
+blake3 = "e547bff7d7db7d33e2320992419a022575ee1274a44901ad7d5d0e62ac5cb98a"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.13-atomic-where-rollback]
+blake3 = "d07384fb127ef4e92a337c3ac5d7504edf2b89f7cdd16ad540541b18bbe58cb8"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.14-input-driven-rules]
+blake3 = "e8fb1c522d57ef94317f7f354072cb6fc32467ce2d814e3839988c4d2f0e9374"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.15-refines-override-remove]
+blake3 = "751a68a901f4e97e6c92c23078f98bd0293fd671be288974df42a283cc548c22"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.16-extern-hook-and-law]
+blake3 = "4c11e9cab42b8b0346b5219782eee17f15151e511dedbd7d268328f07272c7a2"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.17-law-steps-invariant-term]
+blake3 = "b84b74d0dbf153c461db60ffad6a94cfe844a5ea84d88fb8dfb8b9d24753cef5"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.18-law-runs-reachability]
+blake3 = "c962f656a4b7dd1db9a0bb407d48ca8aff788f779d366e6cd8e9d073d70bcdad"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.19-query-fold-and-last]
+blake3 = "1217556db9093c76688afcee2e952aa0392c644bce8edbeefdd4fb93ac0de85f"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.20-query-temporal-hit]
+blake3 = "cf6cd63809adea9edcb922404c5f87645439d32465ea27e362a84ea845e1276b"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.21-query-temporal-blocked]
+blake3 = "2ac8ddd3de46fe5ef94551ca9e092633211ec82c92147f67a456b01f8796cbf8"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.22-refuse-readonly-mutation]
+blake3 = "a9e4b2a4b3a81682639fb45949176bf3265d4bdf6182b82d46cacff1c266fa16"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.23-refuse-result-try-in-rule]
+blake3 = "f5c1b36e291cce9b955cb099c85cb00f7c5c759ab645207bcf82d5bd56dbe6df"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.24-refuse-duplicate-tape]
+blake3 = "066e4ce1492f40a980169c9e00d1526053b74188795898678425e42e85e602a6"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.25-refuse-emit-without-event]
+blake3 = "0964529cc6d8e7a46738e98d2044ddd892f930a3fd3a40fed6e97f3f2fbb244d"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.26-refuse-query-in-where]
+blake3 = "b912333989486f9fbd3f69ebb26a8f86fa17849d068db747032378a843675a92"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.27-refuse-invalid-override]
+blake3 = "7963845f9cfbfeeb63b89e2aa46b6f63382c6c3bdc24b34ec0f567934b99c9d7"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.28-refuse-undeclared-hook]
+blake3 = "7de172f2e8dfb286ea588942dc078a940c1cef43262d6f6b6edc662115821655"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.29-refuse-decreases-violation]
+blake3 = "945e164af3da75eb5c099e0d951ba947d58155052a325a7d40714fb52bd7cb88"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.30-refuse-law-violated]
+blake3 = "1a506927f65621696b1cdfa8de96baa79c6c243dfae12fc0e7f60701296a8dbb"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.31-refuse-machine-run-in-world1]
+blake3 = "d4f0e3eb36b0bac3df0f65b893963ce5d4aab7086a316dd08a4d68ad2a44c1ed"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.32-refuse-unknown-tokens-group]
+blake3 = "8be5a5c930368ac23a2e0e8d26d3fa43da9846a3b425c5c17f118e75c32e3b24"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.33-flagship-mini-sm83]
+blake3 = "7a2d21c0c7932d1c491d5ebe4f9dd6ac32451dd42846083cc08d1f7a59311c52"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.34-flagship-mini-evm]
+blake3 = "4c5b780a3bac25b53be623e6eda6a1359989d943d80e0ee212b81753728d04a4"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.35-flagship-mini-battle]
+blake3 = "1ca3a4503aa063087383d244882aaf9a5a9527756bdb0df6ebe7395ad575340d"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.36-refuse-unknown-precedence-ctor]
+blake3 = "3f7b2ebcd65a6f8a1efdb5bcf992d0f7f3ffd3816249a2a10955381d39df7229"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.37-refuse-int-underflow]
+blake3 = "70d4cca365eb28a133775c53971e40d726622dc60fd69a5cecd13895c6bf819c"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.38-machine-states-typestate]
+blake3 = "75c3cbb445d302098a0d6584408669732b42cbf0990e523005160c81ac284479"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.39-refuse-missing-state-transition]
+blake3 = "b57284c7f3525cf64e8de28c638b81fb75c3a3480a9cd08cee7079783abdeead"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.40-refuse-wrong-state-input]
+blake3 = "d8d051557d231936a877b87f4fbb45169e503650accb8a2080ebe8925e4b3444"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.41-u256-arith-and-bytes]
+blake3 = "94bc18e61ae8f7b1e6b4f0165972bbbde4d263a7484a1d63e4ef981d1a23b5cf"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.42-i64-and-width-casts]
+blake3 = "ec8af6a481ec0b1c1c2eedda540a307519f3a0cc2ad841d671a95330a7cfd9d7"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.43-collections-extended-and-patterns]
+blake3 = "3ec5881e21d113ae93ab143873b6f37a03591ca2e6ae9194497e24b8eeaebad9"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.44-multi-arg-extern-hook]
+blake3 = "e4a0f28a7e4684f477aaa476f53f4eee810f3b510031518d53604574d2f98c50"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.45-fn-requires-and-checked-widths]
+blake3 = "90d651bbd8e5179eebe14fb842c95a3ef6c85f41af538a8e828fd74fdee20883"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.46-multi-machine-coroutine-composition]
+blake3 = "3a9e15bc91c2dfd85c49974155641ccb42722675ad228731f58eefe665edcfe5"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.47-z3-disjoint-guards-and-law]
+blake3 = "cbe7cd79b9d999e24f158bde16f8cc4d29120c86fe293b0b7c9ead68250c9eaa"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.48-refuse-non-exhaustive-match]
+blake3 = "7910818c2024ec0f67348ad835aecdeba12f5339eb5c76573463e2da68c0837f"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.49-refuse-non-exhaustive-mapping]
+blake3 = "0ee28e9c90f32a1a7b660124fb0b6ab2c6869d886e2218061f0bc48b999ce172"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.50-refuse-bits-width-mismatch]
+blake3 = "0f64bb85e11a9581f4b20b4f2aa08aa5832ae78165a7596519cc25468d453810"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.51-refuse-shadowed-rule]
+blake3 = "b9d0f5090e1dfa3d1f20e97c901b39162d8c9c7afe545e8c12ff946f68b1bc44"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.52-refuse-invalid-remove]
+blake3 = "7d3f9f535d448c09dfd0e432a846fd077724a7f137b7eb93621e5a66dd6a8f2b"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.53-refuse-unknown-refines-base]
+blake3 = "ffab1d63a8f28e9f81182490411cd410398c907d0c30f064457c563c6538b5b6"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.54-refuse-unknown-tapes-group]
+blake3 = "5cf88a2d36302416db18b2774f7712ff1a682988434a264f80ed63ae8d6193a3"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.55-refuse-unknown-tape]
+blake3 = "5d38f9e249e394d94bf9dc89809120034f846b08954f451ddea92b12c958aa8a"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.56-refuse-unknown-machine-state]
+blake3 = "e7ad349b1af3286168a1e85005e44a44516b1b4b54ccfecc2277250ce32ab419"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.57-refuse-duplicate-states-block]
+blake3 = "e140cda3caa69a04744216531a3dcd992cee932eb5c9b35ac6dd3e8420a31950"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.58-refuse-state-transition-on-stateless]
+blake3 = "82f893540343b082ba74660d114b32d03d737c846e2af43c89d3e9f4530deb45"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.59-refuse-unknown-law-machine]
+blake3 = "7b7f542afcd1c798cf5858b1e0db9b144212502e2c0f282a73c7466ef0e10b1e"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.60-refuse-invalid-law-domain]
+blake3 = "dd1f5703fb1b78d785a36e206d9e56464015e3d95b76c57a1e62a0753adef3fa"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.61-refuse-u64-overflow]
+blake3 = "1e53d38c4edb40c24fe7d3f5a2f96660a6f59126a1f0b77cd744cbc98d8f8678"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.62-refuse-i64-overflow]
+blake3 = "ab744d62dfe905afd467ce58912c1fa972139a4ca8dd6625f10620bfafae3b7e"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.63-refuse-fn-requires-failed]
+blake3 = "c4229c539c703197460cc564e6be313075c690c73a25ba22d7470448c9b1c2c9"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.64-pipe-and-soacs]
+blake3 = "afa9e541220d14e4713c5631621e41c11dcba6f0467da96cf74446b5cc7e1a32"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.65-compose-foldiboy-refines]
+blake3 = "8908feec4c39d2f02cdc72efe0a74cb13d9c8166bdeb33e16b661f77ee49a8cc"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.66-compose-ecs-battle-pool]
+blake3 = "5695d2df91c5dd6a12ee42522ffbca9430742ab572df14a71e038ef6c3e52e64"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.67-compose-sigma-protocol-run]
+blake3 = "26c897a69a7d4f1c1a3e3c47c6da1f9ffb4811644d73f58e25a0104d3f569360"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.68-compose-nested-character-and-linear-exchange]
+blake3 = "e836d85c784834208a0e0169310222d117b5b8f1fbfc9a03b958a8ec53f2442e"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.69-compose-law-and-z3]
+blake3 = "0dac9ee8fb253f3f984e60b04fead47682fc05cfb4f4ce0d881145e13f994f10"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.70-refuse-private-submachine-tape]
+blake3 = "0005dcb2fa990c2cb4b6a35962d9d8f9068034b2c7b1f4c19187512989a14414"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.71-refuse-wrong-submachine-state]
+blake3 = "e76dbdf55bbc1f257c817ae6238c8339412b46d9cf7dba9e1c53a2abddd1140e"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.72-refuse-transition-from-terminal]
+blake3 = "6da907dd18dfcb0ff9140a2fa62cc4d14203e80d2a946b2c565142236ab94667"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.73-refuse-linear-unconsumed]
+blake3 = "6958acfef4476aa426599e04a06401d2d9754ffd1c9a5330dd74761b9e51719a"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.74-refuse-linear-cannot-discard]
+blake3 = "657920b3be806e00a357192050158664383792fff11c20fa5bef718258a8faf8"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.75-refuse-linear-already-consumed]
+blake3 = "8d8fa72446488f5ebdfd61e002cb3b972e623ca733279484665544551fa65992"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"
+
+[cases.76-refuse-affine-unconsumed]
+blake3 = "7f785124205d9aeb6d473e82afeda14df57b560ff729d8d14ae8f90e017be5d9"
+status = "approved"
+commit = "1f507f0a"
+reviewer = "Sebastien Guillemot"

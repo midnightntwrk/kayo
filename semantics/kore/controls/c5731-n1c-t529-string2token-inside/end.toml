@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c5731-n1c-t529-string2token-inside (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C5731-N1C-T529-STRING2TOKEN-INSIDE"
+argument = '''
+N1C (2026-12-10): c1261-str2tok-t529-hooked-values's conversion into Int, K-shaped, so that a program
+inside the boundary witnesses kk:t529-string2token-hooked-sort's decision (c1261's text is unmarked).
+Since Q22 (2026-12-11) t529 is p3-only and owes no witness (../../n1/INERT.toml), and the control
+stands as an owed value end inside the boundary.
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms, and
+the functional axiom of the total function s2n); the derivation below uses the hand-written
+sentences and those axioms.
+The text: a sort T declared with hook{}("STRING.String") and a sort N declared with
+hasDomainValues{}() and hook{}("INT.Int"), a token sort with a hook (kk:t529-string2token-hooked-sort
+(1)); s2n declared with hook{}("STRING.string2token") at (T) : N, function{}() and total{}(), with
+the functional axiom kompile writes for a symbol declared total; constructors go and c of two
+arguments at N; and the rewrite axiom go => c(s2n("07"), s2n("abc")), each argument a \dv of T. The
+run starts at go. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The hook. kk:t405-hook-attribute (A) gives STRING.string2token at any token sort, a sort with a hook
+among them (t529 (2)): the token of the sort whose text is the string, with no parsing or validation
+(user_manual.md:634-635; kk:t528-string2token (2), (3)). s2n's functional axiom states exactly one
+value at every string (user_manual.md:546-551; kk:t296-total-silent-hook (1)).
+At a literal. 07 is a string of Int's token syntax r"[\+\-]?[0-9]+" (domains.md:1215): the token of
+that text is a literal, which denotes the element it writes (kk:t405-hook-attribute D), under every
+reading of t529 ((3)). So s2n("07") is 7, written \dv{N}("7"), the one spelling of the integer.
+Off the literals. abc is no string of Int's token syntax: t529 (4)'s point, its readings
+unnamed-element (one element of the sort that no sentence names), no-model (the token of that text
+is no element of the sort, while the production is total: no model) and rest (per interpretation,
+either). The registry decides it, row string-to-token-no-element, default unnamed-element: s2n("abc")
+is one integer no sentence names, the application itself an unnamed value
+(kk:t14-total-no-equation's shape).
+The end. go's rule has no requires and no competitor; go steps to c(7, s2n("abc")), a c-term no rule
+rewrites, final (kk:t06-final-configuration): a final holding an application whose value the text
+names none of is a complete answer (../SCHEMA.md 2.3).
+The strict end. Under no-model the text has no model. Under rest the models of the text are the
+union of each interpretation's: the no-model interpretations add none, so every model under rest
+is one under unnamed-element, and the finals above hold in each (t529's rest consequence,
+2026-12-11, DEEPREVIEW Q22 (b)). A value end holds in models only (OBLIGATIONS.md T3), so t529's
+readings part only on whether the text has a model. That is P3's question: t529 is p3-only
+(../../n1/INERT.toml), and the strict end is not open on it. The mutation t529-no-model-taken takes
+no-model, and its nomodel answer is false here, since the text has a model under the default.
+t529-rest-taken is retired (MUTATIONS.toml, KTIDY), since rest's end is the default's. Until Q22
+the strict set held t529, and the defaults held string-to-token-no-element.
+The count of the c-term (T400-END). kk:t400-ctor-functional's reader's test ([ruling.kore] (3))
+selects c, a symbol sentence at a sort other than SortK{} with none of the attributes it excludes,
+and c carries functional{}() and injective{}() (K-shaped). Under t400's one-value (row
+constructor-term-value-count) c's written one-value axiom is stated; under
+kk:t397-functional-attribute-alone's functional-axiom (row functional-attribute-meaning) the
+attribute states one value at every argument; under kk:t493-injective-attribute-alone's
+unique-output the functional pattern is stated for c. Under at-least-one, stated-laws-only and a
+reading of t493 that states no value count, together, c's one-value axiom keeps its at-least part
+alone and the c-term may denote two elements, which go's step reaches alone in one model and both
+in another, so no pattern list gives the finals in every model (as at
+c1334-float-host-min-round-exact). The three part the end only together: t397, t400 and t493 join
+the open set.
+Under the registry's decided readings (rows string-to-token-no-element, unnamed-element;
+constructor-term-value-count, one-value; functional-attribute-meaning, functional-axiom) the
+[default_end] is {c(7, s2n("abc"))}.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortN{}}("7"), Lbls2n{}(\dv{SortT{}}("abc")))''']

@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c680-sortvar-rule-instance (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. It is the mutant sortvar-rule-no-instance's control (MUTATIONS.toml).
+module = "C680-SORTVAR-RULE-INSTANCE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: one sort SortS{}, a constant a of SortS{} stated to denote one element, and one rewrite
+axiom with the sort variable X, axiom{X} \rewrites{X}(V:X, V:X). The start is a.
+The end. A rewrite axiom with sort parameters stands for its instances, and enters the closure
+instance by instance, at the sort of each (kk:t02-step-successors [ruling]). Its instance at X :=
+SortS{} is \rewrites{SortS{}}(V:SortS{}, V:SortS{}), a rule of the start's sort whose left side
+matches a with V bound to a, which denotes one element, so a steps to a (t02 (2)); no other rule
+stands at SortS{}. So a rule applies to a, a is not final (kk:t06-final-configuration), and the
+only state reachable from a is a itself: no final configuration is reachable. The end is the
+empty finals list.
+The departing implementation, weighed. The measured reference-k-direct leg reports a as final
+(record32, request d980967ba6e95910; kk:t02-step-successors's notes): read in its source, it never
+instantiates a rewrite axiom's sort parameters and meets a state only with a rule of the same written
+sort, so the axiom applies nowhere. That reads the sort parameter as one fixed sort no state has;
+an axiom with sort parameters is a schema, one axiom at each sort (t02 (5)), so its answer is the
+end of a theory without the instance at SortS{}. The llvm-direct leg gives no end (backend-refused).
+The empty finals list stands.
+'''
+
+[[end]]
+finals = []

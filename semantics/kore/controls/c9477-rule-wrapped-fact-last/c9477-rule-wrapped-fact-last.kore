@@ -1,0 +1,11 @@
+[]
+module M
+  sort S{} []
+  symbol go{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol x{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol a{}() : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol w{}(S{}) : S{} [constructor{}(),functional{}(),injective{}()]
+  symbol f{}() : S{} [function{}()]
+  axiom{} \rewrites{S{}}(go{}(), x{}()) []
+  axiom{} \and{S{}}(\rewrites{S{}}(go{}(), x{}())) []
+endmodule []

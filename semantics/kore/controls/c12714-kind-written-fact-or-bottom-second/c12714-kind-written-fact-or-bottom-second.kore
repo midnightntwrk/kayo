@@ -1,0 +1,22 @@
+[]
+module C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP
+  // lane THEORY3 (review r18 theory3-review T3R-01, probe w3): c10708-owedfix-kind-written-left-implies-
+  // step's text with its plain sentence f() = k(a), whose left side is \implies(\top, f()), written as
+  // the \or of itself and \bottom, \bottom second
+  sort SortA{} []
+  sort SortT{} []
+  symbol Lbla{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortA{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortA{}) : SortT{} [functional{}()]
+  symbol Lblf{}() : SortT{} [function{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortA{}, \equals{SortA{}, R}(Val:SortA{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblk{}(K0:SortA{}))) [functional{}()]
+  axiom{} \not{SortA{}}(\and{SortA{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortT{}}(\and{SortT{}}(Lbldone{}(), Lblk{}(X0:SortA{}))) [constructor{}()]
+  axiom{R} \or{R}(\implies{R}(\top{R}(), \equals{SortT{}, R}(\implies{SortT{}}(\top{SortT{}}(), Lblf{}()), Lblk{}(Lbla{}()))), \bottom{R}()) []
+  axiom{R} \implies{R}(\top{R}(), \equals{SortT{}, R}(Lblf{}(), Lblk{}(Lblb{}()))) [owise{}()]
+  axiom{} \rewrites{SortT{}}(Lblk{}(Lbla{}()), Lbldone{}()) []
+endmodule []

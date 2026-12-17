@@ -1,0 +1,57 @@
+# The end the native kore.k must give the control c466-floatslice-point-alone (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C466-FLOATSLICE-POINT-ALONE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: abs's added one-value axiom holds at elements, and no sentence gives the \dv one, so abs's
+value there is still stated by none.
+The text: a sort F declared with hook{}("FLOAT.Float"); abs declared with hook{}("FLOAT.abs") at the
+sorts K's text declares it (domains.md:1608); constants go and c of one argument; the one-value
+axioms of go and of every c-term; the apart axiom; and the one rewrite axiom go => c(abs(.e1)), the
+literal a \dv of F. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The string. .e1 is a point with no digit before or after it, then an exponent. By
+kk:t90-float-literal-forms (1), the first production's mantissa is an optional sign, one or more
+digits and an optional point and digits, or a point and one or more digits (domains.md:1495), and
+the other two productions are Infinity and NaN (1496-1497): so .e1 is a string of none of the
+three. The prose's form has a point with an integer part or a fractional part specified
+(1469-1476), so it is no string of that form either, and neither of t90's readings (productions,
+prose-form) admits it. By t90 [ruling.kore], for a string outside the productions, which no K text
+is written to, the only sentences that could give a value are those of the K text of the sort, as
+the readings take them, and neither reading gives this one a value. So abs's argument has no value
+any entry states, and abs's value there is stated by no sentence either.
+The mantissa is cut at its point into an integer part and a fractional part, both the empty string,
+which is no digits.
+Whether the text is valid is kk:t815-dv-outside-domain's open point (case (a), a FLOAT.Float \dv
+outside every reading's literal language). Under its reading not-valid the text is refused naming
+t815. Under no-sentence it is valid, the \dv a pattern only the text's sentences constrain, the
+hook's application held as itself (no host operation applies), and the result restriction asks the
+result's one value (kk:t02-step-successors [ruling.kore] (3)), which no sentence states: the
+one value of a \dv the text leaves unconstrained, where the text determines no finals list, the end
+undetermined naming kk:t423-unstated-fact-conditional-end (../SCHEMA.md 2.3), as at
+c44-h1-bool-not-literal. Write D for the \dv: no sentence but the rewrite axiom writes it, and t405
+gives Float no sentence that F has no other element ((12)), so across the models D denotes none,
+one or several elements of F. D empty: abs(D) and the result denote nothing (pointwise extension);
+under kk:t03-applied-rule-blocks's applied-blocks go has no successor and is not final, the finals
+[], and under undefined-rhs-does-not-block go is final, [go]. D one element: abs's one-value axiom
+holds at elements, so the result is one element, apart from go and final, the finals [c(abs(D))].
+D two floats of different magnitudes, f1 and f2: the result denotes {c(|f1|), c(|f2|)}, and two
+models alike in every symbol's interpretation, go stepping to c(|f1|) alone in one and to c(|f2|)
+alone in the other, satisfy every sentence, with finals {c(|f1|)} and {c(|f2|)}, while every
+pattern without \next, \rewrites or \mu denotes one set in both (t423 (7)'s pair). No reading of
+t03 fixes a list (the single test, 2026-11-30), and t423 (7) rules that no other form holds.
+kore.k answers the default end there (rule t423-held-dv-undetermined, section 5a, L3COND). The
+readings part, so the strict end is t815's
+open point; the registry decides no-sentence (row dv-outside-domain), the [default_end] below
+(KDADDLIT; before it kore.k answered unsupported:hook-lit here).
+'''
+
+[[end]]
+open = "kk:t815-dv-outside-domain"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { dv-outside-domain = "no-sentence" }

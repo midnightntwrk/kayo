@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c11790-in-variable-first-function-unvalued (lane
+# EQORD round 2, ledger (37): jdg's \in reader, inSetsAt, asked an element variable's existence only
+# as the first operand): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml: the gate reads this
+# file. Its twin is c11791-in-variable-second-function-unvalued (FLOW.toml, relation reorder,
+# same_kind); the pair kills MUTATIONS in-variable-written-order.
+module = "C11790-IN-VARIABLE-FIRST-FUNCTION-UNVALUED"
+argument = '''
+The text: one sort S; k : S -> S and ok : S, each with constructor{}(), functional{}() and
+injective{}(), with the one-value axioms of ok and of every k-term and the apart axiom
+\not(\and(ok, k(X0))); h : S with function{}() alone, which no other sentence names; the one rewrite
+axiom \and(k(X), \in(X, h())) => ok. No no-junk sentence is written. The start is k(h()).
+h's value. h carries function{}() and no functional axiom, and no sentence names h: by the convention
+keyed on function{}() h() denotes at most one element (kk:t244-eq-many-valued-no-functional
+[ruling.kore] (1), (5)), and whether it denotes none or one, and which, is kk:t13-fn-no-equation's
+point (its readings closure-none, any-member and the default rest). A symbol's application to a set
+is the union of its applications at the set's elements (introduction-to-matching-logic.tex:704-715),
+so the start k(h()) denotes nothing where h() is empty, and k(e), one element (k's one-value axiom),
+where h() is the element e.
+The left side. \in(X, h()) is \ceil(\and(X, h())) (kk:t746-definedness-equality-membership
+[ruling] (1)): at a valuation it denotes the whole carrier where X's element is in h()'s set and
+nothing elsewhere, and the conjunction with k(X) denotes k(X) there and nothing elsewhere
+(kk:t234-lhs-and-pred [ruling] (1)). So where h() is e the left side's instances are k(e) at X = e
+and empty at every other X; where h() is empty every instance is empty.
+The step. Where h() is e the start's one element is k(e), within the left side's instance at X = e,
+so it steps to ok's element (kk:t02-step-successors [ruling.kore] (1)-(3)); ok shares no element with
+any k-term (the written apart axiom), the left side's instances are k-terms, so no rule applies at ok
+and ok is final (kk:t06-final-configuration). Where h() is empty the start denotes no element and the
+run reaches none: no final. ok does not depend on h()'s element, so no
+kk:t423-unstated-fact-conditional-end (7) pair arises, and the conditioned list of t423 (5), ok where h() denotes an element,
+\and(ok, \ceil(h())), denotes the finals in every model: ok's element where h() is defined, nothing
+where it is not.
+t13's point does not bear: under closure-none h() is empty and the finals are none, which the list
+denotes there; under any-member and rest the list denotes ok's element exactly where h() has one. The
+other attributes are written as axioms (one value, apartness), so kk:t400-ctor-functional states
+nothing beyond them, and kk:t396-ctor-attribute-alone's no confusion of k and ok is written. Models:
+S = {o, p}, ok = o, k(x) = p, h() = {o}: the start p steps to o, final; and the same with h() empty:
+no element, no final. So the strict end is the list, with no open point.
+EQORD. c11791 writes the membership \in(h(), X), which denotes the set \in(X, h()) does at every
+valuation (t746 (1); \and is commutative), and a rewrite axiom's left-side predicate is no equation
+axiom's conclusion of kk:t12's form, where alone the ruling of 2026-12-14 (corrected the same day)
+makes operand order positional. Before EQORD round 2 kore.k answered this text's list and
+unsupported:unstated-fact at c11791 (main cf9b0f35): at c11791 both operands evaluate to h(), the variable
+second, and inSetsAt asked someIn of h()'s value, a fact no sentence states.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblok{}(), \ceil{SortS{}, SortS{}}(Lblh{}()))']

@@ -1,0 +1,32 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on mutual
+# cover of 2026-12-14, REP6: cover is a filter, and the criteria choose among the sides that pass it).
+# Killer of MUTATIONS representative-mutual-cover-none; c9850 is this text with the \equals's operands
+# commuted (FLOW.toml, relation commute, same_kind). Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "REP-MUTUAL"
+argument = '''
+The text. One sort S; the constant a and s from S to S, each carrying constructor{}() and
+functional{}(); c from S, S to S carrying functional{}() alone; the one axiom
+\equals(c(X, Y), c(s(X), Y)), X and Y element variables of S; no rewrite axiom. The start is
+c(s(a), a).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: S the naturals, a zero, s successor (apart and one
+way, as kk:t396-ctor-attribute-alone's default states of constructors), and c constantly zero, which
+satisfies the axiom; c carries no constructor{}(), so no reading sets its terms apart. c is
+functional, so c(s(a), a) denotes one element (kk:t397-functional-attribute-alone). An axiom's free
+variables are universally quantified, so at X := a, Y := a the axiom makes c(a, a) and c(s(a), a)
+one set (introduction-to-matching-logic.tex:880-885). So the final is c(a, a)'s element in every
+model.
+Its spelling. The two sides have the one set of variables {X, Y}, so each covers the other (the
+ruling (i), from c5183): either may stand for the other, and by the ruling on mutual cover the
+canonical representative's criteria choose. (1) Neither side is built only from constructors: c
+carries no constructor{}(). (2) c(X, Y) has three nodes and c(s(X), Y) four, so c(X, Y) is the
+representative, and the sentence is held as an equation of c whose value is c(X, Y) (rule
+[representative-mutual-cover]). Of the terms the text writes equal to the start's element,
+c(s^n(a), a) for every n, c(a, a) is the least, and it is what the held equation writes: the end is
+{c(a, a)}. Holding no orientation, as lane REP6 did, leaves the start unrewritten and spells the
+end {c(s(a), a)}, the same element: a kill by the end, not by a false value.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lbla{}(),Lbla{}())']

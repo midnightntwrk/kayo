@@ -1,0 +1,59 @@
+# The end the native kore.k must give the control c10607-law-member-itself-injectivity (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW: the second reader of ovlLeaf, oneWayWhy's member injectivity); it has no
+# catalogue entry.
+module = "C10607-LAW-MEMBER-ITSELF-INJECTIVITY"
+argument = '''
+The text: controls/c10600-law-member-itself-against-injection's declarations and sentences (the family g at
+(Exp, Exp) and p at (Int, Int) carrying comm{}(), the overload axiom g(inj(K0), inj(K1)) = p(K0, K1), c, top,
+fin), with two changes:
+  - two constants a and b of Int, each carrying constructor{}() and functional{}() and one element by a
+    written sentence, in place of one;
+  - no done;
+  - the rewrite axiom r = top(p(X, a())) => fin, X of Int.
+The start is top(p(a(), b())).
+The point. By top's written one way, r applies at the start exactly where p(a, b)'s element is some p(x, a)'s
+(kk:t02-step-successors (1), (2)). a and b are apart: both carry constructor{}(), are no members and head no
+equation, so kk:t396-ctor-attribute-alone's default constructors-unless-equated parts them. So whether r
+applies turns on whether p(a, b) can be p(x, a), that is, on p's injectivity.
+  - No written sentence states p's injectivity, and p carries no injective{}().
+  - No reading of t396 states a member's one way (rule [t396-members-left-out]).
+  - So only kk:t407-overload-uncovered's overload-equal could state it, as the family's default pick at a
+    family closed under meets: at uncovered arguments, P(x) and P(y) share no element unless x is y
+    (T407SELF).
+  - the ruling OVLCLEAN (2026-12-14) withholds t407's statements at a member that is a law cell.
+    p is one (comm{}() at a shape where the law's form is well sorted: rule 5's pattern (c),
+    kk:t406-ctor-algebraic-attribute [ruling.kore] (5) (ii)). The ruling's reason names this fact:
+    "A comm member's injectivity is false outright (p(1,2) = p(2,1))".
+  - So nothing states p injective.
+Two models of the default theory.
+  - (A) p free, every p-term its own element. p(a, b) is no p(x, a), since b is not a. r does not apply, and
+    the start is final (kk:t06-final-configuration).
+  - (B) p symmetric, p(x, y) = p(y, x) (as comm's law states wherever it is read), the rest as in (A).
+    p(a, b) is p(b, a)'s element. r applies at X = b, and the start steps to fin, final: it is apart from
+    top's terms by the written sentence.
+Every written sentence, t396's default no junk and kk:t710-ctor-terms-finite's generated hold in both.
+So the finals vary across models: kk:t423-unstated-fact-conditional-end (6)(ii)'s kind, the conditioned
+list (../SCHEMA.md 2.3, W1 and W2). The end is the same whether or not comm's law is read at this shape,
+since the list is exact in every model.
+The strict end. This is c10600's argument: it is open on kk:t197-overload-ctor and t407 (under either
+distinct, the written overload axiom leaves no model), and on kk:t397-functional-attribute-alone and
+kk:t400-ctor-functional (fin's count).
+What kore.k answered, and what this control kills.
+  - Before lane OVLLAW, kore.k answered the finals {top(p(a(), b()))}. oneWayWhy read p one way through
+    ovlLeaf, which tested no law. Model (B) refutes that value: the same T3 as c10600's, through ovlLeaf's
+    other reader.
+  - Since OVLLAW, ovlLeaf asks the family to be law-free (ovlAllLawFree). oneWayWhy answers the unstated
+    fact, and section 5b splits.
+  - Mutation ovlleaf-law-unread answers {top(p(a(), b()))} again: a value the end rejects.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = [
+  '''\and{SortTop{}}(top{}(p{}(a{}(), b{}())), \not{SortTop{}}(\exists{SortTop{}}(X:SortInt{}, top{}(p{}(X:SortInt{}, a{}())))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(p{}(a{}(), b{}())), \exists{SortTop{}}(X:SortInt{}, top{}(p{}(X:SortInt{}, a{}()))))))''',
+]
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

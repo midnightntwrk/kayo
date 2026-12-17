@@ -1,0 +1,11 @@
+// 54 (Refusal): Spreading an undeclared `tapes` group (`..MissingGroup`) must be refused (`unknown-tapes-group`).
+machine BadSpread {
+    tapes {
+        ..MissingGroup,
+        x: U64,
+    }
+}
+
+test refuse_unknown_tapes_group {
+    BadSpread::run({ x: 0 })
+}

@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c544-bytes3-t181-pad-fewest (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C544-BYTES3-T181-PAD-FEWEST"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), plain sorts E and
+G with BE and Us declared with the symbol attributes of K's BE and Unsigned, their KORE ids the ones
+kompile writes for those constants (LblbigEndianBytes, LblunsignedBytes); i2b, b2i, len, padL and
+padR declared with the hooks BYTES.int2bytes, bytes2int, length, padLeft and padRight at the sorts
+K's text states them at, padL and padR function{}() and no total{}(); the one-value axioms of go,
+every c-term, BE and Us; go and c apart; and the one rewrite axiom go => c(b2i(padL(i2b(1, 5, BE),
+3, 0), BE, Us), b2i(padR(i2b(1, 5, BE), 3, 0), BE, Us), b2i(padL(i2b(2, 258, BE), 1, 7), BE, Us),
+len(padL(i2b(1, 5, BE), 3, 0))). The run starts at go.
+The value. i2b(1, 5, BE) is the one byte 5 and i2b(2, 258, BE) the bytes 1, 2
+(kk:t180-int2bytes-length (2)). Each length is at least 0 and each value in 0..255, so the #False
+sentence is not met (domains.md:2172-2177) and how many bytes the padding adds is
+kk:t181-pad-at-least's point. The registry decides it, parameter bytes-pad-added-length, default
+fewest (kcore/open-points.toml): the fewest bytes that reach the length, none where the input already
+has it, which kore.k takes from the host's padLeftBytes and padRightBytes inside that domain (rule
+t181-pad-fewest). So the first is 0, 0, 5, read big endian unsigned 5; the second 5, 0, 0, that is
+5 * 65536 = 327680; the third the input 1, 2, as it is, 258; and the first's length 3
+(domains.md:2059-2063). The end is {c(5, 327680, 258, 3)}.
+What this control tells. Under t181's rest each padL(..) is a residual of unknown definedness, which
+b2i reads here, and t181-rest-taken answers a ticket (unsupported:bytes-enum); the value kill is at
+c4307-audit11-t181-pad-stands, where c holds the residual as it is. Under at-least each padL(..) is
+one Bytes no sentence names, which b2i and len read here, and t181-at-least-taken answers a ticket
+(unsupported:hook-arg); its value kill is at c4307 too, where c holds the unnamed application.
+The strict end. Since at-least and rest move the end, the strict end is open on kk:t181-pad-at-least,
+and the default end above follows from the registry's decided reading (row bytes-pad-added-length,
+fewest, kcore/open-points.toml).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t181-pad-at-least"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortN{}}("5"), \dv{SortN{}}("327680"), \dv{SortN{}}("258"), \dv{SortN{}}("3"))']
+defaults = { bytes-pad-added-length = "fewest" }

@@ -1,0 +1,35 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, writtenTerms'
+# apart branch of rule [written-values-order-free]; the ruling of 2026-12-14, "sentence order is a
+# same-theory relation"). c9819's text with the two equations' left sides open (g(X), g(Y)), which
+# no forced equality records, so the two values reach anyApart.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants b and z carrying constructor{}() and functional{}(); a constant c and
+g from S to S carrying functional{}() alone; the two axioms \equals(g(X), b) and \equals(g(Y), z),
+X and Y element variables of S; no rewrite axiom. The start is g(c).
+No model. A free variable of an axiom is read universally (an axiom holds at every valuation), so
+the two axioms state g(v) = b and g(v) = z for every element v of S. S is not empty (b denotes an
+element: kk:t397-functional-attribute-alone, b being functional), so at any element v, g(v) denotes
+one element (g is functional) and both b and z denote it: b and z are one element. They are two
+constructors no sentence equates, so the decided default constructors-unless-equated
+(kk:t396-ctor-attribute-alone) sets them apart: no element is both. So no model satisfies the two
+written value facts, whatever the start: the text has no model
+(kk:t836-written-facts-no-denotation). The two values are forced equal by the text's sentences and
+are apart, which is the claim writtenTerms' apart branch makes.
+What kore.k reaches. At g(c) both written equations apply (their left sides match at X = c and
+Y = c) and give b and z. Unlike c9819, where the ground equations are seeds of a forced equality the
+matcher reads before the constructors' apartness, nothing records b and z as one here, so anyApart
+finds them apart and writtenTerms answers the no model; it is evNoModel, named by no settled entry,
+so it ends as a ticket (noModelEnd), sound beside the [[p3]] record below.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD): the claim that the text's theory has no model
+# under the strict run, kept apart from the end kore.k must answer. Its evidence is this file's argument.
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12831-hook-form-cyc-sort-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM; the text is the HOOKFORM review's probe s2, copied whole); it
+# has no catalogue entry.
+module = "S2"
+argument = '''
+The text is native/controls/c2090-nonground-t710-occurs's, sentence for sentence (its comments aside):
+sorts T and P declared by sort sentences with no attribute, constructors z and s(T) of T and
+check(T, T), found and other of P, each with constructor{}() alone and its one-value sentence written,
+r1 check(X, X) => found of priority 40 and r2 check(X, Z) => other of priority 50. The start is
+check(Y, s(Y)). So its theory is c2090's, and the end is c2090's, argued there: the strict end open on
+kk:t396-ctor-attribute-alone and kk:t710-ctor-terms-finite; under the decided defaults
+(constructors-unless-equated, generated) no y is s(y) in T, r1 applies at no valuation and r2 does, so
+the default end is {other}.
+What this control is. The twin of native/controls/c12830-hook-form-cyc-sort-payload, whose sort T
+carries hook{}(inert{}()), at the reader cycUnhooked.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+finals = ['Lblother{}()']
+defaults = { constructor-terms-finite = "generated", constructor-attribute-meaning = "constructors-unless-equated" }

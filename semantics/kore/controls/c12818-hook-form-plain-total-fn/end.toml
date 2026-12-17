@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12818-hook-form-plain-total-fn (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane HOOKFORM; the text is blind round 3's probe p73, copied whole); it has no catalogue entry.
+module = "P73-PLAIN-TOTAL-FN-NO-EQUATION"
+argument = '''
+The text: SortN carries hook{}("INT.Int"), so its carrier is the integers and \dv{SortN{}}("1") is 1
+(kk:t405-hook-attribute (1), (3)); add, at (N, N) : N, carries function{}(), functional{}() and
+total{}() and no hook attribute; r at (N) : S is a constructor with the written axiom that every r-term
+is one element. No other sentence; the start r(add(1, 1)).
+add is a function of the text's own, total (kk:t465-total-with-function: exactly one value at every
+argument, and the written functional{}() says it too), and no sentence names its value at (1, 1). So
+add(1, 1) is one element of N that no sentence names (../SCHEMA.md 2.3, "A value the text names none
+of"; kk:t14-total-no-equation's shape), r(add(1, 1)) is one element, and no rewrite axiom applies to
+it: finals [r(add(1, 1))], the application as written.
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))''']

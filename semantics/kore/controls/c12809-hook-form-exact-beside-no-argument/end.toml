@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12809-hook-form-exact-beside-no-argument (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-03; the text is its probe p62, copied
+# whole); it has no catalogue entry.
+module = "P62-HOOK-BESIDE-STRINGLESS"
+argument = '''
+The text is native/controls/c12814-hook-form-exact-alone's theory written with the hooked-sort and
+hooked-symbol keywords (which state no sentence, t405 (1)), and with add carrying hook{}() beside
+hook{}("INT.add").
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). hook{}() is the head
+in another form: it names no hook and states nothing (ATTRFORM-2; ATTR-UNREAD), so the text reads as
+add carrying hook{}("INT.add") alone (the ruling on B3HC-03: the non-exact one states nothing, and
+the text reads as the exact hook alone). The end is c12814's: r(add(1, 1)) is r(2), final: finals
+[r(2)].
+Before lane HOOKFORM kore.k answered unsupported:hook here (hooksAre and hookBeside failed on the
+stringless head): against c12814, a K-DET pair.
+What this control kills. Mutation hook-form-name-by-name: the hook named only where every head named
+hook is in hook's form; the mutant answers the ticket at an Inside text whose end is a value.
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

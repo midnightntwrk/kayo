@@ -1,0 +1,24 @@
+// 80: Refusal — branch-asymmetric `linear` consumption (`linear-unconsumed`).
+// Consuming a linear resource in only the `then` branch while dropping it in `else` is statically refused.
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+fn redeem(a: TransferAsset) -> U64 {
+    match (a) {
+        TransferAsset { amount } => amount,
+    }
+}
+
+fn asymmetric_branch(flag: Bool, a: TransferAsset) -> U64 {
+    if flag {
+        redeem(a)
+    } else {
+        0
+    }
+}
+
+test refuse_linear_branch_asymmetric {
+    asymmetric_branch(true, new TransferAsset { amount: 10 })
+}

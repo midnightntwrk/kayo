@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c12807-hook-form-exact-twice (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane HOOKFORM; the text is blind round 3's probe p60, copied whole); it has no catalogue entry.
+module = "P60-HOOK-TWICE-SAME"
+argument = '''
+The text is native/controls/c12814-hook-form-exact-alone's with each hook attribute written twice
+(hook{}("INT.Int") twice on N, hook{}("INT.add") twice on add) and the hooked-sort and hooked-symbol
+keywords. An attribute written twice states what it states once, and the keywords state no sentence
+(t405 (1)'s bridge reads attributes), so the theory is c12814's and so is the end: r(add(1, 1)) is
+r(2), final: finals [r(2)].
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

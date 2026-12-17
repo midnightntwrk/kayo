@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c11812-ctor-premise-bound-side-second (lane EQORD3,
+# The ruling READCTOR-ORDER of 2026-12-15): c11811-ctor-premise-bound-side-first's text, copied whole,
+# with the equation's conclusion written \equals(k(s(X)), k(X)) for \equals(k(X), k(s(X))), nothing else
+# changed. No kore-k.toml: the gate reads this file. Its twin is c11811 (FLOW.toml, relation reorder,
+# same_kind). Killer of MUTATIONS ctor-premise-bound-side-left-only.
+module = "CTOR-PREMISE-BOUND-SIDE"
+argument = '''
+EQORD3. This text differs from c11811's in one operand order: the axiom's conclusion is
+\equals{T, R}(k(s(X)), k(X)) where c11811 writes \equals{T, R}(k(X), k(s(X))). \equals{S1, S2}(P, Q)
+denotes the carrier of S2 where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), so the two conclusions denote one set at every
+valuation and the two axioms hold in the same models. Neither side applies a function symbol, so the
+conclusion is no equation axiom of kk:t12's form, where alone the ruling of 2026-12-14 (corrected the
+same day) makes operand order positional; by the ruling READCTOR-ORDER (2026-12-15) the sentence is
+held at the side whose arguments the premise binds, k(X), whichever operand it is written, so the end
+is spelled as c11811's. Every other sentence is c11811's, so c11811's argument, below, gives this text
+the same end. Before EQORD3 kore.k answered unsupported:eq-off-form here (39,574 polls at main 65594795, the
+probe fnw): the form asked the premise of the left operand only, k(s(X)), whose argument s(X) is no
+variable, so the sentence was unread.
+c11811-ctor-premise-bound-side-first's argument follows.
+The text. Sorts A and T; a at () : A and s at (A) : A, each with constructor{}(), functional{}() and
+injective{}(); done at () : T with the same attributes; k at (A) : T with functional{}() alone (no
+constructor{}(), no function{}(), no injective{}()). The one-value axioms of a, every s-term, done and
+every k-term; the no confusion of a with every s-term and of s with itself
+(introduction-to-matching-logic.tex:1017-1027); and the axiom
+\forall{R}(X, \implies{R}(\equals{A, R}(X, a), \equals{T, R}(k(X), k(s(X))))), which carries no
+attribute. No rewrite axiom. The start is k(a).
+The equation. \equals(X, a) holds exactly where X's element is a's, and there the conclusion holds
+exactly where k(X) and k(s(X)) are one set, so the axiom holds exactly where k(a) and k(s(a)) are one
+element. Models exist: A the ground terms of a and s, each its own element; T = {done, w}; k sending
+every element to w.
+The end. No rewrite axiom is written, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration); k(a) is one element, and it is k(s(a))'s. k carries no constructor{}() and
+no injective{}(), so no attribute convention bears, and every count is fixed by a written one-value
+sentence.
+Its spelling. The premise's variable X is an argument of k(X) and not of k(s(X)), so the sentence is
+held at k(X) with the value k(s(X)): the start k(a) is written k(s(a)), which is met as written (its
+match asks s(a) = a, which the no confusion of a and s denies). The end is spelled {k(s(a))}, k(a)'s
+element.
+'''
+
+[[end]]
+finals = ['Lblk{}(Lbls{}(Lbla{}()))']

@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9762-hostsize3-concat-depth16 (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-01 of the review r16/pre-hostsize2; the r16 ruling
+# N3-debt). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text is c9760's. The start nests cat sixteen deep over i2b(2097153, 0, bigEndianBytes) with the one-byte literal "a" on the right at each level.
+bigEndianBytes identifies big endian by kk:t790-hook-constant-recognition, and i2b(2097153, 0, big endian) is one sequence of 2097153 bytes by kk:t180-int2bytes-length (1)-(2).
+By kk:t720-bytes-empty-length-concat-reverse each concatenation of two sequences is one sequence, so the start denotes exactly one sequence (of 2097169 bytes).
+No rewrite axiom applies, so the start as written is the only final by kk:t06-final-configuration (1) (SCHEMA 2.3, as at c9760).
+What this control tells. c9760's nesting twice as deep: the reading per level stays within the poll bound at depth 16 (PRE-HS2-01).
+'''
+[[end]]
+finals = ['cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a"))']

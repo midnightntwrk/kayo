@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c10050-t31-div-zero-both-sides-none-size-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS a2, the killer of t31-div-zero-stated-unread and
+# t31-hook-eq-int-division-unread).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10050-T31-DIV-ZERO-BOTH-SIDES-NONE-SIZE-APPLIED"
+argument = '''
+The text: KItem and N declared with hook{}("INT.Int"); T declared with hook{}("LIST.List") and its
+unit, element and concat attributes naming unit, elem and concat; unit, elem, concat and size declared
+by hook{}("LIST.unit"), hook{}("LIST.element"), hook{}("LIST.concat") and hook{}("LIST.size") at the
+library's signatures, each function, functional and total, with its one-value axiom; quot declared by
+hook{}("INT.tdiv") at (KItem, KItem) : KItem, function{}() alone, with no one-value axiom; constructors
+go and c of one argument at N, with their one-value, injectivity, apartness and no-junk axioms; one
+ground sentence of the text's own,
+\equals(size(elem(quot(1, 0))), size(elem(quot(2, 0)))); and the rewrite axiom go => c(size(elem(5))).
+The start is go. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test, so the hooks give the
+symbols their values (kk:t405-hook-attribute A and D): T's elements are the finite sequences of KItem's
+elements, elem the sequence of one item, and size the number of a sequence's items
+(kk:t34-collection-values [ruling], [ruling.kore] (2)-(3)); quot is t-division, which at a divisor 0
+has no value (kk:t31-int-division, settled: "At B = 0 none of the four has a value").
+The sentence. quot(1, 0) and quot(2, 0) each denote the empty set (t31). An application with an argument
+that denotes nothing denotes nothing, whatever the symbol (kk:t30-hooks-strict, settled, (1): the
+extension of a symbol to argument sets is the union over the arguments' elements), so elem(quot(1, 0))
+and then size(elem(quot(1, 0))) denote the empty set, and likewise at 2. An equality holds exactly
+where its two sides denote one set (\equals is \floor(\iff(A, B)), introduction-to-matching-logic.tex),
+and here both denote the empty one, so the sentence holds in every interpretation of the hooks: it is
+true of their values and adds nothing to size (kk:t193-hook-eq-user (3)). It states no one value of
+quot, so kk:t836-written-facts-no-denotation (c) does not apply: no written sentence gives quot(1, 0)
+or quot(2, 0) an element, and the text writes no one-value axiom of quot. The text has the model in
+which each symbol is its hook.
+The step. go is the rewrite axiom's left side, so go steps to c(size(elem(5))): elem(5) is the
+sequence 5 of one item and size gives it 1, an integer of N, written 1 (kk:t405-hook-attribute
+[ruling.kore] (3)), so the successor is c(1), one element by c's one-value axiom, and there is no other
+(kk:t02-step-successors (1), (2)); no rewrite axiom's left side is a c-term (go and the c-terms are
+apart), so c(1) is final (kk:t06-final-configuration). The end: the finals c(\dv{N}("1")). No unsettled
+entry bears.
+What this control kills. kore.k reads size's sentence by the hooks (HOOKEQ4, HOOKSUP2, T30): each
+division at the divisor 0 is t31's stated absence, carried through elem and size, and an equality of
+two absences holds, so the sentence is dropped and size, with no sentence left, gives its value at the
+run's application. t31-div-zero-stated-unread (MUTATIONS.toml) reads the division's no value as the
+unsorted one, which the sentence check does not read as an absence; t31-hook-eq-int-division-unread
+reads no division hook at all inside a hook's sentence. Under either the sentence is undecided and
+kept, so size keeps a sentence and its application answers the hook-equation ticket
+unsupported:hook-eq (measured on a copy of kore.k with the first edit, lane KILLERS a2), where the text
+has the finals c(1). The control is Inside (kayo kore boundary), so it is owed, and a ticket on an
+owed program whose baseline gives the argued finals is a kill (the Q30, 2026-12-09).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

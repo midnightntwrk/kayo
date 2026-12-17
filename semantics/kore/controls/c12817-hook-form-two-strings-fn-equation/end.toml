@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12817-hook-form-two-strings-fn-equation (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-01; the text is its probe p72, copied
+# whole); it has no catalogue entry.
+module = "P72-TWO-STRING-HOOK-FN-EQUATION"
+argument = '''
+The text is native/controls/c12816-hook-form-plain-fn-equation's with f carrying
+hook{}("INT.sub", "x") beside its other attributes; every other sentence and the start are the same.
+The attribute. Two strings are the head in another form than hook{}("NAME") (the ruling ATTRFORM-2):
+it names no hook, not INT.sub either, and states nothing (ATTR-UNREAD). The text states c12816's theory,
+and the end is c12816's: f(1) = 1 + 1 by f's equation, finals [r(2)].
+Before lane HOOKFORM kore.k answered unsupported:hook here, where the same text with hook{}()
+(native/controls/c12815-hook-form-no-argument-fn-equation) gave r(2): a K-DET between two forms that
+state nothing.
+What this control guards. f is declared total, so fnSym reads it by either of its two disjuncts, and
+each of the rows hook-form-function-by-name and hook-form-stringless-total-by-name alone leaves the
+other one reading it; the pair c12817 ~ c12816 guards the two together (determinacy). The function
+class's own killer is native/controls/c12819-hook-form-partial-fn-equation-payload.
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

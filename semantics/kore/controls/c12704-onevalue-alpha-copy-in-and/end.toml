@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12704-onevalue-alpha-copy-in-and (lane THEORY3,
+# invariance triage r18 family L1, probe k2; the ruling FORM-BEFORE-IDEM of 2026-12-15, the copy dedup
+# extended to bound-variable renaming). Paired with c7782-hostsize2-int2bytes in FLOW.toml (relation
+# rename, same_kind). Kills MUTATIONS normread-idem-alpha-copies-kept. Written by hand; kayo judges
+# this end.toml directly (no kore-k.toml).
+module = "HOSTSIZE2"
+argument = '''
+The text: c7782-hostsize2-int2bytes's, with bigEndianBytes' one-value sentence written
+\and(\exists V. \equals(V, bigEndianBytes()), \exists W. \equals(W, bigEndianBytes())). \exists x. P
+is the union over x's carrier of [P] at x so valued, whatever x is named
+(kk:t745-propositional-connectives-quantifiers (2); introduction-to-matching-logic.tex:727-742), so the
+two conjuncts denote one set at every valuation, and their meet is that set: the two texts state one
+theory. The sentence is no form an entry keys, so it is read by its plain meaning: bigEndianBytes is
+one element. c7782's argument then applies: the mark identifies big endian
+(kk:t790-hook-constant-recognition), the low 2^60 bytes of zero are zero bytes
+(kk:t180-int2bytes-length (1)-(2)), and their count is 2^60 (kk:t720-bytes-empty-length-concat-reverse
+(3)). No rewrite axiom is written, so that integer is final (kk:t06-final-configuration). Before
+THEORY3 kore.k kept both conjuncts (the copies compared by identity), read no one-value sentence and
+answered the start unevaluated.
+'''
+
+[[end]]
+finals = ['\dv{SortN{}}("1152921504606846976")']

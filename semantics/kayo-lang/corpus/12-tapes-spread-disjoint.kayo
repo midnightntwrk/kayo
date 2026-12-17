@@ -1,0 +1,23 @@
+// 12: Reusable `tapes` groups composed via disjoint `..Group` spread inside `tapes { ... }`.
+tapes Regs { pc: U64, acc: U64 }
+tapes Fuel { gas: U64 }
+
+machine Counter {
+    tapes {
+        ..Regs,
+        ..Fuel,
+        readonly step_size: U64,
+    }
+
+    rule step_inc {
+        pc: p => p + step_size,
+        acc: a => a + p,
+        gas: g => g - 1,
+    } where {
+        requires g > 0;
+    }
+}
+
+test tapes_spread_disjoint {
+    Counter::run({ pc: 1, acc: 0, gas: 4, step_size: 1 }).last.tapes
+}

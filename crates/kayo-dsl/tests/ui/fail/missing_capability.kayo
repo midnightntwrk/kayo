@@ -1,0 +1,12 @@
+// UI fail fixture: calling external hook without declaring capability `[Hook]`.
+// EXPECT_ERROR: undeclared-hook
+extern hook Rng {
+    fn next(seed: U32) -> U32;
+}
+
+machine MissingCap {
+    tapes { x: U32 }
+    rule draw {
+        x: v => Rng::next(v),
+    }
+}

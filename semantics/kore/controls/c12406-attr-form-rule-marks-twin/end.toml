@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12406-attr-form-rule-marks-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, ledger (40): the no-attribute twin of c11468, c12405, c12407 and
+# c12408); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12406-attr-form-rule-marks-twin.kore) is
+native/controls/c11468-attr-form-claim-sort-parameter's with the rewrite axiom r, top(a) => fin (:12),
+carrying no attribute: the sorts S and Top; a, top and fin with constructor{}() and functional{}()
+(:5-:7); one-value sentences of a, fin and every top-term (:8-:10); fin written apart from every
+top-term (:11). The start is top(a).
+The step. r is a rewrite axiom of the theory with no mark, of number 50 (kk:t02-step-successors
+[ruling.kore] (1)), alone at its sort, so no number bears. It applies at the start top(a), its own left
+side, and its successor is fin. fin is written apart from every top-term (:11), so no rule applies at
+fin, which is final (kk:t06-final-configuration). The end is {fin}, read from written sentences alone.
+What this control tells. It is the twin of c11468 (simplification{SortS{}}()), c12405
+(simplification{}("not a number")), c12407 (owise{}("x")) and c12408 (anywhere{}("note")), each a
+same_theory pair in FLOW.toml (relation reprint, same_kind): each attribute is a head written in another
+form than its declared one, which states nothing (the rulings of 2026-12-15, B1M and SIMPFORM), so each
+text states this one's theory.
+'''
+
+[[end]]
+finals = ['fin{}()']

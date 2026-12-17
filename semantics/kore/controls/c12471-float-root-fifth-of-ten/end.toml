@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c12471-float-root-fifth-of-ten (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-02, the amended HOSTCLAIM).
+module = "C12471-FLOAT-ROOT-FIFTH-OF-TEN"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and root at
+(F, N) : F declared with hook{}("FLOAT.root"), function and not total, as K's text declares rootFloat.
+No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is root(10.0, 5).
+The operand. 10.0 names no format, so it is a binary64 literal (kk:t90-float-literal-forms (2)), the
+datum 10, finite and positive; the degree 5 is at least 1.
+The value. 10 = 5 * 2^1 with 5 odd and no fifth power of an integer, so the real root r = 10^(1/5) is
+irrational and the value of no datum (kk:t522-float-root (4)): kk:t843-float-root-inexact rules the
+point, decided nearest-even (registry parameter float-root-inexact-rounding), the datum nearest r (no
+tie: r is irrational). 1 < r < 2 (1 < 10 < 32), so the data there are S * 2^-52 with
+2^52 <= S < 2^53. Let S = 7137724390989906. In integers: S^5 < 10 * 2^260 < (S + 1)^5, so
+S * 2^-52 < r < (S + 1) * 2^-52; and (2S + 1)^5 > 10 * 2^265, so r < (2S + 1) * 2^-53, the midpoint of
+the two. Hence the nearest datum is S * 2^-52 = 1.584893192461113375912873380002565681934356689453125.
+The start, a function application with no rule to step, ends there under the decided default
+(kk:t06-final-configuration); under t843's unnamed-or-none the application is a residual, held.
+What kore.k answers. fRootCmp finds R^N =/= F for the host's root R and rule t843-root-inexact-nearest
+takes R under hNearOr. docs/FLOAT-CONTRACT.md section 3.6 (FLOAT.root, exact box; method 2: the exact
+integer nth root, an exact sticky bit and one nearest-even rounding wherever n * (P + 6) <= 131072,
+here 5 * 59) states R as the nearest datum: the end. On kayo gate6 the host's root was binary64
+powf(10, 1/5), the upper neighbour 1.5848931924611135979574783050338737666606903076171875 (R18FS-02).
+What this control tells. It holds on a host meeting the contract and not on one whose root is powf.
+'''
+
+[[end]]
+open = ["kk:t843-float-root-inexact"]
+
+[default_end]
+finals = ['\dv{SortF{}}("1.584893192461113375912873380002565681934356689453125p53x11")']
+defaults = { float-root-inexact-rounding = "nearest-even" }
+
+[[end]]
+readings = ["kk:t843-float-root-inexact#unnamed-or-none"]
+finals = ['Lblroot{}(\dv{SortF{}}("10.0p53x11"), \dv{SortN{}}("5"))']

@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c10608-law-general-plain-leaf-injectivity (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the PRE-OVLLAW review's probe f1-leaf-under-comm-general-injectivity);
+# it has no catalogue entry.
+module = "C10608-LAW-GENERAL-PLAIN-LEAF-INJECTIVITY"
+argument = '''
+The text: controls/c10604-law-general-covered-against-injection's declarations and sentences (a and b of
+Int, c of Exp, the family g at (Exp, Exp) carrying comm{}() and p at (Int, Int) carrying no attribute of a
+law, the overload axiom g(inj(K0), inj(K1)) = p(K0, K1), top with its one way and fin apart from it), with
+the rewrite axiom r = top(p(X, a())) => fin, X of Int. The start is top(p(a(), b())).
+The law. g : Exp, Exp -> Exp carries comm{}() at S, S -> S, so kk:t406-ctor-algebraic-attribute
+[ruling.kore] (5) adds g(K1, K2) = g(K2, K1) to the theory: g is a law cell (rule 5's pattern (c)), and the
+law holds in every model. The overload axiom at (a, b) and at (b, a), with the law at (inj(a), inj(b)),
+gives p(a, b) = g(inj(a), inj(b)) = g(inj(b), inj(a)) = p(b, a), each term one element by its written
+sentence. So p(a, b) and p(b, a) are one element in every model.
+The step. By top's written one way, r applies at the start exactly where p(a, b)'s element is some
+p(x, a)'s (kk:t02-step-successors (1), (2)). At x = b it is, in every model, by the paragraph above. So r
+applies at the start in every model, and the start is not final. Its successor is fin, and fin is final:
+the written sentence keeps fin apart from top's terms, so r's left side does not meet it
+(kk:t06-final-configuration). No other rewrite axiom is written. The finals are {fin} in every model of the
+default theory.
+That theory has a model. Take the family's term model modulo the law: p(x, y) and p(y, x) one element, g's
+terms likewise, g at injected integers being p's elements. Every written sentence holds, and so do the law,
+kk:t396-ctor-attribute-alone's default constructors-unless-equated (a and b apart; members left out, rule
+[t396-members-left-out]) and kk:t710-ctor-terms-finite's generated. kk:t407-overload-uncovered's
+overload-equal, the family's default pick (the family is closed under meets), states nothing here: The
+ruling OVLCLEAN, in the scope the PRE-OVLLAW review gave it (2026-12-14), withholds its statements at
+every member that is a law cell or more specific than one, and p is more specific than g. Were p's
+injectivity stated, p(a, b) = p(b, a) would give a = b against t396's apartness, and the text would have no
+model.
+The strict end.
+  - Under t407's overload-equal-covered-only and as-written nothing is stated of p's terms, and the end is
+    {fin}.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at any
+    argument. But the written overload axiom makes g(inj(a), inj(b)) and p(a, b) one element, and each has
+    one by its written sentence. So there is no model.
+  - So the strict end is open on t197 and t407.
+  - fin carries constructor{}() and functional{}() and no written one-value sentence. Under
+    kk:t400-ctor-functional's at-least-one and kk:t397-functional-attribute-alone's stated-laws-only
+    together, fin may denote two elements, both reached. The strict end is open on t397 and t400 too (as at
+    controls/c10600-law-member-itself-against-injection), and the default end is under their defaults.
+What kore.k answers, and what this control kills.
+  - Before lane OVLLAW, kore.k answered the finals {top(p(a(), b()))}: oneWayWhy read p one way through
+    ovlLeaf, which tested no law. Every model refutes that value: a T3.
+  - Since OVLLAW, ovlLeaf asks that no member of p's family be a law cell (ovlFamLaw). oneWayWhy answers
+    the unstated fact, and section 5b splits on r's left side: the conditioned list of the start cut by
+    \exists X. top(p(X, a)) and fin under the start meeting it. kore.k does not read comm's law at g into the
+    match, so it does not see that the condition holds in every model. The list denotes {fin} in every
+    model (its first final is empty there), so it is sound, but it is a less decided spelling than the
+    end, and the gate, comparing spellings, does not accept it. The ruling on OVLLAW round 2
+    (2026-12-14): {fin} is the end, and kore.k's list is a precision loss, owed-miss ledger item (6),
+    CONVLAW (matching modulo a comm law). The control is Unjudged, not owed, so it is no N3 debt.
+  - Mutation ovlfam-law-member-only asks the law test of p alone. p is no law cell, so it answers
+    {top(p(a(), b()))} again, a value the end rejects. The control tells the mutant apart, but it is no
+    kill while the baseline does not hold.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['fin{}()']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

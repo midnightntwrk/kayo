@@ -1,0 +1,31 @@
+# The end the native kore.k must give this control (lane REP10; rule
+# [written-values-first-class-valued]; the ruling on PRE-REP-01, "the meet: a value stands over a
+# stop": held equations evaluated in a canonical order on right sides, stopping at the first value).
+# Killer of MUTATIONS written-values-later-classes-judged (by the end).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; the constant a and the unary s carrying constructor{}() and functional{}();
+the constant h, the unary g and the binary c carrying functional{}() alone; the axioms
+\equals(c(X, a), s(X)), \equals(c(X, a), g(X)) and \equals(g(h), s(a)); no rewrite axiom. The
+start is c(h, a).
+The end. Every symbol is functional, so every term here denotes one element
+(kk:t397-functional-attribute-alone). By the first two axioms c(h, a), s(h) and g(h) denote one
+element, and by the third g(h) and s(a) do. No rewrite axiom applies, so the start is final
+(kk:t02-step-successors, kk:t06-final-configuration). The text has models: S the terms built from a
+and s (a and s free, as constructors-unless-equated states, kk:t396-ctor-attribute-alone), h the
+element a, g(x) = s(x), c(x, a) = s(x) and c(x, y) = a for y not a. There s(h) and s(a) are one
+element, so the start's element is s(h)'s, which is s(a)'s, in every model.
+Its spelling. Each axiom is held toward its right side (variable cover; the ruling (i) of
+2026-12-14; for g(h) = s(a), both sides cover and s(a), built only from constructors, is the
+representative). At c the canonical order on held right sides (the ruling on PRE-REP-01: cover,
+then built only from constructors, a variable passing, then fewer nodes) puts s(X) in the first
+class and g(X) in a later one. The first class applies at c(h, a) and gives the value s(h), so the
+walk stops there ("stop at the first value"), and g(X) is not judged. So the end is {s(h)}.
+Were the later class judged too, its value g(h) = s(a), built only from constructors, would outrank
+s(h) under the representative's criteria (s(h) and s(a) are not set apart: h is no constructor), and
+the answer would be {s(a)}, the same element spelled by a class the ruling does not evaluate.
+'''
+
+[[end]]
+finals = ['s{}(h{}())']

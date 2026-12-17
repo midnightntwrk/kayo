@@ -1,0 +1,104 @@
+# kayo's KORE-in-K gate manifest, moved from k-rust f83331ac48 (krs/semantics/kore/native/LEGACY-FLOW.toml).
+# Layout: kayo keeps the corpus flat in semantics/kore/, so the corpus root is this directory and the
+# controls are controls/ (k-rust's native/controls/); a program id is its path from here, so every
+# program id below, and those of OWED.toml, RULED.toml and BOUNDARY.toml, reads controls/... where
+# k-rust read native/controls/.... The spec is kayo's kore.k (12 modules, the same KORE-NATIVE).
+# The comments below are k-rust's as written, so their paths are k-rust's (native/X is X here, ../X is X).
+# Not moved: k-rust's [[implementation]] and [[check]] tables, the reference legs kink-flow runs
+# (adapters/*.mts, *.pin, answers*/ directories), which kayo check does not run; see the note where
+# they stood. [budget] baseline_max_polls is kayo's ruled bound in kayo's poll unit
+# (7,285,000 = 0.62 x k-rust's, the specification review 2026-12-14, "kayo gate review"); never raised.
+#
+# kink-flow corpus of the legacy cases for the native kore.k (the specification review's ruling, on kink's advice,
+# 2026-11-29): the cases/ programs, moved out of FLOW.toml into a flow of their own, so that the
+# main flow's bounds and lock stay those of its texts, malformed programs and controls, and a
+# legacy case's run, an order of magnitude longer, is paid only by a command on this manifest.
+# Every table but [budget] and [[program]] is FLOW.toml's, key for key; the comments there argue
+# them and are not repeated here.
+#
+# The corpus record of this flow is native/kink-legacy.lock: kink-flow has no default lock path and
+# no manifest key for one, so a command names it (`run`, `coverage`, `compare`, `query`:
+# `--lock kink-legacy.lock` from native/), and FLOW.toml's kink.lock is never this flow's. The two
+# manifests share their directory's cache, native/.kink-flow/, whose entries are keyed by content
+# (kink-flow's README, "The corpus root" and "Several flows").
+[spec]
+entry = "kore.k"
+main_module = "KORE-NATIVE"
+syntax_module = "KORE-NATIVE-SYNTAX"
+
+[corpus]
+root = "."
+
+[[end]]
+class = "finished"
+function = "answerFinished"
+
+[[end]]
+class = "refused"
+function = "answerRefused"
+reason = "answerReason"
+
+[[end]]
+class = "refused"
+function = "answerUnsupported"
+reason = "answerReason"
+incomplete = true
+
+# The bounds of a legacy case's run (FLOW.toml's [budget] argues each key; memory_mb, max_depth,
+# baseline_max_work and work_factor are its values). Measured 2026-11-29 (kink, relayed by the specification review): the
+# 8 legacy cases that ran past the main flow's baseline_max_polls of 1500000 took 1.6M to 6.3M
+# polls each, 132 to 1613 s run solo (c36-cell-key-twice the longest), at a peak RSS of 0.6 to
+# 1.1 GiB.
+# - memory_mb = 2048: FLOW.toml's, argued in the comment above its [budget] from that same peak
+#   (about 1.4 GiB with a mutant's definition loaded, plus headroom).
+# - baseline_max_polls = 8000000: above the largest of them (6.3M) by about 27%, so each completes,
+#   while a run that hangs inside a step still ends as a cached unknown naming the bound.
+# - time_ms = 3600000: over twice c36's 1613 s solo, a margin for a loaded host, so that the
+#   clock, which is never cached, does not cut a run the poll bound would let finish.
+# Re-measured 2026-12-01 (kink; the specification review's ruling that slower but terminating programs are measured):
+# at main 5b599a35ad c20, c35 and c36 passed 8000000. the KORE runtime's DROPRES (2ea7fc2707, rule
+# t13-rest-dropped) made kore.k's steps about 49% dearer (FLOW.toml's [budget] comment has the
+# bisect). Run alone at a 24M bound, c20 ends comparable at 8,699,560 polls (8391 s at load ~150);
+# c35 and c36 reached that run's 3 h clock at load 150 to 190, so their counts are not measured
+# (c36's honest 6.3M of 2026-11-29 times 1.49 is about 9.4M).
+# - baseline_max_polls = 11750000: about 1.35 times c20's 8.7M (FLOW.toml's margin), above c36's
+#   estimate. Lower it again when DROPRESPERF lands and the cases are re-measured.
+# - time_ms = 7200000: c20 alone needs more than the hour above at any real load, so the clock
+#   would cut honest runs the poll bound lets finish.
+[budget]
+memory_mb = 2048
+time_ms = 7200000
+max_depth = 100000
+baseline_max_work = 1000
+# kayo work-charged poll unit (04e5a6f): the smallest bound, to 1,000, that reproduces exactly the held set the
+# 7,285,000 bound had at the unit change (kore.k of 0fa20e8; largest held c36 at 13,636,706; c35, refused before,
+# needs 15,493,782 and stays refused). Ruled frozen 2026-12-14 (DECISIONS, "Poll bounds re-derived for the work unit").
+baseline_max_polls = 13637000
+work_factor = 4
+
+[[projection]]
+name = "answer"
+kind = "end"
+compare = ["answer"]
+
+[[projection]]
+name = "kore-text"
+kind = "accepts"
+
+[run]
+determinacy = true
+
+# The legacy cases (RETIRE-CASES.toml; kayo kore expect, CASE_TEXTS): DEF a case's kompiled haskell
+# text as krs-gate kore-canonicalize writes it (../SCHEMA.md 1), PGM its start.kore, kk:t439's ground
+# start of that text built by k-rust's start builder through the binding (tools/start.ts, the specification review's Q1),
+# MODULE its ../kompiled.toml row's --main-module, READINGS readings{}(). A case's llvm document,
+# kore-k-llvm.toml, gets its own [[program]] once a case has an llvm text. No waiver of FLOW.toml
+# names a program under cases/, so none is carried here.
+[[program]]
+cases = "cases/*/kore-k.toml"
+
+[citations]
+form = "kk"
+
+# kayo: k-rust's [[implementation]] and [[check]] tables, FLOW.toml's reference legs, stood here
+# (k-rust f83331ac48 native/LEGACY-FLOW.toml lines 89-155); they are not moved, as in FLOW.toml.

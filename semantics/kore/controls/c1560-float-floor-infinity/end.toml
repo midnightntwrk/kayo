@@ -1,0 +1,63 @@
+# The end the native kore.k must give the control c1560-float-floor-infinity (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C1560-FLOAT-FLOOR-INFINITY"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); floor declared with hook{}("FLOAT.floor"),
+function and total, as K's text declares floorFloat (domains.md:1610), with the functional axiom
+kompile writes for a symbol declared total; constructors go and c of two arguments, K-shaped; and the
+one rewrite axiom go => c(floor(Infinity), floor(-Infinityf)), each literal a \dv of F. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The tokens. Infinity is a token of binary64 and -Infinityf one of binary32 (domains.md:1496, the
+suffix naming the format, 1484-1490). Under both of kk:t144-float-comparisons's readings each names
+one value of its format in each interpretation, and the registry decides ends (parameter
+float-infinity-token-order); so each \dv is one element (rule t144-infinity-token-one-value). Which
+value each names is t144's point, and the floor point below rests on it: float-floor-infinity's
+signed-limits reason argues from -Infinity being the end below every other value (floor is never above
+its operand, and only the bottom end is not above -Infinity), which is t144's ends reading. Under
+t144's rest the token's value is the interpretation's and signed-limits names nothing (KCore,
+2026-12-04, as at kk:t809-float-rem-infinity (5) and (6)).
+floor at a token. kk:t143-float-special-operands's point floor-infinity: the next lowest integer
+(1583-1584) supplies no datum at an infinity, and totality (1610) requires a value without selecting
+one, so the text states none. Its readings part: signed-limits gives the operand itself,
+nan-and-negative-zero a NaN, rest one value an interpretation gives; c is a constructor, go's rule
+has no requires, and c-terms are no left side, so the one successor is final
+(kk:t06-final-configuration), and the c-term differs between the readings. The strict end is open on
+t143's point and on t144's, on which signed-limits rests (../SCHEMA.md 2.3, `open`).
+In default mode the registry decides t144's point ends (parameter float-infinity-token-order) and
+t143's point signed-limits (parameter float-floor-infinity, measured): an infinite operand of floorFloat gives itself. So floor(Infinity) is the token Infinity of
+binary64 and floor(-Infinityf) the token -Infinity of binary32, the operand as written in its one
+spelling, each one element as a token is, and the end is {c(Infinityp53x11, -Infinityp24x8)}, the
+[default_end] below.
+What this control tells. Under the reading nan-and-negative-zero (mutation
+t143-floor-infinity-nan-and-negative-zero-taken: a NaN, which kore.k's writer does not carry) the run
+answers unsupported:float-nan; under rest (t143-floor-infinity-rest-taken: one value no sentence
+names) the application floor(Infinity) stands unnamed in the c-term. The two operands' signs and
+formats tell a reader that drops either from the operand it gives back.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+Joint bearing (the ruling of 2026-12-11 at the count-held controls; lane STRICTSWEEP2; ../SCHEMA.md 2.3,
+"Where a point bears" and "Which list an assignment gives"), superseding the open set named above and
+STRICTFORM's sentence on Q23 that stood here.
+An id stays in the strict open set only where, under some assignment of the other open points, its
+reading moves the end.
+Where the count is unsettled (kk:t400-ctor-functional's at-least-one, kk:t397-functional-attribute-alone's
+stated-laws-only, kk:t493-injective-attribute-alone's attribute-only), the step writes the c-term and no
+list fixes the finals, under every reading of kk:t143-float-special-operands and kk:t144-float-comparisons.
+Where it is settled, every reading of t143's floor-infinity and of t144 (which value the Infinity token names) gives a value (each `some`), so none changes
+whether go's right side has a value or whether a rule applies; the unnamed list c(floor(Infinity), floor(-Infinityf)) holds in
+every model of each, and a reading that names a value names only what that list leaves unnamed.
+So kk:t143-float-special-operands and kk:t144-float-comparisons moves the end under no assignment and leaves the open set: the strict end is open on
+{t397, t400, t493} alone.
+The [default_end] keeps float-floor-infinity and float-infinity-token-order, on which it rests though the strict open set no longer names
+kk:t143-float-special-operands and kk:t144-float-comparisons, as at c1333-float-minvalue-t525-p1x1.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12), so the strict end is the unnamed list above, exact (T400TAIL2), beside the [default_end] (EXACT_STRICT_DEFAULT), whose defaults keep the parameters it rests on and drop the count's.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblfloor{}(\dv{SortF{}}("Infinity")), Lblfloor{}(\dv{SortF{}}("-Infinityf")))']
+
+[default_end]
+finals = ['Lblc{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("-Infinityp24x8"))']
+defaults = { float-floor-infinity = "signed-limits", float-infinity-token-order = "ends" }

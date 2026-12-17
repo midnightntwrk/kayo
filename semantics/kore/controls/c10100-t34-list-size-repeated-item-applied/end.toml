@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10100-t34-list-size-repeated-item-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS a01, the killer of t34-list-size-items-once-taken).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10100-T34-LIST-SIZE-REPEATED-ITEM-APPLIED"
+argument = '''
+The text: KItem and N declared with hook{}("INT.Int"); T declared with hook{}("LIST.List") and its
+unit, element and concat attributes naming unit, elem and concat; unit, elem, concat and size declared
+by hook{}("LIST.unit"), hook{}("LIST.element"), hook{}("LIST.concat") and hook{}("LIST.size") at the
+library's signatures, each function, functional and total, with its one-value axiom; constructors go
+and c of one argument at N, with their one-value, injectivity, apartness and no-junk axioms; one ground
+sentence of the text's own, \equals(size(concat(elem(1), elem(1))), 2); and the rewrite axiom
+go => c(size(concat(elem(1), elem(1)))). The start is go. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test, so the hooks give the
+symbols their values (kk:t405-hook-attribute A and D): T's elements are the finite sequences of KItem's
+elements, elem the sequence of one item, concat their concatenation, and size the number of a
+sequence's items (kk:t34-collection-values [ruling], [ruling.kore] (2)-(3); domains.md:1039). An item
+may occur in a list more than once and the order counts (kk:t34-collection-values [ruling]), so
+concat(elem(1), elem(1)) is the sequence 1, 1, of two items, and size gives it 2, an integer of N,
+written 2 (kk:t405-hook-attribute [ruling.kore] (3)).
+The sentence. Its two sides are one integer, 2, at the hooks: size is a hook, so the sentence defines
+no value of size; it is true of the hooks' values and adds nothing (kk:t193-hook-eq-user (3),
+kk:t340-hook-eq-values). The text has the model in which each symbol is its hook.
+The step. go is the rewrite axiom's left side, so go steps to c(size(concat(elem(1), elem(1)))), which
+is c(2), one element by c's one-value axiom, and to no other (kk:t02-step-successors (1), (2)); no
+rewrite axiom's left side is a c-term (go and the c-terms are apart), so c(2) is final
+(kk:t06-final-configuration). The end: the finals c(\dv{N}("2")). No unsettled entry bears.
+What this control kills. c4331 states the same sentence but its run applies no size, so a reading of
+size's sentence that moves only answers at an application of size cannot be told there. Here the run
+applies size. t34-list-size-items-once-taken (MUTATIONS.toml) counts a list's distinct items inside a
+hook's own sentence (hbList's LIST.size), so the sentence reads 1 = 2, false of the hooks: size's list
+keeps the sentence beside its falsity marker, and the application of size in the run answers the
+hook-equation ticket unsupported:hook-eq, where the text has the finals c(2). The control is Inside
+(kayo kore boundary), so it is owed, and a ticket on an owed program whose baseline gives the argued
+finals is a kill (the Q30, 2026-12-09); measured, lane KILLERS a01.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("2"))']

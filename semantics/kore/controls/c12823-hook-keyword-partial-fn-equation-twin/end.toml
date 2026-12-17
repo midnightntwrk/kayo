@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12823-hook-keyword-partial-fn-equation-twin
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane HOOKFORM; the text is the HOOKFORM review's probe k7, copied
+# whole); it has no catalogue entry.
+module = "K7"
+argument = '''
+The text: a sort S, N declared by a hooked-sort sentence with hook{}("INT.Int"), a constructor
+r(N) : S with its one-value sentence written, add(N, N) : N with hook{}("INT.add"), function{}(),
+functional{}() and total{}(), and f(N) : N declared by a symbol sentence with function{}() alone and
+one equation, \in(X0, X) -> f(X0) = add(X, 1). The start is r(f(1)).
+add's value. At the sorts K's text states INT.add at, (Int, Int) : Int, the symbol convention adds
+add(v, w) = v + w at every integer pair (kk:t405-hook-attribute [ruling.kore] (2), A), so add(1, 1)
+is the integer 2, \dv{SortN{}}("2") (t405 (3), D).
+f's value. The equation's premise \in(X0, X) holds at X0 = X = 1, so f(1) = add(1, 1) = 2, one
+element, whatever is read of f elsewhere (f is not total, but kk:t13-fn-no-equation's point is an
+argument no equation covers, and this one covers every argument).
+The end. r(f(1)) is r(2); r is a constructor with its one value written and no rewrite axiom holds
+it, so it is final (kk:t06-final-configuration). The finals are [r(2)].
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("2"))']

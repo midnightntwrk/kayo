@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c12610-alias-siblings-over-recursive-eighteen (a
+# cost control for review r18 blind2-validate finding B2V-02, the half of the expansion that stops;
+# its probe e08-alias-siblings-over-recursive-18, the text written again whole). Written by hand; its
+# kore-k.toml is written from it by kayo expect. Each A(k) applies A(k-1) twice as siblings at one
+# argument, and A1 applies the recursive alias R, so every one of A18's 2^17 copies of A1 meets the
+# same stop. The expansion read each application again, so at main 8ac7987e on gate7 the run met the
+# frozen bound 2,007,000; with a stop kept for the alias application it was met at, A1(X) is read
+# once and the refusal is reached in 38,505 polls. The text is Inside (kayo expect), so the row that
+# drops the kept stop is killed here by the poll bound.
+module = "C12610-ALIAS-SIBLINGS-OVER-RECURSIVE-EIGHTEEN"
+argument = '''
+The text. One sort SortS{}; the constants a and b of SortS{}, each declared with functional{}() and
+constructor{}() and no other attribute; the alias R{}(X:SortS{}) := R{}(X:SortS{}), whose right side
+applies R itself; A1{}(X:SortS{}) := R{}(X:SortS{}); for k from 2 to 18,
+A(k){}(X:SortS{}) := \and{SortS{}}(A(k-1){}(X:SortS{}), A(k-1){}(X:SortS{})); one rewrite axiom,
+a => b, which applies no alias. The start is A18{}(a). The text is valid, as
+c650-alias-recursive-start's is: each alias's left side is one variable of the declared argument
+sort, and its right side is of the declared result sort with no other free variable
+(kk:t419-alias-sentence (3), kk:t417-undeclared-use (2)).
+The theory. No axiom applies an alias, so under every reading of kk:t481-recursive-alias the theory
+is the same (kk:t481-recursive-alias (3): an alias adds no symbol and no axiom).
+The start. An application of an alias denotes its right side with the argument in place of the left
+side's variable (kk:t224-all-path-alias reason (2), kk:t480-alias-sort-instance). A18{}(a) applies
+A17 at a, and so down to A1{}(a), which applies R at a; R is reached again in its own expansion, so
+what R{}(a) denotes, and with it A1{}(a) and every A(k){}(a), is t481's open point
+(kk:t481-recursive-alias (2)). Under least-fixpoint R{}(a) is the empty set; then each A(k){}(a) is
+the meet of two empty sets, the start has no element, and its run reaches no final. Under undefined a
+pattern that applies such an alias stands for no pattern, so the start is no pattern whose end could
+be asked, and the request is refused naming kk:t481-recursive-alias (as at c650-alias-recursive-start).
+KCore's registry decides the point (recursive-alias-application, default undefined).
+The end. The readings part it, so the strict end is open on t481, and the [default_end] is the
+refusal under KCore's decided default. Neither kk:t397-functional-attribute-alone nor
+kk:t400-ctor-functional bears: under least-fixpoint the start is empty whatever a and b denote, and
+under undefined no run is asked.
+'''
+
+[[end]]
+open = ["kk:t481-recursive-alias"]
+
+[default_end]
+refused = "kk:t481-recursive-alias"
+defaults = { recursive-alias-application = "undefined" }

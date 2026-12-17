@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c4672-hookreada-t564-push-false-nomodel (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOOKREADA); it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. A ground sentence of pushList that contradicts the value kk:t564-list-push
+# states: no model, never a value.
+module = "C4672-HOOKREADA-T564-PUSH-FALSE-NOMODEL"
+argument = '''
+The text: c4670-hookreada-t564-push-ground-true's, its three sentences replaced by the one ground
+equality \equals(push(1, elem(2)), concat(elem(2), elem(1))). The start is a(concat(elem(1), elem(2))).
+No name is read.
+The values, as at c4670: T's elements the finite sequences of KItem's elements, elem the one of one item,
+concat their concatenation (kk:t405-hook-attribute A and D; kk:t34-collection-values [ruling],
+[ruling.kore] (2)-(3)); push(K, L) the list of K followed by L's items in order (kk:t564-list-push,
+settled, form hook-value).
+The sentence. Its left side is the list 1, 2 and its right side the list 2, 1: two lists, since the
+order counts (kk:t34-collection-values [ruling]; [ruling.kore] (2)(c)). push is a function, total, so
+its application at (1, elem(2)) has exactly one value, and the sentence states a second one: the text
+has no model. The sentence is a bare \equals, no equation axiom by kk:t12-eq-priority-owise
+[ruling.kore]'s classification, so it is no equation of a hooked symbol (kk:t340-hook-eq-values's
+construct) but kk:t836-written-facts-no-denotation's clause (e) in its hook form: a written sentence
+that states an application to be another set than the value K's text states through a hook at decided
+arguments.
+The end: no model, its ids by t836's naming line, the role each entry plays: t836, the construct; t34,
+whose different collections, different elements ([ruling.kore] (2)(c)) makes the two lists apart where
+their items are; and t405, whose (D) and [ruling.kore] (3) state the two domain values 1 and 2 apart
+("kk:t405-hook-attribute where it states two domain values apart"). t564 states push's value only, the
+hook's value the construct consumes, a premise and not named. nomodel {t34, t405, t836}. No unsettled
+entry bears. (Revised for K097: the id was t340's before t836's naming line.)
+kore.k reads the ground sentence by the hooks (hbKeep, section 9: hbList's values, rule
+t564-hook-eq-list-push, HOOKREADA; compared item by item in order, rule t34-hook-eq-list-values) and
+finds it false. Before HOOKREADA push had no reader and the whole text answered the ticket
+unsupported:theory-hook-unread: a ticket, never a value. This control guards that no reading of push gives
+this text a value.
+What this control kills. hookreada-list-push-at-back (MUTATIONS.toml) puts K after L's items: the
+left side is then the list 2, 1, the sentence holds and is dropped, and the run goes on to the final
+b(1, elem(2)), a value where the text has no model.
+'''
+
+[[end]]
+nomodel = ["kk:t34-collection-values", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t34-collection-values", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

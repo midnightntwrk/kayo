@@ -1,0 +1,53 @@
+# The end the native kore.k must give the control c264-strslice-t176-replaceall-empty (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C264-STRSLICE-T176-REPLACEALL-EMPTY"
+argument = '''
+Deliberately unmarked (unsupported:k-shape-configuration; kept by hand): as c207: rpa's added
+one-value axiom gives rpa("ab", "", "x") a value, beside which t176's reading 1898-holds makes the
+text have no model (t465).
+The text: a sort T declared with hook{}("STRING.String"); rpa declared with
+hook{}("STRING.replaceAll") at (T, T, T) : T, function{}() and total{}(); constants go and c of one
+argument at T; the one-value axioms of go and of every c-term; the apart axiom \not(\and(go,
+c(X0))); and the one rewrite axiom go => c(rpa("ab", "", "x")). The run starts at go. No name is
+read (kk:t405-hook-attribute [ruling.kore] (1) to (3)): T is String's domain by its sort hook, and
+rpa passes t405 (2)'s test at the sorts K's text states STRING.replaceAll at, (String, String,
+String) : String (domains.md:1852).
+The value of rpa("ab", "", "x"). replaceAll is replace at countAllOccurrences("ab", "") (1917),
+kk:t176-count-empty-needle's instance, and t176's reason names replaceAll's empty needle as sharing
+its point; replace at the empty needle is kk:t186-replace-empty-needle's point. Both are unsettled.
+Under t176's description the count is 3 (the empty string at 0, 1 and 2, kk:t185-find-empty-needle
+(5)), and replace("ab", "", "x", 3) is t186's: under its description the first 3 occurrences of the
+empty string, at 0, 1 and 2, each replaced by "x", "xaxbx"; under its equation "x" three times, then
+"ab", "xxxab". Under t176's 1898-holds the count has no value, and so has the replacement (1917): c of
+it is none (kk:t10-fn-innermost (2)) and go has no successor, {}; under t176's rest the count is an
+integer no sentence names, and the end is the one final c(rpa("ab", "", "x")), the residual's
+definedness absorbed under an application (../SCHEMA.md 2.3, CONDNF). Each entry's readings change
+the end with the other's fixed (at t176's description, t186's two readings part it), so the strict
+end is open on both.
+The end under the registry's decided defaults (the ruling on KCore's rel51, 2026-11-29). The row
+count-empty-needle decides description, so the count is 3, and the row replace-empty-needle decides
+description, so the replacement is "xaxbx". go's rule has no requires and its right side has a
+value, so kk:t03-applied-rule-blocks's point is not met: go's one successor is c("xaxbx"), a c-term
+no rule rewrites, final (kk:t06-final-configuration). The [default_end] is {c("xaxbx")}, under
+count-empty-needle and replace-empty-needle at description.
+What this control tells. t176-rest-taken leaves the count, and so the application, a residual;
+t176-below-length-taken counts 2, and replace("ab", "", "x", 2) is {c("xaxb")};
+t176-1898-holds-taken leaves the count no value, and go no successor, {}; none is {c("xaxbx")}.
+t186's mutants at the count 3 differ from it too (equation "xxxab", not-past-length "xaxb", the
+former policy's rest a residual); c562 and c563 are their killers.
+The count of the c-term (T400REGEN; the t400 parting test 3(a) and 5, 2026-11-30). Under the two
+descriptions rpa("ab", "", "x") is "xaxbx" and go steps to c("xaxbx"); under
+kk:t400-ctor-functional's at-least-one c's written one-value axiom keeps its at-least part alone, so
+c("xaxbx") may denote {e1, e2}: go's step reaches e1 only in one model and both in another, so no
+pattern list gives the finals in every model, and t400 joins the open set. Under one-value, the
+registry's decided default, the default end is {c("xaxbx")}.
+'''
+
+[[end]]
+open = ["kk:t176-count-empty-needle", "kk:t186-replace-empty-needle"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortT{}}("xaxbx"))']
+defaults = { count-empty-needle = "description", replace-empty-needle = "description" }

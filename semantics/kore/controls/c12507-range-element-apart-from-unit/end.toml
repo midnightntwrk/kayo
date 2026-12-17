@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12507-range-element-apart-from-unit
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (30) (review r17 UNNAMED's probe w3: the RANGEMAP library parting a one-key map
+# from the empty one, unread at a match).
+module = "C12507-RANGE-ELEMENT-APART-FROM-UNIT"
+argument = '''
+The text: N hooked INT.Int, R hooked RANGEMAP.RangeMap with its unit runit (total), element elem at
+(Range, KItem) and concatenation rcat, each by its hook (kk:t405-hook-attribute A); Range's constructor
+RangeMap:Range (kk:t790-hook-constant-recognition); the constructors g(R, R) and b of S with their
+one-value, injectivity and apartness sentences; N below KItem. One rewrite axiom, g(X, X) => b.
+The start is g(elem([0, 1), 1), runit()). [0, 1) is a proper Int range holding the key 0, and 1 is one
+element, so elem([0, 1), 1) is the range map binding 0 to 1 (kk:t469-rangemap-element-choice-writings
+(1)), one element; runit() is .RangeMap, binding no key, one element. So the start is one element.
+The step. g(X, X) matches a g-term exactly where its two arguments share an element (X is one element
+at both places). A range map binds keys, each to one value (kk:t467-rangemap-inclusion (2)): the first
+argument binds the key 0, the second binds none, so in every model they are two elements and share
+none. g(X, X) matches nothing in the start, no axiom applies, and the start is final
+(kk:t06-final-configuration (1)). The end is the start as written.
+What kore.k answers. The two subterms bound to X are read as range maps (rmShown) and compared by the
+number of keys they bind (rule t467-range-maps-key-count-apart), apart, and it answers this end
+(measured). Main 6d4dcec6 answered unsupported:unstated-fact.
+What it kills. Mutation range-maps-key-count-unread.
+'''
+
+[[end]]
+finals = ['''Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblrunit{}())''']

@@ -1,0 +1,25 @@
+// 41: 256-bit `U256` literals, wrapping arithmetic, shifts, and `Bytes` big-endian roundtrip & slicing.
+const KECCAK_EMPTY: U256 = 0xc5d2_4601_86f7_233c_927e_7db2_dcc7_03c0_e500_b653_ca82_273b_7bfa_d804_5d85_a470;
+const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+
+fn check_u256_and_bytes() -> (U256, U64, Bytes) {
+    let wrapped = U256::wrapping_add(U256_MAX, 5);
+    let subbed = U256::wrapping_sub(0, 1);
+    let shifted = (U256::from_u64(1) << 255) >> 255;
+    let raw = Bytes::from_u256_be(KECCAK_EMPTY);
+    let rt = Bytes::to_u256_be(raw);
+    let ok = if rt == KECCAK_EMPTY && subbed == U256_MAX {
+        U256::wrapping_add(wrapped, shifted)
+    } else if shifted == 0 {
+        0
+    } else {
+        99
+    };
+    let buf = Bytes::from_u8(0xaa) ++ Bytes::zeros(2) ++ Bytes::from_u8(0xbb);
+    let sl = Bytes::slice(buf, 1, 3);
+    (ok, Bytes::len(raw), sl)
+}
+
+test u256_arith_and_bytes {
+    check_u256_and_bytes()
+}

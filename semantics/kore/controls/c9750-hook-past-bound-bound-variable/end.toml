@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9750-hook-past-bound-bound-variable (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE, the r16 ruling N3-debt (d)); it has no catalogue entry. kore-k.toml
+# beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE"
+argument = '''
+The text: N hooked INT.Int, constructors g and h from N to S with their functional axioms, pow hooked INT.pow, declared function, and one rewrite rule g(X) => h(X). The start is g(pow(2, 100000000)).
+The arguments of pow are literals inside the hook's domain (kk:t202-int-pow-negative (1) at a non-negative exponent: the power), so pow(2, 100000000) denotes exactly one element, 2^100000000, and the start denotes g of it.
+The rule's left side g(X) meets the start at every value of X, and X binds that one element (kk:t02-step-successors); its right side h(X) then denotes h(2^100000000), one element, written h(pow(2, 100000000)) with the text's own symbols. No rule applies to h, so that is the only final (kk:t06-final-configuration (1)).
+What this control tells. The power is past kore.k's host allowance (100000001 bits, hostIntBits 2^24), so kore.k holds the application as written; binding X keeps it only where the held application is read as one element (rule hook-past-one-value). Without that reading the binding's value is not known to be one element and the run answers unsupported:unstated-fact (mutation hook-past-one-value-unread). It is the bound variable's case beside c7716, whose start-as-written final is read without the head's one value.
+'''
+
+[[end]]
+finals = ['h{}(pow{}(\dv{SortN{}}("2"), \dv{SortN{}}("100000000")))']

@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c22-bare-equals-conflict (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C22-BARE-EQUALS-CONFLICT"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+An end reached at no model (KSHAPE2; nomodel): sentences added to a text with no model leave it with
+none, and the shaped text adds no no-confusion, injectivity or one-value axiom here (each
+constructor's facts are written by hand); beside the marks only the no-junk axiom of the
+constructors' sort is new, which those constructors satisfy, so the inconsistency the argument names
+is still the one the run meets.
+The text: at the one sort SortS{}, f a function symbol; e, the equation axiom f(X0) = b where X0
+is a; q, the bare equality \equals(f(a), c); the rewrite axiom d => f(a). Each constant denotes
+one element, and no two share one.
+q is no equation axiom. kk:t12-eq-priority-owise [ruling.kore] keys the restriction on the form as
+written: "No other axiom is one, whatever it states: neither a bare \equals{S,R}(f(T1, ..., Tn),
+Q) nor ..." (2nd bullet). So q is neither restricted nor a competitor, and it is "a sentence of the
+theory as written" (3rd bullet): f(a) and c denote one set.
+At a. e has no sibling and is unchanged: f(a) = b. q states f(a) = c. b and c are two elements,
+so no model makes the two values equal: "where it and an equation axiom of f, restricted, state
+values of one application that no model makes equal, the text has no model there" (3rd bullet,
+citing kk:t401-inj-ctor-distinct [ruling.kore] (7)).
+The end. The run reaches f(a) at d, so the end is no model. The entry that states it is
+kk:t836-written-facts-no-denotation: written value facts at one application, an applying equation
+against an applying \equals, that no set satisfies (its clause (e), an equation axiom that applies
+against a written sentence that is no equation axiom, e5-entries3; the ruling of 2026-12-01, NOMODELSET: an end names the entry that states the no
+model, and t12 gives the restriction and the reading of q it rests on):
+nomodel("kk:t836-written-facts-no-denotation") (../SCHEMA.md 2.3, `nomodel`). Before NOMODELSET the
+end named kk:t12-eq-priority-owise.
+The departing implementation, weighed. The measured llvm-direct leg computes the final b (record32,
+request 262fa5d15e8b12c6; kk:t12-eq-priority-owise's notes; likely cause: no consistency check). A
+final computed from a theory with no model is supported by nothing, and b is e's value while q's
+value c is in no answer (t12 [ruling] (4)). The no model stands.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

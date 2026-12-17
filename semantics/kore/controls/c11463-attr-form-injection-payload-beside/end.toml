@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c11463-attr-form-injection-payload-beside (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, blind round 17's B1M-03: sortInjection read by its head's name, its
+# payload ignored; the ruling of 2026-12-15); it has no catalogue entry. The review's probe
+# p005-inj-payload (sortInjection{}("note") on the one inj symbol) is no control: there kore.k answers
+# unsupported:param after the fix, as at the same text with no attribute, a sound interim at a text
+# the boundary reads as Inside. This text puts the payload form on a second symbol beside the injection.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c11463-attr-form-injection-payload-beside.kore): the sorts A, B and Top;
+inj{From, To} : From -> To carrying sortInjection{}() (:6) and cast{From, To} : From -> To carrying
+sortInjection{}("note") (:7), cast used nowhere; the constants a of A and cb of B (:8, :9); wrap : B -> Top
+and the constant fin of Top (:10, :11), each with constructor{}() and functional{}(); one-value sentences
+of a, cb, fin, every wrap-term (:12-:15) and inj{A, B}'s at every argument, carrying subsort{A, B}()
+(:16); written apartness of fin from every wrap-term (:17); one rewrite axiom r, wrap(cb) => fin (:18). The
+start is wrap(inj{A, B}(a)).
+The attributes. kk:t399-inj-coherence-convention [ruling.kore] keys the injection on the symbol declared
+with sortInjection{}(), and rules a text declaring exactly one such symbol (one declaring none or several
+is not ruled there). sortInjection{}("note") is an attribute no entry gives a meaning
+(kk:t811-function-attribute-arguments (5)), so by the ruling of 2026-12-15 it states nothing: cast is a
+symbol as any other, and the text declares exactly one injection, inj, with the subsort pair A < B (:16).
+The step. kk:t401-inj-ctor-distinct (1) parts inj{A, B}(a) from cb, a constructor of B. Under
+kk:t396-ctor-attribute-alone's default reading constructors-unless-equated wrap is one way, so
+wrap(inj{A, B}(a)) is not wrap(cb) and r does not apply (kk:t02-step-successors); the start is final
+(kk:t06-final-configuration): the default end is {wrap(inj{A, B}(a))}. t399 and t401 are settled.
+The strict end. t396 is unsettled: under a reading where wrap's constructor{}() states no one way,
+wrap(inj{A, B}(a)) and wrap(cb) may be one element and r may apply, so the strict end is open on t396.
+What this control kills.
+  - Mutation attr-form-injection-by-name (sortInjection read by its head's name in any form): cast is
+    taken for a second injection, the text declares two, t399's convention is not keyed, inj(a) is not
+    parted from cb, and the mutant answers a list with fin conditioned on wrap(inj{A, B}(a)) meeting
+    wrap(cb) (measured on the same text with cast's attribute written sortInjection{}()): a conditioned
+    list where the default end is decided, a residual kill (gate5), not a false value. The value kill is
+    the review's probe p005-inj-payload (sortInjection{}("note") on the one inj), where the mutant
+    answers {wrap(inj{A, B}(a))}, false in a model; kore.k answers unsupported:param there, Inside, so
+    that text is no control.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['wrap{}(inj{SortA{}, SortB{}}(a{}()))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

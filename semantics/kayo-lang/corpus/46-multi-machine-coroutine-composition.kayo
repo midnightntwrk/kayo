@@ -1,0 +1,46 @@
+// 46: Interleaved multi-machine coroutine composition via `M::init` + input rules + typestates.
+machine Producer {
+    tapes {
+        next_val: U64,
+    }
+
+    states {
+        Ready,
+        Done,
+    }
+
+    rule emit_one(step: U64): Ready -> Ready {
+        next_val: v => v + step,
+    }
+
+    rule finish(tag: U64): Ready -> Done {
+        next_val: v => v + tag,
+    }
+}
+
+machine Consumer {
+    tapes {
+        acc: U64,
+    }
+
+    states {
+        Open,
+        Closed,
+    }
+
+    rule ingest(v: U64): Open -> Open {
+        acc: a => a + v,
+    }
+
+    rule close(bonus: U64): Open -> Closed {
+        acc: a => a + bonus,
+    }
+}
+
+test multi_machine_coroutine_composition {
+    let p1 = Producer::init({ next_val: 10 }).emit_one(5);
+    let c1 = Consumer::init({ acc: 0 }).ingest(p1.last.tapes.next_val);
+    let p2 = p1.finish(2);
+    let c2 = c1.ingest(p2.last.tapes.next_val).close(3);
+    (p2.last.state is Producer::Done, c2.last.state is Consumer::Closed, c2.last.tapes.acc)
+}

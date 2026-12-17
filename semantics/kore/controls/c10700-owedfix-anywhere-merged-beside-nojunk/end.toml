@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c10700-owedfix-anywhere-merged-beside-nojunk
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX (the rulings A1 and A2 on INSIDE403, <review-probe>):
+# INSIDE403's probe p1, c10403's Inside variant. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10700-OWEDFIX-ANYWHERE-MERGED-BESIDE-NOJUNK"
+argument = '''
+The text: sorts A and T; a and b at () : A and done at () : T, each with constructor{}(), functional{}()
+and injective{}(); k at (A) : T with anywhere{}(), functional{}() and injective{}() and no
+constructor{}(), no function{}(); the one-value axioms of a, b, done and every k-term; the
+no-confusion axioms of a and b and of done and k; the no-junk sentences of A (a, b) and T (done and
+the k-terms); the anywhere axiom \implies(\top, \equals(\and(k(a), \top), k(b))) with anywhere{}();
+the rewrite axiom k(a) => done. The start is k(b). It is kompile's form of a K text with the anywhere
+rule k(a) => k(b) and the rule k(a) => done (kk:t816-anywhere-production-apart's shape, as
+kk:t818-kore-anywhere-apart [ruling.kore] (1) describes it).
+The theory. \implies(\top, Q) denotes what Q does at every valuation (\implies is \or(\not(P), Q),
+\not(\top) is \bottom, introduction-to-matching-logic.tex:679-684), and \and(t, \top) what t does
+(\top is the carrier, :731-735). So the anywhere axiom states \equals(k(a), k(b)): k(a) and k(b) are
+one set in every model (tex:880-885), one element by k's one-value axiom. Neither its spelling nor its
+attribute is a key that changes this: k carries no function{}(), so it is no equation axiom of
+kk:t12-eq-priority-owise and has no number; the attribute anywhere{}() makes it an anywhere equation
+(kk:t818), which states at least the equality written.
+The step. The state k(b) is k(a)'s element, so the left side of k(a) => done meets it wherever k(a)
+is non-empty, which its one-value axiom makes it everywhere (kk:t02-step-successors [ruling.kore]
+(2), (3): the successor is done's element). At done the left side k(a) does not meet: done and every
+k-term are apart by the written no-confusion axiom (and by t818's congruence-apart, done being a
+constructor outside k's root class). So done is final (kk:t06-final-configuration), and the end is
+{done}.
+The readings. kk:t493-injective-attribute-alone's decided injectivity-unless-equated states nothing of
+k (rule 5's pattern (b): k heads both sides of one of its anywhere equations). Under its rival
+injectivity-axiom, k(a) = k(b) makes a and b share an element, which their written no-confusion
+denies: no model. So the strict end is open on t493, and the [default_end] is {done}.
+kk:t818-kore-anywhere-apart's readings do not part it: the apartness of done from k(..) is written.
+kk:t396-ctor-attribute-alone's constructor convention at a, b and done adds only apartness the text
+writes. The model: A = {a, b}, T = {done, e}, k(a) = k(b) = e, the transition e -> done.
+Why kore.k reaches it (OWEDFIX). Before OWEDFIX kore.k answered unsupported:unstated-fact (INSIDE403's
+p1, 95,509 polls): the match of k(a) against k(b) left the fact unstated; the ground congruence
+closure ([t12-ctor-equation-closure-meets]) put k(a) and k(b) in one class but gave no verdict, since
+the written no-junk sentences, which no reader takes, meet the fact's set (ccScanOf's unread rule);
+and forcedeq-written read only a bare \equals. Since OWEDFIX the merged verdict stands beside unread
+sentences (the A1: it rests on the read equations, and Mod(T) is within Mod(T \ S)), and canonPat
+reads \implies(\top, Q) as Q (the A2), so either alone gives {done}.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

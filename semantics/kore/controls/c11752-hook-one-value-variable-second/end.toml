@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c11752-hook-one-value-variable-second (lane EQORD,
+# review r17 blind1-step5b finding S5B-02; the review's probe h1-hook-oneval-flipped, copied whole):
+# c11751-hook-one-value-variable-first's text with INT.add's one-value sentence written
+# \exists Val. \equals(plus(K0, K1), Val), and nothing else changed. FLOW.toml pairs the two (relation
+# reorder, same_kind). Written by hand; no kore-k.toml: the gate reads this file. With c11751, the
+# killer of MUTATIONS hook-one-value-written-order.
+module = "P"
+argument = '''
+The text is c11751's but for one operand order: INT.add's one-value sentence is written
+\exists Val:Int. \equals(plus(K0, K1), Val) where c11751 writes \exists Val:Int. \equals(Val, plus(K0,
+K1)). \equals{S1, S2}(P, Q) denotes the carrier of S2 where [P] and [Q] are the same set and the empty
+set elsewhere (kk:t746-definedness-equality-membership [ruling] (1)), symmetric in P and Q, so the two
+sentences hold in the same models, and every other sentence is c11751's: the two texts have the same
+models (the ruling of 2026-12-14, corrected the same day: \equals operand order is a same-theory
+relation outside an equation axiom's conclusion of kk:t12's form, and a one-value sentence's \equals
+under an \exists is none). c11751's argument, which reads of this sentence only that plus is one value
+at every pair of integers and so states no fact of A or T, gives this text the same end: done under
+\ceil(\and(k(a, 1), k(c, 1))), and k(c, 1) cut by k(a, 1). Its models M1 and M2 are models here.
+Before EQORD kore.k answered unsupported:unstated-fact here (69,355 polls at main f4c62d6): the hook test
+(hookReadOpen) took the mirrored sentence for a read sentence applying a hooked symbol at no value,
+which bears on the start's fact, and withheld the split.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblk{}(Lbla{}(), \dv{SortInt{}}("1")), Lblk{}(Lblc{}(), \dv{SortInt{}}("1")))))''',
+  '''\and{SortT{}}(Lblk{}(Lblc{}(), \dv{SortInt{}}("1")), \not{SortT{}}(Lblk{}(Lbla{}(), \dv{SortInt{}}("1"))))''',
+]

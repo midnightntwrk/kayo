@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c322-floatslice-literal-tie (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C322-FLOATSLICE-LITERAL-TIE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: abs's added one-value axiom holds at elements and names no rounding of the literal.
+The text: a sort F declared with hook{}("FLOAT.Float"); abs declared with hook{}("FLOAT.abs") at the
+sorts K's text declares it (domains.md:1608); constants go and c of one argument; the one-value
+axioms of go and of every c-term; the apart axiom; and the one rewrite axiom go =>
+c(abs(9007199254740993.0)), the literal a \dv of F. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+The literal is of FLOAT-SYNTAX's first production and of the prose's form alike (a point, an integer
+part), so both of kk:t90-float-literal-forms's readings read it, in binary64 (no suffix). Its
+rational value is 2^53 + 1, and the binary64 data nearest it are 2^53 and 2^53 + 2 (53 bits of
+precision): it lies midway. t90 (3), settled at a tie (2026-11-30, read with
+kk:t537-rat2float-nearest (4)): the literal is rounded to the nearest value "in a floating-point type
+represented like an IEEE754 floating-point type" (domains.md:1481-1483), which is rounding to nearest
+with ties to even, so it names the one of even significand: 2^53 is 4503599627370496 * 2, even, and
+2^53 + 2 is 4503599627370497 * 2, odd, so the literal names 2^53, 9007199254740992 (t90 (3)'s own
+example). abs of that positive datum is the datum itself (domains.md:1578), and c of it is final
+(kk:t06-final-configuration), written in its one spelling. The end is {c(9007199254740992.0)} at
+binary64, settled as to the literal; its count is the open point below. Before KDFLOATZERO, with t90
+(3) leaving the tie unruled, this control recorded unsupported:float-round.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}(). Under t400's one-value, the registry's decided default (constructor-term-value-count),
+c's written one-value axiom is stated (t400 [ruling.kore] (1), (4)); under
+kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+c-term is one element, the argument above holds, and its end is the [default_end] below. Under
+at-least-one and stated-laws-only together, c's one-value axiom keeps its at-least part alone and no
+other sentence bounds c(9007199254740992.0) (KSHAPE3's added axiom is abs's): it may denote two elements
+v1 and v2, and go's step, which the rule writes into that c-term, reaches v1 alone in one model and both
+in another (as at native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30),
+so no pattern list gives the finals in every model. c also carries injective{}() without function{}(),
+so it is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the
+functional pattern for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is
+that at-most part, and t493's other readings state an injectivity or nothing, and no value count, so
+the two-element model stands under them. The three points part the end only together, so the strict
+end is open on {t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's
+one-value, or t493's unique-output (the functional pattern) (KCore, 2026-12-05; the
+2026-12-01 set {t397, t400} is superseded here). The count is asked at the end, where the c-term is final (C1).
+What this control tells. A reader that rounds a tie to the neighbour of larger magnitude (mutation
+float-literal-tie-host-read, kore.k's fRound taken at a tie) writes 9007199254740994.0, 2^53 + 2.
+'''
+
+[[end]]
+finals =['Lblc{}(\dv{SortF{}}("9007199254740992.0p53x11"))']

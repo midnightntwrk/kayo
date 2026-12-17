@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c9524-equality-depth-congruence (README.md, "Controls";
+# THEORYLOAD, R15TL-01): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. Its text and start were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, R15TL-01 (r15 pre-land review of THEORYLOAD, its text q288-depth): congruence 288 levels deep.
+b is a constructor with functional{}(); c, d, e and f carry functional{}(); k is a function symbol (function{}()).
+The sentences \equals(c, d), \equals(f^288(c), e) and \equals(k(f^288(d)), b) are bare equalities, no equation axioms
+(kk:t12-eq-priority-owise [ruling.kore], the key), and sentences of the theory as written: each makes its two sides
+one set in every model (introduction-to-matching-logic.tex:880-885).
+A symbol's application to a set is the union of its applications at the set's elements (tex:704-715, the pointwise
+extension), so with c and d one set, f(c) and f(d) are one set, and so on up: f^288(c) and f^288(d) are one set. With
+\equals(f^288(c), e), e and f^288(d) are one set, so k(e) and k(f^288(d)) are, and with \equals(k(f^288(d)), b) the
+start k(e) denotes b's set. These are the steps of the ground congruence closure G1b (2026-12-02; recorded in
+DECISIONS 2026-12-14) rules sound in every model.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and every one is
+final (kk:t06-final-configuration). The end is {b}, the start's own set, in every model; no open point bears.
+Until THEORYLOAD's second form the closure carried a merge up one level per round over all of U, so this text
+reached the poll bound before the start was read.
+'''
+
+[[end]]
+finals = ['b{}()']

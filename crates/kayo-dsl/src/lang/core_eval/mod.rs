@@ -1,0 +1,509 @@
+#![forbid(unsafe_code)]
+//! Reference Core-IR evaluator (`core_eval`) for differential oracle verification against the
+//! self-hosted `kayo-lang` specification (`semantics/kayo-lang/spec/kayo.toml`).
+
+mod expr;
+mod grammar;
+mod machine;
+mod pattern;
+mod stdlib;
+mod wasm_hooks;
+
+pub(crate) use wasm_hooks::{component_val_to_val, val_to_component_val};
+
+use crate::lang::ast::{FnDecl, HookBind, LawDecl, QueryDecl};
+use crate::lang::core_ir::{CoreGrammar, CoreMachine, CoreProgram, IntWidth};
+use crate::lang::grammar_lr::LrTable;
+use crate::lang::u256::KayoU256;
+use expr::{eval_call_fn, eval_expr};
+use kayo_hooks::WasmHookRuntime;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use stdlib::coerce_type;
+
+/// Runtime value in `core_eval`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Val {
+    /// `()`
+    Unit,
+    /// `Bool`
+    Bool(bool),
+    /// Fixed-width (<=64 bit) or unbounded integer.
+    Int(IntWidth, i128),
+    /// Exact unsigned 256-bit integer (`U256`).
+    U256(KayoU256),
+    /// Byte vector (`Bytes`), copy-on-write via `Arc` for O(1) tape snapshots.
+    Bytes(Arc<Vec<u8>>),
+    /// `Str`
+    Str(String),
+    /// `Option::Some(v)`
+    Some(Box<Self>),
+    /// `Option::None`
+    None,
+    /// `Result::Ok(v)`
+    Ok(Box<Self>),
+    /// `Result::Err(e)`
+    Err(Box<Self>),
+    /// `(a, b)`
+    Tuple(Box<Self>, Box<Self>),
+    /// `List<T>` or `Trace<M>`
+    List(Vec<Self>),
+    /// `Map<K, V>`, copy-on-write via `Arc` for O(1) store snapshots.
+    Map(Arc<BTreeMap<Self, Self>>),
+    /// `Set<T>`
+    Set(BTreeSet<Self>),
+    /// `struct S { ... }` or `Tapes { ... }`
+    Struct(String, BTreeMap<String, Self>),
+    /// `Enum::Variant` or `Enum::Variant(args...)`
+    Ctor(String, String, Vec<Self>),
+    /// `Enum::Variant { fields... }`
+    CtorStruct(String, String, BTreeMap<String, Self>),
+    /// Trace step `{ machine, tapes, state, event }`.
+    Step {
+        /// Machine name.
+        machine: String,
+        /// Tape values.
+        tapes: BTreeMap<String, Self>,
+        /// Current machine state value (`Unit` if stateless).
+        state: Box<Self>,
+        /// Optional emitted event (`Option::Some(...)` or `Option::None`).
+        event: Box<Self>,
+    },
+}
+
+impl Ord for IntWidth {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (*self as u8).cmp(&(*other as u8))
+    }
+}
+
+impl PartialOrd for IntWidth {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Terminal outcome of evaluating a `kayo-lang` test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalOutcome {
+    /// Finished with a value.
+    Finished(Val),
+    /// Refused with canonical Stage-0 refusal reason.
+    Refused(String),
+}
+
+pub(super) enum EvalFlow {
+    Ok(Val),
+    PropNone,
+    PropErr(Val),
+    Refused(String),
+}
+
+pub(super) struct StepResult {
+    tapes: BTreeMap<String, Val>,
+    state: Val,
+    event: Val,
+}
+
+pub(super) enum StepFlow {
+    Stepped(Box<StepResult>),
+    Stuck,
+    Refused(String),
+}
+
+pub(super) type Env = BTreeMap<String, Val>;
+
+#[derive(Clone)]
+pub(super) struct HookEntry {
+    hook: String,
+    op: String,
+    args: Vec<Val>,
+    result: Val,
+}
+
+pub(super) struct World<'a> {
+    pub(super) program: &'a CoreProgram,
+    pub(super) consts: BTreeMap<String, Val>,
+    pub(super) fns: BTreeMap<String, &'a FnDecl>,
+    pub(super) grammars: BTreeMap<String, &'a CoreGrammar>,
+    pub(super) machines: BTreeMap<String, &'a CoreMachine>,
+    pub(super) queries: BTreeMap<String, &'a QueryDecl>,
+    pub(super) laws: BTreeMap<String, &'a LawDecl>,
+    pub(super) hooks: Vec<HookEntry>,
+    pub(super) wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+    /// `0` = World-1 fn, `1` = World-1 rule, `2` = World-2 query/test
+    pub(super) mode: u8,
+    /// Dynamic rule/step execution hit counts (`"Machine::rule"` -> count).
+    pub(super) rule_hits: Rc<RefCell<BTreeMap<String, usize>>>,
+    /// Dynamic function call hit counts (`"fn_name"` -> count).
+    pub(super) fn_hits: Rc<RefCell<BTreeMap<String, usize>>>,
+    /// Lazily compiled `LALR(1)` parse tables keyed by grammar name.
+    pub(super) lr_tables: Rc<RefCell<BTreeMap<String, Arc<LrTable>>>>,
+    /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
+    pub(super) call_depth: Rc<Cell<u32>>,
+}
+
+/// Maximum nested function call depth in `core_eval` (fits comfortably inside 2 MiB Rust test threads and WASM stacks).
+pub(super) const MAX_CALL_DEPTH: u32 = 256;
+
+pub(super) struct CallDepthGuard(pub(super) Rc<Cell<u32>>);
+
+impl Drop for CallDepthGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+/// Evaluate the last (or sole) `test` block in a sealed [`CoreProgram`].
+#[must_use]
+pub fn eval_program(program: &CoreProgram) -> EvalOutcome {
+    eval_program_with_wasm_hooks(program, &BTreeMap::new())
+}
+
+/// Evaluate the last (or sole) `test` block in a sealed [`CoreProgram`] with optional live
+/// WebAssembly Component / Core Module hook runtimes keyed by `extern hook` namespace name.
+#[must_use]
+pub fn eval_program_with_wasm_hooks(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> EvalOutcome {
+    eval_program_with_coverage(program, wasm_hooks).0
+}
+
+/// Evaluate the last (or sole) `test` block in a sealed [`CoreProgram`] and also return exact
+/// dynamic rule/step execution hit counts (`"Machine::rule"` -> fire count).
+#[must_use]
+pub fn eval_program_with_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, BTreeMap<String, usize>) {
+    let (out, rule_hits, _) = eval_program_with_full_coverage(program, wasm_hooks);
+    (out, rule_hits)
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
+/// dynamic machine rule/step hit counts, and dynamic function call hit counts.
+#[must_use]
+pub fn eval_program_with_full_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let mut world = World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: wasm_hooks.clone(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    };
+
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => {
+                return (
+                    EvalOutcome::Refused(r),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropNone => {
+                return (
+                    EvalOutcome::Finished(Val::None),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropErr(e) => {
+                return (
+                    EvalOutcome::Finished(Val::Err(Box::new(e))),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+        }
+    }
+
+    let Some(test) = program.tests.first() else {
+        return (
+            EvalOutcome::Finished(Val::Unit),
+            world.rule_hits.borrow().clone(),
+            world.fn_hits.borrow().clone(),
+        );
+    };
+
+    world.mode = 2;
+    let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
+        Ok(h) => h,
+        Err(r) => {
+            return (
+                EvalOutcome::Refused(r),
+                world.rule_hits.borrow().clone(),
+                world.fn_hits.borrow().clone(),
+            );
+        }
+    };
+    world.hooks = hooks;
+
+    let outcome = match eval_expr(&test.body, &world, &Env::new()) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+    };
+    let hits = world.rule_hits.borrow().clone();
+    let fn_hits = world.fn_hits.borrow().clone();
+    (outcome, hits, fn_hits)
+}
+
+/// Evaluate a batch of `TestDecl`s against a single sealed [`CoreProgram`], building `World`,
+/// evaluating constants, and caching LR(1) parser tables ONCE across all tests (zero
+/// `CoreProgram::clone()` overhead).
+#[must_use]
+pub fn eval_tests_batch_with_wasm_hooks(
+    program: &CoreProgram,
+    tests: &[&crate::lang::ast::TestDecl],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<EvalOutcome> {
+    let mut world = World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: wasm_hooks.clone(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    };
+
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => return vec![EvalOutcome::Refused(r); tests.len()],
+            EvalFlow::PropNone => return vec![EvalOutcome::Finished(Val::None); tests.len()],
+            EvalFlow::PropErr(e) => {
+                return vec![EvalOutcome::Finished(Val::Err(Box::new(e))); tests.len()];
+            }
+        }
+    }
+
+    world.mode = 2;
+    let mut out = Vec::with_capacity(tests.len());
+    for test in tests {
+        world.call_depth.set(0);
+        world.hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
+            Ok(h) => h,
+            Err(r) => {
+                out.push(EvalOutcome::Refused(r));
+                continue;
+            }
+        };
+        let res = match eval_expr(&test.body, &world, &Env::new()) {
+            EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+            EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+            EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+            EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+        };
+        out.push(res);
+    }
+    out
+}
+
+pub(super) fn eval_hook_binds(binds: &[HookBind], w: &World<'_>, env: &Env) -> Result<Vec<HookEntry>, String> {
+    let mut out = Vec::new();
+    for b in binds {
+        let mut args = Vec::with_capacity(b.args.len());
+        for a in &b.args {
+            match eval_expr(a, w, env) {
+                EvalFlow::Ok(v) => args.push(v),
+                EvalFlow::Refused(r) => return Err(r),
+                _ => return Err("hook-arg-error".to_owned()),
+            }
+        }
+        let res = match eval_expr(&b.result, w, env) {
+            EvalFlow::Ok(v) => v,
+            EvalFlow::Refused(r) => return Err(r),
+            _ => return Err("hook-res-error".to_owned()),
+        };
+        out.push(HookEntry {
+            hook: b.hook.clone(),
+            op: b.op.clone(),
+            args,
+            result: res,
+        });
+    }
+    Ok(out)
+}
+
+/// Evaluate a named function `fn_name(args...)` in a sealed [`CoreProgram`] and return its
+/// outcome plus dynamic rule hits and function call hits.
+///
+/// Used by spec-driven `FLOW.toml` execution (`[spec] entry = "<lang>.kayo"`, `eval = "<fn>"`).
+#[must_use]
+pub fn eval_fn_with_coverage(
+    program: &CoreProgram,
+    fn_name: &str,
+    args: Vec<Val>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let mut world = World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: wasm_hooks.clone(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    };
+
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => {
+                return (
+                    EvalOutcome::Refused(r),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropNone => {
+                return (
+                    EvalOutcome::Finished(Val::None),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropErr(e) => {
+                return (
+                    EvalOutcome::Finished(Val::Err(Box::new(e))),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
+        }
+    }
+
+    let Some(&func) = world.fns.get(fn_name) else {
+        return (
+            EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")),
+            world.rule_hits.borrow().clone(),
+            world.fn_hits.borrow().clone(),
+        );
+    };
+    *world.fn_hits.borrow_mut().entry(fn_name.to_owned()).or_default() += 1;
+    let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+    };
+    (
+        outcome,
+        world.rule_hits.borrow().clone(),
+        world.fn_hits.borrow().clone(),
+    )
+}
+
+pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
+    World {
+        program: w.program,
+        consts: w.consts.clone(),
+        fns: w.fns.clone(),
+        grammars: w.grammars.clone(),
+        machines: w.machines.clone(),
+        queries: w.queries.clone(),
+        laws: w.laws.clone(),
+        hooks: w.hooks.clone(),
+        wasm_hooks: w.wasm_hooks.clone(),
+        mode,
+        rule_hits: Rc::clone(&w.rule_hits),
+        fn_hits: Rc::clone(&w.fn_hits),
+        lr_tables: Rc::clone(&w.lr_tables),
+        call_depth: Rc::clone(&w.call_depth),
+    }
+}
+
+pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<'a> {
+    extra.extend(w.hooks.iter().cloned());
+    World {
+        program: w.program,
+        consts: w.consts.clone(),
+        fns: w.fns.clone(),
+        grammars: w.grammars.clone(),
+        machines: w.machines.clone(),
+        queries: w.queries.clone(),
+        laws: w.laws.clone(),
+        hooks: extra,
+        wasm_hooks: w.wasm_hooks.clone(),
+        mode: w.mode,
+        rule_hits: Rc::clone(&w.rule_hits),
+        fn_hits: Rc::clone(&w.fn_hits),
+        lr_tables: Rc::clone(&w.lr_tables),
+        call_depth: Rc::clone(&w.call_depth),
+    }
+}

@@ -1,0 +1,8 @@
+[]
+module M
+  sort SortTok{} []
+  sort SortTop{} []
+  symbol top{}(SortTok{}) : SortTop{} [constructor{}(), functional{}()]
+  symbol fin{}() : SortTop{} [constructor{}(), functional{}()]
+  axiom{} \rewrites{SortTop{}}(top{}(\dv{SortTok{}}("a")), fin{}()) []
+endmodule []

@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c243-collslice-t356-get-off-range (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C243-COLLSLICE-T356-GET-OFF-RANGE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: the added one-value axioms are of r, k and the total cat, el, nil and size, at elements;
+get, not total, gains none, so L[2] is still unstated and the default's no value stands.
+Node COLLSLICE, the LIST increment: LIST.get off the list, kk:t356-list-off-range's point, at the
+registry's decided default no-value (parameter list-off-range; native/DEFAULTS.toml).
+The text: c242's, read as there (t405 [ruling.kore] (2): get is LIST.get at (L, N) : SortKItem{}).
+The start is r(nil, get(cat(el(k(1)), el(k(2))), 2), 0).
+The point. cat(el(k(1)), el(k(2))) is the sequence k(1), k(2) (c242). Its indices are 0 and 1, and -1
+and -2 from the end (domains.md:960-963); 2 is none of them, so the sentence names no element there,
+and get is declared function, not total (968): K's text says nothing at L[2] (t356 (1) and (3)). The
+readings: no-value, the decided default, gives the application no value; rest leaves the value to the
+interpretation, an element of SortKItem{} or none; from-back-update states nothing of L[i] off the
+list, as rest.
+The end, under the default. get's application has no value, so r at an argument with no value has
+none (kk:t10-fn-innermost (2), as at c230): the start denotes nothing, and the end is done of the empty
+set (kk:t07-undefined-initial-term). Under rest a run cannot name one end (the reading does
+not fix L[2]); there kore.k holds the application as a residual in one final (evCollRest, since
+COLLRESID; a ticket before). So the control kills, by value, a mutant that reads rest at this point
+(t356-rest-taken) or that gives L[2] a value.
+The strict end. Since rest moves the end, the strict end is open on kk:t356-list-off-range, and the
+default end {} follows from the registry's decided reading (row list-off-range, no-value,
+kcore/open-points.toml).
+'''
+
+[[end]]
+open = "kk:t356-list-off-range"
+
+[default_end]
+finals = []
+defaults = { list-off-range = "no-value" }

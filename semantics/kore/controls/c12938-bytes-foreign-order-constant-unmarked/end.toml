@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12938-bytes-foreign-order-constant-unmarked (lane
+# NUMERIC2; blind round 3, B3STR-KDET-01, probe kd4; the ruling ATTR-UNREAD). The K-DET pair's
+# unmarked text. Kills MUTATIONS t495-foreign-constant-unread. Written by hand; no kore-k.toml: the gate
+# reads this file.
+module = "P"
+argument = '''
+The text is c12937-bytes-foreign-order-constant-marked's (its end.toml states it) with le declared
+symbol Lblle{}() : SortE{} [constructor{}()], no symbol'Kywd'. The start is go.
+Under kk:t790-hook-constant-recognition's decided by-id, symbol'Kywd' plays no part in what the text
+states of the hooks' applications: removing it changes none of their values, nor whether one exists
+(the reading's consequence); by the ruling ATTR-UNREAD an attribute no entry gives a reading states
+nothing, and the text reads as if it were absent. So this text states what c12937's does: le, whose id
+names none of BYTES' constants, is t790 (10)'s value outside them, kk:t495-bytes-foreign-enum-value's
+point, decided described; the 2 low-order bytes of 257 are <01 01> in either byte order, and
+{c(<01 01>)} is the end, as at c12937.
+Before NUMERIC2 kore.k read the constant only where a mark named one of the four, and answered the
+ticket unsupported:bytes-enum here while c12937 had the value.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortB{}}("\x01\x01"))''']

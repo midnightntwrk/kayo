@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c3403-t821-two-zeros (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C3403-T821-TWO-ZEROS"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); max and min at (F, F) : F declared with
+hook{}("FLOAT.max") and hook{}("FLOAT.min"), function and not total, as K's text declares maxFloat and
+minFloat (domains.md:1622-1623); constructors go and c of two arguments, K-shaped; and the one rewrite
+axiom go => c(max(0.0, 0.0f), min(-0.0f, 0.0)), each literal a \dv of F. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+0.0 is a zero of binary64 and 0.0f and -0.0f zeros of binary32 (kk:t90-float-literal-forms (2)), each
+of the value 0; under kk:t290-float-literal-neg-zero's decided written-sign 0.0 and 0.0f are positive
+zeros and -0.0f the negative one.
+The value, by kk:t821-float-max-min-formats (settled), its (4) and (5): the two operands of each
+application are of different formats under every reading of t290, so they are two data of the value
+0, and the result is one of them, which the text does not name, nor its format: max(0.0, 0.0f) is a
+zero of binary64 or of binary32, the text naming neither, and so is min(-0.0f, 0.0), whatever the
+signs. maxFloat and minFloat are functions, so each application is one datum of the two, the text
+naming none (../SCHEMA.md 2.2, 2.3); in this KORE text, where max and min are function{}() and not
+total{}(), the hook convention carries that as the disjunction of the application's equalities to its
+two operands, one element (kk:t405-hook-attribute [ruling.kore] (2), a value K's text states to be
+one of named data, 2026-12-11, Q19). c of them is one element, final
+(kk:t06-final-configuration): the end holds the applications themselves, each operand in its one
+spelling.
+What this control tells. A reader that takes the first operand (mutation
+t821-one-value-first-operand-taken) writes c(0.0, -0.0f); one that prefers the wider format (mutation
+t821-one-value-wider-format-taken) or brings both operands into it (mutation t821-common-format-taken,
+the host's maxFloat and minFloat at two formats) writes zeros of binary64.
+The strict end. t821 (5) gives an unnamed datum at each reading of t290, but which data the operands
+are, and so how they are written, is t290's point: under its rest (mutation t290-rest-taken) the zero
+literals name zeros the text does not name. So the strict end is open on
+kk:t290-float-literal-neg-zero, and the end above is the default end, under t290's decided
+written-sign (row float-zero-literal-sign).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+kk:t290-float-literal-neg-zero at the operands' own literals does not bear (RECFIX2, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; ENDFIX's ruling that t290 is naming-only at every control; as at native/controls/c2518-floatzero-t814-zero-beside-number and native/controls/c2519-floatzero-t814-one-zero-twice), superseding "The strict end." above. Under every reading of t290, each application is one datum of the two its operands' literals name, of different formats (kk:t821-float-max-min-formats (4), (5)), the text naming none, so each application with its literals as written denotes that datum pointwise. Its readings only say which datum each zero literal names; none leaves the text without a model or changes a sentence's form. So the list that writes the step's applications as the rule writes them, with the operands' own literals, holds in every model of every reading of t290. The strict end is that list, exact: the rule's right side, read from the parsed rewrite axiom and printed through the binding. The [default_end] beside it spells the end under t290's decided written-sign in kore.k's spelling of the data, and differs from it by meaning (EXACT_STRICT_DEFAULT).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblmax{}(\dv{SortF{}}("0.0"), \dv{SortF{}}("0.0f")), Lblmin{}(\dv{SortF{}}("-0.0f"), \dv{SortF{}}("0.0")))']
+
+[default_end]
+defaults = { float-zero-literal-sign = "written-sign" }
+finals = ['Lblc{}(Lblmax{}(\dv{SortF{}}("0.0p53x11"), \dv{SortF{}}("0.0p24x8")), Lblmin{}(\dv{SortF{}}("-0.0p24x8"), \dv{SortF{}}("0.0p53x11")))']

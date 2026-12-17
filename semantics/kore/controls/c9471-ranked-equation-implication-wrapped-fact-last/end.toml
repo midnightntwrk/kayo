@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9471-ranked-equation-implication-wrapped-fact-last (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+native/controls/c9470-ranked-equation-implication-wrapped-fact-first's text with its first two sentences swapped: e,
+the equation axiom f(X) = b with priority{}("10"), is written before p, the same implication under a conjunction of
+one operand. The order of a theory's sentences states nothing, and c9470's argument gives the end unchanged
+(kk:t12-eq-priority-owise [ruling.kore]): {w(b)}, as c9470's.
+'''
+
+[[end]]
+finals = ['w{}(b{}())']

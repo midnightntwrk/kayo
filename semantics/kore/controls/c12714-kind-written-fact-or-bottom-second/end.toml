@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12714-kind-written-fact-or-bottom-second (lane
+# THEORY3, review r18 theory3-review T3R-01, probe w3; the ruling FORM-BEFORE-IDEM, amended). Paired
+# with c10708-owedfix-kind-written-left-implies-step in FLOW.toml (relation duplicate, same_kind).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: c10708-owedfix-kind-written-left-implies-step's, with the sentence
+E = \implies(\top, \equals(\implies(\top, f()), k(a))) written \or(E, \bottom). \bottom denotes the
+empty set and \or is union (kk:t745-propositional-connectives-quantifiers (3)(a)), so \or(E, \bottom)
+denotes [E] at every valuation and the two texts state one theory. Neither is
+kk:t12-eq-priority-owise's written equation form (E's left side is no application, and \or(E, \bottom)
+is no \implies), so by FORM-BEFORE-IDEM both are read by their plain meaning, f() = k(a)
+unrestricted, and c10708's argument applies word for word: k(a) = k(b) by the owise axiom, the start
+k(b) steps to done (kk:t02-step-successors), and done is final (kk:t06-final-configuration). The end
+is {done} in every model.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c9470-ranked-equation-implication-wrapped-fact-first (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+native/controls/c9468-ranked-equation-conclusion-wrapped-fact-first's text with p wrapped whole: p is
+\and(\implies(\top, \equals(f(X), b))), the equation's whole implication under a conjunction of one operand, with
+priority{}("10"), written before e, the equation axiom f(X) = b with priority{}("10"); o is f(X) = c with owise{}().
+p's written form is a conjunction, not \implies(P, \equals(f(..), Q)), so p is no equation axiom
+(kk:t12-eq-priority-owise [ruling.kore], 2nd bullet) and is a sentence of the theory as written (3rd bullet),
+stating f(x) = b at every x, as c9468's p does. c9468's argument gives the end unchanged: {w(b)}. A reader that read p
+and e as one sentence would keep p, the first written, and lose e's rank, and o would apply at a against p: a no
+model, false here (MUTATIONS axiom-key-unwraps-singleton). c9471 is this text with e written first.
+'''
+
+[[end]]
+finals = ['w{}(b{}())']

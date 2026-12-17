@@ -1,0 +1,84 @@
+id = "c44-ensures-priority"
+kind = "case"
+family = "steps"
+subject = "A rule whose ensures is false and an overlapping rule of larger priority number: the first rule has applied with an empty result, so the second does not apply and a(0) has no successor; where the ensures holds the first rule gives b(1)."
+retro = ["R3"]
+rests_on = ["kk:t02-step-successors", "kk:t04-rule-priority-owise", "kk:t05-rule-ensures-result", "kk:t06-final-configuration", "kk:t244-eq-many-valued-no-functional", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t405-hook-attribute", "kk:t439-kompiled-start"]
+
+[text]
+files = ["def.k", "pgm"]
+kompile = "accepts"
+frontend = "differs"
+frontend_difference = "The manual gives a(0) no successor (user_manual.md:1159-1173, 1722-1724); the axiom kompile writes for the rule of priority 50 has the ensures as a conjunct of its right side (kore.txt:114-116), and read alone as a rewrite axiom it is false in every model where a(0) in the k cell is an element: as written the text has no model holding a(0), which go steps to, rather than one where a(0) has no successor. Besides, the axiom of the rule of priority 60 names no other rule and carries its priority only as its attribute (kore.txt:120-126), so as written it makes c(1) a successor of a(1) in every model, where K's text gives a(1) the one successor b(1). The result restriction of kk:t02-step-successors's [ruling.kore] (3) keeps a(0) a configuration with no successor by the rule of priority 50, and its priority restriction (1) guards the rule of priority 60 by the first's App', which holds a(1) and a(0), so the rule of priority 60 gives neither a successor ([ruling.kore])."
+
+[ruling]
+status = "settled"
+finals = ["b(1)"]
+reason = """
+(1) The two rules for go have priority 50 (user_manual.md:1748-1749) and both apply at go: its successors are a(1) and a(0) (kk:t02-step-successors).
+(2) The rules for a have the numbers 50 (a(I) => b(I) ensures I >Int 0) and 60 (a(I) => c(I)); the second is tried only where the first has been shown not to apply (kk:t04-rule-priority-owise; user_manual.md:1722-1724).
+(3) The first rule matches a(1) and a(0). A false ensures does not stop a rule from applying: the rule has applied, its result has no value, and the rules of a larger priority number are not tried (kk:t05-rule-ensures-result; user_manual.md:1159-1163). At a(1), 1 >Int 0 is true (domains.md:1324-1325): a(1) steps to b(1), and the rule of priority 60 is not tried. At a(0), 0 >Int 0 is false: the first rule applies with an empty result, so a(0) has no successor, and the rule of priority 60 is not tried there either: c(0) is no successor.
+(4) No rule's left side matches b(1), so it is final. A rule applies to a(0), so it is not final (kk:t06-final-configuration). The final configurations from go are b(1) alone.
+(5) The readings this excludes: that the first rule, its ensures false, has applied with an empty result but does not block, which would let the rule of priority 60 step a(0) to c(0), excluded by user_manual.md:1722-1724, the rule of priority 60 being tried only where the first has been shown not to apply, which an applied rule has not (kk:t05-rule-ensures-result); and that the ensures is a further requires, under which the first rule does not apply at a(0) and the rule of priority 60 steps it to c(0), excluded by user_manual.md:1161-1163, the rule being applied where its ensures makes the term undefined. Both give c(0) beside b(1), so this text does not tell them apart; a text with no rule of a larger number beside the rule does, a(0) being final under the second and not under the first.
+(6) The written sentences state more than (3): [ruling.kore], and frontend_difference.
+(7) The implementations, weighed with the text: one agrees with b(1) alone, and the other's extra final b(0) (the disposition) is the rule of priority 50 run without its ensures, which kk:t05-rule-ensures-result (5) weighs, with its notes at file:line, and finds does not carry: a licence to drop the post-condition (user_manual.md:1163-1164) is no evidence of the transition that has it. That answer is neither reading (5) excludes (each gives c(0)), so it bears on neither. b(1) stands."""
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1159-1164 (K 7.1.337)"
+quote = "Finally is the *ensures clause*, represented here as `ENS`. The ensures clause is to be interpreted as a post-condition, and will be automatically added to the path condition if the rule applies. It *may* cause the entire term to become undefined, but the backend will not stop itself from applying the rule in this case. Note that concrete backends (eg. the LLVM backend) are free to ignore the ensures clause."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1722-1724 (K 7.1.337)"
+quote = "In particular, the second rule above will only be tried after the first rule has been shown not to apply."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1748-1749 (K 7.1.337)"
+quote = "There is one more rule by which priorities are assigned: a rule with no attributes indicating its priority is assigned the priority 50."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1324-1325 (K 7.1.337)"
+quote = "You can compute whether two integers are less than or equal to, less than, greater than or equal to, greater than, equal, or unequal to another integer."
+
+[ruling.kore]
+statement = "The rule of priority 50 is one rewrite axiom whose right side is the configuration pattern of b(I) and the conjunct \\equals(I >Int 0, true) at sort Bool (kore.txt:109-117); the rule of priority 60 is another, which names no other rule and carries its priority as an attribute (kore.txt:120-126). At I = 0 the equality denotes the empty set and so does the first right side, so the first axiom holds only where its left side has no element. a is a constructor with a functional axiom (kore.txt:62), and go has a successor among the configurations of a(0) (kore.txt:129-135): the written sentences have no model in which go or a(0) in the k cell is an element, and state no blocking of the second rule by the first; the manual's transition gives go the final configuration b(1). That is the axioms read alone. The theory holds them under the conventions of kk:t02-step-successors [ruling.kore]: by its (3), the result restriction, the first axiom enters as \\rewrites(\\and(L, \\ceil(R)), R), R its right side with the ensures conjunct, and at I = 0 \\ceil(R) holds no element, so the axiom asks nothing of a(0), which stays a configuration, with no successor from the first rule; by its (1) the second axiom is guarded by the first's App', its left side as written, which holds a(0) under both readings of kk:t03-applied-rule-blocks (the ensures is no part of App', kk:t05-rule-ensures-result), so the second axiom asks nothing of a(0) either; and the closure (2) gives a(0) no successor. So the theory has [ruling]'s model, with the finals b(1). The no-model point is the unrestricted axiom's, recorded as frontend_difference.\nThe run, and where the sentence above holds. The two go rules (kore.txt:129-144) have number 50, no requires, and right sides a(0) and a(1); the first rule for a has 50 and the second 60 (kore.txt:109-126). Which left side holds a state: the cells' written no-confusion axioms (in the kompiled definition; an empty module's text holds them too, so kore.txt leaves them out), project:S's one equation (kore.txt:219-234) and the bound of function{}() (kore.txt:14; kk:t244-eq-many-valued-no-functional) make the items share an element, which the written functional and no-confusion axioms of a, b, c and go (kore.txt:62-90) allow only for one head, argument by argument (kk:t405-hook-attribute (D)).\n- At the start, whose k cell holds go (pgm.kore), the go axioms' left sides hold it and the rules for a do not (kore.txt:70): its successors are A0 and A1, the configurations whose k cell holds a(0) and a(1), with the start's counter cell.\n- At A1 the first rule for a holds it at I = 1, where 1 >Int 0 is true (kk:t405-hook-attribute (A)): its right side is P, whose k cell holds b(1); the second's guard holds the first's App' there, so it gives no successor.\n- At A0 the first rule's right side is empty, by its ensures. What kk:t05-rule-ensures-result contributes: the ensures is no part of App' (t02 [ruling.kore] (1)), and the two readings of kk:t03-applied-rule-blocks differ only in whether App' also holds the ceil of the right side without its ensures (t02 [ruling.kore] (3)), here the configuration of b(0). That configuration has a value under every reading of the other ids, its sequence having at least one element under every reading of kk:t396-ctor-attribute-alone (its (5)), so the first rule's App' holds A0 under both readings (before 2026-11-27 this was said only where that configuration has a value, as where its sequence is one element), the second is guarded off there, and A0 has no successor and is no end: c(0) and b(0) are reached by no rule.\n- At a state of P no left side holds it (kore.txt:66, 78, 80; b's functional axiom, kore.txt:74), so it is final (kk:t06-final-configuration).\n- The ruled errata are out of the theory by their form, wherever the text holds one (kk:t35-set-concat-overlap's idem axiom of the library Set, which every kompiled text holds; kk:t100-ctor-unit).\nThe start (kk:t439-kompiled-start). t439 states the start as the constructor pattern <generatedTop>(<k>(kseq(inj{SortS{}, SortKItem{}}(go), dotk)), C), go the program (pgm.kore), under each of its readings and of kk:t440-hookless-token-dv's, with its counter C its one open point (t439 [ruling.kore] (4), (5)): <generatedCounter>(0) under initializer-value, the second argument of initGeneratedTopCell's equation, initGeneratedCounterCell(), whose one equation states it (both equations in every kompiled text, so kore.txt leaves them out); every counter under counter-unstated. initGeneratedTopCell's application at the map from $PGM to the program, read through initKCell's equation (kore.txt:147-162) with project:S's, is a second name for the start only where the key at which initKCell looks $PGM up denotes an element (t439 [ruling.kore] (3), (4)); the start does not rest on it, so t440 does not bear. The rewrite axioms carry the counter cell through unchanged.\nWhat the end turns on. A0, A1 and P hold sequences kseq{}(inj{SortS{}, SortKItem{}}(...), dotk{}()) the start does not hold, and so does the configuration of b(0) that App' reads under undefined-rhs-does-not-block. kseq and dotk carry constructor{}(), functional{}() and injective{}(), and no sentence of the text states their values (kk:t104-kseq-attributes, its note; kk:t397-functional-attribute-alone [ruling.kore] (1), reason (6)).\n- Under kk:t397-functional-attribute-alone's reading functional-axiom each sequence is one element, and so is each configuration above. The start steps to A0 and A1, A1 to P, A0 nowhere, and P is final: the end is P alone, under both readings of t03.\n- Under t397's stated-laws-only, the theory fixes no list of patterns as the end. Where dotk denotes two elements, a successor pattern may denote two states while the closure lets a state reach only one of them. (Before 2026-11-27 this bullet also took a model where every sequence the start does not hold denotes nothing, in which kk:t03-applied-rule-blocks's readings parted the end at the start, and held the sentence above on A0 only where the configuration of b(0) has a value; t396 (5), (12) give each such sequence at least one element, so that model is gone.)\n- kk:t400-ctor-functional bears as well (a8, 2026-12-11, DEEPREVIEW K021 from P01-01; t400 [ruling.kore] (2) since 7830b2e9b9). kseq and dotk carry constructor{}(), and under t400's one-value the at-most-one value reaches them by kk:t396-ctor-attribute-alone's reason (4) bridge whatever t397 reads (t400 [ruling.kore] (2); t396 reason (5)); under its at-least-one it does not. So with t397 at stated-laws-only, one-value makes each sequence one element and gives the end under functional-axiom, P alone, and at-least-one leaves the two-element model above, where no list holds: two assignments that differ only at t400's point give different sets of ends (SCHEMA.md 2.3, Where a point bears).\n- kk:t03-applied-rule-blocks does not bear. Its readings part only at a state where a rule applies whose right side, without its ensures, has no value (t02 [ruling.kore] (3); SCHEMA.md 2.3, the finals row and Where a point bears). Here none lacks one under any reading of the other ids: the go axioms' right sides A0 and A1, the first rule for a's P and the configuration of b(0), and the second's configurations of c(1) and c(0), are cells (their written functional axioms, in the kompiled definition) over the sequences of the injected a(0), a(1), b(1), b(0), c(1) and c(0), each item one element (kore.txt:62-90), and each such sequence has at least one element under every reading of t396 (its (5)). At A0 both readings give the dead state above. (Before 2026-11-27 it bore, through the model the stated-laws-only bullet above no longer takes.)\n- kk:t396-ctor-attribute-alone: under every reading kseq(x, k) has at least one element at all elements x and k, and so does dotk, no sentence of the text giving them none; none states at most one, that bound being kk:t400-ctor-functional's open point (its reason (5)). The readings agree on that lower bound, which the bullets above use, and the model that makes the end vary above (two elements of dotk) remains under each of them with the same ends, so it does not bear (SCHEMA.md 2.3, Where a point bears). (Before 2026-11-27 this said that its readings state no value count; t396 (5), (12).) Nor does kk:t104-kseq-attributes, no reading of which adds a sentence to the written theory (t104 [ruling.kore]).\n- kk:t439-kompiled-start's readings give the final different counters, <generatedCounter>(0) under initializer-value and every counter under counter-unstated (t439 [ruling.kore] (6)), so t439 bears.\nSo [ruling.kore].end is open on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and kk:t439-kompiled-start, and the case rests on them at the KORE level only. [ruling] holds under each of their readings, and K's text gives the final configuration b(1). The default-mode end ([ruling.kore.default_end]) is the end under functional-axiom, kk:t400-ctor-functional's one-value and initializer-value: P alone, with kompile's symbol names and the counter cell <generatedCounter>(0). That end is execution's default, not the ruling."
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:114-116"
+quote = '''\equals{SortBool{},SortGeneratedTopCell{}}( Lbl'Unds-GT-'Int'Unds'{}(VarI:SortInt{},\dv{SortInt{}}("0")), \dv{SortBool{}}("true"))))'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:126"
+quote = '''priority{}("60")'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:62"
+quote = '''axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla'LParUndsRParUnds'CASE-SYNTAX'Unds'S'Unds'Int{}(K0:SortInt{}))) [functional{}()]'''
+
+[[ruling.kore.basis]]
+source = "matching-logic"
+locator = "haskell-backend/docs/introduction-to-matching-logic.tex:1965-1969 (K 7.1.337)"
+quote = '''$\overline{\rho}(\varphi) \subseteq \snext_M(\overline{\rho}(\varphi'))$ for any $M$-valuation $\rho$, iff for any $a\in\overline{\rho}(\varphi)$ there is some $b \in \overline{\rho}(\varphi')$ such that $a\mathrel{R_s}b$'''
+
+[[ruling.kore.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:223-228 (K 7.1.337)"
+quote = "The meaning of particular attributes is implementation-defined."
+
+[ruling.kore.end]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t439-kompiled-start"]
+
+[ruling.kore.default_end]
+finals = ['''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{}, SortKItem{}}(Lblb'LParUndsRParUnds'CASE-SYNTAX'Unds'S'Unds'Int{}(\dv{SortInt{}}("1"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\dv{SortInt{}}("0")))''']
+readings = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", start-counter = "initializer-value" }
+
+[[disposition]]
+implementation = "llvm"
+is = "difference"
+reason = "The llvm backend does not evaluate the ensures (the manual lets a concrete backend ignore it, user_manual.md:1163-1164): it steps a(0) to b(0), a final configuration the ruling does not have."

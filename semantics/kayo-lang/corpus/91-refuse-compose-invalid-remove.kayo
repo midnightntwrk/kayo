@@ -1,0 +1,20 @@
+// 91: Refusal — `remove step` with no matching base step (`invalid-remove`).
+
+compose Base {
+    tapes {
+        n: U64,
+    }
+    step tick() {
+        n = n + 1;
+    }
+}
+
+fn id(x: U64) -> U64 { x }
+
+compose BadChild refines Base via id {
+    remove step missing_step;
+}
+
+test refuse_compose_invalid_remove {
+    BadChild::init({ n: 0 }).tick()
+}

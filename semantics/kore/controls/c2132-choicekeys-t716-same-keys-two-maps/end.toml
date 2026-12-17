@@ -1,0 +1,70 @@
+# The end the native kore.k must give the control c2132-choicekeys-t716-same-keys-two-maps (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C2132-CHOICEKEYS-T716-SAME-KEYS-TWO-MAPS"
+argument = '''
+Lane CHOICEKEYS: RANGEMAP.choice at two different range maps that bind the same keys, compared; the
+point where kk:t716-rangemap-choice-which-key's value-order and rest part.
+The text: c1415-range5-t716-choice-rest's declarations (Int (N) and RangeMap (R) by their sort hooks,
+Range by its KORE name with the constructor both of whose marks name RangeMap:Range, the subsorts
+N < KItem and Range < KItem, ch declared as K's library declares choice), with constructors p (two
+KItem arguments) and same, and one rewrite axiom, p(X, X) => same: it applies where p's two arguments
+are one element.
+The maps. M1 = ([0, 1) r|-> 1) ([10, 11) r|-> 2) and M2 = ([0, 1) r|-> 3) ([10, 11) r|-> 4) each bind 0
+and 10 (kk:t469-rangemap-element-choice-writings (1)), to different values, so they are two range maps
+(kk:t467-rangemap-inclusion (2)).
+The strict end. Under kk:t469's choice-key: least-first (t716 (6)) gives 0 at both, so p(0, 0) steps to
+same, the one final; value-order (t716 (5)) gives at both the least of 0 and 10 by its one order on
+KItem, one key, so the one final is same too; rest (t716 (7)) leaves each map's key to the
+interpretation, "no guarantee is given that two different range maps will return the same element"
+(domains.md:678-679), so the two choices are one key in some interpretations and two in others. Under
+choice-range each choice is a range of its own map, and M1's ranges are M2's. The readings give
+different ends: open on kk:t469-rangemap-element-choice-writings and kk:t716-rangemap-choice-which-key.
+The end under the registry's decided defaults choice-key (parameter rangemap-choice-key-or-range) and
+rest (parameter rangemap-choice-which-key). The start evaluates to T = p(ch(M1), ch(M2)), one element
+(each choice one key M binds, t469's choice-key; p a constructor). p(X, X) meets T where ch(M1) and
+ch(M2) are one element (kk:t02-step-successors), which under rest holds in some models and not in
+others: the theory decides neither (kk:t423-unstated-fact-conditional-end (6)(ii)). T is one element and
+the right side same names no variable of the left side, so in each model T is within \exists X.
+p(X, X) or shares no element with it (../SCHEMA.md 2.3, CONDNF; kore.k section 5b's left side with
+variables, as c640): where it shares none, T is final, cut by the left side (W1); where it is, T steps
+to same under the predicate (W2), and same is final. Under t716-value-order-taken the one final is same.
+Before lane CHOICEKEYS kore.k answered unsupported:unstated-fact here (krust krun, 2026-11-30).
+The end: the two finals, in CONDNF's normal form.
+The count (STRICTSWEEP, 2026-12-11; DEEPREVIEW K021, the class sent to one sweep; count-openness rule 1).
+kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) selects same.
+A term of such a symbol at arguments of one element each has at least one element under every reading (t400 reason (2)); at most one is stated by kk:t400-ctor-functional's one-value (whether or not the one-value axiom is written: under at-least-one its at-most part is an erratum, its [ruling.kore] (1)); kk:t397-functional-attribute-alone's functional-axiom, where the symbol carries functional{}(); kk:t493-injective-attribute-alone's unique-output, where it carries injective{}() (in t493's scope by its (9): no function{}(), no anywhere{}()); no other reading of the three states it.
+A rewrite axiom's right side writes the same term of the end above, at the top or through constructors, collections and injections, not as the value of a function{}() symbol's equation (which that attribute's convention bounds to one element).
+Under the other readings of the three together the term may denote two elements v1 and v2, and the step that writes it reaches v1 alone in one model and both in another (the t400 parting test 3(a), 2026-11-30; T400-END, b21213e468), so no pattern list gives the finals in every model.
+So each of kk:t397-functional-attribute-alone, kk:t400-ctor-functional and kk:t493-injective-attribute-alone parts the end, and the strict end is open on them, beside the ids named above; this supersedes any sentence above that calls the end settled or names a smaller open set.
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+Joint bearing (the ruling of 2026-12-11 at the count-held controls; lane STRICTSWEEP2; ../SCHEMA.md 2.3,
+"Where a point bears" and "Which list an assignment gives"), superseding the open set named above and
+STRICTFORM's sentence on Q23 that stood here.
+An id stays in the strict open set only where, under some assignment of the other open points, its
+reading moves the end.
+t469 and t716 leave. p(X, X) => same writes same wherever it applies. Where the count is unsettled (kk:t400-ctor-functional's at-least-one, kk:t397-functional-attribute-alone's
+stated-laws-only, kk:t493-injective-attribute-alone's attribute-only), the step writes the c-term and no
+list fixes the finals under every reading of
+t469 and t716: least-first and value-order give one key at both maps, so the rule applies in every
+model, and rest and choice-range leave models where it applies. Where the count is settled the two
+conditioned finals above hold in every model of every reading: under least-first and value-order the
+first is empty and the second's condition holds, which names only what that list leaves unnamed. So
+neither moves the end under any assignment of the other ids.
+The conditioned list reads no one-way fact of p (its condition is the \ceil of the start with p(X, X)
+itself), so kk:t396-ctor-attribute-alone does not bear here.
+The strict end is open on {t397, t400, t493}.
+The [default_end] keeps rangemap-choice-key-or-range and rangemap-choice-which-key, the readings its derivation runs under, on which it rests though the strict open set no longer names
+t469 and t716, as at c1333-float-minvalue-t525-p1x1.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = [
+  '''\and{SortS{}}(Lblp{}(Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("11"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("11"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("4")))))), \not{SortS{}}(\exists{SortS{}}(VarAlpha0:SortKItem{}, Lblp{}(VarAlpha0:SortKItem{}, VarAlpha0:SortKItem{}))))''',
+  '''\and{SortS{}}(Lblsame{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblp{}(Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("11"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("11"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("4")))))), \exists{SortS{}}(VarAlpha0:SortKItem{}, Lblp{}(VarAlpha0:SortKItem{}, VarAlpha0:SortKItem{})))))''',
+]
+defaults = { rangemap-choice-key-or-range = "choice-key", rangemap-choice-which-key = "rest", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

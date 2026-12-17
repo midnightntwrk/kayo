@@ -1,0 +1,61 @@
+# The end the native kore.k must give the control c10603-law-general-uncovered-commuted-covered (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the OVLCLEAN review's probe l2-comm-general-uncovered); it has no
+# catalogue entry.
+module = "C10603-LAW-GENERAL-UNCOVERED-COMMUTED-COVERED"
+argument = '''
+The text: sorts Int, Exp and Top, Int below Exp (the subsort axiom; inj carries sortInjection{}() and
+injective{}()). one of Int, c and done of Exp: constants carrying constructor{}() and functional{}(), each
+one element by a written sentence. The family:
+  - g at (Exp, Exp), carrying constructor{}(), functional{}() and comm{}();
+  - p at (Int, Exp), carrying constructor{}() and functional{}();
+  - both of result Exp, each one element at every argument by a written sentence;
+  - the overload axiom g(inj(K0), K1) = p(K0, K1), with symbol-overload{}(g(), p()).
+The harness top : Exp -> Top and fin of Top, both carrying constructor{}() and functional{}(), top's one
+way and top apart from fin written. One rewrite axiom r = top(p(X, Y)) => fin, X of Int and Y of Exp. The
+start is top(g(c(), inj{Int,Exp}(one()))).
+comm's law. g : Exp, Exp -> Exp carries comm{}() at the shape S, S -> S. kk:t406-ctor-algebraic-attribute
+[ruling.kore] (5)'s convention adds the sentence g(K1, K2) = g(K2, K1) to the theory, keyed on the
+attribute alone: a settled entry, and no reading of another entry removes a sentence.
+The step, in every model. Each of the following holds:
+  - c and inj(1) are one element each;
+  - the law at K1 = c, K2 = inj(1) makes g(c, inj(1)) and g(inj(1), c) one element;
+  - the overload axiom at K0 = 1, K1 = c makes g(inj(1), c) and p(1, c) one element;
+  - p(1, c) has one element by its written sentence.
+So the start's element is top(p(1, c))'s, and r applies there at X = 1, Y = c (kk:t02-step-successors (1),
+(2)). r is the one rewrite axiom, so the start steps to fin and is final in no model. fin is final
+(kk:t06-final-configuration): by the written sentence it shares no element with top's terms, so r's left
+side does not meet it. The end is {fin}.
+The rulings this end does not need, and the one it agrees with.
+  - The end rests on no fact of kk:t407-overload-uncovered: only written sentences and the law are used.
+  - It agrees with the ruling OVLCLEAN (2026-12-14): t407's overload-equal statements are
+    withheld at a member that is a law cell. If they were taken here, g(c, inj(1)) would be a g-term at
+    an argument no overload more specific than g covers (c is no injected integer, kk:t401-inj-ctor-
+    distinct). Overload-equal would then state it apart from every p-term, while the law and the
+    overload axiom make it p(1, c). That would leave no model: the contradiction the ruling names
+    ("every comm-member family with two distinct elements" would have none).
+The strict end.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at
+    any argument, but the written overload axiom makes g(inj(1), c) and p(1, c) one element. So there is
+    no model.
+  - Under t407's overload-equal-covered-only and as-written the end is {fin}.
+  - So the strict end is open on t197 and t407.
+  - fin carries constructor{}() and functional{}() and no written one-value sentence. Under
+    kk:t400-ctor-functional's at-least-one and kk:t397-functional-attribute-alone's stated-laws-only
+    together, fin may denote two elements that one model reaches alone and another both of. So the strict
+    end is open on t397 and t400 too (as at controls/c5020-ovlfix7-closed-unclean-injection-split), and the
+    default end is under their defaults.
+What kore.k answers, and what this control kills.
+  - kore.k answers unsupported:overload-uncovered, a ticket. The match of p(X, Y) against the g-term reads the family's
+    clean test (ovlUncoveredClean, ovlFamClean), which fails at the law conjunct of ovlAllClean.
+  - Mutation ovlfix5-uncovered-clean-unread drops that test (rule [t407-overload-equal-uncovered-clean]
+    true). It reads the g-term apart from p's pattern and answers the finals {top(g(c(), inj(one())))},
+    an unconditioned value that is false in every model: killed by value.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['fin{}()']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

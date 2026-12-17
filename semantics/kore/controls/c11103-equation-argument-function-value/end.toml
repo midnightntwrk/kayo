@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c11103-equation-argument-function-value (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, ledger (15) "one-value facts unread at an equation's
+# argument", the ruling R1): a function constant in an equation's argument pattern read as its value.
+module = "C11103-EQUATION-ARGUMENT-FUNCTION-VALUE"
+argument = '''
+The text: sorts S and T; a constant a of S declared with function{}() and functional{}(), its one-value
+sentence written, no other sentence naming a; g from S to T with function{}() alone; T's constructors
+go, v and r(T), with their one-value, injectivity, apartness and no-junk sentences. The written sentence
+g(a) = v (a bare \equals, no premise) and the rewrite axiom go => r(g(a)). The start is go.
+a is one element e in every model (its one-value sentence). g(a) = v holds in every model, and g(a) is
+g at e, so g(e) = v; the step's right side r(g(a)) is r(v), one element (kk:t02-step-successors). r(v)
+is apart from go (written) and no other rule exists, so it is final (kk:t06-final-configuration). The
+end is {r(v)} in every model; no open point bears. The text has a model: S = {0}, a = 0, g(0) = v, T
+the constructor terms.
+What it kills. forcedeq-equation-argument-read-dropped: the argument pattern a is left to the gate,
+and kore.k answers unsupported:fn-lhs (main 1436404's answer), a ticket at an Inside owed text against
+these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblv{}())''',
+]

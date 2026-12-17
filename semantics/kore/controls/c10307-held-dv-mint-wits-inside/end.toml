@@ -1,0 +1,46 @@
+# The end the native kore.k must give the control c10307-held-dv-mint-wits-inside (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of t423-held-dv-mint-wits-dropped (MUTATIONS.toml; KILLERS lane C7, campaign 059f045): the
+# Inside variant of native/controls/c1582-mintwidth-t800-marks-slice, whose boundary is Outside (go
+# and c not stated one way) and Unjudged (no no-junk sentence at S), not on the rule's premise.
+module = "C10307-HELD-DV-MINT-WITS-INSIDE"
+argument = '''
+The text: c1582's (a sort M{W} hooked MINT.MInt, Sort64 with nat{}("64"), N hooked INT.Int, uv at
+(M{Sort64}) : N hooked MINT.uvalue with function{}() and total{}(), constants go and c(N) at S, their
+one-value axioms, go apart from every c-term, and the one rewrite axiom go => c(uv(\dv{M{Sort64}}("5p8")))),
+with kompile's constructor declarations at S: go and c carry constructor{}(), functional{}() and
+injective{}(), c's same-constructor axiom \implies(\and(c(X0), c(Y0)), c(\and(X0, Y0))) is written,
+and S's no-junk sentence \or{S}(go, \exists X0:N. c(X0), \bottom). The start is go.
+The boundary judges the text Inside (c1582 is Outside on c's one-way fact and Unjudged on S's missing
+no-junk sentence; both are stated here).
+The argument is c1582's (its end.toml), which these sentences do not change. Under the registry's
+decided defaults (mint-literal-suffix-against-marks = marks-width, dv-outside-domain = no-sentence),
+M{Sort64} is MInt{64}, 5p8 is no literal of it (kk:t829-mint-literal-suffix-against-marks (5);
+kk:t815-dv-outside-domain case (a)), and the \dv, D, is a pattern of MInt{64} only the text's
+sentences constrain; no sentence but the rewrite axiom writes it, so across the models D denotes any
+subset of MInt{64}'s carrier, the 2^64 machine integers the hook fixes (kk:t427-mint-literal-width
+(1)). With D two elements d1 and d2 of unsigned values 0 and 1, uv(D) is {0, 1} and the result
+{c(0), c(1)}: two elements, since c is one way (its same-constructor axiom) and its one-value axiom
+makes each one element. The two models alike in carrier and every symbol's interpretation, in one of
+which go steps to c(0) alone and in the other to c(1) alone, satisfy every sentence: the added ones
+too, since S = {go} together with the c-terms in both, c is injective in both, and go is apart from
+every c-term. Each c-term is final (no left side but go, apart from it). Their finals {c(0)} and
+{c(1)} differ while every pattern without \next, \rewrites or \mu denotes one set in both:
+kk:t423-unstated-fact-conditional-end (7)'s pair, under every reading of kk:t03-applied-rule-blocks
+and kk:t400-ctor-functional (here functional{}() is written, so t400 does not bear). So the default
+end is undetermined, naming t423 (7); the strict end stays open on t815 and t829, as at c1582.
+What the control tells apart. kore.k reads MInt{64}'s carrier as fixed by its hook and gives it
+witnesses (rule t423-held-dv-mint-wits): U = c(uv(D)) at two witnesses is two c-terms the matcher
+decides apart, so the pair is shown (heldDvEnd) and kore.k answers undetermined. The mutant
+t423-held-dv-mint-wits-dropped gives the sort no witnesses, the pair is not shown, and it keeps
+unsupported:unstated-fact: a ticket at an Inside owed end (measured, KILLERS lane C7, gate2).
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain", "kk:t829-mint-literal-suffix-against-marks"]
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { mint-literal-suffix-against-marks = "marks-width", dv-outside-domain = "no-sentence" }

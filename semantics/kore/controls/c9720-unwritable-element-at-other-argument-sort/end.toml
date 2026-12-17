@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c9720-unwritable-element-at-other-argument-sort
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Finding UNWR-04 (ASTRAVERIFY6 probe; review r16), the ruling Q69 (DECISIONS, "Rulings batch r16").
+module = "UNWR-SET"
+argument = '''
+The text: SortKItem{} and SortN{} each hooked INT.Int; SortL{} hooked LIST.List with element{}(el);
+SortT{} hooked SET.Set with element{}(mark); el : (SortKItem) : SortL hooked LIST.element; conv :
+(SortL) : SortT hooked SET.list2set; put : (SortN) : SortT hooked SET.element, a symbol without sort
+parameters at an argument sort other than SortKItem{}; d : (SortT) : SortS, go : SortS; the apartness
+of go from every d-term; and the rewrite axiom go => d(conv(el(7 at SortKItem))). Start go.
+The value. el(7) is the list of one item, the integer 7 (kk:t405-hook-attribute [ruling.kore] (2),
+(3); kk:t34-collection-values), and conv of it is the set whose one item is that integer
+(kk:t504-list-membership-list2set), in every model: go's successor is d of that set.
+The point. Whether a symbol of the text writes that set is put's graph at SortN, which is no sort at
+which K's text states SET.element (t405 [ruling.kore] (2): SortKItem{} or SortK{}), so it is
+kk:t207-hook-result-sort's point (7). An \equals compares two elements of one sort only, so whether
+SortN and SortKItem share a carrier is no question about the theory; the observable question is
+whether put(7 at SortN) is the element conv(el(7 at SortKItem)) of SortT (the ruling Q69).
+The strict end. t207's readings part there. Under rest put's value at SortN is not stated, so in some
+models put(7) is that set and in others it is not; under no-value (R2 of Q69) the set is written by no
+symbol. The count of the final d-term (the ruling of 2026-12-02: a strict end at a rule-written
+term that kk:t400-ctor-functional's test selects is open on its count): d carries functional{}() and
+its one-value axiom is not written, so under at-least-one and stated-laws-only together d of the set
+may denote two elements, and go's step reaches one of them in one model and both in another; under
+kk:t397-functional-attribute-alone's functional-axiom or t400's one-value it denotes one. No one end
+follows from the text: the end is open on kk:t207-hook-result-sort, kk:t397-functional-attribute-alone
+and kk:t400-ctor-functional.
+The end under the registry's decided defaults, functional-attribute-meaning's functional-axiom,
+constructor-term-value-count's one-value (d of the set is one element) and hook-at-declared-sort's
+hook-carries (kcore/open-points.toml):
+the library operation's graph is carried to the declared sorts, and t405 [ruling.kore] (3) names
+each element of each INT.Int-hooked sort by exactly one integer, with no other element, so the one
+correspondence that keeps the literal sentences takes 7 at SortN to 7 at SortKItem, and put(7 at SortN)
+is the set whose one item is the integer 7: conv(el(7 at SortKItem)) (the ruling Q69, R1). The final
+is that set, written by the text's symbol put: {d(put(7 at SortN))}.
+What this control tells. Before, kore.k answered unwritable(SortT{}, kk:t504-list-membership-list2set),
+claiming that no symbol of the text writes the set, while declining to read put at SortN (a run whose
+end applies put there answers unsupported:hook). That claim is false under hook-carries and under rest
+alike, a T3 at the default. The reader now keeps the unwritten ticket where a symbol without sort
+parameters carrying a needed role's hook at the result sort is declared at argument sorts other than
+K's text's (rule unwritable-off-signature-writer; mutation unwritable-off-signature-writer-passed,
+which this control kills: the mutant answers the unwritable end again). The text is outside the
+boundary (kayo kore boundary --main-module UNWR-SET: Outside), so the ticket stands beside the end;
+writing the value under hook-carries is a separate step, owed.
+'''
+
+[[end]]
+open = ["kk:t207-hook-result-sort", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['Lbld{}(Lblput{}(\dv{SortN{}}("7")))']
+defaults = { hook-at-declared-sort = "hook-carries", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

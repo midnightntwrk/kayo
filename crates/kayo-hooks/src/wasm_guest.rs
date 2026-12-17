@@ -1,0 +1,698 @@
+//! Pure-Rust WebAssembly guest hook dispatcher powered by `wasmi`.
+//!
+//! # Guest Plugin ABI (v1)
+//!
+//! A compiled `.wasm` hook plugin module must be self-contained (zero host imports) and export:
+//!
+//! - `memory`: linear memory used to exchange request/response buffers with the host.
+//! - `kayo_alloc(len: i32) -> i32`: allocates `len` bytes in linear memory and returns the
+//!   non-negative byte offset (`< 0` signals allocation failure).
+//! - `kayo_hook_call(entry_index: i32, req_ptr: i32, req_len: i32) -> i64`: executes hook entry
+//!   `entry_index` on the ABI-encoded request slice `[req_ptr .. req_ptr + req_len]` and returns:
+//!   - `0`: unreduced / `None` (the host synthesizes the canonical ABI v1 `None` response `[1, 0]`).
+//!   - `< 0`: guest-reported error code (mapped to [`HookError::GuestTrap`]).
+//!   - `> 0`: packed `((resp_ptr as u64) << 32) | (resp_len as u64)` pointing to the ABI v1
+//!     encoded response payload inside linear memory.
+//!
+//! Every call executes inside a fresh isolated [`wasmi::Store`] bounded by
+//! [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`],
+//! preventing any cross-call mutable state leakage.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use wasmi::errors::{ErrorKind, MemoryError, TableError};
+use wasmi::{
+    Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode,
+    ValType,
+};
+
+use crate::HookError;
+use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch, GuestPoolConfig};
+
+/// Required linear memory export name for guest hook modules.
+pub const GUEST_MEMORY_EXPORT: &str = "memory";
+
+/// Required guest allocator export name (`(i32) -> i32`).
+pub const GUEST_ALLOC_EXPORT: &str = "kayo_alloc";
+
+/// Required guest hook entry point export name (`(i32, i32, i32) -> i64`).
+pub const GUEST_HOOK_CALL_EXPORT: &str = "kayo_hook_call";
+
+const ABI_V1_NONE_RESPONSE: [u8; 2] = [1, 0];
+
+struct GuestStoreState {
+    limits: StoreLimits,
+}
+
+struct ActiveCallGuard<'a> {
+    counter: &'a AtomicU32,
+}
+
+impl Drop for ActiveCallGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Pure-Rust `wasmi` implementation of [`GuestHookDispatch`].
+///
+/// Compiles a `.wasm` binary once at construction time and services each [`GuestHookDispatch::invoke`]
+/// call inside a fresh, fuel-metered, memory-limited [`wasmi::Store`].
+pub struct WasmGuestDispatcher {
+    engine: Engine,
+    module: Module,
+    config: GuestPoolConfig,
+    supported_entries: Option<BTreeSet<EntryIndex>>,
+    active_calls: AtomicU32,
+    invocations: AtomicU64,
+}
+
+impl fmt::Debug for WasmGuestDispatcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WasmGuestDispatcher")
+            .field("config", &self.config)
+            .field("supported_entries", &self.supported_entries)
+            .field("active_calls", &self.active_calls.load(Ordering::Relaxed))
+            .field("invocations", &self.invocations.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl WasmGuestDispatcher {
+    /// Compiles and validates a WebAssembly hook plugin from raw `.wasm` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::DomainError`] if `config` is invalid, or [`HookError::GuestTrap`] if
+    /// `wasm_bytes` is not a valid WebAssembly binary, requires host imports, or does not export
+    /// the required Guest Plugin ABI (`memory`, `kayo_alloc`, `kayo_hook_call`).
+    pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
+        config.validate()?;
+
+        let mut engine_config = Config::default();
+        engine_config.consume_fuel(true);
+        let engine = Engine::new(&engine_config);
+
+        let module = Module::new(&engine, wasm_bytes)
+            .map_err(|err| HookError::GuestTrap(format!("invalid wasm guest module: {err}")))?;
+
+        validate_guest_abi(&module)?;
+
+        Ok(Self {
+            engine,
+            module,
+            config,
+            supported_entries: None,
+            active_calls: AtomicU32::new(0),
+            invocations: AtomicU64::new(0),
+        })
+    }
+
+    /// Reads, compiles, and validates a WebAssembly hook plugin from a `.wasm` file on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::GuestTrap`] if reading the file fails or module validation fails, or
+    /// [`HookError::DomainError`] if `config` is invalid.
+    pub fn from_wasm_file(path: &Path, config: GuestPoolConfig) -> Result<Self, HookError> {
+        let bytes = fs::read(path).map_err(|err| {
+            HookError::GuestTrap(format!(
+                "failed to read wasm guest module `{}`: {err}",
+                path.display()
+            ))
+        })?;
+        Self::from_wasm_bytes(&bytes, config)
+    }
+
+    /// Restricts [`GuestHookDispatch::supports_entry`] to the specified set of [`EntryIndex`] values.
+    #[must_use]
+    pub fn with_supported_entries(
+        mut self,
+        entries: impl IntoIterator<Item = EntryIndex>,
+    ) -> Self {
+        self.supported_entries = Some(entries.into_iter().collect());
+        self
+    }
+
+    /// Returns the total number of guest hook calls attempted on this dispatcher.
+    #[must_use]
+    pub fn invocation_count(&self) -> u64 {
+        self.invocations.load(Ordering::Relaxed)
+    }
+}
+
+impl GuestHookDispatch for WasmGuestDispatcher {
+    fn pool_config(&self) -> &GuestPoolConfig {
+        &self.config
+    }
+
+    fn supports_entry(&self, entry: EntryIndex) -> bool {
+        if i32::try_from(entry.0).is_err() {
+            return false;
+        }
+        self.supported_entries
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(&entry))
+    }
+
+    fn invoke(
+        &self,
+        entry: EntryIndex,
+        request_payload: &[u8],
+    ) -> Result<GuestCallResponse, HookError> {
+        if !self.supports_entry(entry) {
+            return Err(HookError::UnknownHook(format!("guest entry {}", entry.0)));
+        }
+        let entry_i32 = i32::try_from(entry.0)
+            .map_err(|_| HookError::UnknownHook(format!("guest entry {}", entry.0)))?;
+
+        let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
+        let _active_guard = ActiveCallGuard {
+            counter: &self.active_calls,
+        };
+        let strategy_used = self.config.select_strategy(prev_active)?;
+
+        let memory_limit = self.config.per_instance_memory_bytes();
+        if request_payload.len() > memory_limit {
+            return Err(HookError::GuestResourceExhausted(format!(
+                "guest request payload ({} bytes) exceeds per-instance memory limit ({memory_limit} bytes)",
+                request_payload.len()
+            )));
+        }
+        let req_len_i32 = i32::try_from(request_payload.len()).map_err(|_| {
+            HookError::GuestResourceExhausted("guest request payload exceeds i32::MAX".into())
+        })?;
+
+        self.invocations.fetch_add(1, Ordering::Relaxed);
+
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(memory_limit)
+            .instances(1)
+            .memories(1)
+            .tables(16)
+            .trap_on_grow_failure(true)
+            .build();
+        let mut store = Store::new(&self.engine, GuestStoreState { limits });
+        store.limiter(|state| &mut state.limits);
+        store
+            .set_fuel(self.config.fuel_per_call)
+            .map_err(|err| map_wasmi_error(&err))?;
+
+        let linker = Linker::<GuestStoreState>::new(&self.engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &self.module)
+            .map_err(|err| map_wasmi_error(&err))?;
+
+        let memory = instance
+            .get_memory(&store, GUEST_MEMORY_EXPORT)
+            .ok_or_else(|| {
+                HookError::GuestTrap(format!(
+                    "wasm guest module missing linear memory export `{GUEST_MEMORY_EXPORT}`"
+                ))
+            })?;
+        let alloc_fn = instance
+            .get_typed_func::<i32, i32>(&store, GUEST_ALLOC_EXPORT)
+            .map_err(|err| map_wasmi_error(&err))?;
+        let call_fn = instance
+            .get_typed_func::<(i32, i32, i32), i64>(&store, GUEST_HOOK_CALL_EXPORT)
+            .map_err(|err| map_wasmi_error(&err))?;
+
+        let req_ptr_i32 = alloc_fn
+            .call(&mut store, req_len_i32)
+            .map_err(|err| map_wasmi_error(&err))?;
+        let req_ptr = usize::try_from(req_ptr_i32).map_err(|_| {
+            HookError::GuestResourceExhausted(format!(
+                "guest `{GUEST_ALLOC_EXPORT}({req_len_i32})` failed with code {req_ptr_i32}"
+            ))
+        })?;
+
+        if !request_payload.is_empty() {
+            memory
+                .write(&mut store, req_ptr, request_payload)
+                .map_err(|err| {
+                    HookError::GuestTrap(format!(
+                        "failed to write {req_len_i32}-byte request at guest offset {req_ptr}: {err}"
+                    ))
+                })?;
+        }
+
+        let packed = call_fn
+            .call(&mut store, (entry_i32, req_ptr_i32, req_len_i32))
+            .map_err(|err| map_wasmi_error(&err))?;
+
+        let payload = read_packed_guest_response(&store, memory, packed, memory_limit)?;
+        Ok(GuestCallResponse {
+            payload,
+            strategy_used,
+        })
+    }
+}
+
+fn read_packed_guest_response(
+    store: &Store<GuestStoreState>,
+    memory: wasmi::Memory,
+    packed: i64,
+    memory_limit: usize,
+) -> Result<Vec<u8>, HookError> {
+    if packed == 0 {
+        return Ok(ABI_V1_NONE_RESPONSE.to_vec());
+    }
+    if packed < 0 {
+        return Err(HookError::GuestTrap(format!(
+            "guest `{GUEST_HOOK_CALL_EXPORT}` returned error code {packed}"
+        )));
+    }
+
+    let packed_u64 = u64::try_from(packed).map_err(|_| {
+        HookError::GuestTrap(format!("invalid negative packed guest return {packed}"))
+    })?;
+    let resp_ptr = usize::try_from(packed_u64 >> 32).map_err(|_| {
+        HookError::GuestTrap("guest response pointer overflows host usize".into())
+    })?;
+    let resp_len = usize::try_from(packed_u64 & 0xFFFF_FFFF).map_err(|_| {
+        HookError::GuestTrap("guest response length overflows host usize".into())
+    })?;
+
+    if resp_len > memory_limit {
+        return Err(HookError::GuestResourceExhausted(format!(
+            "guest response length ({resp_len} bytes) exceeds per-instance memory limit ({memory_limit} bytes)"
+        )));
+    }
+
+    let mut payload = vec![0_u8; resp_len];
+    if resp_len > 0 {
+        memory.read(store, resp_ptr, &mut payload).map_err(|err| {
+            HookError::GuestTrap(format!(
+                "failed to read {resp_len}-byte response at guest offset {resp_ptr}: {err}"
+            ))
+        })?;
+    }
+    Ok(payload)
+}
+
+fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
+    if let Some(import) = module.imports().next() {
+        return Err(HookError::GuestTrap(format!(
+            "wasm guest module must not require host imports (found `{}::{}`)",
+            import.module(),
+            import.name()
+        )));
+    }
+
+    match module.get_export(GUEST_MEMORY_EXPORT) {
+        Some(ExternType::Memory(_)) => {}
+        Some(_) => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest export `{GUEST_MEMORY_EXPORT}` must be a linear memory"
+            )));
+        }
+        None => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest module missing required export `{GUEST_MEMORY_EXPORT}`"
+            )));
+        }
+    }
+
+    match module.get_export(GUEST_ALLOC_EXPORT) {
+        Some(ExternType::Func(func_ty))
+            if func_ty.params() == [ValType::I32] && func_ty.results() == [ValType::I32] => {}
+        Some(_) => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest export `{GUEST_ALLOC_EXPORT}` must have signature (i32) -> i32"
+            )));
+        }
+        None => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest module missing required export `{GUEST_ALLOC_EXPORT}`"
+            )));
+        }
+    }
+
+    match module.get_export(GUEST_HOOK_CALL_EXPORT) {
+        Some(ExternType::Func(func_ty))
+            if func_ty.params() == [ValType::I32, ValType::I32, ValType::I32]
+                && func_ty.results() == [ValType::I64] => {}
+        Some(_) => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest export `{GUEST_HOOK_CALL_EXPORT}` must have signature (i32, i32, i32) -> i64"
+            )));
+        }
+        None => {
+            return Err(HookError::GuestTrap(format!(
+                "wasm guest module missing required export `{GUEST_HOOK_CALL_EXPORT}`"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn map_wasmi_error(err: &wasmi::Error) -> HookError {
+    if matches!(
+        err.as_trap_code(),
+        Some(TrapCode::OutOfFuel | TrapCode::GrowthOperationLimited)
+    ) {
+        return HookError::GuestResourceExhausted(err.to_string());
+    }
+    match err.kind() {
+        ErrorKind::Fuel(_)
+        | ErrorKind::ResumableOutOfFuel(_)
+        | ErrorKind::Limits(_)
+        | ErrorKind::Memory(
+            MemoryError::OutOfFuel { .. }
+            | MemoryError::OutOfBoundsGrowth
+            | MemoryError::ResourceLimiterDeniedAllocation
+            | MemoryError::MinimumSizeOverflow
+            | MemoryError::MaximumSizeOverflow,
+        )
+        | ErrorKind::Table(
+            TableError::OutOfFuel { .. }
+            | TableError::GrowOutOfBounds
+            | TableError::ResourceLimiterDeniedAllocation,
+        ) => HookError::GuestResourceExhausted(err.to_string()),
+        _ => HookError::GuestTrap(err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WasmGuestDispatcher, map_wasmi_error};
+    use crate::HookError;
+    use crate::guest::{EntryIndex, GuestAllocationStrategy, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES};
+
+    fn push_uleb128(buf: &mut Vec<u8>, mut value: u32) {
+        loop {
+            let mut byte = (value & 0x7F) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            buf.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    fn push_sleb128_i64(buf: &mut Vec<u8>, mut value: i64) {
+        loop {
+            let byte = u8::try_from(value & 0x7F).expect("7-bit value fits in u8");
+            value >>= 7;
+            let done = (value == 0 && (byte & 0x40) == 0) || (value == -1 && (byte & 0x40) != 0);
+            if done {
+                buf.push(byte);
+                break;
+            }
+            buf.push(byte | 0x80);
+        }
+    }
+
+    fn push_section(wasm: &mut Vec<u8>, section_id: u8, payload: &[u8]) {
+        wasm.push(section_id);
+        let len = u32::try_from(payload.len()).expect("section fits in u32");
+        push_uleb128(wasm, len);
+        wasm.extend_from_slice(payload);
+    }
+
+    fn push_name(buf: &mut Vec<u8>, name: &str) {
+        let len = u32::try_from(name.len()).expect("name fits in u32");
+        push_uleb128(buf, len);
+        buf.extend_from_slice(name.as_bytes());
+    }
+
+    fn push_func_body(code_sec: &mut Vec<u8>, locals: &[(u32, u8)], body: &[u8]) {
+        let mut func = Vec::new();
+        let local_groups = u32::try_from(locals.len()).expect("local groups fit in u32");
+        push_uleb128(&mut func, local_groups);
+        for &(count, val_ty) in locals {
+            push_uleb128(&mut func, count);
+            func.push(val_ty);
+        }
+        func.extend_from_slice(body);
+        func.push(0x0B); // end
+        let func_len = u32::try_from(func.len()).expect("func body fits in u32");
+        push_uleb128(code_sec, func_len);
+        code_sec.extend_from_slice(&func);
+    }
+
+    /// Assembles a valid WebAssembly 1.0 module with `memory` (1 page), bump allocator `kayo_alloc`,
+    /// a custom `kayo_hook_call(entry: i32, req_ptr: i32, req_len: i32) -> i64` body, and an
+    /// optional active data segment at offset 64.
+    fn build_guest_wasm_module(call_locals: &[(u32, u8)], call_body: &[u8], data_at_64: &[u8]) -> Vec<u8> {
+        let mut wasm = Vec::new();
+        wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+
+        // Type section:
+        //   0: (i32) -> (i32)
+        //   1: (i32, i32, i32) -> (i64)
+        let type_sec = vec![
+            0x02,
+            0x60, 0x01, 0x7F, 0x01, 0x7F,
+            0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut wasm, 1, &type_sec);
+
+        // Function section: func 0 -> type 0, func 1 -> type 1
+        push_section(&mut wasm, 3, &[0x02, 0x00, 0x01]);
+
+        // Memory section: 1 memory, min 1 page (no max)
+        push_section(&mut wasm, 5, &[0x01, 0x00, 0x01]);
+
+        // Global section: mutable i32 $heap = 1024
+        push_section(&mut wasm, 6, &[0x01, 0x7F, 0x01, 0x41, 0x80, 0x08, 0x0B]);
+
+        // Export section: memory, kayo_alloc, kayo_hook_call
+        let mut export_sec = vec![0x03];
+        push_name(&mut export_sec, "memory");
+        export_sec.extend_from_slice(&[0x02, 0x00]);
+        push_name(&mut export_sec, "kayo_alloc");
+        export_sec.extend_from_slice(&[0x00, 0x00]);
+        push_name(&mut export_sec, "kayo_hook_call");
+        export_sec.extend_from_slice(&[0x00, 0x01]);
+        push_section(&mut wasm, 7, &export_sec);
+
+        // Code section:
+        let mut code_sec = vec![0x02];
+        // func 0: kayo_alloc(len: i32) -> i32 (bump allocator from global 0)
+        let alloc_body = [
+            0x23, 0x00, // global.get 0
+            0x22, 0x01, // local.tee 1
+            0x20, 0x00, // local.get 0
+            0x6A, // i32.add
+            0x24, 0x00, // global.set 0
+            0x20, 0x01, // local.get 1
+        ];
+        push_func_body(&mut code_sec, &[(1, 0x7F)], &alloc_body);
+        // func 1: kayo_hook_call
+        push_func_body(&mut code_sec, call_locals, call_body);
+        push_section(&mut wasm, 10, &code_sec);
+
+        // Data section: optional active segment at offset 64
+        if !data_at_64.is_empty() {
+            let mut data_sec = vec![0x01, 0x00, 0x41, 0xC0, 0x00, 0x0B];
+            let data_len = u32::try_from(data_at_64.len()).expect("data fits in u32");
+            push_uleb128(&mut data_sec, data_len);
+            data_sec.extend_from_slice(data_at_64);
+            push_section(&mut wasm, 11, &data_sec);
+        }
+
+        wasm
+    }
+
+    /// Guest that:
+    /// - entry 0: checks `req_len > 0 && memory[req_ptr] == 1`, then returns static ABI v1 `Int(42)`
+    /// - entry 1: returns `0` (`None` / unreduced)
+    /// - entry 2: returns `-7` (guest error)
+    /// - entry 3: increments linear-memory counter at offset 0 and stores it in byte 0 of a 1-byte
+    ///   response at offset 32 (proves fresh isolated Store per call -> always returns `[1]`)
+    fn build_concrete_dispatch_wasm() -> Vec<u8> {
+        // ABI v1 response: version=1, tag=1 (Some), val_tag=1 (Int), len=2u32_le, "42"
+        let response_int_42: &[u8] = &[1, 1, 1, 2, 0, 0, 0, b'4', b'2'];
+        let packed_42 = (64_i64 << 32) | i64::try_from(response_int_42.len()).expect("len");
+        let packed_counter = (32_i64 << 32) | 1_i64;
+
+        let mut body = Vec::new();
+        // if entry == 1 { return 0; }
+        body.extend_from_slice(&[
+            0x20, 0x00, // local.get 0 (entry)
+            0x41, 0x01, // i32.const 1
+            0x46, // i32.eq
+            0x04, 0x40, // if
+            0x42, 0x00, // i64.const 0
+            0x0F, // return
+            0x0B, // end
+        ]);
+        // if entry == 2 { return -7; }
+        body.extend_from_slice(&[
+            0x20, 0x00, // local.get 0
+            0x41, 0x02, // i32.const 2
+            0x46, // i32.eq
+            0x04, 0x40, // if
+            0x42, 0x79, // i64.const -7 (0x79 = -7 in 7-bit sleb128)
+            0x0F, // return
+            0x0B, // end
+        ]);
+        // if entry == 3 { mem[0] += 1; mem[32] = mem[0]; return (32 << 32) | 1; }
+        body.extend_from_slice(&[
+            0x20, 0x00, // local.get 0
+            0x41, 0x03, // i32.const 3
+            0x46, // i32.eq
+            0x04, 0x40, // if
+            0x41, 0x00, // addr 0
+            0x41, 0x00, // addr 0
+            0x2D, 0x00, 0x00, // i32.load8_u align=0 offset=0
+            0x41, 0x01, // i32.const 1
+            0x6A, // i32.add
+            0x3A, 0x00, 0x00, // i32.store8 align=0 offset=0
+            0x41, 0x20, // addr 32
+            0x41, 0x00, // addr 0
+            0x2D, 0x00, 0x00, // i32.load8_u
+            0x3A, 0x00, 0x00, // i32.store8
+            0x42,
+        ]);
+        push_sleb128_i64(&mut body, packed_counter);
+        body.extend_from_slice(&[
+            0x0F, // return
+            0x0B, // end
+        ]);
+        // Verify req_len > 0 && memory[req_ptr] == 1, else return -1
+        body.extend_from_slice(&[
+            0x20, 0x02, // local.get 2 (req_len)
+            0x45, // i32.eqz
+            0x04, 0x40, // if
+            0x42, 0x7F, // i64.const -1
+            0x0F, // return
+            0x0B, // end
+            0x20, 0x01, // local.get 1 (req_ptr)
+            0x2D, 0x00, 0x00, // i32.load8_u
+            0x41, 0x01, // i32.const 1
+            0x47, // i32.ne
+            0x04, 0x40, // if
+            0x42, 0x7E, // i64.const -2
+            0x0F, // return
+            0x0B, // end
+            0x42,
+        ]);
+        push_sleb128_i64(&mut body, packed_42);
+
+        build_guest_wasm_module(&[], &body, response_int_42)
+    }
+
+    #[test]
+    fn concrete_wasm_guest_invocation_and_fresh_store_isolation() {
+        let wasm = build_concrete_dispatch_wasm();
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("valid wasm guest module loads");
+
+        let resp = dispatcher
+            .invoke(EntryIndex(0), &[1, 0, 0, 0, 0])
+            .expect("entry 0 succeeds");
+        assert_eq!(resp.payload, vec![1, 1, 1, 2, 0, 0, 0, b'4', b'2']);
+        assert_eq!(resp.strategy_used, GuestAllocationStrategy::Pooled);
+        assert_eq!(dispatcher.invocation_count(), 1);
+
+        let none_resp = dispatcher
+            .invoke(EntryIndex(1), &[1, 0, 0, 0, 0])
+            .expect("entry 1 returns None ABI payload");
+        assert_eq!(none_resp.payload, vec![1, 0]);
+
+        let err_resp = dispatcher.invoke(EntryIndex(2), &[1, 0, 0, 0, 0]);
+        assert!(matches!(err_resp, Err(HookError::GuestTrap(msg)) if msg.contains("-7")));
+
+        // Verify fresh isolated Store per call: counter in linear memory always resets to 0 -> 1.
+        let c1 = dispatcher
+            .invoke(EntryIndex(3), &[1])
+            .expect("counter call 1 succeeds");
+        let c2 = dispatcher
+            .invoke(EntryIndex(3), &[1])
+            .expect("counter call 2 succeeds");
+        assert_eq!(c1.payload, vec![1]);
+        assert_eq!(c2.payload, vec![1]);
+    }
+
+    #[test]
+    fn infinite_loop_wasm_guest_hits_fuel_limit_cleanly() {
+        let infinite_loop_body = [
+            0x03, 0x40, // loop (void)
+            0x0C, 0x00, // br 0
+            0x0B, // end loop
+            0x42, 0x00, // i64.const 0
+        ];
+        let wasm = build_guest_wasm_module(&[], &infinite_loop_body, &[]);
+        let config = GuestPoolConfig {
+            fuel_per_call: 500,
+            ..GuestPoolConfig::default()
+        };
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, config)
+            .expect("infinite loop module compiles");
+
+        let err = dispatcher
+            .invoke(EntryIndex(0), &[1])
+            .expect_err("infinite loop must exhaust fuel");
+        assert!(
+            matches!(err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn memory_growth_beyond_limit_is_rejected_as_resource_exhausted() {
+        let grow_bomb_body = [
+            0x41, 0x90, 0x01, // i32.const 144 pages (9 MiB)
+            0x40, 0x00, // memory.grow 0
+            0x1A, // drop
+            0x42, 0x00, // i64.const 0
+        ];
+        let wasm = build_guest_wasm_module(&[], &grow_bomb_body, &[]);
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: 2 * WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: 100_000,
+        };
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, config)
+            .expect("grow bomb module compiles");
+
+        let err = dispatcher
+            .invoke(EntryIndex(0), &[1])
+            .expect_err("memory.grow above limit must trap");
+        assert!(
+            matches!(err, HookError::GuestResourceExhausted(_)),
+            "expected GuestResourceExhausted, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn corrupt_or_incomplete_wasm_modules_return_guest_trap() {
+        let corrupt = WasmGuestDispatcher::from_wasm_bytes(b"not-a-wasm-binary", GuestPoolConfig::default());
+        assert!(matches!(corrupt, Err(HookError::GuestTrap(_))));
+
+        // Empty valid wasm module (magic + version only, missing required exports)
+        let empty_wasm = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let missing_exports = WasmGuestDispatcher::from_wasm_bytes(&empty_wasm, GuestPoolConfig::default());
+        assert!(matches!(missing_exports, Err(HookError::GuestTrap(_))));
+
+        // Ensure error helper maps generic trap cleanly
+        let generic = map_wasmi_error(&wasmi::Error::new("synthetic"));
+        assert!(matches!(generic, HookError::GuestTrap(_)));
+    }
+
+    #[test]
+    fn supported_entries_filter_rejects_unregistered_entry() {
+        let wasm = build_concrete_dispatch_wasm();
+        let dispatcher = WasmGuestDispatcher::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("loads")
+            .with_supported_entries([EntryIndex(0)]);
+
+        assert!(dispatcher.supports_entry(EntryIndex(0)));
+        assert!(!dispatcher.supports_entry(EntryIndex(1)));
+        assert!(matches!(
+            dispatcher.invoke(EntryIndex(1), &[1]),
+            Err(HookError::UnknownHook(_))
+        ));
+    }
+}

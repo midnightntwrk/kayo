@@ -1,0 +1,33 @@
+# The end the native kore.k must give this control (lane REP10; rule [written-values-class-budget];
+# The ruling on REP9's residual T2, "a class budget", and on PRE-REP-01, "the meet: a value stands
+# over a stop"). c9856's text with sixty-four terminating equations: a class past the budget.
+# Termination-only, so no mutation row: without the budget the run reaches the poll bound
+# (PollLimit at 2,007,000, measured lane REP10 as r16/rep10 probe n64); with it, about 859k.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants a and b and the unary s carrying constructor{}() and functional{}();
+sixty-four unary h0 to h63 and the binary c carrying functional{}() alone; sixty-four axioms
+\equals(c(X, Y), h_i(X)) and one \equals(c(X, Y), c(s(X), b)); no rewrite axiom. The start is
+c(a, a).
+The end. c, h_i, a and s are functional, so every term here denotes one element
+(kk:t397-functional-attribute-alone). By the axioms, c(a, a) denotes one element with h_i(a) for
+every i, and with c(s(a), b). No rewrite axiom applies, so the start is final
+(kk:t02-step-successors, kk:t06-final-configuration). The text has models: S the terms built from
+a, b and s (a, b and s free, as constructors-unless-equated states, kk:t396-ctor-attribute-alone),
+c(x, y) and every h_i(x) the element a. So the answer true in every model is c(a, a)'s element,
+which the text's models do not leave empty.
+Its spelling. Each axiom is held as c's equation toward its right side (variable cover; the ruling
+(i) of 2026-12-14). In the canonical order on held right sides (the ruling on PRE-REP-01) the
+sixty-four h_i(X) form one class of two nodes, before c(s(X), b) of four. That class is judged
+whole and each h_i(a) is a value; the walk ends at that class, and the growing equation is not
+judged. The sixty-four values are past the class budget of sixteen (the ruling on REP9's residual
+T2), so the pairwise test for an apart pair is not asked. It would find none: no fact sets an
+h_i(a) apart from another, and the model above makes them one. The sixty-four tie under the
+representative's criteria (none built only from constructors, two nodes each), so the term as
+written stays (the criterion 3). So the end is {c(a, a)}, as c9856's with sixteen, within the
+poll bound.
+'''
+
+[[end]]
+finals = ['c{}(a{}(), a{}())']

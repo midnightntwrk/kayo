@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12418-attr-form-setvar-symbol-overload-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 review's A2R-02 and its probe
+# sv-sym-ovl-sortparam); it has no catalogue entry.
+module = "C12418-ATTR-FORM-SETVAR-SYMBOL-OVERLOAD-SORT-PARAMETER"
+argument = '''
+The text is native/controls/c402-setvar-rhs-both-sides's, with its module renamed and the symbol z
+carrying symbol-overload{SortS{}}(Lbla{}(), Lblb{}()); every other sentence and the start a(z) are the
+same.
+The attribute. symbol-overload's declared form is symbol-overload{}(app, app) (the ruling of
+2026-12-15, B1M extended; kk:t407-overload-uncovered [ruling.kore] (2) takes the family's members from a
+symbol-overload{}() attribute's arguments); with a sort parameter it is another form, which states
+nothing: no family is declared, and the text states c402's theory. The end is c402's, by its argument:
+open on kk:t411-rewrite-free-set-variable, and under its decided model-condition undetermined, naming
+kk:t423-unstated-fact-conditional-end (7).
+What this control kills. Mutation attr-form-name-attrs-inert-unread (nameAttrsOnly does not pass an
+inert attribute): z's attribute list is not read as metadata alone at svSym, the witness is not shown,
+and the mutant keeps the free set variable's ticket where c402 answers undetermined: against c402
+(same_theory reprint pair, same_kind; determinacy). Mutation attr-form-inert-five-heads-unread kills here
+the same way.
+'''
+
+[[end]]
+open = "kk:t411-rewrite-free-set-variable"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { rewrite-free-set-variable = "model-condition" }

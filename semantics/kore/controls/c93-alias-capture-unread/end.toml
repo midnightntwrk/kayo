@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c93-alias-capture-unread (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C93-ALIAS-CAPTURE-UNREAD"
+argument = '''
+The text: two sorts SortS{} and SortT{}; at SortS{} constants a and b, the one-value axiom of each
+and the apart axiom \not(\and(a, b)) (the forms kk:t397-functional-attribute-alone and
+kk:t396-ctor-attribute-alone [ruling.kore] quote), and the rewrite axiom a => b; at SortT{} a
+constant c, the alias cap{}(X:SortT{}) := \exists{SortT{}}(Y:SortT{}, X:SortT{}), and the rewrite
+axiom c => cap(Y:SortT{}). The start is a. The text is valid: cap's left side is one variable of
+the declared sort, its right side is of the declared result sort with no other free variable
+(kk:t419-alias-sentence (3)), and every name is declared in scope (kk:t417-undeclared-use).
+The alias. cap(Y) denotes cap's right side with Y:SortT{} in place of X (kk:t224-all-path-alias
+reason (2), kk:t480-alias-sort-instance); the replacement is under the binder of Y, and a
+replacement that keeps the argument's Y free renames the binder. Whatever that pattern is, the
+axiom stays a rewrite axiom at SortT{}: the expansion replaces only what is under \rewrites{SortT{}}.
+The step. Every term the run reaches is of the start's sort SortS{}, and a rewrite axiom of
+another sort is no rule and no competitor there (kk:t02-step-successors [ruling.kore] (2)), so the
+axiom c => cap(Y) bears on no step of this run. Since SMALLI3 kore.k renames the binder (rule
+t480-binder-renamed); before, it answered the limit's ticket unsupported:alias-capture, which bore
+only in an axiom the run reads (the ruling, KK-ALIAS-2): not here. The element of a (one, stated) is in the rule's left
+side, and its successors are the element of b alone, which exists (one, stated), so the result
+restriction keeps the instance (t02 [ruling.kore] (2) and (3)). The element of b is not in the
+left side (a and b share no element, stated), so it has no successor and is final
+(kk:t06-final-configuration). The end is {Lblb{}()}. No unsettled entry bears but
+kk:t400-ctor-functional: under its default the end is the same in every model.
+The count of b (T400REGEN; the t400 parting test 3(a), 2026-11-30). Under t400's at-least-one, b's
+written one-value axiom keeps its at-least part alone, so b may denote {b1, b2}: a's step reaches b1
+only in one model and both in another, so no pattern list gives the finals in every model, and the
+strict end is open on t400 (the SortT rule bears on no step). Under one-value, the registry's decided
+default, the end is {Lblb{}()}, the [default_end] below.
+'''
+
+[[end]]
+finals =["Lblb{}()"]

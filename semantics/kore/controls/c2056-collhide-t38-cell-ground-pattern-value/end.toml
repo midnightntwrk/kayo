@@ -1,0 +1,90 @@
+# The end the native kore.k must give the control c2056-collhide-t38-cell-ground-pattern-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane COLLHIDE); it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. Two rules whose left sides hold a ground collection at a Set cell collection's
+# sort: the one written in the other order than the start's items matches it as a value, the unit does not.
+module = "C2056-COLLHIDE-T38-CELL-GROUND-PATTERN-VALUE"
+argument = '''
+Text K-shaped as c1985-kdcollset2-t38-cell-set-pattern's (kompileShape's marks, no-confusion and no-junk
+axioms, written by hand); the derivation below uses only the hand-written sentences.
+The text: I declared with hook{}("INT.Int"); XS with hook{}("SET.Set"), its element symbol xitem
+declared at (XCell); the instance cell x : I -> XCell and the collection cell xs : XS -> S, both declared
+with cell{}(), as in c1985; xunit, xitem and xconcat by their SET hooks; the constants done and empty of
+S, no cells; the one-value axioms of every x-, xs-, done-, empty-, xunit- and xitem-term; the no-confusion
+axioms of x and xs; the apart axioms of xs-terms, done and empty, pairwise; the no-junk axioms of XCell
+and S; and two rewrite axioms with no variable: xs(xconcat(xitem(x(1)), xitem(x(2)))) => done and
+xs(xunit()) => empty. The start is xs(xconcat(xitem(x(2)), xitem(x(1)))).
+XS is a cell collection's sort by kk:t405-hook-attribute [ruling.kore] (5)'s reader's test (xs declared
+with cell{}() at (XS), xitem declared at (XCell), XCell the result sort of x, declared with cell{}()), and
+fails its (2)'s test (xitem is not declared at (SortKItem{})): XS is no library Set sort.
+The values. By kk:t405-hook-attribute A and D (kk:t207-hook-result-sort [ruling] (3), every reading's): a
+value of XS is a finite set of instances, given by its instances; xunit() is the collection of no
+instance; xitem(c) is the collection of the one instance c; xconcat at two collections with no instance
+in common is their union. x(1) and x(2) are apart (x's no-confusion axiom, 1 and 2 apart by
+kk:t405-hook-attribute [ruling.kore] (3)), so xconcat(xitem(x(1)), xitem(x(2))) and
+xconcat(xitem(x(2)), xitem(x(1))) are each the one collection t = {x(1), x(2)}, at every reading of
+kk:t207-hook-result-sort, whose open point (5) is an instance in common, which neither holds. The start
+is xs(t), one element.
+The point. A left side with no variable denotes, at every valuation, the one element its terms give
+(an application denotes its symbol's interpretation at its arguments' denotations,
+introduction-to-matching-logic.tex:727-729), and by kk:t38-collection-patterns [ruling] reason (2), said
+of any left side, a state has a successor by a rule exactly where the left side denotes it. The first
+left side is xs(t), which is the start: the first rule gives the successor done. The second is
+xs(xunit()), the collection of no instance under xs; t holds two instances, so xunit() and t are two
+collections (a collection being given by its instances) and, with xs's no-confusion axiom, xs(xunit())
+and xs(t) are apart: the second rule gives the start no successor. Nothing in either turns on the order
+in which the start or the left side writes the items: the first left side writes x(1) first and the
+start x(2) first, and the match is of values, not of terms (rule t38-cell-ground-pattern-value).
+done is apart from every xs-term (its apart axiom), so neither left side holds it, and it is final
+(kk:t06-final-configuration). The start is not final.
+The end: the one final done. It rests on no open point but kk:t397-functional-attribute-alone,
+kk:t400-ctor-functional and kk:t493-injective-attribute-alone (below): t207 (5) is
+not met, the instances being apart, and every one-value and no-confusion fact used is written.
+kore.k before COLLHIDE left both ground left sides to the gate, whose unit, element and concatenation
+answered unsupported:hook-lhs before any step: its gap, not a reading, so no mutant is killed here.
+The count of the right side (T400K, 2026-12-02; the t400 parting test 3(a), with
+kk:t423-unstated-fact-conditional-end (7)'s pair). The rewrite's right side is headed by a symbol
+kk:t400-ctor-functional's reader's test selects ([ruling.kore] (3): a symbol sentence at a result sort
+other than SortK{}, none of the attributes it excludes; cell{}(), constructor{}(), functional{}() and
+injective{}() are none of them), and the one sentence that bounds that head's count from above is its
+written one-value axiom, of kompile's form \exists Val. Val = h(K0, ..) (t400 [ruling.kore] (1), (4)):
+no unit law, equation or other sentence of the text bounds it (unlike the unit laws of
+native/controls/c98-kerr-t100-unit-step), but for the head's functional{}() (next paragraph). Under
+t400's at-least-one the axiom keeps its at-least part alone, and where the attribute states nothing
+either, a final's right-side term T may denote two elements v1 and v2. Take two models that agree on
+every symbol, with T = {v1, v2}: in one the step reaches v1 alone, in the other v2 alone. Each
+satisfies every sentence that stands there (the at-least parts, the apart and no-confusion axioms, the
+rewrite axiom, which asks for a successor in T, and the closure, which steps only into T), their
+finals differ, and every pattern without \next or \rewrites denotes the same set in both. So no
+pattern list gives the finals in every such model. Under one-value, the registry's decided default
+(parameter constructor-term-value-count), the end is the finals above, the [default_end] below. This
+paragraph is the same in every cell control T400K opens.
+t400 together with t397 (the ruling, 2026-12-02 07:15; T400K2). Under t400's at-least-one
+the at-most part of a written one-value axiom is set aside as the erratum (t400 [ruling.kore] (1),
+(4)), so the one sentence left that can bound a selected symbol's count from above is its
+functional{}() attribute, kk:t397-functional-attribute-alone's point (and its injective{}() under
+kk:t493-injective-attribute-alone's unique-output, below). Here every symbol whose count
+can part the end carries functional{}(). Under t397's decided reading functional-axiom (parameter
+functional-attribute-meaning) the attribute states that symbol's one value at every argument, as
+though that sentence were written, so with t400 at at-least-one the term is one element and the end
+is the [default_end]'s; under stated-laws-only the attribute states nothing, and at at-least-one the
+pair of models above parts the end. With t397 at stated-laws-only, moving t400 alone moves the end
+the same way: one-value states the one value, at-least-one does not. So each point moves the end at
+some assignment of the other (the open-set test of
+native/controls/c126-kdefaults-t397-functional-value), the end parts only where both take their
+non-default readings. done also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional
+pattern for done (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is done's
+at-most part, and t493's other readings state an injectivity or nothing, and no value count, so the
+pair stands under them. So the strict end is open on {t397, t400, t493}: the at-most part of done
+stands under t397's functional-axiom, t400's one-value, or t493's unique-output (the functional
+pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). Under the
+registry's decided defaults, functional-axiom and one-value, the
+end is the [default_end] below. (An earlier reading here held that functional{}() beside a written
+one-value axiom is not t397's point; that holds under one-value only, where the written axiom bounds
+the count, and not under at-least-one.) This paragraph is the same in every control T400K2 opens on
+both points, but for the sentences naming its symbol and t493 (ENDS493E).
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

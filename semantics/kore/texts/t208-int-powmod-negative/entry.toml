@@ -1,0 +1,59 @@
+id = "t208-int-powmod-negative"
+kind = "text"
+family = "integers"
+subject = "^%Int at a negative exponent and a modulus that is not 0: what the INT module states of A ^%Int B C for B < 0 and C not 0."
+retro = ["H4"]
+rests_on = ["kk:t202-int-pow-negative", "kk:t203-int-powmod", "kk:t31-int-division", "kk:t30-hooks-strict"]
+
+[text]
+declaration = { source = "domains", locator = "k-distribution/include/kframework/builtin/domains.md:1229-1231 (K 7.1.337)", quote = "* Compute the exponentiation of two integers modulo another integer (`^%Int`). `A ^%Int B C` is equal in value to `(A ^Int B) %Int C`, but has a better asymptotic complexity." }
+kompile = "not-run"
+
+[ruling]
+status = "unsettled"
+reason = """
+What every reading shares:
+(1) domains.md:1229-1231: A ^%Int B C is equal in value to (A ^Int B) %Int C, at B < 0 as at any other point: the text does determine how the two terms stand to each other. The prose gives the value and the smt-hook of the declaration gives none (kk:t203-int-powmod, which rules B >= 0 and C = 0).
+(2) At C not 0, (A ^Int B) %Int C is the remainder of t-division where A ^Int B has a value (kk:t31-int-division), and has no value where A ^Int B has none (kk:t30-hooks-strict).
+What the text does not determine:
+(3) A ^Int B at B < 0: kk:t202-int-pow-negative's question, and with it A ^%Int B C at B < 0 and C not 0. The readings are that entry's, each with the value (1) and (2) then give."""
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1229-1231 (K 7.1.337)"
+quote = "* Compute the exponentiation of two integers modulo another integer (`^%Int`). `A ^%Int B C` is equal in value to `(A ^Int B) %Int C`, but has a better asymptotic complexity."
+
+[[reading]]
+name = "rest"
+statement = "The text states no value of A ^Int B at B < 0 (kk:t202-int-pow-negative, reading rest): each interpretation gives it its own value, an integer or none, and A ^%Int B C is that integer's remainder by C, or has no value."
+answer = "2 ^%Int -1 5 is V %Int 5 where the interpretation gives 2 ^Int -1 the integer V, and has no value where it gives none."
+consequence = "A rule whose right side holds 2 ^%Int -1 5 has a successor per value an interpretation may give, or none; in each interpretation the value is that of (2 ^Int -1) %Int 5."
+value = "some-or-none"
+
+[[reading]]
+name = "integer-power"
+statement = "A ^Int B at B < 0 is the power where it is an integer, at |A| = 1, and is not stated elsewhere (kk:t202-int-pow-negative, reading integer-power); A ^%Int B C is its remainder by C there."
+answer = "1 ^%Int -3 5 = 1 and (-1) ^%Int -3 5 = -1; 2 ^%Int -1 5 is not stated."
+consequence = "At |A| = 1 the value is fixed; elsewhere as under rest."
+value = "some-or-none"
+
+[[reading]]
+name = "no-value"
+statement = "A ^Int B has no value at B < 0 (kk:t202-int-pow-negative, reading no-value), and so has (A ^Int B) %Int C."
+answer = "2 ^%Int -1 5 and 1 ^%Int -3 5 have no value."
+consequence = "A rule whose right side holds A ^%Int B C with B < 0 gives no successor."
+value = "none"
+
+[[note]]
+implementation = "kore.k"
+text = "KD-POW (KDEFAULTS, k-rust-a8's ruling (A), 2026-11-27): the native kore.k computes this entry's default in every run, the strict run included (kore.k H2, \"the decided defaults at INT.pow and INT.powmod\"). At a passing signature, a literal exponent B < 0 and a modulus C not 0, powmodDom answers powmodNeg(powNeg(A, B), C): int-pow-negative's answer at the same A and B (kk:t202-int-pow-negative's note), read by two rules, the policy's two picks. Where the power V is stated (|A| = 1) the rule citing kk:t208-int-powmod-negative#integer-power gives V %Int C, the t-division remainder ((-1) ^%Int -3 5 = -1); where it has no value (|A| > 1, A = 0) the rule citing kk:t208-int-powmod-negative#no-value gives none. At C = 0 there is no value at every B (kk:t203-int-powmod), tested first. Before KD-POW kore.k answered the ticket unsupported:powmod-neg at B < 0 and C not 0. No hypothesis of this entry is read (unsupported:readings-unread). Each other reading is a mutation: t208-rest-taken (a residual of unknown definedness wherever B < 0 and C not 0, h2Rest; the ticket before INTB2), killed by native/controls/c118-kdefaults-t202-unit-base and native/controls/c119-kdefaults-t208-no-value; t208-integer-power-taken (the residual where the power has no value), killed by c119 (its end open(kk:t03-applied-rule-blocks)); t208-no-value-taken (no value at |A| = 1 too), killed by c118 (its end {c(1, -1, 1, -1, 0)})."
+
+[default]
+parameter = "int-powmod-negative"
+policy = "stated-value-else-none"
+picks = ["integer-power", "no-value"]
+decided_by = "KCore"
+reason = '''A ^%Int B C "is equal in value to `(A ^Int B) %Int C`, but has a better asymptotic complexity" (domains.md:1229-1231): it is a faster way to a value ^Int and %Int already give, not an operation of its own. So at B < 0 and C not 0 it is the t-division remainder by C of the power where the power is an integer, 1 ^%Int -3 5 = 1 and (-1) ^%Int -3 5 = -1, and has no value where A ^Int B has none, at |A| > 1 and at A = 0 (kk:t208-int-powmod-negative (1)-(3); row int-pow-negative). Reading a negative exponent as a modular inverse, 2 ^%Int -1 5 = 3, would make the two terms differ in value, which is exactly what the sentence denies.'''
+
+[rules]
+hook = ["INT.powmod"]

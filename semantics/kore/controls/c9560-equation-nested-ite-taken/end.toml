@@ -1,0 +1,28 @@
+# The end kore.k must give the control c9560-equation-nested-ite-taken (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A function equation whose right side nests #if under #if: the KEQUAL.ite symbol kompile declares,
+#if_#then_#else_#fi_K-EQUAL-SYNTAX_Sort_Bool_Sort_Sort{Sort}, at its instance Int, applied in its own
+else branch (nested #if stands in 15 equations of the twelve largest real definitions; KEVM's Cgascap
+writes one #if over minInt). Written in kompile's equation form.
+The text: Int and Bool by their hooks; the parametric ite symbol with hook{}("KEQUAL.ite"); <Int and
+==Int by INT.lt and INT.eq; triple : Int^3 -> S, a constructor with its one-value sentence; sgn : Int
+-> Int, function, functional and total, with its one-value sentence; e, sgn(X0) = #if X <Int 0 #then -1
+#else #if X ==Int 0 #then 0 #else 1 #fi #fi where X0 is in X. No rewrite axiom. The start is
+triple(sgn(-5), sgn(0), sgn(7)), ground.
+The ruling. #if at Int is its own instance of the parametric declaration, and its value is domains.md's
+at every sort: the then branch where the condition is true, the else branch where it is false
+(kk:t195-ite-other-sort [ruling]).
+The values (kk:t10-fn-innermost, kk:t11-eq-applies). At -5: -5 <Int 0 is true, sgn(-5) = -1. At 0:
+0 <Int 0 is false, so the outer #if is the inner one, whose condition 0 ==Int 0 is true: sgn(0) = 0. At
+7: both conditions false: sgn(7) = 1. triple(-1, 0, 1) is one element; no rewrite axiom stands at S, so
+it is final (kk:t06-final-configuration). The end: {triple(-1, 0, 1)}.
+What this control tells. A reader that evaluated only an outer #if (an ite in a branch left
+unevaluated) answers a ticket or the unevaluated inner #if at 0 and 7; one that swapped branches gives
+another triple.
+'''
+
+[[end]]
+finals = ['Lbltriple{}(\dv{SortInt{}}("-1"), \dv{SortInt{}}("0"), \dv{SortInt{}}("1"))']

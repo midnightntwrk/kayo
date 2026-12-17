@@ -1,0 +1,50 @@
+# The end the native kore.k must give the control c10151-t31-div-zero-absent-sentence-held-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS AB2: it tells t31-hook-eq-int-div-zero-unread by a
+# ticket against its undetermined end, which the gate does not yet count as a kill; pending the reviewer).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10151-T31-DIV-ZERO-ABSENT-SENTENCE-HELD-APPLIED"
+argument = '''
+The text: c30-h0-int-not-literal's (N with INT.Int's sort hook; constructors go and c of one argument
+at N with their one-value, apartness, injectivity and no-junk axioms), with quot at (N, N) : N declared
+with hook{}("INT.tdiv"), function only, in place of plus; one sentence of the text's own,
+\implies(\top, \equals(quot(5, 0), quot(3, 0))); and the rewrite axiom go => c(quot(\dv{N}("7.0"), 2)).
+The start is go. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. K's text states INT.tdiv at (Int, Int) : Int and N is declared with Int's sort hook, so
+quot passes kk:t405-hook-attribute [ruling.kore] (2)'s test and the hook gives it its values
+(kk:t405-hook-attribute A): the quotient rounded toward zero wherever the divisor is not 0, and no
+value at a zero divisor (kk:t31-int-division, settled, hook-value).
+The sentence. Its premise is \top and it has no variable. quot(5, 0) and quot(3, 0) are at a zero
+divisor, so each denotes no element (t31). An equality holds where its two sides denote one set of
+elements (\equals): both denote the empty set, so the sentence holds in every model and adds nothing
+to the hook (kk:t193-hook-eq-user (3); kk:t340-hook-eq-values needs two values of one application,
+and kk:t836-written-facts-no-denotation (c) a written value against the stated absence, and here there
+is neither). The text has the model in which quot is its hook, D below any one integer.
+The held \dv. "7.0" is no literal of Int, so \dv{N}("7.0") has none of the literal sentences
+(kk:t405-hook-attribute reason (11), [ruling.kore] (3)); the text is valid (t405 (11);
+kk:t815-dv-outside-domain (2)). Write D for it. No sentence of the text writes D but the rewrite
+axiom, which constrains the transitions, not what D denotes, so across the text's models D denotes any
+subset of N's carrier.
+The step, as c30-h0-int-not-literal argues at plus: where D is empty, quot(D, 2) and the result denote
+nothing, and whether go is then final is kk:t03-applied-rule-blocks's point ([] or [go]); where D is
+one element d, quot(d, 2) is one integer (the divisor is 2), the result one c-term, final (no rewrite
+axiom's left side is a c-term, go and the c-terms apart): the finals [c(quot(\dv{N}("7.0"), 2))];
+where D is two elements, 0 and 2, quot(D, 2) denotes {0, 1}, and two models alike in every symbol's
+interpretation, in one of which go steps to c(0) alone and in the other to c(1) alone, satisfy every
+sentence and have the finals {c(0)} and {c(1)}, which no pattern without \next, \rewrites or \mu
+tells apart: kk:t423-unstated-fact-conditional-end (7)'s pair. No reading of t03 fixes one list, and
+t423 (7) rules that no other form holds there, so the text determines no finals list (the single
+test, 2026-11-30, as at c30).
+The end: undetermined, naming kk:t423-unstated-fact-conditional-end. t405 settles the \dv at Int, so
+no open point of kk:t815-dv-outside-domain bears, and the end is strict.
+What this control kills. A sentence true of the hook is dropped from quot's list, so the run's
+application of quot is the hook's alone (kk:t405-hook-attribute A), held at D, as c30's plus.
+t31-hook-eq-int-div-zero-unread leaves t31's absence unmade (hNoValueStated in place of hDivNone),
+which no rule of hbAtBy reads, so this true sentence is open and stays on quot's list, and the
+application at D answers the hook-equation ticket unsupported:hook-eq (hookDecided: a sentence applies
+quot and the hook leaves the value open) where the text has the undetermined end: a value lost at a
+text with a model, not a no model. The control is Inside (kayo kore boundary), so owed.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

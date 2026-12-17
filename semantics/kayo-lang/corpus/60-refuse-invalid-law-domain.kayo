@@ -1,0 +1,14 @@
+// 60 (Refusal): `law` using an invalid domain (`M::bogus` instead of `M::steps` / `M::runs`) must be refused (`invalid-law-domain`).
+machine Counter {
+    tapes {
+        x: U64,
+    }
+}
+
+law bad_domain:
+    forall [s1, s2] in Counter::bogus.
+        s1.tapes.x == s2.tapes.x;
+
+test refuse_invalid_law_domain {
+    true
+}

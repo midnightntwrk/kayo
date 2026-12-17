@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12937-bytes-foreign-order-constant-marked (lane
+# NUMERIC2; blind round 3, B3STR-KDET-01, probe kd3; the ruling ATTR-UNREAD). The K-DET pair's marked
+# text; c12938-bytes-foreign-order-constant-unmarked is the same text without symbol'Kywd'. Written by
+# hand; no kore-k.toml: the gate reads this file.
+module = "P"
+argument = '''
+The text. Sorts S and E with no hook, B hooked BYTES.Bytes and N hooked INT.Int; constructors go : S
+and c(B) : S, K-shaped (functional axioms, no confusion); le : E, a constructor constant with its
+functional axiom, carrying symbol'Kywd'{}("littleEndianBytes"); i2b at (N, N, E) : B, hooked
+BYTES.int2bytes, function and total. One rewrite axiom go => c(i2b(2, 257, le)). The start is go.
+The order constant. le's id names none of BYTES' four constants (Lblle is not LbllittleEndianBytes,
+LblbigEndianBytes, LblsignedBytes or LblunsignedBytes). kk:t790-hook-constant-recognition's decided
+by-id reads a constant by its id, and its consequence is that symbol'Kywd' plays no part in what the
+text states of the hooks' applications: changing or removing it changes none of their values, nor
+whether one exists. By t790 (10) a symbol of the Endianness place that names none of the constants is
+a value outside them, kk:t495-bytes-foreign-enum-value's point: a production added to the sort, as le
+is a constructor of E. t495's decided described reads Int2Bytes there as one of the conversions the
+prose describes: the 2 low-order bytes of 257 = 0x0101, little-endian <01 01> or big-endian <01 01>.
+The two agree, so whichever an interpretation takes, i2b(2, 257, le) is the Bytes <01 01>, which
+kk:t835-bytes-end-written-form writes as \dv{SortB{}}("\x01\x01").
+The step. go has one rule, with no requires; c is a constructor and c-terms are no left side, so the
+one successor is final (kk:t06-final-configuration): {c(<01 01>)}.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortB{}}("\x01\x01"))''']

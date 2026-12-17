@@ -1,0 +1,8 @@
+[]
+module P68-HOOK-ESCAPED-NAME
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.\x49nt")]
+  symbol Lblr{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortN{}, SortN{}) : SortN{} [function{}(), functional{}(), hook{}("INT.ad\x64"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblr{}(K0:SortN{}))) [functional{}()]
+endmodule []

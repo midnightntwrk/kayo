@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c10877-lhs-function-constant-unrelated-split
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FNLHS): c10870's text without the bound on S, so nothing
+# relates the start's function constant to the left side's.
+module = "C10877-LHS-FUNCTION-CONSTANT-UNRELATED-SPLIT"
+argument = '''
+The text is c10870's without the \forall sentence: a, b and e function constants of S with no
+equation, each stated to denote one element; a apart from b and from e (written); st and done T's
+constructors, st injective (written); the rewrite axiom st(b) => done. The start is st(e).
+No sentence relates b to e: the model S = {0, 1}, a = 0, b = e = 1 and the model S = {0, 1, 2}, a = 0,
+b = 1, e = 2 satisfy every sentence. The left side st(b) is a pattern (kk:t02-step-successors
+[ruling.kore] (1)-(3); the ruling FNLHS): where b is e the axiom steps st(e) to done, final
+(done apart from every st-term); where it is not, st(e) is outside the left side (st injective) and
+final (kk:t06-final-configuration). The end is kk:t423-unstated-fact-conditional-end (5)'s conditioned
+list: st(e) cut by st(b) (W1), done under the predicate that st(e) meets st(b) (W2), the inner \and's
+operands in A4's order.
+What this control guards: two function constants that no fact relates are neither matched nor parted
+(headsAt at two unnamed heads: unnamedApart, written sentences only); a run that answered {done} or
+{st(e)} would be a false value in one of the two models.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lblb{}()), Lblst{}(Lble{}()))))''',
+  '''\and{SortT{}}(Lblst{}(Lble{}()), \not{SortT{}}(Lblst{}(Lblb{}())))''',
+]

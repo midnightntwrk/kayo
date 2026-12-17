@@ -1,0 +1,68 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "KayoLang",
+  "patterns": [
+    {
+      "match": "//[^\\n]*",
+      "name": "comment.line.kayolang"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.kayolang"
+    },
+    {
+      "match": "\"(?:[^\"\\\\]|\\\\.)*\"",
+      "name": "string.quoted.double.kayolang"
+    },
+    {
+      "match": "#\\[[^\\]]*\\]",
+      "name": "meta.attribute.kayolang"
+    },
+    {
+      "match": "\\b(?:import|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|compose|refines|via|emits|rule|step|run|override|remove|where|requires|let|emit|discard|extern|hook|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|for|while|new|is|test|assert|handle|with)\\b|bits!",
+      "name": "keyword.control.kayolang"
+    },
+    {
+      "match": "\\b(Bool|Bytes|Int|Str|Unit|_|affine|compose|const|decreases|discard|else|emit|emits|enum|exists|extern|false|fn|for|forall|grammar|handle|hook|if|import|in|init|is|law|left|let|linear|machine|mapping|match|new|non_assoc|override|partial|precedence|query|readonly|refines|remove|requires|right|rule|run|states|step|struct|tapes|terminal|test|token|tokens|true|via|where|while|with)\\b",
+      "name": "keyword.control.kayolang"
+    },
+    {
+      "match": "\\b(?:true|false)\\b",
+      "name": "constant.language.kayolang"
+    },
+    {
+      "match": "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
+      "name": "entity.name.type.kayolang"
+    },
+    {
+      "match": "\\b[A-Z][a-zA-Z0-9_]*\\b",
+      "name": "entity.name.type.kayolang"
+    },
+    {
+      "match": "\\b(?:0x[0-9a-fA-F_]+)\\b",
+      "name": "constant.numeric.hex.kayolang"
+    },
+    {
+      "match": "\\b(?:[0-9][0-9_]*)\\b",
+      "name": "constant.numeric.kayolang"
+    },
+    {
+      "match": "==>|<->|=>|->|\\|>|::|\\.\\.|\\+\\+|&&|\\|\\||<<|>>|<=|>=|==|!=|[@?!+\\-*/%&|^<>=]",
+      "name": "keyword.operator.kayolang"
+    },
+    {
+      "match": "bits!|U256|<->|==>|I64|U16|U32|U64|!=|&&|\\+\\+|->|\\.\\.|::|<<|<=|==|=>|>=|>>|U8|\\|>|\\|\\||!|#|%|&|\\*|\\+|-|\\.|/|:|<|=|>|\\?|@|\\^|\\|",
+      "name": "keyword.operator.kayolang"
+    },
+    {
+      "match": "[a-zA-Z_][a-zA-Z0-9_]*",
+      "name": "variable.other.kayolang"
+    },
+    {
+      "match": "\\(|\\)|,|;|\\[|\\]|\\{|\\}",
+      "name": "punctuation.separator.kayolang"
+    }
+  ],
+  "scopeName": "source.kayolang"
+}

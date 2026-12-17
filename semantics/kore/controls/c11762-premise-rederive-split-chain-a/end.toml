@@ -1,0 +1,28 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review, probe h2; rule [premise-rederive-after-fix], seedFixed, redoSeeds).
+# The map M is bound loose by k and split, and a chain of four one-way bindings, read in canonPat's
+# order, fixes the j-derived variables after they were read loose. c11763 renames the chain's variables.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, one, two (constructors, functional, pairwise apart), t : S -> S constructor,
+functional, injective with its injectivity axiom written, j : S -> S and k : M -> S carrying
+functional{}() alone; M hooked MAP.Map with its unit, element and concatenation, KItem hooked
+INT.Int. f : S^6 -> S has e1, f(A0, A1, A2, A3, A4, Z) = one under \in(A0, k(M)),
+\in(M, concat(elem(G0, G2), G1)), \in(A1, j(V1)), \in(A2, j(V2)), \in(A3, j(V3)),
+\in(A4, j(V4)), \in(V2, t(V1)), \in(V3, t(V2)), \in(V4, t(V3)), \in(Z, t(V4)), and e2,
+priority 60, f(..) = two under \top. The start is f(k(m), j(a), j(t(a)), j(t(t(a))), j(t(t(t(a)))),
+t(t(t(t(a))))), m = {1 |-> 20, 2 |-> 30}.
+The end. \in(Z, t(V4)) at Z = t(t(t(t(a)))) holds only at V4 = t(t(t(a))) (t injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)), and down the chain V3 = t(t(a)), V2 = t(a), V1 = a; at these each
+\in(Ai, j(Vi)) holds (j functional: the argument and j(Vi) denote one element). \in(A0, k(M))
+holds at M = m, and \in(M, concat(elem(G0, G2), G1)) at each split of m into one pair and the rest
+(kk:t38-collection-patterns [ruling]; kk:t36-map-concat). So e1's premise holds at a valuation, e1
+applies (kk:t11-eq-applies) before e2 (kk:t12-eq-priority-owise [ruling.kore]). The end is {one} in
+every model.
+c11763 renames A1..A4 to X1..X4, V1..V4 to C4..C1 and Z to B: the same sentence (DECISIONS PB2-02).
+'''
+
+[[end]]
+finals = ['Lblone{}()']

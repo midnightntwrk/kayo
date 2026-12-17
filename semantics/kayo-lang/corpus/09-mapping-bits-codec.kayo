@@ -1,0 +1,19 @@
+// 09: Binary bit-field codec `bits![lit:w, field:w, ...]` inside `mapping <->` (SM83-style).
+enum Instr {
+    Nop,
+    Ld { dst: U8, src: U8 },
+    Halt,
+}
+
+mapping sm83_op : U8 <-> Instr {
+    0                        <-> Instr::Nop,
+    118                      <-> Instr::Halt,
+    bits![1:2, dst:3, src:3] <-> Instr::Ld { dst, src },
+}
+
+test mapping_bits_codec {
+    // 75 = 0b01_001_011 -> Ld { dst: 1, src: 3 }; 200 = 0b11_001_000 -> None
+    let decoded = sm83_op_decode(75);
+    let reencoded = sm83_op_encode(Instr::Ld { dst: 1, src: 3 });
+    ((decoded, sm83_op_decode(200)), (reencoded, sm83_op_decode(118)))
+}

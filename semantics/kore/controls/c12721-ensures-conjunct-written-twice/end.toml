@@ -1,0 +1,31 @@
+# The ends the native kore.k must give the control c12721-ensures-conjunct-written-twice (lane THEORY3,
+# invariance r18 at c11817 under duplicate-operand; the ruling FORM-BEFORE-IDEM, amended: the form is
+# keyed at the sentence's top, inside operands normalize). c11817-ensures-term-second's text with r3's
+# ensures conjunct E written \and(E, E). Paired with c11817 in FLOW.toml (relation duplicate,
+# same_kind). Kills MUTATIONS ensures-conjunct-read-as-written. No kore-k.toml: the gate reads this file.
+module = "C4042-KDSIDE6-T05-ENSURES-DEAD"
+argument = '''
+The text: c11817-ensures-term-second's, with r3's right side written \and(\and(E, E), b(X)) where
+c11817 writes \and(E, b(X)), E = \equals{B, S}(gt(X, 0), true). \and(E, E) denotes [E] at every
+valuation (kk:t745-propositional-connectives-quantifiers (2)), so the two right sides denote one set
+at every valuation and the two texts state one theory. The convention is read at the right side's
+top, t05's form: a right side of two conjuncts, one of the ensures form and the other no predicate
+(kk:t05-rule-ensures-result [ruling.kore]; kk:t03-applied-rule-blocks [ruling.kore], amended by
+ENSFORM). Here the top is an \and of two conjuncts as written, and by FORM-BEFORE-IDEM the operands
+inside it are read in their normal form: \and(E, E) is E, of the ensures form, and b(X) is a term.
+So r3 is written as t05's rule a(X) => b(X) ensures X >Int 0, R° is b(X), and c11817's argument
+applies word for word: go steps to a(1) and a(0); at a(1) the ensures holds and the result is b(1),
+final; at a(0) the ensures is false, the rule has applied all the same and gives no successor, so
+a(0) is a dead state under either reading of t03 (R° = b(0) has a value, so under
+undefined-rhs-does-not-block r3 applies there too). The finals are {b(1)} under both readings, read
+with the other points at their decided defaults as at c11817.
+A reader that asked the ensures form of the conjunct as written, \and(E, E), would find no ensures,
+read r3's right side as a plain meet, and under undefined-rhs-does-not-block not apply r3 at a(0),
+which would then be final: {a(0), b(1)}.
+'''
+
+[[end]]
+finals = ['Lblb{}(\dv{SortN{}}("1"))']
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ['Lblb{}(\dv{SortN{}}("1"))']

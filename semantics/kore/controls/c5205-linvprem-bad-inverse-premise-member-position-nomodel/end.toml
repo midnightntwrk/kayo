@@ -1,0 +1,78 @@
+# The end the native kore.k must give the control c5205-linvprem-bad-inverse-premise-member-position-nomodel
+# (README.md, "Controls"; LINVPREM, a soundness probe of the left inverse's premise exemption): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings. Written by hand; it has
+# no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5205-LINVPREM-BAD-INVERSE-PREMISE-MEMBER-POSITION-NOMODEL"
+argument = '''
+The text: native/controls/c5090-ovlfix8-projection-left-inverse-clean's (the two-member family g at Exp,
+p at Int with the overload axiom g(inj{Int,Exp}(X)) = p(X), Int below Exp, closed under meets; Exp and
+Int below KItem; the constant one of Int; kseq and dotk with kseq's one way and no confusion written;
+the projection X0 \in kseq(inj{Exp,KItem}(K), dotk) implies projectExp(X0) = \and(K, \top); the harness
+top and fin; the rewrite axiom r: top(p(X:Int)) => fin; the start top(inj{Int,Exp}(one()))), with
+native/controls/c5148-topsidefix3-function-equals-unreached-sort-application-nomodel's c2, a constructor
+from Exp into a sort T that no member's result sort reaches (no subsort sentence into T), its one-value
+sentence and its one way (\implies(\and(c2(X0), c2(Y0)), c2(\and(X0, Y0)))) written, a function
+constant q of T, and one more sentence of a left inverse's shape: Z:T \in c2(Y:Exp) implies
+q() = \and(Z, \top). Its operands are at T; its premise holds the position Y at Exp, the members'
+result sort; no member is written in it; the run applies neither q nor c2.
+The written text alone. Every written axiom holds at every valuation (the ruling 3 of
+2026-12-03). c2(y) is one element at every element y of Exp by its one-value sentence; at the valuation
+Y = y, Z = c2(y) the premise holds (an \in of an element in itself), so the \equals holds there: q() is
+the set {c2(y)}. q() is one set, so c2(y) = c2(z) at every two elements y, z of Exp; they meet, and by
+c2's written one way that element is in c2(\and(y, z)), which is empty where y and z differ (an
+application is empty where an argument is), so y = z. So Exp is one element, and p(i), for any element i
+of Int (carriers are non-empty), is inj{Int,Exp}(one())'s element. So in every model of the written text
+r applies to the start at X = i and its successor fin is final (kk:t06-final-configuration): the start
+is no final. The written text has models: c5148's model (Int = {1}, Exp = {e}, T = {k}, c2(e) = k) with
+q = k, KItem and K free over Exp and Int as kseq and dotk build them, and projectExp the inverse on
+kseq(inj{Exp,KItem}(e), dotk) and anything elsewhere; every written sentence holds.
+The point. The projection is a left inverse (c5090's argument: kseq one way by a written sentence,
+inj{Exp,KItem} injective at its licensed pair, no other sentence applying projectExp), so as a whole,
+premise included, it narrows no model. The second sentence is of the same shape but nothing determines
+Z: q has no argument, so two of its instances (at two values of Y) give q two values unless c2 takes one
+value on Exp, and it narrows the models to those where Exp is one element. Its premise is what speaks of
+the members' terms (Y at Exp), not its sides (at T). Under kk:t407-overload-uncovered's reading
+overload-equal (the pick of the policy meet-closed-family, registry row overload-uncovered-arguments,
+{g, p} being closed under meets) p(x) shares no element with inj{Int,Exp}(v) at every x and v, while the
+written text makes p(i) inj{Int,Exp}(one())'s element: under that reading the text has no model. Under
+overload-equal-covered-only nothing is stated of p against the injection, every model is one of the
+written text's, and the end is the finals fin. So the strict end is open on
+kk:t407-overload-uncovered, and in default mode the theory has no model. The same no model is
+kk:t836-written-facts-no-denotation's clause (f) (KCore, 2026-12-05): written sentences make two
+applications one set, p(i) and inj{Int,Exp}(one()) (the second sentence with c2's written one-value
+sentence and one way makes Exp's carrier one element), t407's overload-equal makes them share no
+element (the apartness t836 (6f) admits, narrowed as (4a'), on an unsettled entry's point), and a
+written one-value sentence (p's) gives one of them an element. Both routes need the one reading
+overload-equal and no other, so both are of the top rank, and the default end names both entries
+(t836's naming line: an entry whose reading supplies the apartness is named beside t836, in the
+default end where it is unsettled, its reading recorded among the defaults). No other entry separates two
+elements of Exp here (c5148's argument: g and p are members, the one injection into Exp is into it from
+one sort, no constructor outside the family is declared at Exp; c2 is the one constructor of T and no
+injection enters T). In no reading is top(inj{Int,Exp}(one())) the end: under every pick it is either
+fin or no model.
+Why the projection beside it: the good projection's premise holds positions at Exp too (K, under
+inj{Exp,KItem}), so an exemption of premise positions keyed by sort alone, or one read without the
+sentence, would let the good projection's record exempt the bad sentence's Y; the family would read
+clean and the run answer the start's finals, a wrong value. The premise's positions count unless their
+own sentence is read good.
+What kore.k reaches since LINVPREM: the second sentence is read bad (nothing determines Z), so its premise
+positions are recorded bad at Exp and count there, which p's result cone holds: the family is not clean
+and, closed, the injection pair is the ticket unsupported:overload-uncovered (see FLOW.toml's waiver), a ticket, no
+value. Before LINVPREM every premise position counted, the same ticket.
+The count (RECFIX, 2026-12-12; BLINDCMP b118/b119; count-openness rule 1b; BLIND-2: the T400 criterion applies to unowed controls too): under kk:t407-overload-uncovered's overload-equal-covered-only r applies and its step writes fin, which the argument above gives as the end there. fin carries constructor{}() and functional{}() only, and no one-value sentence of fin is written (read through the binding, countopen's oneValueWritten), so fin's at most one element is stated by kk:t400-ctor-functional's one-value or by kk:t397-functional-attribute-alone's functional-axiom and by no other reading: under at-least-one and stated-laws-only together fin may denote two elements v1 and v2, and r's step reaches v1 alone in one model and both in another, so no list gives the finals in every model (the t400 parting test 3(a)), as at the twin native/controls/c4943-ovlfix-unstated-general-least-applies. So t397 and t400 join the strict open set. The [default_end] is nomodel, which rests on no reading of the count, and does not move. the count-openness check reads owed controls only, which is why this control kept the narrower set.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+defaults = { overload-uncovered-arguments = "overload-equal" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

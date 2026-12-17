@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c9459-growing-rule-doubling (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+T2, R14A-01. The one rule c(X, Y) => c(d(X, X), Y) has no requires and applies at every element of c's image
+(kk:t02-step-successors), and its result is in that image; from c(a, a) every reached state is such an element, each twice the
+size of the one before and all distinct (kk:t400-ctor-functional). No reached state is final (kk:t06-final-configuration): the
+end is the empty finals.
+What kore.k answers: the bounded search (kore.k section 5) ends at unsupported:search-bound within the poll bound; the end is owed and
+waived in FLOW.toml with that ticket as what kore.k reaches.
+'''
+
+[[end]]
+finals = []

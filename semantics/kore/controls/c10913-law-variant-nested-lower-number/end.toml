@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10913-law-variant-nested-lower-number (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, from lane KILLERS E7's probe c10531-law-variant-nested-lower-number, the
+# evidence of mutation t12-law-variant-no-model-kept); it has no catalogue entry.
+module = "C10913-LAW-VARIANT-NESTED-LOWER-NUMBER"
+argument = '''
+The text (a bare :N is a line of c10913-law-variant-nested-lower-number.kore): one sort S; the
+constants a, b and d (:5-:7) and c : S, S -> S with constructor{}(), functional{}() and comm{}() (:9), no
+commutativity axiom written; f : S -> S with function{}(), functional{}() and total{}() (:11); one-value
+sentences of a, b, d, every c-term and every f-term (:13-:17); a written apartness of every c-term from d
+(:19); e1, priority 10, f(X0) = a where X0 is in c(c(a, b), d) (:21); e2, priority 50, f(X0) = \bottom
+where X0 is in c(d, c(b, a)) (:23). No rewrite axiom. The start is f(c(d, c(b, a))).
+The law. c is c : S, S -> S and carries comm{}(), so kk:t406-ctor-algebraic-attribute [ruling.kore] (5)
+adds c(K1, K2) = c(K2, K1) (settled, no reading). Applied at the inner node and then at the outer one
+(application is extended pointwise), c(d, c(b, a)), c(d, c(a, b)) and c(c(a, b), d) are one set, one
+element w by c's one-value sentences, in every model.
+The value. e1's premise holds at w: w is c(c(a, b), d)'s element. So e1 applies at w
+(kk:t11-eq-applies) and, of the smallest number, is unrestricted: f(w) = a. A_50 holds at w, so e2 states
+nothing there (kk:t12-eq-priority-owise [ruling.kore]). The end is {a}, final (no rewrite axiom;
+kk:t06-final-configuration). The text has a model: S = {a, b, d, k}, c constant k, f constant a. No
+unsettled entry bears.
+What kore.k answers, and what this control tells apart.
+  - Before lane CONVLAW, kore.k answered unsupported:eq-convention-law-lhs: of its four law variants only c(c(a, b), d)
+    meets e1 outright (the as-written one, c(d, c(b, a)), is undecided there, c not being one way), and
+    with two numbers only a fork stood.
+  - Since CONVLAW the matcher reads the other order at a comm head (commOther), so e1 applies at more
+    variants, and a value one variant gives is the application's (lawValued): {a}.
+  - The text is Unjudged (LawOnConstructor, ManyValuedRightSide): the ticket is accepted beside the end.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

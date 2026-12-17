@@ -1,0 +1,71 @@
+# The end the native kore.k must give the control c5141-topside-inj-equals-top-whole-sort-nomodel
+# (README.md, "Controls"; TOPSIDE, a soundness probe of the overload clean test's collector): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5141-TOPSIDE-INJ-EQUALS-TOP-WHOLE-SORT-NOMODEL"
+argument = '''
+The text: native/controls/c5021-ovlfix7-and-top-variable-side-nomodel's, its one sentence written
+inj{Int,Exp}(one()) = \top{Exp}() in place of \and{Exp}(X, \top) = \and{Exp}(Y, \top): the two-member
+family g at Exp, p at Int with the overload axiom g(inj{Int,Exp}(X)) = p(X), Int below Exp, closed
+under meets; the constant one of Int; one-value sentences of one, g and p written; the harness top and
+fin; the rewrite axiom r: top(p(X:Int)) => fin. The start is top(inj{Int,Exp}(one())). No member and
+no variable is written in the sentence.
+The written text alone. Every written axiom holds at every valuation (the ruling 3 of
+2026-12-03). \top{Exp}() denotes all of Exp (introduction-to-matching-logic.tex's semantics of \top),
+and inj{Int,Exp}(one()) is one element (one is one element by its one-value sentence, and the subsort
+sentence gives inj one element at each argument), so the sentence (an \equals, true exactly where its
+two sides denote one set) makes Exp's carrier that one element. Carriers are non-empty, so take any
+element i of Int; p(i) is an element of Exp, so it is inj{Int,Exp}(one())'s element. So in every model
+of the written text r applies to the start at X = i, its successor fin is final (no rewrite axiom
+applies to fin; kk:t06-final-configuration), and the start is no final. The written text has models:
+Int = {1}, Exp = {e} with inj(1) = e, g(e) = e, p(1) = e, Top free over Exp with fin; the overload axiom
+holds (g(inj(1)) = e = p(1)), inj(one()) is {e}, all of Exp, and every other written sentence holds.
+The point, as at c4997 and c5021. The sentence speaks of every element of Exp, the members' terms
+among them, through a side that denotes the whole sort, though no member and no variable is written
+in it. p is the least member, so no overload more specific than p covers any of its arguments, and Int
+is below Exp while Exp is not below Int. Under kk:t407-overload-uncovered's reading overload-equal p(x)
+shares no element with inj{Int,Exp}(v) at every x and v, while the written text makes p(i)
+inj{Int,Exp}(one())'s element: under that reading the text has no model. Under
+overload-equal-covered-only nothing is stated of p against the injection, every model is one of the
+written text's, and the end is the finals fin. The policy meet-closed-family (registry row
+overload-uncovered-arguments) picks overload-equal, {g, p} being closed under meets. So the strict end
+is open on kk:t407-overload-uncovered, and in default mode the theory has no model. The same no model
+is kk:t836-written-facts-no-denotation's clause (f), as KCore widened it (2026-12-05): written
+sentences make two applications one set, p(i) and inj{Int,Exp}(one()) (the sentence, with one's
+written one-value sentence and the subsort sentence, makes Exp's carrier one element, and p's written
+one-value sentence gives p(i) an element of it), t407's overload-equal makes them share no element
+(the apartness t836 (6f) admits, narrowed as (4a'), on an unsettled entry's point), and a written
+one-value sentence (p's) gives one of them an element. Both routes need the one reading overload-equal
+and no other, so both are of the top rank, and the default end names both entries (t836's naming
+line: an entry whose reading supplies the apartness is named beside t836, in the default end where it
+is unsettled, its reading recorded among the defaults). No other entry
+separates two elements of Exp here: g and p are members (kk:t396's members left out, and named by
+symbol-overload{}(), outside kk:t401-inj-ctor-distinct [ruling.kore] (4)'s scope), the one injection
+into Exp is into it from one sort, and no constructor outside the family is declared at Exp (which is
+why this control is c5021's text, not c4956's: a constructor c of Exp beside a whole-sort sentence
+would be inj{Int,Exp}(one())'s element too, and t401's convention would leave the text no model under
+every reading). In no reading is top(inj{Int,Exp}(one())) the end: under every pick it is either fin
+or no model.
+What kore.k reaches (main at 9daf0b4e40, krust 75ce2b3a34): unsupported(unsupported:eq-off-form). The
+sentence is no equation axiom and no equality kore.k reads, and it applies inj and one, which the
+start's evaluation applies (UNREADEQ), so the ticket stands before any match: a ticket, no value. The
+run does not reach the family's clean test, so this control does not test whether the collector
+(ovlEqRecord) reads a whole-sort side; c5144 writes the sentence at a symbol the run never applies and
+reaches it.
+The count (RECFIX, 2026-12-12; BLINDCMP b118/b119; count-openness rule 1b; BLIND-2: the T400 criterion applies to unowed controls too): under kk:t407-overload-uncovered's overload-equal-covered-only r applies and its step writes fin, which the argument above gives as the end there. fin carries constructor{}() and functional{}() only, and no one-value sentence of fin is written (read through the binding, countopen's oneValueWritten), so fin's at most one element is stated by kk:t400-ctor-functional's one-value or by kk:t397-functional-attribute-alone's functional-axiom and by no other reading: under at-least-one and stated-laws-only together fin may denote two elements v1 and v2, and r's step reaches v1 alone in one model and both in another, so no list gives the finals in every model (the t400 parting test 3(a)), as at the twin native/controls/c4943-ovlfix-unstated-general-least-applies. So t397 and t400 join the strict open set. The [default_end] is nomodel, which rests on no reading of the count, and does not move. the count-openness check reads owed controls only, which is why this control kept the narrower set.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+defaults = { overload-uncovered-arguments = "overload-equal" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

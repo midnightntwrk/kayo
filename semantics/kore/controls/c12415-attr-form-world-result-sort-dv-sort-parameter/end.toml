@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12415-attr-form-world-result-sort-dv-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 review's A2R-01 and its probe
+# wo-dv-sortparam); it has no catalogue entry.
+module = "C12415-ATTR-FORM-WORLD-RESULT-SORT-DV-SORT-PARAMETER"
+argument = '''
+The text is native/controls/c5905-krules2-t207-world-off-sort-none's, with its module renamed and the
+sort R carrying hasDomainValues{SortR{}}(); every other sentence and the start go are the same.
+The attribute. hasDomainValues's declared form is hasDomainValues{}() (kk:t440-hookless-token-dv
+[ruling.kore] (1)); with a sort parameter it is another form, which states nothing (the rulings of
+2026-12-15, B1M extended). The text states c5905's theory, and the end is c5905's, by its argument, as
+native/controls/c12414-attr-form-world-result-sort-dv-payload argues it.
+What this control kills. Mutation attr-form-world-result-sort-absence, as at c12414: the mutant answers
+{c(g(5))}, false by value, and against c5905 (determinacy).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t787-io-world-results"]
+
+[default_end]
+finals = []
+defaults = { hook-at-declared-sort = "hook-carries", io-world-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

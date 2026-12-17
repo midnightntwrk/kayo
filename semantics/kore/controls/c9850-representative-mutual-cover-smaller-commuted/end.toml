@@ -1,0 +1,16 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on mutual
+# cover of 2026-12-14, REP6). c9849's text with the \equals's operands commuted (FLOW.toml, relation
+# commute, same_kind). Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-MUTUAL"
+argument = '''
+The text is c9849's with its one axiom written \equals(c(s(X), Y), c(X, Y)). \equals is symmetric
+(introduction-to-matching-logic.tex:880-885), so the two texts state one theory, and the argument of
+c9849's end holds word for word: the start c(s(a), a) is final in every model (no rewrite axiom,
+kk:t02-step-successors, kk:t06-final-configuration), it denotes c(a, a)'s element, each side covers
+the other, and by the ruling on mutual cover criterion (2) makes c(X, Y), three nodes against four,
+the representative, whichever operand is written first (rule [representative-mutual-cover]). The
+end is {c(a, a)}.
+'''
+
+[[end]]
+finals = ['Lblc{}(Lbla{}(),Lbla{}())']

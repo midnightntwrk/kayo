@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12882-owise-on-implies-top-left (lane VALID2;
+# blind round 3, decls+validate, B3DV-01, probe f08; the rulings PRIO-OFF-FORM and its reading on
+# B3DV-01). c12880-priority-on-implies-top-left's text with the off-form axiom marked owise{}() and
+# go => c(5) unmarked. Kills MUTATIONS priority-off-form-read-on-spine-only. Written by hand; no
+# kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12880-priority-on-implies-top-left's signature and sentences (its end.toml states them),
+with the two rewrite axioms \rewrites(\implies{S}(\top{S}(), go), c(3)) marked owise{}() and
+\rewrites(go, c(5)) with no mark. The start is go.
+The plain meaning. \implies(\top, go) denotes [go] (kk:t745-propositional-connectives-quantifiers),
+so the first axiom states, by its plain meaning, the rewrite of go to c(3).
+The number. owise{}() gives a written rule the number 200 (kk:t02-step-successors (1),
+kk:t04-rule-priority-owise), a convention keyed on t02's written form (FORM-BEFORE-IDEM, amended).
+By the ruling on B3DV-01 the left side is off that form: it reads as go (UNITS, canonImp) and is
+not written so. The axiom is a rewrite with no rank, and no entry orders it after the unmarked rule
+at 50. The ruling PRIO-OFF-FORM names priority and owise alike and answers the text with the ticket
+unsupported:priority-off-form, never a value. Taking the mark gives {c(5)} (main b5b4961a's answer), which
+leaves out c(3).
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

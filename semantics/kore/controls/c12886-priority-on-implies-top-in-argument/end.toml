@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12886-priority-on-implies-top-in-argument (lane
+# VALID2; blind round 3, decls+validate, B3DV-01: the class, not the instance; the rulings
+# PRIO-OFF-FORM and its reading on B3DV-01). An off-form spelling below the side's top, in an
+# application's argument, where no walk of the side's connective spine reaches. Kills MUTATIONS
+# priority-off-form-read-on-spine-only. Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12880-priority-on-implies-top-left's signature and sentences (its end.toml states them),
+with the axiom of priority{}("40") written \rewrites(go, c(\implies{N}(\top{N}(), 3))) and
+go => c(5) at priority{}("45"). The start is go.
+The plain meaning. \implies{N}(\top{N}(), 3) denotes [3] at every valuation
+(kk:t745-propositional-connectives-quantifiers: \implies(P, Q) is \or(\not(P), Q), \not(\top) the
+empty set), so c(\implies(\top, 3)) denotes [c(3)] and the axiom states the rewrite of go to c(3).
+The number. The right side reads as c(3) (UNITS, canonImp, at the argument), and is not written so.
+By the ruling on B3DV-01 a side is in t02's form only where it is written as its read normal form,
+at every node, so the side is off form wherever the law applies (FORM-BEFORE-IDEM, amended). The
+axiom is a rewrite with no rank beside go => c(5) at 45, and the ruling PRIO-OFF-FORM answers the
+text with the ticket unsupported:priority-off-form, never a value. Taking the number gives {c(3)}.
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

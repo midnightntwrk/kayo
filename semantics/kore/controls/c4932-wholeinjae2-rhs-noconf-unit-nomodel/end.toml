@@ -1,0 +1,56 @@
+# The end the native kore.k must give the control c4932-wholeinjae2-rhs-noconf-unit-nomodel
+# (README.md, "Controls"; WHOLEINJ-AE2, form E's attribute guard): the module whose theory is read,
+# the end, and the argument for it from the entries' rulings. Written by hand; it has no catalogue
+# entry. Its end was nomodel until lane OVLLAW re-recorded it from the ruling at the PRE-OVLLAW
+# review (2026-12-14); the directory's name keeps the old end's word.
+module = "C4932-WHOLEINJAE2-RHS-NOCONF-UNIT-NOMODEL"
+argument = '''
+The text (a bare :N is a line of c4932-wholeinjae2-rhs-noconf-unit-nomodel.kore):
+c4930-wholeinjae-rhs-noconf-covered-value's sentences, with one constant more, e of SortT (:8, one
+element by :15), and Q carrying unit{}(e()) (:10). SortV below SortT (:12); v, z, e, Q and L each one
+element at every argument (:13-:17); L's written injectivity (:19) and L apart from z (:20); no
+no-confusion sentence of Q; the overload axiom Q(inj(K0), K1) = L(K0, K1) with
+symbol-overload{}(Q(), L()) (:22); r = L(X, Y) => z (:24). The start is Q(inj(v), e).
+The unit law. Q : SortT, SortT -> SortT carries exactly one unit{}(e()), e of no argument and result
+SortT, so by kk:t100-ctor-unit [ruling.kore] (2) the attribute states the law: Q(X, e) and Q(e, X)
+denote what X denotes, for every X of SortT. Q is a unit cell, a law cell of the family {Q, L}.
+The step. By :22 at K0 = v, K1 = e the start Q(inj(v), e) is L(v, e)'s element, one element by :17, in
+every model. So r applies at the start in every model (kk:t02-step-successors (1), (2)), and the start
+steps to z. z is final: :20 keeps it apart from every L-term, so r's left side does not meet it
+(kk:t06-final-configuration). The finals are {z} in every model of the default theory.
+That theory has a model. With the law at X = inj(v), the start is also inj(v)'s element, so inj(v) and
+L(v, e) are one element in every model. The default pick of the policy meet-closed-family at {Q, L} is
+kk:t407-overload-uncovered's overload-equal, which as written would state L's terms apart from
+inj{SortV{}, SortT{}}(v) at arguments no more specific overload covers. The ruling OVLCLEAN, in
+the scope the PRE-OVLLAW review gave it (2026-12-14), withholds those statements at every member that is a
+law cell or more specific than one: L is more specific than Q, a unit cell, and the unit law reaches L's
+terms through :22. So nothing separates L(v, e) from inj(v). A model: make L(k, e) inj(k)'s element at
+every k of SortV and L's other terms fresh (L stays one element at every argument, one-to-one, inj being
+one-to-one, and apart from z), Q being L's at the covered tuples, X at (X, e) and (e, X), and fresh
+elsewhere. Every written sentence holds, and so does the unit law. The withheld apartness was the only
+source of the no model this control recorded before; that end, and its P3 record, are withdrawn, from the
+ruling.
+The strict end.
+  - Under t407's overload-equal-covered-only nothing separates L's terms from inj's
+    (kk:t401-inj-ctor-distinct's scope leaves out the symbols a symbol-overload{}() attribute names), and
+    the end is {z}, as above.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at
+    covered arguments, and :22 with :17 leaves no model.
+  - So both points move the end, and the strict end is open on both, as at c4930.
+  - z has one element by :14, so no reading of kk:t397-functional-attribute-alone or
+    kk:t400-ctor-functional moves its count.
+What kore.k answers. unsupported:overload-uncovered, a ticket. Matching L(X, Y) against the start asks whether the
+start's element, inj(v)'s by the unit law, is an L-term. Since lane OVLLAW the family's law test (ovlFamLaw)
+fails at Q's unit law, so neither ovlLeaf nor the clean disjunct reads L apart from the injection, and
+ovlInjUnclean answers the ticket. Before OVLLAW kore.k answered the finals {inj(v())}, reading L apart from
+the injection, which the ruling withholds; the end rejects that value. Mutation ovlfam-law-member-only asks
+the law test of L alone; L carries no law, so it reads L apart from the injection as before OVLLAW and
+answers that value again.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['Lblz{}()']
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

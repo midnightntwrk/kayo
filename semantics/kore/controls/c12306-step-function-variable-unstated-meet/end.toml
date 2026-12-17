@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c12306-step-function-variable-unstated-meet (lane
+# THEORY2, owed-miss ledger (20); the ruling of 2026-12-15): c12305-step-function-variable-witness's
+# rule at a start that is no instance of its left side. It tells the reading of a variable under a
+# function symbol from one that takes a failed syntactic match at f for a separation.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "G6B"
+argument = '''
+The text. Sorts S and T; constructors a and b : S with functional{}(), and the apart axiom
+\not(\and(a, b)); f : S -> S with function{}() and functional{}() and no other sentence; st : S -> T
+a constructor, functional and injective; done : T a constructor with functional{}(); a written
+one-value sentence for each of a, b, f(K0), st(K0) and done (no attribute's default is read); the
+apart axiom \not(\and(done, st(Y0))); and the one rewrite axiom st(f(X)) => done, X of S. The start
+is st(b).
+Whether the start meets the left side. At a valuation rho, st(f(X)) holds st(b)'s element exactly
+where f's value at rho(X) is b's element (st is injective). No sentence states f's values. Two models
+of the text, S = {0, 1} with a = 0, b = 1, T = {st(0), st(1), done} pairwise distinct:
+  M1: f(0) = f(1) = 1; at rho(X) = 0 the left side holds the start, so it steps to done
+      (kk:t02-step-successors [ruling.kore] (1), (2)), the right side holding no variable; done is
+      final (no left side meets it: the apart axiom), and the start is not;
+  M2: f(0) = f(1) = 0; no valuation meets the start, no rule applies, and st(b) is final
+      (kk:t06-final-configuration).
+So the meet is a fact the theory does not decide: kind (ii) of kk:t423-unstated-fact-conditional-end
+(6), and (7)'s limit is not met (the start one element, the right side done one element holding no
+variable).
+The end: the conditioned list (t423 (5), (6)(ii); ../SCHEMA.md 2.3, W1 and W2). The left side meets
+the start at some valuation exactly where \exists X. st(f(X)) (the union of its instances, t745 (2))
+meets st(b): done under that predicate, and st(b) final under the cut, where it shares no element
+with \exists X. st(f(X)). In every model the finals are exactly the one whose condition holds there.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lblb{}()), \exists{SortT{}}(X:SortS{}, Lblst{}(Lblf{}(X:SortS{}))))))''',
+  '''\and{SortT{}}(Lblst{}(Lblb{}()), \not{SortT{}}(\exists{SortT{}}(X:SortS{}, Lblst{}(Lblf{}(X:SortS{})))))''',
+]

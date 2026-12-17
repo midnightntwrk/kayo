@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c11602-split-order-three-numbers-ascending (lane
+# SPLITORD, review r17 blind1-step findings R17S-01 and R17S-02; its probe p3-asc, copied whole):
+# three rewrite axioms at one undecided state, of priorities 10, 20 and 30, written in ascending
+# order. Its twin c11603-split-order-three-numbers-descending writes them in descending order and
+# nothing else; a text's theory is its set of sentences and priority an attribute, never a position
+# (2026-12-14, "sentence order is a same-theory relation"), so the two owe one end (FLOW.toml
+# pairs them, same_kind). Before [split-rule-order-free] the descending text split as a full tree
+# and was stopped by the poll bound with no answer (R17S-02) while this one answered. Written by
+# hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S has the symbols go, e, c, h, d(F) and r(F, F), each declared with constructor{}(),
+functional{}() and injective{}() and each with its written one-value axiom; each pair is written
+apart, d and r are written one way, and S's no-junk sentence is written. F has the constants k, m1,
+m2, m3 and m4, declared with no attribute, each with its written one-value axiom and no other
+sentence (m4 is named by no rule). The rewrite axioms: go => d(k) (no priority mark: 50), then
+d(m1) => e at priority {}("10"), d(m2) => c at {}("20") and d(m3) => h at {}("30"). The start is go.
+Counts: every symbol's one-value sentence is written, so each ground term is one element in every
+model under either reading of kk:t400-ctor-functional ([ruling.kore] (1)); the strict end is the end
+below.
+The run (kk:t02-step-successors, kk:t01-rule-applies, kk:t04-rule-priority-owise, the numbers read
+from the attributes). go meets only go => d(k)'s left side, so it steps to d(k), one element. At
+d(k), whether it is d(mi)'s element rests on whether k and mi are one element of F, which no
+sentence states: Pi = \ceil(\and(d(k), d(mi))) is a predicate that holds or fails in each model
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii)), and each holds in some model and fails in
+another. Of the rules that apply, the least number gives the successor: where P1 holds, e (whatever
+P2 and P3); where P1 fails and P2 holds, c; where P1 and P2 fail and P3 holds, h; where all three
+fail, no rule applies and d(k) is final (kk:t06-final-configuration). e, c and h meet no left side
+(each is written apart from go and from the d-terms): final.
+The end, one conditioned list in every model (../SCHEMA.md 2.3, CONDNF): e under P1; c under \not P1
+and P2; h under \not P1, \not P2 and P3; d(k) cut by d(m1), d(m2) and d(m3) (W1). In each model
+exactly one condition holds and its final is the model's one final.
+The spelling. Each split is exhaustive in every model, so every order of the three splits gives a
+list equal in every model ([split-rule-order-free], kore-step.k section 5b); greater numbers first,
+the lesser stay open in every branch and the list is a full tree of eight leaves (p3-desc under a
+raised bound: 8 finals), equal to this one in every model. The list below is the least-number-first
+nesting (a chain of three splits), which kore.k writes in either written order.
+The text has models: F with four elements or more, k and each mi one of them, S the free term
+algebra over S's symbols.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}()))))',
+  '\and{SortS{}}(Lblc{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm2{}()))))',
+  '\and{SortS{}}(Lblh{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm1{}())))), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm2{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm3{}()))))',
+  '\and{SortS{}}(Lbld{}(Lblk{}()), \not{SortS{}}(Lbld{}(Lblm1{}())), \not{SortS{}}(Lbld{}(Lblm2{}())), \not{SortS{}}(Lbld{}(Lblm3{}())))',
+]

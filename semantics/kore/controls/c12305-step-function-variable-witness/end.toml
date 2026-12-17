@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12305-step-function-variable-witness (lane THEORY2,
+# owed-miss ledger (20), its third shape, probe g6-var; the ruling of 2026-12-15): a rewrite axiom
+# whose left side holds a variable under a function symbol read by its facts, at a start that is an
+# instance of it. It kills MUTATIONS lhs-function-variable-unread.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "G6-VAR"
+argument = '''
+The text. Sorts S and T; a : S a constructor with functional{}(); f : S -> S with function{}() and
+functional{}() and no other sentence; st : S -> T a constructor, functional and injective; done : T a
+constructor with functional{}(); a written one-value sentence \exists Val. Val = P for each of a,
+f(K0), st(K0) and done; the apart axiom \not(\and(done, st(Y0))); and the one rewrite axiom
+st(f(X)) => done, X of S. The start is st(f(a)).
+The values. a, done, and f's and st's values at each argument are one element each (their written
+one-value sentences; no attribute's default is read), so f(a) is one element of S and st(f(a)) one
+element of T. done shares no element with any st-term (the apart axiom holds at every Y0).
+The step at the start (kk:t02-step-successors [ruling.kore] (1), (2)). The successors are the union,
+over the valuations rho at which the left side's set holds the start's element, of the right side's
+set at rho. At rho(X) = the element a denotes, f(X) denotes f(a)'s element
+(introduction-to-matching-logic.tex:704-715), so st(f(X)) denotes the start's element: such a rho
+exists in every model. The right side done holds no variable, so it denotes done's element at every
+rho: the successors are {done} in every model, whatever other valuations also meet the start (f
+need not be one way).
+done. No left side meets it (st(f(X)) is an st-term at every valuation, apart from done), so it is
+final (kk:t06-final-configuration), and the start is not.
+The end is {done} in every model. A model exists: S = {0}, T = {t0, d}, a = f(0) = 0, st(0) = t0,
+done = d, the rewrite relation t0 -> d.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

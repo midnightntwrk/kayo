@@ -1,0 +1,28 @@
+// 03: Structs, enums (unit / tuple / struct variants), and struct update `new S { ..base, f: v }`.
+struct Point {
+    x: U64,
+    y: U64,
+}
+
+enum Shape {
+    Origin,
+    Offset(U64),
+    Moved { pt: Point, dx: U64 },
+}
+
+fn eval_shape(s: Shape) -> U64 {
+    match (s) {
+        Shape::Origin => 0,
+        Shape::Offset(d) => d,
+        Shape::Moved { pt, dx } =>
+            let moved = new Point { ..pt, x: pt.x + dx };
+            moved.x + moved.y,
+    }
+}
+
+test adt_and_struct_update {
+    (
+        eval_shape(Shape::Moved { pt: new Point { x: 10, y: 20 }, dx: 5 }),
+        eval_shape(Shape::Offset(36))
+    )
+}

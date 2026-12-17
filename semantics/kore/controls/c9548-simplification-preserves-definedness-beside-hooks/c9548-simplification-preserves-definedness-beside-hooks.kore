@@ -1,0 +1,11 @@
+[]
+module M
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  sort SortS{} []
+  symbol Lblpair{}(SortInt{}, SortInt{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblpair{}(K0:SortInt{}, K1:SortInt{}))) [functional{}()]
+  hooked-symbol Lbl'Unds-LT--LT-'Int'Unds'{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), hook{}("INT.shl"), smt-hook{}("shlInt")]
+  hooked-symbol Lbl'Unds-GT--GT-'Int'Unds'{}(SortInt{}, SortInt{}) : SortInt{} [function{}(), hook{}("INT.shr"), smt-hook{}("shrInt")]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortInt{}, R}(Lbl'Unds-LT--LT-'Int'Unds'{}(VarX:SortInt{}, \dv{SortInt{}}("0")), \and{SortInt{}}(VarX:SortInt{}, \top{SortInt{}}()))) [preserves-definedness{}(), simplification{}("")]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortInt{}, R}(Lbl'Unds-GT--GT-'Int'Unds'{}(VarX:SortInt{}, \dv{SortInt{}}("0")), \and{SortInt{}}(VarX:SortInt{}, \top{SortInt{}}()))) [preserves-definedness{}(), simplification{}(""), smt-lemma{}()]
+endmodule []

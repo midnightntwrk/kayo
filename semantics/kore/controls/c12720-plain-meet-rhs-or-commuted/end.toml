@@ -1,0 +1,28 @@
+# The ends the native kore.k must give the control c12720-plain-meet-rhs-or-commuted (lane THEORY3,
+# review r18 theory3-review, probe e2; the ruling FORM-BEFORE-IDEM, amended). Paired with
+# c12719-plain-meet-rhs-or-bottom in FLOW.toml (relation duplicate, same_kind). Kills MUTATIONS
+# ensures-plain-meet-as-ensures. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C12719-PLAIN-MEET-RHS"
+argument = '''
+The text: c12719-plain-meet-rhs-or-bottom's, with r3's right side written
+\or(\and(b(X), E), \and(E, b(X))) in place of \or(\and(b(X), E), \bottom),
+E = \equals{B, S}(gt(X, 0), true). \and is commutative and \or idempotent with \bottom its unit
+(kk:t745-propositional-connectives-quantifiers (2), (3)(a)), so both right sides denote
+[b(X)] ∩ [E] at every valuation and the two texts state one theory. Neither right side is t05's
+written form (its top is an \or), so by FORM-BEFORE-IDEM, amended, r3 has no ensures in either, and
+c12719's argument applies word for word: go steps to a(1) and a(0); a(1) to b(1), final; at a(0)
+r3's right side is empty, so under applied-blocks (the decided default) r3 applies, blocks r4 and
+leaves a(0) dead, the finals {b(1)}; under undefined-rhs-does-not-block r3 does not apply there
+(R° is the whole right side, empty), r4 gives c(0), final, and the finals are {b(1), c(0)}.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ['Lblb{}(\dv{SortN{}}("1"))', 'Lblc{}(\dv{SortN{}}("0"))']
+
+[default_end]
+finals = ['Lblb{}(\dv{SortN{}}("1"))']
+defaults = {rule-blocks-with-undefined-result = "applied-blocks"}

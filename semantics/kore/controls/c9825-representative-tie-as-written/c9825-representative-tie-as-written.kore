@@ -1,0 +1,7 @@
+[]
+module REP-TIE
+  sort SortS{} []
+  symbol Lble{}() : SortS{} []
+  symbol Lblm{}() : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lble{}(), Lblm{}()) []
+endmodule []

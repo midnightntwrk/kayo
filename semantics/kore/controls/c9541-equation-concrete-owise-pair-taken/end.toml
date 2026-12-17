@@ -1,0 +1,33 @@
+# The end kore.k must give the control c9541-equation-concrete-owise-pair-taken (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A function defined by an equation carrying concrete{}() and its owise sibling carrying concrete{}() and
+owise{}(), both taken: KEVM's one [concrete, owise] equation (5dd05ea, ETHEREUM-SIMULATION#10354,
+#range's fallback) beside a [concrete] equation of the same head, in kompile's written form (the owise
+equation's premise is the negation of its sibling's, \not(\or(\exists Gen0. (Gen0 <Int 0 = true and X0
+in Gen0), \bottom)), as kompile writes it). Cut from Bytes to Int; Source and Location dropped.
+The text: Int and Bool by their hooks; <Int and -Int by INT.lt and INT.sub; the constructor pair :
+Int x Int -> S with its one-value sentence; absW : Int -> Int declared function, functional and total
+with its one-value sentence; e1, absW(X0) = 0 -Int W where X0 is in W and W <Int 0 = true, carrying
+concrete{}(); e2, absW(X0) = W where X0 is in W and no Gen0 with Gen0 <Int 0 = true is X0, carrying
+concrete{}() and owise{}(). No rewrite axiom. The start is pair(absW(-3), absW(4)), ground.
+The keys. kk:t12-eq-priority-owise [ruling.kore] (settled; the form is the key, ruled 2026-11-25) decides the
+equation case: an axiom \implies{R}(P, \equals{S,R}(f(T1, .., Tn), Q)) with no simplification
+attribute is an equation axiom of f and enters the theory whatever its other attributes (2026-12-14). concrete and symbolic are no attributes t12's form names, so they leave such an axiom an equation of its function. So e1 and e2 are equations of absW as
+written. owise gives e2
+the priority 200 (kk:t12-eq-priority-owise), but e2's own premise already holds exactly where e1's
+fails, so the two equations never apply at one argument and the priority decides nothing here.
+The values (kk:t10-fn-innermost, kk:t11-eq-applies). At -3, e1's premise holds (-3 <Int 0 is true by
+INT.lt) and e2's does not (Gen0 = -3 witnesses the negated disjunct): absW(-3) = 0 -Int -3 = 3. At 4,
+e1's premise fails and e2's holds: absW(4) = 4. Each agrees with absW's one-value sentence, and pair's
+one-value sentence makes pair(3, 4) one element. No rewrite axiom stands at S, so it is final
+(kk:t06-final-configuration). The end: {pair(3, 4)}.
+What this control tells. Dropping either equation for its concrete key leaves absW unnamed at -3 or at
+4 (kk:t14-total-no-equation); reading e2's \not premise as \top makes e2 apply at -3 too, where it
+states absW(-3) = -3 beside e1's 3, against absW's one value.
+'''
+
+[[end]]
+finals = ['Lblpair{}(\dv{SortInt{}}("3"), \dv{SortInt{}}("4"))']

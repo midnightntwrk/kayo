@@ -1,0 +1,40 @@
+# The end kore.k must give the control c9557-rule-map-constant-and-joined-keys (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A library Map left side holding two element patterns, one keyed by a variable joined with the <k> cell
+and one by a constant key, beside a frame: the shape of K's <env> lookups
+(<k> get(X) ... </k> <env> X |-> V 0 |-> W REST </env>; a key joined across cells in a standard Map
+stands in 310 rules of the twelve largest real definitions, a constant key in many more). Written in
+kompile's form; the KItem keys and values are injected Ints.
+The text: Int by its hook; KItem with inj{Int, KItem} and its subsort axiom; Map with hook{}("MAP.Map")
+and the sort keys naming _Map_, _|->_ and .Map; the cells <generatedTop>, <k> (a Cmd) and <env> (a
+Map); the Cmd constructors get : Int -> Cmd and got : KItem x KItem -> Cmd; the one rewrite axiom r:
+<k>(get(X)) beside <env>((inj(X) |-> V) ((inj(0) |-> W) DotVar1)) => <k>(got(V, W)) beside the same
+<env>. The start: <k>(get(3)) beside <env>(0 |-> 100, 3 |-> 7, 4 |-> 9), every key and value injected.
+The map. The start's <env> is the map of its three pairs, keys apart (kk:t36-map-concat,
+kk:t34-collection-values).
+The match. X = 3 by <k> (kk:t17-nonlinear), so the first element pattern needs the key inj(3) and the
+second the key inj(0) (kk:t16-match-inj: an injected Int matches its Int). The two element patterns and
+the frame match the map at each split into a pair of key inj(3), a pair of key inj(0) and the rest
+(kk:t38-collection-patterns): one split, V = inj(7), W = inj(100), DotVar1 the map 4 |-> 9. r applies
+(kk:t02-step-successors), and its one successor is <k>(got(inj(7), inj(100))) beside the unchanged
+<env>. No left side holds got, so it is final (kk:t06-final-configuration). The end: that one final.
+What this control tells. A matcher that read the constant key as a variable also takes the split with
+4 |-> 9 for W; one that dropped the join with <k> also takes 0 or 4 for X.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): the cells and the
+Cmd constructor the rule writes carry constructor{}(), functional{}() and injective{}() and no written
+one-value sentence, and each of kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's
+functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes the successor one
+element, while with all three absent it may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others
+absent: the strict end is open on the three, and the final above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals =['''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lblgot{}(inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("7")), inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("100")))), Lbl'-LT-'env'-GT-'{}(Lbl'Unds'Map'Unds'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("0")), inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("100"))), Lbl'Unds'Map'Unds'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("3")), inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("7"))), Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("4")), inj{SortInt{}, SortKItem{}}(\dv{SortInt{}}("9")))))))''']

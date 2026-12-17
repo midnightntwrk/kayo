@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12880-priority-on-implies-top-left (lane VALID2;
+# blind round 3, decls+validate, B3DV-01, probe f01; the rulings PRIO-OFF-FORM and its reading on
+# B3DV-01: "in t02's form" means the written side equals its read normal form, up to t02's own
+# \and(P, \top) unit). Kills MUTATIONS priority-off-form-read-on-spine-only. Written by hand; no
+# kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. Sorts S and N (N hooked INT.Int), constructors go and c(N), each functional and injective,
+with the one-value, no-confusion and no-junk sentences of S written out. Two rewrite axioms: the one
+of priority{}("40") written \rewrites(\implies{S}(\top{S}(), go), c(3)), and go => c(5) at
+priority{}("45"). The start is go.
+The plain meaning. \implies(P, Q) is \or(\not(P), Q) and \not(\top) the empty set
+(kk:t745-propositional-connectives-quantifiers; introduction-to-matching-logic.tex:679-684), so
+\implies(\top, go) denotes [go] at every valuation, and the first axiom states, by its plain
+meaning, the rewrite of go to c(3).
+The number. t409's priority is a convention keyed on t02's written form (kk:t02-step-successors (1),
+"its left side as written"; the ruling FORM-BEFORE-IDEM, amended). By the ruling on B3DV-01 a side
+is in that form only where it is written as its read normal form, up to t02's own \and(P, \top)
+unit. This left side is read as go (UNITS, canonImp), and \implies(\top, go) is not go, so the side
+is off form and the mark states no rule's number. The axiom is a rewrite of go with no rank, and no
+entry orders it against go => c(5) at 45. The ruling PRIO-OFF-FORM answers the text as a whole
+with the ticket unsupported:priority-off-form, never a value. Taking the number gives {c(3)} (main b5b4961a's
+answer), which leaves out c(5): false in the model where the unranked rewrite is read beside the
+rule at 45 (probe f01's countermodel).
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

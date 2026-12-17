@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12412-attr-form-domain-values-token-payload
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, D2-02; the ruling of 2026-12-15: the ATTRFORM review's
+# probe tok-payload); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12412-attr-form-domain-values-token-payload.kore) is
+native/controls/c12411-attr-form-domain-values-token-twin's with the sort Tok (:3) carrying
+hasDomainValues{}("x"); every other sentence and the start top(\dv{SortTok{}}("b")) are the same.
+The attribute. hasDomainValues's declared form is hasDomainValues{}() (kk:t440-hookless-token-dv
+[ruling.kore] (1), the form the KORE generator writes). hasDomainValues{}("x") is that head in another
+form, which states nothing (the rulings of 2026-12-15, B1M extended): Tok has no hook and no
+hasDomainValues{}(), and the text states c12411's theory. The end is c12411's, by its argument.
+What this control kills. Mutation attr-form-domain-values-by-name (hasDomainValues read by name, as
+before ATTR2): Tok is read as a token sort and kore.k at main 43779092 answered a finals value here
+where c12411 answers its ticket: against c12411 (determinacy). While c12411's value is owed, kore.k
+answers unsupported:unstated-fact here as there, waived as at c12411.
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain", "kk:t396-ctor-attribute-alone", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), \not{SortTop{}}(top{}(\dv{SortTok{}}("a"))))', '\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), top{}(\dv{SortTok{}}("a")))))']
+defaults = { dv-outside-domain = "no-sentence", constructor-attribute-meaning = "constructors-unless-equated", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

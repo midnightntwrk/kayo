@@ -1,0 +1,16 @@
+[]
+module C10533-HELD-APP-START-COMM-SWAP
+  // SortK{}: a result sort kk:t400-ctor-functional's test leaves out, so no symbol below is selected
+  sort SortK{} []
+  symbol Lbla{}() : SortK{} []
+  symbol Lblb{}() : SortK{} []
+  // F carries comm{}() alone: the law F(K1, K2) = F(K2, K1) is a sentence of the theory
+  symbol LblF{}(SortK{}, SortK{}) : SortK{} [comm{}()]
+  // a and b denote exactly one element each
+  axiom{R} \exists{R} (Val:SortK{}, \equals{SortK{}, R} (Val:SortK{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortK{}, \equals{SortK{}, R} (Val:SortK{}, Lblb{}())) []
+  // no element is both a and b
+  axiom{} \not{SortK{}} (\and{SortK{}} (Lbla{}(), Lblb{}())) []
+  // F(a, b) steps to F(b, a)
+  axiom{} \rewrites{SortK{}} (LblF{}(Lbla{}(), Lblb{}()), LblF{}(Lblb{}(), Lbla{}())) []
+endmodule []

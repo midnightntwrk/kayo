@@ -1,0 +1,965 @@
+// Operational semantics core helpers for self-hosted `kayo-lang`:
+// integer width arithmetic (checked/wrapping/saturating + total `/` & `%`),
+// value coercion, pattern matching (non-linear, or, `@`, list, struct, `bits!`),
+// `mapping` codecs, and `grammar` expression parser + highlighter.
+
+import ast::{KProgram};
+import helpers::{format_val};
+
+// --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Total Div/Rem ---
+
+fn width_from_type(ty: KType) -> KWidth {
+    match ty {
+        KType::U8 => KWidth::U8,
+        KType::U16 => KWidth::U16,
+        KType::U32 => KWidth::U32,
+        KType::U64 => KWidth::U64,
+        KType::I64 => KWidth::I64,
+        KType::U256 => KWidth::U256,
+        _ => KWidth::Int,
+    }
+}
+
+fn width_min(w: KWidth) -> Int {
+    match w {
+        KWidth::I64 => 0 - 9223372036854775807 - 1,
+        KWidth::Int => 0 - 9223372036854775807 - 1,
+        _ => 0,
+    }
+}
+
+fn width_max(w: KWidth) -> Int {
+    match w {
+        KWidth::U8 => 255,
+        KWidth::U16 => 65535,
+        KWidth::U32 => 4294967295,
+        KWidth::U64 => 18446744073709551615,
+        KWidth::I64 => 9223372036854775807,
+        _ => 18446744073709551615,
+    }
+}
+
+fn width_mod(w: KWidth) -> Int {
+    match w {
+        KWidth::U8 => 256,
+        KWidth::U16 => 65536,
+        KWidth::U32 => 4294967296,
+        KWidth::U64 => 18446744073709551616,
+        KWidth::I64 => 18446744073709551616,
+        _ => 0,
+    }
+}
+
+fn mask_width(w: KWidth, n: Int) -> Int {
+    match w {
+        KWidth::Int => n,
+        KWidth::I64 => {
+            let m = 18446744073709551616;
+            let r = ((n % m) + m) % m;
+            if r > 9223372036854775807 { r - m } else { r }
+        },
+        _ => {
+            let m = width_mod(w);
+            if m == 0 { n } else { ((n % m) + m) % m }
+        },
+    }
+}
+
+fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
+    match w {
+        KWidth::Int => Result::Ok(KVal::Int(KWidth::Int, n)),
+        KWidth::I64 => {
+            let mn = width_min(KWidth::I64);
+            let mx = width_max(KWidth::I64);
+            if n < mn { Result::Err("int-underflow") }
+            else if n > mx { Result::Err("int-overflow") }
+            else { Result::Ok(KVal::Int(KWidth::I64, n)) }
+        },
+        _ => {
+            if n < 0 { Result::Err("int-underflow") }
+            else if n > width_max(w) { Result::Err("int-overflow") }
+            else { Result::Ok(KVal::Int(w, n)) }
+        },
+    }
+}
+
+fn saturating_int(w: KWidth, n: Int) -> KVal {
+    match w {
+        KWidth::Int => KVal::Int(KWidth::Int, n),
+        _ => {
+            let mn = width_min(w);
+            let mx = width_max(w);
+            let clamped = if n < mn { mn } else if n > mx { mx } else { n };
+            KVal::Int(w, clamped)
+        },
+    }
+}
+
+fn total_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+    if b == 0 {
+        Result::Ok(KVal::Int(w, 0))
+    } else {
+        checked_int(w, a / b)
+    }
+}
+
+fn total_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+    if b == 0 {
+        Result::Ok(KVal::Int(w, mask_width(w, a)))
+    } else {
+        checked_int(w, a % b)
+    }
+}
+
+fn pow2_int(k: Int) -> Int {
+    if k <= 0 { 1 } else { 2 * pow2_int(k - 1) }
+}
+
+fn merge_widths(a: KWidth, b: KWidth) -> KWidth {
+    match (a, b) {
+        (KWidth::Int, x) => x,
+        (x, _) => x,
+    }
+}
+
+fn coerce_val_type(ty: KType, v: KVal) -> KVal {
+    match (ty, v) {
+        (KType::U8, KVal::Int(_, n)) => KVal::Int(KWidth::U8, mask_width(KWidth::U8, n)),
+        (KType::U16, KVal::Int(_, n)) => KVal::Int(KWidth::U16, mask_width(KWidth::U16, n)),
+        (KType::U32, KVal::Int(_, n)) => KVal::Int(KWidth::U32, mask_width(KWidth::U32, n)),
+        (KType::U64, KVal::Int(_, n)) => KVal::Int(KWidth::U64, mask_width(KWidth::U64, n)),
+        (KType::I64, KVal::Int(_, n)) => KVal::Int(KWidth::I64, mask_width(KWidth::I64, n)),
+        (KType::U256, KVal::Int(_, n)) => KVal::U256Val(U256::from_int(n)),
+        (KType::Int, KVal::Int(_, n)) => KVal::Int(KWidth::Int, n),
+        (KType::Generic("Option", ts), KVal::SomeVal(inner)) => match type_list_vec(ts) {
+            [it] => KVal::SomeVal(coerce_val_type(it, inner)),
+            _ => KVal::SomeVal(inner),
+        },
+        (KType::Generic("Result", ts), KVal::OkVal(inner)) => match type_list_vec(ts) {
+            [ok_t, _] => KVal::OkVal(coerce_val_type(ok_t, inner)),
+            _ => KVal::OkVal(inner),
+        },
+        (KType::Generic("List", ts), KVal::List(xs)) => match type_list_vec(ts) {
+            [et] => KVal::List(xs |> List::map(|x| coerce_val_type(et, x))),
+            _ => KVal::List(xs),
+        },
+        (KType::Tuple(t1, trest), KVal::Tuple(a, b)) => match type_list_vec(trest) {
+            [t2] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(t2, b)),
+            [t2, more @ ..] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(KType::Tuple(t2, vec_to_type_list(more)), b)),
+            _ => KVal::Tuple(a, b),
+        },
+        (_, other) => other,
+    }
+}
+
+fn vec_to_type_list(ts: List<KType>) -> KTypeList {
+    match ts {
+        [] => KTypeList::Nil,
+        [t] => KTypeList::Single(t),
+        [t, rest @ ..] => KTypeList::Cons(t, vec_to_type_list(rest)),
+    }
+}
+
+fn val_to_int(v: KVal) -> Option<Int> {
+    match v {
+        KVal::Int(_, n) => Option::Some(n),
+        KVal::U256Val(u) => Option::Some(U256::to_int(u)),
+        _ => Option::None,
+    }
+}
+
+fn val_to_u256(v: KVal) -> Option<U256> {
+    match v {
+        KVal::U256Val(u) => Option::Some(u),
+        KVal::Int(_, n) => Option::Some(U256::from_int(n)),
+        _ => Option::None,
+    }
+}
+
+fn vals_eq(a: KVal, b: KVal) -> Bool {
+    match (a, b) {
+        (KVal::Unit, KVal::Unit) => true,
+        (KVal::Bool(x), KVal::Bool(y)) => x == y,
+        (KVal::Int(_, x), KVal::Int(_, y)) => x == y,
+        (KVal::U256Val(x), KVal::U256Val(y)) => x == y,
+        (KVal::U256Val(x), KVal::Int(_, y)) => x == U256::from_int(y),
+        (KVal::Int(_, x), KVal::U256Val(y)) => U256::from_int(x) == y,
+        (KVal::Str(x), KVal::Str(y)) => x == y,
+        (KVal::Bytes(x), KVal::Bytes(y)) => x == y,
+        (KVal::NoneVal, KVal::NoneVal) => true,
+        (KVal::SomeVal(x), KVal::SomeVal(y)) => vals_eq(x, y),
+        (KVal::OkVal(x), KVal::OkVal(y)) => vals_eq(x, y),
+        (KVal::ErrVal(x), KVal::ErrVal(y)) => vals_eq(x, y),
+        (KVal::Tuple(a1, a2), KVal::Tuple(b1, b2)) => vals_eq(a1, b1) && vals_eq(a2, b2),
+        (KVal::List(xs), KVal::List(ys)) => val_lists_eq(xs, ys),
+        (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
+        (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && val_field_maps_eq(Map::entries(f1), f2),
+        (KVal::Struct(s1, f1), KVal::Struct(s2, f2)) => s1 == s2 && val_field_maps_eq(Map::entries(f1), f2),
+        (x, y) => format_val(x) == format_val(y),
+    }
+}
+
+fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
+    match (xs, ys) {
+        ([], []) => true,
+        ([a, ra @ ..], [b, rb @ ..]) => vals_eq(a, b) && val_lists_eq(ra, rb),
+        _ => false,
+    }
+}
+
+fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bool {
+    match es {
+        [] => true,
+        [(k, v), rest @ ..] => match Map::get(other, k) {
+            Option::Some(ov) => vals_eq(v, ov) && val_field_maps_eq(rest, other),
+            Option::None => false,
+        },
+    }
+}
+
+// --- Pattern Matching (non-linear, or, `@`, tuple, multi-head list, struct, ctor, `bits!`) ---
+
+fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match pat {
+        KPat::Wild => Option::Some(env),
+        KPat::Var(x) => match Map::get(env, x) {
+            Option::Some(existing) => if vals_eq(existing, val) { Option::Some(env) } else { Option::None },
+            Option::None => Option::Some(Map::insert(env, x, val)),
+        },
+        KPat::At(x, inner) => {
+            let e1 = match Map::get(env, x) {
+                Option::Some(existing) => if vals_eq(existing, val) { Option::Some(env) } else { Option::None },
+                Option::None => Option::Some(Map::insert(env, x, val)),
+            }?;
+            match_pat(inner, val, e1)
+        },
+        KPat::Or(l, r) => match match_pat(l, val, env) {
+            Option::Some(e1) => Option::Some(e1),
+            Option::None => match_pat(r, val, env),
+        },
+        KPat::Unit => match val { KVal::Unit => Option::Some(env), _ => Option::None },
+        KPat::BoolTrue => match val { KVal::Bool(true) => Option::Some(env), _ => Option::None },
+        KPat::BoolFalse => match val { KVal::Bool(false) => Option::Some(env), _ => Option::None },
+        KPat::IntLit(n) => match val_to_int(val) {
+            Option::Some(v) => if v == n { Option::Some(env) } else { Option::None },
+            Option::None => Option::None,
+        },
+        KPat::HexLit(h) => match (U256::from_hex(h), val_to_u256(val)) {
+            (Option::Some(a), Option::Some(b)) => if a == b { Option::Some(env) } else { Option::None },
+            _ => Option::None,
+        },
+        KPat::StrLit(s) => match val {
+            KVal::Str(vs) => if vs == Str::unescape_lit(s) { Option::Some(env) } else { Option::None },
+            _ => Option::None,
+        },
+        KPat::Tuple(p1, rest) => match_tuple_pat(List::concat([p1], pat_list_vec(rest)), val, env),
+        KPat::List(es) => match val {
+            KVal::List(vs) => match_list_pat_elems(list_pat_elem_list_vec(es), vs, env),
+            _ => Option::None,
+        },
+        KPat::CtorUnit(en, vn) => match (en, vn, val) {
+            ("Option", "None", KVal::NoneVal) => Option::Some(env),
+            (e1, v1, KVal::Ctor(e2, v2, args)) =>
+                if e1 == e2 && v1 == v2 && List::len(args) == 0 { Option::Some(env) } else { Option::None },
+            _ => Option::None,
+        },
+        KPat::CtorTuple(en, vn, ps_l) => {
+            let ps = pat_list_vec(ps_l);
+            match (en, vn, ps, val) {
+                ("Option", "Some", [p0], KVal::SomeVal(inner)) => match_pat(p0, inner, env),
+                ("Result", "Ok", [p0], KVal::OkVal(inner)) => match_pat(p0, inner, env),
+                ("Result", "Err", [p0], KVal::ErrVal(inner)) => match_pat(p0, inner, env),
+                (e1, v1, _, KVal::Ctor(e2, v2, args)) =>
+                    if e1 == e2 && v1 == v2 { match_pat_list(ps, args, env) } else { Option::None },
+                _ => Option::None,
+            }
+        },
+        KPat::CtorStruct(en, vn, fps) => match val {
+            KVal::CtorStruct(e2, v2, fs) => {
+                if en == e2 && vn == v2 {
+                    let (fp_vec, _) = field_pat_list_unpack(fps);
+                    match_field_pats(fp_vec, fs, env)
+                } else {
+                    Option::None
+                }
+            },
+            _ => Option::None,
+        },
+        KPat::Struct(sn, fps) => match val {
+            KVal::Struct(s2, fs) => {
+                if sn == s2 {
+                    let (fp_vec, _) = field_pat_list_unpack(fps);
+                    match_field_pats(fp_vec, fs, env)
+                } else {
+                    Option::None
+                }
+            },
+            _ => Option::None,
+        },
+        KPat::AnonStruct(fps) => match val {
+            KVal::Struct(_, fs) => {
+                let (fp_vec, _) = field_pat_list_unpack(fps);
+                match_field_pats(fp_vec, fs, env)
+            },
+            _ => Option::None,
+        },
+        KPat::Bits(bs_l) => match val {
+            KVal::Int(w, raw) => {
+                let bs = bit_field_list_vec(bs_l);
+                let total_w = sum_bit_widths(bs);
+                match_bit_fields(bs, total_w, mask_width(w, raw), w, env)
+            },
+            _ => Option::None,
+        },
+    }
+}
+
+fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match ps {
+        [p] => match_pat(p, val, env),
+        [p, rest @ ..] => match val {
+            KVal::Tuple(a, b) => {
+                let e1 = match_pat(p, a, env)?;
+                match_tuple_pat(rest, b, e1)
+            },
+            _ => Option::None,
+        },
+        [] => Option::None,
+    }
+}
+
+fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match (ps, vs) {
+        ([], []) => Option::Some(env),
+        ([p, pr @ ..], [v, vr @ ..]) => {
+            let e1 = match_pat(p, v, env)?;
+            match_pat_list(pr, vr, e1)
+        },
+        _ => Option::None,
+    }
+}
+
+fn match_list_pat_elems(es: List<KListPatElem>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match es {
+        [] => if List::len(vs) == 0 { Option::Some(env) } else { Option::None },
+        [KListPatElem::RestWild] => Option::Some(env),
+        [KListPatElem::RestBind(x)] => match_pat(KPat::Var(x), KVal::List(vs), env),
+        [KListPatElem::Elem(p), rest @ ..] => match vs {
+            [v, vrest @ ..] => {
+                let e1 = match_pat(p, v, env)?;
+                match_list_pat_elems(rest, vrest, e1)
+            },
+            [] => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn match_field_pats(fps: List<KFieldPat>, fs: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match fps {
+        [] => Option::Some(env),
+        [fp, rest @ ..] => {
+            let e1 = match fp {
+                KFieldPat::Shorthand(n) => {
+                    let fv = Map::get(fs, n)?;
+                    match_pat(KPat::Var(n), fv, env)?
+                },
+                KFieldPat::Field(n, p) => {
+                    let fv = Map::get(fs, n)?;
+                    match_pat(p, fv, env)?
+                },
+            };
+            match_field_pats(rest, fs, e1)
+        },
+    }
+}
+
+fn sum_bit_widths(bs: List<KBitField>) -> Int {
+    match bs {
+        [] => 0,
+        [KBitField::Lit(_, w), rest @ ..] => w + sum_bit_widths(rest),
+        [KBitField::HexLit(_, w), rest @ ..] => w + sum_bit_widths(rest),
+        [KBitField::Var(_, w), rest @ ..] => w + sum_bit_widths(rest),
+    }
+}
+
+fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match bs {
+        [] => Option::Some(env),
+        [b, rest @ ..] => match b {
+            KBitField::Lit(lit, bw) => {
+                let extracted = (raw / pow2_int(rem - bw)) % pow2_int(bw);
+                if extracted != lit { Option::None } else { match_bit_fields(rest, rem - bw, raw, w, env) }
+            },
+            KBitField::HexLit(h, bw) => match U256::from_hex(h) {
+                Option::Some(u) => {
+                    let extracted = (raw / pow2_int(rem - bw)) % pow2_int(bw);
+                    if extracted != U256::to_int(u) { Option::None } else { match_bit_fields(rest, rem - bw, raw, w, env) }
+                },
+                Option::None => Option::None,
+            },
+            KBitField::Var(x, bw) => {
+                let extracted = (raw / pow2_int(rem - bw)) % pow2_int(bw);
+                let e1 = match_pat(KPat::Var(x), KVal::Int(w, extracted), env)?;
+                match_bit_fields(rest, rem - bw, raw, w, e1)
+            },
+        },
+    }
+}
+
+// --- Mapping Codec Reconstruction & Execution (`*_decode`, `*_encode`) ---
+
+fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {
+    match pat {
+        KPat::Var(x) => Map::get(env, x),
+        KPat::IntLit(n) => Option::Some(KVal::Int(w, n)),
+        KPat::BoolTrue => Option::Some(KVal::Bool(true)),
+        KPat::BoolFalse => Option::Some(KVal::Bool(false)),
+        KPat::StrLit(s) => Option::Some(KVal::Str(Str::unescape_lit(s))),
+        KPat::Unit => Option::Some(KVal::Unit),
+        KPat::CtorUnit(en, vn) => Option::Some(KVal::Ctor(en, vn, [])),
+        KPat::CtorTuple(en, vn, ps_l) => {
+            let args = instantiate_pat_list(pat_list_vec(ps_l), env, w)?;
+            Option::Some(KVal::Ctor(en, vn, args))
+        },
+        KPat::CtorStruct(en, vn, fps) => {
+            let (fp_vec, _) = field_pat_list_unpack(fps);
+            let fm = instantiate_field_pats(fp_vec, env, w, Map::empty())?;
+            Option::Some(KVal::CtorStruct(en, vn, fm))
+        },
+        KPat::Bits(bs_l) => {
+            let bs = bit_field_list_vec(bs_l);
+            let packed = pack_bit_fields(bs, env, 0)?;
+            Option::Some(KVal::Int(w, packed))
+        },
+        _ => Option::None,
+    }
+}
+
+fn instantiate_pat_list(ps: List<KPat>, env: Map<Str, KVal>, w: KWidth) -> Option<List<KVal>> {
+    match ps {
+        [] => Option::Some([]),
+        [p, rest @ ..] => {
+            let v = instantiate_pat(p, env, w)?;
+            let vr = instantiate_pat_list(rest, env, w)?;
+            Option::Some(List::concat([v], vr))
+        },
+    }
+}
+
+fn instantiate_field_pats(fps: List<KFieldPat>, env: Map<Str, KVal>, w: KWidth, acc: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    match fps {
+        [] => Option::Some(acc),
+        [fp, rest @ ..] => match fp {
+            KFieldPat::Shorthand(n) => {
+                let v = Map::get(env, n)?;
+                instantiate_field_pats(rest, env, w, Map::insert(acc, n, v))
+            },
+            KFieldPat::Field(n, p) => {
+                let v = instantiate_pat(p, env, w)?;
+                instantiate_field_pats(rest, env, w, Map::insert(acc, n, v))
+            },
+        },
+    }
+}
+
+fn pack_bit_fields(bs: List<KBitField>, env: Map<Str, KVal>, acc: Int) -> Option<Int> {
+    match bs {
+        [] => Option::Some(acc),
+        [b, rest @ ..] => match b {
+            KBitField::Lit(v, bw) => pack_bit_fields(rest, env, (acc * pow2_int(bw)) + (v % pow2_int(bw))),
+            KBitField::HexLit(h, bw) => match U256::from_hex(h) {
+                Option::Some(u) => pack_bit_fields(rest, env, (acc * pow2_int(bw)) + (U256::to_int(u) % pow2_int(bw))),
+                Option::None => Option::None,
+            },
+            KBitField::Var(x, bw) => {
+                let v = Map::get(env, x)?;
+                let n = val_to_int(v)?;
+                pack_bit_fields(rest, env, (acc * pow2_int(bw)) + (n % pow2_int(bw)))
+            },
+        },
+    }
+}
+
+fn eval_mapping_decode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
+    match arms {
+        [] => KVal::NoneVal,
+        [KMappingArm::Arm(lhs, rhs), rest @ ..] => match match_pat(lhs, input, Map::empty()) {
+            Option::Some(b) => match instantiate_pat(rhs, b, w) {
+                Option::Some(v) => KVal::SomeVal(v),
+                Option::None => eval_mapping_decode(rest, input, w),
+            },
+            Option::None => eval_mapping_decode(rest, input, w),
+        },
+    }
+}
+
+fn eval_mapping_encode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
+    match arms {
+        [] => KVal::NoneVal,
+        [KMappingArm::Arm(lhs, rhs), rest @ ..] => match match_pat(rhs, input, Map::empty()) {
+            Option::Some(b) => match instantiate_pat(lhs, b, w) {
+                Option::Some(v) => v,
+                Option::None => eval_mapping_encode(rest, input, w),
+            },
+            Option::None => eval_mapping_encode(rest, input, w),
+        },
+    }
+}
+
+// --- Inline Object-Language Grammar Interpreter (`*_parse`, `*_highlight`) for Corpus #10 ---
+
+struct ObjTokSpec {
+    name: Str,
+    ty: Option<KType>,
+    pat: Str,
+    scope: Str,
+    is_skip: Bool,
+}
+
+struct ObjGrammarRule {
+    lvl: Int,
+    assoc: Str,
+    syms: List<KGrammarSym>,
+    rhs: KGrammarRhs,
+}
+
+struct ObjGrammar {
+    toks: List<ObjTokSpec>,
+    rls: List<ObjGrammarRule>,
+}
+
+fn attr_highlight_scope(attrs: List<KAttr>, def: Str) -> Str {
+    match attrs {
+        [] => def,
+        [KAttr::Arg("highlight", sc), ..] => sc,
+        [_, rest @ ..] => attr_highlight_scope(rest, def),
+    }
+}
+
+fn attr_is_skip(attrs: List<KAttr>) -> Bool {
+    match attrs {
+        [] => false,
+        [KAttr::Flag("skip"), ..] => true,
+        [_, rest @ ..] => attr_is_skip(rest),
+    }
+}
+
+fn default_tok_scope(ty: Option<KType>, pat: Str, is_skip: Bool) -> Str {
+    if is_skip {
+        "whitespace"
+    } else if Str::starts_with(pat, "0x") {
+        "number"
+    } else {
+        match ty {
+            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64) => "number",
+            Option::Some(KType::Str) => "ident",
+            _ => "token",
+        }
+    }
+}
+
+fn token_decl_to_obj(td: KTokenDecl) -> ObjTokSpec {
+    match td {
+        KTokenDecl::Token(attrs, name, ty, raw_pat) => {
+            let pat = Str::unescape_lit(raw_pat);
+            let skip = attr_is_skip(attrs);
+            let def = default_tok_scope(ty, pat, skip);
+            let sc = attr_highlight_scope(attrs, def);
+            new ObjTokSpec { name: name, ty: ty, pat: pat, scope: sc, is_skip: skip }
+        },
+    }
+}
+
+fn build_prec_map(lvls: List<KPrecLevel>, next_lvl: Int, acc: Map<Str, (Int, Str)>) -> Map<Str, (Int, Str)> {
+    match lvls {
+        [] => acc,
+        [lvl, rest @ ..] => {
+            let (assoc, cs) = match lvl {
+                KPrecLevel::Left(l) => ("left", qual_ctor_list_vec(l)),
+                KPrecLevel::Right(l) => ("right", qual_ctor_list_vec(l)),
+                KPrecLevel::NonAssoc(l) => ("non_assoc", qual_ctor_list_vec(l)),
+                KPrecLevel::Default(l) => ("right", qual_ctor_list_vec(l)),
+            };
+            let acc2 = insert_prec_ctors(cs, next_lvl, assoc, acc);
+            build_prec_map(rest, next_lvl + 1, acc2)
+        },
+    }
+}
+
+fn insert_prec_ctors(cs: List<KQualCtor>, lvl: Int, assoc: Str, acc: Map<Str, (Int, Str)>) -> Map<Str, (Int, Str)> {
+    match cs {
+        [] => acc,
+        [KQualCtor::Ctor(en, vn), rest @ ..] =>
+            insert_prec_ctors(rest, lvl, assoc, Map::insert(acc, en ++ "::" ++ vn, (lvl, assoc))),
+    }
+}
+
+fn extract_obj_grammar_items(
+    ds: List<KGrammarItemDecl>,
+    tok_groups: Map<Str, List<ObjTokSpec>>,
+    toks: List<ObjTokSpec>,
+    raw_rls: List<(List<KGrammarSym>, KGrammarRhs)>,
+    pmap: Map<Str, (Int, Str)>,
+) -> (List<ObjTokSpec>, List<(List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
+    match ds {
+        [] => (toks, raw_rls, pmap),
+        [d, rest @ ..] => match d {
+            KGrammarItemDecl::SpreadTokens(g) => {
+                let extra = Map::get_or(tok_groups, g, []);
+                extract_obj_grammar_items(rest, tok_groups, List::concat(toks, extra), raw_rls, pmap)
+            },
+            KGrammarItemDecl::InlineToken(attrs, n, ty, pat) => {
+                let ts = token_decl_to_obj(KTokenDecl::Token(attrs, n, ty, pat));
+                extract_obj_grammar_items(rest, tok_groups, List::push(toks, ts), raw_rls, pmap)
+            },
+            KGrammarItemDecl::Precedence(lvls) => {
+                let pm2 = build_prec_map(lvls, 1, pmap);
+                extract_obj_grammar_items(rest, tok_groups, toks, raw_rls, pm2)
+            },
+            KGrammarItemDecl::RuleLead(s, more, rhs) =>
+                extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([s], more), rhs)), pmap),
+            KGrammarItemDecl::IdentRule(id, tail) => match tail {
+                KGrammarIdentTail::TokCapRule(v, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TokCap(id, v)], more), rhs)), pmap),
+                KGrammarIdentTail::NonTermRule(more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::NonTerm(id)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedOneRule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedOne(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedOptRule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedOpt(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedMany0Rule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedMany0(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedComma0Rule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedComma0(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedComma1Rule(nt, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedComma1(id, nt)], more), rhs)), pmap),
+                KGrammarIdentTail::NonTermBlock(_, sub) => {
+                    let (t2, r2, p2) = extract_obj_grammar_items(sub, tok_groups, toks, raw_rls, pmap);
+                    extract_obj_grammar_items(rest, tok_groups, t2, r2, p2)
+                },
+            },
+            _ => extract_obj_grammar_items(rest, tok_groups, toks, raw_rls, pmap),
+        },
+    }
+}
+
+fn insert_obj_rule_desc(xs: List<ObjGrammarRule>, r: ObjGrammarRule) -> List<ObjGrammarRule> {
+    match xs {
+        [] => [r],
+        [h, t @ ..] => if r.lvl > h.lvl {
+            List::concat([r, h], t)
+        } else {
+            List::concat([h], insert_obj_rule_desc(t, r))
+        },
+    }
+}
+
+fn seal_obj_grammar(ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
+    let (toks, raw_rls, pmap) = extract_obj_grammar_items(ds, tok_groups, [], [], Map::empty());
+    let sorted = sort_obj_rules(raw_rls, pmap, []);
+    new ObjGrammar { toks: toks, rls: sorted }
+}
+
+fn sort_obj_rules(raw: List<(List<KGrammarSym>, KGrammarRhs)>, pmap: Map<Str, (Int, Str)>, acc: List<ObjGrammarRule>) -> List<ObjGrammarRule> {
+    match raw {
+        [] => acc,
+        [(syms, rhs), rest @ ..] => {
+            let (lvl, assoc) = match rhs {
+                KGrammarRhs::Ctor(en, vn, _) | KGrammarRhs::UnitCtor(en, vn) =>
+                    Map::get_or(pmap, en ++ "::" ++ vn, (0, "right")),
+                KGrammarRhs::BracketVar(_) => (0, "right"),
+            };
+            let r = new ObjGrammarRule { lvl: lvl, assoc: assoc, syms: syms, rhs: rhs };
+            sort_obj_rules(rest, pmap, insert_obj_rule_desc(acc, r))
+        },
+    }
+}
+
+fn is_ascii_digit_b(b: U8) -> Bool { b >= 48 && b <= 57 }
+fn is_ascii_alpha_b(b: U8) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+fn is_ascii_alnum_b(b: U8) -> Bool { is_ascii_alpha_b(b) || is_ascii_digit_b(b) }
+
+fn parse_dec_str_loop(s: Str, idx: U64, len: U64, acc: Int) -> Option<Int> {
+    if idx >= len {
+        Option::Some(acc)
+    } else {
+        let b = Str::byte_at(s, idx)?;
+        if b == 95 {
+            parse_dec_str_loop(s, idx + 1, len, acc)
+        } else if is_ascii_digit_b(b) {
+            parse_dec_str_loop(s, idx + 1, len, (acc * 10) + U8::to_int(b - 48))
+        } else {
+            Option::None
+        }
+    }
+}
+
+fn parse_dec_str(s: Str) -> Option<Int> {
+    let n = Str::len(s);
+    if n == 0 { Option::None } else { parse_dec_str_loop(s, 0, n, 0) }
+}
+
+fn check_all_ident_chars(s: Str, idx: U64, len: U64) -> Bool {
+    if idx >= len {
+        true
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if is_ascii_alnum_b(b) { check_all_ident_chars(s, idx + 1, len) } else { false },
+            Option::None => false,
+        }
+    }
+}
+
+fn is_ident_str(s: Str) -> Bool {
+    let n = Str::len(s);
+    if n == 0 {
+        false
+    } else {
+        match Str::byte_at(s, 0) {
+            Option::Some(b) => is_ascii_alpha_b(b) && check_all_ident_chars(s, 1, n),
+            Option::None => false,
+        }
+    }
+}
+
+fn obj_grammar_has_lit(rls: List<ObjGrammarRule>, tok: Str) -> Bool {
+    match rls {
+        [] => false,
+        [r, rest @ ..] => if syms_has_lit(r.syms, tok) { true } else { obj_grammar_has_lit(rest, tok) },
+    }
+}
+
+fn syms_has_lit(syms: List<KGrammarSym>, tok: Str) -> Bool {
+    match syms {
+        [] => false,
+        [KGrammarSym::Lit(l), rest @ ..] => if Str::unescape_lit(l) == tok { true } else { syms_has_lit(rest, tok) },
+        [_, rest @ ..] => syms_has_lit(rest, tok),
+    }
+}
+
+fn match_obj_tok_spec(spec: ObjTokSpec, g: ObjGrammar, tok: Str) -> Option<KVal> {
+    if Str::starts_with(spec.pat, "0x") {
+        if Str::starts_with(tok, "0x") {
+            let u = U256::from_hex(tok)?;
+            Option::Some(KVal::Int(KWidth::Int, U256::to_int(u)))
+        } else {
+            Option::None
+        }
+    } else {
+        match spec.ty {
+            Option::Some(KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64) => {
+                let n = parse_dec_str(tok)?;
+                Option::Some(KVal::Int(KWidth::Int, n))
+            },
+            _ => {
+                if is_ident_str(tok) && !obj_grammar_has_lit(g.rls, tok) {
+                    Option::Some(KVal::Str(tok))
+                } else {
+                    Option::None
+                }
+            },
+        }
+    }
+}
+
+fn find_obj_tok_spec(toks: List<ObjTokSpec>, name: Str) -> Option<ObjTokSpec> {
+    match toks {
+        [] => Option::None,
+        [t, rest @ ..] => if t.name == name && !t.is_skip { Option::Some(t) } else { find_obj_tok_spec(rest, name) },
+    }
+}
+
+fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
+    if List::len(toks) == 0 {
+        Option::None
+    } else {
+        obj_parse_by_groups(g, g.rls, toks)
+    }
+}
+
+fn obj_parse_by_groups(g: ObjGrammar, rem: List<ObjGrammarRule>, toks: List<Str>) -> Option<KVal> {
+    match rem {
+        [] => Option::None,
+        [r, ..] => {
+            let lvl = r.lvl;
+            let (grp, after) = split_same_lvl(rem, lvl, []);
+            let infix_ops = collect_infix_ops(grp);
+            let res_infix = if lvl > 0 && List::len(infix_ops) > 0 {
+                obj_try_infix_group(g, infix_ops, toks)
+            } else {
+                Option::None
+            };
+            match res_infix {
+                Option::Some(v) => Option::Some(v),
+                Option::None => match obj_try_rules_in_group(g, grp, toks) {
+                    Option::Some(v) => Option::Some(v),
+                    Option::None => obj_parse_by_groups(g, after, toks),
+                },
+            }
+        },
+    }
+}
+
+fn split_same_lvl(rls: List<ObjGrammarRule>, lvl: Int, acc: List<ObjGrammarRule>) -> (List<ObjGrammarRule>, List<ObjGrammarRule>) {
+    match rls {
+        [] => (acc, []),
+        [h, t @ ..] => if h.lvl == lvl {
+            split_same_lvl(t, lvl, List::push(acc, h))
+        } else {
+            (acc, rls)
+        },
+    }
+}
+
+fn collect_infix_ops(grp: List<ObjGrammarRule>) -> List<(ObjGrammarRule, Str)> {
+    match grp {
+        [] => [],
+        [r, rest @ ..] => match r.syms {
+            [KGrammarSym::NonTerm(_), KGrammarSym::Lit(op), KGrammarSym::NonTerm(_)] =>
+                List::concat([(r, Str::unescape_lit(op))], collect_infix_ops(rest)),
+            _ => collect_infix_ops(rest),
+        },
+    }
+}
+
+fn find_infix_op_rule(ops: List<(ObjGrammarRule, Str)>, tok: Str) -> Option<ObjGrammarRule> {
+    match ops {
+        [] => Option::None,
+        [(r, op), rest @ ..] => if op == tok { Option::Some(r) } else { find_infix_op_rule(rest, tok) },
+    }
+}
+
+fn obj_try_infix_group(g: ObjGrammar, ops: List<(ObjGrammarRule, Str)>, toks: List<Str>) -> Option<KVal> {
+    let n = List::len(toks);
+    if n < 3 {
+        Option::None
+    } else {
+        // Left-assoc: scan from rightmost split index downward so `10 - 3 - 2` splits at the LAST `-`!
+        let split_opt = find_top_level_split_rightmost(toks, ops, 0, n, 0, Option::None);
+        match split_opt {
+            Option::Some((idx, rule_r)) => {
+                let lhs_toks = List::take(toks, idx);
+                let rhs_toks = List::drop(toks, idx + 1);
+                let lv = obj_parse_tokens(g, lhs_toks)?;
+                let rv = obj_parse_tokens(g, rhs_toks)?;
+                match rule_r.rhs {
+                    KGrammarRhs::Ctor(en, vn, _) => Option::Some(KVal::Ctor(en, vn, [lv, rv])),
+                    _ => Option::None,
+                }
+            },
+            Option::None => Option::None,
+        }
+    }
+}
+
+fn find_top_level_split_rightmost(
+    toks: List<Str>,
+    ops: List<(ObjGrammarRule, Str)>,
+    idx: U64,
+    len: U64,
+    depth: Int,
+    best: Option<(U64, ObjGrammarRule)>,
+) -> Option<(U64, ObjGrammarRule)> {
+    if idx >= len {
+        best
+    } else {
+        let tok = List::get_or(toks, idx, "");
+        let d2 = if tok == "(" { depth + 1 } else if tok == ")" { depth - 1 } else { depth };
+        let best2 = if depth == 0 && idx > 0 && idx + 1 < len {
+            match find_infix_op_rule(ops, tok) {
+                Option::Some(r) => Option::Some((idx, r)),
+                Option::None => best,
+            }
+        } else {
+            best
+        };
+        find_top_level_split_rightmost(toks, ops, idx + 1, len, d2, best2)
+    }
+}
+
+fn obj_try_rules_in_group(g: ObjGrammar, grp: List<ObjGrammarRule>, toks: List<Str>) -> Option<KVal> {
+    match grp {
+        [] => Option::None,
+        [r, rest @ ..] => match obj_match_single_rule(g, r, toks) {
+            Option::Some(v) => Option::Some(v),
+            Option::None => obj_try_rules_in_group(g, rest, toks),
+        },
+    }
+}
+
+fn parens_balanced_inner(toks: List<Str>, idx: U64, end_idx: U64, depth: Int) -> Bool {
+    if idx >= end_idx {
+        depth == 0
+    } else {
+        let tok = List::get_or(toks, idx, "");
+        let d2 = if tok == "(" { depth + 1 } else if tok == ")" { depth - 1 } else { depth };
+        if d2 < 0 { false } else { parens_balanced_inner(toks, idx + 1, end_idx, d2) }
+    }
+}
+
+fn obj_match_single_rule(g: ObjGrammar, r: ObjGrammarRule, toks: List<Str>) -> Option<KVal> {
+    let n = List::len(toks);
+    match (r.syms, r.rhs) {
+        ([KGrammarSym::TokCap(tname, _)], KGrammarRhs::Ctor(en, vn, _)) => {
+            if n == 1 {
+                let spec = find_obj_tok_spec(g.toks, tname)?;
+                let v = match_obj_tok_spec(spec, g, List::get_or(toks, 0, ""))?;
+                Option::Some(KVal::Ctor(en, vn, [v]))
+            } else {
+                Option::None
+            }
+        },
+        ([KGrammarSym::Lit(open_l), KGrammarSym::NonTerm(_), KGrammarSym::Lit(close_l)], KGrammarRhs::BracketVar(_)) => {
+            let open = Str::unescape_lit(open_l);
+            let close = Str::unescape_lit(close_l);
+            if n >= 3 && List::get_or(toks, 0, "") == open && List::get_or(toks, n - 1, "") == close && parens_balanced_inner(toks, 1, n - 1, 0) {
+                obj_parse_tokens(g, List::take(List::drop(toks, 1), n - 2))
+            } else {
+                Option::None
+            }
+        },
+        ([KGrammarSym::Lit(op_l), KGrammarSym::NonTerm(_)], KGrammarRhs::Ctor(en, vn, _)) => {
+            let op = Str::unescape_lit(op_l);
+            if n >= 2 && List::get_or(toks, 0, "") == op {
+                let inner = obj_parse_tokens(g, List::drop(toks, 1))?;
+                Option::Some(KVal::Ctor(en, vn, [inner]))
+            } else {
+                Option::None
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn obj_classify_tok(g: ObjGrammar, tok: Str) -> Str {
+    if obj_grammar_has_lit(g.rls, tok) {
+        if tok == "(" || tok == ")" || tok == "{" || tok == "}" || tok == "[" || tok == "]" || tok == "," || tok == ";" {
+            "punctuation"
+        } else if is_ident_str(tok) { "keyword" } else { "operator" }
+    } else {
+        obj_classify_by_specs(g.toks, g, tok)
+    }
+}
+
+fn obj_classify_by_specs(specs: List<ObjTokSpec>, g: ObjGrammar, tok: Str) -> Str {
+    match specs {
+        [] => "unknown",
+        [s, rest @ ..] => {
+            if s.is_skip {
+                obj_classify_by_specs(rest, g, tok)
+            } else {
+                match match_obj_tok_spec(s, g, tok) {
+                    Option::Some(_) => s.scope,
+                    Option::None => obj_classify_by_specs(rest, g, tok),
+                }
+            }
+        },
+    }
+}
+
+fn obj_highlight_tokens(g: ObjGrammar, toks: List<Str>) -> KVal {
+    KVal::List(toks |> List::map(|t| KVal::Tuple(KVal::Str(t), KVal::Str(obj_classify_tok(g, t)))))
+}

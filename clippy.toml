@@ -1,0 +1,4 @@
+stack-size-threshold = 16384
+too-large-for-stack = 512
+enum-variant-size-threshold = 128
+large-error-threshold = 128

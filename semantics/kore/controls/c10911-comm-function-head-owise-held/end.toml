@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c10911-comm-function-head-owise-held (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, from lane KILLERS D5's probe c10407-acfix-comm-function-head-owise-held,
+# owed-miss ledger item (6)); it has no catalogue entry.
+module = "C10911-COMM-FUNCTION-HEAD-OWISE-HELD"
+argument = '''
+The text (a bare :N is a line of c10911-comm-function-head-owise-held.kore): one sort S; the
+constructors a, b and one (:4-:6) with their one-value sentences (:12-:14), written pairwise apart
+(:17-:19); g : -> S with function{}(), functional{}() and total{}() (:8), its one-value sentence written
+(:15), and no equation; f : S, S -> S with comm{}() and function{}() (:10), no commutativity axiom written;
+e1, f(X0, X1) = one where X0 is a (:21), and e2, f(X0, X1) = g() with owise{}() under kompile's owise
+premise, no instance of e1's arguments (:23). No rewrite axiom. The start is f(b, a).
+The law. f is c : S, S -> S and carries comm{}(), so kk:t406-ctor-algebraic-attribute [ruling.kore] (5)
+adds f(K1, K2) = f(K2, K1) (settled, no reading): f(b, a) and f(a, b) are one set in every model.
+The values. At a, b e1's premise holds, so e1 states f(a, b) = one (kk:t11-eq-applies); e1 has the smaller
+number, 50 against e2's 200, so nothing restricts it there (kk:t12-eq-priority-owise [ruling.kore]). At
+b, a e1's premise fails, b being written apart from a, so A_200 does not hold there and e2's written owise
+premise does: e2 states f(b, a) = g(). With the law, one = f(a, b) = f(b, a) = g() in every model. The text
+has a model: f constant one, g() = one; g is no constructor, so no reading of
+kk:t396-ctor-attribute-alone parts g() from one. Every argument tuple of f meets e1 or e2. g has no
+equation, so kk:t13-fn-no-equation's point arises at g(): under its default rest, and under any-member,
+the interpretation gives g() its own value or none, and the written one-value sentence and the law make
+it one's element; under closure-none, read literally, g() has no value, which the one-value sentence
+contradicts, so the text has no model and every end holds there vacuously (as c10751 argues of its
+constants). So the end below is strict.
+The end is {one}: f(b, a) denotes one's element in every model, and of the terms written equal to it one,
+built from constructors only, is the representative (rule [representative-canonical]'s criterion (1));
+g() denotes the same element but is not the end. No rewrite axiom is written, so it is final
+(kk:t06-final-configuration).
+What kore.k answers, and what this control kills.
+  - Before lane CONVLAW, kore.k judged f at both law-equal tuples (ACFIX's lawVariants): at the written
+    one e2 gives g(), which has no equation, so the walk holds g()'s residual under t13's default rest (a
+    fork); at the other e1 gives the value one. With two numbers no fork stands, and it answered the
+    ticket unsupported:eq-convention-law-lhs. The text is Inside and the end a value, so that was an owed miss (owed-miss
+    ledger item (6)).
+  - Since CONVLAW a value one variant gives is the application's (lawValued): {one}. The value is
+    computed under no reading of t13, so the fork's mark does not bear on it.
+  - Mutation law-variant-value-unread (the join alone) answers the ticket again: killed here.
+  - Mutation acfix-law-at-lhs-unread judges the written tuple alone and answers g()'s residual {g()},
+    which denotes one's element in every model but is not the end (KILLERS D5's ruling: a residual is not
+    accepted at an owed end): killed here.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

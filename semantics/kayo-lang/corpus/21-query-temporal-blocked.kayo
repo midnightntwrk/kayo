@@ -1,0 +1,48 @@
+// 21: Downstream temporal `query` blocked when an intermediate `Micro::Boundary` violates `forall m in mid`.
+enum Micro { Fetch, Wait, Boundary, DoRead }
+enum CpuEvent { Read { addr: U64, val: U8 } }
+
+machine MiniCpu emits CpuEvent {
+    tapes {
+        k: List<Micro>,
+        halt_bug: Bool,
+        pc: U64,
+    }
+
+    rule step_fetch {
+        k: [Micro::Fetch, rest @ ..] => rest,
+    }
+
+    rule step_boundary {
+        k: [Micro::Boundary, rest @ ..] => rest,
+        halt_bug: _ => false,
+    }
+
+    rule step_read {
+        k: [Micro::DoRead, rest @ ..] => rest,
+        pc: p,
+    } where {
+        emit CpuEvent::Read { addr: p, val: 199 };
+    }
+}
+
+query halt_bug_then_rst(trace: Trace<MiniCpu>) -> Bool {
+    match (trace) {
+        [.., s1, mid @ .., s2, ..] where {
+            requires s1.tapes.k is [Micro::Fetch, ..];
+            requires s1.tapes.halt_bug;
+            let Option::Some(CpuEvent::Read { addr, val }) = s2.event;
+            requires addr == s1.tapes.pc && (val & 199) == 199;
+            requires forall m in mid. !(m.tapes.k is [Micro::Boundary, ..]);
+        } => true,
+        _ => false,
+    }
+}
+
+test query_temporal_blocked {
+    halt_bug_then_rst(MiniCpu::run({
+        k: [Micro::Fetch, Micro::Boundary, Micro::DoRead],
+        halt_bug: true,
+        pc: 16,
+    }))
+}

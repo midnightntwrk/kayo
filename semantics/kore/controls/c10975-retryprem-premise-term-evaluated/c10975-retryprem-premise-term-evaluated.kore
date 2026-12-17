@@ -1,0 +1,23 @@
+[]
+module C10975-RETRYPREM-PREMISE-TERM-EVALUATED
+  // Lane RETRYPREM: an \in conjunct whose closed term is a function application, evaluated to one
+  // constructor value before the premise variable is bound to it
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  symbol Lblg{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblg{}(K0:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblg{}(Z:SortS{}), Lblb{}())) []
+  axiom{R} \implies{R} (\and{R} (\in{SortS{}, R} (X0:SortS{}, Lblg{}(Lblc{}())), \in{SortS{}, R} (X0:SortS{}, Lblb{}())), \equals{SortS{}, R} (Lblf{}(Lblb{}()), X0:SortS{})) [priority{}("40")]
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lblc{}())) [priority{}("50")]
+endmodule []

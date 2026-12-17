@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c12861-recursion-equal-arguments-depth-two (lane
+# EVALCOST; review r19 blind round 3, EVAL-T2-1's second series, T2: a recursion that applies a function
+# to two equal recursive calls). Written by hand; no kore-k.toml: the gate reads this file.
+module = "MAIN"
+argument = '''
+The text. S has the constructors z and s(S), each declared constructor{}(), functional{}() and
+injective{}() with its written one-value axiom; z is written apart from every s(..) and s is written one
+way (the two constructor{}() axioms). fst(S, S) and d(S) are functions, each with its written one-value
+axiom. The equation axioms, each of kk:t12-eq-priority-owise's form and no mark (so one number, 50):
+fst(X0, X1) = A where X0 is in A and X1 is in B; d(X0) = z where X0 is in z; d(X0) = fst(d(N), d(N))
+where X0 is in s(N). No rewrite axiom. The start is d(s(s(z))).
+An equation axiom is a sentence of the theory, so wherever its premise holds the two sides are one set
+in every model (kk:t11-eq-applies). fst's premise holds at A = X0 and B = X1 whenever its arguments are
+each one element, so fst(Y, Y') is Y there. At X0 = s^k(z), k >= 1, d's first premise \in(X0, z) fails,
+as s^k(z) and z are written apart; the second's holds at N = s^(k-1)(z) (s one way makes N unique), so
+d(s^k(z)) is fst(d(s^(k-1)(z)), d(s^(k-1)(z))), which is d(s^(k-1)(z)), one element by its written
+one-value axiom. At X0 = z the second premise fails (z apart from s(N) at every N) and the first holds:
+d(z) is z. So at each k only one equation of d applies, and the order kk:t12 gives restricts nothing.
+By induction on k, d(s^k(z)) is z for k = 0 to 2: the start's set is {z} in every model.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors) and
+each is final (kk:t06-final-configuration). The end is {z} in every model; every fact used is written,
+so no open point bears.
+Cost (T2). Before EVALCOST, the right side fst(d(N), d(N)) read d(N) four times at each level (twice as
+the two arguments, and both again by ev after the link test's reading), and the run took 401,072 polls
+on gate7 at main b5b4961a; at depth three the bounded search cuts it at every share (fst's and the two
+d sites divide each level's share by three, the frame rule's limit). With the arguments read once
+(rule [member-args-once]) and the equal argument patterns valued once (rule [args-equal-once]) it takes
+145,511 polls.
+'''
+
+[[end]]
+finals = ['z{}()']

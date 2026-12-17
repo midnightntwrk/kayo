@@ -1,0 +1,21 @@
+// 44: Multi-argument `extern hook` declaration and invocation inside a machine rule.
+extern hook Math {
+    fn fma(a: U32, b: U32, c: U32) -> U32;
+}
+
+machine Calc [Math] {
+    tapes {
+        done: Bool,
+        out: U32,
+    }
+
+    rule compute {
+        done: false => true,
+        out: _ => Math::fma(2, 3, 4),
+    }
+}
+
+test multi_arg_extern_hook with { Math::fma(2, 3, 4) => 10 } {
+    let tr = Calc::run({ done: false, out: 0 });
+    tr.last.tapes.out
+}

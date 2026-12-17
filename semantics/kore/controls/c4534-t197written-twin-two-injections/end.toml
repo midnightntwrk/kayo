@@ -1,0 +1,66 @@
+# The end the native kore.k must give the control c4534-t197written-twin-two-injections (README.md,
+# "Controls"; T197WRITTEN2: c4134-keysorder5-two-injections-overload's twin without kore.txt:78's
+# no-confusion): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C4534-T197WRITTEN-TWIN-TWO-INJECTIONS"
+argument = '''
+The text (a bare :N is a line of c4534-t197written-twin-two-injections.kore): c4134's, less the
+no-confusion of sumEE and sumEI (c4134's :25, kore.txt:78's form). Two symbols declared with
+sortInjection{}(), inj2 (:6) before inj (:7); sumEE at (SortE, SortE) (:12) and sumEI at (SortE, SortV)
+(:14); sumEI's one-value sentence (:20); sumEE and c apart (:23); the overload axiom
+sumEE(K0, inj(K1)) = sumEI(K0, K1) with symbol-overload{}(sumEE(), sumEI()), written with inj (:26);
+r = sumEE(X, inj(Y)) => c (:28). inj2 occurs in no sentence. The start is sumEI(a, v).
+No written sentence states sumEE and sumEI apart, so kk:t197-overload-ctor's and
+kk:t407-overload-uncovered's readings bear (e5's scope rule, 2026-12-03); kore.k's whole-text check
+of a written no-confusion is not met.
+The default end. By :26, sumEI(a, v) is the element sumEE(a, inj(v)), with inj, the symbol the axiom
+writes (kk:t841-several-sort-injections [ruling] (2)); inj2 is read nowhere. r's left side holds it at
+X = a, Y = v: r applies, and the successor c is apart from every sumEE term (:23): the finals {c}, under
+the registry's decided readings (overload-equal; meet-closed-family's pick overload-equal).
+The strict end. Under distinct the members share no element at covered arguments; :26
+holds as written (t197 [ruling] (4)) and with :20 makes sumEE(e, inj(i)) the non-empty set sumEI(e, i):
+no model. The readings that give no model are thus t197's distinct and t407's distinct:
+each adds a no-confusion of sumEE and sumEI beside the overload axiom (:26) and sumEI's
+one-value sentence (:20), and those have no model. So the strict end is open on both points, as
+c4134's was before T197WRITTEN. kore.k reads
+the pair through the injection its overload axiom writes (rule [t841-overload-axiom-injection]); this
+twin carries c4134's reach of that rule and of rule [t197-overload-equal] at two declared injections.
+t493's point (WHOLEINJ-A2, the ruling of 2026-12-04). sumEE carries injective{}() and heads
+the overload axiom's left side. Under kk:t493-injective-attribute-alone's default
+injectivity-unless-equated the attribute states sumEE one way only where sumEE heads the left side of
+no equation of the theory, so here it states nothing beyond the written sentences: sumEE's only
+written no-confusion is its apart sentence from c, unary in sumEE, and kore.k's whole-text check
+decides the overload axiom consistent (rules [wholeinj-ovl-rhs-apart] and
+[wholeinj-ovl-rhs-apart-injective]) by the construction c4980-wholeinja-rhs-apart-covered-value's end
+gives. Under t493's other readings the attribute states sumEE one way at every pair of tuples: the
+construction's re-valued sumEE(k0, inj(k1)) = sumEI(k0, k1) must then share no element with sumEE's
+values at uncovered tuples, which nothing written or read gives, so whether the text has a model is
+undecided there, and the record then rested the default end on the three decided defaults together,
+with the strict end open on t493 jointly with t197 and t407 (superseded below). Until WHOLEINJ-A2 the run answered the ticket
+unsupported:theory-inj-eq-undecided here under a FLOW.toml waiver.
+Since rule 5 (the decision of 2026-12-09, Q23) the attribute states sumEE one way at this
+site too, which the construction above does not keep, and rule [wholeinj-ovl-rhs-apart-injective]
+is deleted (Q31; native/controls/c5623-q31-wholeinje-injective-shared-value-nomodel): the run
+answers the ticket unsupported:theory-inj-eq-undecided again, which this document accepts beside the
+end, the text being outside the boundary.
+t493 parts nothing (K151, DEEPREVIEW C071a-01). Fix t197's and t407's readings at overload-equal (at
+their distinct the text has no model whatever t493 reads). Take E the terms of a, c, inj{V,E}(v),
+sumEI(e, i) and sumEE(e, f) with f no inj{V,E} term, all apart, and sumEE(e, inj(i)) the element
+sumEI(e, i): every written sentence holds (:20, :23, :26 and the one-value sentences), sumEE has one
+value at every argument, and two applications of sumEE at different arguments share no element,
+since sumEI is one to one and apart from the uncovered sumEE terms. So sumEE one way holds in a model
+of the text, and r applies at the start in every model (it is :26's instance), with c, apart from
+every sumEE term, final. The end is {c} under attribute-only (no sentence added), under
+unique-output (the functional pattern, which sumEE's written one-value sentence already states), and
+under injectivity-axiom and injectivity-unless-equated
+(sumEE one way, which the model above keeps). No pair of t493 readings parts the end, so the strict
+end is open on t197 and t407 alone, and the default end names their defaults alone.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ["Lblc{}()"]
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

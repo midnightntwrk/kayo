@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c10653-t336-ite-swapped-kept-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane KILLERS AB3's probe c10190 (campaign 059f045), an Inside owed text where main answered
+# unsupported:hook-eq (DECISIONS, "AB3's N4 FINDING"); a control since the HOOKSENT ruling (# 2026-12-14, (a)): a kept or unread hook sentence never blocks a hook's result.
+module = "C10653-T336-ITE-SWAPPED-KEPT-APPLIED"
+argument = '''
+The text. N hooked INT.Int, B hooked BOOL.Bool; ite{S} hooked KEQUAL.ite at (B, S, S) : S with
+function{}(), total{}() and functional{}(), its one-value axiom written; constructors go and c : N -> S
+with their one-value and no-confusion axioms; the rewrite axiom go => c(ite{N}(true, 1, 2)); and the
+one other sentence \implies(\top, \equals(ite{N}(true, X, Y), ite{N}(false, Y, X))), X and Y of N.
+The sentence. By kk:t32-keq-ite at the instance N (kk:t454-sort-parametric-hook-signature
+[ruling.kore] (2)) both sides are X at every valuation, every X and Y of N having a value: the sentence
+is true and adds nothing to the hook (kk:t336-ite-own-hook reason (4); kk:t193-hook-eq-user). Whatever
+kore.k makes of it, the end below rests on the other sentences alone, and a sentence only removes
+models (Mod(T) within Mod(T \ S)).
+The run. go steps to c(ite(true, 1, 2)) (kk:t02-step-successors), which is c(1) by t32; it meets no
+left side (go and c apart), so it is final (kk:t06-final-configuration). A model exists: the standard
+integers and Booleans, S = {go} u c(N).
+What it kills. A reader that stops ite's value where a sentence it keeps or leaves unread applies ite
+answers unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

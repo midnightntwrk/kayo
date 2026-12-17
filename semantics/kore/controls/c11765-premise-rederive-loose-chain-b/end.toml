@@ -1,0 +1,21 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); r2 re-review follow-up; rule [premise-rederive-after-fix]).
+# c11764 with e1's variable Z renamed to A (DECISIONS PB2-02: the same sentence).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms),
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(X0, X1) = one under \in(X0, k(P)) and
+\in(P, s(A)) and \in(A, s(W)) and \equals(A, E) and \in(X1, s(E)) and \equals(W, a), and e2,
+priority 60, f(X0, X1) = two under \top. The start is f(k(s(s(b))), s(s(b))).
+The end. \in(X1, s(E)) at X1 = s(s(b)) holds only at E = s(b) (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); \equals(A, E) then only at A = s(b), and \in(A, s(W)) only at W = b.
+\equals(W, a) fails there, b and a apart. So e1's premise holds at no valuation, whatever k
+denotes and whatever P is, e1 applies nowhere (kk:t11-eq-applies) and e2 gives two
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two} in every model.
+The same sentence as c11764's, the same end.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

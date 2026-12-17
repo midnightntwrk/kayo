@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c10966-retryprem-ctor-left-loose-binding
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): the premise's retry at an argument pattern whose variable is
+# bound below a symbol no fact makes one to one (EQONEWAY's loose binding), as c5590 is for EQTWICE.
+# Judged Outside (kayo kore boundary: c's one-way fact is unstated), so the end is not owed.
+module = "C10966-RETRYPREM-CTOR-LEFT-LOOSE-BINDING"
+argument = '''
+The text: a and b are constructors (one value each, apart); c of one argument carries no attribute,
+each c-term is one element (written) and shares none with a or b (written); f is a total function of
+S to S, one value at each argument. No sentence states that c is one to one: c carries neither
+constructor{}() nor injective{}(), so neither kk:t396-ctor-attribute-alone nor
+kk:t493-injective-attribute-alone speaks of it, and no \implies(\and(c(X0), c(Y0)), c(\and(X0, Y0)))
+is written. f's equation axioms: e1, \implies(\and(\in(X, b), \not(\in(Y, a))), \equals(f(c(X)), a)),
+of the number 50; e2, \implies(\top, \equals(f(Z), b)), owise{}(), of the number 200, which
+kk:t12-eq-priority-owise [ruling.kore] (A_200) restricts by e1's premise and argument pattern under
+\exists. No rewrite axiom: the start f(c(a)) ends at its value.
+The value of f at s, c(a)'s one element. e1 holds at every valuation of X and Y
+(kk:t750-element-variable (3); kk:t11-eq-applies), so it states f(s) = a exactly where some X, Y have
+s in c(X)'s set, X in b's, and Y not in a's. Y = b's element is never a's (apart), so the last
+conjunct holds at some Y in every model; X in b's set is X = b's one element
+(kk:t746-definedness-equality-membership (1)). So e1 applies at s exactly where s is c(b)'s element
+too, that is where P = \ceil(\and(c(a), c(b))) holds; where it does, f(s) = a and e2's restriction
+fails at s; where it does not, e1 states nothing at s, e2's restriction holds and f(s) = b.
+M1 (S the free terms over a, b and c, c one to one, f(c(b)) := a and f := b elsewhere): P fails, the
+value is b. M2 (M1 with c(a) and c(b) one element s, f(s) := a): every one-value and apart axiom
+holds (s is one element, a c-term's, apart from a and b), P holds, the value is a. Both satisfy every
+sentence, so the finals differ across models. In every model they are exactly the elements of the
+list [b under \not P, a under P] (the conditioned end of kk:t423-unstated-fact-conditional-end (5)).
+Never {b} and never {a}.
+What this control tells. kore.k answers a ticket here: X is bound below c, which no fact makes one way
+(EQONEWAY), so e1's failing conjunct \in(X, b) at X = a is the missing fact's undecided answer, and the
+premise's retry, judged at the match's marked valuation, finds no witness for Y that makes the whole
+premise hold. It kills the mutation eq-premise-retry-unmarked-valuation (the retry judged at the unmarked
+valuation reads \in(X, b) as failing at every valuation, e1 does not apply, e2 gives {b}), whose answer
+is not the end.
+'''
+
+[[end]]
+finals = [
+  "\\and{SortS{}}(Lblb{}(), \\not{SortS{}}(\\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(Lbla{}()), Lblc{}(Lblb{}())))))",
+  "\\and{SortS{}}(Lbla{}(), \\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(Lbla{}()), Lblc{}(Lblb{}()))))",
+]

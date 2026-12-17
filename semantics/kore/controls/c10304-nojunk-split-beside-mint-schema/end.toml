@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c10304-nojunk-split-beside-mint-schema (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of wtbase2-nojunk-at-sort-var-dropped (MUTATIONS.toml; KILLERS lane C5, campaign 059f045):
+# section 5b's split at an Inside owed text, Exp's no-junk sentence set aside, beside a read sentence
+# with a sort variable in an element's sort (MINT.integer's one-value schema at SortMInt{W}).
+module = "C10304-NOJUNK-SPLIT-BESIDE-MINT-SCHEMA"
+argument = '''
+The text: native/controls/c99-kerr-t100-unit-unruled's sentences, unchanged, and beside them SortInt
+hooked INT.Int, SortMInt{W} hooked MINT.MInt, LblInt2MInt{W}(SortInt) : SortMInt{W} hooked
+MINT.integer with function{}() only, and one schema axiom{R, W} \exists{R}(Val:SortMInt{W},
+Val = Int2MInt{W}(K0:SortInt)). The start is plus(x, x), as at c99.
+The added sentences say nothing at Exp. The schema is stated of every instance of W
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (3); kk:t195-ite-other-sort [ruling.kore]): at
+each instance it states that Int2MInt{W} has one value at every integer, as c3653's schemas do at
+instances that write no width (kk:t823-mint-no-width (5); the ruling of 2026-12-01 (1));
+Int2MInt is applied nowhere, so no width is asked. Whatever the carriers at SortMInt{W}'s instances,
+taking Int2MInt{W} total there satisfies the schema. No instance of SortMInt{W} is SortExp (an
+instance of a sort application keeps its head), and no sentence applies a symbol of Exp beside a
+symbol of Int or MInt. So every model of c99's text, extended at SortInt and each SortMInt instance
+by the hooks' carriers and functions, is a model of this text, and every model of this text
+restricted to SortExp and its symbols is a model of c99's text. The models' Exp parts are c99's, and
+the run, at Exp alone, has c99's end.
+c99's end, from its argument (end.toml there): plus(x, x) is one element; whether it is x's element
+is a fact the theory does not decide (t100 (5)'s binary trees, where it is not, and the carrier
+{.E, x} with the unit laws and plus(x, x) = x, where it is, are both models, and both extend as
+above); .E is apart from x (:20, kept). Exp's no-junk sentence holds in both models. So the end is
+c99's conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3):
+plus(x, x) final where it shares no element with x, and .E final under W2's predicate that it is
+x's element.
+What the control tells apart. kore.k reads the schema as a read sentence whose element sort
+SortMInt{W} has no instance at Exp (rule wtbase2-nojunk-at-sort-var), so section 5b's gate sets
+Exp's no-junk sentence aside as at c99 and splits. The mutant wtbase2-nojunk-at-sort-var-dropped
+takes every sentence with a sort variable at an element to be at Exp, finds the schema outside the
+read forms the set-aside covers, keeps the no-junk sentence as bearing, and answers
+unsupported:unstated-fact: a ticket at an Inside owed text whose end is the list (measured, KILLERS lane
+C5: kayo boundary judges the text Inside and owed; kore.k gives the list, the mutant the ticket).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), \not{SortExp{}}(Lblx{}()))''',
+  '''\and{SortExp{}}(Lbl'Stop'E{}(), \ceil{SortExp{}, SortExp{}}(\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), Lblx{}())))''',
+]

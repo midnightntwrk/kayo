@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c10873-lhs-function-equation-value-matched (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS): a function constant with an equation in a rewrite axiom's left
+# side, evaluated and its value matched.
+module = "C10873-LHS-FUNCTION-EQUATION-VALUE-MATCHED"
+argument = '''
+The text: sorts S and T; constructors c and d of S (one value each), apart (written); a function
+constant b of S whose one equation axiom is \implies(\top, \equals(b, c)); T's constructors st (one
+value, constructor{}() and injective{}()) and done (its one value written), done apart from every
+st-term (written); the rewrite axiom st(b) => done.
+The start is st(c).
+b's value. The equation holds in every model (kk:t12-eq-priority-owise reads it as b's one equation,
+with no premise to restrict it), so b denotes c's element. The left side. kk:t02-step-successors
+[ruling.kore] (1)-(3) read st(b) as a pattern: in every model it denotes st at b's element, which is
+st(c)'s (the ruling FNLHS: with equations, the application is evaluated first and its value
+matched). The start st(c) is that element, so the axiom applies and the one successor is done, final
+(kk:t06-final-configuration). The end is {done} in every model. No open point bears.
+How kore.k reads it: b heads an equation, so rule [t02-lhs-function-read] reads it by its value: the
+run's start evaluates b to c (lhsReady, lhsVals) and the left side is st(c). The evaluated route
+needs no one-value fact of b, and this text writes none (c10880 is the text with one). Kills
+t02-lhs-function-unread and t02-lhs-function-value-unevaluated: both answer the ticket here, the
+second because, with the equation unread, b has no one-value fact for the facts route.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

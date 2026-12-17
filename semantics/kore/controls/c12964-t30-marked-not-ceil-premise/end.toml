@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12964-t30-marked-not-ceil-premise (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry.
+module = "C12964-T30-MARKED-NOT-CEIL-PREMISE"
+argument = '''
+Pre-land review of lane COLL2, finding COLL2R-01 (its probe p01): controls/c12963-t423-drop-mark-ceil-premise's
+shape with BOOL.not (notb) over each in_keys, so that the premise's operand is marked through lane COLL2's
+rule t30-hook-marked-argument. Dx = \dv{SortT{}}("x") and Dy = \dv{SortT{}}("y") at T hooked BOOL.Bool,
+constrained by no sentence (kk:t405-hook-attribute (12)). hf : B -> S is function{}() alone, with the one
+equation hf(X0) = ok where X0 is true and \ceil(not(in_keys(inj(Dx), M))) holds, M = [0, 10) |-> 1. The one
+rule is go => r(hf(true), not(in_keys(inj(Dy), M))).
+Where Dx has an element, not(in_keys(inj(Dx), M)) is true (kk:t401-inj-ctor-distinct (2),
+kk:t806-rangemap-non-int-arguments, BOOL.not's value), the premise holds and hf(true) = ok. Where Dx is
+empty, the operand denotes nothing (kk:t30-hooks-strict (1)), \ceil fails
+(kk:t746-definedness-equality-membership (1)), and no sentence states hf(true) (function{}() alone): in one
+model or another it denotes no element, ok, go or another element of S. So where Dx is empty and Dy is not,
+the models disagree on the finals, and no finals list conditioned on the \ceil of Dx and Dy alone holds in
+every model. The end is the ticket, the first evaluation's silentAnswer (unsupported:eq-silent). Before the fix the
+\ceil over the lifted mark was read as holding and the answer was r(ok, true) under \ceil(Dy) alone, false
+in the model Dx = {}, Dy = {true}, hf(true) = {}.
+'''
+
+[[end]]
+unsupported = "unsupported:eq-silent"

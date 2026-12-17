@@ -1,0 +1,85 @@
+id = "t712-chrchar-surrogate"
+kind = "text"
+family = "strings"
+subject = '''chrChar at the number of a surrogate code point, U+D800 to U+DFFF: here chrChar(55296) and chrChar(56320). kk:t174-chr-off-range speaks of numbers that are no code point; a surrogate's number is one, and whether a String holds a surrogate is kk:t802-string-surrogate-characters's point.'''
+rests_on = ["kk:t405-hook-attribute", "kk:t174-chr-off-range", "kk:t802-string-surrogate-characters"]
+
+[text]
+declaration = { source = "builtin-module", locator = "k-distribution/include/kframework/builtin/domains.md:1742 (K 7.1.337)", quote = "syntax String ::= chrChar ( Int ) [function, hook(STRING.chr)]" }
+kompile = "not-run"
+
+[ruling]
+status = "unsettled"
+hook = ["STRING.chr"]
+reason = '''
+A bare line number is a line of domains.md; "manual" is user_manual.md.
+(1) The sentences. "You can convert between a character (as represented by a string containing a single code point) and an integer" (1738-1739), and chrChar is declared function and not total (1742): at most one value at each argument (manual:540-544), and at least one is not stated. The integer of a character is the number of its one code point: chrChar(97) is "a" (kk:t174-chr-off-range). 55296 and 56320 are the numbers of the code points U+D800 and U+DC00, the first high-surrogate and the first low-surrogate code point. Each is a code point, in the range K's escapes reach ("\u followed by four hexadecimal characters indicates a code point between 0x0000 and 0xffff", 1700-1701; \U to 0x10ffff, 1702-1703), so neither is a number that is no code point, kk:t174-chr-off-range's point (1114112, -1).
+(2) Where the point stands. Whether chrChar(55296) has the value 1738-1739 describes turns on kk:t802-string-surrogate-characters's point, whether the surrogate code points are characters of a String. That point is t802's, read there, and is not reopened here.
+  (a) Where a String holds the surrogate code points, the string containing the single code point U+D800 is a character in the sense of 1738-1739, and its integer is 55296; so the conversion gives chrChar(55296), that string, and chrChar(56320), the string of U+DC00. On this side the sentence states the value: surrogate-string.
+  (b) Where no String holds a surrogate, no string contains the single code point U+D800, so no character has the number 55296. The integers the conversion of 1738-1739 takes are the numbers of characters, the pairing that gives chrChar(97) = "a" (kk:t174-chr-off-range reason (5)); on this side 55296 and 56320 are none of them, so they fall outside chrChar's domain, and the prelude's note reads as no value there (14-15, "not defined"; kk:t174-chr-off-range reason (3)). On this side the one text reading is no-value. The choice left to each interpretation is no reading of the text there (kk:t174-chr-off-range reason (3)).
+(3) So the entry has no point of its own. Each side of t802's point gives chrChar at a surrogate's number one value, so this entry's readings are t802's: surrogate-string is t802's surrogates-are-characters read at chrChar ((a)), no-value is t802's scalar-values-only read at chrChar ((b)), and rest is t802's rest, each interpretation taking the one side or the other and so giving chrChar(55296) the String of U+D800 or no value. Each reading is an alias of t802's (../SCHEMA.md 2.4, "A reading alias"; a8's ruling, 2026-11-30), and t802's row decides the point. No sentence names another value at a surrogate's number: the replacement character U+FFFD, or any other string, is a value no sentence of K's text writes there, so it is no reading of this entry, and it is a probe.
+(4) Not ruled here: whether a String holds a surrogate (kk:t802-string-surrogate-characters); chrChar at a number that is no code point, and ordChar at a string that is not one code point (kk:t174-chr-off-range); encodeBytes at a String holding a surrogate (kk:t543-encodebytes-surrogate). A declaration quoted alone: the entry has no [ruling.kore].'''
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1738-1739 (K 7.1.337)"
+quote = "You can convert between a character (as represented by a string containing a single code point) and an integer in O(1) time."
+
+[[ruling.basis]]
+source = "builtin-module"
+locator = "k-distribution/include/kframework/builtin/domains.md:1742 (K 7.1.337)"
+quote = "  syntax String ::= chrChar ( Int )      [function, hook(STRING.chr)]"
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1700-1701 (K 7.1.337)"
+quote = '''\u followed by four hexadecimal characters indicates a code point
+  between 0x0000 and 0xffff'''
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:1702-1703 (K 7.1.337)"
+quote = '''* \UFFFFFFFF - \U followed by eight hexadecimal characters indicates a code
+  point between 0x000000 and 0x10ffff'''
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:540-544 (K 7.1.337)"
+quote = "Semantically, it means that evaluation of that symbol will result in at most one return value (that is, the symbol is a *partial function*)."
+
+[[ruling.basis]]
+source = "domains"
+locator = "k-distribution/include/kframework/builtin/domains.md:14-16 (K 7.1.337)"
+quote = "Note that some functions in the K prelude functions are not total, that is, they are not defined on all possible input values. When you invoke such a function on an undefined input, the behavior is undefined. In particular, when"
+
+[[reading]]
+name = "surrogate-string"
+same_as = "kk:t802-string-surrogate-characters#surrogates-are-characters"
+
+[[reading]]
+name = "no-value"
+same_as = "kk:t802-string-surrogate-characters#scalar-values-only"
+
+[[reading]]
+name = "rest"
+same_as = "kk:t802-string-surrogate-characters#rest"
+
+[[note]]
+implementation = "haskell"
+text = "PROBE10 (crates/k-rust/tests/fixtures/reference/hooks/README.md, \"PROBE10\", landed 5de92b578d), cases 062 and 063: chrChar(55296) and chrChar(56320) each give a String of length 1 whose one code point is 65533, U+FFFD (crates/k-rust/tests/fixtures/reference/hooks/evidence-bytes10-cases.haskell.out:122-129, the code point at :124 and :128). This is an implementation's behaviour, not a reading: no sentence of K's text names U+FFFD at chrChar (reason (3)), so fffd-substitution is no [[reading]] here, and an outcome only an implementation shows makes no name stand at the point's registry row either, as its reading or a pick (SCHEMA.md 2.4, \"No implementation's alternative\"); it stays a kore.k probe mutant, t712-fffd-substitution-evidence."
+
+[[note]]
+implementation = "llvm"
+text = "PROBE10 cases 062 and 063 (crates/k-rust/tests/fixtures/reference/hooks/evidence-bytes10-cases.llvm.err:111-124): chrChar(55296) and chrChar(56320) abort with '[hook_STRING_chr]: Ord must be <= 255', so the application has no value there. PROBE11 (crates/k-rust/tests/fixtures/reference/hooks/README.md, \"PROBE11\", landed bc16707fc5; lines 665-667 and 708-710) shows the bound is this backend's sense, not a defect: it stores a String as bytes, chrChar builds a String of one byte and ordChar reads one, and chrChar aborts at every argument above 255 (cases 012-016, 256 to 1114112, crates/k-rust/tests/fixtures/reference/hooks/evidence-str11-cases.llvm.err:15-45), consistent with that storage. So its column at this point is no value, the surrogates included, and nothing in it is specific to the surrogates."
+
+[[note]]
+implementation = "krust"
+text = "PROBE10 cases 062 and 063 (crates/k-rust/tests/fixtures/reference/hooks/evidence-bytes10-cases.krust.out:223-268): krust leaves chrChar(55296) and chrChar(56320) unevaluated, with exit 0, though it stores a String as code points (PROBE11, README.md lines 716-718, landed bc16707fc5). An unevaluated application states nothing, so this is no evidence on the point."
+
+[[note]]
+implementation = "kore.k"
+text = "kore.k answers the point by t802's registry row's decided default scalar-values-only (string-surrogate-code-points, kcore/open-points.toml), read at chrChar as no value; before a8's ruling of 2026-11-30 the point had its own row, chrchar-surrogate-number, decided no-value on KCore's rel51 (2026-11-29). Rule t712-chrchar-surrogate-no-value (native/kore.k, chrDom) gives no value at a number from 55296 to 57343 (native/controls/c820-kddefcite-t712-chrchar-surrogate, c1308-strslice-t712-chrchar-surrogate-no-value). The default rest came before it, and before KDDEFCITE the ticket unsupported:str-surrogate, which is retired."
+
+[[note]]
+implementation = "kcore"
+text = "KCore gives no value at chrChar(55296) and chrChar(56320) (KCore's report, relayed 2026-11-28; no measurement of it is recorded in this entry)."

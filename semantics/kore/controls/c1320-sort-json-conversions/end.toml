@@ -1,0 +1,83 @@
+# The end the native kore.k must give the control c1320-sort-json-conversions (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1320-SORT-JSON-CONVERSIONS"
+argument = '''
+The text: String, Int, Float and Bool declared with their sort hooks; SortJSON{}, SortJSONs{} and
+SortJSONKey{} declared with no attribute; JSON-SYNTAX's productions (json.md:21-27) as kompile names
+them: LblJSONnull, LblJSONEntry at (JSONKey, JSON), LblJSONObject and LblJSONList at JSONs, JSONs'
+cons LblJSONs and nil Lbl'Stop'List'LBraQuot'JSONs'QuotRBra', each with its symbol'Kywd' naming the
+same production, and the subsort axioms of String below JSONKey and of String, Int, Float and Bool
+below JSON; j2s at (JSON) : String with hook{}("JSON.json2string") and s2j at (String) : JSON with
+hook{}("JSON.string2json"), both function and not total, as K's text declares JSON2String and
+String2JSON (json.md:43, 45); constructors go, d and e; K-shaped. Two rewrite axioms, of one
+priority: (1) go guarded by \ceil of j2s({ "k" : true }) => d, the object built through JSONs' cons
+and nil, its key "k" injected into JSONKey and its value true injected into JSON; (2) go guarded by
+\ceil of s2j("null") => e.
+The sorts and symbols read. SortJSON{} meets kk:t405-hook-attribute [ruling.kore] (2)'s test by its
+whole name at j2s's argument and at s2j's result (kk:t798-hookless-library-sort-recognition
+[ruling.kore] (2)), and SortString{} by its sort hook, so each hooked symbol has what K's text states
+of its hook at the library's signature. The text's SortJSON{} is K's JSON sort, and K's sentences of
+that sort reach it (t798 [ruling.kore] (5)). Each JSON constructor carries two marks, its KORE name and
+its symbol'Kywd', and both name one production of JSON-SYNTAX, so it is that production under every
+reading of kk:t790-hook-constant-recognition (t790 (4), which (9) carries to JSON's productions: where
+the two marks name one production every reading agrees; at JSON whether JSON2String has a value turns on
+which production a symbol is recognised as, t790 (9), and here the marks agree).
+The text adds no constructor of its own to JSON and declares every production json.md:23-27 gives it,
+so its JSON is the unextended sort (t798 reason (3) and [ruling.kore] (5)), which
+kk:t475-json-string-conversions reads, and not the extended one its (7) sets aside. "k" stands as a
+JSONKey through JSONKey ::= String, its one production (kk:t761-library-constructor-sorts (3)).
+Guard (1). The argument is { "k" : true }, a term of the JSON sort as JSON-SYNTAX declares it, an
+entry inside an object, which is t475's settled point and not kk:t795-json2string-non-json-term's
+(t795 (6)). JSON2String({ "k" : true }) is one string, which no sentence names (t475, point 1, settled).
+So \ceil of it is the whole sort: (1)'s left side is go, and go steps to d.
+Guard (2). String2JSON("null") is one term of the JSON sort, which no sentence names (t475, point 2,
+settled; "null" is written in valid JSON for the versions t475 (4) reads). So (2)'s left side is go,
+and go steps to e.
+The end. d and e are constructors that no left side matches (each left side is go under its guard),
+so each is final (kk:t06-final-configuration). Neither right side lacks a value, so kk:t03-applied-rule-blocks's
+question does not arise. The end is {d, e}, the same under every reading of the points the run meets
+but the count below (t790's readings agree at symbols whose marks agree, and t798 and t475 are
+settled).
+The count of d and of e (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore]
+(3)) selects d and e, symbol sentences at a sort other than SortK with none of the attributes it
+excludes, and each carries functional{}() (K-shaped). Under t400's one-value, the registry's decided
+default (constructor-term-value-count), their one-value axioms, which the K-shaped text writes, are
+stated (t400 [ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's functional-axiom, the
+registry's decided default (functional-attribute-meaning), the attribute states one value. Under either
+the argument above holds, and its end is the [default_end] below. Under at-least-one and
+stated-laws-only together, each one-value axiom keeps its at-least part alone and no other sentence
+bounds d or e: either may denote two elements v1 and v2, and go's step by (1) or (2), which writes it,
+reaches v1 alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart;
+the t400 parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. d and e
+also carry injective{}() without function{}(), so they are in kk:t493-injective-attribute-alone's
+scope (its (9)): t493's unique-output states the functional pattern for each (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most parts of d and e stand under t397's functional-axiom, t400's one-value, or t493's
+unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400}
+is superseded here). The count is asked at the
+end, where d and e are final (C1); the guards are t475's values and need none.
+Why this program and not the plan's. The plan guarded (2) by \ceil of s2j("NaN"), no value at a
+string not written in valid JSON (t475 (6), point 3), and expected {d}. When this control was written
+KCore's registry departed from the text there (parameter string2json-invalid-json, decided rest);
+the ruling on KCore's rel47 (2026-11-29) takes the text's no-value, and the row goes, so the text
+alone decides that point now. The program keeps guard (2) at "null", a valid JSON text, which puts
+SortJSON{} at String2JSON's result as well as at JSON2String's argument; the invalid-string point is
+not written here.
+What this control tells. A reader that gives j2s no value at the object (taking t795's no-value
+reading syntax beyond an entry alone) ends {e}; one that gives s2j("null") no value ends {d}. A
+reader that does not recognise SortJSON{} by its name (t798 not read) puts j2s and s2j at signatures
+at which K's text does not state their hooks, kk:t207-hook-result-sort (7)'s point. Under t207's
+decided default hook-carries each is the library operation at its declared signature, so t475's
+values stand there and that reader ends {d, e}, this end: the control does not tell it apart. Only
+under t207's rest are the two values unstated there, each guard holding in an interpretation that
+gives its application an element and not in one that gives none; a reader that gives both none
+holds neither guard and leaves go final, {go}.
+'''
+
+[[end]]
+finals = ['Lbld{}()', 'Lble{}()']

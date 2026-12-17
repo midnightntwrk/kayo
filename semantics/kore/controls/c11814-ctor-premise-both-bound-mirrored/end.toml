@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c11814-ctor-premise-both-bound-mirrored (lane EQORD3,
+# The ruling READCTOR-ORDER of 2026-12-15): c11813-ctor-premise-both-bound-written's text, copied whole,
+# with the equation's conclusion written \equals(c(X), k(X)) for \equals(k(X), c(X)), nothing else
+# changed. No kore-k.toml: the gate reads this file. Its twin is c11813 (FLOW.toml, relation reorder,
+# same_kind). Killer of MUTATIONS ctor-premise-both-bound-written.
+module = "CTOR-PREMISE-BOTH-BOUND"
+argument = '''
+EQORD3. This text differs from c11813's in one operand order: the axiom's conclusion is
+\equals{T, R}(c(X), k(X)) where c11813 writes \equals{T, R}(k(X), c(X)). \equals is symmetric in its
+operands (kk:t746-definedness-equality-membership [ruling] (1)), so the two axioms hold in the same
+models. Neither side applies a function symbol, so the conclusion is no equation axiom of kk:t12's
+form, where alone operand order is positional (the ruling of 2026-12-14, corrected the same day); by
+the ruling READCTOR-ORDER (2026-12-15), where the premise binds both sides the canonical
+representative's criteria choose the held side, which read no operand position. Every other sentence is
+c11813's, so c11813's argument, below, gives this text the same end. Before EQORD3 kore.k held a
+sentence under a premise in its written orientation, here at c with the value k(X): c(a) was evaluated
+to k(a), the start k(a) stood as written, and the step's match of c(a) against k(a), a fact no
+sentence kore.k reads states, answered a ticket.
+c11813-ctor-premise-both-bound-written's argument follows.
+The text. Sorts A and T; a and b at () : A, each with constructor{}(), functional{}() and injective{}();
+done at () : T and c at (A) : T with the same attributes; k at (A) : T with functional{}() alone (no
+constructor{}(), no function{}(), no injective{}()). The one-value axioms of a, b, done, every c-term
+and every k-term; the no confusion of a and b, of done with every c-term, and of c with itself
+(introduction-to-matching-logic.tex:1017-1027); the axiom
+\forall{R}(X, \implies{R}(\equals{A, R}(X, a), \equals{T, R}(k(X), c(X)))), which carries no attribute;
+and the rewrite axiom c(a) => done. The start is k(a).
+The equation. \equals(X, a) holds exactly where X's element is a's, and there the conclusion holds
+exactly where k(X) and c(X) are one set, so the axiom holds exactly where k(a) and c(a) are one element.
+Models exist: A = {a, b}, T = {done, c(a), c(b)}, c one to one into T apart from done, k(x) = c(x).
+The step. k(a) is one element, and it is c(a)'s (the equation). The one rewrite axiom's left side c(a)
+holds at that element, so the start's successor is done's element (kk:t02-step-successors
+[ruling.kore] (1), (2)); done is final (kk:t06-final-configuration). This holds in every model, so the
+end is the finals {done}. k carries no constructor{}() and no injective{}(), so no attribute convention
+reaches it; c's constructor{}() puts c's terms apart from done, which the text writes too; every count
+is fixed by a written one-value sentence.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

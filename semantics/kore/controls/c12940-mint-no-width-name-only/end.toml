@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12940-mint-no-width-name-only (lane NUMERIC2; blind
+# round 3, B3M-02, probe n01). The K-DET pair's nat-free text; c12941-mint-no-width-nat-carried is the
+# same text with nat{}("8") on the width sort. Written by hand; no kore-k.toml: the gate reads this file.
+module = "P"
+argument = '''
+The text. SortM{W} hooked MINT.MInt, SortI hooked INT.Int, SortW{} [] with no hook; i{W}(SortI) :
+SortM{W} hooked MINT.integer (Int2MInt), function and total, with the functional axiom over W. No MInt
+literal is written anywhere. The start is i{SortW{}}(5).
+The width. kk:t800-mint-kore-width's decided by-name: the width a sort X writes is the numeral of X's
+name; SortW's name is no numeral after Sort, and no MInt literal sits at SortM{SortW{}} (t800 (3a)),
+so SortW writes no width (t800 (8); kk:t823-mint-no-width (2)). The instance i{SortW{}} fails the
+signature test, so the hook states nothing there (t823 (3), (4)); the text writes the instance's one
+value (its functional axiom), so the application has exactly one value, which no sentence names
+(t823 (5)): the end holds the application itself, {i{SortW{}}(5)}.
+'''
+
+[[end]]
+finals = ['''Lbli{SortW{}}(\dv{SortI{}}("5"))''']

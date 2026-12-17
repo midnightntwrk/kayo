@@ -1,0 +1,17 @@
+// 97 (Refusal): A grammar cannot mix top-level rules with named nonterminal blocks.
+enum Expr {
+    Num(Int),
+}
+
+grammar MixedStyle -> Expr {
+    token Num : Int = "[0-9]+";
+    Num(n) => Expr::Num(n);
+
+    Sub -> Expr {
+        Num(n) => Expr::Num(n);
+    }
+}
+
+test refuse_mixed_grammar_style {
+    0
+}

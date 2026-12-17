@@ -1,0 +1,653 @@
+#![forbid(unsafe_code)]
+//! Qualified stdlib calls (`List`, `Map`, `Set`, `Str`, `Bytes`, fixed-width integer arithmetic,
+//! `U256`, binary operators, type coercions, and value equality).
+
+use super::wasm_hooks::eval_wasm_hook_runtime;
+use super::{EvalFlow, Val, World};
+use crate::lang::ast::{BinOp, TypeExpr};
+use crate::lang::core_ir::IntWidth;
+use crate::lang::u256::KayoU256;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub(super) fn eval_qual_call(ns: &str, op: &str, args: Vec<Val>, w: &World<'_>) -> EvalFlow {
+    if let Some(flow) = eval_collection_qual(ns, op, &args)
+        .or_else(|| eval_bytes_qual(ns, op, &args))
+        .or_else(|| eval_cast_qual(ns, op, &args))
+    {
+        return flow;
+    }
+
+    if ns == "U256"
+        && let [a, b] = args.as_slice()
+        && let (Some(ua), Some(ub)) = (val_as_u256(a), val_as_u256(b))
+    {
+        return eval_u256_width_op(op, ua, ub);
+    }
+
+    if let Some(width) = IntWidth::from_namespace(ns)
+        && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
+    {
+        return eval_width_op(width, op, *a, *b);
+    }
+
+    if let Some(entry) = w.hooks.iter().find(|h| {
+        h.hook == ns
+            && h.op == op
+            && h.args.len() == args.len()
+            && h.args.iter().zip(&args).all(|(x, y)| val_eq(x, y))
+    }) {
+        return EvalFlow::Ok(entry.result.clone());
+    }
+    if let Some(runtime) = w.wasm_hooks.get(ns)
+        && let Some(hook_decl) = w.program.hooks.iter().find(|h| h.name == ns)
+        && let Some((entry_idx, fn_sig)) = hook_decl
+            .fns
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == op)
+    {
+        let Ok(idx) = u32::try_from(entry_idx) else {
+            return EvalFlow::Refused("wasm-hook-index-overflow".to_owned());
+        };
+        let param_tys: Vec<TypeExpr> = fn_sig.params.iter().map(|p| p.ty.clone()).collect();
+        return eval_wasm_hook_runtime(runtime, ns, op, idx, &param_tys, &fn_sig.ret_ty, &args);
+    }
+    if w.program.hooks.iter().any(|h| h.name == ns) {
+        return EvalFlow::Refused("hook-unbound".to_owned());
+    }
+
+    EvalFlow::Ok(Val::Ctor(ns.to_owned(), op.to_owned(), args))
+}
+
+pub(super) fn eval_collection_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
+    let flow = match (ns, op, args) {
+        ("Map", "empty", []) => EvalFlow::Ok(Val::Map(Arc::new(BTreeMap::new()))),
+        ("Map", "insert", [Val::Map(m), k, v]) => {
+            let mut m2 = (**m).clone();
+            let norm_k = normalize_map_key(m, k);
+            m2.insert(norm_k, v.clone());
+            EvalFlow::Ok(Val::Map(Arc::new(m2)))
+        }
+        ("Map", "get", [Val::Map(m), k]) => match map_lookup(m, k) {
+            Some(v) => EvalFlow::Ok(Val::Some(Box::new(v.clone()))),
+            None => EvalFlow::Ok(Val::None),
+        },
+        ("Map", "get_or", [Val::Map(m), k, def]) => {
+            EvalFlow::Ok(map_lookup(m, k).cloned().unwrap_or_else(|| def.clone()))
+        }
+        ("Map", "contains", [Val::Map(m), k]) => EvalFlow::Ok(Val::Bool(map_lookup(m, k).is_some())),
+        ("Map", "remove", [Val::Map(m), k]) => {
+            let mut m2 = (**m).clone();
+            let norm_k = normalize_map_key(m, k);
+            m2.remove(&norm_k);
+            EvalFlow::Ok(Val::Map(Arc::new(m2)))
+        }
+        ("Map", "entries", [Val::Map(m)]) => {
+            let entries = m
+                .iter()
+                .map(|(k, v)| Val::Tuple(Box::new(k.clone()), Box::new(v.clone())))
+                .collect();
+            EvalFlow::Ok(Val::List(entries))
+        }
+        ("Set", "empty", []) => EvalFlow::Ok(Val::Set(BTreeSet::new())),
+        ("Set", "insert", [Val::Set(s), v]) => {
+            let mut s2 = s.clone();
+            s2.insert(normalize_set_elem(s, v));
+            EvalFlow::Ok(Val::Set(s2))
+        }
+        ("Set", "contains", [Val::Set(s), v]) => {
+            EvalFlow::Ok(Val::Bool(s.contains(v) || s.iter().any(|x| val_eq(x, v))))
+        }
+        ("List", "len", [Val::List(vs)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, vs.len() as i128)),
+        ("List", "push", [Val::List(vs), v]) => {
+            let mut v2 = vs.clone();
+            v2.push(v.clone());
+            EvalFlow::Ok(Val::List(v2))
+        }
+        ("List", "get", [Val::List(vs), idx]) => {
+            let i = val_as_usize(idx)?;
+            EvalFlow::Ok(
+                vs.get(i)
+                    .cloned()
+                    .map_or(Val::None, |v| Val::Some(Box::new(v))),
+            )
+        }
+        ("List", "get_or", [Val::List(vs), idx, def]) => {
+            let i = val_as_usize(idx)?;
+            EvalFlow::Ok(vs.get(i).cloned().unwrap_or_else(|| def.clone()))
+        }
+        ("List", "set", [Val::List(vs), idx, val]) => {
+            let i = val_as_usize(idx)?;
+            let mut v2 = vs.clone();
+            if i < v2.len() {
+                v2[i] = val.clone();
+            }
+            EvalFlow::Ok(Val::List(v2))
+        }
+        ("List", "take", [Val::List(vs), n]) => {
+            let k = val_as_usize(n)?;
+            EvalFlow::Ok(Val::List(vs.iter().take(k).cloned().collect()))
+        }
+        ("List", "drop", [Val::List(vs), n]) => {
+            let k = val_as_usize(n)?;
+            EvalFlow::Ok(Val::List(vs.iter().skip(k).cloned().collect()))
+        }
+        ("List", "reverse", [Val::List(vs)]) => {
+            let mut v2 = vs.clone();
+            v2.reverse();
+            EvalFlow::Ok(Val::List(v2))
+        }
+        ("List", "concat", [Val::List(a), Val::List(b)]) => {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend(a.iter().cloned());
+            out.extend(b.iter().cloned());
+            EvalFlow::Ok(Val::List(out))
+        }
+        _ => return eval_str_and_num_qual(ns, op, args),
+    };
+    Some(flow)
+}
+
+pub(super) fn eval_str_and_num_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
+    let flow = match (ns, op, args) {
+        ("Str", "len", [Val::Str(s)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, s.len() as i128)),
+        ("Str", "concat", [Val::Str(a), Val::Str(b)]) => {
+            let mut out = String::with_capacity(a.len() + b.len());
+            out.push_str(a);
+            out.push_str(b);
+            EvalFlow::Ok(Val::Str(out))
+        }
+        ("Str", "starts_with", [Val::Str(a), Val::Str(b)]) => {
+            EvalFlow::Ok(Val::Bool(a.starts_with(b.as_str())))
+        }
+        ("Str", "ends_with", [Val::Str(a), Val::Str(b)]) => {
+            EvalFlow::Ok(Val::Bool(a.ends_with(b.as_str())))
+        }
+        ("Str", "strip_prefix", [Val::Str(a), Val::Str(b)]) => {
+            EvalFlow::Ok(a.strip_prefix(b.as_str()).map_or(Val::None, |r| {
+                Val::Some(Box::new(Val::Str(r.to_owned())))
+            }))
+        }
+        ("Str", "strip_suffix", [Val::Str(a), Val::Str(b)]) => {
+            EvalFlow::Ok(a.strip_suffix(b.as_str()).map_or(Val::None, |r| {
+                Val::Some(Box::new(Val::Str(r.to_owned())))
+            }))
+        }
+        ("Str", "slice", [Val::Str(s), start, end]) => {
+            let a = val_as_usize(start)?.min(s.len());
+            let b = val_as_usize(end)?.min(s.len()).max(a);
+            let slice = s.get(a..b).unwrap_or("");
+            EvalFlow::Ok(Val::Str(slice.to_owned()))
+        }
+        ("Str", "byte_at", [Val::Str(s), idx]) => {
+            let i = val_as_usize(idx)?;
+            EvalFlow::Ok(s.as_bytes().get(i).copied().map_or(Val::None, |b| {
+                Val::Some(Box::new(Val::Int(IntWidth::U8, i128::from(b))))
+            }))
+        }
+        ("Str", "unescape_lit", [Val::Str(s)]) => {
+            let inner = s
+                .strip_prefix('"')
+                .and_then(|r| r.strip_suffix('"'))
+                .unwrap_or(s.as_str());
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('n') => out.push('\n'),
+                        Some('r') => out.push('\r'),
+                        Some('t') => out.push('\t'),
+                        Some('\\') | None => out.push('\\'),
+                        Some('"') => out.push('"'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            EvalFlow::Ok(Val::Str(out))
+        }
+        ("Int" | "U8" | "U16" | "U32" | "U64" | "I64", "to_str", [Val::Int(_, n)]) => {
+            EvalFlow::Ok(Val::Str(n.to_string()))
+        }
+        ("U256", "to_str", [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_dec_string())),
+        ("U256", "to_hex", [v]) => EvalFlow::Ok(Val::Str(val_as_u256(v)?.to_hex_string())),
+        ("U256", "from_hex", [Val::Str(s)]) => {
+            let clean = s
+                .strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .unwrap_or(s.as_str())
+                .replace('_', "");
+            EvalFlow::Ok(KayoU256::from_str_radix(&clean, 16).map_or(Val::None, |u| {
+                Val::Some(Box::new(Val::U256(u)))
+            }))
+        }
+        _ => return None,
+    };
+    Some(flow)
+}
+
+pub(super) fn eval_bytes_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
+    if ns != "Bytes" {
+        return None;
+    }
+    let flow = match (op, args) {
+        ("empty", []) => EvalFlow::Ok(Val::Bytes(Arc::new(Vec::new()))),
+        ("from_u8", [b]) => EvalFlow::Ok(Val::Bytes(Arc::new(vec![val_to_u8(b)?]))),
+        ("from_list", [Val::List(xs)]) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for x in xs {
+                let Some(u) = val_to_u8(x) else {
+                    return Some(EvalFlow::Refused("bytes-from-list-non-u8".to_owned()));
+                };
+                out.push(u);
+            }
+            EvalFlow::Ok(Val::Bytes(Arc::new(out)))
+        }
+        ("zeros", [n]) => EvalFlow::Ok(Val::Bytes(Arc::new(vec![0u8; val_as_usize(n)?]))),
+        ("len", [Val::Bytes(bs)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, bs.len() as i128)),
+        ("get", [Val::Bytes(bs), idx]) => {
+            let i = val_as_usize(idx)?;
+            EvalFlow::Ok(bs.get(i).copied().map_or(Val::None, |b| {
+                Val::Some(Box::new(Val::Int(IntWidth::U8, i128::from(b))))
+            }))
+        }
+        ("get_or", [Val::Bytes(bs), idx, def]) => {
+            let (i, d) = (val_as_usize(idx)?, val_to_u8(def)?);
+            let b = bs.get(i).copied().unwrap_or(d);
+            EvalFlow::Ok(Val::Int(IntWidth::U8, i128::from(b)))
+        }
+        ("slice", [Val::Bytes(bs), off, len]) => {
+            let (o, l) = (val_as_usize(off)?, val_as_usize(len)?);
+            let start = o.min(bs.len());
+            let end = start.saturating_add(l).min(bs.len());
+            EvalFlow::Ok(Val::Bytes(Arc::new(bs[start..end].to_vec())))
+        }
+        ("concat", [Val::Bytes(a), Val::Bytes(b)]) => {
+            let mut out = Vec::with_capacity(a.len() + b.len());
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+            EvalFlow::Ok(Val::Bytes(Arc::new(out)))
+        }
+        ("to_u256_be", [Val::Bytes(bs)]) => EvalFlow::Ok(Val::U256(KayoU256::from_be_bytes(bs))),
+        ("from_u256_be", [v]) => EvalFlow::Ok(Val::Bytes(Arc::new(val_as_u256(v)?.to_be_bytes().to_vec()))),
+        _ => return None,
+    };
+    Some(flow)
+}
+
+pub(super) fn eval_cast_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
+    let flow = match (ns, op, args) {
+        ("U8" | "U64", "to_u32", [v]) => {
+            let n = val_as_i128_trunc(v)?;
+            EvalFlow::Ok(Val::Int(IntWidth::U32, mask_width(IntWidth::U32, n)))
+        }
+        ("U8" | "U16" | "U32" | "I64" | "Int", "to_u64", [v]) => {
+            let n = val_as_i128_trunc(v)?;
+            EvalFlow::Ok(Val::Int(IntWidth::U64, mask_width(IntWidth::U64, n)))
+        }
+        ("U32" | "U64" | "U256", "to_u8", [v]) => {
+            EvalFlow::Ok(Val::Int(IntWidth::U8, i128::from(val_to_u8(v)?)))
+        }
+        ("U64", "to_i64", [v]) => {
+            let n = val_as_i128_trunc(v)?;
+            EvalFlow::Ok(Val::Int(IntWidth::I64, mask_width(IntWidth::I64, n)))
+        }
+        ("U8" | "U16" | "U32" | "U64" | "I64", "to_int", [v]) => {
+            EvalFlow::Ok(Val::Int(IntWidth::Int, val_as_i128_trunc(v)?))
+        }
+        ("U8" | "U64" | "Int", "to_u256", [v]) | ("U256", "from_u64" | "from_int", [v]) => {
+            EvalFlow::Ok(Val::U256(val_as_u256(v)?))
+        }
+        ("U256", "to_u64", [v]) => {
+            EvalFlow::Ok(Val::Int(IntWidth::U64, i128::from(val_as_u256(v)?.to_u64())))
+        }
+        ("U256", "to_int", [v]) => {
+            let u = val_as_u256(v)?;
+            match u.to_i128() {
+                Some(n) => EvalFlow::Ok(Val::Int(IntWidth::Int, n)),
+                None => EvalFlow::Ok(Val::U256(u)),
+            }
+        }
+        _ => return None,
+    };
+    Some(flow)
+}
+
+pub(super) fn eval_u256_width_op(op: &str, a: KayoU256, b: KayoU256) -> EvalFlow {
+    match op {
+        "wrapping_add" => EvalFlow::Ok(Val::U256(a.wrapping_add(b))),
+        "wrapping_sub" => EvalFlow::Ok(Val::U256(a.wrapping_sub(b))),
+        "wrapping_mul" => EvalFlow::Ok(Val::U256(a.wrapping_mul(b))),
+        "checked_add" => EvalFlow::Ok(
+            a.checked_add(b)
+                .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
+        ),
+        "checked_sub" => EvalFlow::Ok(
+            a.checked_sub(b)
+                .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
+        ),
+        "checked_mul" => EvalFlow::Ok(
+            a.checked_mul(b)
+                .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
+        ),
+        "saturating_add" => EvalFlow::Ok(Val::U256(a.saturating_add(b))),
+        "saturating_sub" => EvalFlow::Ok(Val::U256(a.saturating_sub(b))),
+        "saturating_mul" => EvalFlow::Ok(Val::U256(a.saturating_mul(b))),
+        _ => EvalFlow::Refused("unknown-width-op".to_owned()),
+    }
+}
+
+pub(super) fn map_lookup<'a>(m: &'a BTreeMap<Val, Val>, k: &Val) -> Option<&'a Val> {
+    if let Some(v) = m.get(k) {
+        return Some(v);
+    }
+    m.iter().find(|(mk, _)| val_eq(mk, k)).map(|(_, v)| v)
+}
+
+pub(super) fn normalize_map_key(m: &BTreeMap<Val, Val>, k: &Val) -> Val {
+    if let Some((existing, _)) = m.iter().find(|(mk, _)| val_eq(mk, k)) {
+        return existing.clone();
+    }
+    k.clone()
+}
+
+pub(super) fn normalize_set_elem(s: &BTreeSet<Val>, v: &Val) -> Val {
+    if let Some(existing) = s.iter().find(|x| val_eq(x, v)) {
+        return existing.clone();
+    }
+    v.clone()
+}
+
+pub(super) fn val_as_usize(v: &Val) -> Option<usize> {
+    match v {
+        Val::Int(_, n) => usize::try_from(*n).ok(),
+        Val::U256(u) => usize::try_from(u.to_u128()?).ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn val_to_u8(v: &Val) -> Option<u8> {
+    match v {
+        Val::Int(_, n) => u8::try_from(mask_width(IntWidth::U8, *n)).ok(),
+        Val::U256(u) => Some(u.to_u8()),
+        _ => None,
+    }
+}
+
+pub(super) fn val_as_i128_trunc(v: &Val) -> Option<i128> {
+    match v {
+        Val::Int(_, n) => Some(*n),
+        Val::U256(u) => Some(i128::from(u.to_u64())),
+        _ => None,
+    }
+}
+
+pub(super) fn val_as_u256(v: &Val) -> Option<KayoU256> {
+    match v {
+        Val::U256(u) => Some(*u),
+        Val::Int(_, n) => Some(KayoU256::from_i128_mod(*n)),
+        _ => None,
+    }
+}
+
+pub(super) fn eval_width_op(width: IntWidth, op: &str, a: i128, b: i128) -> EvalFlow {
+    match op {
+        "wrapping_add" => EvalFlow::Ok(Val::Int(width, mask_width(width, a.wrapping_add(b)))),
+        "wrapping_sub" => EvalFlow::Ok(Val::Int(width, mask_width(width, a.wrapping_sub(b)))),
+        "wrapping_mul" => EvalFlow::Ok(Val::Int(width, mask_width(width, a.wrapping_mul(b)))),
+        "checked_add" => EvalFlow::Ok(checked_opt_int(width, a.checked_add(b))),
+        "checked_sub" => EvalFlow::Ok(checked_opt_int(width, a.checked_sub(b))),
+        "checked_mul" => EvalFlow::Ok(checked_opt_int(width, a.checked_mul(b))),
+        "saturating_add" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_add(b)))),
+        "saturating_sub" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_sub(b)))),
+        "saturating_mul" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_mul(b)))),
+        _ => EvalFlow::Refused("unknown-width-op".to_owned()),
+    }
+}
+
+const fn unify_width(w1: IntWidth, w2: IntWidth) -> IntWidth {
+    match (w1, w2) {
+        (IntWidth::Int, w) | (w, _) => w,
+    }
+}
+
+const fn width_bounds(w: IntWidth) -> Option<(i128, i128)> {
+    match w {
+        IntWidth::U8 => Some((0, 255)),
+        IntWidth::U16 => Some((0, 65_535)),
+        IntWidth::U32 => Some((0, 4_294_967_295)),
+        IntWidth::U64 => Some((0, 18_446_744_073_709_551_615)),
+        IntWidth::I64 => Some((-9_223_372_036_854_775_808, 9_223_372_036_854_775_807)),
+        IntWidth::U256 => Some((0, i128::MAX)),
+        IntWidth::Int => None,
+    }
+}
+
+pub(super) fn mask_width(w: IntWidth, n: i128) -> i128 {
+    match w {
+        IntWidth::U8 => n.rem_euclid(256),
+        IntWidth::U16 => n.rem_euclid(65_536),
+        IntWidth::U32 => n.rem_euclid(4_294_967_296),
+        IntWidth::U64 => n.rem_euclid(18_446_744_073_709_551_616),
+        IntWidth::I64 => {
+            let m = 18_446_744_073_709_551_616i128;
+            let shifted = (n.wrapping_add(9_223_372_036_854_775_808)).rem_euclid(m);
+            shifted - 9_223_372_036_854_775_808
+        }
+        IntWidth::U256 | IntWidth::Int => n,
+    }
+}
+
+pub(super) fn checked_int(w: IntWidth, n: i128) -> EvalFlow {
+    if let Some((min, max)) = width_bounds(w) {
+        if n < min {
+            return EvalFlow::Refused("int-underflow".to_owned());
+        }
+        if n > max {
+            return EvalFlow::Refused("int-overflow".to_owned());
+        }
+    }
+    EvalFlow::Ok(Val::Int(w, n))
+}
+
+pub(super) fn checked_opt_int(w: IntWidth, n: Option<i128>) -> Val {
+    let Some(val) = n else {
+        return Val::None;
+    };
+    if let Some((min, max)) = width_bounds(w)
+        && (val < min || val > max)
+    {
+        return Val::None;
+    }
+    Val::Some(Box::new(Val::Int(w, val)))
+}
+
+pub(super) fn saturate_int(w: IntWidth, n: i128) -> i128 {
+    if let Some((min, max)) = width_bounds(w) {
+        n.clamp(min, max)
+    } else {
+        n
+    }
+}
+
+pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
+    match (ty, val) {
+        (TypeExpr::U256, Val::Int(_, n)) => Val::U256(KayoU256::from_i128_mod(n)),
+        (TypeExpr::U256, Val::U256(u)) => Val::U256(u),
+        (TypeExpr::Int, Val::U256(u)) => match u.to_i128() {
+            Some(n) => Val::Int(IntWidth::Int, n),
+            None => Val::U256(u),
+        },
+        (_, Val::U256(u)) if matches!(ty, TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64) => {
+            let w = IntWidth::from_type(ty);
+            Val::Int(w, mask_width(w, i128::from(u.to_u64())))
+        }
+        (_, Val::Int(_, n)) => {
+            let w = IntWidth::from_type(ty);
+            Val::Int(w, mask_width(w, n))
+        }
+        (TypeExpr::Option(inner), Val::Some(v)) => Val::Some(Box::new(coerce_type(inner, *v))),
+        (TypeExpr::Result(ok_t, _), Val::Ok(v)) => Val::Ok(Box::new(coerce_type(ok_t, *v))),
+        (TypeExpr::Result(_, err_t), Val::Err(v)) => Val::Err(Box::new(coerce_type(err_t, *v))),
+        (TypeExpr::Tuple(a, b), Val::Tuple(v1, v2)) => {
+            Val::Tuple(Box::new(coerce_type(a, *v1)), Box::new(coerce_type(b, *v2)))
+        }
+        (TypeExpr::List(inner), Val::List(vs)) => {
+            Val::List(vs.into_iter().map(|v| coerce_type(inner, v)).collect())
+        }
+        (_, other) => other,
+    }
+}
+
+pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
+    if matches!(v1, Val::U256(_)) || matches!(v2, Val::U256(_)) {
+        return apply_u256_binop(op, &v1, &v2);
+    }
+    match (op, v1, v2) {
+        (BinOp::Add, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a + b),
+        (BinOp::Sub, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a - b),
+        (BinOp::Mul, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a * b),
+        (BinOp::Div, Val::Int(w1, a), Val::Int(w2, b)) => {
+            let w = unify_width(w1, w2);
+            let res = if b == 0 { 0 } else { mask_width(w, a / b) };
+            EvalFlow::Ok(Val::Int(w, res))
+        }
+        (BinOp::Rem, Val::Int(w1, a), Val::Int(w2, b)) => {
+            let w = unify_width(w1, w2);
+            let res = if b == 0 {
+                mask_width(w, a)
+            } else {
+                mask_width(w, a % b)
+            };
+            EvalFlow::Ok(Val::Int(w, res))
+        }
+        (BinOp::BitAnd, Val::Int(w1, a), Val::Int(w2, b)) => {
+            let w = unify_width(w1, w2);
+            EvalFlow::Ok(Val::Int(w, mask_width(w, a & b)))
+        }
+        (BinOp::BitOr, Val::Int(w1, a), Val::Int(w2, b)) => {
+            let w = unify_width(w1, w2);
+            EvalFlow::Ok(Val::Int(w, mask_width(w, a | b)))
+        }
+        (BinOp::BitXor, Val::Int(w1, a), Val::Int(w2, b)) => {
+            let w = unify_width(w1, w2);
+            EvalFlow::Ok(Val::Int(w, mask_width(w, a ^ b)))
+        }
+        (BinOp::Shl, Val::Int(w1, a), Val::Int(_, b)) => {
+            let sh = u32::try_from(b).unwrap_or(0);
+            EvalFlow::Ok(Val::Int(w1, mask_width(w1, a.wrapping_shl(sh))))
+        }
+        (BinOp::Shr, Val::Int(w1, a), Val::Int(_, b)) => {
+            let sh = u32::try_from(b).unwrap_or(0);
+            EvalFlow::Ok(Val::Int(w1, mask_width(w1, a.wrapping_shr(sh))))
+        }
+        (BinOp::Concat, Val::List(mut a), Val::List(b)) => {
+            a.extend(b);
+            EvalFlow::Ok(Val::List(a))
+        }
+        (BinOp::Concat, Val::Bytes(mut a), Val::Bytes(b)) => {
+            Arc::make_mut(&mut a).extend_from_slice(&b);
+            EvalFlow::Ok(Val::Bytes(a))
+        }
+        (BinOp::Concat, Val::Str(mut a), Val::Str(b)) => {
+            a.push_str(&b);
+            EvalFlow::Ok(Val::Str(a))
+        }
+        (BinOp::Eq, a, b) => EvalFlow::Ok(Val::Bool(val_eq(&a, &b))),
+        (BinOp::Ne, a, b) => EvalFlow::Ok(Val::Bool(!val_eq(&a, &b))),
+        (BinOp::Lt, Val::Int(_, a), Val::Int(_, b)) => EvalFlow::Ok(Val::Bool(a < b)),
+        (BinOp::Le, Val::Int(_, a), Val::Int(_, b)) => EvalFlow::Ok(Val::Bool(a <= b)),
+        (BinOp::Gt, Val::Int(_, a), Val::Int(_, b)) => EvalFlow::Ok(Val::Bool(a > b)),
+        (BinOp::Ge, Val::Int(_, a), Val::Int(_, b)) => EvalFlow::Ok(Val::Bool(a >= b)),
+        _ => EvalFlow::Refused("type-mismatch-binop".to_owned()),
+    }
+}
+
+pub(super) fn apply_u256_binop(op: BinOp, v1: &Val, v2: &Val) -> EvalFlow {
+    match op {
+        BinOp::Eq => return EvalFlow::Ok(Val::Bool(val_eq(v1, v2))),
+        BinOp::Ne => return EvalFlow::Ok(Val::Bool(!val_eq(v1, v2))),
+        _ => {}
+    }
+    let (Some(a), Some(b)) = (val_as_u256(v1), val_as_u256(v2)) else {
+        return EvalFlow::Refused("type-mismatch-binop".to_owned());
+    };
+    match op {
+        BinOp::Add => a.checked_add(b).map_or_else(
+            || EvalFlow::Refused("int-overflow".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
+        BinOp::Sub => a.checked_sub(b).map_or_else(
+            || EvalFlow::Refused("int-underflow".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
+        BinOp::Mul => a.checked_mul(b).map_or_else(
+            || EvalFlow::Refused("int-overflow".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
+        BinOp::Div => EvalFlow::Ok(Val::U256(a.div_rem(b).0)),
+        BinOp::Rem => EvalFlow::Ok(Val::U256(a.div_rem(b).1)),
+        BinOp::BitAnd => EvalFlow::Ok(Val::U256(a.bitand(b))),
+        BinOp::BitOr => EvalFlow::Ok(Val::U256(a.bitor(b))),
+        BinOp::BitXor => EvalFlow::Ok(Val::U256(a.bitxor(b))),
+        BinOp::Shl => {
+            let sh = b.to_u128().and_then(|x| u32::try_from(x).ok()).unwrap_or(256);
+            EvalFlow::Ok(Val::U256(a.shl(sh)))
+        }
+        BinOp::Shr => {
+            let sh = b.to_u128().and_then(|x| u32::try_from(x).ok()).unwrap_or(256);
+            EvalFlow::Ok(Val::U256(a.shr(sh)))
+        }
+        BinOp::Lt => EvalFlow::Ok(Val::Bool(a < b)),
+        BinOp::Le => EvalFlow::Ok(Val::Bool(a <= b)),
+        BinOp::Gt => EvalFlow::Ok(Val::Bool(a > b)),
+        BinOp::Ge => EvalFlow::Ok(Val::Bool(a >= b)),
+        _ => EvalFlow::Refused("type-mismatch-binop".to_owned()),
+    }
+}
+
+pub(super) fn val_eq(a: &Val, b: &Val) -> bool {
+    match (a, b) {
+        (Val::Int(_, x), Val::Int(_, y)) => x == y,
+        (Val::U256(x), Val::U256(y)) => x == y,
+        (Val::U256(x), Val::Int(_, y)) | (Val::Int(_, y), Val::U256(x)) => {
+            KayoU256::from_i128(*y) == Some(*x)
+        }
+        (Val::Bytes(x), Val::Bytes(y)) => x == y,
+        (Val::Tuple(a1, a2), Val::Tuple(b1, b2)) => val_eq(a1, b1) && val_eq(a2, b2),
+        (Val::Some(x), Val::Some(y)) | (Val::Ok(x), Val::Ok(y)) | (Val::Err(x), Val::Err(y)) => {
+            val_eq(x, y)
+        }
+        (Val::List(xs), Val::List(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| val_eq(x, y))
+        }
+        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => {
+            e1 == e2
+                && v1 == v2
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2).all(|(x, y)| val_eq(x, y))
+        }
+        (Val::CtorStruct(e1, v1, m1), Val::CtorStruct(e2, v2, m2)) => {
+            e1 == e2
+                && v1 == v2
+                && m1.len() == m2.len()
+                && m1
+                    .iter()
+                    .all(|(k, x)| m2.get(k).is_some_and(|y| val_eq(x, y)))
+        }
+        (Val::Struct(s1, m1), Val::Struct(s2, m2)) => {
+            s1 == s2
+                && m1.len() == m2.len()
+                && m1
+                    .iter()
+                    .all(|(k, x)| m2.get(k).is_some_and(|y| val_eq(x, y)))
+        }
+        _ => a == b,
+    }
+}

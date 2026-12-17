@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c10052-t201-sext-zero-length-both-sides-none-size-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS a2, the killer of t201-sext-nonpositive-stated-unread).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10052-T201-SEXT-ZERO-LENGTH-BOTH-SIDES-NONE-SIZE-APPLIED"
+argument = '''
+The text: c10050's, with quot replaced by sx, declared by hook{}("INT.signExtendBitRange") at
+(KItem, KItem, KItem) : KItem, function{}() alone, with no one-value axiom; KItem and N declared with
+hook{}("INT.Int"); T with hook{}("LIST.List"); unit, elem, concat and size by LIST's hooks at the
+library's signatures, each function, functional and total, with its one-value axiom; constructors go
+and c of one argument at N, with their one-value, injectivity, apartness and no-junk axioms; one ground
+sentence of the text's own,
+\equals(size(elem(sx(5, 0, 0))), size(elem(sx(6, 0, 0)))); and the rewrite axiom
+go => c(size(elem(5))). The start is go. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test, so the hooks give the
+symbols their values (kk:t405-hook-attribute A and D): T's elements are the finite sequences of KItem's
+elements, elem the sequence of one item, and size the number of a sequence's items
+(kk:t34-collection-values [ruling], [ruling.kore] (2)-(3)); sx is signExtendBitRangeInt, which has no
+value where LEN <= 0 (kk:t201-int-bitrange, settled: "for IDX < 0 or LEN <= 0 no value").
+The sentence. sx(5, 0, 0) and sx(6, 0, 0) each denote the empty set (t201, LEN = 0). An application with
+an argument that denotes nothing denotes nothing, whatever the symbol (kk:t30-hooks-strict, settled,
+(1)), so elem and then size of each denote the empty set. An equality holds exactly where its two sides
+denote one set (\equals is \floor(\iff(A, B)), introduction-to-matching-logic.tex), and here both denote
+the empty one, so the sentence holds in every interpretation of the hooks: it is true of their values
+and adds nothing to size (kk:t193-hook-eq-user (3)). It states no one value of sx, so
+kk:t836-written-facts-no-denotation (c) does not apply: no written sentence gives either application an
+element, and the text writes no one-value axiom of sx. The text has the model in which each symbol is
+its hook.
+The step. go steps to c(size(elem(5))) and to nothing else: elem(5) is the sequence 5 of one item and
+size gives it 1, written 1 (kk:t405-hook-attribute [ruling.kore] (3)), so the successor is c(1), one
+element by c's one-value axiom (kk:t02-step-successors (1), (2)); no rewrite axiom's left side is a
+c-term, so c(1) is final (kk:t06-final-configuration). The end: the finals c(\dv{N}("1")). No unsettled
+entry bears.
+What this control kills. kore.k reads each sign-extended bit range at LEN <= 0 as t201's stated absence
+(rule t201-hook-eq-int-bitrange-none), carried through elem and size, and an equality of two absences
+holds, so the sentence is dropped and size gives its value at the run's application.
+t201-sext-nonpositive-stated-unread (MUTATIONS.toml) reads that no value as the unsorted one, which the
+sentence check does not read as an absence: the sentence is undecided and kept, size keeps a sentence,
+and its application answers the hook-equation ticket unsupported:hook-eq where the text has the finals
+c(1). The control is Inside (kayo kore boundary), so it is owed, and a ticket on an owed program whose
+baseline gives the argued finals is a kill (the Q30, 2026-12-09).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

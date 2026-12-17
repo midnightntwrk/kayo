@@ -1,0 +1,31 @@
+// 71: Refusal — calling a sub-machine rule when finite-state typestate is in the wrong state (`wrong-submachine-state`).
+
+machine Prover {
+    tapes {
+        x: U64,
+    }
+    states { Init, Committed, terminal Done }
+
+    rule commit() : Init -> Committed {
+        x: v => v + 1,
+    }
+
+    rule prove() : Committed -> Done {
+        x: v => v + 10,
+    }
+}
+
+compose BadProtocol {
+    tapes {
+        prover: Prover,
+    }
+
+    run {
+        // Refused statically: `prover` is in `Init`, NOT `Committed`!
+        prover.prove();
+    }
+}
+
+test refuse_wrong_submachine_state {
+    BadProtocol::run({ prover: Prover::init({ x: 0 }) })
+}

@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12935-pow-negative-base-half-in-step (lane NUMERIC2;
+# blind round 3, B3N-F01, probe f02r: inside a step the stuck test left the answer cell holding
+# shownEnd of an internal map). Written by hand; no kore-k.toml: the gate reads this file.
+module = "P"
+argument = '''
+The text. Sorts F (hook{}("FLOAT.Float")) and S; constructors go and c(F), K-shaped (functional,
+injective, no confusion between them); pow at (F, F) : F with hook{}("FLOAT.pow"), function and not
+total (domains.md:1563); one rewrite axiom go => c(pow(-4.0, 0.5)), each operand a \dv of F. The start
+is go. Every character is ASCII (kk:t492-raw-non-ascii-literal refuses nothing).
+The step. go has one rule, with no requires; its right side holds pow(-4.0, 0.5), whose value
+kk:t535-float-pow-exact (positive operands only) and kk:t826-float-pow-negative-base (a negative base
+at a positive integer exponent only) leave unstated: -4.0 is negative and 0.5 = 1 * 2^-1 no integer,
+and (-4)^(1/2) is no real number. So the successor's value is a point no entry rules, and the run
+answers its ticket unsupported:float-point-unread, as at the exponent 1.5 (probe f02s).
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

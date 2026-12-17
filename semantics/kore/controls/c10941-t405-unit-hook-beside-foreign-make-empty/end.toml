@@ -1,0 +1,35 @@
+# The end the native kore.k must give the control c10941-t405-unit-hook-beside-foreign-make-empty
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK, owed-miss ledger (16): lane KILLERS E8's probe p4. kore.k answered
+# unsupported:unstated-fact here, a ticket at an Inside owed end; the same text with nil carrying
+# LIST.unit alone (E8's p5) reached it.
+module = "C10941-T405-UNIT-HOOK-BESIDE-FOREIGN-MAKE-EMPTY"
+argument = '''
+The text. KItem carries INT.Int's sort hook and L LIST.List's, with el its element symbol. el is
+hooked LIST.element, mk LIST.make, both at their library signatures, (KItem) : List and
+(Int, KItem) : List. nil() : L carries function{}(), hook{}("LIST.unit") and hook{}("NOSUCH.hook").
+go and q are constructors of S with their one-value, apartness and no-confusion sentences written.
+The one rewrite axiom is go => q(mk(0, 1)), and the start is go.
+nil's value. A symbol with several hook attributes is interpreted by each known hook it carries, and
+an unknown hook adds nothing (the ruling K224E-B, DECISIONS.md K224F;
+kk:t405-hook-attribute [ruling.kore] (2)). "NOSUCH.hook" names no hook of K's library, so no
+sentence of K's text describes it (kk:t405-hook-attribute (14)) and it states nothing of nil. nil()
+is declared at LIST.unit's library signature () : List, L being the sort of LIST.List's sort hook,
+so nil() is the empty list in every model (t405 (2); kk:t34-collection-values [ruling] (3)).
+mk's value. makeList(n, v) "creates a list with n elements each holding v" (domains.md:988;
+kk:t356-list-off-range [ruling.kore] (1)), LIST.make at its library signature (t405 (2)): mk(0, 1)
+is the empty list in every model, so q(mk(0, 1)) = q(nil()).
+The end. go's rule applies at go, and q(mk(0, 1)) is its one successor (kk:t02-step-successors),
+which q(nil()) writes; no rule applies there, since go is apart from every q-term (written), so it
+is final (kk:t06-final-configuration). The finals are [q(nil())] in every model, and the text has
+a model (every hook at its library operation). unwritable(SortL{}, kk:t356-list-off-range (1))
+would claim that no term of the text writes the empty list, which nil() does (OBLIGATIONS.md T3).
+What it kills. A reader that takes a symbol's hook only where all its hook attributes name one
+string reads q(nil()) back as a symbol of no hook and answers unsupported:unstated-fact at this Inside
+owed text (mutation t405-hook-beside-foreign-unread).
+'''
+
+[[end]]
+finals = ['Lblq{}(Lblnil{}())']

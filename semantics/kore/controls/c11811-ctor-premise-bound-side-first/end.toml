@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c11811-ctor-premise-bound-side-first (lane EQORD3,
+# The ruling READCTOR-ORDER of 2026-12-15): a constructor equation under a premise whose variable is an
+# argument of one side only, that side written first. It is the written-order twin of
+# c11812-ctor-premise-bound-side-second (FLOW.toml, relation reorder, same_kind). Written by hand; it has
+# no catalogue entry. No kore-k.toml: the gate reads this file.
+module = "CTOR-PREMISE-BOUND-SIDE"
+argument = '''
+The text. Sorts A and T; a at () : A and s at (A) : A, each with constructor{}(), functional{}() and
+injective{}(); done at () : T with the same attributes; k at (A) : T with functional{}() alone (no
+constructor{}(), no function{}(), no injective{}()). The one-value axioms of a, every s-term, done and
+every k-term; the no confusion of a with every s-term and of s with itself
+(introduction-to-matching-logic.tex:1017-1027); and the axiom
+\forall{R}(X, \implies{R}(\equals{A, R}(X, a), \equals{T, R}(k(X), k(s(X))))), which carries no
+attribute. No rewrite axiom. The start is k(a).
+The equation. \equals(X, a) holds exactly where X's element is a's (a is one element;
+kk:t746-definedness-equality-membership [ruling] (1)), and there the conclusion holds exactly where
+k(X) and k(s(X)) are one set. An axiom holds at every valuation (its free variables universally
+quantified), so the axiom holds exactly where k(a) and k(s(a)) are one element. Models exist: A the
+ground terms of a and s, each its own element; T = {done, w}; k sending every element to w.
+The end. No rewrite axiom is written, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). k(a) is one element (k's and a's one-value axioms), and it is k(s(a))'s
+(the equation): the final is that one element in every model. No attribute convention bears: k
+carries no constructor{}() and no injective{}(), so neither kk:t396-ctor-attribute-alone's nor
+kk:t493-injective-attribute-alone's point is met, and every count is fixed by a written one-value
+sentence.
+Its spelling. The sentence is a constructor equation (section 6, ctorEqForm): neither side applies a
+function symbol, so it is no equation axiom of kk:t12's form and its orientation is same-theory (the
+ruling READCTOR-ORDER of 2026-12-15; DECISIONS 2195, 2203). The premise's variable X is an argument of
+k(X) and not of k(s(X)), whose argument s(X) is no variable, so the ruling holds the sentence at k(X),
+the side whose match values X (premSide: premLeft), with the value k(s(X)): the start k(a) is written
+k(s(a)), and k(s(a)) is met as written, since its match k(X) at X = s(a) asks the premise s(a) = a,
+which the no confusion of a and s denies. So the end is spelled {k(s(a))}, k(a)'s element. Held the
+other way, as an equation of k(s(X)) with the value k(X), the start would stand and the end be spelled
+{k(a)}, the same element: a kill by the end, not by a false value. c11812 writes the two sides swapped:
+the same sentence, held at the same side, so its end is spelled the same.
+'''
+
+[[end]]
+finals = ['Lblk{}(Lbls{}(Lbla{}()))']

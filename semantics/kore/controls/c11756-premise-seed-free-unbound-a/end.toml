@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review, probe u4; rule [premise-rederive-after-fix], seedFixed, redoSeeds).
+# The premise holds a free variable Q of the axiom that no argument binds. c11757 renames A to D.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms) and
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(A, C) = one under \in(A, k(B)) and
+\in(B, s(W)) and \in(C, s(B)) and \equals(W, a) and \equals(Q, a), and e2, priority 60, f(X0, X1) = two
+under \top. The start is f(k(s(a)), s(s(a))).
+The valuation. At C = s(s(a)), \in(C, s(B)) holds only where B denotes s(a) (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); there \in(B, s(W)) holds only at W = a, so \equals(W, a) holds, and
+\in(A, k(B)) holds at A = k(s(a)) whatever k denotes (k functional: k(s(a)) denotes one element).
+The end. e1's free variables, Q among them, are universally quantified (DECISIONS PB2-02), and an
+equation applies where its premise holds at some valuation of its variables (kk:t11-eq-applies): at
+Q = a, \equals(Q, a) holds, so e1's premise holds and e1 applies before e2
+(kk:t12-eq-priority-owise [ruling.kore]). The end is {one} in every model. The text is outside the
+boundary (native/BOUNDARY.toml), so its document accepts the ticket kore.k reaches for an unbound
+premise variable; c11757 renames e1's variable A to D, the same sentence, so the pair is same_kind.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

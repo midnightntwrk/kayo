@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c136-kd4-t13-uninspected (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C136-KD4-T13-UNINSPECTED"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+KSHAPE3: beside the marks only SortS{}'s no-junk axiom is new, and f gains no mark or one-value
+axiom; the axiom bounds f(c), where it is an element, to a constant's and picks none, so whether f(c)
+denotes one, and which, is still unstated, and no rule applies whichever it is.
+The text: at the one sort SortS{}, f a function symbol with function{}() alone (no functional{}(),
+no total{}(), and no one-value axiom for f); its one equation axiom, f(X0) = b where X0 is a. Each
+constant denotes one element, and no two share one. No rewrite axiom is written, and no other
+sentence applies f. The start is f(c).
+At f(c). The equation's premise fails at c (a and c are apart), so no equation applies there:
+kk:t13-fn-no-equation's point, a function applied at arguments where no equation applies; f carries
+function{}(), so f(c) denotes at most one element (t13 [ruling.kore]), and no written sentence says
+whether it denotes one, or which.
+The decided default. KCore's registry decides t13's point (parameter
+function-application-without-equation, default rest; KDEFAULTS, the ruling (A) of
+2026-11-27: kore.k's no-hypothesis run is the decision). Under rest, f(c) is in each interpretation
+none or one element, as that interpretation gives. No rule applies to any state, so the start is
+final wherever it denotes a state (kk:t06-final-configuration): in an interpretation where f(c) is
+one element the end is that element, and where it is none the start denotes no state and there is
+no final configuration (kk:t07-undefined-initial-term). Rest computes nothing at f(c) (KDROWS3): the application stays as written, a residual, and the pattern Lblf{}(Lblc{}()) itself
+denotes exactly those finals in every model, its element where f(c) has one and nothing where it
+has none. The end turns on whether f(c) has a value, and the pattern carries that condition in its
+own structure: \and of it with \ceil(f(c)) is the pattern alone (absorption at depth 0, ../SCHEMA.md
+2.3's conditioned normal form). So the end is finals [Lblf{}(Lblc{}())], with no condition to
+write. (From KD-DECIDE4 to KDROWS3 kore.k answered the interim unsupported("unsupported:eq-silent") here.)
+The alternatives: under closure-none f(c) denotes nothing, the start has no value, and the end is
+finals [] (mutation t13-closure-none-taken gives done of the empty set, killed here). Under
+any-member f(c) is one element, unnamed: the start is one state, final, and the end is f(c) itself
+(../SCHEMA.md 2.3, "A value the text names none of"; mutation t13-any-member-taken gives done of
+{f(c)}). Unlike c13, no left side is matched against the unnamed element, so any-member's end is
+exact here and is no ticket. That is the residual's pattern, so this control does not tell
+any-member apart, nor does c182-t13-residual-in-successor, whose final holds the application too;
+native/controls/c2080-dropres-residual-dropped does, where a step drops the application: the
+default's end is g under \ceil(f(c)), any-member's {g}.
+The strict end. Since closure-none moves the end, the strict end is open on kk:t13-fn-no-equation,
+and the default end above follows from the registry's decided reading (row
+function-application-without-equation, rest, kcore/open-points.toml).
+Naming alone parts nothing (RECFIX, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; BLINDCMP b017), superseding "The strict end." above: kk:t13-fn-no-equation's readings at f(c) only give or withhold its value (closure-none none, any-member some, rest some-or-none); f carries no total{}() and no one-value sentence of it is written, so the none reading leaves the text a model, and none changes a sentence's form. No rewrite axiom is written, so no step drops or inspects the application (unlike c2080) and kk:t03-applied-rule-blocks's point is not met. The pattern f(c) carries its definedness pointwise, so the one list [f(c)] denotes the end in every model under every reading: nothing where f(c) has no value, its one element where it has one. The strict end is that list, exact (as at c1414). The [default_end] states that list too, under function-application-without-equation = rest, the decided reading and the unnamed one, which adds nothing to Th_∅. That reading is still a decision kore.k must compute, by not naming the value, so the [default_end] stays beside the exact strict end it agrees with, and the control is a witness of the point (Q23FIN, 2026-12-12). Q23SWEEP held this control because its run has no rewrite axiom.
+'''
+
+[[end]]
+finals = ["Lblf{}(Lblc{}())"]
+
+[default_end]
+finals = ["Lblf{}(Lblc{}())"]
+defaults = { function-application-without-equation = "rest" }

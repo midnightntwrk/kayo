@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c9721-unit-common-lower-law-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Probe cs-b (r16/rulings/probes/cs-b), the ruling on common-subsort (DECISIONS, "Rulings batch r16",
+# and "RULINGFIX round 1": cs-b's end is {found}).
+module = "UNIT-LOWER-CHECK"
+argument = '''
+The text: sorts D, A, R and P; D below A and D below R by written subsort axioms, no other pair. k of
+D, e of A, c at (A, A) : R carrying unit{}(e()); check at (R, R) : P, found and other of P. Every
+symbol carries constructor{}() and has one value at every argument by a written sentence; found and
+other are apart by a written sentence; c's injectivity is written in kk:t100-ctor-unit [ruling.kore]
+(4) (b)'s form. r1 check(X, X) => found of priority 40, r2 check(X, Z) => other of priority 50. The
+start is check(c(inj{D, A}(k), e()), c(e(), inj{D, A}(k))).
+The shape. c is no c : S, S -> S, so t100 (2)'s convention is not of it. With D below both A and R,
+c(inj{D, A}(K:D), e()) = inj{D, R}(K:D) and c(e(), inj{D, A}(K:D)) = inj{D, R}(K:D) are well-sorted
+sentences of the law's form: so the shape is of (2) (ii) by (i)'s own criterion (the ruling on
+common-subsort), and not of (i). The written injectivity sentence is of (4) (b)'s form at a symbol
+whose shape is no (2) (i) shape, so it is t100's erratum and leaves the theory.
+The law. kk:t100-ctor-unit [ruling.kore] (2) (ii) states the law through the common lower sort D a
+sentence of the theory at the two-law shape, c : A, A -> R with e of sort A, where both forms are well
+sorted, as here (the ruling on common-subsort, RULINGFIX round 1, its extent RULINGFIX round 2): the
+two c-terms are one element in every model. Both are inj{D, R}(k), one element: k has
+one value by its written sentence and an injection gives each element of its subsort one element
+(its written subsort axiom). So the start is check(V, V) at that one element V.
+The step. r1 applies at X = V, and r2, of lower priority, does not (kk:t04-rule-priority-owise). The
+successor is found, final where no rule applies to it: r1 and r2 apply only to check-terms.
+The strict end. Under kk:t396-ctor-attribute-alone's stated-laws-only no sentence parts found from
+the check-terms, so in some model found is check(V', V') and steps again; under its no-confusion and
+constructors-for-sort c's injectivity is stated, which with the law gives inj{D, A}(k) = e(), against
+kk:t401-inj-ctor-distinct (1) at e and D below A: no model there. Under kk:t400-ctor-functional's
+at-least-one the written one-value sentences keep only their at-least parts, so k may be two elements
+and the start meets r1 at some valuations and r2's terms at others. So the strict end is open on t396
+and t400.
+The end under the registry's decided defaults, constructor-attribute-meaning's
+constructors-unless-equated (found, other and check are constructors with no confusion; c is a law
+cell) and constructor-term-value-count's one-value: {found}.
+What this control tells. Before the common-subsort ruling kore.k read the shape as (i), kept the
+injectivity sentence as a fact and parted the two c-terms: {other}, right only under (i) (mutation
+t100-unit-operand-common-lower-dropped, which this control kills: the mutant answers {other}). With
+the shape read as (ii) and no value step, it answered the two-final split, found where the c-terms are
+one element and other where two, sound but less decided than {found}: the split's other branch is
+empty in every model. Rule t100-unit-common-lower-value gives each c-term its value inj{D, R}(k).
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['Lblfound{}()']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", constructor-term-value-count = "one-value" }

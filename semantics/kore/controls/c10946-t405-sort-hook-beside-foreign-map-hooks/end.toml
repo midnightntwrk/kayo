@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10946-t405-sort-hook-beside-foreign-map-hooks
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK, pre-land review probe tw-c (<review-probe>).
+module = "C10946-T405-SORT-HOOK-BESIDE-FOREIGN-MAP-HOOKS"
+argument = '''
+The text: native/controls/c4862-kundech-map-lookup-update-remove-inkeys-size's, with a second hook
+attribute hook{}("NOSUCH.Sort") on each of its three hooked sorts: N carries INT.Int's sort hook beside
+it, B BOOL.Bool's (written second) and M MAP.Map's. Everything else, the start included, is c4862's.
+The sorts. The ruling on lane FOREIGNHOOK's pre-land review (2026-12-15) extends K224E-B and
+kk:t405-hook-attribute [ruling.kore] (2), (14) to sort hooks: a sort's carrier is fixed only by a hook
+string that names a hook of K's library, and a string that names none attaches no sentence. NOSUCH.Sort
+names no hook of K's library, so N, B and M each carry one library sort hook beside a string that
+attaches nothing, and the text has exactly c4862's models: N's carrier the integers, B's the Booleans,
+M's the finite maps over KItem, each symbol hooked as at c4862.
+The end. With the same models, c4862's argument holds word for word: in_keys(M1) at key 1 is true,
+M1[1] orDefault 0 is k(2), M1[5] orDefault 0 is k(0), M1[1 <- undef] is .Map, size(M1) is 1 and
+M1[1 <- 7] is 1|->7 (kk:c22-map-hooks's points), no rewrite axiom is written, and the one final is
+r(true, k(2), k(0), .Map, 1, 1|->7), the empty map as empty() and the map of one binding as that
+binding. That is c4862's end; kore.k's answer here is kast-equal to its answer at c4862 (measured).
+What it kills. Mutation t405-sort-hook-beside-foreign-unread keeps a sort's hook index empty where its
+hook attributes differ, as before hookBeside: N, B and M are then no domain sorts, and kore.k answers
+unsupported:hook at this Inside owed text (measured at main c46a0c0, before hookBeside).
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortB{}}("true"), Lblk{}(\dv{SortN{}}("2")), Lblk{}(\dv{SortN{}}("0")), Lblempty{}(), \dv{SortN{}}("1"), Lblbind{}(Lblk{}(\dv{SortN{}}("1")), Lblk{}(\dv{SortN{}}("7"))))''']

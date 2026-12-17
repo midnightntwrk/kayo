@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c90-alias-unused (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C90-ALIAS-UNUSED"
+argument = '''
+The text: at the one sort SortS{}, constants a and b, the one-value axiom of each, the apart axiom
+\not(\and(a, b)) (the forms kk:t397-functional-attribute-alone and kk:t396-ctor-attribute-alone
+[ruling.kore] quote), the rewrite axiom a => b, and an alias sentence of the prelude's form,
+weakExistsFinally{A}(@X:A) := @X:A, which no pattern of the text applies. The text is valid: the
+alias's left side is one set variable of the declared sort, its right side is of the declared
+result sort A and has no other free variable (kk:t419-alias-sentence (3)).
+The alias. An alias sentence declares a name and defines what an application of it denotes, the
+right side with the arguments in place of the left side's variables (kk:t224-all-path-alias reason
+(2); kk:t480-alias-sort-instance). It states nothing of a pattern that does not apply it: no
+axiom and no start here applies weakExistsFinally, so the theory read is that of the other
+sentences, and the alias does not bear (the ruling, KK-ALIAS).
+The step. The element of a (one, stated) is in the rule's left side, and its successors are the
+element of b alone, which exists (one, stated), so the result restriction keeps the instance
+(kk:t02-step-successors [ruling.kore] (2) and (3)). The element of b is not in the left side (a and
+b share no element, stated), so it has no successor and is final (kk:t06-final-configuration).
+The end is {Lblb{}()}. No unsettled entry bears but kk:t400-ctor-functional: under its default the
+end is the same in every model.
+The count of b (T400REGEN; the t400 parting test 3(a), 2026-11-30). Under t400's at-least-one, b's
+written one-value axiom keeps its at-least part alone, so b may denote {b1, b2}: a's step reaches b1
+only in one model and both in another, so no pattern list gives the finals in every model, and the
+strict end is open on t400. Under one-value, the registry's decided default, the end is {Lblb{}()},
+the [default_end] below.
+'''
+
+[[end]]
+finals =["Lblb{}()"]

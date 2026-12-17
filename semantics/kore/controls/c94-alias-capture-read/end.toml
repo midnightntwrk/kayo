@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c94-alias-capture-read (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C94-ALIAS-CAPTURE-READ"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+shaped text keeps the hand-written sentences, and the derivation below uses them and one of the added
+facts, SortT{}'s no-junk axiom \or(c, \bottom), at the step.
+Added facts (KSHAPE3): c's one value and the no-junk axioms of SortS{} and SortT{}; none mentions
+cap, and c => cap(Y) still reads cap's right side. The capture's ticket, unsupported:alias-capture,
+which this control's end was before SMALLI3, is retired: the end is finals [] (below).
+The text is c93-alias-capture-unread's, under its own module name: at SortS{} a => b with its
+facts, at SortT{} the alias cap{}(X:SortT{}) := \exists{SortT{}}(Y:SortT{}, X:SortT{}) and the
+rewrite axiom c => cap(Y:SortT{}). It is valid (c93's argument). The start is c, of sort SortT{}.
+The rule c => cap(Y) is a rule of the run at SortT{} (kk:t02-step-successors [ruling.kore] (2)),
+and the run reads its right side: cap(Y) denotes cap's right side at X valued as the argument
+(kk:t224-all-path-alias reason (2), kk:t480-alias-sort-instance), and the argument's Y, free in the
+axiom, is not the right side's bound Y: the right side denotes \exists{SortT{}}(Y':SortT{}, Y), the
+union over the elements of SortT{} of Y's element, which is Y's element (the carrier is not empty).
+So the axiom is c => Y, Y free and only in its right side, which is read universally
+(kk:t839-rewrite-right-only-variable, settled; kk:t750-element-variable (3)): it holds at every valuation of Y:
+c's element has a successor in {y} at every element y of SortT{}. SortT{}'s no-junk axiom
+\or(c, \bottom) makes c's element the only one, so c steps to c, and every state the run reaches
+is c, which has a successor: the run reaches no final configuration (kk:t06-final-configuration;
+a state seen again, with no final, as c1286's loop). The end: {}, done of the empty set.
+What kore.k reaches. Since SMALLI3 it renames the binder (rule t480-binder-renamed; before, the
+limit's ticket unsupported:alias-capture) and reads the right side as \exists{SortT{}}(VarAliasBound0,
+Y). Since N3S2 it reads that \exists, whose variable its body does not hold, as its body Y (rule
+t839-rhs-exists-unconfined), and the axiom c => Y, Y only in its right side, as one rule per
+nullary symbol of SortT{}'s written no-junk sentence, here c => c (rule t839-right-only-universal,
+kk:t839-rewrite-right-only-variable): c steps to c alone, and the end is {}. Before N3S2 it answered
+the form ticket of an \exists in a rule's right side, unsupported:connective (formTicket), under a
+FLOW.toml expectation waiver.
+A variable that occurs only in a rewrite axiom's right side, as Y does in c => Y, is a construct of
+its own (2026-12-01), ruled by kk:t839-rewrite-right-only-variable.
+'''
+
+[[end]]
+finals = []

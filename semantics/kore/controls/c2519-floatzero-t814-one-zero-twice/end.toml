@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c2519-floatzero-t814-one-zero-twice (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C2519-FLOATZERO-T814-ONE-ZERO-TWICE"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); max and min at (F, F) : F declared with
+hook{}("FLOAT.max") and hook{}("FLOAT.min"), function and not total, as K's text declares maxFloat and
+minFloat (domains.md:1622-1623); constructors go and c of two arguments, K-shaped; and the one rewrite
+axiom go => c(max(-0.0, -0.0), min(0.0f, 0.0f)), each literal a \dv of F. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+-0.0 is a zero of binary64 and 0.0f a zero of binary32 (kk:t90-float-literal-forms (2)); each
+application's two operands are one literal written twice, so one datum, whichever zero
+kk:t290-float-literal-neg-zero makes it (its decided written-sign: the negative and the positive zero).
+The values, by kk:t814-float-max-min-zero (settled), its (4): at two zeros of one format both values
+are 0 and the result is one of the two operands; where the two operands are one datum, the result is
+that datum (kk:t523-float-max-min, at one datum twice). So max(-0.0, -0.0) is the datum -0.0 names and
+min(0.0f, 0.0f) the datum 0.0f names. c of them is one element and final
+(kk:t06-final-configuration), each zero written in its one spelling with its sign.
+The strict end. Which datum -0.0 and 0.0f name, and so how the result is written, is
+kk:t290-float-literal-neg-zero's point: under its rest (mutation t290-rest-taken) each names a zero the
+text does not name. So the strict end is open on kk:t290-float-literal-neg-zero, and {c(-0.0, 0.0f)} is
+the default end, under t290's decided written-sign (row float-zero-literal-sign).
+What this control tells. ==Float is true at one zero twice and at the two zeros alike (0.0 ==Float
+-0.0, domains.md:1636-1638), so the cases are told apart by the zeros' signs. A reader that gives one
+zero twice the unnamed zero of the two-zeros point writes max(-0.0, -0.0) and min(0.0f, 0.0f) as
+unnamed applications (mutation t814-one-zero-twice-unnamed-taken). The converse, the two zeros read as
+one datum by ==Float (mutation t814-zero-sign-by-value-taken), is c1562's to tell.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+kk:t290-float-literal-neg-zero at a min/max operand's own literal does not bear (RECFIX, 2026-12-12; DEEPREVIEW Q23 (a), ../SCHEMA.md 2.3; ENDFIX's ruling that t290 is naming-only at every control; BLINDCMP b048), superseding "The strict end." above. Each value max or min gives here is the one datum its operands' one literal names (kk:t814-float-max-min-zero (4), kk:t523-float-max-min), under every reading of t290, so the list that writes the step's applications as the rule writes them, with the operands' own literals, holds in every model of every reading. The strict end is that list, exact: the rule's right side, printed through the binding, as at c2518. The [default_end] beside it spells the end under t290's decided written-sign, with the zeros' literals (EXACT_STRICT_DEFAULT). Q23SWEEP left t290 out wholesale as a spelling question (Q10).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblmax{}(\dv{SortF{}}("-0.0"), \dv{SortF{}}("-0.0")), Lblmin{}(\dv{SortF{}}("0.0f"), \dv{SortF{}}("0.0f")))']
+
+[default_end]
+defaults = { float-zero-literal-sign = "written-sign" }
+finals =['Lblc{}(\dv{SortF{}}("-0.0p53x11"), \dv{SortF{}}("0.0p24x8"))']

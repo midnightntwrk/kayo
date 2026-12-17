@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c797-kd790-t790-sign-swapped (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. It kills t790-by-kywd-taken and t790-rest-taken (MUTATIONS.toml).
+module = "C797-KD790-T790-SIGN-SWAPPED"
+argument = '''
+Deliberately unmarked (unsupported:k-shape-configuration; kept by hand): as c796: b2i's added
+one-value axiom gives b2i(<FF FE>, BE, LblsignedBytes) a value, which t790's reading rest leaves
+possibly none.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), plain sorts E and
+G; BE at E, its id LblbigEndianBytes and its symbol'Kywd'{}("bigEndianBytes") naming one constant,
+as kompile writes both from BE's one symbol(_) argument (domains.md:2044; user_manual.md:341-344);
+two constants at G with Signed's and Unsigned's keywords exchanged: the symbol whose id is
+LblsignedBytes declared with symbol'Kywd'{}("unsignedBytes"), Unsigned's attribute (domains.md:2054),
+and the symbol whose id is LblunsignedBytes with symbol'Kywd'{}("signedBytes"); i2b declared with
+hook{}("BYTES.int2bytes") at (N, N, E) : B and b2i with hook{}("BYTES.bytes2int") at (B, E, G) : N,
+both function and total (domains.md:2082, 2083); constants go and c of one argument at N; the
+one-value axioms of go, of every c-term and of the three constants; the apart axiom
+\not(\and(go, c(X0))); and the rewrite axiom go => c(b2i(i2b(2, 65534, BE), BE, LblsignedBytes)).
+The run starts at go.
+The Bytes. BE's marks agree, so it is BE under every reading of kk:t790-hook-constant-recognition
+((4)), and i2b(2, 65534, BE) is <FF FE>, the two low-order bytes of 65534 in two's complement, most
+significant first (kk:t180-int2bytes-length, settled).
+The value of b2i(<FF FE>, BE, LblsignedBytes). Its signedness argument is a symbol whose two marks
+part: its id names Signed and its symbol'Kywd' names Unsigned. That is t790's point (5), unsettled,
+its readings by-kywd (the symbol is Unsigned: 65534, kk:t721-bytes2int-nonempty), by-id (it is
+Signed: -2) and rest (the application has no stated value).
+The strict end. The text does not choose, and the readings give different ends: the end is open on
+kk:t790-hook-constant-recognition.
+The end under the registry's decided default by-id (kk:t790-hook-constant-recognition [default];
+parameter hook-constant-recognition). The symbol is the constant its id names, Signed, so b2i is
+<FF FE> read most significant first in two's complement, -2 (kk:t721-bytes2int-nonempty). go's rule
+has no requires, so it applies at go; c(-2) is go's one successor, a c-term no rule rewrites: the
+one final (kk:t06-final-configuration). It holds an Int, written as a \dv of N.
+What this control tells. t790-by-kywd-taken gives {c(65534)}. t790-rest-taken leaves the
+application a residual whose argument holds the Bytes <FF FE>, written as its \dv since BYTESEND
+(kk:t835-bytes-end-written-form; unsupported:bytes-end before). Neither is {c(-2)}.
+The count of the c-term (T400REGEN; the t400 parting test 3(a) and 5, 2026-11-30). Under by-id and
+by-kywd go steps to a final c-term, c(-2) or c(65534); under kk:t400-ctor-functional's at-least-one
+c's written one-value axiom keeps its at-least part alone (BE and the two G constants, carrying
+constructor{}() without function{}(), are selected as well), so c(-2) may denote {v1, v2}: go's step
+reaches v1 only in one model and both in another, so no pattern list gives the finals in every
+model, and t400 joins the open set. Under one-value, the registry's decided default, the default end
+is {c(-2)}.
+'''
+
+[[end]]
+open = ["kk:t790-hook-constant-recognition"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortN{}}("-2"))']
+defaults = { hook-constant-recognition = "by-id" }

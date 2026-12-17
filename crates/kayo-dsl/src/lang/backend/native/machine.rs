@@ -1,0 +1,678 @@
+#![forbid(unsafe_code)]
+//! Machine structs, zero-cost session-typed coroutine handles, compiled atomic step/input rules,
+//! `<M>Trace`, and typed `extern hook` tables for `NativeLayer` (`A3`).
+
+use crate::lang::ast::{RuleDecl, StateExpr, TypeExpr, VariantDecl, VariantKind, WhereClause};
+use crate::lang::backend::native::expr::{EmitCtx, TryMode, state_pat_to_pat};
+use crate::lang::backend::native::types::{TypeCtx, rust_ident, rust_type};
+use crate::lang::check::{state_expr_name, state_pat_name};
+use crate::lang::core_ir::CoreMachine;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+/// Emit all types, typestate handles, compiled atomic step/input functions, and `<M>Trace` for `m`.
+pub fn emit_machine_native(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
+    emit_tapes_and_state(out, m);
+    emit_step_struct(out, m);
+    emit_step_and_input_fns(out, m, ctx);
+    emit_trace_type(out, m, ctx);
+    emit_typestate_handles(out, m);
+}
+
+fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
+    let mn = &m.name;
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    let _ = writeln!(out, "pub struct {mn}Tapes {{");
+    for t in &m.tapes {
+        let _ = writeln!(out, "    pub {}: {},", rust_ident(&t.name), rust_type(&t.ty));
+    }
+    out.push_str("}\n");
+    // `KayoCanon` for tapes
+    let _ = writeln!(out, "impl KayoCanon for {mn}Tapes {{");
+    out.push_str("    fn kayo_canon(&self) -> String {\n");
+    let mut sorted_tapes: Vec<&crate::lang::core_ir::CoreTape> = m.tapes.iter().collect();
+    sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
+    let parts: Vec<String> = sorted_tapes
+        .iter()
+        .map(|t| format!("format!(\"{}: {{}}\", self.{}.kayo_canon())", t.name, rust_ident(&t.name)))
+        .collect();
+    let _ = writeln!(
+        out,
+        "        format!(\"struct(Tapes{{{{{{}}}}}})\", [{}].join(\", \"))",
+        parts.join(", ")
+    );
+    out.push_str("    }\n}\n\n");
+
+    if !m.states.is_empty() {
+        out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+        let _ = writeln!(out, "pub enum {mn}State {{");
+        for s in &m.states {
+            emit_state_variant(out, s);
+        }
+        out.push_str("}\n");
+        emit_state_canon(out, mn, &m.states);
+    }
+}
+
+fn emit_state_variant(out: &mut String, v: &VariantDecl) {
+    match &v.kind {
+        VariantKind::Unit => {
+            let _ = writeln!(out, "    {},", v.name);
+        }
+        VariantKind::Tuple(ts) => {
+            let mapped: Vec<String> = ts.iter().map(rust_type).collect();
+            let _ = writeln!(out, "    {}({}),", v.name, mapped.join(", "));
+        }
+        VariantKind::Struct(fs) => {
+            let _ = writeln!(out, "    {} {{", v.name);
+            for f in fs {
+                let _ = writeln!(out, "        {}: {},", rust_ident(&f.name), rust_type(&f.ty));
+            }
+            out.push_str("    },\n");
+        }
+    }
+}
+
+fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
+    let _ = writeln!(out, "impl KayoCanon for {mn}State {{");
+    out.push_str("    fn kayo_canon(&self) -> String {\n        match self {\n");
+    for s in states {
+        match &s.kind {
+            VariantKind::Unit => {
+                let _ = writeln!(
+                    out,
+                    "            Self::{} => String::from(\"ctor({mn}::{})\"),",
+                    s.name, s.name
+                );
+            }
+            VariantKind::Tuple(ts) => {
+                let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
+                let canons: Vec<String> = vars.iter().map(|v| format!("{v}.kayo_canon()")).collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{}({}) => format!(\"ctor({mn}::{}({{}}))\", [{}].join(\", \")),",
+                    s.name,
+                    vars.join(", "),
+                    s.name,
+                    canons.join(", ")
+                );
+            }
+            VariantKind::Struct(fs) => {
+                let mut sorted: Vec<&crate::lang::ast::FieldDecl> = fs.iter().collect();
+                sorted.sort_by(|a, b| a.name.cmp(&b.name));
+                let pats: Vec<String> = sorted.iter().map(|f| rust_ident(&f.name)).collect();
+                let canons: Vec<String> = sorted
+                    .iter()
+                    .map(|f| format!("format!(\"{}: {{}}\", {}.kayo_canon())", f.name, rust_ident(&f.name)))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "            Self::{} {{ {} }} => format!(\"ctor_struct({mn}::{}{{{{{{}}}}}})\", [{}].join(\", \")),",
+                    s.name,
+                    pats.join(", "),
+                    s.name,
+                    canons.join(", ")
+                );
+            }
+        }
+    }
+    out.push_str("        }\n    }\n}\n\n");
+}
+
+fn emit_step_struct(out: &mut String, m: &CoreMachine) {
+    let mn = &m.name;
+    let st_ty = if m.states.is_empty() {
+        "()".to_owned()
+    } else {
+        format!("{mn}State")
+    };
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), rust_type);
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    let _ = writeln!(out, "pub struct {mn}Step {{");
+    let _ = writeln!(out, "    pub tapes: {mn}Tapes,");
+    let _ = writeln!(out, "    pub state: {st_ty},");
+    let _ = writeln!(out, "    pub event: Option<{ev_ty}>,");
+    out.push_str("}\n");
+    let _ = writeln!(out, "impl KayoCanon for {mn}Step {{");
+    out.push_str("    fn kayo_canon(&self) -> String {\n");
+    let mut sorted_tapes: Vec<&crate::lang::core_ir::CoreTape> = m.tapes.iter().collect();
+    sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
+    let parts: Vec<String> = sorted_tapes
+        .iter()
+        .map(|t| {
+            format!(
+                "format!(\"{}: {{}}\", self.tapes.{}.kayo_canon())",
+                t.name,
+                rust_ident(&t.name)
+            )
+        })
+        .collect();
+    let _ = writeln!(
+        out,
+        "        format!(\"step({mn}, state={{}}, tapes={{{{{{}}}}}}, event={{}})\", self.state.kayo_canon(), [{}].join(\", \"), self.event.kayo_canon())",
+        parts.join(", ")
+    );
+    out.push_str("    }\n}\n\n");
+}
+
+fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
+    let mn = &m.name;
+    let st_ty = if m.states.is_empty() {
+        "()".to_owned()
+    } else {
+        format!("{mn}State")
+    };
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), rust_type);
+
+    // Compiled automatic 1-step function (`__kayo_step_<M>`)
+    let _ = writeln!(
+        out,
+        "pub fn __kayo_step_{mn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, __kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{"
+    );
+    out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
+    for (idx, rule) in m.rules.iter().enumerate() {
+        if rule.has_input_parens || rule.input.is_some() {
+            continue;
+        }
+        emit_rule_block(out, m, rule, idx, ctx);
+    }
+    out.push_str("    Ok(None)\n}\n\n");
+
+    // Compiled input-driven rule functions (`__kayo_input_<M>_<rule>`)
+    for (idx, rule) in m.rules.iter().enumerate() {
+        if !rule.has_input_parens && rule.input.is_none() {
+            continue;
+        }
+        let mut param_sigs = Vec::new();
+        if let Some((pname, pty)) = &rule.input {
+            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+        }
+        for (pname, pty) in &rule.extra_inputs {
+            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+        }
+        let extra_params = if param_sigs.is_empty() {
+            String::new()
+        } else {
+            format!("{}, ", param_sigs.join(", "))
+        };
+        let _ = writeln!(
+            out,
+            "pub fn __kayo_input_{mn}_{}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, {extra_params}__kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{",
+            rust_ident(&rule.name),
+        );
+        out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
+        emit_rule_block(out, m, rule, idx, ctx);
+        out.push_str("    Ok(None)\n}\n\n");
+    }
+}
+
+fn emit_rule_block(
+    out: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    idx: usize,
+    ctx: &TypeCtx,
+) {
+    let mn = &m.name;
+    let mut ectx = EmitCtx::new(ctx, TryMode::RuleWhere(idx));
+    ectx.hook_ctx_var = Some("__kayo_hooks".to_owned());
+    let mut bound = BTreeSet::new();
+    if let Some((pname, pty)) = &rule.input {
+        ectx.locals.insert(pname.clone(), pty.clone());
+        bound.insert(pname.clone());
+    }
+    for (pname, pty) in &rule.extra_inputs {
+        ectx.locals.insert(pname.clone(), pty.clone());
+        bound.insert(pname.clone());
+    }
+
+    let fail_stmt = format!("break '__rule_{idx}");
+    let mut body = String::new();
+
+    // Auto-bind all `readonly` tapes not explicitly patterned in `rule.diffs`
+    for t in &m.tapes {
+        if t.readonly && !rule.diffs.iter().any(|d| d.tape == t.name) {
+            let rt = rust_ident(&t.name);
+            let _ = write!(body, "let {rt} = __tapes.{rt}.clone(); ");
+            ectx.locals.insert(t.name.clone(), t.ty.clone());
+            bound.insert(t.name.clone());
+        }
+    }
+
+    // 0. Match typestate `From`
+    if let Some(st) = &rule.state_trans {
+        let sname = state_pat_name(&st.from);
+        let pat = state_pat_to_pat(mn, &st.from);
+        let st_ty = TypeExpr::Named(format!("{mn}State"), Vec::new());
+        if let Some(sv) = m.states.iter().find(|s| s.name == sname) {
+            bind_state_pat_types(&st.from, sv, ctx, &mut ectx.locals);
+        }
+        ectx.emit_pat_check(
+            &mut body,
+            "(*__cur_st)",
+            &pat,
+            Some(&st_ty),
+            &mut bound,
+            &fail_stmt,
+        );
+    }
+
+    // 1. Match all tape `before` patterns simultaneously
+    for diff in &rule.diffs {
+        let t_ty = m
+            .tapes
+            .iter()
+            .find(|t| t.name == diff.tape)
+            .map(|t| t.ty.clone());
+        if let Some(ref ty) = t_ty {
+            ctx.bind_pat_types(&diff.pat, ty, &mut ectx.locals);
+        }
+        ectx.emit_pat_check(
+            &mut body,
+            &format!("__tapes.{}", rust_ident(&diff.tape)),
+            &diff.pat,
+            t_ty.as_ref(),
+            &mut bound,
+            &fail_stmt,
+        );
+    }
+
+    // 2. Evaluate all `where` clauses atomically
+    let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &mut bound, &fail_stmt);
+
+    // 3. Compute next state + ALL `after` tape expressions against pre-step bindings
+    let next_st = if let Some(st) = &rule.state_trans {
+        emit_state_expr(mn, m, &st.to, &mut ectx)
+    } else {
+        "__cur_st.clone()".to_owned()
+    };
+
+    let mut next_fields = Vec::new();
+    for t in &m.tapes {
+        if let Some(diff) = rule
+            .diffs
+            .iter()
+            .find(|d| d.tape == t.name && d.after.is_some())
+            && let Some(after) = &diff.after
+        {
+            let rhs = ectx.emit_expr(after, Some(&t.ty));
+            next_fields.push(format!("{}: {rhs}", rust_ident(&t.name)));
+        } else {
+            next_fields.push(format!(
+                "{}: __tapes.{}.clone()",
+                rust_ident(&t.name),
+                rust_ident(&t.name)
+            ));
+        }
+    }
+    let _ = writeln!(
+        out,
+        "    '__rule_{idx}: {{ {body} return Ok(Some(({mn}Tapes {{ {} }}, {next_st}, {emitted_expr}))); }}",
+        next_fields.join(", ")
+    );
+}
+
+fn bind_state_pat_types(
+    sp: &crate::lang::ast::StatePat,
+    sv: &VariantDecl,
+    ctx: &TypeCtx,
+    locals: &mut BTreeMap<String, TypeExpr>,
+) {
+    match (sp, &sv.kind) {
+        (crate::lang::ast::StatePat::Tuple(_, ps), VariantKind::Tuple(ts)) => {
+            for (p, t) in ps.iter().zip(ts) {
+                ctx.bind_pat_types(p, t, locals);
+            }
+        }
+        (crate::lang::ast::StatePat::Struct(_, fps), VariantKind::Struct(fs)) => {
+            let fm: BTreeMap<String, TypeExpr> =
+                fs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
+            for fp in fps {
+                match fp {
+                    crate::lang::ast::FieldPat::Shorthand(f) => {
+                        if let Some(ft) = fm.get(f) {
+                            locals.insert(f.clone(), ft.clone());
+                        }
+                    }
+                    crate::lang::ast::FieldPat::Named(f, p) => {
+                        if let Some(ft) = fm.get(f) {
+                            ctx.bind_pat_types(p, ft, locals);
+                        }
+                    }
+                    crate::lang::ast::FieldPat::Rest => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx<'_>) -> String {
+    match se {
+        StateExpr::Unit(v) => format!("{mn}State::{v}"),
+        StateExpr::Tuple(v, es) => {
+            let ts = m
+                .states
+                .iter()
+                .find(|s| s.name == *v)
+                .and_then(|s| match &s.kind {
+                    VariantKind::Tuple(ts) => Some(ts.clone()),
+                    _ => None,
+                });
+            let args: Vec<String> = es
+                .iter()
+                .enumerate()
+                .map(|(i, e)| ectx.emit_expr(e, ts.as_ref().and_then(|v| v.get(i))))
+                .collect();
+            format!("{mn}State::{v}({})", args.join(", "))
+        }
+        StateExpr::Struct(v, fs) => {
+            let fm: Option<BTreeMap<String, TypeExpr>> =
+                m.states
+                    .iter()
+                    .find(|s| s.name == *v)
+                    .and_then(|s| match &s.kind {
+                        VariantKind::Struct(dfs) => {
+                            Some(dfs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect())
+                        }
+                        _ => None,
+                    });
+            let parts: Vec<String> = fs
+                .iter()
+                .map(|(k, e)| {
+                    let fty = fm.as_ref().and_then(|m| m.get(k));
+                    format!("{}: {}", rust_ident(k), ectx.emit_expr(e, fty))
+                })
+                .collect();
+            format!("{mn}State::{v} {{ {} }}", parts.join(", "))
+        }
+        StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } => {
+            let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
+            let t = emit_state_expr(mn, m, then_st, ectx);
+            let e = emit_state_expr(mn, m, else_st, ectx);
+            format!("if {c} {{ {t} }} else {{ {e} }}")
+        }
+    }
+}
+
+fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
+    let mn = &m.name;
+    let init_st = m
+        .states
+        .first()
+        .map_or_else(|| "()".to_owned(), |first| format!("{mn}State::{}", first.name));
+    let st_ty = if m.states.is_empty() {
+        "()".to_owned()
+    } else {
+        format!("{mn}State")
+    };
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "()".to_owned(), rust_type);
+
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    let _ = writeln!(out, "pub struct {mn}Trace {{");
+    let _ = writeln!(out, "    pub steps: Vec<{mn}Step>,");
+    out.push_str("    pub hooks: __KayoHooks,\n");
+    out.push_str("}\n");
+    let _ = writeln!(out, "impl KayoCanon for {mn}Trace {{");
+    out.push_str("    fn kayo_canon(&self) -> String { self.steps.kayo_canon() }\n}\n");
+
+    let _ = writeln!(out, "impl {mn}Trace {{");
+    let _ = writeln!(
+        out,
+        "    pub fn init(tapes: {mn}Tapes, hooks: __KayoHooks) -> Self {{\n        Self {{ steps: vec![{mn}Step {{ tapes, state: {init_st}, event: None }}], hooks }}\n    }}"
+    );
+    let _ = writeln!(
+        out,
+        "    pub fn last_step(&self) -> Result<&{mn}Step, &'static str> {{ self.steps.last().ok_or(\"missing-field\") }}"
+    );
+    let _ = writeln!(
+        out,
+        "    pub fn first_step(&self) -> Result<&{mn}Step, &'static str> {{ self.steps.first().ok_or(\"missing-field\") }}"
+    );
+    let _ = writeln!(
+        out,
+        "    pub fn resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => break,\n            }}\n        }}\n        Ok(self)\n    }}"
+    );
+    let _ = writeln!(
+        out,
+        "    pub fn run_auto(tapes: {mn}Tapes, hooks: __KayoHooks) -> Result<Self, &'static str> {{\n        Self::init(tapes, hooks).resume()\n    }}"
+    );
+    let _ = writeln!(
+        out,
+        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            break;\n        }}\n        Ok(tr)\n    }}"
+    );
+    if let Some((base_name, _)) = &m.refines
+        && let Some(base) = ctx.machines.get(base_name)
+    {
+        let tape_maps: Vec<String> = base
+            .tapes
+            .iter()
+            .map(|t| format!("{}: s.tapes.{}.clone()", rust_ident(&t.name), rust_ident(&t.name)))
+            .collect();
+        let st_map = if base.states.is_empty() {
+            "()".to_owned()
+        } else {
+            format!("{base_name}State::{}", base.states[0].name)
+        };
+        let _ = writeln!(
+            out,
+            "    pub fn into_base(&self) -> {base_name}Trace {{\n        let steps = self.steps.iter().map(|s| {base_name}Step {{ tapes: {base_name}Tapes {{ {} }}, state: {st_map}, event: s.event.clone() }}).collect();\n        {base_name}Trace {{ steps, hooks: self.hooks.clone() }}\n    }}",
+            tape_maps.join(", ")
+        );
+    }
+    for rule in &m.rules {
+        if !rule.has_input_parens && rule.input.is_none() {
+            continue;
+        }
+        let rn = rust_ident(&rule.name);
+        let mut param_sigs = Vec::new();
+        let mut param_args = Vec::new();
+        if let Some((pname, pty)) = &rule.input {
+            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+            param_args.push(rust_ident(pname));
+        }
+        for (pname, pty) in &rule.extra_inputs {
+            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+            param_args.push(rust_ident(pname));
+        }
+        let sig_str = if param_sigs.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", param_sigs.join(", "))
+        };
+        let call_args = if param_args.is_empty() {
+            String::new()
+        } else {
+            format!("{}, ", param_args.join(", "))
+        };
+        let _ = writeln!(
+            out,
+            "    pub fn {rn}(mut self{sig_str}) -> Result<Self, &'static str> {{\n        let last = self.steps.last().ok_or(\"empty-trace\")?;\n        match __kayo_input_{mn}_{rn}(&last.tapes, &last.state, {call_args}&self.hooks)? {{\n            Some((tapes, state, event)) => {{ self.steps.push({mn}Step {{ tapes, state, event }}); Ok(self) }}\n            None => Err(\"input-rule-not-enabled\"),\n        }}\n    }}",
+        );
+    }
+    out.push_str("}\n\n");
+}
+
+fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
+    let mn = &m.name;
+    if m.states.is_empty() {
+        return;
+    }
+    for s in &m.states {
+        out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+        let _ = writeln!(out, "pub struct {mn}{} {{", s.name);
+        let _ = writeln!(out, "    pub tapes: {mn}Tapes,");
+        match &s.kind {
+            VariantKind::Unit => {}
+            VariantKind::Tuple(ts) => {
+                for (i, ty) in ts.iter().enumerate() {
+                    let _ = writeln!(out, "    pub field_{i}: {},", rust_type(ty));
+                }
+            }
+            VariantKind::Struct(fs) => {
+                for f in fs {
+                    let _ = writeln!(
+                        out,
+                        "    pub {}: {},",
+                        rust_ident(&f.name),
+                        rust_type(&f.ty)
+                    );
+                }
+            }
+        }
+        out.push_str("}\n\n");
+    }
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    let _ = writeln!(out, "pub enum {mn}Yield {{");
+    for s in &m.states {
+        let _ = writeln!(out, "    {}({mn}{}),", s.name, s.name);
+    }
+    out.push_str("}\n\n");
+
+    if let Some(first) = m.states.first()
+        && matches!(first.kind, VariantKind::Unit)
+    {
+        let _ = writeln!(out, "impl {mn}{} {{", first.name);
+        let _ = writeln!(
+            out,
+            "    pub const fn init(tapes: {mn}Tapes) -> Self {{ Self {{ tapes }} }}"
+        );
+        let _ = writeln!(
+            out,
+            "    pub fn resume(self) -> {mn}Yield {{\n        let mut cur_tapes = self.tapes;\n        let mut cur_state = {mn}State::{};\n        let hooks = __KayoHooks::default();\n        for _ in 0..200_000usize {{\n            match __kayo_step_{mn}(&cur_tapes, &cur_state, &hooks) {{\n                Ok(Some((nt, ns, _))) => {{ cur_tapes = nt; cur_state = ns; }}\n                _ => break,\n            }}\n        }}\n        match cur_state {{",
+            first.name
+        );
+        for s in &m.states {
+            match &s.kind {
+                VariantKind::Unit => {
+                    let _ = writeln!(
+                        out,
+                        "            {mn}State::{} => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes }}),",
+                        s.name, s.name, s.name
+                    );
+                }
+                VariantKind::Tuple(ts) => {
+                    let vs: Vec<String> = (0..ts.len()).map(|i| format!("field_{i}")).collect();
+                    let _ = writeln!(
+                        out,
+                        "            {mn}State::{}({}) => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes, {} }}),",
+                        s.name,
+                        vs.join(", "),
+                        s.name,
+                        s.name,
+                        vs.join(", ")
+                    );
+                }
+                VariantKind::Struct(fs) => {
+                    let vs: Vec<String> = fs.iter().map(|f| rust_ident(&f.name)).collect();
+                    let _ = writeln!(
+                        out,
+                        "            {mn}State::{} {{ {} }} => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes, {} }}),",
+                        s.name,
+                        vs.join(", "),
+                        s.name,
+                        s.name,
+                        vs.join(", ")
+                    );
+                }
+            }
+        }
+        out.push_str("        }\n    }\n}\n\n");
+    }
+
+    // State-specific input-rule host methods attached strictly to their `From` typestate handle!
+    emit_typestate_input_methods(out, m);
+}
+
+fn emit_rule_where_clauses(
+    body: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    ectx: &mut EmitCtx<'_>,
+    bound: &mut BTreeSet<String>,
+    fail_stmt: &str,
+) -> String {
+    let mut emitted_expr = String::from("None");
+    for wc in &rule.where_clauses {
+        match wc {
+            WhereClause::Requires(cond, _) => {
+                let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
+                let _ = write!(body, "if !({c}) {{ {fail_stmt}; }} ");
+            }
+            WhereClause::Let(pat, expr, _) => {
+                let vt = ectx.types.infer_expr(expr, &ectx.locals);
+                let ve = ectx.emit_expr(expr, None);
+                let lv = ectx.fresh("wlet");
+                if let Some(ref ty) = vt {
+                    ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
+                }
+                let _ = write!(body, "let {lv} = {ve}; ");
+                ectx.emit_pat_check(body, &lv, pat, vt.as_ref(), bound, fail_stmt);
+            }
+            WhereClause::Emit(ev, _) => {
+                let ev_e = ectx.emit_expr(ev, m.emits.as_ref());
+                emitted_expr = format!("Some({ev_e})");
+            }
+        }
+    }
+    emitted_expr
+}
+
+fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
+    let mn = &m.name;
+    for r in &m.rules {
+        if !r.extra_inputs.is_empty() {
+            continue;
+        }
+        if let (Some((pname, pty)), Some(st)) = (&r.input, &r.state_trans) {
+            if matches!(st.to, StateExpr::If { .. }) {
+                continue;
+            }
+            let from_s = state_pat_name(&st.from);
+            let to_s = state_expr_name(&st.to);
+            let target_is_unit = m
+                .states
+                .iter()
+                .find(|s| s.name == to_s)
+                .is_some_and(|s| matches!(s.kind, VariantKind::Unit));
+            if target_is_unit {
+                let from_state_ctor = match m.states.iter().find(|s| s.name == from_s).map(|s| &s.kind) {
+                    Some(VariantKind::Unit) => format!("{mn}State::{from_s}"),
+                    Some(VariantKind::Tuple(ts)) => {
+                        let fs: Vec<String> = (0..ts.len()).map(|i| format!("self.field_{i}")).collect();
+                        format!("{mn}State::{from_s}({})", fs.join(", "))
+                    }
+                    Some(VariantKind::Struct(fs)) => {
+                        let ps: Vec<String> = fs
+                            .iter()
+                            .map(|f| format!("{}: self.{}", rust_ident(&f.name), rust_ident(&f.name)))
+                            .collect();
+                        format!("{mn}State::{from_s} {{ {} }}", ps.join(", "))
+                    }
+                    None => continue,
+                };
+                let rn = rust_ident(&r.name);
+                let rp = rust_ident(pname);
+                let _ = writeln!(out, "impl {mn}{from_s} {{");
+                let _ = writeln!(
+                    out,
+                    "    pub fn {rn}(self, {rp}: {}) -> {mn}{to_s} {{\n        let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match __kayo_input_{mn}_{rn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {mn}{to_s} {{ tapes }}\n    }}\n}}\n",
+                    rust_type(pty)
+                );
+            }
+        }
+    }
+}

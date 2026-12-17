@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12424-attr-form-binder-payload (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand (lane ATTR2, ATTRFORM-2 and the invariance triage's I4, probe b2); it has no catalogue entry.
+module = "C12424-ATTR-FORM-BINDER-PAYLOAD"
+argument = '''
+The text is native/controls/c12423-attr-form-binder-twin-dropped's with lambda carrying
+binder{}(inert{}()); every other sentence and the start go are the same.
+The attribute. binder's form is binder{}() (the ruling ATTRFORM-2 of 2026-12-15; the attribute
+kk:t476-substitution-capture-aware reads from substitution.md:65-70, which kompile writes so).
+binder{}(inert{}()) is another form, which states nothing: lambda binds nothing, and the text states
+c12423's theory. The end is c12423's, by its argument.
+What this control kills. Mutation attr-form-binder-by-name (binder read by name): lambda is read as a
+binder, and the mutant answers c1490's c-term (lambda x . x and app(y, lambda x . x) kept), false in the
+model where lambda is a plain constructor and every x is free (the triage's countermodel); and against
+c12423 (determinacy).
+'''
+
+[[end]]
+open = ["kk:t476-substitution-capture-aware"]
+
+[default_end]
+defaults = { substitution-variable-position = "variable-last" }
+finals = ['Lblc{}(inj{SortKVar{}, SortExp{}}(\dv{SortKVar{}}("y")), inj{SortVal{}, SortExp{}}(Lbllambda{}(\dv{SortKVar{}}("y"), inj{SortKVar{}, SortExp{}}(\dv{SortKVar{}}("y")))), inj{SortVal{}, SortExp{}}(Lbllambda{}(\dv{SortKVar{}}("z"), inj{SortKVar{}, SortExp{}}(\dv{SortKVar{}}("y")))), Lblapp{}(inj{SortKVar{}, SortExp{}}(\dv{SortKVar{}}("y")), inj{SortVal{}, SortExp{}}(Lbllambda{}(\dv{SortKVar{}}("y"), inj{SortKVar{}, SortExp{}}(\dv{SortKVar{}}("y"))))))']

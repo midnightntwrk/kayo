@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c542-bytes3-t459-memset-empty-end (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C542-BYTES3-T459-MEMSET-EMPTY-END"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), plain sorts E and
+G with BE and Us declared with the symbol attributes of K's BE and Unsigned, their KORE ids the ones
+kompile writes for those constants (LblbigEndianBytes, LblunsignedBytes); i2b, b2i and mset
+declared with the hooks BYTES.int2bytes, bytes2int and memset at the sorts K's text states them at,
+mset function{}() and no total{}(); the one-value axioms of go, every c-term, BE and Us; go and c
+apart; and the one rewrite axiom go => c(b2i(mset(i2b(2, 258, BE), 2, 0, 0), BE, Us)). The run
+starts at go.
+The value. dest is the two bytes 1 and 2 (kk:t180-int2bytes-length (2)), of length 2; the run of no
+byte starts at 2, the length, which is no valid index (kk:t177-bytes-valid-index), and v = 0 is within
+-128..127. That is kk:t459-memset-empty-off-range's point, unsettled, its readings description (no
+byte is replaced, so the value is dest), no-value and rest. Under description Bytes2Int of the bytes
+1, 2 big endian unsigned is 258 (domains.md:2059-2063), and go's one successor c(258) is final
+(kk:t06-final-configuration); under no-value mset(..) has no value, nor has b2i of it or c of that,
+and go has no successor (t03's decided default applied-blocks), {}; under rest each interpretation
+gives its own. The readings part the end, so the strict end is open on
+kk:t459-memset-empty-off-range.
+The end under the registry's decided default. The row memset-empty-off-range decides description
+(the ruling on KCore's rel51, 2026-11-29): memsetBytes replaces the count bytes starting at index
+(2158-2160), and at count 0 none is written, so the value is dest at every index. The [default_end]
+is {c(258)}, under memset-empty-off-range at description; the application has a value, so t03's
+point is not met.
+What this control tells. Under no-value at this index the end is {} (t459-no-value-taken-end), which
+differs from {c(258)}. Under rest mset(..) is a residual of unknown definedness, which b2i reads here,
+and t459-rest-taken answers a ticket (unsupported:bytes-enum); the value kill is at
+c4305-audit11-t459-memset-empty-end-stands, where c holds the residual as it is.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t459-memset-empty-off-range"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortN{}}("258"))']
+defaults = { memset-empty-off-range = "description" }

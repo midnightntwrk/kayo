@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c10831-t806-held-dv-key-premise (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry.
+module = "C10831-T806-HELD-DV-KEY-PREMISE"
+argument = '''
+Owed miss (9) of the OWED-MISS LEDGER, OWEDDIAG finding 2 (its probes w3-prem and w3e-eq); fix lane COLLKEY.
+D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by no sentence (kk:t405-hook-attribute (12)).
+The one rule is go => ok requires P, P the premise in_keys(inj(D), M) = false, M = [0, 10) |-> 1.
+Where D has no element, in_keys(inj(D), M) denotes nothing (kk:t30-hooks-strict (1)), P's \equals is
+empty, the rule does not apply and go is final. Where D has elements, each is no Int
+(kk:t401-inj-ctor-distinct (2)), so in_keys is false (kk:t806-rangemap-non-int-arguments), P holds, the
+rule applies, and ok, which has a value in every model, is the one successor and is final; kk:t03 does
+not bear. The end is the conditioned list {go where not P, ok where P}
+(kk:t423-unstated-fact-conditional-end (5)). P holds exactly where D has an element, so the same end may
+be spelled with \ceil(D); it is written here with the rule's own premise, the spelling the gate's normal
+form compares (OWEDDIAG's probe w3c-cond, the \ceil spelling, is not matched as written).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblgo{}(), \not{SortS{}}(\equals{SortB{}, SortS{}}(Lblink{}(inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))), \dv{SortB{}}("false"))))''',
+  '''\and{SortS{}}(Lblok{}(), \equals{SortB{}, SortS{}}(Lblink{}(inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))), \dv{SortB{}}("false")))''',
+]

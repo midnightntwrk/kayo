@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c581-collslice-t356-range-off-range (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C581-COLLSLICE-T356-RANGE-OFF-RANGE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Absence read (KSHAPE3): the added facts are the one values of q, k, cat, el, nil, size and push, q
+and k one-to-one, and the no-junk axioms of SortKItem{} and SortS{}; rng is not total and gains
+nothing, so K's text still says nothing at range(L, 1, 2), and q's one value, over elements, gives q
+at rng's none no value.
+Node COLLSLICE, lane COLL3: LIST.range removing more items than the list has, kk:t356-list-off-range's
+point range(L, 1, 2) at L = k(1), k(2), at the registry's decided default no-value (parameter
+list-off-range; native/DEFAULTS.toml).
+The text: c580's, read as there (t405 [ruling.kore] (2): rng is LIST.range at (L, N, N) : L).
+The start is q(rng(cat(el(k(1)), el(k(2))), 1, 2), nil, nil, k(0), 0).
+The point. cat(el(k(1)), el(k(2))) is the sequence k(1), k(2) (c242). range removes 1 item from the
+front and 2 from the back (domains.md:1012-1014); with 1 + 2 = 3 > 2 there are not three items to
+remove, so the sentence describes no list, and range is declared function, not total (1017): K's text
+says nothing there (t356 (1) and (3)). The readings: no-value, the decided default, gives the
+application no value; rest leaves the value to the interpretation, an element of L or none;
+from-back-update states nothing of range, as rest.
+The end, under the default. rng's application has no value, so q at an argument with no value has
+none (kk:t10-fn-innermost (2), as at c243): the start denotes nothing, and the end is done of the
+empty set (kk:t07-undefined-initial-term). Under rest a run cannot name one end (the reading does not
+fix the value); there kore.k holds the application as a residual in one final (evCollRest, since
+COLLRESID; a ticket before). So the control kills, by value, a mutant that reads rest at this point (t356-range-rest-taken) or that gives range a value there.
+The strict end. Since rest moves the end, the strict end is open on kk:t356-list-off-range, and the
+default end {} follows from the registry's decided reading (row list-off-range, no-value,
+kcore/open-points.toml).
+'''
+
+[[end]]
+open = "kk:t356-list-off-range"
+
+[default_end]
+finals = []
+defaults = { list-off-range = "no-value" }

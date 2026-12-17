@@ -1,0 +1,43 @@
+// 69: `compose` machine + Z3-verified `law`s (commutative reducer law + 1-step monotonicity law).
+
+fn add_dmg(a: U64, b: U64) -> U64 {
+    U64::wrapping_add(a, b)
+}
+
+law add_dmg_commutative:
+    forall a: U64, b: U64.
+        add_dmg(a, b) == add_dmg(b, a);
+
+machine Accum {
+    tapes {
+        total: U64,
+    }
+
+    rule add(delta: U64) {
+        total: t => t + delta,
+    }
+}
+
+compose Meter {
+    tapes {
+        acc: Accum,
+        ticks: U64,
+    }
+
+    step inc(d: U64) {
+        acc.add(d);
+        ticks = ticks + 1;
+    }
+}
+
+law meter_ticks_monotone:
+    forall [s1, s2] in Meter::steps.
+        s2.tapes.ticks >= s1.tapes.ticks;
+
+test compose_law_and_z3 {
+    let tr = Meter::init({
+        acc: Accum::init({ total: 0 }),
+        ticks: 0,
+    }).inc(5).inc(7);
+    (tr.last.tapes.ticks, tr.last.tapes.acc.total)
+}

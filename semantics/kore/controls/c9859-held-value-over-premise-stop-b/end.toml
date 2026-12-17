@@ -1,0 +1,13 @@
+# The end the native kore.k must give this control (lane REP9, PRE-REP-01 of r16/pre-rep). c9858's
+# sentences with the premised equation written first; FLOW.toml pairs it with c9858 (reorder,
+# same_kind). The argument is c9858's end.toml. Killer of MUTATIONS written-stop-over-value (by the
+# end).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+One theory with native/controls/c9858-held-value-over-premise-stop-a, whose argument holds here
+unchanged: the end is {b}, the bare equation's value standing over the premised equation's ticket.
+'''
+
+[[end]]
+finals = ['b{}()']

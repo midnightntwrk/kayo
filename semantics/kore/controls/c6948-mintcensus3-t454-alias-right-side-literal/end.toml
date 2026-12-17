@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c6948-mintcensus3-t454-alias-right-side-literal
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane MINTCENSUS3, ASTRA VMINT-03); it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6948-MINTCENSUS3-T454-ALIAS-RIGHT-SIDE-LITERAL"
+argument = '''
+The right side of mark writes 0p16 at SortM{SortW}. In the start boot(mark()) the alias boot drops its argument and expands to go (kk:t419-alias-sentence (3), kk:t480-alias-sort-instance (2)).
+The written alias body still counts beside the index 1p8 in go's rule. SortW names no width and the two suffixes leave the instance unruled (kk:t454-sort-parametric-hook-signature (4), reason (6)).
+At width 8 LIST.getMInt gives k(2) at index 1 of [k(1), k(2)]. If the hook is silent, gm is declared function with no equation or one-value sentence (kk:t405-hook-attribute (2), (14)).
+Neither alias constrains gm. Under kk:t468-rand-uuid-results at rest the silent application can give one item or none.
+The only step from the expanded start has precisely the residual below as its result. Its elements are final because c and go are written apart and only go has a rule.
+Applied-blocks leaves just those finals. The other reading adds go exactly when the residual is empty, uniformly across t454 and t468 (Q23, Q64).
+Taking the silent application empty at rest shows that kk:t03-applied-rule-blocks alone parts the end.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortW{}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

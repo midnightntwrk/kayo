@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12467-float-remainder-quotient-past-fifty-three-bits
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-03, the amended HOSTCLAIM).
+module = "C12467-FLOAT-REMAINDER-QUOTIENT-PAST-FIFTY-THREE-BITS"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and rem at (F, F) : F declared with
+hook{}("FLOAT.rem"), function and not total, as K's text declares %Float. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is rem(100000000000000000000.0, 3.0).
+The operands. Both literals name no format, so they are binary64 literals
+(kk:t90-float-literal-forms (2)). 10^20 = 2^20 * 5^20 with 5^20 = 95367431640625 < 2^53, so 10^20 is a
+datum of binary64, and so is 3: finite, of one format, the divisor nonzero.
+The value. kk:t536-float-rem-non-tie (settled) states F %Float G as f - n * g, n the integer nearest
+f / g, where f / g is no tie and that value is a datum. In integers: 10 = 3 * 3 + 1, so 10^20 = 1
+(mod 3) and 10^20 = 3 * 33333333333333333333 + 1. So f / g = 33333333333333333333 + 1/3: no tie,
+n = 33333333333333333333, and f - n * g = 1, a datum of binary64. The start, a function application
+with no rule to step, ends at 1.0p53x11 (kk:t06-final-configuration). (A zero remainder would be t146's
+point; this one is not zero.)
+What kore.k answers. Rule t536-rem-non-tie-host takes the host's FLOAT.rem, which
+docs/FLOAT-CONTRACT.md section 3.5 (exact box) states as the exact IEEE remainder x - n * y, n the
+quotient rounded to nearest-even, computed with exact parity whatever the exponent gap: the end. On
+kayo gate6 the host computed lhs - round(lhs / rhs) * rhs in binary64, where the quotient needs more
+than 53 bits, and returned 0.0 (R18FS-03).
+What this control tells. It holds on a host meeting the contract and not on one that forms the
+quotient in binary64.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("1.0p53x11")']

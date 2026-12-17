@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9761-hostsize3-float-overflow-respelled (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-02 of the review r16/pre-hostsize2, K-DET; the pair
+# c7786|c9761; its spelling corrected in round 4). kore-k.toml beside it is written from this file in the
+# shape kayo kore expect wrote.
+module = "HOSTSIZE2"
+argument = '''
+The text is c7786's. The start 10.0e1000000000p53x11 is c7786's rational, 10 * 10^1000000000 = 10^1000000001, written another way.
+The decimal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2) and its suffix gives binary64; the rational exceeds 2^1024 and hence the overflow threshold (2 - 2^-53) times 2^1023, so it is at t90's point out-of-range-literal.
+Every reading of that point is a function of the literal's rational value and format alone (t90 (2)-(3); the entry rules spelling-distinct senses out), so under each reading this start names the element c7786's start names.
+One element is written in one spelling that denotes it under every reading (DECISIONS Q20 (a); the corrected ruling on PRE-HS2-02, 2026-12-14): past the host's allowance, the rational's canonical scientific spelling, 1.0e+1000000001p53x11 (the digits 10 with the trailing zero cancelled, one digit before the point, the exponent adjusted to +1000000001).
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading, the same as c7786's (same_theory, same_kind).
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.0e+1000000001p53x11")']

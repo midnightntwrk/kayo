@@ -1,0 +1,62 @@
+# The end the native kore.k must give the control c4502-listhole-nojunk-list-in-nomodel (README.md,
+# "Controls"; LISTHOLE, from WJLIST2's finding, 2026-12-03): the module whose theory is read, the end,
+# and the argument for it from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file. A no-junk sentence at KItem whose
+# one generator a leaves List, hooked over KItem, too small for what a constant of List needs.
+module = "C4502-LISTHOLE-NOJUNK-LIST-IN-NOMODEL"
+argument = '''
+The text. A plain sort KItem with one constant a, carrying no attribute, and its one-value axiom; a
+sort List hooked LIST.List whose unit, element (at KItem) and concatenation are the hooked symbols
+unit, el and cat as kompile writes a List's (function{}(), functional{}(), total{}(), the hooks
+LIST.unit, LIST.element, LIST.concat); a sort Bool hooked BOOL.Bool; in : KItem x List -> Bool with
+hook{}("LIST.in"); a constant k of List, carrying no attribute, and its one-value axiom; the apart
+axiom \not(\and(k(), unit())); the equality axiom \equals{Bool, R}(in(a(), k()), \dv{Bool}("false"));
+the no-junk sentence axiom{} \or{KItem}(a(), \bottom{KItem}()) [constructor{}()]; and a run sort S
+with constants go and d, go => d. The start is go.
+The theory has no model. A disjunction denotes the union of what its disjuncts denote, and an axiom
+holds in a model only where it denotes the whole carrier, so every element of KItem is in a's set.
+List is hooked LIST.List with its unit, element and concatenation named, so its elements are the
+finite sequences of elements of KItem, unit the empty one and cat their concatenation
+(kk:t34-collection-values [ruling.kore] (2), (3), settled). k's set has an element l (its one-value
+axiom's at-least part), which is not the empty sequence (the apart axiom, unit being the empty one), so
+l has a first item x, an element of KItem and so of a's set. in is true where its first argument is an
+item of the list and false otherwise (kk:t504-list-membership-list2set, its statement), and an
+application denotes the union of its values at the elements of its arguments' sets, so in(a(), k())
+denotes a set that holds true (in's value at x and l). The equality axiom states it to be {false}, and
+true and false are two distinct elements of Bool (kk:t405-hook-attribute [ruling] (D)): no subset is
+both, so no model satisfies it. The equality axiom is a bare \equals, no equation axiom by
+kk:t12-eq-priority-owise [ruling.kore]'s classification, so this is no equation of a hooked symbol
+(kk:t340-hook-eq-values's construct) but kk:t836-written-facts-no-denotation's clause (i), its written
+no-junk sentence confining KItem to a's set, with the demand at in(a(), k()) its clause (e) in the hook
+form (a written sentence against the value K's text states through a hook). The derivation uses no at-most part of any one-value axiom: only membership in
+a's set and k's at-least part. So although kk:t400-ctor-functional's reader's test selects a and k
+(symbol sentences, not SortK, with no attribute; KCore's ruling of 2026-12-04 on its [ruling.kore]
+(3)), the no model holds under both its readings, and no reading of any entry parts it. The ids, by
+t836's naming line (the role each entry plays): t836, the construct; kk:t34-collection-values, whose
+no junk (its [ruling.kore] (2)(a)) makes k's element a sequence with a first item; and t405, whose (D)
+states the two domain values true and false apart. kk:t504-list-membership-list2set states in's value
+only, the hook's value the construct consumes, a premise and not named. The end is
+nomodel {t34, t405, t836}. (Revised 2026-12-04: the argument made KItem one element through a's at-most
+part and said t400 was not met; the end is unchanged. Revised for K097: the ids were {t34, t340, t504}
+before t836's naming line.)
+Without the no-junk sentence the text has a model (KItem = {e, e'}, k = [e']), and the run's end is
+d. So the no-junk sentence's one effect is the model's existence, a whole-text question (the
+ruling on HOOKSUP2): a value end d here is a wrong end.
+Why it is a LISTHOLE control. The whole-text check ([a8-wholetext-nojunk-consistent]) and section 5b's
+set-aside take a no-junk sentence as consistent by form where its generators' image can be S's whole
+carrier in a model of the other sentences. Restricting KItem to a's image changes List's carrier too
+(t34: List's elements are the sequences over KItem), so the restriction keeps a model only where
+every symbol whose result is List keeps its values among the sequences over the restricted KItem; k,
+a constant no hook gives, need not.
+'''
+
+[[end]]
+nomodel = ["kk:t34-collection-values", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t34-collection-values", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

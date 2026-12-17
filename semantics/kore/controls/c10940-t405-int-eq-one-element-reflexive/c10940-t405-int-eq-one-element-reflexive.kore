@@ -1,0 +1,19 @@
+[]
+module C10940-T405-INT-EQ-ONE-ELEMENT-REFLEXIVE
+  sort SortS{} []
+  // N is Int's domain and B Bool's by their sort hooks
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lbls{}(SortB{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // c: one integer, by its one-value sentence; no sentence says which
+  symbol Lblc{}() : SortN{} []
+  // eq is ==Int at K's signature (Int, Int) : Bool
+  hooked-symbol Lbleq{}(SortN{}, SortN{}) : SortB{} [function{}(), functional{}(), hook{}("INT.eq"), total{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lbls{}(K0:SortB{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblc{}())) []
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lbls{}(X0:SortB{}), Lbls{}(Y0:SortB{})), Lbls{}(\and{SortB{}}(X0:SortB{}, Y0:SortB{}))) [constructor{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lbls{}(Y0:SortB{}))) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lbls{}(Lbleq{}(Lblc{}(), Lblc{}()))) []
+endmodule []

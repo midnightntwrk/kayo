@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12824-hook-keyword-ctor (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand (lane HOOKFORM, the ruling KEYWORD-UNREAD of 2026-12-15; the text is the HOOKFORM review's
+# probe k8, copied whole); it has no catalogue entry.
+module = "K8"
+argument = '''
+The text is native/controls/c12825-hook-keyword-ctor-twin's with r declared by a hooked-symbol
+sentence in place of a symbol sentence; its attributes (constructor{}(), functional{}(),
+injective{}(), no hook) and every other sentence and the start are the same.
+The keyword. kk:t405-hook-attribute [ruling.kore] (2): "kore-syntax.md gives neither keyword a
+meaning; the hook's name is in the attribute". r carries no hook attribute, so no hook convention
+adds a sentence at r (the ruling KEYWORD-UNREAD). One entry's reader's test does name the sentence
+kind: kk:t400-ctor-functional (3) selects symbols declared by a symbol sentence, so its default
+one-value is stated at c12825's r and not at this r. It does not part the theory here: r's one-value
+sentence is written in both texts, a sentence that holds under both of t400's readings (t400 (1)),
+and functional{}() states it again under kk:t397-functional-attribute-alone's default. The other facts
+of r (apart, one way) are kk:t396-ctor-attribute-alone's and kk:t493-injective-attribute-alone's,
+keyed on the attributes, and no fact here is needed of them. So the text states c12825's theory.
+The end. r(1) is one element (the written sentence), and no rewrite axiom is written, so the start is
+final (kk:t06-final-configuration): finals [r(1)], c12825's.
+Before KEYWORD-UNREAD kore.k answered unsupported:hook here (declGate read the keyword) and r(1) at the
+twin: a K-DET pair (the HOOKFORM review's HF-01).
+What this control kills. Mutation hook-keyword-read, as at c12822.
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("1"))']

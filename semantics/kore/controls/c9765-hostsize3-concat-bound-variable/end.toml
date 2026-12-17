@@ -1,0 +1,13 @@
+# The end the native kore.k must give the control c9765-hostsize3-concat-bound-variable (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, after c9750; the r16 ruling N3-debt (d)). kore-k.toml
+# beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text: N hooked INT.Int, B hooked BYTES.Bytes, the endianness constants, i2b hooked BYTES.int2bytes, cat hooked BYTES.concat (declared function), constructors g and h from B to S with their functional axioms, and one rewrite rule g(X) => h(X). The start is g(cat(i2b(2097153, 0, bigEndianBytes), "a")).
+bigEndianBytes identifies big endian by kk:t790-hook-constant-recognition; i2b(2097153, 0, big endian) is one sequence of 2097153 bytes by kk:t180-int2bytes-length (1)-(2), and by kk:t720-bytes-empty-length-concat-reverse its concatenation with "a" is exactly one sequence, so the start denotes g of that one element.
+The rule's left side g(X) meets the start at every value of X, and X binds that one element (kk:t02-step-successors); its right side h(X) then denotes h of it, written h(cat(i2b(2097153, 0, bigEndianBytes), "a")) with the text's own symbols. No rule applies to h, so that is the only final (kk:t06-final-configuration (1)).
+What this control tells. The concatenation is past kore.k's host allowance and held as written; binding X keeps it only where the held concatenation is read as one element (pastHook names BYTES.concat, rule hook-past-one-value). Without that reading the binding's value is not known to be one element. It is c9750's case at BYTES.concat.
+'''
+[[end]]
+finals = ['h{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")))']

@@ -1,0 +1,27 @@
+[]
+module C10971-RETRYPREM-PREMISE-TERM-NOT-ONE-ELEMENT
+  sort SortS{} []
+  // K: a sort of its own, named SortK
+  sort SortK{} []
+  // a, b and c: constants with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // h: a constant of K with no attribute; no sentence says how many elements it has
+  symbol Lblh{}() : SortK{} []
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, c and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b and c pairwise share no element
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  // e1, priority 40: f(b) = a where X0 is in h and h is X0
+  axiom{R} \implies{R} (\and{R} (\in{SortK{}, R} (X0:SortK{}, Lblh{}()), \equals{SortK{}, R} (X0:SortK{}, Lblh{}())), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lbla{}())) [priority{}("40")]
+  // e2, priority 50: f(Y) = c
+  axiom{R} \implies{R} (\top{R}(), \equals{SortS{}, R} (Lblf{}(Y:SortS{}), Lblc{}())) [priority{}("50")]
+endmodule []

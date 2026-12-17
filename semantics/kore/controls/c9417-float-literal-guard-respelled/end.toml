@@ -1,0 +1,30 @@
+module = "G"
+argument = '''
+K-DET, the read site of a Float literal (with c9416). c9416's text, the guard's literal written
+1.00e0D. The text: constructors go, m and c of S with their one-value, no-confusion and no-junk
+axioms, as kompile writes them; p of Float to Bool, total and functional with its functional axiom
+and no equation, so no sentence states p(1.0): it is true in some models and false in others. Two
+rules: go guarded by p(1.00e0D) = true steps to m at the default priority, and go steps to c at
+priority 200. Where p(1.00e0D) is true the guarded rule applies, so go steps to m alone
+(kk:t02-step-successors, the numbers premise); elsewhere only the priority-200 rule does and go
+steps to c. m and c match no left side, so each is final where reached
+(kk:t06-final-configuration). The verdict rests on a fact no sentence decides, so the end is
+conditioned on it (kk:t423-unstated-fact-conditional-end (5)): c under not p(1.0) = true, and m
+under
+p(1.0) = true.
+The literals. "1.0" and "1.00e0D" are Float literals of binary64 (no suffix and d or D are one
+format, p53x11, domains.md:1484-1490), each the rational 1 (kk:t90-float-literal-forms (2): 100
+times
+10^-2), the datum 1 of binary64 exactly, so no rounding or out-of-range point of t90 arises: one
+element under every reading.
+How the end is written. An end is compared as a set of elements, its printed form a function of the
+element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the element is
+decided). The element is decided, so the guard's literal, which the conditioned finals hold, is
+written in its one spelling, the one the writer gives a number: the exact decimal of the datum, then
+pNxM, 1.0p53x11, in both texts of the pair. The guard's literal is under p, which has no equation,
+so
+no step evaluates it: only the read of the rule (NORMREAD) writes its spelling.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblc{}(), \not{SortS{}}(\equals{SortB{}, SortS{}}(Lblp{}(\dv{SortF{}}("1.0p53x11")), \dv{SortB{}}("true"))))', '\and{SortS{}}(Lblm{}(), \equals{SortB{}, SortS{}}(Lblp{}(\dv{SortF{}}("1.0p53x11")), \dv{SortB{}}("true")))']

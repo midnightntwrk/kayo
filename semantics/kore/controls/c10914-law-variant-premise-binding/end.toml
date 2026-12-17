@@ -1,0 +1,31 @@
+# The end the native kore.k must give the control c10914-law-variant-premise-binding (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW, from lane KILLERS E7's probe c10532-law-variant-premise-binding, the
+# evidence of mutation t12-law-variant-no-model-kept); it has no catalogue entry.
+module = "C10914-LAW-VARIANT-PREMISE-BINDING"
+argument = '''
+The text (a bare :N is a line of c10914-law-variant-premise-binding.kore): one sort S; the constants a
+and b (:5, :6) and c : S, S -> S with constructor{}(), functional{}() and comm{}() (:8), no commutativity
+axiom written; f : S -> S with function{}(), functional{}() and total{}() (:10); one-value sentences of a,
+b, every c-term and every f-term (:12-:15); a written apartness of a and b (:17); e1, priority 10,
+f(X0) = a where X0 is in c(X, Y) and X = a (:19); e2, priority 50, f(X0) = \bottom where X0 is in c(b, a)
+(:21). No rewrite axiom. The start is f(c(b, a)).
+The law. c carries comm{}() at S, S -> S, so kk:t406-ctor-algebraic-attribute [ruling.kore] (5) adds
+c(K1, K2) = c(K2, K1) (settled, no reading): c(b, a) and c(a, b) are one element w in every model.
+The value. e1's premise holds at w under the valuation X = a, Y = b: X = a holds, and w is c(a, b)'s
+element. An equation applies at every valuation under which its premise holds (kk:t11-eq-applies), so
+f(w) = a, and e1, of the smallest number, is unrestricted. A_50 holds at w under the same matching, so e2
+states nothing there (kk:t12-eq-priority-owise [ruling.kore]). The valuation the written term gives,
+X = b, Y = a, fails the premise, which says nothing against the other. The end is {a}, final (no rewrite
+axiom; kk:t06-final-configuration). The text has a model: S = {a, b, k}, c constant k, f constant a. No
+unsettled entry bears.
+What kore.k answers, and what this control tells apart.
+  - Before lane CONVLAW, kore.k answered unsupported:eq-convention-law-lhs: at the written variant c(b, a) e1's
+    valuation binds X below c, a law cell no fact makes one way, so the premise's verdict there is the
+    missing fact's (L3-UNSTATED); at c(a, b) e1 applies and gives a; with two numbers only a fork stood.
+  - Since CONVLAW a value one variant gives is the application's (lawValued): {a}.
+  - The text is Unjudged (LawOnConstructor, ManyValuedRightSide): the ticket is accepted beside the end.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

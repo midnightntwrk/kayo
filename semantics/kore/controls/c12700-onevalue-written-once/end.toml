@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12700-onevalue-written-once (lane THEORY3, invariance
+# triage r18 families D1 and L1, the rulings NORMREAD-IDEM and FORM-BEFORE-IDEM of 2026-12-15): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. The twin of
+# c12701 and c12702 (FLOW.toml pairs them, relation duplicate, same_kind). Written by hand; kayo
+# judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text (the probe h00 of r18/inv-triage): S with the constructors go and c : N -> S, N hooked
+INT.Int, plus : N, N -> N hooked INT.add with function{}(), functional{}() and total{}(). Each of go
+and c(K0) is stated one element (kk:t400-ctor-functional), c is stated injective, go is stated apart from
+every c(X0), and S's no-junk sentence names go and c (kk:t710-ctor-terms-finite). plus(K0, K1) is stated
+one element, and as INT.add's symbol its value at 1 and 2 is the integer 3 (kk:t405-hook-attribute).
+One rewrite axiom, go => c(plus(1, 2)); the start is go.
+The step. go is the left side, so go steps to c(plus(1, 2)), which is c(3)'s element: plus(1, 2) and 3
+are one element of N. c(3) meets no left side: go is stated apart from every c(X0). So c(3) is final
+(kk:t06-final-configuration), and the end is {c(3)} in every model.
+A model: N the integers, S the free term algebra over go and c, plus integer addition.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("3"))']

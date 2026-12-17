@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c10652-t193-map-assoc-permuted-kept-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane KILLERS AB3's probe c10188 (campaign 059f045), an Inside owed text where main answered
+# unsupported:hook-eq (DECISIONS, "AB3's N4 FINDING"); a control since the HOOKSENT ruling (# 2026-12-14, (a)): a kept or unread hook sentence never blocks a hook's result.
+module = "C10652-T193-MAP-ASSOC-PERMUTED-KEPT-APPLIED"
+argument = '''
+The text. c10651's at M hooked MAP.Map, its element at (KItem, KItem), unit, element and concat by
+their MAP hooks at the library's signatures; c a constructor at (M) with its one-value, no-confusion
+and no-junk axioms. The one other sentence:
+\equals(concat(concat(X, Y), Z), concat(Y, concat(X, Z))), X, Y, Z element variables of M.
+The sentence. M's elements are the finite maps and concat their union where the operands have no key
+in common, no value where they have one (kk:t34-collection-values [ruling.kore] (2)-(3);
+kk:t36-map-concat). Both sides have a value exactly where X, Y and Z are pairwise without a common
+key, and there both are one map; elsewhere both have none. So it is true at every valuation and adds
+nothing to the hooks (kk:t193-hook-eq-user). Whatever kore.k makes of it, the end below rests on the
+other sentences alone, and a sentence only removes models (Mod(T) within Mod(T \ S)).
+The run. No rewrite axiom: the start, c({1 |-> 2, 3 |-> 4}), is the one final
+(kk:t06-final-configuration). A model exists: the standard maps.
+What it kills. A reader that stops a hook's value where a sentence it keeps applies the symbol
+answers unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblc{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("2")), Lblelem{}(\dv{SortKItem{}}("3"), \dv{SortKItem{}}("4"))))']

@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12970-kore-lean-t307-conj-reassoc-nested:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12970-KORE-LEAN-T307-CONJ-REASSOC-NESTED"
+argument = '''
+c1721-kddefgaps-t307-top-at-bool with r1's condition written as ((E /\ P) /\ ((E /\ P) \/ F)),
+where E = \equals{SortB{}, SortS{}}(\top{SortB{}}(), \dv{SortB{}}("true")), P = \equals(b, b),
+and F = \equals(b, c).
+Under kk:t307-req-predicate-at-bool = can-evaluate-to-true, the outer top-level conjunct E is
+interpreted as membership and succeeds, while the nested occurrence of E inside the disjunction
+((E /\ P) \/ F) remains ordinary matching-logic equality and is false (the Bool carrier differs
+from singleton true), and F is false because b and c are apart.
+Performing binary lattice absorption A /\ (A \/ F) -> A on top-level condition conjuncts before
+applying t307 would drop the false disjunction and erroneously yield {Lblb{}()} depending on
+conjunction parenthesization. Preserving the flattened conjunction leaves ((E /\ P) \/ F) false,
+so r1 cannot apply and priority-60 r2 yields {Lblc{}()} (kk:t08-priority-order,
+kk:t02-step-successors, kk:t06-final-configuration).
+'''
+
+[[end]]
+open = ["kk:t307-req-predicate-at-bool"]
+
+[default_end]
+finals = ["Lblc{}()"]
+defaults = { requires-predicate-at-bool = "can-evaluate-to-true" }

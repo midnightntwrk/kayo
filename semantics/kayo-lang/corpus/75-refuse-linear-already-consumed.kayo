@@ -1,0 +1,21 @@
+// 75: Refusal — consuming a `linear struct` twice (`linear-already-consumed`).
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+fn consume(a: TransferAsset) -> U64 {
+    match (a) {
+        TransferAsset { amount } => amount,
+    }
+}
+
+fn double_spend(a: TransferAsset) -> U64 {
+    let x = consume(a);
+    let y = consume(a);
+    x + y
+}
+
+test refuse_linear_already_consumed {
+    double_spend(new TransferAsset { amount: 50 })
+}

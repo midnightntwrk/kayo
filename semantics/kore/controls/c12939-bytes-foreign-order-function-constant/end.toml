@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c12939-bytes-foreign-order-function-constant (lane
+# NUMERIC2; B3STR-KDET-01's fix reads a foreign order constant only where it is a constructor). Kills
+# MUTATIONS t495-foreign-constant-function-read. Written by hand; no kore-k.toml: the gate reads this
+# file.
+module = "P"
+argument = '''
+The text is c12938-bytes-foreign-order-constant-unmarked's with le declared
+symbol Lblle{}() : SortE{} [function{}()] and no functional axiom for it: a nullary function symbol no
+sentence gives a value or states to have one. The start is go.
+le() may denote no element: function{}() states at most one value (user_manual.md:540-544), and no
+sentence states one. In a model where it denotes none, i2b(2, 257, le()) denotes none (an application
+at an empty argument is empty), c of it is empty, and go has no successor; in a model where le() is an
+element of E, it is no constructor added to the sort, and kk:t495-bytes-foreign-enum-value's point
+(a production added to Endianness) does not name it. No entry states which, so the run has no end it
+can state: the ticket unsupported:bytes-enum, which claims nothing. A reader that took le() as t495's
+foreign value would answer {c(<01 01>)}, which fails in the models where le() denotes nothing.
+'''
+
+[[end]]
+unsupported = "unsupported:bytes-enum"

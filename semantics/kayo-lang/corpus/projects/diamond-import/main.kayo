@@ -1,0 +1,6 @@
+import base::{quad_u64};
+import mid::{quad_plus_one};
+
+test diamond_import_project {
+    (quad_u64(5), quad_plus_one(5))
+}

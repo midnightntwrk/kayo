@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c9454-duplicate-equations-once (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+OBS-2, text A (with c9455 and c9456). r recurses nine times to r(a, a, Z) = a; the three equations have disjoint left sides
+(kk:t11-eq-applies, kk:t12-eq-priority-owise). No rewrite axiom, so the final is the element a (kk:t06-final-configuration).
+The strict end (Q23 (a), Q62 (a); EXACT_STRICT_DEFAULT, as at native/controls/c291-kkcollq-map-difference-removeall-keys): a and s
+carry constructor{}(), functional{}() and injective{}() and no written one-value sentence, and occur more than once below the function
+r, whose value at the start is a only where those occurrences are one element, as under kk:t400-ctor-functional's one-value or
+kk:t397-functional-attribute-alone's functional-axiom (kk:t493-injective-attribute-alone's unique-output alike), so with no rewrite
+axiom the end in every model is the start as written, exact, beside the [default_end] {a} under those two defaults.
+'''
+
+[[end]]
+finals = ['r{}(s{}(s{}(a{}())), a{}(), s{}(s{}(s{}(a{}()))))']
+
+[default_end]
+finals = ['a{}()']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom" }

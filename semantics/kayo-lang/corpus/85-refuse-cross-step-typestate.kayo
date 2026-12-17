@@ -1,0 +1,29 @@
+// 85: Refusal — cross-`step` typestate fixed-point widening (`wrong-submachine-state`).
+// `step arm()` leaves `lock` in `Armed`, so `step arm()` (or another step) cannot assume `lock`
+// is still `Idle` on subsequent invocations without matching on `lock`.
+
+machine Lock {
+    tapes {
+        count: U64,
+    }
+    states { Idle, Armed }
+
+    rule arm() : Idle -> Armed {
+        count: c => c + 1,
+    }
+}
+
+compose BadRepeatableStep {
+    tapes {
+        lock: Lock,
+    }
+
+    step trigger() {
+        // First call moves `lock` from `Idle -> Armed`; fixed-point widens entry to `{Idle, Armed}`!
+        lock.arm();
+    }
+}
+
+test refuse_cross_step_typestate {
+    BadRepeatableStep::init({ lock: Lock::init({ count: 0 }) }).trigger()
+}

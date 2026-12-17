@@ -1,0 +1,27 @@
+module = "MAIN"
+argument = '''
+K-DET, PL-01 (a) of the pre-land review r14 (with c9424): c9424's text, the guard's literal written
+NaNP1X8.
+The text: constructors go, m and c of S with their one-value, no-confusion and no-junk axioms, as
+kompile writes them; p of Float to Bool, total and functional with its functional axiom and no
+equation, so no sentence states p of the NaN literal: it is true in some models and false in others.
+Two rules: go guarded by p(NaN) = true steps to m at the default priority, and go steps to c at
+priority 200. Where p(NaN) is true the guarded rule applies, so go steps to m alone
+(kk:t02-step-successors, the numbers premise); elsewhere only the priority-200 rule does and go
+steps to c. m and c match no left side, so each is final where reached (kk:t06-final-configuration).
+The verdict rests on a fact no sentence decides, so the end is conditioned on it
+(kk:t423-unstated-fact-conditional-end (5)): c under not p(NaN) = true, and m under p(NaN) = true.
+The literals. NaNp1x8 and NaNP1X8 are NaN literals of p1x8 (p and x in either case,
+domains.md:1484-1490), a format like any other, at which NaN has a literal
+(kk:t141-float-thin-formats, settled, (2), (4)); every NaN literal of one format is one element
+whatever its spelling (kk:t90-float-literal-forms (3)).
+How the end is written. An end is compared as a set of elements, its printed form a function of the
+element each \dv denotes (the ruling of 2026-12-10; the ruling on PL-01 of the pre-land review
+r14, 2026-12-14). The element is decided, so the guard's literal, which the conditioned finals hold,
+is written in its one spelling, NaN then pNxM, NaNp1x8, in both texts of the pair. The literal is
+under p, which has no equation, so no step evaluates it: only the read of the rule writes its
+spelling.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblc{}(), \not{SortS{}}(\equals{SortB{}, SortS{}}(Lblp{}(\dv{SortF{}}("NaNp1x8")), \dv{SortB{}}("true"))))', '\and{SortS{}}(Lblm{}(), \equals{SortB{}, SortS{}}(Lblp{}(\dv{SortF{}}("NaNp1x8")), \dv{SortB{}}("true")))']

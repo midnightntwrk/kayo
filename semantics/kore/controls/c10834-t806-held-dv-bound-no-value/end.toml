@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c10834-t806-held-dv-bound-no-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry.
+module = "C10834-T806-HELD-DV-BOUND-NO-VALUE"
+argument = '''
+Fix lane COLLKEY (owed miss (9)): the element reader of a RangeMap bound (rmBounds). The one rule is
+go => r(in_keys(inj(5), [inj(D), 10) |-> 1), 9), D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by
+no sentence (kk:t405-hook-attribute (12)).
+Where D has no element, the range, the element, in_keys and r(..) denote nothing (kk:t30-hooks-strict (1)).
+Where D has elements, each inj(d) is no Int (kk:t401-inj-ctor-distinct (2)), so the element has no value at
+it (kk:t806-rangemap-non-int-arguments), nor has in_keys; the union over D's elements is empty. The right
+side denotes nothing in every model, and kk:t03-applied-rule-blocks's point bears in every model: under its
+decided default applied-blocks go is not final and there is no final; under the other reading go is final.
+So the strict end is open on t03, and the default end is the empty finals list.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = []
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

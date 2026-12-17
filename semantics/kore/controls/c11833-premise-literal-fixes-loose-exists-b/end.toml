@@ -1,0 +1,16 @@
+# The end the native kore.k must give this control (lane PREMBIND3, ledger (42)): c11832's text with
+# the \exists-bound B renamed Z, nothing else changed (FLOW.toml, relation rename, same_kind).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+A renaming of a bound variable states the same axiom, so this text has c11832's models and end.
+The text. As c11832's: e1 is f(k(Y)) = one under \equals(Y, 1) and \exists Z. (\equals(Z, Y) and
+\equals(Z, 2)), k carrying functional{}() alone; e2, priority 60, is f(X0) = two. The start is f(k(1)).
+The end. The premise needs Y to denote 1's element and some Z to denote both Y's and 2's
+(kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)); 1 and 2 denote two
+elements (kk:t405-hook-attribute), so e1 applies nowhere (kk:t11-eq-applies) and e2 gives two
+(kk:t12-eq-priority-owise [ruling.kore]): {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

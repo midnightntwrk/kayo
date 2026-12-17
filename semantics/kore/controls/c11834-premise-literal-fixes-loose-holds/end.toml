@@ -1,0 +1,17 @@
+# The end the native kore.k must give this control (lane PREMBIND3, ledger (42)): a guard of rule
+# [premise-literal-fixes-loose] where the literal is the loose value and the premise holds, so fixing N
+# changes no verdict: e1 still applies.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with one and two (constructors, functional, apart by a written axiom), the hooked sort
+KItem (INT.Int), k : KItem -> S carrying functional{}() alone, and f : S -> S a function. e1 is
+f(A) = one under \in(A, k(N)) and \equals(N, 1); e2, priority 60, is f(X0) = two. The start is f(k(1)).
+The end. At A = k(1) and N = 1 both conjuncts hold in every model: k is functional, so k(N) and k(1)
+denote one element there, and N denotes 1's element (kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)). So e1 applies (kk:t11-eq-applies) and gives one, before e2
+(kk:t12-eq-priority-owise [ruling.kore]): {one}.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

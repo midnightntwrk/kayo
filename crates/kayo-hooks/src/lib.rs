@@ -1,0 +1,83 @@
+#![forbid(unsafe_code)]
+//! Single-source builtin hook registry, domain value math, and guest-hook runtime contracts.
+
+pub mod bytes_string;
+pub mod float_format;
+pub mod guest;
+pub mod mint;
+pub mod registry;
+pub mod small_int;
+#[cfg(feature = "wasm-components")]
+pub mod wasm_component;
+#[cfg(feature = "wasm-components")]
+pub mod wast_oracle;
+#[cfg(feature = "wasm-hooks")]
+pub mod wasm_guest;
+
+use thiserror::Error;
+
+pub use bytes_string::{ByteEncoding, Endianness, Signedness};
+pub use float_format::{
+    FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
+};
+pub use guest::{
+    ComponentVal, DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES,
+    EntryIndex, GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
+    WASM_PAGE_BYTES, WasmBinaryKind, to_wit_kebab, wasm_components_enabled, wasm_hooks_enabled,
+};
+pub use mint::MIntValue;
+pub use registry::{
+    HOOK_REGISTRY, HookDescriptor, HookDomain, HookId, HookPurity, all_hooks, descriptor,
+    lookup_hook,
+};
+pub use small_int::SmallInt;
+#[cfg(feature = "wasm-components")]
+pub use wasm_component::{
+    CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
+    run_core_wasm_export, run_core_wasm_sequence, validate_wit_document,
+};
+#[cfg(feature = "wasm-components")]
+pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
+#[cfg(feature = "wasm-hooks")]
+pub use wasm_guest::{
+    GUEST_ALLOC_EXPORT, GUEST_HOOK_CALL_EXPORT, GUEST_MEMORY_EXPORT, WasmGuestDispatcher,
+};
+
+/// Errors produced during hook resolution, domain math, or guest hook dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum HookError {
+    /// Requested hook name is not present in the descriptor registry.
+    #[error("unknown hook `{0}`")]
+    UnknownHook(String),
+    /// Argument count did not match the descriptor arity.
+    #[error("hook `{name}` expected {expected} arguments, got {actual}")]
+    ArityMismatch {
+        /// Hook canonical name.
+        name: &'static str,
+        /// Expected argument count.
+        expected: u8,
+        /// Actual argument count.
+        actual: usize,
+    },
+    /// Division or remainder with a zero divisor.
+    #[error("division by zero")]
+    DivisionByZero,
+    /// Input falls outside the hook's mathematical domain.
+    #[error("domain error: {0}")]
+    DomainError(String),
+    /// Byte encoding name is unknown or byte sequence is ill-formed for the encoding.
+    #[error("invalid encoding: {0}")]
+    InvalidEncoding(String),
+    /// Computed result would exceed the configured size bound.
+    #[error("result too large: {detail}")]
+    ResultTooLarge {
+        /// Description of the exceeded limit.
+        detail: String,
+    },
+    /// Guest hook execution trapped or failed.
+    #[error("guest hook trap: {0}")]
+    GuestTrap(String),
+    /// Guest hook exhausted memory, fuel, or pool capacity.
+    #[error("guest hook resource exhausted: {0}")]
+    GuestResourceExhausted(String),
+}

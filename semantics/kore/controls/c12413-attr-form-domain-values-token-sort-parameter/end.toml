@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12413-attr-form-domain-values-token-sort-parameter
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, D2-02; the ruling of 2026-12-15: the ATTRFORM review's
+# probe tok-sortparam); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12413-attr-form-domain-values-token-sort-parameter.kore) is
+native/controls/c12411-attr-form-domain-values-token-twin's with the sort Tok (:3) carrying
+hasDomainValues{SortTop{}}(); every other sentence and the start top(\dv{SortTok{}}("b")) are the same.
+The attribute. hasDomainValues's declared form is hasDomainValues{}() (kk:t440-hookless-token-dv
+[ruling.kore] (1)). hasDomainValues{SortTop{}}() is that head with a sort parameter, another form, which
+states nothing (the rulings of 2026-12-15, B1M extended): the text states c12411's theory, and the end
+is c12411's, by its argument.
+What this control kills. Mutation attr-form-domain-values-by-name, as at c12412: against c12411
+(determinacy). While c12411's value is owed, kore.k answers unsupported:unstated-fact here as there, waived
+as at c12411.
+'''
+
+[[end]]
+open = ["kk:t815-dv-outside-domain", "kk:t396-ctor-attribute-alone", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), \not{SortTop{}}(top{}(\dv{SortTok{}}("a"))))', '\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(\dv{SortTok{}}("b")), top{}(\dv{SortTok{}}("a")))))']
+defaults = { dv-outside-domain = "no-sentence", constructor-attribute-meaning = "constructors-unless-equated", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

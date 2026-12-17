@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12433-attr-unread-world-result-sort-constructor
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 re-review's A2RR-01 and its probe
+# wo-ctor-exact); it has no catalogue entry.
+module = "C12433-ATTR-UNREAD-WORLD-RESULT-SORT-CONSTRUCTOR"
+argument = '''
+The text is native/controls/c5905-krules2-t207-world-off-sort-none's, with its module renamed and the
+sort R carrying constructor{}(); every other sentence and the start go are the same.
+The attribute. constructor is read at a symbol (kk:t396-ctor-attribute-alone: the symbol's terms are
+generators of its result sort); at a sort no entry gives it a reading, so it states nothing (the ruling
+ATTR-UNREAD of 2026-12-15, which names constructor{}() on a sort). No symbol carries constructor{}()
+at R, R carries no sort hook and no hasDomainValues{}(), and the text states c5905's theory. The end is
+c5905's, by its argument, as native/controls/c12431-attr-unread-world-result-sort-label argues it: the
+finals [] under the defaults, the strict end open on t03, t207 and t787.
+What this control kills. Mutation attr-form-world-result-sort-absence, as at c12431: {c(g(5))}, false,
+and against c5905 (determinacy).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t787-io-world-results"]
+
+[default_end]
+finals = []
+defaults = { hook-at-declared-sort = "hook-carries", io-world-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c12301-split-three-renamed-left-sides (lane THEORY,
+# owed-miss ledger (34), lane SPLITORD's precision lead): three rewrite axioms of one number whose
+# left sides, r(X, X), r(Y, Y) and r(Z, Z), differ only in the name of their variable. It kills
+# MUTATIONS split-condition-renamed-twin-kept and split-cut-renamed-twin-kept.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11604-split-order-equal-keys-x-first's text with F's constant n and its sentence left out
+and a third rewrite axiom r(Z, Z) => h beside r(X, X) => e and r(Y, Y) => c, all three with no
+priority mark (number 50). S has go, e, c, h, d(F) and r(F, F), each declared with constructor{}(),
+functional{}() and injective{}() and each with its written one-value sentence; each pair is written
+apart, d and r one way, S's no-junk sentence written. F has the constants k and m, each with its
+written one-value sentence and no other sentence. The start is go.
+Counts: every symbol's one-value sentence is written, so each ground term is one element in every
+model under either reading of kk:t400-ctor-functional ([ruling.kore] (1)); no default bears.
+The run (kk:t02-step-successors, kk:t01-rule-applies). go meets only go => r(k, m)'s left side (go is
+written apart from the r-terms), so it steps to r(k, m), one element. At r(k, m) go => r(k, m) does
+not apply. r(k, m) is an instance of r(X, X) exactly where it is in \exists X. r(X, X); the
+instances of r(Y, Y) and r(Z, Z) are that same set, since a bound variable's name changes no
+denotation (kk:t745-propositional-connectives-quantifiers (2): \exists x. P is the union over x's
+carrier). r is one way, so r(k, m) is r(z, z)'s element for some z exactly where k and m are one
+element of F, which no sentence states: it holds in some model and fails in another. So the one
+predicate P = \ceil(\and(r(k, m), \exists X. r(X, X))) decides all three left sides
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii), (7): r(k, m) one element, no right side holds
+its left side's variable). All three have the number 50: where P holds all three apply and r(k, m)
+has the successors e, c and h; where it fails none applies and r(k, m) is final
+(kk:t06-final-configuration). e, c and h meet no left side (each is written apart from go and from
+the r-terms): final.
+So in every model the finals are e, c and h where k = m, and r(k, m) where k is not m.
+The list (../SCHEMA.md 2.3, CONDNF): e, c and h each under P, and r(k, m) cut by \exists X. r(X, X)
+(W1). In each model either P holds and the first three are its finals, or it fails and the cut is
+its one final; the list is the same in every model. Each condition is written once: the three left
+sides' W2 predicates are one pattern up to the name of the bound variable, and so are their W1
+cuts. The binder's name in the list below is X; any other name denotes the same.
+The text has models: F with one element (k = m) and with two (k, m apart); S the free term algebra
+over go, e, c, h, d and r; the rewrite relation as above.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{})))))''',
+  '''\and{SortS{}}(Lblc{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{})))))''',
+  '''\and{SortS{}}(Lblh{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{})))))''',
+  '''\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \not{SortS{}}(\exists{SortS{}}(X:SortF{}, Lblr{}(X:SortF{}, X:SortF{}))))''',
+]

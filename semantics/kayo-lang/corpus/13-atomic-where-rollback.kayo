@@ -1,0 +1,42 @@
+// 13: Atomic `where` rollback: an `emit` before a failing `requires` never leaks into the trace.
+enum Ev { Leaked, Committed }
+
+struct Counts {
+    leaked: U64,
+    committed: U64,
+}
+
+machine Guarded emits Ev {
+    tapes {
+        x: U64,
+        done: Bool,
+    }
+
+    rule bad_branch {
+        x: v => v + 100,
+        done: false => true,
+    } where {
+        emit Ev::Leaked;
+        requires v > 50;
+    }
+
+    rule good_branch {
+        x: v => v + 1,
+        done: false => true,
+    } where {
+        requires v <= 50;
+        emit Ev::Committed;
+    }
+}
+
+query count_events(trace: Trace<Guarded>) -> Counts {
+    List::fold(trace, new Counts { leaked: 0, committed: 0 }, |acc, step| match (step.event) {
+        Option::Some(Ev::Leaked) => new Counts { ..acc, leaked: acc.leaked + 1 },
+        Option::Some(Ev::Committed) => new Counts { ..acc, committed: acc.committed + 1 },
+        _ => acc,
+    })
+}
+
+test atomic_where_rollback {
+    count_events(Guarded::run({ x: 10, done: false }))
+}

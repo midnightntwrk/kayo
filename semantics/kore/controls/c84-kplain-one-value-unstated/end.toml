@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c84-kplain-one-value-unstated (README.md,
+# "Controls"; INTEG-E, KPLAIN's silence control for the one-value fact; since KD-T400 it tells
+# t400-at-least-one-taken apart by a ticket, which its ticket-value document accepts, so no kill;
+# DEEPREVIEW R003b-02): the module whose theory is read, the end, and the argument for it from
+# the entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file.
+module = "C84-KPLAIN-ONE-VALUE-UNSTATED"
+argument = '''
+The text: one sort S; constants go and d of S, neither carrying an attribute; go's one-value axiom
+\exists{R}(Val, \equals(Val, go)); the apart axiom \not(\and(go, d)); and the rewrite axiom
+go => d. No sentence written states how many elements d denotes.
+The step at go. go is one element (its axiom) and go's rule is the only rule; its left side is go
+itself, so it applies (kk:t02-step-successors [ruling.kore] (1) and (2)). The result restriction
+(t02 [ruling.kore] (3)) keeps the step where d has a value, and go then steps to an element of d,
+which the closure (t02 (2)) does not fix where d has several; so the finals d are the end only where
+d is one element (kk:t423-unstated-fact-conditional-end (7)'s limit). That is d's one-value fact,
+the one fact this step needs that the text does not write: the start's one value, and d's
+apartness from go (which would make d final), are written.
+The fact. d carries no attribute, so neither kk:t397-functional-attribute-alone's point
+(functional{}() alone), kk:t493-injective-attribute-alone's (injective{}() alone) nor
+kk:t464-total-attribute-alone's (total{}() alone) is met. kk:t400-ctor-functional's reader's test
+([ruling.kore] (3)) selects d: it is declared by a symbol sentence, not a hooked-symbol sentence, its
+result sort S is not SortK, and its attributes hold none of function{}(), sortInjection{}(),
+anywhere{}(), macro{}(), macro-rec{}(), alias{}() and alias-rec{}(). t400 is unsettled, and the
+registry decides it at its default one-value (parameter constructor-term-value-count; the
+ruling (A): kore.k's no-hypothesis run is the decision). Under one-value d has, as a sentence,
+\exists Val. Val = d() ([ruling.kore] (4)), whether or not it is written: d is one element.
+The strict run. go steps to d, and d has no successor: go's rule's left side go and d are apart by
+the written axiom, so no rule applies (kk:t06-final-configuration). The end is {d}.
+Under at-least-one (no hypothesis kore.k reads; the mutation t400-at-least-one-taken) d has at least
+one value and no upper bound, so d may be several elements, and go's written one-value axiom stands
+for its at-least part alone ([ruling.kore] (1), (4)). Two models with the same carrier {0, 1, 2} and
+the same symbols, go = {0} and d = {1, 2}: in one 0 steps to 1 alone, in the other to 2 alone, and
+nothing else steps. Each satisfies every kept sentence: the at-least parts, go apart from d, the
+rewrite axiom (0 has a successor in d) and the closure. The finals are {1} in one and {2} in the
+other, while every pattern without \next or \rewrites denotes the same set in both, and the finals d
+denote {1, 2} in both. So t423 (7)'s limit is met, no end of t423 (5)'s kind exists, and t423 (7)
+rules no other form; kore.k's mutant answers the missing fact's ticket,
+unsupported("unsupported:unstated-fact"), which is not {d}. Two assignments differing only at t400 give
+different ends, so t400's point bears and the strict end is open on it (T400SWEEP, the
+open-set test of 2026-11-30; until then the strict block carried the default as its own
+`defaults`, the earlier shape). In default mode the end is {d}, the [default_end] below. Before
+KD-T400 the ticket was this control's end under every reading, kore.k reading no t400 default.
+'''
+
+[[end]]
+open = "kk:t400-ctor-functional"
+
+[default_end]
+finals = ["Lbld{}()"]
+defaults = { constructor-term-value-count = "one-value" }

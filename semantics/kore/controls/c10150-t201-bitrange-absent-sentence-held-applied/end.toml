@@ -1,0 +1,54 @@
+# The end the native kore.k must give the control c10150-t201-bitrange-absent-sentence-held-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS AB2: it tells t201-hook-eq-int-bitrange-unread and
+# t201-hook-eq-int-bitrange-none-unread by a ticket against its undetermined end, which the gate does
+# not yet count as a kill; pending the reviewer). kore-k.toml beside it is written from this file in the
+# shape kayo kore expect wrote.
+module = "C10150-T201-BITRANGE-ABSENT-SENTENCE-HELD-APPLIED"
+argument = '''
+The text: c30-h0-int-not-literal's (N with INT.Int's sort hook; constructors go and c of one argument
+at N with their one-value, apartness, injectivity and no-junk axioms), with bits at (N, N, N) : N
+declared with hook{}("INT.bitRange"), function only, in place of plus; one sentence of the text's own,
+\implies(\top, \equals(bits(5, 0, -1), bits(3, 0, -1))); and the rewrite axiom
+go => c(bits(\dv{N}("7.0"), 0, 3)). The start is go. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1) to (3)).
+The values. K's text states INT.bitRange at (Int, Int, Int) : Int and N is declared with Int's sort
+hook, so bits passes kk:t405-hook-attribute [ruling.kore] (2)'s test and the hook gives it its values
+(kk:t405-hook-attribute A): kk:t201-int-bitrange (settled, hook-value) states bits(I, IDX, LEN) an
+integer at IDX >= 0 and LEN >= 0, and no value at IDX < 0 or LEN < 0.
+The sentence. Its premise is \top and it has no variable. bits(5, 0, -1) and bits(3, 0, -1) are at
+LEN = -1, so each denotes no element (t201). An equality holds where its two sides denote one set of
+elements (\equals, introduction-to-matching-logic.tex's semantics of \equals): both denote the empty
+set, so the sentence holds in every model and adds nothing to the hook (kk:t193-hook-eq-user (3);
+kk:t340-hook-eq-values needs two values of one application, and here there are none). The text has the
+model in which bits is its hook, D below any one integer.
+The held \dv. "7.0" is no literal of Int (an optional sign and then decimal digits), so
+\dv{N}("7.0") has none of the literal sentences (kk:t405-hook-attribute reason (11), [ruling.kore]
+(3)); the text is valid (t405 (11); kk:t815-dv-outside-domain (2)). Write D for it. No sentence of the
+text writes D but the rewrite axiom, which constrains the transitions, not what D denotes, so across
+the text's models D denotes any subset of N's carrier. The bits sentence does not write D.
+The step, as c30-h0-int-not-literal argues at plus: where D is empty, bits(D, 0, 3) and the result
+denote nothing, and whether go is then final is kk:t03-applied-rule-blocks's point ([] or [go]); where
+D is one element d, bits(d, 0, 3) is one integer (LEN = 3 >= 0, IDX = 0), the result one c-term, final
+(no rewrite axiom's left side is a c-term, go and the c-terms apart): the finals
+[c(bits(\dv{N}("7.0"), 0, 3))]; where D is two elements, 0 and 1, bits(D, 0, 3) denotes {0, 1}, and
+two models alike in every symbol's interpretation, in one of which go steps to c(0) alone and in the
+other to c(1) alone, satisfy every sentence (only go steps, and its element has a successor in the
+result's set) and have the finals {c(0)} and {c(1)}, which no pattern without \next, \rewrites or \mu
+tells apart: kk:t423-unstated-fact-conditional-end (7)'s pair. No reading of t03 fixes one list, and
+t423 (7) rules that no other form holds there, so the text determines no finals list (the single
+test, 2026-11-30, as at c30).
+The end: undetermined, naming kk:t423-unstated-fact-conditional-end. t405 settles the \dv at Int, so
+no open point of kk:t815-dv-outside-domain bears, and the end is strict.
+What this control kills. A sentence true of the hook is dropped from bits's list, so the run's
+application of bits is the hook's alone (kk:t405-hook-attribute A), held at D, as c30's plus.
+t201-hook-eq-int-bitrange-unread (no reader of bits inside a sentence) and
+t201-hook-eq-int-bitrange-none-unread (t201's absence not made) both leave this true sentence open,
+so it stays on bits's list, and the application at D answers the hook-equation ticket
+unsupported:hook-eq (hookDecided: a sentence applies bits and the hook leaves the value open) where
+the text has the undetermined end: a value lost at a text with a model, not a no model. The control
+is Inside (kayo kore boundary), so owed.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

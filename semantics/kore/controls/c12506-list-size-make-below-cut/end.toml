@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12506-list-size-make-below-cut
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (44) (GATE6: size(make(10^5, a)), below the 2^24 cut, halted with MemoryLimit).
+module = "C12506-LIST-SIZE-MAKE-BELOW-CUT"
+argument = '''
+The text is c12500's (see its argument for the theory). The start is e(size(make(100000, a))).
+The value. a is a constructor constant, one element in every model, so make(10^5, a) is the one list of
+10^5 items each a (kk:t356-list-off-range [ruling.kore] (1)), and its LIST.size is the number of its
+items (kk:t34-collection-values (3)), 100000. So the start is e(100000), one element.
+The end. No axiom's left side is an e-term, so the start is the one final (kk:t06-final-configuration
+(1)), written with its value. The text and the start are valid, so no refusal is an end.
+What kore.k answers. LIST.size reads LIST.make's count without building an item, at any count
+(rule k224-make-items-read, decTally), and answers this end (measured). Main 6d4dcec6 built the 10^5
+items (makeList) and the run halted with MemoryLimit, no answer (ledger (44)).
+What it kills. Mutation list-items-built-below-cut (the items built below the cut, as on main).
+'''
+
+[[end]]
+finals = ['Lble{}(\dv{SortN{}}("100000"))']

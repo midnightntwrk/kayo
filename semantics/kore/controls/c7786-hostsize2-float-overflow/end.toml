@@ -1,0 +1,10 @@
+module = "HOSTSIZE2"
+argument = '''
+T2HALT-01. The decimal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2) and its suffix gives binary64.
+The rational 10^1000000001 exceeds 2^1024 and hence the overflow threshold (2 - 2^-53) times 2^1023, so it is at t90's point out-of-range-literal: under overflow-to-infinity it names positive infinity of binary64, under rest some datum of binary64 per interpretation.
+The end does not rest on that point. Every reading of it is a function of the literal's rational value and format alone (t90 (2)-(3); the entry rules spelling-distinct senses out), so any spelling of the rational 10^1000000001 at binary64 names, under each reading, the element the start names.
+One element is written in one spelling, which must denote the reached element under every reading of each point the end leaves unnamed (DECISIONS Q20 (a), SCHEMA 2.3 "A final's spelling"; the corrected ruling on PRE-HS2-02 of the review r16/pre-hostsize2, 2026-12-14). Past the host's allowance that spelling is the rational's canonical scientific one: its digits with trailing zeros cancelled (1), one digit before the point (1.0), e, the signed decimal exponent (+1000000001), then the suffix: 1.0e+1000000001p53x11. It is in both of t90's literal forms (1). The token Infinityp53x11 is not written, because it is that element under overflow-to-infinity only.
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading: the end is exact and has no default-mode form. Its twin c9761 writes the same rational as 10.0e1000000000p53x11 and has this end (same_theory; lane HOSTSIZE round 4).
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.0e+1000000001p53x11")']

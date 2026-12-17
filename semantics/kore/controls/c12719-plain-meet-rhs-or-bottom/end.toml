@@ -1,0 +1,53 @@
+# The ends the native kore.k must give the control c12719-plain-meet-rhs-or-bottom (lane THEORY3, review
+# r18 theory3-review, probe e1; the ruling FORM-BEFORE-IDEM, amended: t05's ensures reading is keyed
+# on its written form, and a right side not written so is read by its plain meaning). Paired with
+# c12720-plain-meet-rhs-or-commuted in FLOW.toml (relation duplicate, same_kind). Kills MUTATIONS
+# ensures-plain-meet-as-ensures. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C12719-PLAIN-MEET-RHS"
+argument = '''
+The text: c4042-kdside6-t05-ensures-dead's (as copied at c11817-ensures-term-second), with a
+constructor c(N) of S added (its one-value sentence, written apart from go, every a-term and every
+b-term), the rule r4 = a(X) => c(X) at priority 60, and r3's right side written
+R3 = \or(\and(b(X), E), \bottom), E = \equals{B, S}(gt(X, 0), true). r1 = go => a(1),
+r2 = go => a(0) and r3 = a(X) => R3 carry no priority attribute (50). The start is go.
+R3 is not t05's written form (kk:t05-rule-ensures-result [ruling.kore]; kk:t03-applied-rule-blocks
+[ruling.kore]: B = \and(Q, E), two arguments, E of the ensures form; ENSFORM, either order): its top
+is an \or. So by FORM-BEFORE-IDEM, amended, r3 has no ensures, and its right side is read by its plain
+meaning: R3 denotes [b(X)] ∩ [E] ∪ ∅ (kk:t745 (2), (3)(a)), which at a valuation is [b(X)] where
+gt(X, 0) is true and empty where it is false (E a predicate: kk:t746-definedness-equality-membership).
+R°, the right side without its ensures (t03 [ruling.kore]), is R3 itself.
+- go: r1 and r2 match it, r3 and r4 do not (go is apart from every a-term). Its successors are a(1)
+  and a(0) (kk:t02-step-successors [ruling.kore] (1), (2)).
+- a(1): r3 matches at X = 1; 1 >Int 0 is true (INT.gt; domains.md:1324-1325), so R3 denotes b(1),
+  one element, its successor, and r4 (60) is not tried. b(1) is in no left side: it is final
+  (kk:t06-final-configuration).
+- a(0): r3 matches at X = 0; 0 >Int 0 is false, so R3 denotes nothing. Whether r3 then keeps r4 from
+  being tried is t03's point, whose readings part here:
+  - applied-blocks (the registry's decided default, parameter rule-blocks-with-undefined-result,
+    KDEFAULTS (A)): App' is the left side and the requires, which hold at a(0); r3 applies, gives
+    no successor, and blocks r4. A rule applies to a(0), so it is no final configuration (t06): a
+    dead state, no end. The finals are {b(1)}.
+  - undefined-rhs-does-not-block: App' = \and(L, \ceil(R°)), and R° = R3 is empty at X = 0, so r3
+    does not apply at a(0) and the next number is tried (t03's reading, statement): r4 gives c(0),
+    one element, in no left side, so final (t06). The finals are {b(1), c(0)}.
+So the strict end is open on t03, the [default_end] under applied-blocks is {b(1)}, and the block
+under undefined-rhs-does-not-block is {b(1), c(0)}, read with the other points at their decided
+defaults, as at c11817. The count of b(1) and c(0) is c11817's (its T400K3 paragraph): b and c carry
+no functional{}() or injective{}(), their written one-value sentences bound them under t400's
+decided one-value, the default the ends below are read under.
+Readers this control parts from (MUTATIONS.toml): one that read R3 as r3 written with an ensures
+(t05's convention taken from a form not written as t05's) applies r3 at a(0) under
+undefined-rhs-does-not-block too (R° = b(0) has a value), blocks r4 and gives {b(1)} there. Before
+THEORY3's review fix kore.k did so, and before THEORY3 it answered a form ticket.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[[end]]
+readings = ["kk:t03-applied-rule-blocks#undefined-rhs-does-not-block"]
+finals = ['Lblb{}(\dv{SortN{}}("1"))', 'Lblc{}(\dv{SortN{}}("0"))']
+
+[default_end]
+finals = ['Lblb{}(\dv{SortN{}}("1"))']
+defaults = {rule-blocks-with-undefined-result = "applied-blocks"}

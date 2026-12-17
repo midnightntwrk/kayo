@@ -1,0 +1,45 @@
+# The end kore.k must give the control c9554-rule-cell-map-two-entries-transfer (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+Two entries of one cell collection matched at once, each by a key joined with the <k> cell: KEVM's
+#transferFunds (5dd05ea, evm.md; a left side naming two or more entries of one map stands in 4 KEVM
+rules), in the account cells of c9550, with its requires in kompile's rewrite form (\and(left side,
+\equals{Bool, Top}(condition, true))).
+The text: c9550's sorts, cells and AccountCellMap (MAP hooks, KEVM's names); Bool by its hook; -Int,
++Int, =/=Int, <=Int and andBool by INT.sub, INT.add, INT.ne, INT.le and BOOL.and; the Cmd constructors
+#transferFunds : Int x Int x Int -> Cmd and .Cmd; the one rewrite axiom r:
+  <generatedTop>(<k>(#transferFunds(FROM, TO, V)), <ethereum>(<accounts>(
+     Item(<acctID>(FROM), <account>(<acctID>(FROM), <balance>(OF)))
+     (Item(<acctID>(TO), <account>(<acctID>(TO), <balance>(OT))) DotVar6))))
+  requires FROM =/=Int TO andBool V <=Int OF
+  => <generatedTop>(<k>(.Cmd), <ethereum>(<accounts>(Item(FROM .. OF -Int V) (Item(TO .. OT +Int V) DotVar6)))).
+The start: <k>(#transferFunds(1, 2, 3)) beside the accounts 1, 2 and 3 with balances 10, 20 and 30.
+The collection is a finite map from <acctID>(i) to the instance (kk:t39-cell-collection-map; its
+sort passes kk:t405-hook-attribute [ruling.kore] (5)'s test), and the start's is the map of the three
+accounts (kk:t36-map-concat: apart keys).
+The match. FROM, TO and V are 1, 2 and 3 by <k> (kk:t17-nonlinear: each variable one value at every
+place). The two element patterns beside the frame match the map at each split into one item of key
+FROM, one of key TO and the rest (kk:t38-collection-patterns): one split, OF = 10, OT = 20, DotVar6 the
+map of account 3. The requires holds: 1 =/=Int 2 and 3 <=Int 10 (kk:t405-hook-attribute (2), (3)).
+The step (kk:t02-step-successors): one successor, the map of account 1 at 10 - 3 = 7, account 2 at
+20 + 3 = 23 and account 3 at 30, with <k>(.Cmd). No left side holds .Cmd, so it is final
+(kk:t06-final-configuration). The end: that one final.
+What this control tells. A matcher that takes only one entry per collection pattern, or ignores the
+join with <k>, gives no successor or the wrong accounts.
+The strict end (joint bearing, 2026-12-11; as at native/controls/c9308-r13det-float): the cells and the
+Cmd constructor the rule writes carry constructor{}(), functional{}() and injective{}() and no written
+one-value sentence, and each of kk:t400-ctor-functional's one-value, kk:t397-functional-attribute-alone's
+functional-axiom and kk:t493-injective-attribute-alone's unique-output alone makes the successor one
+element, while with all three absent it may be two elements and a model may take either alone as the
+successor, changing the finals (kk:t423-unstated-fact-conditional-end (7)), so each bears with the others
+absent: the strict end is open on the three, and the final above is the [default_end] under their defaults.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value", injective-attribute-meaning = "injectivity-unless-equated" }
+finals =['''Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbl'Stop'Cmd{}()), Lbl'-LT-'ethereum'-GT-'{}(Lbl'-LT-'accounts'-GT-'{}(Lbl'Unds'AccountCellMap'Unds'{}(LblAccountCellMapItem{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("1")), Lbl'-LT-'account'-GT-'{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("1")), Lbl'-LT-'balance'-GT-'{}(\dv{SortInt{}}("7")))), Lbl'Unds'AccountCellMap'Unds'{}(LblAccountCellMapItem{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("2")), Lbl'-LT-'account'-GT-'{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("2")), Lbl'-LT-'balance'-GT-'{}(\dv{SortInt{}}("23")))), LblAccountCellMapItem{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("3")), Lbl'-LT-'account'-GT-'{}(Lbl'-LT-'acctID'-GT-'{}(\dv{SortInt{}}("3")), Lbl'-LT-'balance'-GT-'{}(\dv{SortInt{}}("30")))))))))''']

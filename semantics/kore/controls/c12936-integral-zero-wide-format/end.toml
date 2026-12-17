@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c12936-integral-zero-wide-format (lane NUMERIC2;
+# B3N-F01's second call site, fRndAt, found by the lane: on main the run answered
+# refused(kk:t492-raw-non-ascii-literal)). c1561-float-integral-zero-result's text at an operand of 64
+# significand bits whose value lies within 2^-64 of 1. Kills MUTATIONS t247-zero-read-from-host.
+# Written by hand; no kore-k.toml: the gate reads this file.
+module = "C12936-INTEGRAL-ZERO-WIDE-FORMAT"
+argument = '''
+The text: c1561-float-integral-zero-result's (its end.toml states it: F and B hooked FLOAT.Float and
+BOOL.Bool; floor, ceil and trunc hooked FLOAT.floor, FLOAT.ceil and FLOAT.trunc, function and total,
+each with its functional axiom; eq hooked FLOAT.eq, a function not total; constructors go and c of
+three arguments, K-shaped), with the one rewrite axiom go => c(floor(x), ceil(-x), eq(trunc(x), 0.0)),
+x the literal 0.9999999999999999999457898913757247782996273599565029144287109375p64x15. The start is go.
+Every character is ASCII (kk:t492-raw-non-ascii-literal refuses nothing).
+The literals. x's decimal is (2^64 - 1) * 5^64 / 10^64 = (2^64 - 1) / 2^64 = 1 - 2^-64 (the digits are
+those of (2^64 - 1) * 5^64, an exact integer computation), whose significand 2^64 - 1 has 64 bits:
+a datum of the format p64x15 (64 significand bits, 15 exponent bits; kk:t90-float-literal-forms (2)),
+and -x likewise; 0.0 is a zero of binary64.
+The values. 0 < x < 1, so x is no integer, and the integer floorFloat names below it, ceilFloat's above
+-x and truncFloat's towards zero from x are each 0 (kk:t247-float-round-integral (2), settled). At 0
+t247 (4) states no sign, and a result is a datum of the operand's format: each is a zero of p64x15,
+which zero no sentence names. Each of floor, ceil and trunc is total with its functional axiom, so
+each application is exactly one element the text names none of (../SCHEMA.md 2.3): the end holds
+floor(x) and ceil(-x) as the applications themselves, each operand in its one spelling (the exact
+decimal and the format, as written). trunc(x) is compared with 0.0 by eq: either zero equals 0.0
+(kk:t144-float-comparisons (1), (2)), so eq is true. c is a constructor and go's rule has no requires,
+so the one successor is final (kk:t06-final-configuration).
+x is the datum of p64x15 nearest 1 from below; a reader that rounded x to binary64 first would read
+1.0, whose floor is 1, and miss the zero.
+'''
+
+[[end]]
+finals = ['''Lblc{}(Lblfloor{}(\dv{SortF{}}("0.9999999999999999999457898913757247782996273599565029144287109375p64x15")), Lblceil{}(\dv{SortF{}}("-0.9999999999999999999457898913757247782996273599565029144287109375p64x15")), \dv{SortB{}}("true"))''']

@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c12825-hook-keyword-ctor-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM; the text is the HOOKFORM review's probe k9, copied whole);
+# it has no catalogue entry.
+module = "K9"
+argument = '''
+The text: a sort S, N declared by a hooked-sort sentence with hook{}("INT.Int"), and one symbol, the
+constructor r(N) : S, declared by a symbol sentence with constructor{}(), functional{}() and
+injective{}(), with its one-value sentence written. No rewrite axiom. The start is r(1), 1 the
+integer \dv{SortN{}}("1") (kk:t405-hook-attribute [ruling.kore] (3), D).
+The end. r(1) is one element by the written sentence, and no rewrite axiom holds it, so the start is
+final (kk:t06-final-configuration): finals [r(1)].
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("1"))']

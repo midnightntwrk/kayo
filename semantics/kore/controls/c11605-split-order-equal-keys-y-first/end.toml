@@ -1,0 +1,58 @@
+# The end the native kore.k must give the control c11605-split-order-equal-keys-y-first (lane
+# SPLITORD, the request of 2026-12-15 on the lane's open finding 1): c11604-split-order-equal-keys-
+# x-first's text with its two last rewrite axioms, r(X, X) => e and r(Y, Y) => c, written in the
+# other order, nothing else changed. Their left sides differ only in the name of their variable, so
+# [split-rule-order-free]'s keys are equal and the tie keeps the candidate met first: Y's here, X's
+# at c11604. A text's theory is its set of sentences (2026-12-14, "sentence order is a
+# same-theory relation"), so this text states c11604's theory and its end is c11604's, argued below
+# as there (FLOW.toml pairs the two, same_kind). Written by hand; kayo judges this end.toml directly
+# (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S has the symbols go, e, c, h, d(F) and r(F, F), each declared with constructor{}(),
+functional{}() and injective{}() and each with its written one-value axiom; each pair is written
+apart, d and r are written one way (\implies(\and(r(X0, X1), r(Y0, Y1)), r(\and(X0, Y0), \and(X1,
+Y1)))), and S's no-junk sentence is written. F has the constants k, m and n, declared with no
+attribute, each with its written one-value axiom and no other sentence. The rewrite axioms, none
+with a priority mark (each of number 50): go => r(k, m), then r(Y, Y) => c, then r(X, X) => e. The
+start is go.
+Counts: every symbol's one-value sentence is written, so each ground term is one element in every
+model under either reading of kk:t400-ctor-functional ([ruling.kore] (1)); the strict end is the end
+below.
+The run (kk:t02-step-successors, kk:t01-rule-applies). go meets only go => r(k, m)'s left side, so it
+steps to r(k, m), one element. At r(k, m): go => r(k, m) does not apply (go is apart from r-terms).
+r(k, m) is some instance of r(X, X) exactly where it is in \exists X. r(X, X), and r(Y, Y)'s
+instances are the same set (renaming a bound variable changes no denotation). Since r is one way,
+r(k, m) is r(z, z)'s element for some z exactly where k and m are one element of F, which no sentence
+states and which holds in some model and fails in another: PX = \ceil(\and(r(k, m), \exists X. r(X,
+X))) and PY = \ceil(\and(r(k, m), \exists Y. r(Y, Y))) are one predicate up to that renaming, holding
+in the same models (kk:t423-unstated-fact-conditional-end (5), (6)(ii), (7): T one element, each right
+side holds none of its left side's variables). Both rules have the number 50, so where PX holds both
+apply and r(k, m) has the two successors e and c; where it fails neither applies and r(k, m) is final
+(kk:t06-final-configuration). e and c meet no left side (each is written apart from go and from the
+r-terms): final.
+So in every model the finals are e and c where k = m, and r(k, m) where k is not m.
+The list (../SCHEMA.md 2.3, CONDNF). PX and PY are one predicate up to the name of the bound
+variable, and so are the two cuts, \exists X. r(X, X) and \exists Y. r(Y, Y). So the list is e and c
+each under that predicate and r(k, m) under its cut (W1): in each model either the predicate holds
+and e and c are its finals, or it fails and the cut is its one final. kore.k splits on the left side
+it meets first and decides the other from the condition the state then holds, compared up to a
+renaming of bound variables (condHas, condCutHas; lane THEORY, owed-miss ledger (34)).
+Re-derived by lane THEORY. Before it the conditions were compared as written, the run split on the
+second left side inside each branch of the first, and the list was five finals: e and c under PX and
+PY, e under PX and \not PY, c under \not PX and PY, and r(k, m) under both cuts. The two mixed leaves
+assume a predicate and the \not of the same predicate and denote nothing in any model, and e under
+PX and PY denotes e under PX, so that list denoted the same finals as this one in every model
+(SPLITORD measured it kast-equal in both orders, 931,955 polls each). The minimal list is the one
+the end now states.
+The spelling and the order. The keys being equal, the tie keeps the left side met first, Y here
+and X in c11604, so the conditions are written with Y's binder; the binder's name denotes
+nothing, and the finals are compared up to it. Both orders answer this list.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblc{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(Y:SortF{}, Lblr{}(Y:SortF{}, Y:SortF{})))))''',
+  '''\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \exists{SortS{}}(Y:SortF{}, Lblr{}(Y:SortF{}, Y:SortF{})))))''',
+  '''\and{SortS{}}(Lblr{}(Lblk{}(), Lblm{}()), \not{SortS{}}(\exists{SortS{}}(Y:SortF{}, Lblr{}(Y:SortF{}, Y:SortF{}))))''',
+]

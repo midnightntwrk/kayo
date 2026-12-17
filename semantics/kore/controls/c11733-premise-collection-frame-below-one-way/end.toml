@@ -1,0 +1,22 @@
+# The end the native kore.k must give this control (lane PREMBIND2; review r17 prembind-review, probe
+# e4; rule [premise-collection-frame-why]). c11730 with k an injective constructor: the path to the
+# collection is one way, so the frame is fixed and its failure definitive.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11730's with k carrying constructor{}(), functional{}() and injective{}(), its
+injectivity axiom written. The start is f(k(m)), m = {1 |-> 10, 2 |-> 20}.
+e1's premise. k is one to one (kk:t396-ctor-attribute-alone with the injective{}() attribute and
+its written axiom), so \in(X0, k(Y)) at X0 = k(m) holds exactly where Y is m
+(kk:t746-definedness-equality-membership (1), kk:t750-element-variable (2)). Y in
+concat(elem(G0, G2), G1) then holds exactly at the splits of m into one pair and the rest
+(kk:t38-collection-patterns [ruling]): G1 = {2 |-> 20} or G1 = {1 |-> 10}, never the empty map. So
+\equals(G1, unit) fails at every valuation at which the other conjuncts hold, e1 applies nowhere at
+k(m) (kk:t11-eq-applies), and e2, priority 60, gives two in every model
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two}.
+Where the path is one way the frame's Why is noWhy, as before PREMBIND2: this control keeps that
+precision.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

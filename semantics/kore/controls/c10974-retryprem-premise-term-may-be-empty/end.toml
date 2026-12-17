@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c10974-retryprem-premise-term-may-be-empty
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): an \in conjunct whose term no fact makes one element, so that
+# its unvalued variable must not be bound to it (rule [t746-in-unvalued-one-element]'s one-value
+# guard). c10971 without its \equals conjunct. Judged Outside (kayo kore boundary: h's count is
+# unstated).
+module = "C10974-RETRYPREM-PREMISE-TERM-MAY-BE-EMPTY"
+argument = '''
+The text: a, b and c are constructors of S (one value each, pairwise apart). h is a constant of the
+text's own sort K (named SortK), declared by a symbol sentence with no attribute, and no sentence
+speaks of it: no one-value axiom; kk:t400-ctor-functional's test stops at the result sort SortK{}
+([ruling.kore] (3)), so its decided default one-value does not reach h; and no attribute of h gives a
+count (kk:t396-ctor-attribute-alone, kk:t397-functional-attribute-alone and kk:t464-total-attribute-
+alone speak of none). So h may denote no element, one, or several. f is a total function of S to S,
+one value at each argument. f's equation axioms: e1, \implies(\and(\in(X0, h), \top), \equals(f(b),
+a)), X0 of K, of the number 40; e2, \implies(\top, \equals(f(Y), c)), of the number 50, which
+kk:t12-eq-priority-owise [ruling.kore] (A_50) restricts by e1's premise and argument pattern under
+\exists.
+e1 applies at b exactly where its premise holds at some valuation of X0 (kk:t11-eq-applies;
+kk:t750-element-variable (3)). \in(X0, h) holds where X0's element is in h's set
+(kk:t746-definedness-equality-membership (1); X0 denotes one element, kk:t750-element-variable (2)),
+and \top everywhere. So the premise holds at some X0 exactly where h's set is not empty, P =
+\ceil(h). Where P holds, f(b) = a and e2's restriction fails at b; where it does not, e1 applies
+nowhere and e2 states f(b) = c.
+M1 (K's carrier {k}, h := {k}, f(b) := a, f := c elsewhere): P holds, the value is a. M2 (the same,
+h := the empty set, f := c everywhere): every sentence holds (no sentence speaks of h), P fails, the
+value is c. So the finals differ across models, and in every model they are exactly the elements of
+the list [a under P, c under \not P] (the conditioned end of kk:t423-unstated-fact-conditional-end
+(5), SCHEMA.md 2.3). Never {a} and never {c}.
+What this control tells (measured, lane RETRYPREM). kore.k leaves X0 unvalued (h's value is no one
+element by the facts), so the premise's reading of X0 is unsupported:unbound-var and the retry finds
+no witness (K has no constructor): a ticket, which the Outside boundary accepts. It kills the mutation
+t746-in-unvalued-one-element-any-value: X0 bound to h without the one-value guard holds the premise
+and the mutant answers finals, not the end. (c10971, whose premise also holds \equals(X0, h), does not
+kill it: the mutant answers the same ticket there.)
+'''
+
+[[end]]
+finals = [
+  "\\and{SortS{}}(Lbla{}(), \\ceil{SortK{}, SortS{}}(Lblh{}()))",
+  "\\and{SortS{}}(Lblc{}(), \\not{SortS{}}(\\ceil{SortK{}, SortS{}}(Lblh{}())))",
+]

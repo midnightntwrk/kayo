@@ -1,0 +1,23 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review r3, probe m2r; addSeed's verdict key).
+# c11779's text at jj(20): the split G2 = 20 holds and the other stops. A guard of the same end: which
+# split is met first decides whether keeping only its first-run verdict loses the value (here it does
+# not, at c11779 it does).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. As c11779's: f : S^4 -> S has one equation, f(X0, X1, X2, X3) = two under
+\not(\exists M G0 G2 G1 Y Q Z. \in(X0, k(M)) and \in(M, concat(elem(G0, G2), G1)) and
+\in(X1, j(Y)) and \in(X2, jj(G2)) and \in(X3, t(Q)) and \in(Q, t(Y)) and \equals(Z, Y)), with t
+constructor, functional, injective (its injectivity axiom written) and k, j, jj carrying
+functional{}() alone. The start is f(k({1 |-> 20, 2 |-> 30}), j(t(a)), jj(20), t(t(t(a)))).
+The end. The \exists holds in every model: at M the start's map, G0 = 1, G2 = 20, G1 = {2 |-> 30}
+(a split, kk:t38-collection-patterns [ruling]; kk:t36-map-concat), Y = t(a), Q = t(t(a)),
+Z = t(a), each conjunct holds (k, j and jj functional; t(t(t(a))) is t(Q) and t(t(a)) is t(Y);
+kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)). Its \not fails, the one
+equation applies nowhere (kk:t11-eq-applies), and the end is the start itself
+(kk:t06-final-configuration).
+'''
+
+[[end]]
+finals = ['Lblf{}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("20")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("30")))), Lblj{}(Lblt{}(Lbla{}())), Lbljj{}(\dv{SortKItem{}}("20")), Lblt{}(Lblt{}(Lblt{}(Lbla{}()))))']

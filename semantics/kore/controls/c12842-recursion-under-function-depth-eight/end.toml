@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12842-recursion-under-function-depth-eight (lane
+# COST5; review r19 blind round 3, EVAL-T2-1, T2: a linear recursion whose recursive call stands under
+# a function's application; c12860's text at depth eight). Written by hand; no kore-k.toml: the gate
+# reads this file. Cost: on gate7 at main 6f51d42a (EVALCOST's member-args-once in) this start ended at
+# unsupported:search-bound, every share cut, since g's site halved each level's share (fanOut 2). With a leaf
+# head's site taking no part of the share (kore-step.k, the frames, shareSites and leafHead) it gives
+# {z} at 246,390 polls, as the bare recursion d(s(N)) = d(N) does at depth eight.
+module = "MAIN"
+argument = '''
+The text: c12860-recursion-under-function-depth-three's. S has the constructors z and s(S), each declared
+constructor{}(), functional{}() and injective{}() with its written one-value axiom; z is written apart
+from every s(..) and s is written one way (the two constructor{}() axioms). g(S) and d(S) are
+functions, each with its written one-value axiom. The equation axioms, each of kk:t12-eq-priority-owise's
+form and no mark (so one number, 50): g(X0) = X0 (premise \top); d(X0) = z where X0 is in z;
+d(X0) = g(d(N)) where X0 is in s(N). No rewrite axiom. The start is d(s^8(z)).
+An equation axiom is a sentence of the theory, so wherever its premise holds the two sides are one set
+in every model (kk:t11-eq-applies). At X0 = s^k(z), k >= 1, the first equation's premise \in(X0, z)
+fails, as s^k(z) and z are written apart; the second's holds at N = s^(k-1)(z) (s one way makes N
+unique), so d(s^k(z)) is g(d(s^(k-1)(z))). At X0 = z the second's premise fails (z apart from s(N) at
+every N) and the first's holds: d(z) is z. So at each k only one equation of d applies, and the
+order kk:t12 gives restricts nothing. g's equation holds at every X0, so g(Y) is Y wherever Y is one
+element; each d(s^(k-1)(z)) is one element (its written one-value axiom). By induction on k,
+d(s^k(z)) is z for k = 0 to 8: the start's set is {z} in every model.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors) and
+each is final (kk:t06-final-configuration). The end is {z} in every model; every fact used is written,
+so no open point bears.
+'''
+
+[[end]]
+finals = ['z{}()']

@@ -1,0 +1,15 @@
+// 01: Constants, checked-by-default fixed-width arithmetic (`U8`), plus explicit
+// `wrapping_*`, `checked_*`, and `saturating_*` operations.
+const WRAP_BASE: U8 = 250;
+
+fn checked_in_bounds(a: U8, b: U8) -> U8 { (a + b) - 2 }
+fn wrap_add_u8(a: U8, b: U8) -> U8 { U8::wrapping_add(a, b) }
+fn wrap_sub_u8(a: U8, b: U8) -> U8 { U8::wrapping_sub(a, b) }
+fn wrap_mul_u8(a: U8, b: U8) -> U8 { U8::wrapping_mul(a, b) }
+
+test checked_and_wrapping_arith {
+    let ok_val  = checked_in_bounds(10, 5);
+    let wrapped = (wrap_add_u8(WRAP_BASE, 10), (wrap_sub_u8(3, 5), wrap_mul_u8(20, 20)));
+    let safe    = ((U8::checked_sub(10, 3), U8::checked_sub(3, 5)), U8::saturating_sub(3, 5));
+    (ok_val, (wrapped, safe))
+}

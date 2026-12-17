@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12830-hook-form-cyc-sort-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15; the
+# text is the HOOKFORM review's probe s1, copied whole); it has no catalogue entry.
+module = "S1"
+argument = '''
+The text is native/controls/c12831-hook-form-cyc-sort-twin's with the sort T carrying hook{}(inert{}());
+every other sentence and the start are the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). hook{}(inert{}()) is
+the head in another form: it names no hook and states nothing (ATTR-UNREAD), so T is a sort with no
+hook, its carrier fixed by no entry of kk:t405-hook-attribute (no D), and the text states c12831's
+theory, c2090's. The end is c12831's: open on kk:t396-ctor-attribute-alone and
+kk:t710-ctor-terms-finite, and {other} under the decided defaults (generated: no y is s(y)).
+Before lane HOOKFORM kore.k read T as hooked by the head's name at cycUnhooked, the cycle left possible
+as at a hooked sort (c2094's reading), and answered c2094's conditioned split here (measured by the
+HOOKFORM review, HF-03), against c12831's {other}.
+What this control kills. Mutation hook-form-cyc-sort-by-name: cycUnhooked reads the hook by the head's
+name, and the mutant answers the split where the end is {other}.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+finals = ['Lblother{}()']
+defaults = { constructor-terms-finite = "generated", constructor-attribute-meaning = "constructors-unless-equated" }

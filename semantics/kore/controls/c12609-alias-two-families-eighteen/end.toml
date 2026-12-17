@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c12609-alias-two-families-eighteen (a cost control
+# for review r18 blind2-validate finding B2V-02). Written by hand; its kore-k.toml is
+# written from it by kayo expect. Two families A(k) and B(k), each applying both of the level below, so the same
+# application (B16 at a, say) is met inside different aliases being read: inside B17's right side
+# and inside A17's. It guards that an application's pattern, read once, is given again whatever
+# aliases are being read around it (the table's pattern key holds no Vi, kore-validate.k section 15,
+# aliasExp): keyed by them as well, the reading is exponential again in the depth, and the run meets
+# the frozen bound 2,007,000 (as at main 43779092, where nothing was kept).
+module = "C12609-ALIAS-TWO-FAMILIES-EIGHTEEN"
+argument = '''
+The text. One sort SortS{}; the constants a and b of SortS{}, each declared with functional{}() and
+constructor{}() and no other attribute; thirty-six aliases at no sort parameter,
+A1{}(X:SortS{}) := X:SortS{}, B1{}(X:SortS{}) := X:SortS{} and, for k from 2 to 18,
+A(k){}(X:SortS{}) := A(k-1){}(B(k-1){}(X:SortS{})) and B(k){}(X:SortS{}) := B(k-1){}(A(k-1){}(X:SortS{}));
+one rewrite axiom, a => b, with no priority attribute. The start is A18{}(a). The text is valid:
+each alias's left side is one variable of the declared argument sort, and its right side is of the
+declared result sort with no other free variable (kk:t419-alias-sentence (3)); every right side
+applies aliases of the level below only, so none is recursive (kk:t481-recursive-alias does not bear).
+The aliases. An application of an alias denotes its right side with the argument in place of the
+left side's variable (kk:t224-all-path-alias reason (2), kk:t480-alias-sort-instance). A1(P) and
+B1(P) denote P. If A(k-1)(P) and B(k-1)(P) denote P for every P, then A(k)(P) denotes
+A(k-1)(B(k-1)(P)), which denotes A(k-1)(P), which denotes P, and B(k)(P) likewise. So A18{}(a)
+denotes a: the start is a (every order of expansion gives it, the ALIASCOST).
+The run. a meets a => b's left side and steps to b; b is apart from a (kk:t396-ctor-attribute-alone)
+and final (kk:t02-step-successors, kk:t06-final-configuration). The end is {b}.
+The strict end (as at c12607-alias-doubling-eighteen and c11819-unused-constants-two-hundred): open on
+kk:t397-functional-attribute-alone and kk:t400-ctor-functional jointly; the end above is the
+[default_end] under their defaults. No symbol carries injective{}().
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }
+finals = ['Lblb{}()']

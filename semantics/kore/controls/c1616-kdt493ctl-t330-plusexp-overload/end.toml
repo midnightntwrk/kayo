@@ -1,0 +1,83 @@
+# The end the native kore.k must give the control c1616-kdt493ctl-t330-plusexp-overload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C1616-KDT493CTL-T330-PLUSEXP-OVERLOAD"
+argument = '''
+The text: kk:t330-ovl-fun-ctor's kompiled text (its kore.txt), the sentences of the plus pair as
+kompile wrote them: plusExp of (Exp, Exp) to Exp with anywhere{}(), functional{}() and injective{}(),
+and no function{}() or constructor{}() (kore.txt:20); plusInt of (Int, Int) to Int with function{}()
+(:22); the subsort axiom of inj{Int, Exp} (:40), the one symbol declared with sortInjection{}(); +Int
+declared with hook{}("INT.add") at (Int, Int) : Int, Int declared with hook{}("INT.Int"), and +Int's
+functional axiom (:46); plusExp's functional axiom (:114) and its written no confusion with itself
+(:116); Exp's no-junk axiom (:122); the overload axiom plusExp(inj(K0), inj(K1)) = inj(plusInt(K0,
+K1)) (:130), carrying symbol-overload{}(LblplusExp{}(), LblplusInt{}()); and plusInt's equation
+plusInt(I1, I2) = I1 +Int I2 (:315-334). The cap pair is left out: its sentences are of other symbols
+and sorts. No rewrite axiom stands. The start is plusExp(inj(1), inj(2)).
+Every written axiom is a sentence of the theory and holds at every valuation (the ruling of
+2026-12-03): no reading of an attribute removes or narrows a written sentence. The overload equality
+is written (:130), as an \equals axiom; its attribute names the overload pair, and no entry of the
+attribute symbol-overload makes it a claim, as kk:t217-simp-ens makes a simplification axiom one. So :116 states plusExp's injectivity at every argument, and :130 the equality at
+every pair of integers.
+The theory has no model:
+- Values. INT.add at (Int, Int) : Int gives +Int the sum at every pair of integers, and Int's literals
+  denote the integers they write, different integers different elements
+  (kk:t405-hook-attribute [ruling.kore] (2) and (3)). plusInt's equation (:315-334) holds at
+  I1 = 1, I2 = 2 and at I1 = 2, I2 = 1, its premise holding at those element valuations, so
+  plusInt(1, 2) and plusInt(2, 1) are each the one element 3.
+- The overload axiom at K0 = 1, K1 = 2 and at K0 = 2, K1 = 1 makes plusExp(inj(1), inj(2)) and
+  plusExp(inj(2), inj(1)) both inj(3), one element by the subsort axiom (:40).
+- :116 at X0 = inj(1), X1 = inj(2), Y0 = inj(2), Y1 = inj(1) then makes plusExp(inj(1) \and inj(2),
+  inj(2) \and inj(1)) contain inj(3)'s element. A symbol applied to the empty set is empty, so
+  inj(1) \and inj(2) is non-empty: inj(1) and inj(2), each one element by :40, are one element.
+- inj{Int, Exp} is one-to-one along the written pair subsort{SortInt{}, SortExp{}}() (:40)
+  (kk:t399-inj-coherence-convention [ruling] (3), [ruling.kore] (5)), so 1 and 2 are one integer,
+  against kk:t405-hook-attribute [ruling.kore] (3).
+Those are kk:t836-written-facts-no-denotation's clause (g) (a written injectivity, written sentences
+stating plusExp(a) and plusExp(b) one set at a and b apart, and a written one-value sentence giving
+that set an element), as at native/controls/c4511-t330fix-plusexp-injective-nomodel (this text
+without Exp's no-junk axiom, which the derivation does not use; t836's reason (6g) names c4511 as
+(g)'s chain instance). So the run ends at no model before any step.
+The ids, by rank, as at c4511 (t836's naming line, KCore with the reviewer, 2026-12-05): the route needs
+no reading, so it is the one top rank, and it takes the apartness of plusExp's arguments from
+kk:t399-inj-coherence-convention's one-to-one inj and kk:t405-hook-attribute's two domain values
+apart, neither written, so both are named beside t836: nomodel {kk:t399-inj-coherence-convention,
+kk:t405-hook-attribute, kk:t836-written-facts-no-denotation}, in both modes. (Re-ended from
+{t399, t405} to {t836} at WHOLEINJ-BC, and back to the three at the naming line.) kore.k's whole-text
+probe (section 5, rule [wholeinj-ovl-probe], form C) names t836 alone: a precision difference, never
+a value (FLOW.toml's expectation waiver, ticket unsupported:theory-injection-apartness-unnamed).
+The witness valuation. Clause (g)'s witness above is the pair of valuations (K0, K1) = (1, 2) and
+(K0, K1) = (2, 1) of :130: plusInt's value 3 at both, so the one element inj(3) in plusExp(inj(1),
+inj(2)) and in plusExp(inj(2), inj(1)), whose arguments are apart at the first place (and the second)
+by t399's one-to-one inj over 1 and 2, apart by t405. Both lie among the probe's valuations: the
+sentences write no integer literal, so each of K0 and K1 ranges over the literals 0, 1 and 2, the
+nine pairs of them. The same chain holds at every other pair of those valuations with one sum and
+apart arguments, (0, 1) and (1, 0) at inj(1), and (0, 2), (1, 1) and (2, 0) at inj(2); any one is a
+witness of clause (g), and the end rests on none in particular.
+No open point bears.
+- kk:t330-ovl-fun-ctor (parameter constructor-overloading-function). Its readings are of the K
+  source's convention for an overload: overload-equal, that the constructor sentences hold at the
+  arguments the overload does not cover, and distinct, that the overload axiom does not hold. Neither
+  can remove or narrow a written KORE sentence, and here both the equality (:130) and the injectivity
+  (:116) are written: every reading leaves both, and so no model. An earlier argument here read :116
+  at the uncovered arguments only under overload-equal ("a sentence against the reading") and
+  recorded the finals inj(3); that narrows a written sentence, so it was a wrong end (2026-12-03).
+- kk:t493-injective-attribute-alone. plusExp carries injective{}() and not function{}(), but a
+  written sentence, :116, states its injectivity, and where one does "it holds under every reading,
+  and the attribute adds nothing" (t493 reason (7)); under injectivity-unless-equated the attribute
+  adds no sentence to :116 either. So no reading of t493 adds a sentence the argument uses or removes
+  one it uses.
+- The derivation uses no other unsettled entry: its steps are written sentences, KORE's meaning, and
+  the two settled entries named.
+'''
+
+[[end]]
+nomodel = ["kk:t399-inj-coherence-convention", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t399-inj-coherence-convention", "kk:t405-hook-attribute", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

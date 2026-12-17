@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c9725-unit-common-lower-one-law-open (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Probe u22 (r16/pre-rulingfix2, finding RF2-07) and the ruling on the extent of common-subsort (ii)
+# (DECISIONS, "RULINGFIX round 2 pre-land review"): the law through a common lower sort is a sentence
+# at the two-law shape only; kk:t100-ctor-unit [ruling.kore] (2) (ii) holds the one-law shape open.
+module = "UNIT-LOWER-ONE-LAW"
+argument = '''
+The text: sorts D, A, R, P and U; D below A and D below R by written subsort axioms, no other pair.
+k of D, e of U, c at (A, U) : R carrying unit{}(e()); check at (R, R) : P, found and other of P.
+Every symbol carries constructor{}() and has one value at every argument by a written sentence; found
+and other are apart by a written sentence; no sentence states c's injectivity or any value of c.
+r1 check(X, X) => found of priority 40, r2 check(X, Z) => other of priority 50. The start is
+check(c(inj{D, A}(k), e()), inj{D, R}(k)).
+The shape. c is no c : S, S -> S, so t100 (2)'s convention is not of it. Through D one form of the
+law is well sorted, the right law c(inj{D, A}(K:D), e()) = inj{D, R}(K:D), e at its own place U; the
+left law through D, c(e(), inj{D, A}(K:D)) = inj{D, R}(K:D), is not, e being no pattern of A. So the
+shape is (2) (ii)'s one-law shape, the image through D of (ii)'s first example
+(native/controls/c1343-t100-unit-shape-one-law-sorted, c : S, T -> S with e : T), and not its two-law
+shape c : A, A -> R with e : A, where the entry states the law through D a sentence of the theory
+(controls/c9721-unit-common-lower-law-value). At the one-law shape (ii) holds the point open: K's
+text states no form of the law there and no entry states it.
+The open fact. In a model where the right law through D holds, c(inj{D, A}(k), e()) is inj{D, R}(k)'s
+element and the start is check(V, V). In the model D = {k}, A = {i(k)}, U = {e}, R = {j(k), t},
+P = {found, other} and the check-terms, inj{D, A} the map i and inj{D, R} the map j, c(i(k), e) = t,
+every written sentence holds (the one-value axioms, the two subsort axioms, found apart from other),
+and the start is check(t, j(k)), two different elements. No entry rules which, so the end is the
+list conditioned on it.
+The step. Where the two arguments are one element V, r1 applies at X = V and r2, of lower priority,
+does not (kk:t04-rule-priority-owise); where they are two, r1 does not apply (kk:t17-nonlinear) and
+r2 does. Each successor, found or other, is final where no rule applies to it: r1 and r2 apply only
+to check-terms.
+The end (../SCHEMA.md 2.3, CONDNF; kk:t423-unstated-fact-conditional-end (5)): found under \ceil of
+the start met with \exists V. check(V, V), which holds exactly where the two arguments are one
+element (check is a constructor, so its terms meet only at equal arguments), and other under that
+condition's negation. Neither branch is empty in every model (the two models above), so neither
+bare list is the end.
+The strict end. Under kk:t396-ctor-attribute-alone's stated-laws-only no sentence parts found or
+other from the check-terms, so in some model the successor is check(V', V') and steps again; under
+kk:t400-ctor-functional's at-least-one the written one-value sentences keep only their at-least
+parts, so k may be two elements and the condition varies within one model. So the strict end is open
+on t396 and t400, as at c9721.
+The end under the registry's decided defaults, constructor-attribute-meaning's
+constructors-unless-equated (found, other and check are constructors with no confusion; c, a unit
+shape of (ii), is a law cell, of which the attribute states no apartness, so kk:t401-inj-ctor-distinct
+(1)'s exception for a symbol carrying unit keeps c's term unparted from inj{D, R}(k)) and
+constructor-term-value-count's one-value: the conditioned list of two finals below.
+What this control tells. Rule t100-unit-common-lower-value values the application through D at the
+two-law shape only (lowUnitHolds asks A1 = A2). Mutation t100-unit-common-lower-two-law-only-dropped,
+the value given at either one-law shape, answers {found} here, which the model above makes false:
+this control kills it.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['\and{SortP{}}(Lblfound{}(), \ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Lblc{}(inj{SortD{}, SortA{}}(Lblk{}()), Lble{}()), inj{SortD{}, SortR{}}(Lblk{}())), \exists{SortP{}}(VarAlpha0:SortR{}, Lblcheck{}(VarAlpha0:SortR{}, VarAlpha0:SortR{})))))', '\and{SortP{}}(Lblother{}(), \not{SortP{}}(\ceil{SortP{}, SortP{}}(\and{SortP{}}(Lblcheck{}(Lblc{}(inj{SortD{}, SortA{}}(Lblk{}()), Lble{}()), inj{SortD{}, SortR{}}(Lblk{}())), \exists{SortP{}}(VarAlpha0:SortR{}, Lblcheck{}(VarAlpha0:SortR{}, VarAlpha0:SortR{}))))))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", constructor-term-value-count = "one-value" }

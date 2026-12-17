@@ -1,0 +1,53 @@
+# The end the native kore.k must give the control c103-kerr-t100-parametric (README.md, "Controls";
+# KERR): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C103-KERR-T100-PARAMETRIC"
+argument = '''
+The text: c98-kerr-t100-unit-step's, with kk:t100-ctor-unit's (4)(b) sentence (kore.txt:26) written
+axiom{R} in place of axiom{}, its pattern unchanged. The start is plus(x, .E).
+The parametric variant. kk:t100-ctor-unit [ruling.kore] (4) puts it outside its erratum form and
+leaves it to an entry of its own; kk:t833-erratum-parametric-variant is that entry. R occurs nowhere
+in the pattern, so the sentence states its pattern, plus's no confusion with itself (t833 (2)); it
+is no erratum, and stays in the theory as that fact (t833 (3)). The other sentences are c98's: :11
+and :18 are (4)(a)'s errata, left out; :13 (.E and x apart) a fact.
+The end. With t100 (2)'s unit law at plus, the fact leaves the text no model (t833 (5), at (4)(b)'s
+variant, whose steps need an element y of SortExp that is no element of .E; this text gives one:
+x1, an element of x, which :19 (x's one value) makes exist, and no element of .E by :13 (.E and x
+apart)): for e an element of .E (:9), plus(x1, e) and plus(e, x1) are both {x1}, while the sentence
+puts their conjunction within plus(x1 and e, e and x1), plus at the empty set. So
+the end is nomodel, by kk:t833-erratum-parametric-variant, whatever the start. An earlier argument
+here also called the fact reading's end c98's {.E}; that was wrong: {.E} is the end of the text
+without this sentence, as when it is left out as an erratum, and the fact leaves no model to have
+an end in.
+The Set names {t100, t833, t836} (2026-12-11, DEEPREVIEW Q7 (a), R007b-02, as c106, c4225 and
+c4226 name theirs): t833 (5) states the no model at (4)(b)'s variant, and the route is
+kk:t836-written-facts-no-denotation's: its (6g) and (6f) count a law a convention states among the
+sentences that state the applications' values, here kk:t100-ctor-unit's unit law at plus, so t100
+is named beside t836 (t836's naming line). Before: the Set named t833 alone, calling the unit law
+a dependence of t833's steps and not a statement of t100's.
+What this control tells. A reader that leaves the variant out as t100's erratum gives c98's end
+{.E} (mutation kerr-parametric-left-out), and one that names the no model by the unit law's entry
+gives nomodel({kk:t100-ctor-unit}) (kerr-parametric-read-as-fact); this end tells both from it
+by meaning. It kills neither: kerr-parametric-read-as-fact is retired (P3CUT2), and this document
+is P3_BESIDE (RULED.toml, p3), which accepts done(_) beside the nomodel end, so
+kerr-parametric-left-out's done({.E}) meets it (kink-flow's README, "Programs judged by their
+ruling"; DEEPREVIEW R007b-05).
+What kore.k computes. kore.k keeps the variant in the theory as the fact it states (t833 (3): the
+errata filter gives it no id), and
+decides no model existence since P3CUT2, which deleted the check that named this no model
+(t833-variant-states-no-model): the end is P3's, held by its [[p3]] record (RULED.toml, p3). Before
+KDKERRPARAM it answered the retired ticket unsupported:erratum-parametric (the ruling of 2026-11-27,
+KERR-3, which named the silence t833 now rules).
+'''
+
+[[end]]
+nomodel = ["kk:t100-ctor-unit", "kk:t833-erratum-parametric-variant", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t100-ctor-unit", "kk:t833-erratum-parametric-variant", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

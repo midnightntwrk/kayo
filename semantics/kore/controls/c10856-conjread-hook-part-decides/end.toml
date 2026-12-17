@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c10856-conjread-hook-part-decides (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): c5784-readhook-element-equal-decides
+# with its equation written as two conjuncts of one conclusion. Judged Outside (kayo kore boundary).
+module = "C10856-CONJREAD-HOOK-PART-DECIDES"
+argument = '''
+The text: c5784-readhook-element-equal-decides's (sorts T, E and L, L hooked as LIST.List over E with
+unit, element el and concat cat; constants a and b at E, st : E -> T and done : T with their one-value
+axioms; the rewrite axiom st(b) => done; the start st(a)), with its one equation written
+\implies(\top, \and(\equals(el(a), el(b)), \equals(el(b), el(a)))).
+\implies(\top, Q) denotes Q and \and the intersection (introduction-to-matching-logic.tex:680,
+732-736), and \equals is symmetric (tex:880-885), so the sentence states el(a) = el(b) and nothing
+else: c5784's theory, and c5784's end by c5784's argument (the two conditioned finals below).
+What this control pins (CONJREAD, rule [conclusion-parts-hook]). Each conjunct is an equality at a
+hooked function's application, el, which READHOOK counts among the unread in the split gate (rule
+[readhook-hook-eq-unread]); CONJREAD counts the sentence so where any part is one. kore.k answers
+unsupported:unstated-fact, as at c5784.
+'''
+
+[[end]]
+finals = [
+  '\and{SortT{}}(Lblst{}(Lbla{}()), \not{SortT{}}(Lblst{}(Lblb{}())))',
+  '\and{SortT{}}(Lbldone{}(), \not{SortT{}}(Lblst{}(Lblb{}())), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lbla{}()), Lblst{}(Lblb{}()))))',
+]

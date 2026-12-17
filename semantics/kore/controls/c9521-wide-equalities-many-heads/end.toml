@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c9521-wide-equalities-many-heads (README.md, "Controls";
+# THEORYLOAD): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text, start and final were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, R14C-01 (r14 review C, h-fn-40 with forty heads; THEORYLOAD): a theory of forty ground equalities, one of each of forty
+functions, each to a value of its own, applied by the start.
+f1 to f40 are function symbols (function{}()); q1 to q40 and r1 to r40 are constructors with functional{}(). Each
+sentence \equals(f_i(q_i), r_i) is a bare equality, no equation axiom of f_i (kk:t12-eq-priority-owise
+[ruling.kore], the key), and a sentence of the theory as written: f_i(q_i) and r_i denote one set in every model
+(introduction-to-matching-logic.tex:880-885). So the start f40(q40) denotes r40's set; the other thirty-nine
+equalities speak of other functions and bear on nothing at f40.
+No rewrite axiom stands at S, so no element of that set has a successor (kk:t02-step-successors), and every one is
+final (kk:t06-final-configuration). The end is {r40}, the start's own set, in every model; no open point bears.
+Before THEORYLOAD kore.k computed the forced equalities' closure (section 5) over every pair of its 120 terms, testing
+every third term for transitivity at each pair, so loading this theory ran out of polls before the start was read,
+though no two of its equalities share a term.
+'''
+
+[[end]]
+finals = ['r40{}()']

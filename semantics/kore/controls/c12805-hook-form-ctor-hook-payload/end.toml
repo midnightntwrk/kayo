@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12805-hook-form-ctor-hook-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15); it has
+# no catalogue entry.
+module = "H-CTOR-INERT"
+argument = '''
+The text is native/controls/c12806-hook-form-ctor-twin's with a carrying hook{}(inert{}()) beside its
+other attributes; the start go is the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2;
+kk:t405-hook-attribute keys its conventions on that string). hook{}(inert{}()) is the head in another
+form: it names no hook and states nothing (ATTRFORM-2; ATTR-UNREAD), so the text states c12806's theory.
+The end is c12806's, by its argument from the written sentences alone: go steps to a, which is one
+element apart from go and final: finals [a].
+Before lane HOOKFORM kore.k answered unsupported:hook here (ctorSym read the head by name, and the gate
+named a hooked symbol): against c12806, a K-DET pair.
+What this control kills. Mutation hook-form-constructor-by-name: a is read as hooked and no
+constructor, and the mutant answers the gate's ticket at an Inside text whose end is a value, and
+against c12806 (determinacy).
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

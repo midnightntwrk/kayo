@@ -1,0 +1,10 @@
+// 61 (Refusal): Fixed-width checked `U64` addition overflowing `U64::MAX` must refuse (`int-overflow`).
+const MAX64: U64 = 18446744073709551615;
+
+fn boom() -> U64 {
+    MAX64 + 1
+}
+
+test refuse_u64_overflow {
+    boom()
+}

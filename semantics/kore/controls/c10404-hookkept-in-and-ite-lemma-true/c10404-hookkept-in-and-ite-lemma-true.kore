@@ -1,0 +1,23 @@
+[]
+module C10404-HOOKKEPT-IN-AND-ITE-LEMMA-TRUE
+  sort SortS{} []
+  // Bool is BOOL.Bool's domain by its sort hook; its name says nothing
+  hooked-sort SortBool{} [hasDomainValues{}(), hook{}("BOOL.Bool")]
+  // ite is KEQUAL.ite by its hook, at the library's signature
+  hooked-symbol Lblite{SortSort}(SortBool{}, SortSort, SortSort) : SortSort [function{}(), functional{}(), hook{}("KEQUAL.ite"), smt-hook{}("ite"), symbol'Kywd'{}("ite"), total{}()]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // go, a and b each denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  // go, a and b are pairwise apart
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbla{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  // #if true #then B1 #else _ #fi => B1, as kompile writes a literal argument pattern: the condition's pattern \and(\dv true, _Gen0)
+  axiom{R} \implies{R}(\and{R}(\top{R}(), \and{R}(\in{SortBool{}, R}(X0:SortBool{}, \and{SortBool{}}(\dv{SortBool{}}("true"), Var'Unds'Gen0:SortBool{})), \and{R}(\in{SortS{}, R}(X1:SortS{}, VarB1:SortS{}), \and{R}(\in{SortS{}, R}(X2:SortS{}, Var'Unds'Gen1:SortS{}), \top{R}())))), \equals{SortS{}, R}(Lblite{SortS{}}(X0:SortBool{}, X1:SortS{}, X2:SortS{}), \and{SortS{}}(VarB1:SortS{}, \top{SortS{}}()))) []
+  // go steps to #if true #then a #else b #fi
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblite{SortS{}}(\dv{SortBool{}}("true"), Lbla{}(), Lblb{}())) []
+endmodule []

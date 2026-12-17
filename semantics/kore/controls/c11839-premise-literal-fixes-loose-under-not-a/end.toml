@@ -1,0 +1,20 @@
+# The end the native kore.k must give this control (lane PREMBIND3; review r17 prembind3-review PB3-05,
+# probe n3). [premise-literal-fixes-loose] fires in the conjunction under \exists under \not too: the
+# inner conjunction's failure is definitive at every valuation, so its \not holds and e1 applies. Main
+# answered the ticket. c11840 is the same theory renamed, commuted and reordered.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with one and two (constructors, functional, apart by a written axiom), the hooked sort
+KItem (INT.Int), k : KItem -> S carrying functional{}() alone, and f : S -> S a function. e1 is
+f(k(Y)) = one under \not \exists B. (\equals(B, Y) and \equals(Y, 1) and \equals(B, 2)); e2, priority
+60, is f(X0) = two. The start is f(k(1)).
+The end. The \exists asks one element to be B's, Y's, 1's and 2's at once
+(kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)); 1 and 2 denote two elements
+(kk:t405-hook-attribute), so it holds at no Y and its \not holds at every Y. e1 then applies at Y = 1,
+where k(Y) is k(1)'s element in every model (kk:t11-eq-applies), and gives one before e2
+(kk:t12-eq-priority-owise [ruling.kore]); f is a function, so the end is {one} in every model.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

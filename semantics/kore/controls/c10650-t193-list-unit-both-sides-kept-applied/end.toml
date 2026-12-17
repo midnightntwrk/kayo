@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10650-t193-list-unit-both-sides-kept-applied (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane KILLERS AB3's probe c10182 (campaign 059f045), an Inside owed text where main answered
+# unsupported:hook-eq (DECISIONS, "AB3's N4 FINDING"); a control since the HOOKSENT ruling (# 2026-12-14, (a)): a kept or unread hook sentence never blocks a hook's result.
+module = "C10650-T193-LIST-UNIT-BOTH-SIDES-KEPT-APPLIED"
+argument = '''
+The text. T hooked LIST.List, its element at KItem (hook INT.Int), unit, elem and concat by their LIST
+hooks at the library's signatures; constructors a : T -> S and b : KItem, T -> S with their one-value,
+no-confusion and no-junk axioms; the rewrite axiom a(concat(elem(X), F)) => b(X, F); and the one other
+sentence \equals(concat(K, unit()), concat(unit(), K)), K an element variable of T.
+The sentence. By the hook attributes concat is the concatenation of finite sequences and unit the
+empty one (kk:t405-hook-attribute A and D; kk:t34-collection-values [ruling.kore] (2)-(3)), so at every
+K both sides are K: it is true in every model of the rest and adds nothing to the hooks
+(kk:t193-hook-eq-user). Whatever kore.k makes of it, the end below rests on the other sentences alone,
+and a sentence only removes models (Mod(T) within Mod(T \ S)), so the end holds in every model of the
+whole text.
+The run. The start a(concat(elem(1), elem(2))) is a([1, 2]). The rewrite axiom applies at X = 1,
+F = [2] alone (two lists are one exactly where they have the same items in the same order, t34
+[ruling.kore] (2)(c)); b(1, [2]) meets no left side (a and b apart), so it is final
+(kk:t02-step-successors, kk:t06-final-configuration). A model exists: the standard lists.
+What it kills. A reader that stops a hook's value where a sentence it keeps applies the symbol
+answers unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblb{}(\dv{SortKItem{}}("1"), Lblelem{}(\dv{SortKItem{}}("2")))']

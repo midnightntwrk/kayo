@@ -1,0 +1,46 @@
+# The end the native kore.k must give the control c10152-t90-infinity-spelling-sort-variable (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS AB2, the killer of t90-infinity-token-spelling-distinct-taken).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10152-T90-INFINITY-SPELLING-SORT-VARIABLE"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and one rewrite axiom at every sort X,
+axiom{X} \rewrites{X}(\dv{X}("+Infinityd"), \dv{X}("-Infinity")). The start is \dv{F}("Infinity").
+No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The axiom. An axiom is stated at every assignment of its sort variables
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (3)), so at X = F it is the rewrite axiom
+\dv{F}("+Infinityd") => \dv{F}("-Infinity"), whose two sides are tokens of FLOAT-SYNTAX's second
+production (domains.md:1496), as c680-sortvar-rule-instance reads its axiom at its one sort. The
+configuration is of sort F; an instance at another sort is a rewrite axiom of that sort and applies
+to no configuration of F.
+The tokens. As c2939-small3-t90-infinity-token-spellings argues: which value a token Infinity names
+is kk:t144-float-comparisons's point float-infinity-token-order (the ruling Q25, 2026-12-11). Under
+its decided ends (registry parameter float-infinity-token-order) a token names the value above every
+other, or with a minus sign the value below every other, of its suffix's format. Infinity and
++Infinityd have one sign, positive (no sign and + are one sign), and one format, binary64 (no suffix
+and d both name it, domains.md:1484-1490), so under ends they name one datum; -Infinity names
+binary64's value below every other, which signFloat (1532-1536), a function, tells from the positive
+one.
+The steps under ends. The start's element is the left side's, so the axiom applies there and the one
+successor is -Infinity's element (kk:t02-step-successors (1), (2)); at that element the left side's
+element is another, so no axiom applies, and it is final (kk:t06-final-configuration). The end in
+default mode is {-Infinity}, written in kore.k's one spelling of that datum.
+Under t144's reading rest, the text's own column, a token names some value of its suffix's format per
+interpretation, so whether Infinity and +Infinityd name one datum is open per interpretation, and the
+finals differ ({-Infinity} where they do, {Infinity} where they do not): the strict end is t144's open
+point.
+What this control tells. kore.k respells a Float \dv into its one spelling where its sort is ground
+(canonDv, canonLit's domainSort test), so the left side's +Infinityd at the sort variable X is kept as
+written and the step compares two spellings of one datum (dvMatchBy at two tokens, rule
+t90-infinity-token-spellings-one). t90-infinity-token-spelling-distinct-taken parts every two
+spellings there, so no axiom applies at the start and the run ends {Infinity} against {-Infinity}: a
+kill by value. c2939's tokens are all at a ground sort, respelled before they meet, so it no longer
+tells the mutant.
+'''
+
+[[end]]
+open = ["kk:t144-float-comparisons"]
+
+[default_end]
+finals = ['\dv{SortF{}}("-Infinity")']
+defaults = { float-infinity-token-order = "ends" }

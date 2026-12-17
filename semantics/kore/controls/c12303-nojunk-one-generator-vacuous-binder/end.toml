@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12303-nojunk-one-generator-vacuous-binder (lane
+# THEORY, owed-miss ledger (32), review r17 blind1-step5b's note N1, its probe fe7-fn-unused-binder,
+# copied whole): D's no-junk sentence writes its one generator c under an \exists whose variable c
+# does not hold. kayo's boundary reads that sentence as UnreadAxiom (kayo item 44), so the text is
+# Unjudged and MUTATIONS nojunk-one-generator-binder-kept is PRECISION-ONLY.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text. c12300-nojunk-one-generator-written-twice's text with one change: D's no-junk sentence is
+\or{D}(\exists{D}(X:T, c()), \bottom{D}()), c written once under a binder of a variable X of sort T
+that c() does not hold. Everything else is as there: c and e of D and t(D) and u of T each with a
+written one-value sentence, t one way, t and u apart, T's no-junk sentence, the one rewrite axiom
+t(c) => u, the start t(e).
+D. \exists{D}(X:T, P) denotes, at a valuation, the union over every element of M_T of [P] with X
+valued so (kk:t745-propositional-connectives-quantifiers (2); tex:727-742). c() holds no variable,
+so [c()] is one set at each of them, and M_T is non-empty in every model (tex:705-707;
+kk:t192-sort-no-constructor (1)), so the \exists denotes [c]. The \or then denotes [c] ∪ ∅ = [c]
+(t745 (2), (3)(a)), and the axiom holds where that is all of D (tex:767-768): D = [c] in every model.
+c's and e's written one-value sentences make each one element of D, so [e] = [c]. No default is
+read: each one-value fact is a written sentence.
+The run (kk:t01-rule-applies, kk:t02-step-successors). [t(e)] = [t(c)], one element; the left side
+t(c) denotes it, so the axiom applies and the one successor is u. u is written apart from every
+t-term, so no rule applies at u and it is final (kk:t06-final-configuration); t(e) is not final.
+The end is {u} in every model. The text has a model: D = {0}, T = {t0, u0}, c = e = 0, t(0) = t0,
+u = u0, the rewrite relation t0 -> u0.
+'''
+
+[[end]]
+finals = ['Lblu{}()']

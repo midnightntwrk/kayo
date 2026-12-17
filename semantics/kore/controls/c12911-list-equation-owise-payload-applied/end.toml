@@ -1,0 +1,17 @@
+module = "M"
+argument = '''
+The text: native/controls/c12910-list-equation-unmarked-applied's, with owise{}("x") on r's one
+equation \implies(\top, \equals(r(X), g)).
+The ruling ATTR-UNREAD (with ATTRFORM-2): owise is a mark only in its declared form owise{}(); in
+any other form it states nothing and the text reads as its twin without it. So the equation is
+c12910's, an equation axiom of t12's form with premise \top and no rank, and r(X) = g at every
+element X of L. The start r(mk(0, k(0))) applies r to the empty list (t34, LIST.make at the length
+0), so it is g's one element and the end is c12910's: the finals {g}.
+What this control kills. Mutation attr-form-plain-sentence-empty-list (an equation read only where
+its attribute list is empty): taken, listEquation reads r's equation as marked, r(mk(0, k(0))) is
+left unread, and the run answers otherwise than c12910 (same_theory reprint pair, determinacy) and
+than the end above.
+'''
+
+[[end]]
+finals = ['Lblg{}()']

@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c10978-retryprem-negated-exists-witnessed (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): rule [t746-in-unvalued-one-element] binding an \exists's own
+# variable, the \exists under \not. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10978-RETRYPREM-NEGATED-EXISTS-WITNESSED"
+argument = '''
+The text: a, b and c are constants of S with constructor{}(), functional{}() and injective{}(), one
+value each (their one-value axioms), pairwise apart (the written no-confusion axioms) and covering S
+(the no-junk \or(a, b, c)). f is a total function of S to S with no hook, one value at each argument
+(its one-value axiom). f's equation axioms: e1, priority{}("40"): \implies(\and(\not(\exists Z.
+\and(\in(Z, a), \not(\in(Z, b)))), \top), \equals(f(b), a)); e2, priority{}("50"): \implies(\top,
+\equals(f(Y), c)). The start is f(b).
+The premise of e1. At the element z = a, \in(Z, a) is the carrier
+(kk:t746-definedness-equality-membership (1); Z denotes one element, kk:t750-element-variable (2)),
+and \in(Z, b) is empty, a and b sharing no element (the no-confusion axiom), so its \not is the
+carrier: the body is the carrier at z = a, and \exists Z of it, the union over every z, is the
+carrier. Its \not is empty: the premise holds at no valuation, and e1 applies nowhere
+(kk:t11-eq-applies). e2, number 50, is restricted only where e1 applies (kk:t12-eq-priority-owise
+[ruling.kore], A_50, e1's premise under \exists, empty here), so e2 states f(b) = c. f(b)'s one value
+is c, and no rule rewrites, so the end is {c} (kk:t06-final-configuration).
+A model: S = {a, b, c}, f constantly c. No open entry bears, so this is the strict end.
+What this control tells (measured, lane RETRYPREM). kore.k at 1436404 judged the \exists's body with Z
+unvalued and answered unsupported:exists-witness. The rule [t746-in-unvalued-one-element] binds Z to
+a, where the body holds: the \exists holds, and its \not fails at every valuation.
+'''
+
+[[end]]
+finals = ['''Lblc{}()''']

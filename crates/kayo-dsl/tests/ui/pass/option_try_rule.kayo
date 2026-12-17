@@ -1,0 +1,13 @@
+// UI pass fixture: Option `?` guard propagation inside rule.
+fn safe_half(x: U8) -> Option<U8> {
+    if x == 0 { Option::None } else { Option::Some(x / 2) }
+}
+
+machine Halver {
+    tapes { v: U8 }
+    rule halve {
+        v: x => y,
+    } where {
+        let y = safe_half(x)?;
+    }
+}

@@ -1,0 +1,33 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, item `distinct`;
+# The ruling of 2026-12-14, "sentence order is a same-theory relation"). c9843 and c9844 hold one
+# set of sentences in two orders; FLOW.toml pairs them (same_kind). No mutation row: both orders
+# answer one spelling before and after lane REPRESENTATIVE round 4 (below).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S and SortString hooked STRING.String; constants a and d and k from SortString to
+S carrying constructor{}(), functional{}() and injective{}(), each term of them stated to denote
+exactly one element, no two of them stated to share one and k one-to-one; f from S to SortString
+carrying function{}(); two equation axioms of f, neither carrying a priority or owise attribute,
+each under the premise \in(X0, a): f(X0) = the String literal written "\x41" and f(X0) = the String
+literal written "A"; the rewrite axiom d => k(f(a)). The start is d. c9843 writes the "\x41"
+equation first, c9844 the "A" equation first.
+One theory. A text's theory is its set of sentences (2026-12-14), so the two texts have one end.
+The end. The two equations have one number (kk:t409-priority-not-numeral's default), so neither
+restricts the other (kk:t12-eq-priority-owise [ruling.kore]), and at a both hold (kk:t11-eq-applies;
+\in(a, a) holds, a being one element). The two literals are two spellings of the one string A (the
+KORE escape \x41 is the character A; kk:t405-hook-attribute (11): equal decoded strings at one sort
+are one pattern), so both equations state f(a) = "A": one element, and the text has models
+(S = {a, d} plus k's images, f(a) = "A"). d has the one successor k("A") (kk:t02-step-successors), a
+final (kk:t06-final-configuration).
+Its spelling. Both literals denote the one element, so either spells the end, and the spelling must
+not read the order the equations are written in. kore.k writes one spelling per decided element when
+it reads the text (NORMREAD, the ruling of 2026-12-10; kore-validate.k canonDv: a String literal is
+written as its decoded string), so both members reach the union of f's equations spelled "A" and
+the union's first-written rule (distinct) never chooses between spellings here: k("A") in both
+orders. This pair holds the spelling order-free; it does not reach distinct's choice (lane
+REPRESENTATIVE round 4 found no text whose decoded-equal members reach distinct spelled two ways).
+'''
+
+[[end]]
+finals = ['Lblk{}(\dv{SortString{}}("A"))']

@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c12932-pow-negative-base-three-quarters (lane
+# NUMERIC2; blind round 3, B3N-F01, probe f02f). Written by hand; no kore-k.toml: the gate reads this
+# file.
+module = "P"
+argument = '''
+The text is c12930-pow-negative-base-half's (its end.toml states it); the start is pow(-4.0, 0.75),
+each operand a \dv of F, every character ASCII (kk:t492-raw-non-ascii-literal refuses nothing).
+The operands are data of binary64 (kk:t90-float-literal-forms (2)): -4.0, negative, and 0.75,
+3 * 2^-2, no integer. kk:t535-float-pow-exact rules positive operands only and
+kk:t826-float-pow-negative-base a negative base at a positive integer exponent only; (-4)^(3/4) is no
+real number. No entry states the value: the ticket unsupported:float-point-unread.
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

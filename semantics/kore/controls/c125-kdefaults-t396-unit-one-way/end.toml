@@ -1,0 +1,151 @@
+# The end the native kore.k must give the control c125-kdefaults-t396-unit-one-way (README.md,
+# "Controls"; KDEFAULTS, the ruling of 2026-11-27): the module whose theory is read, the
+# ends, and the argument for them from the entries' rulings. Written by hand; it has no catalogue
+# entry. kayo kore expect writes kore-k.toml beside it from this file (and wrote a hypothesis
+# document of constructors-for-sort until KCore's rel53 made it an alternative, not read).
+module = "C125-KDEFAULTS-T396-UNIT-ONE-WAY"
+argument = '''
+The text: one sort S; constants e, x and r, which carry no attribute; c of (S, S) to S, which
+carries constructor{}() and unit{}(e()), the one symbol of S that carries constructor{}(); the
+one-value axioms of x and of every c-term, each \exists{R}(Val, \equals(Val, h(K0, ..))) with
+distinct variable arguments; the apart axiom \not(\and(r, x)); and the rewrite axiom c(r, x) => x.
+The start is c(x, x).
+The unit law. c is c : S, S -> S, declared with no sort parameter and exactly one unit attribute,
+unit{}(e()), e of no argument and result S: kk:t100-ctor-unit [ruling.kore] (2)'s convention adds
+c(K, e()) = K and c(e(), K) = K. No argument of the start or of the rule's sides is e(), so no term
+the step reaches is rewritten by it.
+The step at c(x, x). c(x, x) is one element (c's and x's written axioms). Whether c(r, x)'s rule
+applies at that element is whether it is c(r, x)'s (kk:t02-step-successors [ruling.kore] (1) and
+(2)). r and x are apart (written), so the two share no element where c is injective, the no
+confusion of c with itself (introduction-to-matching-logic.tex:1017-1027): their meet is in
+c(r and x, x), and c of the empty set is empty. No sentence writes c's injectivity; it is
+kk:t396-ctor-attribute-alone's, c carrying constructor{}().
+Under constructors-for-sort and no-confusion. Both readings state that no confusion at every
+symbol that carries the attribute, whatever sentences stand, a symbol with unit{}() among them (t396
+[ruling.kore] (4), "The readings do reach the symbol"). With the unit law, t396 [ruling.kore] (4)
+("Where e does not carry constructor{}()") finds models only where e() denotes every element of S:
+an element a is in c(a, u1) and in c(u2, a) for some u1, u2 of e(), so by c's injectivity in
+c(a and u2, u1 and a), which is empty unless a is u2 (a conjunction of two different elements is
+empty, and a symbol applied to the empty set is empty: kk:t100-ctor-unit [ruling.kore] (3)'s steps).
+So S is e(). S then has one element under either reading of kk:t400-ctor-functional (parameter
+constructor-term-value-count); e, x, r and c carry none of the attributes its reader's test
+([ruling.kore] (3)) excludes, so the test selects all four.
+- one-value (its registry default): e is one element ([ruling.kore] (4)), so S, which is e(), is one
+  element.
+- at-least-one: the written one-value axiom of c stands for its at-least part (t400 [ruling.kore]
+  (1), (4)), so c(a, b) has an element at all elements a and b. b is e()'s, so c(a, b) is within
+  c(a, e()), which is a; a is e()'s, so c(a, b) is within c(e(), b), which is b. So a is b: S has
+  one element.
+r and x each have an element (t400 [ruling.kore] (4) under both readings; x's written axiom too),
+so both are that one element, which the written apart axiom denies: the theory has no model. The no
+model is ruled by kk:t100-ctor-unit, a settled entry ((3), and (5) under t396's no-confusion and
+constructors-for-sort): the end is nomodel("kk:t100-ctor-unit"), under both readings of t400, which
+therefore does not bear here (../SCHEMA.md 2.3, "Where a point bears"). (Before NOMODEL, 2026-11-28,
+this control's end was the finals c(x, x), on the model S = {0} with r empty, which t400's
+existence of r takes away.)
+Under stated-laws-only. The unit law equates c's terms with others of S, and the attribute states no
+no confusion of c (t396 [reading] stated-laws-only; [ruling.kore] (4), "Under stated-laws-only").
+c's injectivity is then stated by no sentence, and the theory has models whose ends differ: in
+S = {0, 1}, e = r = {0}, x = {1}, c(0, 0) = {0}, c(1, 0) = c(0, 1) = {1} (the law) and c(1, 1) = {0},
+c(r, x) is {1} and c(x, x) is {0}, which no rule's left side holds, final
+(kk:t06-final-configuration); with c(1, 1) = {1} instead, c(x, x) is c(r, x)'s element and steps
+(kk:t02-step-successors [ruling.kore] (1), (2)). Every term of both models is one element, so both
+are models under either reading of t400, and no list of bare terms is the end there under either:
+the end is the conditioned list below.
+Under constructors-unless-equated (the registry's default since KCore's rel53). The unit law, a
+sentence a convention adds, no claim, with c on its left side, heads an equation with c, so the
+reading states no no confusion of c (its answer: "At a symbol c with unit{}(e()) ... the attribute
+states neither c's injectivity nor c apart from e or another constructor of the sort, and the text
+keeps a model"). The two models above are models under it too, and no list of bare terms is the end:
+under the decided reading the theory is fixed, and whether c(x, x) is c(r, x)'s element is a fact it
+does not state, kk:t423-unstated-fact-conditional-end's kind (its reason (6)(ii); the ruling
+of 2026-11-30, CONDEND2: t423 (6)(ii) rules the end form). The facts beside it are written: c and x
+one element each (r's count does not enter: c(x, x) is one element whatever c(r, x) denotes), and
+the fact is a pattern of the text's own symbols, so (7)'s limit is not met and the end is one
+conditioned list (../SCHEMA.md 2.3, CONDNF):
+- where c(x, x) shares no element with c(r, x), no rule applies and c(x, x) is final, W1's
+  \and{SortS{}}(c(x, x), \not{SortS{}}(c(r, x)));
+- where it is c(r, x)'s element (W2's predicate \ceil{SortS{}, SortS{}}(\and{SortS{}}(c(r, x),
+  c(x, x))), its operands in A4's order, Lblr before Lblx), it steps to x's element, and whether x is
+  c(r, x)'s element is again not stated (S = {0, 1, 2}, e = {0}, r = {2}, x = {1}, the law,
+  c(1, 1) = c(2, 1) = {2}: x is not; with c(1, 1) = c(2, 1) = {1} it is). Where x is not, x is final
+  under both conditions, \and{SortS{}}(x, \not{SortS{}}(c(r, x)), \ceil{..}(..)); where it is, x
+  steps to x again under the same conditions, a state seen, and gives no final.
+So the end is those two finals in every model: in the model S = {0, 1} above with c(1, 1) = {0}
+(c(x, x) outside c(r, x)) the first denotes {0} and the second nothing; with c(1, 1) = {1} both
+denote nothing (x loops); in the three-element model with c(1, 1) = c(2, 1) = {2} the first denotes
+nothing and the second {1}. kore.k computes it by section 5b's split at a left side with the state's
+head (KDC26), and again at x: rules [t423-condnf-split], [t13-condnf-cut-apart],
+[t14-condnf-decided], [t423-condnf-final]. Until CONDEND2 this control expected the interim
+unsupported("unsupported:unstated-fact"), which kore.k no longer answered after KDC26.
+kk:t710-ctor-terms-finite (FINFOLLOW2, the ruling Q1 of 2026-11-30, ruling (b) not
+narrowed). The models above are models under t710's one-step only. Under constructors-unless-equated
+(and constructors-for-sort) no junk is stated at c, S's one symbol that carries constructor{}():
+every element of S is a constructor term, built by c (an equation withholds only no confusion). Under
+t710's default generated (parameter constructor-terms-finite) every element of S is then the value of
+a finite term of the family's generators, whose leaves are elements of argument sorts outside the
+family; S has no sort hook, no domain value and no sort below it, so c is its only generator, and c
+takes S: no finite term is at S. e, x and r carry no constructor{}(), so they are no generators, and
+any element they denote is still a constructor term. No carrier is empty
+(introduction-to-matching-logic.tex:704-707; kk:t192-sort-no-constructor (1)), so under generated the
+theory has no model, under every reading of t400. Under one-step the argument above stands.
+The strict end. Under t710's one-step, stated-laws-only and constructors-unless-equated each give
+the conditioned list above (neither states c's injectivity here, and the argument reads nothing else
+of t396), and the other two readings give no model; under generated constructors-unless-equated
+gives no model too, and stated-laws-only, which states no no junk (t710 (5)), keeps the list. So t396's, t400's (below) and t710's points bear and the strict end is open on the
+three. In default mode (constructors-unless-equated, generated) the theory has no model: the
+[default_end] below is nomodel({kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite}). The
+route to it uses t396's no junk at S, which constructors-unless-equated states, and t710's generated
+reading of that no junk, and neither gives the no model alone (t710 [ruling.kore] (3): finiteness is
+stated only by t396's reading "together with" t710's generated). t396's readings part that no junk
+(stated-laws-only states none), so t396 is named beside t710 in the default end, its reading recorded
+among the defaults, with the strict end open on it (../SCHEMA.md 2.3, the nomodel row, "as each entry
+named rules"; kk:t836-written-facts-no-denotation's naming line by role; K097, which corrects the
+earlier set {t710}). That route, the only one to no model under the default assignment, holds under every reading of t400 and
+uses no count of values, so the [default_end] records no t400 reading (DEFREC, KCore's rule Q-K2 and
+its decision of c125, 2026-12-05: a t400 that bears only on a non-default assignment opens the
+strict end and records nothing in default mode). Until
+FINFOLLOW2 the [default_end] was the conditioned list, read under one-step; until rel53 the default
+was constructors-for-sort and the end nomodel("kk:t100-ctor-unit").
+What this control kills. t396-constructors-for-sort-taken (MUTATIONS.toml) states c's one-way fact
+whatever sentences stand, and with it the no-model check (kore.k section 3, case (c)) gives
+nomodel("kk:t100-ctor-unit"). Under the default end nomodel({t396, t710}) that is no
+model as well, an end that does not differ by meaning, so since FINFOLLOW2 this control kills it by
+no value; its MUTATIONS row's record of the kill is a stale unit left for kink's measurement. c's
+apart fact against another symbol is never asked here, c being the one symbol of S that carries
+constructor{}().
+t400's point under the decided t396 reading (T400SWEEP, the open-set test of 2026-11-30;
+read under t710's one-step, where the theory has models).
+Above, the conditioned list rests on c and x one element each, which under t400's default one-value
+the written axioms state and the reading states as well. Under at-least-one, t396 held at
+constructors-unless-equated, the at-most part of each written one-value axiom is an erratum (t400
+[ruling.kore] (1), (4)): the unit law still makes e() one element (c(u1, u2) is u1 and u2 for u1,
+u2 of e(), as above), but x and the c-terms at elements other than e()'s may be several, and x is
+the rule's result. Two models with the same carrier {0, 1, 2, 3} and the same symbols, e = {0},
+r = {2}, x = {1, 3}, c(u, 0) = c(0, u) = {u} at every u (the law) and c(y, z) = {2} at every y and z
+of {1, 2, 3}: the start c(x, x) is {2}, which is c(r, x)'s element; in one 2 steps to 1 alone, in the
+other to 3 alone, and nothing else steps. Each satisfies every kept sentence: the at-least parts, r
+apart from x, the unit law, the rewrite axiom (2 has a successor in x) and the closure; no sentence
+states c's injectivity under the reading. Neither 1 nor 3 is c(r, x)'s, so the finals are {1} in
+one and {3} in the other, while every pattern without \next or \rewrites denotes the same set in
+both; the list above denotes {1, 3} in both (its first final nothing, its second x). So under
+at-least-one t423 (7)'s limit is met and no end of t423 (5)'s kind exists; two assignments differing
+only at t400 give different ends, so t400's point bears beside t396's, under t710's one-step only, a
+difference between ends that opens the strict end. Under constructors-for-sort and no-confusion the end is nomodel under both
+readings of t400 (above), so that t400 bears is shown at the decided t396 reading alone.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", constructor-terms-finite = "generated" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+under = "default"
+evidence = "argued"

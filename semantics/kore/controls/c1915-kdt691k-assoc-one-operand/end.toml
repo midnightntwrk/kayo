@@ -1,0 +1,51 @@
+# The end the native kore.k must give the control c1915-kdt691k-assoc-one-operand (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1915-KDT691K-ASSOC-ONE-OPERAND"
+argument = '''
+The text, K-shaped: sorts S, T and R, constructors p(S, S) : S, a : S, b : T, go : R, r(T) : R and
+done : R, with kompile's one-value, injectivity, no-confusion and no-junk axioms. Two rewrite axioms:
+go => r(\left-assoc{}(p(b))) and r(\right-assoc{}(p(b))) => done.
+What the chains stand for. Each is a chain of p over the one operand b. p is a symbol declared binary,
+p(S, S) : S, and at one operand \left-assoc{}(p(P1)) and \right-assoc{}(p(P1)) each stand for P1, of
+P1's sort, which need not be one of p's sorts (kk:t691-assoc-chain (1)(e)). So both stand for b, of
+sort T, and the two axioms are go => r(b) and r(b) => done.
+Validity. The chain of one operand has no application, so no condition on p's arguments arises
+(t691 (1)(e), (2)): b need not be of sort S. r's argument b is of r's argument sort T, and each
+\rewrites{R} has two operands of sort R; the text is valid.
+The run. go's rule has no condition and applies at go (kk:t01-rule-applies); its right side r(b) is one
+element, every symbol in it a constructor with one value, so go has the one successor r(b)
+(kk:t02-step-successors). The second rule's left side is r(b), which r(b) matches, so r(b) has the one
+successor done; no point of kk:t03-applied-rule-blocks is met. No left side holds done (go and r(..)
+are apart from done), so done is final (kk:t06-final-configuration). The end is {done}.
+The count of done (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor that
+kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects done,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and done carries
+functional{}() (its K shape). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), done's one-value axiom is stated (t400 [ruling.kore] (1), (4)); under
+kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value. Under either the argument above holds,
+and its end is the [default_end] below. Under at-least-one and stated-laws-only together, done's
+one-value axiom keeps its at-least part alone and no other sentence bounds done: the injectivity,
+no-confusion and no-junk axioms say which terms meet, not how many elements one denotes. It may denote
+two elements v1 and v2, and r(b)'s step, which the second rule writes into done, reaches v1 alone in one
+model and both in another (as at native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a),
+2026-11-30), so no pattern list gives the finals in every model. done also carries injective{}() without
+function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output
+states the functional pattern for done (its (6); introduction-to-matching-logic.tex:960-964), whose
+at-most half is that at-most part, and t493's other readings state an injectivity or nothing, and no
+value count, so the two-element model stands under them. The three points part the end only together,
+so the strict end is open on {t397, t400, t493}: the at-most part of done stands under t397's
+functional-axiom, t400's one-value, or t493's unique-output (the functional pattern) (KCore,
+2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). The count is asked at the end, where done is
+final (C1).
+What this control tells. Reading a one-operand chain as an application of p with one argument, whose
+number fails condition 1b, or as a pattern of one of p's sorts, refuses the text
+(kk:t412-ill-sorted-application), since b is of T; leaving the chain unread answers its ticket; and a
+theory that kept the chain in the second rule's left side, not reading it as b, would not read that
+left side as r(b), and so would not give r(b) the successor done.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

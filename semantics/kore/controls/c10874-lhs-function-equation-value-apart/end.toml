@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c10874-lhs-function-equation-value-apart (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS): c10873's text at the start st(d), the no-match side of an
+# evaluated left side.
+module = "C10874-LHS-FUNCTION-EQUATION-VALUE-APART"
+argument = '''
+The text is c10873's: c and d constructors of S, apart (written); b a function constant with the one
+equation b = c; st injective, done's one value written, done apart from every st-term (written); the rewrite axiom st(b) => done.
+The start is st(d).
+The left side st(b) denotes st at c's element in every model (the equation; kk:t02-step-successors
+[ruling.kore] (1)-(3); the ruling FNLHS). d's element is not c's (written) and st is one way
+(constructor{}() under kk:t396-ctor-attribute-alone's decided default constructors-unless-equated;
+injective{}() too), so st(d) is not in the left side in any model: no axiom applies, and st(d) is final
+(kk:t06-final-configuration). The end is {st(d)} in every model. No open point bears.
+How kore.k reads it: the left side is evaluated to st(c) (rule [t02-lhs-function-read], lhsVals) and
+st(c) against st(d) is apart by the written sentence and st's one-way fact. Kills
+t02-lhs-function-unread and t02-lhs-function-value-unevaluated, both by the ticket (as at c10873; c10881
+is the text with b's one value written).
+'''
+
+[[end]]
+finals = ['''Lblst{}(Lbld{}())''']

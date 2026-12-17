@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c404-setvar-lhs-under-symbol (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C404-SETVAR-LHS-UNDER-SYMBOL"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Read under its decided default (KSHAPE3): the added facts are c's one value and c apart from b
+(both restating hand-written axioms), c apart from a, c one-to-one, and SortS{}'s no-junk (a, b and the c-terms); the term algebra over a,
+b and c is a model of them, @X still ranges over every set (so V = {a, b} holds c(a, b)), and
+c's injectivity only confirms that the linked reading c(x, x) misses c(a, b).
+The text: at the one sort SortS{}, the constants a and b, each stated to denote exactly one element,
+and stated to share none, and the binary symbol c, each application of which to elements is stated
+to denote exactly one element, none of them b's; one rewrite axiom r = c(@X, @X) => b, the set
+variable @X free twice in its left side, under c, and not in its right side. The start is c(a, b).
+The point. r is of kk:t411-rewrite-free-set-variable's form, and KCore's registry decides it
+(parameter rewrite-free-set-variable, default model-condition; KDROWS3, the ruling (A)): r
+is a rule of the step, a step an instance of it at some valuation, @X included.
+The theory's step. A symbol applied to sets denotes the union of its applications to their
+elements, so r's left side at @X = V is every c(x, y) with x and y in V, each occurrence of @X
+taking its own element. At V = {a's element, b's element} it holds c(a, b), and r's right side is
+b's element at every valuation: c(a, b) steps to b, and b is final (r's left side holds only
+applications of c, none of them b's element; kk:t06-final-configuration). The end the default gives is
+{b}, where a reading of @X as one element variable would require the two arguments to be one
+element, and leave c(a, b), a and b apart, outside r's left side.
+What kore.k computes. Since KDALSET (kore.k section 2a, rule [t411-model-condition-positive]) a
+left side whose set variable occurrences are reached through symbol applications and \and alone is
+read as the rule with each occurrence a fresh element variable, c(x1, x2) => b, which the matcher
+reads as any rule. Before it the answer was the construct ticket unsupported:setvar-lhs. Taken outside the
+step and dropped (mutation t411-outside-step-taken-positive), r gives no step and the mutant answers
+c(a, b) final. Under t411's reading outside-step, r still holds at every valuation, so at
+@X = {a's element} it requires c(a, a) to have a successor in b, and the closure at SortS{}, formed
+over no rule, lets nothing step: the text has no model under that reading (the Q46,
+2026-12-11); with the occurrences linked (mutation t411-set-variable-occurrences-linked) r's left side
+is c(x, x), which binds one variable to the apart a and b, and r gives c(a, b) no step to b.
+The end: {b}.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+The strict block stated `defaults` beside its finals, the earlier shape (README.md, "A control's default-mode end"); STRICTSWEEP moves them to [default_end], where an open strict end names the entry of each parameter its default end rests on: rewrite-free-set-variable's entry kk:t411-rewrite-free-set-variable, whose readings part the end (the argument above finds no model where r is no rule of the step), joins the open set, as ENDCHECK converted c118 and c187.
+'''
+
+[[end]]
+open = ["kk:t411-rewrite-free-set-variable"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { rewrite-free-set-variable = "model-condition" }

@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c12841-chain-100-ground-rules-late-start (lane
+# COST5, a cost control for review r19 blind round 3's finding that a visit matched every rule's left
+# side; c12840's text with 100 rules). Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml). What it guards is the poll count: on gate7 at main b5b4961a this text reached the
+# poll bound (2,007,000, PollLimit, no answer), and with the rules a visit tries read through the
+# index on the left side's first literal (kore-step.k, "The rules a visit tries") it costs 893,551
+# polls. Of those, reading the theory is about 5,800 a rule (580k) and each of the 40 visits about
+# 7,800, the same at 34, 100 and 200 rules: so a change that makes a visit's cost grow with the rule
+# count again shows here first.
+# Why the start is k(60) and not k(0): the search budget (searchCapOf, kore-step.k "The bounded
+# search") is linear in the weight of the start and the theory, about 4 a rule, while each state
+# charges about 10, so a chain run from k(0) through 100 rules is cut at unsupported:search-bound near its
+# 68th state (on gate7 with the index: 1,110,605 polls, the ticket), by design. From k(60) the run
+# visits 41 states, inside the budget, and its argued end below is reached.
+module = "C12841-CHAIN-100-GROUND-RULES-LATE-START"
+argument = '''
+The text: c12840-chain-34-ground-rules's, with 100 rewrite axioms r0 .. r99 in place of its 34: a sort
+S, a sort N declared with hook{}("INT.Int"), k : N -> S declared with no attribute, the one-value axiom
+of every k-term, k's one-way axiom (two k-terms meet only in the k-term of their arguments' meet), and
+ri being k(\dv{N}("i")) => k(\dv{N}("i+1")), each literal written in Int2String's one spelling. The
+start is k(\dv{N}("60")). No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The literals. "i" writes the integer i, and by kk:t405-hook-attribute [ruling.kore] (3) literals of
+different integers are apart: \not(\and(\dv{N}("i"), \dv{N}("j"))) for i =/= j.
+The states. Each k(\dv{N}("i")) is one element, by k's one-value axiom applied at the one element
+\dv{N}("i") denotes.
+The steps. At the state k(i), 60 <= i <= 99: ri's left side is the state itself, so ri applies, and
+its right side k(i+1) is one element. Every other rule rj, j =/= i, has the left side k(j), which meets
+k(i) only in k(\and(j, i)) by the one-way axiom, the k-term of the empty set, which is empty (a symbol
+applied to the empty set denotes the empty set, introduction-to-matching-logic.tex:704-715): rj does
+not apply. So k(i) has the one successor k(i+1) (kk:t02-step-successors [ruling.kore] (2)).
+At k(100) every rule's left side k(j), 0 <= j <= 99, meets it in the empty set as above, so no rule
+applies and k(100) is final (kk:t06-final-configuration). The run from k(60) passes k(61) .. k(99),
+each with one successor, and ends at k(100); r0 .. r59 apply at no state it reaches.
+The end: the finals pattern k(\dv{N}("100")). No rule has a requires, a priority or an owise, no
+symbol carries an attribute, and no unsettled entry bears: the end is the same in every model.
+'''
+
+[[end]]
+finals = ['''Lblk{}(\dv{SortN{}}("100"))''']

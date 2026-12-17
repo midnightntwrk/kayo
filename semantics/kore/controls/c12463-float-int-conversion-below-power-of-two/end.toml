@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12463-float-int-conversion-below-power-of-two
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15, the amended HOSTCLAIM).
+module = "C12463-FLOAT-INT-CONVERSION-BELOW-POWER-OF-TWO"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and i2f at
+(N, N, N) : F declared with hook{}("FLOAT.int2float"), function and not total, as K's text declares
+Int2Float. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is
+i2f(4503599627370495, 52, 11): the integer 2^52 - 1 at the format of precision 52 and 11 exponent bits.
+The value. 2^52 - 1 has exactly 52 significant bits (all ones) and lies below the format's largest
+value, so it is a datum of p52x11 (kk:t141-float-thin-formats (2): S = 2^52 - 1 < 2^52, U = 0).
+Int2Float at an integer that is a datum of the format is that datum (kk:t142's "What is stated"; its
+decided nearest-even agrees). The start, a function application with no rule to step, ends at
+4503599627370495.0p52x11 (kk:t06-final-configuration).
+What kore.k answers. fI2fBy at fcExact takes the host's Int2Float, which docs/FLOAT-CONTRACT.md
+section 3.2 (FLOAT.int2float, exact box) states as the integer rounded once into the format: a datum
+is itself. On kayo gate6 the host took 2^52 - 1 as a binary64 number and rounded it into p52x11 from a
+floating-point log2, which is 52.0 there and puts the value one binade too high: it returned 2^52.
+What this control tells. It holds on a host meeting the contract and not on one that misbuilds a
+datum just below a power of two at a format of its own.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("4503599627370495.0p52x11")']

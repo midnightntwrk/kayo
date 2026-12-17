@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c9453-finite-equation-countdown (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+R14A-08, the finite recursion the round 13 limit cut. r recurses on its second argument, then resets it from the third while
+lowering the first; sixteen applications reach r(a, a, Z) = a. The three equations have disjoint left sides and fix r at these
+arguments (kk:t11-eq-applies, kk:t12-eq-priority-owise). No rewrite axiom, so the finals are the start's one element, a
+(kk:t06-final-configuration). Its path of applications weighs about 160, inside the evaluation's share of 256.
+The strict end (Q23 (a), Q62 (a); EXACT_STRICT_DEFAULT, as at native/controls/c291-kkcollq-map-difference-removeall-keys): a and s
+carry constructor{}(), functional{}() and injective{}() and no written one-value sentence, and occur more than once below the function
+r, whose value at the start is a only where those occurrences are one element, as under kk:t400-ctor-functional's one-value or
+kk:t397-functional-attribute-alone's functional-axiom (kk:t493-injective-attribute-alone's unique-output alike), so with no rewrite
+axiom the end in every model is the start as written, exact, beside the [default_end] {a} under those two defaults.
+'''
+
+[[end]]
+finals = ['r{}(s{}(s{}(s{}(a{}()))), s{}(s{}(s{}(a{}()))), s{}(s{}(s{}(a{}()))))']
+
+[default_end]
+finals = ['a{}()']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom" }

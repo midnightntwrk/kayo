@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12716-kind-written-fact-or-empty-union-first (lane
+# THEORY3, review r18 theory3-review T3R-01 follow-up, probe w7; the ruling FORM-BEFORE-IDEM, amended).
+# Paired with c12715-kind-written-fact-or-bottom-first in FLOW.toml (relation duplicate, same_kind).
+# Kills MUTATIONS normread-empty-union-kept (VALID2; written-kind-empty-union-looked-into was removed with its rule). Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml).
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: c12715-kind-written-fact-or-bottom-first's, with its first disjunct \bottom written
+\or(\bottom, \bottom). \or is union and \bottom the empty set (kk:t745-propositional-connectives-
+quantifiers (3)(a)), so \or(\bottom, \bottom) denotes the empty set, as \bottom does, at every
+valuation, and the two texts state one theory: the sentence denotes [E],
+E = \implies(\top, \equals(\implies(\top, f()), k(a))). It is no kk:t12-eq-priority-owise written
+equation form, so by FORM-BEFORE-IDEM it is read by its plain meaning, f() = k(a) unrestricted, and
+c12715's argument applies word for word: k(a) = k(b) by the owise axiom, the start k(b) steps to done
+(kk:t02-step-successors), and done is final (kk:t06-final-configuration). The end is {done} in every
+model. Before THEORY3's review fix the empty union, read as the node \or() of no operand, was not
+taken for the connective's unit when the mark was placed, so the whole \implies was marked: kore.k
+answered a conditioned list.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

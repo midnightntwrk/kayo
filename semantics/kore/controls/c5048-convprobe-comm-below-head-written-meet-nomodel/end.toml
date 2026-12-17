@@ -1,0 +1,41 @@
+# The end the native kore.k must give the control c5048-convprobe-comm-below-head-written-meet-nomodel
+# (README.md, "Controls"; CONVPROBE P1, the literal shape): the module whose theory is read, the end,
+# and the argument for it from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5048-CONVPROBE-COMM-BELOW-HEAD-WRITTEN-MEET-NOMODEL"
+argument = '''
+The text (a bare :N is a line of c5048-convprobe-comm-below-head-written-meet-nomodel.kore): one sort
+S; constants a and b with constructor{}() and functional{}() (:4, :5); c : S, S -> S with comm{}() and
+no other attribute (:6); k : S -> S with no attribute (:7); one-value sentences of a, b, every c-term
+and every k-term (:8-:11); k written one way (:12); k(c(a, b)) and k(c(b, a)) written apart (:13,
+\not(k(c(a, b)) and k(c(b, a)))); a => b (:14). No commutativity axiom is written. The start is a.
+What comm{}() states. kk:t406-ctor-algebraic-attribute [ruling.kore] (5): a convention keyed on the
+attribute alone, at a declaration c : S, S -> S, adds c(K1, K2) = c(K2, K1) as a sentence of the
+theory, whatever axioms the text writes.
+The theory has no model. a and b have elements (:8, :9), so c(a, b), the union of c over their
+elements (application is extended pointwise, introduction-to-matching-logic.tex:728-730), has one
+(:10), and so does k(c(a, b)) (:11). The law holds at every valuation, so at the patterns a and b:
+c(a, b) = c(b, a), so k(c(a, b)) = k(c(b, a)), and their meet is k(c(a, b)), not empty, against :13.
+k's one way (:12) is not used.
+Which entries the no model names. The construct is kk:t836-written-facts-no-denotation's clause (f):
+two applications, k(c(a, b)) and k(c(b, a)), made one set beside a written sentence that makes them
+share no element (:13), k(c(a, b)) given an element by the written one-value sentences (:8-:11).
+(f)'s "written sentences" cover a sentence added by a convention the naming line names (a law), KCore's
+ruling of 2026-12-05: here t406's commutativity law below k makes them one set. The written sentences
+alone have a model (the ground terms over a, b, c, k: c(a, b) and c(b, a) are different terms, k is one
+way on terms, so the two k-terms are different and :13 holds), so t406 is needed beside t836. t406 is
+settled. Only at-least parts of the one-value sentences are used, so both readings of
+kk:t400-ctor-functional keep it; the other points reaching the text only add sentences. The end is
+nomodel {t406, t836}.
+'''
+
+[[end]]
+nomodel = ["kk:t406-ctor-algebraic-attribute", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t406-ctor-algebraic-attribute", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

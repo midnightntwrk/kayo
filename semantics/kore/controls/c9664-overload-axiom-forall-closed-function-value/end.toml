@@ -1,0 +1,22 @@
+# The end kore.k must give the control c9664-overload-axiom-forall-closed-function-value (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLORIENT, round 2; round 16 review pre-ovlorient, PRE-OVL-02); it has no catalogue entry.
+# kore-k.toml is written beside it from this file.
+module = "C9664-OVERLOAD-AXIOM-FORALL-CLOSED-FUNCTION-VALUE"
+argument = '''
+The text (a bare :N is a line of c9664-overload-axiom-forall-closed-function-value.kore):
+native/controls/c4510-c1810end-t330-written-overload-decides's text with its overload axiom written behind a
+\forall prefix (:23), \forall K0. capGas(inj{N,Gas}(K0)) = capN(K0), its attribute symbol-overload{}(LblcapGas{}(),
+LblcapN{}()) unchanged. Every other sentence and the start capGas(inj(z)) are c4510's.
+An axiom holds in a model exactly where its pattern denotes the whole carrier at every valuation, and \forall X. φ
+denotes the whole carrier exactly where φ does at every value of X: the prefix writes out the universal closure
+every axiom carries (the ruling (i) of 2026-12-02, UNREADEQ2), so :23 states what c4510's overload axiom
+states, and the two texts have the same models, c4510's model M among them. So c4510's argument gives the end
+unchanged: in every model capN(z) is inf's set by capN's equation (:24), and the written equality (:23, at K0 = z)
+makes capGas(inj(z)) that same set. No rewrite axiom applies, so the end is the start's state, the value the
+written equalities give it: the finals inf, the value capN's equation gives, as c4510's end records.
+The two texts give one answer and one answer kind.
+'''
+
+[[end]]
+finals = ["Lblinf{}()"]

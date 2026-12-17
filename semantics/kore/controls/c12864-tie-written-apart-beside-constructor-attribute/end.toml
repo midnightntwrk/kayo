@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c12864-tie-written-apart-beside-constructor-attribute
+# (lane EVALCOST; review r19 blind round 3, EVAL-J-1's other side: a tie whose two values are written
+# apart, beside the constructor attributes). Written by hand; no kore-k.toml: the gate reads this file.
+module = "MAIN"
+argument = '''
+The text. c12862's, with one sentence more: \not(\and(b, c)), b and c written apart. S has the constants
+a, b and c, each declared constructor{}(), functional{}() and injective{}() with its written one-value
+axiom. f(S) is a function with its written one-value axiom. Two equation axioms of f, each of
+kk:t12-eq-priority-owise's form with premise \top and no mark (so both of the number 50): f(X0) = b and
+f(X0) = c. No rewrite axiom. The start is f(a).
+The tie. Both equations apply at a's element and neither has a sibling of a smaller number, so both
+enter unrestricted (t12 [ruling.kore]) and state f(a) to be b's set and c's set (kk:t11-eq-applies).
+The apartness is written: the apart axiom holds at every valuation, so b's and c's sets share no element
+(introduction-to-matching-logic.tex:732-736), and b's written one-value axiom gives b's set an element.
+No set is both, so the text has no model: kk:t836-written-facts-no-denotation's clause (a), on written
+sentences alone (its (4): the apartness written as an apart axiom).
+The ids. kk:t396-ctor-attribute-alone also states b and c apart under every reading, but the no model
+does not use it: the route through the written apart axiom needs no reading of any entry, and the ids
+are the union over the inclusion-minimal reading sets of the routes to the end (KCore's RANK rule, as
+c5300's argument states it), here the empty set alone. t836's naming line names t396 only where its
+convention supplies the apartness the no model uses. So the end is nomodel{t836}. This control is the
+other side of c12862: naming t396 at every tie whose values carry constructor{}() would be wrong here.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

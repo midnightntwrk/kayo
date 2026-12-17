@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c6946-mintcensus3-t454-getmint-compound-width
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane MINTCENSUS3, ASTRA VMINT-02); it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6946-MINTCENSUS3-T454-GETMINT-COMPOUND-WIDTH"
+argument = '''
+Instantiating I in gm{I}(SortL, I) gives SortM{SortM{SortW}}. The width parameter of this place is the whole inner SortM{SortW} (kk:t454-sort-parametric-hook-signature (1), (4)).
+That compound sort names no width. The index 1p8 and the simplification axiom's 0p16 both occur at the outer sort.
+The simplification axiom contributes notation to the census (t454 reason (6)) but adds no assumption (kk:t217-simp-ens, Q65).
+At width 8 the hook selects k(2) at position 1. With no single width the hook is silent (kk:t405-hook-attribute (2), (14)), and the declaration gives only function, with no equation or one-value axiom.
+Under kk:t468-rand-uuid-results at rest this instance may give one item or none. The residual preserves both nested sorts and denotes exactly the results of the one rewrite from go in every case.
+Its c-terms are apart from go by axiom and therefore final. Applied-blocks excludes go, while the other reading adds go exactly for an empty residual.
+This description is uniform in t454 and t468 (Q23, Q64). The silent instance can be empty at rest, so kk:t03-applied-rule-blocks alone parts the end.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortM{SortM{SortW{}}}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortM{SortW{}}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

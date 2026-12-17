@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10942-t405-unit-hook-beside-foreign-ctor-facts
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK, owed-miss ledger (16): lane KILLERS E8's probe p2, c7121's text with its
+# constructors' one-value, no-confusion and no-junk sentences written, so that the text is Inside.
+# kore.k answered unsupported:unstated-fact here, a ticket at an Inside owed end.
+module = "C10942-T405-UNIT-HOOK-BESIDE-FOREIGN-CTOR-FACTS"
+argument = '''
+The text. N carries INT.Int's sort hook and L LIST.List's, with el its element symbol. el is hooked
+LIST.element, mk LIST.make and size LIST.size, each at its library signature. nil() : L carries
+function{}(), hook{}("LIST.unit") and hook{}("NOSUCH.hook"), and is applied by no sentence. k, c, a,
+g, go and d are constructors with their one-value, no-confusion and no-junk sentences written. The
+one rewrite axiom is go => d(c(mk(0, k(0)))), and the start is go.
+nil's value. A symbol with several hook attributes is interpreted by each known hook it carries, and
+an unknown hook adds nothing (the ruling K224E-B, DECISIONS.md K224F;
+kk:t405-hook-attribute [ruling.kore] (2)). "NOSUCH.hook" names no hook of K's library, so no
+sentence of K's text describes it (kk:t405-hook-attribute (14)). nil() is declared at LIST.unit's
+library signature () : List, so it is the empty list in every model (t405 (2);
+kk:t34-collection-values [ruling] (3)).
+mk's value. makeList(n, v) "creates a list with n elements each holding v" (domains.md:988;
+kk:t356-list-off-range [ruling.kore] (1)), so mk(0, k(0)) is the empty list in every model, and
+c(mk(0, k(0))) = c(nil()) (c's one-value sentence).
+The end. go's rule applies at go, and d(c(mk(0, k(0)))) is its one successor
+(kk:t02-step-successors), which d(c(nil())) writes; no rule applies there, since go is apart from
+every d-term (written), so it is final (kk:t06-final-configuration). The finals are [d(c(nil()))]
+in every model; a model exists (every constructor a tree constructor over the hooks' carriers).
+unwritable(SortL{}, kk:t356-list-off-range (1)) would claim that no term of the text writes the
+empty list, which nil() does (OBLIGATIONS.md T3).
+What it kills. As control c10941 (mutation t405-hook-beside-foreign-unread): a reader that takes a
+symbol's hook only where all its hook attributes name one string reads d(c(nil())) back with nil a
+symbol of no hook, and answers unsupported:unstated-fact at this Inside owed text.
+'''
+
+[[end]]
+finals = ['Lbld{}(Lblc{}(Lblnil{}()))']

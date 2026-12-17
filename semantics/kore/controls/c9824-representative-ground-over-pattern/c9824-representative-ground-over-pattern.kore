@@ -1,0 +1,8 @@
+[]
+module REP-GROUND-PATTERN
+  sort SortS{} []
+  symbol Lblb{}() : SortS{} [constructor{}()]
+  symbol Lblc{}() : SortS{} []
+  symbol Lblg{}(SortS{}) : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lblb{}(), Lblg{}(X:SortS{})) []
+endmodule []

@@ -1,0 +1,62 @@
+# The end the native kore.k must give the control c10512-judge-alias-erratum-unit-split (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Killer of judge-filter-before-expand (MUTATIONS.toml; KILLERS lane E4, campaign 059f045): c99's
+# unruled step, its (4)(a) sentence at x spelled through an alias, where the erratum read as a fact
+# would decide the step.
+module = "C10512-JUDGE-ALIAS-ERRATUM-UNIT-SPLIT"
+argument = '''
+The text: native/controls/c99-kerr-t100-unit-unruled's, with the alias al{}(Y:Exp) := x() declared
+and its (4)(a) sentence at x written through it, axiom{} \not{Exp}(\and{Exp}(plus(X0, X1), al(x())))
+in place of \not{Exp}(\and{Exp}(plus(X0, X1), x())) (as native/controls/
+c5810-boundalias-t100-alias-erratum-step writes c98's), and without Exp's no-junk sentence. The sort
+Exp; .E and x at () : Exp and plus at (Exp, Exp) : Exp, plus declared with unit{}(Lbl'Stop'E{}()); the
+one-value axioms of .E, plus and x; the no-confusion axioms of .E and plus (conjuncts exchanged), of
+.E and x, the injectivity axiom of plus and the alias-spelled axiom; the rewrite axiom x => .E. The
+start is plus(x, x). The alias sentence meets definition condition 4 (kore-syntax.md:310-314, as
+kk:t419-alias-sentence reason (1) quotes it), as at c5810.
+The errata. plus carries unit{}(e()) with e = .E, so kk:t100-ctor-unit [ruling.kore] (4)'s forms are
+read at plus. (4) as the owner's ruling of 2026-12-01 states it (commit 00dc47dfde, via the reviewer): an
+alias application in the sentence is read as what it denotes (kk:t480-alias-sort-instance (2)), so
+the alias-spelled axiom, al's right side x() holding no variable, expands to \not{Exp}(\and{Exp}(
+plus(X0, X1), x())), (4)(a)'s form: an erratum, as are the exchanged (a) at .E and the (b) sentence.
+The three are left out of the theory by t100's id. The no-confusion axiom of .E and x is of no form
+(neither carries unit{}()) and stays, a fact: .E and x are apart.
+The theory: t100 [ruling.kore] (2)'s convention adds plus(K, .E) = K and plus(.E, K) = K; the
+one-value axioms of .E, plus and x; .E apart from x. Nothing else is stated: no no-junk sentence, no
+sentence about plus(x, x) against x.
+The step. plus(x, x) is one element (plus's one-value axiom at x, x) and x one element, so they meet
+exactly where they are one element. No sentence of the theory states whether they are, and both
+answers have models: t100 (5)'s binary trees over x (with plus(t, .E) = plus(.E, t) = t, .E apart
+from every tree), where plus(x, x) is no x; and the carrier {.E, x} with plus(t, .E) = plus(.E, t) = t
+and plus(x, x) = x, where every sentence kept holds. kk:t228-ctor-distinct (4) does not rule
+plus(x, x) against x, and no symbol carries constructor{}(), so kk:t396-ctor-attribute-alone's point
+is not met: the theory is fixed and does not decide the fact, kk:t423-unstated-fact-conditional-end's
+own kind (its reason (6)(ii)), whose facts beside it are written (t423 (7)). So the end is c99's
+conditioned list (../SCHEMA.md 2.3), as t423 (5) writes it:
+- where plus(x, x) shares no element with x, x => .E's left side does not meet the state and
+  plus(x, x) is final (kk:t06-final-configuration), \and{Exp}(plus(x, x), \not{Exp}(x));
+- where it is x's element, it steps to .E (kk:t02-step-successors [ruling.kore] (2), (3)), and at .E
+  the left side x does not meet, .E being apart from x by the kept fact, so .E is final,
+  \and{Exp}(.E, \ceil{Exp, Exp}(\and{Exp}(plus(x, x), x))).
+In the binary trees the first denotes plus(x, x)'s element and the second nothing; in the carrier
+{.E, x} the first denotes nothing and the second .E's element. No list of bare terms is the end.
+kk:t400-ctor-functional's readings do not part it, as at c99: the unit laws force .E to one element.
+No open entry bears, so this is the strict end. The boundary checker leaves the text Unjudged
+(NoJunkUnstated: Exp has no no-junk sentence), so a ticket meets the end; a value other than the list
+does not (T3 applies at every text, the OUTSIDE-ONLY ruling).
+What it kills. judge-filter-before-expand finds the errata among the axioms as written, before any
+alias is read: the alias-spelled axiom applies al at the ground argument x(), of no form of (4), so it
+stays, and read through al it states every plus-term apart from x. Then plus(x, x) and x are apart and
+the mutant answers {plus(x, x)} (measured on a scratch copy of kore.k with the edit applied, KILLERS
+lane E4), a value false in the model {.E, x}, where the start steps to .E. kore.k answers the list.
+With Exp's no-junk sentence (c99's :32) written, the text is Inside, kore.k answers the ticket
+unsupported:unstated-fact and the mutant the same {plus(x, x)} (measured); that text is not added.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), \not{SortExp{}}(Lblx{}()))''',
+  '''\and{SortExp{}}(Lbl'Stop'E{}(), \ceil{SortExp{}, SortExp{}}(\and{SortExp{}}(Lblplus{}(Lblx{}(), Lblx{}()), Lblx{}())))''',
+]

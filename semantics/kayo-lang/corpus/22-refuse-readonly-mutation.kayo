@@ -1,0 +1,18 @@
+// 22 (Refusal): Attempting to mutate a `readonly` input tape must be refused statically.
+machine BadMut {
+    tapes {
+        readonly schedule: U64,
+        pc: U64,
+    }
+
+    rule illegal_write {
+        schedule: s => s + 1,
+        pc: p => p + 1,
+    } where {
+        requires p < 1;
+    }
+}
+
+test refuse_readonly_mutation {
+    BadMut::run({ schedule: 1, pc: 0 }).last.tapes
+}

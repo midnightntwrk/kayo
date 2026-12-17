@@ -1,0 +1,16 @@
+// UI fail fixture: `?` on `Result` inside a rule is forbidden (Option only).
+// EXPECT_ERROR: result-try-in-rule
+enum ErrKind { Zero }
+
+fn check(x: U8) -> Result<U8, ErrKind> {
+    if x == 0 { Result::Err(ErrKind::Zero) } else { Result::Ok(x) }
+}
+
+machine BadTry {
+    tapes { x: U8 }
+    rule run_step {
+        x: v => y,
+    } where {
+        let y = check(v)?;
+    }
+}

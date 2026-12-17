@@ -1,0 +1,24 @@
+[]
+module C10913-LAW-VARIANT-NESTED-LOWER-NUMBER
+  sort SortS{} []
+  // a, b and d: constants with constructor{}() and functional{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}()]
+  // c carries constructor{}() and comm{}(); no commutativity axiom is written
+  symbol Lblc{}(SortS{}, SortS{}) : SortS{} [comm{}(), constructor{}(), functional{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, d, every c-term and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // no element is both a c-term and d
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(K0:SortS{}, K1:SortS{}), Lbld{}())) []
+  // e1, priority 10: f(X0) = a where X0 is c(c(a, b), d)
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lblc{}(Lblc{}(Lbla{}(), Lblb{}()), Lbld{}())), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \and{SortS{}} (Lbla{}(), \top{SortS{}} ()))) [priority{}("10")]
+  // e2, priority 50: f(X0) = \bottom where X0 is c(d, c(b, a))
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lblc{}(Lbld{}(), Lblc{}(Lblb{}(), Lbla{}()))), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \and{SortS{}} (\bottom{SortS{}} (), \top{SortS{}} ()))) [priority{}("50")]
+endmodule []

@@ -1,0 +1,31 @@
+# The end the native kore.k must give the control c10706-owedfix-rewrite-left-bottom-applies-nowhere
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX (the extension of ruling A2): the zero of \and at a rewrite axiom's left side.
+# Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10706-OWEDFIX-REWRITE-LEFT-BOTTOM-APPLIES-NOWHERE"
+argument = '''
+The text: sort S; a and done at () : S, each with constructor{}(), functional{}() and injective{}(),
+their one-value axioms, the no-confusion axiom \not(\and(a, done)) and the no-junk axiom
+\or(a, done, \bottom). One rewrite axiom, \rewrites(\and(a, \bottom), done). The start is a.
+The rewrite axiom. Its left side is empty at every valuation, \bottom being empty and \and
+intersection (introduction-to-matching-logic.tex:679-684, 731-735). The axiom states that every element
+of its left side has a successor in done (introduction-to-matching-logic.tex:1965-1970), which holds of
+no element; it holds in every model. Under the conventions that complete the axioms
+(kk:t02-step-successors [ruling.kore]) it applies at no state (1), and its disjunct in the closure at S
+(2) is \exists. \and(\bottom, ..), which is \bottom, so the closure at S is \implies(\next(Y), \bottom):
+no element of S has a successor.
+The step. a has no successor, so a is final (kk:t06-final-configuration). The end is {a}.
+A model: S = {a, done}, no transition. No open entry bears (kk:t396-ctor-attribute-alone and
+kk:t493-injective-attribute-alone add only what the written axioms state of a and done, which are
+nullary), so this is the strict end.
+Why kore.k reaches it (OWEDFIX). Since OWEDFIX canonPat reads \and(a, \bottom) as \bottom (the A2
+extension), and canonRw reads a rewrite axiom whose left side is \bottom as \top, a sentence that
+states nothing. Without canonRw the bare \bottom left side is no form the rule reader takes, and kore.k
+answers unsupported:connective (measured, lane OWEDFIX); before OWEDFIX kore.k read the left side as a
+with a premise that fails, and answered {a}.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

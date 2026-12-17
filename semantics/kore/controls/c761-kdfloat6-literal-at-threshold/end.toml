@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c761-kdfloat6-literal-at-threshold (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it
+# from this file.
+module = "C761-KDFLOAT6-LITERAL-AT-THRESHOLD"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float"); abs declared with hook{}("FLOAT.abs") at the
+sorts K's text declares it, a function and total (domains.md:1608); constants go and c of one
+argument; the one-value axioms of go and of every c-term; the apart axiom; and the one rewrite axiom
+go => c(abs(L)), L a \dv of F. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+L holds 340282356779733661637539395458142568448.0f, of both of kk:t90-float-literal-forms's
+readings' forms, in binary32 (the suffix f, domains.md:1484). Its rational value is binary32's
+rounding threshold T itself: its largest finite value MAX = (2^24 - 1) * 2^104 plus half its unit in
+the last place, 2^103, so T = 2^128 - 2^103. t90 (3): at T the two values of the precision nearest
+are MAX and 2^128 at one distance, the second no finite datum of the format, and what a magnitude at
+or above T rounds to, T included, is stated by no sentence: the point out-of-range-literal. Under
+both of its readings L names one datum of binary32 in each interpretation (value some), so L is one
+element.
+Under the reading rest the datum is named by no sentence, and by kk:t296-total-silent-hook, settled,
+abs, declared total, has one value at L, none named: the unnamed application, the end {c(abs(L))}.
+Under the reading overflow-to-infinity L overflows: rounded at binary32's precision with the exponent
+unbounded, T lies midway between MAX, whose last significand bit is 1, and 2^128, so ties to even
+gives 2^128, above MAX, an overflow (the reading's statement: at or above T), and L names binary32's
+positive infinity (whether the token Infinityf names it is kk:t144-float-comparisons's point, the ruling Q25, 2026-12-11;
+the end does not turn on it). abs there is
+kk:t143-float-special-operands's point abs-infinity: under its reading abs-infinity, the datum the
+token Infinity of the operand's format writes, Infinityf, in its one spelling Infinityp24x8; under
+t143's rest one datum no sentence names, the unnamed application. c's one-value axiom gives the
+c-term one value and nothing applies to c-terms.
+The ends differ by reading at both points, so the strict end is open on t143 and t90. The registry
+decides overflow-to-infinity (parameter float-literal-above-range, KCore's rel51) and abs-infinity
+(parameter float-abs-infinity), the two readings the end rests on: in default mode the end is
+{c(Infinityp24x8)}, the [default_end] below.
+What this control tells. A reader that leaves T out of the point reads it as a midway mantissa and
+answers unsupported:float-round (mutation float-literal-range-threshold-excluded: a tie names no
+value, where this end has one). The reading rest at t90 (t90-out-of-range-literal-rest-taken) gives
+the unnamed application c(abs(L)); a hook that does not read L as the infinity it names keeps its
+ticket, unsupported:float-range.
+The count of the c-term (T400REGEN; the t400 parting test 3(a) and 5, 2026-11-30). abs is total and
+L one element under both t90 readings, so under every assignment of t143 and t90 go steps to a final
+c-term c(v); under kk:t400-ctor-functional's at-least-one c's written one-value axiom keeps its
+at-least part alone, so c(v) may denote {e1, e2}: go's step reaches e1 only in one model and both in
+another, so no pattern list gives the finals in every model, and t400 joins the open set. Under
+one-value, the registry's decided default, the default end is the one above.
+'''
+
+[[end]]
+open = ["kk:t143-float-special-operands", "kk:t90-float-literal-forms"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortF{}}("Infinityp24x8"))']
+defaults = { float-literal-above-range = "overflow-to-infinity", float-abs-infinity = "abs-infinity" }

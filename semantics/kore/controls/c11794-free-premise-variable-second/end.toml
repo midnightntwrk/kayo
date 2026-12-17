@@ -1,0 +1,83 @@
+# The end the native kore.k must give the control c11794-free-premise-variable-second (lane EQORD
+# round 2, ledger (37): section 6's freePremOf read the premise \equals(X, F(..)) of a constructor
+# equation only with the bound variable first): c11793-free-premise-variable-first's text, copied
+# whole, with the equation's premise written \equals(f(), X) for \equals(X, f()), nothing else
+# changed. The argument below from "The text" on is c11793's. No kore-k.toml: the gate reads this
+# file. Its twin is c11793 (FLOW.toml, relation reorder, same_kind). Killer of MUTATIONS
+# free-premise-written-order.
+module = "C11794-FREE-PREMISE-VARIABLE-SECOND"
+argument = '''
+EQORD. This text differs from c11793's in one operand order: the equation's premise is
+\equals{S, R}(f(), X) where c11793 writes \equals{S, R}(X, f()). \equals denotes the carrier where its
+operands denote the same set and the empty set elsewhere (kk:t746-definedness-equality-membership
+[ruling] (1)), so the two premises denote one set at every valuation of X and the two texts hold in
+the same models; a premise is no equation axiom's conclusion of kk:t12's form, where alone the
+ruling of 2026-12-14 (corrected the same day) makes operand order positional. So c11793's argument,
+which reads of this premise only where it holds, gives this text the same ends. Before EQORD round 2
+kore.k answered unsupported:unstated-fact here (38,478 polls on the lane's tip before the freePremOf fix):
+the equation was kept among the split gate's unread sentences.
+c11793's argument follows.
+The text: native/controls/c2068-kreadctor6-t12-premise-reading-bears's, copied whole, with the start b
+for k(b). One sort S; constants a, b and c, and k from S to S, which carry no attribute; a constant f
+that carries function{}(); the axiom \forall X. \implies(\equals(X, f()), \equals(k(X), k(a))), which
+carries no attribute; and the rewrite axiom k(a) => c. No other sentence is written. The start is b.
+The equation. It is a sentence of the theory as written: at every X that is f()'s element, k(X) and
+k(a) denote one set (introduction-to-matching-logic.tex:880-885). No sentence fixes f()'s value
+(kk:t13-fn-no-equation's point, below), so the equation constrains k at f()'s element only, and
+decides nothing of b: b is no k-term, and no sentence relates b to k(a).
+The step at b. Under kk:t400-ctor-functional's default one-value (below) each of a, b, c and k(X)
+has exactly one value. Whether k(a)'s rule applies at b is whether b is k(a)'s element
+(kk:t02-step-successors [ruling.kore] (1) and (2)): in the model S = {0}, every symbol 0, it is; in
+the model S = {0, 1, 2}, a = f() = 0, b = 1, c = 2 and k(x) = x, it is not (at X = 0, k(0) = k(0)).
+Both satisfy every written sentence. That is kk:t423-unstated-fact-conditional-end's kind (its reason
+(6)(ii)), the facts beside it (t423 (7)) being b, k(a) and c one element each, t400's default. So the
+end is one conditioned list (../SCHEMA.md 2.3, CONDNF):
+- where b shares no element with k(a), b is final (kk:t06-final-configuration), W1's
+  \and{SortS{}}(b, \not{SortS{}}(k(a)));
+- where it is k(a)'s element (W2's predicate \ceil{SortS{}, SortS{}}(\and{SortS{}}(k(a), b))), it
+  steps to c's element, and the rule is asked again at c, whether c is k(a)'s element being again not
+  stated: in the model S = {0} it is, and c steps to c again under the same conditions, a state seen,
+  with no final; in the model S = {0, 1, 2}, a = b = f() = 0, c = 2 and k(x) = 0 at every x, it is
+  not, and c is final, \and{SortS{}}(c, \not{SortS{}}(k(a)), \ceil{..}(..)).
+f's point. f carries function{}() and no sentence but the equation applies it, so whether f() is none
+or one element, and which, is kk:t13-fn-no-equation's point (its default rest; the readings
+closure-none and any-member). Every model named here satisfies every written sentence with f() =
+{0}, which each reading admits, and with f() empty, which closure-none requires, the equation states
+nothing and the models of the step at b stand with k as given. The list denotes the right set in
+every model whatever f() denotes, so t13's point does not bear.
+t400's point. a, b, c and k carry no attribute and are declared by symbol sentences at S, so the
+reader's test selects them ([ruling.kore] (3)); f carries function{}(), which the test excludes.
+Under one-value the end is the list above. Under at-least-one no sentence gives an upper bound, and
+t423 (7)'s limit is met: c is no longer one element. Two models with S = {0, 1, 2, 3}, a = f() = {0},
+b = {1}, k(0) = {1}, k(x) = {0} at every other x, c = {2, 3}: in one 1 steps to 2 alone, in the other
+to 3 alone, and nothing else steps. Each satisfies every written sentence (at X = 0, k(0) = k(a); the
+rewrite axiom: 1, all of k(a), has a successor in c). From the start the finals are {2} in one and
+{3} in the other, while every pattern without \next or \rewrites denotes the same set in both. So
+under at-least-one no end of t423 (5)'s kind exists, t423 (7) rules no other form, and none is
+stated here: the strict end is open on t400, and in default mode it is the conditioned list, the
+[default_end] below.
+What this control shows. The split on whether b meets k(a) is gated by the sentences that meet its
+closed set; the equation applies k and a, so it meets it. It bears only on which branch's condition
+holds: f is applied by no other sentence, the start or the equation's own sides, and no sentence
+states f's value, so it denies no model the other sentences leave (with f() empty it states nothing)
+and decides no fact that applies no f (rule [t423-condnf-free-premise], the ruling of
+2026-12-02, UNSTG4 (4)). kore.k sets it aside there and splits. Unlike c2068's start k(b), the start b
+applies no k, so the equation's premise is never asked at a step and no request stops the run first.
+EQORD. c11794 writes the premise \equals(f(), X). \equals{S1, S2}(P, Q) denotes the carrier of S2
+where [P] and [Q] are the same set and the empty set elsewhere
+(kk:t746-definedness-equality-membership [ruling] (1)), so the two premises denote one set at every
+valuation and the two texts have the same models; a premise is no equation axiom's conclusion of
+kk:t12's form, where alone the ruling of 2026-12-14 (corrected the same day) makes operand order
+positional. Before EQORD round 2 kore.k gave this text the list and c11794 unsupported:unstated-fact
+(main cf9b0f35's freePremOf, the bound variable first only).
+'''
+
+[[end]]
+open = "kk:t400-ctor-functional"
+
+[default_end]
+finals = [
+  '''\and{SortS{}}(Lblb{}(), \not{SortS{}}(Lblk{}(Lbla{}())))''',
+  '''\and{SortS{}}(Lblc{}(), \not{SortS{}}(Lblk{}(Lbla{}())), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblb{}(), Lblk{}(Lbla{}()))))''',
+]
+defaults = { constructor-term-value-count = "one-value" }

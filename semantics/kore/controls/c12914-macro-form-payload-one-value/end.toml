@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12914-macro-form-payload-one-value (README.md,
+# "Controls"): written by hand (lane THEORY4; the ruling ATTRFORM-2 extended to macro, macro-rec,
+# alias-rec and alias'Kywd'); it has no catalogue entry.
+module = "C12914-MACRO-FORM-PAYLOAD-ONE-VALUE"
+argument = '''
+The text is native/controls/c84-kplain-one-value-unstated's, with its module renamed and d declared
+with macro{}("x"); every other sentence and the start go are the same.
+The attribute. kk:t400-ctor-functional [ruling.kore] (3)'s reader's test leaves out a symbol whose
+attributes hold macro{}(), the nullary form. By the ATTRFORM-2, extended on 2026-12-15 to macro,
+macro-rec, alias-rec and alias'Kywd', the head in another form states nothing (ATTR-UNREAD), so d is
+c84's d: selected by t400's test, with its default one value at every argument.
+The end is c84's: go => d applies, d denotes exactly one element, and the end is the finals {d}
+under t400's decided one-value; open on t400 in strict mode.
+What this control kills. Mutation macro-alias-attr-by-name (the four heads read by name in any
+form): taken, t400's test reads macro{}("x") as macro{}(), d gets no one value, and the run answers
+undetermined (measured, gate7) where c84 answers {d} (same_theory reprint pair, determinacy; the text is
+Outside the boundary, as c84's is, so the kill is the pair's).
+'''
+
+[[end]]
+open = "kk:t400-ctor-functional"
+
+[default_end]
+finals = ["Lbld{}()"]
+defaults = { constructor-term-value-count = "one-value" }

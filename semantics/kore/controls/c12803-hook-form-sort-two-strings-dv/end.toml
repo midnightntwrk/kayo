@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12803-hook-form-sort-two-strings-dv (README.md,
+# "Controls"): the module whose theory is read, the end (open, with its [default_end]), and the argument
+# for it from the entries' rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and
+# ATTR-UNREAD of 2026-12-15); it has no catalogue entry.
+module = "H-C80-TWO"
+argument = '''
+The text is native/controls/c80-h1-unhooked-sortint's with SortInt carrying hook{}("INT.Int", "x"); the
+start is c80's.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). Two strings are the
+head in another form: it names no hook, not INT.Int either, and states nothing (ATTRFORM-2;
+ATTR-UNREAD). So SortInt has no domain and the text states c80's theory; the end is c80's, as
+native/controls/c12802-hook-form-sort-no-argument-dv argues it: open on kk:t815-dv-outside-domain, and
+under its default no-sentence the start as written.
+Before lane HOOKFORM kore.k answered unsupported:dv here: against c80, a K-DET pair.
+What this control kills. Mutation hook-form-sort-by-name, as at c12802.
+'''
+
+[[end]]
+open = "kk:t815-dv-outside-domain"
+
+[default_end]
+finals = ['''\dv{SortInt{}}("+007")''']
+defaults = { dv-outside-domain = "no-sentence" }

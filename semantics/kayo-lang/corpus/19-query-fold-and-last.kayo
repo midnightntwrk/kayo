@@ -1,0 +1,45 @@
+// 19: `emits E` (append-only semantic event log) and `query(trace: Trace<M>)` using `List::fold` + `.last.tapes`.
+enum EvmEvent {
+    OpExec { gas_cost: U64 },
+}
+
+enum Op { Low, Mid }
+
+machine MiniEvm emits EvmEvent {
+    tapes {
+        ops: List<Op>,
+        gas: U64,
+    }
+
+    rule exec_low {
+        ops: [Op::Low, rest @ ..] => rest,
+        gas: g => g - 3,
+    } where {
+        requires g >= 3;
+        emit EvmEvent::OpExec { gas_cost: 3 };
+    }
+
+    rule exec_mid {
+        ops: [Op::Mid, rest @ ..] => rest,
+        gas: g => g - 8,
+    } where {
+        requires g >= 8;
+        emit EvmEvent::OpExec { gas_cost: 8 };
+    }
+}
+
+query total_gas(trace: Trace<MiniEvm>) -> U64 {
+    List::fold(trace, 0, |acc, step| match (step.event) {
+        Option::Some(EvmEvent::OpExec { gas_cost }) => acc + gas_cost,
+        _ => acc,
+    })
+}
+
+query remaining_gas(trace: Trace<MiniEvm>) -> U64 {
+    trace.last.tapes.gas
+}
+
+test query_fold_and_last {
+    let t = MiniEvm::run({ ops: [Op::Low, Op::Mid, Op::Low], gas: 100 });
+    (total_gas(t), remaining_gas(t))
+}

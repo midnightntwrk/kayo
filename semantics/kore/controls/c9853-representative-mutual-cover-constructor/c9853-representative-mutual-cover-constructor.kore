@@ -1,0 +1,8 @@
+[]
+module REP-MUTUAL-CTOR
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}()]
+  symbol Lblk{}(SortS{}) : SortS{} [constructor{}()]
+  symbol Lblg{}(SortS{}) : SortS{} []
+  axiom{R} \equals{SortS{}, R} (Lblg{}(X:SortS{}), Lblk{}(X:SortS{})) []
+endmodule []

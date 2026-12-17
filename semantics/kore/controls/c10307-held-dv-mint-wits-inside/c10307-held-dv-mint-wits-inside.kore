@@ -1,0 +1,19 @@
+[]
+module C10307-HELD-DV-MINT-WITS-INSIDE
+  // native/controls/c1582-mintwidth-t800-marks-slice's text with kompile's constructor attributes and
+  // axioms at S: go and c constructors, c one way, S's no-junk sentence
+  sort SortS{} []
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort64{} [nat{}("64")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbluv{}(SortM{Sort64{}}) : SortN{} [function{}(), total{}(), hook{}("MINT.uvalue")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K1:SortN{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X1:SortN{}))) [constructor{}()]
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}} (X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  axiom{} \or{SortS{}} (Lblgo{}(), \exists{SortS{}} (X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  // go => c(uv(5p8)): the p8 literal at the 64-bit sort, as at c1582
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lbluv{}(\dv{SortM{Sort64{}}}("5p8")))) []
+endmodule []

@@ -1,0 +1,61 @@
+# The ends the native kore.k must give the control c5590-eqtwice-args-twice-below-not-one-way
+# (README.md, "Controls"; EQTWICE): the module whose theory is read, the strict end and the
+# default-mode end, and the argument for them from the entries' rulings. Written by hand; it has no
+# catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C5590-EQTWICE-ARGS-TWICE-BELOW-NOT-ONE-WAY"
+argument = '''
+The text (a bare :N is a line of c5590-eqtwice-args-twice-below-not-one-way.kore). Sort S; N declared
+with hook{}("INT.Int") (:6), so the \dv of N are the integers (kk:t405-hook-attribute D). Constants go,
+and c and e of one argument at N, with no attribute (:7-:9); g : S x S -> N with function{}() alone
+(:10). The one-value axioms of go, of every c-term and of every e-term (:12-:14); the three apart axioms
+(go, c-terms and e-terms pairwise share no element, :16-:18). g's two equation axioms, each with the
+premise \top and its argument patterns written in place: e1, g(c(X), c(X)) = 1 (:20), X met in both
+argument patterns; e2, g(Y, Z) = 0, owise{}() (:22). The rewrite axiom go => e(g(c(0), c(5))) (:24).
+No sentence states that c is one to one: c carries neither constructor{}() nor injective{}(), so
+neither kk:t396-ctor-attribute-alone nor kk:t493-injective-attribute-alone speaks of it, and no
+\implies(\and(c(X0), c(Y0)), c(\and(X0, Y0))) is written. No name is read.
+The value of g(c(0), c(5)). An equation axiom holds at every valuation of its variables
+(kk:t11-eq-applies): e1 states g(s, t) = 1 for every pair s, t with some X such that s is c(X)'s
+element and t is c(X)'s too. e1 has no sibling of a smaller number, and e2's number 200 restricts it by
+e1's premise with e1's argument patterns under \exists (kk:t12-eq-priority-owise [ruling.kore], A_200):
+e2 states g(s, t) = 0 exactly where no X has s and t both c(X)'s element. Let s be c(0)'s one element
+and t c(5)'s. M1, c one to one (S the free terms over go, c and e, N the integers, g := 1 at a pair
+c(n), c(n) and 0 elsewhere): s and t are two elements, so no X makes both c(X)'s; e1 states nothing at
+(s, t), e2 holds there and g(s, t) = 0. M1 satisfies every sentence. M2, M1 with c(0) and c(5) one
+element s = t (g(s, s) := 1): every one-value and apart axiom holds (s is one element, a c-term's,
+apart from go and every e-term); e1 at X = 0 (or 5) has s and t both c(X)'s element, so g(s, t) = 1;
+e2's restriction fails at (s, t), so e2 states nothing there; at every other pair M2 is M1. M2 satisfies
+every sentence. So go steps to e(0)'s element in M1 and to e(1)'s in M2, two elements an apart axiom
+does not part but the hook's integers do (0 and 1 are two integers, e one element each): the finals
+differ across models. Every e-term is final.
+The end (ENDFIX). c's one-value axiom is written, so each c-term is one element in every model, and no
+reading of kk:t400-ctor-functional opens that count (T400-END reversed, 2026-12-12: a reading
+deletes no written sentence). Let P be \ceil(\and(c(0), c(5))): s and t are one element exactly where
+P holds. e1's premise asks some X with s and t both c(X)'s element, which is
+\ceil(\exists X:N. \and(c(X), c(0), c(5))). That predicate is P in every model of this text, though not
+by the normal form: X = 0 witnesses it where s = t, and where it holds s and t are c(X)'s one element.
+So g(s, t) = 1 where P holds and 0 elsewhere (e2), and in every model the finals are exactly the
+elements of the list [e(0) under \not P, e(1) under P]: M1 meets e(0)'s branch and M2 meets e(1)'s
+(the conditioned end of kk:t423-unstated-fact-conditional-end (5), W2's predicate). No other point
+bears: g has a value at (s, t) in every model (e1's or e2's), so kk:t13-fn-no-equation and
+kk:t03-applied-rule-blocks's points are not met. The strict end is that list, exact, and no
+[default_end] stands beside it. The earlier record was open on t400 with the ticket
+unsupported:unstated-fact as its default end, and a ticket is never an end. Never {e(0)} and never {e(1)}.
+What this control tells. The wrong value {e(0)}, which kore.k answered here before EQTWICE (measured
+on the kcompile of 4b729dd316, EQONEWAY beside INJSTEP, whose section 7 is main's at f01dba0a99), comes
+from reading X's two bindings, 0 below c in the first argument pattern and 5 below c in the second, as
+a conflict at every valuation, without asking c's one-way fact (kore.k section 7, argsJd: a variable
+matched twice at two apart values failed the premise). Since EQTWICE kore.k answers the ticket (kore.k
+section 7, rule [eqtwice-args-loose]: X's two bindings are each below c, which no fact makes one way,
+so the conflict is the missing fact's undecided answer, and the walk stops at e1's number before e2 is
+tried). It kills the mutation eqtwice-args-loose-dropped (the conflict fails e1, e2 applies: {e(0)}), whose answer is not the end. Since ENDFIX kore.k's ticket is not the end either;
+the control is not owed, so no waiver stands.
+native/controls/c5591-eqtwice-args-twice-below-ctor is this text with c a constructor, whose end is the
+value {e(0)}.
+'''
+
+[[end]]
+finals = [
+  "\\and{SortS{}}(Lble{}(\\dv{SortN{}}(\"0\")), \\not{SortS{}}(\\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(\\dv{SortN{}}(\"0\")), Lblc{}(\\dv{SortN{}}(\"5\"))))))",
+  "\\and{SortS{}}(Lble{}(\\dv{SortN{}}(\"1\")), \\ceil{SortS{}, SortS{}}(\\and{SortS{}}(Lblc{}(\\dv{SortN{}}(\"0\")), Lblc{}(\\dv{SortN{}}(\"5\")))))",
+]

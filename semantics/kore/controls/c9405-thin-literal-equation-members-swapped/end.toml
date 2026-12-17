@@ -1,0 +1,26 @@
+module = "MAIN"
+argument = '''
+K-DET, R14B-03 (with c9404). c9404's text with its two equation sentences in the other order. The
+start is k(f(true)). f is a function with two equations, f(X) = 1.0p1x8 at every X of B and f(true)
+= 10.0e-1P1X8, neither with a requires. At true both apply at rank 50 (kk:t11-eq-applies,
+kk:t12-eq-priority-owise), and each fixes f(true) at its member, the one element of the literal; the
+two members are one element (below), so the equations agree and f(true) is that element. The
+equations are a set of sentences: their order states nothing. The text has no rewrite axiom, so
+every element of the start is final (kk:t02-step-successors, kk:t06-final-configuration) whatever
+k's count: the finals denote the start. The start is k of the datum 1 of p1x8, written k(1.0p1x8).
+The literals. "1.0p1x8", "1.0P1X8" and "10.0e-1P1X8" are literals of one format, p1x8 (1 bit of
+precision, 8 of exponent; the suffix in either case, domains.md:1484-1490), a format like any other
+(kk:t141-float-thin-formats, settled). Each reads as the rational 1 (kk:t90-float-literal-forms (2):
+10.0 times 10^-1), the datum 2^0 of that format exactly, so no rounding or out-of-range point of t90
+arises. With one bit of precision a finite datum has no trailing bits, so its sign, its format and
+its exponent decide it in every model (t141; kk:t525-float-bounds-no-positive-datum (3)): the
+spellings are one element.
+How the end is written. An end is compared as a set of elements, so its printed form is a function
+of the element each \dv denotes (the ruling of 2026-12-10, one spelling per element where the
+element is decided under the reading in force). The element is decided, so it has one spelling, the
+one the writer gives a number: the exact decimal of the datum, then pNxM, 1.0p1x8. Both texts of the
+pair end in that spelling, whichever the text wrote.
+'''
+
+[[end]]
+finals = ['Lblk{}(\dv{SortF{}}("1.0p1x8"))']

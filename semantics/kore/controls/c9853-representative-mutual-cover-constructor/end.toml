@@ -1,0 +1,28 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on mutual
+# cover of 2026-12-14, REP6: where both sides cover each other, criteria 1-2 decide). Killer of
+# MUTATIONS representative-mutual-cover-variable-fails. Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "REP-MUTUAL-CTOR"
+argument = '''
+The text. One sort S; the constant a and k from S to S, each carrying constructor{}(); g from S to S
+with no attribute; the one axiom \equals(g(X), k(X)), X an element variable of S; no rewrite axiom.
+The start is g(a).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: under kk:t396-ctor-attribute-alone's default the
+constructors a and k generate S apart, and g := k satisfies the axiom, which g's declaration (no
+attribute) leaves free. At X := a the axiom makes g(a) and k(a) one set
+(introduction-to-matching-logic.tex:880-885), and k(a), an application of constructors, is one element
+(kk:t400-ctor-functional's default). So the final is k(a)'s element in every model.
+Its spelling. The two sides have the one set of variables {X}, so each covers the other (the ruling
+(i)), and by the ruling on mutual cover the criteria choose. (1) k(X) is built only from
+constructors at every instance whose value for X is built only from constructors and domain values,
+and g(X) at none, since g carries no constructor{}(); so k(X) is the representative, and the sentence
+is held as an equation of g whose value is k(X) (rule [representative-mutual-cover], the variable
+passing under rule [representative-variable-passes]), whichever operand is written first. The end is
+{k(a)}. Read with a variable failing (1), both sides fail it, (2) ties at two nodes each, no
+orientation is held, and the end is spelled {g(a)}, the same element: a kill by the end, not by a
+false value.
+'''
+
+[[end]]
+finals = ['Lblk{}(Lbla{}())']

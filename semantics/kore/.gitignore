@@ -1,0 +1,4 @@
+# Local copies of the pinned specification documents (specs/SPECS.toml; SCHEMA.md 2.2), never committed.
+/specs/local/
+# kayo check caches, when --cache-dir names one here.
+/.kayo/

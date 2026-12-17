@@ -1,0 +1,48 @@
+# The end the native kore.k must give the control c10806-held-dv-sibling-rule-at-head (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV, after the pre-land review: control of rule [unwritable-sibling-held-dv-undetermined]'s
+# test (4), noRuleAt. Its expectation is waived in FLOW.toml (N3 debt): kore.k answers the list
+# writer's ticket.
+# End derived by lane HELDDV; blind re-derivation pending (2026-12-15: accepted provisionally).
+module = "C10806-HELD-DV-SIBLING-RULE-AT-HEAD"
+argument = '''
+The text: native/controls/c10450-held-dv-sibling-after-step's (N with INT.Int's sort hook, L with
+LIST.List's, el and mk at LIST.element and LIST.make, r : L x N -> S and k : N -> KItem constructors
+with their one-value, injectivity and no-junk axioms; no symbol hooked LIST.unit or LIST.concat; the
+rewrite axiom go => R, R = r(mk(0, k(0)), D), D = \dv{SortN{}}("x")), plus a constructor d of S (its
+one-value sentence, its apartness from go and from every r-term, and S's no-junk sentence listing it)
+and the rewrite axiom r(X0, X1) => d. The start is go. kayo kore boundary judges the text Inside, and
+the end below is owed.
+D. "x" decodes to no Int literal and no sentence names D (kk:t405-hook-attribute [ruling.kore] (11)):
+D denotes any set of integers, empty in some model, one or several elements in others.
+The steps. mk(0, k(0)) is the empty list e, one element (kk:t356-list-off-range [ruling.kore] (1)),
+and R denotes {r(e, x) | x in D} (kk:t30-hooks-strict (1)). go is in the first rule's left side and
+in no other (apart from every r-term); where D has an element, go's successors are elements of R
+(kk:t02-step-successors [ruling.kore] (1) to (3)). Every element of R is an r-term, in the second
+rule's left side at the valuation X0 = e, X1 = x and in no other, and that rule's right side d is one
+element: each steps to d alone. d is in no left side (apart from go and every r-term), so it is final
+(kk:t06-final-configuration). So wherever D has an element, whatever successor in R go takes, Fin is
+{d}.
+The end. Where D is empty R has no value: kk:t03-applied-rule-blocks's point.
+- Default, applied-blocks: go has no successor and is no final configuration. Fin is d's element
+  where D has an element and empty elsewhere: finals [d /\ \ceil(D)], d under D's definedness (as
+  c10802 writes s(0) under \ceil(D)).
+- Under undefined-rhs-does-not-block go is final where D is empty: Fin adds go under \not(\ceil(D)).
+The readings differ in a model where D is empty, so the strict end is open on t03.
+Not undetermined. c10450's pair rests on r(e, w0) and r(e, wi) being final; here both step to d, so
+any two models alike in every symbol, D among them, have one Fin, which the list denotes in both.
+What this control tells. kore.k answers the writer's ticket unsupported:list-unwritten, sound and less
+than the owed finals (waived, N3 debt: the unwritable argument is kept at r only beside siblings one
+element in every model). Rule [unwritable-sibling-held-dv-undetermined]'s test (4) (noRuleAt: r apart
+from every rule's left-side head) refuses r here. The mutation heldstop-no-rule-at-dropped answers
+undetermined, a false claim, killed by value.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = ['''\and{SortS{}}(Lbld{}(), \ceil{SortN{}, SortS{}}(\dv{SortN{}}("x")))''']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

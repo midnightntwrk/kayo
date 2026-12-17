@@ -1,0 +1,57 @@
+# The end the native kore.k must give the control c10511-listhole-nojunk-set-inj-decides (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file (an end.toml-only directory under controls/*/kore-k.toml's glob).
+# Written as the killer of listhole-nojunk-coll-inj-dropped (MUTATIONS.toml; KILLERS lane E3, campaign
+# 059f045); the gate's kill here is form-only and not credited (the ruling KILLERS E3; see the row and
+# "What it kills" below). A text with a model where KItem's no-junk sentence decides a step's fact through the carrier of a Set over
+# KItem, and a read sentence that applies inj{E, Set}.
+module = "C10511-LISTHOLE-NOJUNK-SET-INJ-DECIDES"
+argument = '''
+The text. A plain sort KItem with one constant a and its one-value axiom; a sort Set hooked SET.Set whose
+unit, element (at KItem) and concatenation are the hooked symbols unit, el and cat as kompile writes a
+Set's; a plain sort E with constants e1 and e2, no attribute, each with its one-value axiom, and the apart
+sentence \not(\and(e1, e2)); inj{From, To} declared with sortInjection{}() and functional{}(), no subsort
+attribute written; g : Set -> E with function{}() and no hook, and the equality
+\equals{E, R}(g(inj{E, Set}(Y)), Y); a plain sort T with st : Set -> T and done : T, no attribute, each
+with its one-value axiom, and \not(\and(st(X0), done)); KItem's no-junk sentence \or{KItem}(a(),
+\bottom{KItem}()); and the rewrite axioms st(inj{E, Set}(e1)) => done and st(inj{E, Set}(e2)) => done.
+The start is st(el(a)).
+The theory. As at c10510-listhole-nojunk-set-constants-decide, KItem's carrier is {e} (the no-junk
+sentence and a's written one-value axiom) and Set's elements are the finite sets of KItem's elements
+(kk:t405-hook-attribute [ruling.kore] (2)'s test passes; kk:t34-collection-values [ruling.kore] (2),
+(3), settled): the two sets {} and {e}, el(a) denoting {e}. A symbol applied to a set is the union of its
+values at the set's elements, and applied to the empty set it denotes the empty set
+(introduction-to-matching-logic.tex:704-715). The equality holds at every element of E (a free variable
+of an axiom is read at every element), so g(inj{E, Set}(e1)) is e1's one element and
+g(inj{E, Set}(e2)) is e2's, which are different (the apart sentence). So inj{E, Set}(e1) and
+inj{E, Set}(e2) are non-empty, and no element z of Set lies in both: g(z) would lie within both e1's and
+e2's sets, so be empty, and then one of the two would have no element whose g-value gives its argument
+(the carrier has two elements, so each injection is one of them, or both, which leaves the other with
+none). So inj{E, Set}(e1) and inj{E, Set}(e2) are the two elements {} and {e}, one each, in some order;
+this uses neither inj's functional{}() nor kk:t399-inj-coherence-convention, which adds nothing off the
+written subsort pairs ([ruling.kore] (3), (4)).
+The run. The start st(el(a)) is st({e}), one element (st's one-value axiom), and {e} is inj{E, Set}(e1)
+or inj{E, Set}(e2), so in every model one of the two rewrite axioms' left sides meets the start, and
+both step to done (kk:t02-step-successors (1), (2)). done is one element apart from every st-term, so no
+left side meets it and it is final (kk:t06-final-configuration). So every model's finals are {done}. A
+model: KItem = {e}, E = {x1, x2}, Set = {{}, {e}}, inj{E, Set}(x1) = {}, inj{E, Set}(x2) = {e},
+g({}) = x1, g({e}) = x2, T = {st({}), st({e}), done} pairwise distinct. No open entry bears, so this is the
+strict end.
+What it kills. Without the no-junk sentence the text has models where {e} is neither injection and the
+start is final; the no-junk sentence's one effect here is to decide that the start meets one of the two
+left sides. kore.k sets the sentence aside only where no read sentence injects into a collection sort
+over KItem (rule [listhole-nojunk-coll-inj]): g's equality applies inj{E, Set}, whose values need not lie
+among the restricted sets, so the sentence is held as bearing and kore.k answers the ticket.
+listhole-nojunk-coll-inj-dropped passes the equality, sets the sentence aside, splits on the two meets,
+and answers a conditioned list that holds st(el(a)) final under both meets' negations: a final under a
+condition that holds in no model, against {done} (measured on a scratch copy of kore.k with the edit
+applied, KILLERS lane E3). The boundary checker judges the text Outside (st carries no one-way
+sentence), so a ticket meets the end. The gate rejects the mutant's list because the end's acceptance
+compares conditioned lists by form; by meaning the list is the end, since its extra final sits under a
+condition no model meets, so the kill is form-only and not credited (the ruling KILLERS E3). The
+control stays for kore.k's own answer.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

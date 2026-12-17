@@ -1,0 +1,34 @@
+# The end the native kore.k must give the control c11901-t499-width-13-host-rows (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (blind round 2, B2M-05; DEEPREVIEW K38-03); it has no catalogue entry.
+# kayo writes its case from this file. It is the control of the mutation mint-width-13-host-rows-dropped
+# (MUTATIONS.toml): HOOK's eight hooks at MInt{13}.
+module = "C11901-T499-WIDTH-13-HOST-ROWS"
+argument = '''
+The text: a sort M{W} declared with hook{}("MINT.MInt"), a sort Sort13 whose name writes 13
+(kk:t800-mint-kore-width, decided by-name) and at whose M{Sort13} every literal has the suffix 13
+(kk:t454-sort-parametric-hook-signature [ruling.kore] (4)), so M{Sort13} is MInt{13} under every reading;
+a constructor c8 of eight arguments at M{Sort13}; and HOOK's eight hooks, each declared without sort
+parameters at M{Sort13}, function alone, an instance of the library's {Width} signature at 13 (t454 (1),
+(2)). No rewrite axiom, so no step: the end is the start's one element (kk:t06-final-configuration (1)).
+The literals 0p13, 1p13, 2p13, 3p13, 5p13, 12p13 and 4095p13 have 0 <= v < 2^12 = 4096, so each is the
+machine integer of 13 bits whose readings are both v (kk:t427-mint-literal-width (2); kk:t497-mint-bitwise
+(2)). Each hook states its value at every argument (the entries are settled, form hook-value), so every
+application has exactly one value, which the finals write in the one spelling "<u>p13", u its unsigned
+reading (kk:t810-mint-carrier names a half-range literal's element by the same residue).
+The values, with u and s the unsigned and signed readings (kk:t497-mint-bitwise (1)), N = 13, 2^13 = 8192:
+- --MInt 1p13 is congruent to -1 modulo 8192, u = 8191 (kk:t499-mint-result-outside-width); +MInt 2p13
+  gives 8193 modulo 8192, 1p13 (t499, wrap).
+- --MInt 5p13: u = 8192 - 5 = 8187 (t499).
+- ~MInt 0p13: thirteen 1 bits, u = 8191 (kk:t497-mint-bitwise).
+- 3p13 -MInt 5p13: -2 modulo 8192, u = 8190 (t499).
+- 4095p13 *MInt 3p13: 12285 modulo 8192, u = 4093 (t499).
+- 3p13 <<MInt 12p13: the amount u(12p13) = 12, 3 times 2^12 = 12288 modulo 8192, u = 4096 (t499).
+- ~MInt 5p13 is u = 8186, s = -6 (t497). >>aMInt 1p13: the floor of -6 / 2, s = -3, u = 8189; >>lMInt
+  1p13: the floor of 8186 / 2, u = 4093 (kk:t500-mint-right-shifts).
+What this control tells. A missing host row at width 13 (each of the eight answers unsupported:unbuilt,
+mintAt13's owise, as before B2M-05), or a wrong wrap, shift amount or sign at an odd width.
+'''
+
+[[end]]
+finals = ['Lblc8{}(\dv{SortM{Sort13{}}}("1p13"), \dv{SortM{Sort13{}}}("8187p13"), \dv{SortM{Sort13{}}}("8191p13"), \dv{SortM{Sort13{}}}("8190p13"), \dv{SortM{Sort13{}}}("4093p13"), \dv{SortM{Sort13{}}}("4096p13"), \dv{SortM{Sort13{}}}("8189p13"), \dv{SortM{Sort13{}}}("4093p13"))']

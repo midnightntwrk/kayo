@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c11402-list-make-past-host-size-start
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane MAKEGUARD, blind review r17 finding R17H-02 (probe <review-probe>).
+module = "C11402-LIST-MAKE-PAST-HOST-SIZE-START"
+argument = '''
+The text: the review's base text (N hooked INT.Int, B BOOL.Bool, L LIST.List, T SET.Set, M MAP.Map with
+their role symbols; constructors into KItem, among them a and kl(L); LIST, SET and MAP hooks, among
+them make(N, KItem) hooked LIST.make, declared function). Every literal is ASCII, no control
+character. No rewrite axiom. The start is kl(make(2147483648, a)).
+The value. a is a constructor constant, one element in every model. kk:t356-list-off-range
+[ruling.kore] (1) states makeList(n, v) at n >= 0 under every reading of its open points: the list
+of n items each v. So make(2147483648, a) denotes one list of 2^31 items, and kl(..) one element.
+The end. No axiom rewrites anything, so the start is the only final, and the start as written, a
+pattern of the text's own symbols, denotes it (kk:t06-final-configuration (1); SCHEMA 2.3, as at
+c7716). The text and the start are valid (no literal holds a character at or above U+0080 or a
+control character), so no refusal is an end.
+What kore.k answers. Building the list is past the host's work allowance (hostIntBits, 2^24; OBLIGATIONS
+T2), so kore.k holds the application as written (kore-collections.k rule list-make-past-host-held, the
+MAKEGUARD ruling), which is this end (measured). Main 1436404, which asked the host, answered
+refused(kk:t492-raw-non-ascii-literal) at 488,765 polls (R17H-02), a false refusal.
+What it kills. Mutations list-make-past-host-unguarded (the false refusal, as main) and
+list-make-past-host-ticket-taken (the host-size ticket).
+'''
+
+[[end]]
+finals = ['Lblkl{}(Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))']

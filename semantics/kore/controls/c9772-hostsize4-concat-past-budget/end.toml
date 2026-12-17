@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9772-hostsize4-concat-past-budget (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 4: The ruling on HOSTSIZE round 3, a node budget on the held
+# reading). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text is c9760's. The start nests cat twenty-four deep over i2b(2097153, 0, bigEndianBytes) with the one-byte literal "a" on the right at each level.
+bigEndianBytes identifies big endian by kk:t790-hook-constant-recognition, and i2b(2097153, 0, big endian) is one sequence of 2097153 bytes by kk:t180-int2bytes-length (1)-(2).
+By kk:t720-bytes-empty-length-concat-reverse each concatenation of two sequences is one sequence, so the start denotes exactly one sequence (of 2097177 bytes).
+No rewrite axiom applies, so the start as written is the only final by kk:t06-final-configuration (1) (SCHEMA 2.3, as at c9760).
+What this control tells. At depth 23 the arguments of the held concatenation hold 49 pattern nodes, past kore.k's node budget of 48 (rule bytes-concat-past-budget), so kore.k answers the host-size ticket there, as main did at every depth, in about 425k polls rather than reading on towards the poll bound (a T2 bound; the ruling on HOSTSIZE round 3). The ticket claims nothing of the end, so it is sound; kayo's gate judges it to hold against this end with no waiver (measured, lane HOSTSIZE round 4), so none is added.
+'''
+[[end]]
+finals = ['cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\dv{SortN{}}("2097153"), \dv{SortN{}}("0"), LblbigEndianBytes{}()), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a")), \dv{SortB{}}("a"))']

@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c12934-pow-negative-base-half-small-format (lane
+# NUMERIC2; blind round 3, B3N-F01, probe h02). Written by hand; no kore-k.toml: the gate reads this
+# file.
+module = "P"
+argument = '''
+The text is c12930-pow-negative-base-half's (its end.toml states it); the start is
+pow(-4.0p4x4, 0.5p4x4), each operand a \dv of F of the format of 4 significand bits and 4 exponent
+bits, every character ASCII (kk:t492-raw-non-ascii-literal refuses nothing). Both are data of that
+format (kk:t90-float-literal-forms (2)): -4 = -1 * 2^2 and 1/2 = 1 * 2^-1, inside its range (emax 7).
+-4 is negative and 1/2 no integer. kk:t535-float-pow-exact rules positive operands only and
+kk:t826-float-pow-negative-base a negative base at a positive integer exponent only; (-4)^(1/2) is no
+real number. No entry states the value: the ticket unsupported:float-point-unread.
+'''
+
+[[end]]
+unsupported = "unsupported:float-point-unread"

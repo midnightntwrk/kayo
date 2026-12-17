@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c11203-map-key-foreign-rat-pair (README.md, "Controls").
+# Written by hand; it has no catalogue entry. Lane UNNAMED (owed-miss ledger (24)): the hook gate's
+# meetSplit reader at a map's concatenation (crossOne), two keys over foreign RAT applications.
+module = "C11203-MAP-KEY-FOREIGN-RAT-PAIR"
+argument = '''
+The text: c66's shape (MAP.Map by its sort hook, element, concat and lookup), with the keys
+k(add(a, b)) and k(mul(a, b)) and the values x and y, all written one-valued; k is injective by its
+written sentence, x, y and every k-term pairwise apart, go apart from every c-term. Rat has no sort
+hook, no sort below it, and is no sort K's text names by its KORE name; a and b are constructors of
+Rat, written one-valued and apart; add and mul carry RAT.add and RAT.mul at (Rat, Rat), each total
+with its one-value sentence written.
+What add(a, b) and mul(a, b) denote. By the ruling at KILLERS AB5 (Q21, Q26) the RAT graphs state
+nothing at these foreign elements; each application is one element by its one-value sentence, and no
+sentence relates the two: M1 makes both a, M2 makes add(a, b) = a and mul(a, b) = b.
+Let P = \ceil{Rat, S}(\and{Rat}(add(a, b), mul(a, b))). The two keys are one element exactly where P
+holds (k one way by its written sentence, each key one element).
+  - Where P holds, the two entries share a key and their concatenation has no value
+    (kk:t36-map-concat), so the right side has none: kk:t03-applied-rule-blocks's point. Under its
+    decided default applied-blocks the rule applies and gives go no successor, and go is no final:
+    no final in these models. (Under undefined-rhs-does-not-block go would be final there.)
+  - Where it does not, the map is the two entries, and lookup at k(add(a, b)) is x
+    (kk:t36-map-concat, MAP.lookup); the successor c(x) is apart from go, so no rule applies and it
+    is final (kk:t02-step-successors (1), kk:t06-final-configuration (1)).
+So the strict end is open on t03, and the default end is c(x) under \not{S}(P) alone (P's partition,
+kk:t423-unstated-fact-conditional-end (5), (6)(ii)): {} in M1, {c(x)} in M2. The pair named is the
+smallest the verdict rests on, below the one-way head k (UNSTG4's spelling, c66, c4476).
+What this control tells. kore.k answered unsupported:unstated-fact: section 5b's hook gate supplied add's
+and mul's apart facts as if the RAT hooks could state them at Rat. Since lane UNNAMED the gate leaves
+out a symbol whose hook states nothing at any of its applications (hookSilentSym). The text is Inside
+(kayo kore boundary).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = [
+  '''\and{SortS{}}(Lblc{}(Lblx{}()), \not{SortS{}}(\ceil{SortRat{}, SortS{}}(\and{SortRat{}}(Lbladd{}(Lbla{}(), Lblb{}()), Lblmul{}(Lbla{}(), Lblb{}())))))''',
+]
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

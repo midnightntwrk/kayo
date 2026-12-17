@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12912-macro-root-class-member (README.md,
+# "Controls"): written by hand (lane THEORY4; blind round 3, theory+match, B3TM-02 and its probe m2;
+# The ruling MACRO-UNREAD of 2026-12-15); it has no catalogue entry.
+module = "C12912-MACRO-ROOT-CLASS-MEMBER"
+argument = '''
+The text is native/controls/c5787-anywhere2-t818-root-class-apart's, with its module renamed and the
+constant c, a member of f's root class {f, c}, declared with macro{}() beside its constructor{}();
+every other sentence and the start st(f(b)) are the same.
+The attribute. kk:t166-macro is a frontend entry: K applies macro rules during compilation
+(user_manual.md:1265-1271), and the KORE text carries no sentence for them. By the ruling
+MACRO-UNREAD (DECISIONS, 2026-12-15, superseding the withholding ruling under B3TM-02), no entry
+gives macro a reading at kk:t818-kore-anywhere-apart's root classes, so by ATTR-UNREAD it states
+nothing there and c is read at t818 as c5787's c. (kk:t400-ctor-functional [ruling.kore] (3) names
+macro{}() in its reader's test, which leaves c out of t400's default one value; c's one-value
+sentence is written here, so that reading moves nothing.) So the text states c5787's theory.
+The end is c5787's, by its argument: under t818's decided congruence-apart, f's root class is
+{f, c}, a is outside it and carries constructor{}(), so f(b) and a are apart, the rule st(a) => bad
+does not apply and the start is final: {st(f(b))}. Under written-only the strict end is open on t818.
+What this control kills. Mutation macro-alias-root-excluded (anyRootsFree leaves R(F) unbounded at a
+root carrying one of the four in its declared form): taken, f's class is unused and the run answers
+the unstated fact's ticket where c5787 answers {st(f(b))} (same_theory reprint pair, determinacy) and
+against this Inside text's owed default end.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart"]
+
+[default_end]
+finals = ['Lblst{}(Lblf{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart" }

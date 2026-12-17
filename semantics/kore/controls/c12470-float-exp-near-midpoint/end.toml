@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c12470-float-exp-near-midpoint (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-05, the amended HOSTCLAIM).
+module = "C12470-FLOAT-EXP-NEAR-MIDPOINT"
+argument = '''
+The text: a sort F declared with hook{}("FLOAT.Float") and exp at (F) : F declared with
+hook{}("FLOAT.exp"), function and total, as K's text declares expFloat. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is exp(x) at the binary64 literal
+x = -0.00236702941559716224795284489346158807165920734405517578125 (kk:t90-float-literal-forms (2)),
+which is exactly -5457998230557892 * 2^-61, a finite nonzero datum of binary64.
+The value. kk:t725-float-exp-sin-cos-atan, decided nearest-even (registry parameter
+float-exp-sin-cos-atan-rounding; its (8) at binary64), states the datum nearest the real exp(x), ties
+to even; exp(x) is irrational at a nonzero rational x, so no tie arises. 1/2 <= exp(x) < 1, so the data
+there are T * 2^-53 with 2^52 <= T < 2^53. Let T = 8985904162150887, the datum T * 2^-53 =
+0.99763576978949408680108490443672053515911102294921875. The bracket, in exact rational arithmetic:
+exp(x) = sum over k >= 0 of x^k / k!; since -1 < x < 0 the terms alternate in sign and decrease in
+magnitude, so exp(x) lies between the partial sums P6 (k = 0..6) and P7 (k = 0..7), which differ by
+|x|^7 / 7!, below 10^-21. Both, computed exactly from x = -5457998230557892 * 2^-61, lie strictly
+between the midpoints (2T - 1) * 2^-54 and (2T + 1) * 2^-54 of T's neighbours (exp(x) is about 0.4973
+of a unit above T * 2^-53; the bracket is under 10^-6 of a unit wide). So the nearest datum is
+T * 2^-53, and the start, a function application with no rule to step, ends there
+(kk:t06-final-configuration).
+The readings. Under every reading of t725's point exp(x) denotes whatever it denotes, so the start held
+as written is the strict end (as at c4266); the datum above is the [default_end] under the decided
+nearest-even.
+What kore.k answers. Rule t725-nonzero-nearest-even takes the host's expFloat at binary64, which
+docs/FLOAT-CONTRACT.md section 3.7 (FLOAT.exp; transcendental box P <= 1024, E <= 17, which binary64
+is in) states as the real value rounded once to nearest-even, proved by Ziv refinement (section 1):
+the end. On kayo gate6 the host gave the platform libm value, the upper neighbour
+0.99763576978949419782338736695237457752227783203125 (R18FS-05).
+What this control tells. It holds on a host meeting the contract and not on one whose exp is libm's.
+'''
+
+[[end]]
+finals = ['Lblexp{}(\dv{SortF{}}("-0.00236702941559716224795284489346158807165920734405517578125"))']
+
+[default_end]
+finals = ['\dv{SortF{}}("0.99763576978949408680108490443672053515911102294921875p53x11")']
+defaults = { float-exp-sin-cos-atan-rounding = "nearest-even" }

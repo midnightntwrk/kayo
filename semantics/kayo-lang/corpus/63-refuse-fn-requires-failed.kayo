@@ -1,0 +1,8 @@
+// 63 (Refusal): Calling a function whose `requires` precondition evaluates to `false` must refuse (`fn-requires-failed`).
+fn safe_div(a: U64, b: U64) -> U64 requires b > 0 {
+    a / b
+}
+
+test refuse_fn_requires_failed {
+    safe_div(10, 0)
+}

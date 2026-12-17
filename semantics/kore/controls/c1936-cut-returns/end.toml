@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c1936-cut-returns (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C1936-CUT-RETURNS"
+argument = '''
+The text: c26-t14-inspected's without m (no m, no m => a), with one more fact, no element is both
+a g-term and a, and one more rewrite axiom after g(b) => a: g(X) => g(f(c)), every g-term steps to
+g(f(c)). All three rewrite axioms have no priority mark (50). Write T for g(f(c)).
+From d. Only d => g(f(c)) has d in its left side, so d steps to T's element, one element, f(c)
+unnamed, as in c26.
+At T. d => g(f(c)) does not apply (no g-term is d's); g(X) => g(f(c)) applies, at X the element
+of f(c), and steps T to T; whether g(b) => a applies rests on whether f(c)'s element is b's, the
+unnamed value. T is one element and g(b) ground, so Pg = \ceil(\and(g(b), T)) holds or not in each
+model (../SCHEMA.md 2.3, CONDNF).
+  - Pg does not hold: only g(X) => g(f(c)) applies, and T steps to T, the same element, endlessly:
+    no final. The cut T steps, so its successor T carries \not(Pg) (the spelling,
+    2026-11-29); asked again there, g(b) against T is decided by that predicate, apart, and the
+    successor is the same state under the same predicate. A run that asked it again as undecided
+    would split once more and write a final under both Pg and \not(Pg), a condition no model meets.
+  - Pg holds: both rules apply; T steps to T (the same state under Pg) and to a. At a no rule
+    applies (the constants are apart, and no g-term is a's element), so a is final, under Pg (W2).
+The end: one final, a under Pg, one list in every model while the elements vary, under t400's
+default (below).
+The counts (T400REGEN; the t400 parting test 3(a) and 3(b), 2026-11-30). f carries function{}(),
+so kk:t400-ctor-functional's test does not select it, and its one-value axiom and the equation that
+names b keep b one element; a, c, d and g are selected. Under t400's at-least-one their written
+one-value axioms keep their at-least parts alone. So a may denote {a1, a2}: where Pg holds, T's
+step by g(b) => a reaches a1 only in one model and both in another (3(a)). And with T = {t1, t2},
+g(b) holding t1 alone, Pg holds while d may step to t2 alone, which only loops at t2: no final,
+although the end states a under Pg (3(b)). No pattern
+list gives the finals in every model, and the strict end is open on t400. Under one-value, the
+registry's decided default, the end is the one above, the [default_end] below.
+'''
+
+[[end]]
+finals =['\and{SortS{}}(Lbla{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblb{}()), Lblg{}(Lblf{}(Lblc{}())))))']

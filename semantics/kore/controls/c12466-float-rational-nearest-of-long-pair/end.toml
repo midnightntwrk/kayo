@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12466-float-rational-nearest-of-long-pair
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-04, the amended HOSTCLAIM).
+module = "C12466-FLOAT-RATIONAL-NEAREST-OF-LONG-PAIR"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and r2f at
+(N, N, N, N) : F declared with hook{}("FLOAT.rat2float"), function and not total, as K's text declares
+#Rat2Float. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is
+r2f(N, D, 53, 11) with N = 27958145362221390125131641749 and D = 4578783864303225471, binary64's fields.
+The value. kk:t827-rat2float-nonpositive-denominator (settled) states the hook at the quotient N / D, and
+kk:t537-rat2float-nearest (3), (4) the binary64 float nearest it, a tie to the even significand (its
+open point above-range is not met: the quotient is about 6.1 * 10^9). In integers:
+N = 6106019893 * D + 1038482815141347146 with 0 <= 1038482815141347146 < D, so
+2^32 = 4294967296 <= N / D < 2^33 = 8589934592, where the data of binary64 are S * 2^-20 with
+2^52 <= S < 2^53. N * 2^20 = 6402625915560188 * D + R with R = 1777761060143450876, 0 <= R < D, so
+N / D * 2^20 lies between the neighbours 6402625915560188 and 6402625915560189; 2 * R - D =
+-1023261744016323719 < 0, so it is below their midpoint: no tie, and the nearest is S =
+6402625915560188 (2^52 <= S < 2^53). S * 2^-20 is exactly 6106019893.226802825927734375. The start, a
+function application with no rule to step, ends at that datum (kk:t06-final-configuration).
+What kore.k answers. Rule t827-rat2float-nonzero-denominator takes the host's FLOAT.rat2float, which
+docs/FLOAT-CONTRACT.md section 3.2 (exact box) states as the quotient rounded once to nearest-even by
+exact integer division: the end. On kayo gate6 the host rounded N and D each to binary64 and divided,
+returning the upper neighbour 6106019893.22680377960205078125 (R18FS-04).
+What this control tells. It holds on a host meeting the contract and not on one that divides in
+binary64, here at a quotient that is no tie.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("6106019893.226802825927734375p53x11")']

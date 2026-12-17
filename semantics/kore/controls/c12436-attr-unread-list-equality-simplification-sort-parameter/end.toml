@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control
+# c12436-attr-unread-list-equality-simplification-sort-parameter (README.md, "Controls"): the module
+# whose theory is read, the end, and the argument for it from the entries' rulings. Written by hand (lane
+# ATTR2, the ATTR2 re-review's A2RR-02 and its probe le-simp-sortparam); it has no catalogue entry.
+module = "C12436-ATTR-UNREAD-LIST-EQUALITY-SIMPLIFICATION-SORT-PARAMETER"
+argument = '''
+The text is native/controls/c8666-burn-coll-membership-loop's, with its module renamed and the bare
+equality r(X) = a carrying simplification{SortS{}}(); every other sentence and the start are the same.
+The attribute. The claim mark's form is simplification{}() or simplification{}("N") (the ruling
+SIMPFORM, amended); simplification with a sort parameter is another form, which states nothing: the
+sentence is no claim, it is the theory's bare equality as c8666 writes it, and the text states c8666's
+theory. The end is c8666's, by its argument, as native/controls/c12435-attr-unread-list-equality-owise-payload
+argues it: the finals [].
+What this control kills. Mutation attr-form-plain-sentence-empty-list, as at c12435: a ticket where
+c8666 answers [] (determinacy). Since lane THEORY4 the bare equality no longer reaches plainSen, so it
+no longer kills that row (as at c12435; its killer is now c12911). The end is unchanged.
+'''
+
+[[end]]
+finals = []

@@ -1,0 +1,26 @@
+// 18: Multi-step trace `law` over `M::runs` with `mid @ ..` (replaces `=>*` and `unless`).
+machine Drain {
+    tapes {
+        fuel: U64,
+        steps: U64,
+    }
+
+    rule tick {
+        fuel: f => f - 3,
+        steps: n => n + 1,
+    } where {
+        requires f >= 3;
+    }
+}
+
+law drain_bounded:
+    forall [first, mid @ .., last] in Drain::runs.
+        let { fuel: f0, .. } = first.tapes;
+        let { fuel: f1, steps: n, .. } = last.tapes;
+        f0 >= 9
+    ==> (f1 < 3) && (n >= 3) && (List::len(mid) == 2) && (forall m in mid. m.tapes.fuel >= 3);
+
+test law_runs_reachability {
+    let t = Drain::run({ fuel: 10, steps: 0 });
+    assert(drain_bounded(t))
+}

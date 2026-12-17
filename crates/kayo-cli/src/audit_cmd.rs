@@ -1,0 +1,535 @@
+//! CLI implementation for `kayo dsl audit` (Lighthouse scorecard, `--next`, `--gate`, `--html`,
+//! `--serve`) and `kayo dsl review` (`REVIEW.toml` content-hashed sign-off ledger).
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+
+use clap::Subcommand;
+use kayo_dsl::lang::audit::html::render_audit_html;
+use kayo_dsl::lang::audit::review::{
+    CaseReviewStatus, approve_entries, approve_from_commit, find_git_root, git_rev_short,
+    git_user_name, load_review_ledger, reconcile_case, review_ledger_path, revoke_entries,
+    save_review_ledger, waive_entry,
+};
+use kayo_dsl::lang::audit::{AuditOptions, render_next_text, render_summary_text, run_audit};
+use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
+use kayo_dsl::lang::flow::{is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest};
+use serde::Deserialize;
+
+use crate::CliError;
+
+/// Subcommands for `kayo dsl review <FLOW.toml>`.
+#[derive(Debug, Subcommand)]
+pub enum ReviewAction {
+    /// Show concise sign-off status (`approved / changed / new / waived / stale-waived`).
+    Status,
+    /// Sign off one or more corpus case IDs at their current BLAKE3 content hashes.
+    Approve {
+        /// Case IDs to sign off (ignored when `--all` or `--from-commit` is set).
+        ids: Vec<String>,
+        /// Sign off every case in the manifest at its current BLAKE3 content hash.
+        #[arg(long)]
+        all: bool,
+        /// Bootstrap `REVIEW.toml` from a historical git commit (e.g. `1f507f0a`):
+        /// unchanged files become Approved, edited files become Changed with inline diffs,
+        /// and newer files remain New.
+        #[arg(long)]
+        from_commit: Option<String>,
+        /// Optional reviewer note attached to the approval.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Record an explicit content-hashed waiver for a corpus case (mandatory `--reason`).
+    Waive {
+        /// Case ID to waive.
+        id: String,
+        /// Mandatory explanation for the waiver.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove sign-off / waiver entries from `REVIEW.toml` for one or more case IDs.
+    Revoke {
+        /// Case IDs to revoke.
+        ids: Vec<String>,
+    },
+}
+
+/// Parameters for [`run_dsl_audit`].
+#[expect(clippy::struct_excessive_bools, reason = "direct CLI flag mapping for `kayo dsl audit`")]
+pub struct AuditCmdParams<'a> {
+    /// Target `FLOW.toml`, corpus directory, or `.kayo` file.
+    pub target: &'a Path,
+    /// Comma-separated legs string.
+    pub legs: &'a str,
+    /// Fast `core-eval`-only inner-loop mode.
+    pub fast: bool,
+    /// Emit compact prioritized agent worklist (`--next`).
+    pub next: bool,
+    /// Maximum gaps displayed by `--next`.
+    pub next_limit: usize,
+    /// Enforce `[audit]` gate thresholds.
+    pub gate: bool,
+    /// Skip surface AST + Core-IR mutation testing.
+    pub no_mutations: bool,
+    /// Skip live Z3 `law` proving.
+    pub no_prove: bool,
+    /// Maximum surface mutants per valid spec.
+    pub per_spec_mutants: usize,
+    /// Optional path to write self-contained Lighthouse HTML.
+    pub html_out: Option<&'a Path>,
+    /// Start localhost live HTTP review server.
+    pub serve: bool,
+    /// Localhost TCP port for `--serve`.
+    pub port: u16,
+    /// Emit structured JSON output.
+    pub json_output: bool,
+}
+
+fn parse_legs_csv(csv: &str) -> Result<Vec<CompareLeg>, CliError> {
+    let mut out = Vec::new();
+    for raw in csv.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let leg = CompareLeg::parse_name(trimmed).map_err(CliError::InvalidArgument)?;
+        if !out.contains(&leg) {
+            out.push(leg);
+        }
+    }
+    if out.is_empty() {
+        out.push(CompareLeg::CoreEval);
+    }
+    Ok(out)
+}
+
+fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, CliError> {
+    let resolved = resolve_hillclimb_manifest(target);
+    let target = resolved.as_path();
+    if is_kayo_flow_manifest(target) {
+        let (manifest, _) =
+            prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
+        let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
+        let mut out = Vec::with_capacity(manifest.program.len());
+        for p in &manifest.program {
+            let abs = base_dir.join(&p.file);
+            let src = std::fs::read_to_string(&abs).unwrap_or_default();
+            out.push((p.id.clone(), abs, src));
+        }
+        Ok(out)
+    } else {
+        load_kayo_cases(target).map_err(|e| CliError::Lang(Box::new(e)))
+    }
+}
+
+/// Execute `kayo dsl audit`.
+///
+/// # Errors
+/// Returns [`CliError`] if manifest loading, audit evaluation, HTML writing, or `--serve` binding fails.
+pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError> {
+    let legs = if p.fast {
+        vec![CompareLeg::CoreEval]
+    } else {
+        parse_legs_csv(p.legs)?
+    };
+    let opts = AuditOptions {
+        legs,
+        run_mutations: !p.no_mutations,
+        mutation_cap: p.per_spec_mutants,
+        run_prove: !p.no_prove,
+        next_limit: p.next_limit,
+        gate: p.gate,
+    };
+
+    let report = run_audit(p.target, &opts).map_err(|e| CliError::Lang(Box::new(e)))?;
+
+    if let Some(html_path) = p.html_out {
+        if let Some(parent) = html_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let html = render_audit_html(&report, false);
+        std::fs::write(html_path, html)?;
+    }
+
+    if p.serve {
+        return serve_audit_http(p.target, &opts, report, p.port);
+    }
+
+    let ok = if p.gate {
+        report.gate_ok
+    } else {
+        report.soundness_ok
+    };
+    let rendered = if p.json_output {
+        serde_json::to_string_pretty(&report)?
+    } else if p.next {
+        render_next_text(&report, p.next_limit)
+    } else {
+        let mut s = render_summary_text(&report);
+        if let Some(hp) = p.html_out {
+            use std::fmt::Write as _;
+            let _ = writeln!(s, "\nWrote Lighthouse HTML report: {}", hp.display());
+        }
+        s
+    };
+    Ok((ok, rendered))
+}
+
+/// Execute `kayo dsl review`.
+///
+/// # Errors
+/// Returns [`CliError`] if the manifest or `REVIEW.toml` ledger cannot be loaded, updated, or written.
+#[expect(clippy::too_many_lines, reason = "handles status, approve, waive, and revoke review subcommands")]
+pub fn run_dsl_review(
+    target: &Path,
+    action: &ReviewAction,
+    json_output: bool,
+) -> Result<(bool, String), CliError> {
+    let resolved = resolve_hillclimb_manifest(target);
+    let target = resolved.as_path();
+    let cases = load_manifest_cases(target)?;
+    let ledger_path = review_ledger_path(target);
+    let mut ledger = load_review_ledger(&ledger_path).map_err(|e| CliError::Lang(Box::new(e)))?;
+    let repo_root = find_git_root(target);
+    let head = git_rev_short("HEAD", repo_root.as_deref());
+    let reviewer = git_user_name(repo_root.as_deref());
+
+    let message = match action {
+        ReviewAction::Status => {
+            let mut approved = 0usize;
+            let mut changed = 0usize;
+            let mut new_cnt = 0usize;
+            let mut waived = 0usize;
+            let mut stale = 0usize;
+            let mut pending_ids = Vec::new();
+            for (id, abs, src) in &cases {
+                let info = reconcile_case(id, abs, src, &ledger, repo_root.as_deref());
+                match info.status {
+                    CaseReviewStatus::Approved => approved += 1,
+                    CaseReviewStatus::Waived => waived += 1,
+                    CaseReviewStatus::Changed => {
+                        changed += 1;
+                        pending_ids.push(format!(
+                            "{id} (changed +{}/-{})",
+                            info.added_lines, info.removed_lines
+                        ));
+                    }
+                    CaseReviewStatus::New => {
+                        new_cnt += 1;
+                        pending_ids.push(format!("{id} (new)"));
+                    }
+                    CaseReviewStatus::StaleWaiver => {
+                        stale += 1;
+                        pending_ids.push(format!("{id} (STALE WAIVER)"));
+                    }
+                }
+            }
+            if json_output {
+                let payload = serde_json::json!({
+                    "ledger": ledger_path.display().to_string(),
+                    "total": cases.len(),
+                    "approved": approved,
+                    "changed": changed,
+                    "new": new_cnt,
+                    "waived": waived,
+                    "stale_waivers": stale,
+                    "pending": pending_ids,
+                });
+                return Ok((stale == 0, serde_json::to_string_pretty(&payload)?));
+            }
+            let mut out = format!(
+                "REVIEW.toml ({}) — total={} | approved={} | changed={} | new={} | waived={} | stale_waivers={}\n",
+                ledger_path.display(),
+                cases.len(),
+                approved,
+                changed,
+                new_cnt,
+                waived,
+                stale
+            );
+            if !pending_ids.is_empty() {
+                use std::fmt::Write as _;
+                out.push_str("Pending review:\n");
+                for p in pending_ids {
+                    let _ = writeln!(out, "  - {p}");
+                }
+            }
+            return Ok((stale == 0, out));
+        }
+        ReviewAction::Approve {
+            ids,
+            all,
+            from_commit,
+            note,
+        } => {
+            if let Some(rev) = from_commit {
+                let n = approve_from_commit(
+                    &mut ledger,
+                    &cases,
+                    rev,
+                    reviewer.as_deref(),
+                    repo_root.as_deref(),
+                );
+                save_review_ledger(&ledger_path, &ledger)
+                    .map_err(|e| CliError::Lang(Box::new(e)))?;
+                format!(
+                    "Bootstrapped {} with {n} case hash(es) from commit `{rev}`",
+                    ledger_path.display()
+                )
+            } else if *all {
+                let n = approve_entries(
+                    &mut ledger,
+                    &cases,
+                    None,
+                    head.as_deref(),
+                    reviewer.as_deref(),
+                    note.as_deref(),
+                );
+                save_review_ledger(&ledger_path, &ledger)
+                    .map_err(|e| CliError::Lang(Box::new(e)))?;
+                format!("Approved all {n} case(s) in {}", ledger_path.display())
+            } else if ids.is_empty() {
+                return Err(CliError::InvalidArgument(
+                    "specify one or more case IDs, `--all`, or `--from-commit <rev>`".to_owned(),
+                ));
+            } else {
+                let n = approve_entries(
+                    &mut ledger,
+                    &cases,
+                    Some(ids),
+                    head.as_deref(),
+                    reviewer.as_deref(),
+                    note.as_deref(),
+                );
+                save_review_ledger(&ledger_path, &ledger)
+                    .map_err(|e| CliError::Lang(Box::new(e)))?;
+                format!("Approved {n} case(s) in {}", ledger_path.display())
+            }
+        }
+        ReviewAction::Waive { id, reason } => {
+            waive_entry(
+                &mut ledger,
+                &cases,
+                id,
+                reason,
+                head.as_deref(),
+                reviewer.as_deref(),
+            )
+            .map_err(|e| CliError::Lang(Box::new(e)))?;
+            save_review_ledger(&ledger_path, &ledger)
+                .map_err(|e| CliError::Lang(Box::new(e)))?;
+            format!("Waived `{id}` in {}", ledger_path.display())
+        }
+        ReviewAction::Revoke { ids } => {
+            let n = revoke_entries(&mut ledger, ids);
+            save_review_ledger(&ledger_path, &ledger)
+                .map_err(|e| CliError::Lang(Box::new(e)))?;
+            format!("Revoked {n} case(s) from {}", ledger_path.display())
+        }
+    };
+
+    if json_output {
+        let payload = serde_json::json!({
+            "ok": true,
+            "ledger": ledger_path.display().to_string(),
+            "message": message,
+        });
+        Ok((true, serde_json::to_string_pretty(&payload)?))
+    } else {
+        Ok((true, format!("{message}\n")))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewApiPayload {
+    action: String,
+    ids: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn serve_audit_http(
+    target: &Path,
+    opts: &AuditOptions,
+    mut report: kayo_dsl::lang::audit::AuditReport,
+    port: u16,
+) -> Result<(bool, String), CliError> {
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr)?;
+    eprintln!(
+        "Kayo Lighthouse Audit Server listening at http://{addr}/\n  target: {}\n  ledger: {}\n  Press Ctrl+C to stop.",
+        report.target, report.review_ledger_path
+    );
+
+    let cases = load_manifest_cases(target)?;
+    let ledger_path = review_ledger_path(target);
+    let repo_root = find_git_root(target);
+
+    for stream_res in listener.incoming() {
+        let Ok(mut stream) = stream_res else {
+            continue;
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let Ok(n) = stream.read(&mut buf) else {
+            continue;
+        };
+        if n == 0 {
+            continue;
+        }
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req.lines().next().unwrap_or("");
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("GET");
+        let path = parts.next().unwrap_or("/");
+
+        if method == "GET" && (path == "/" || path.starts_with("/?")) {
+            let body = render_audit_html(&report, true);
+            write_http(&mut stream, "200 OK", "text/html; charset=utf-8", body.as_bytes());
+        } else if method == "GET" && path == "/api/report" {
+            let body = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned());
+            write_http(&mut stream, "200 OK", "application/json", body.as_bytes());
+        } else if method == "POST" && path == "/api/review" {
+            let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            match serde_json::from_str::<ReviewApiPayload>(body_str) {
+                Ok(payload) => {
+                    let head = git_rev_short("HEAD", repo_root.as_deref());
+                    let reviewer = git_user_name(repo_root.as_deref());
+                    let res = handle_review_api(
+                        &ledger_path,
+                        &cases,
+                        &payload,
+                        head.as_deref(),
+                        reviewer.as_deref(),
+                    );
+                    match res {
+                        Ok(msg) => {
+                            // Refresh review reconciliation in-memory without re-running slow backends
+                            if let Ok(fresh_ledger) = load_review_ledger(&ledger_path) {
+                                refresh_report_reviews(&mut report, &cases, &fresh_ledger, repo_root.as_deref());
+                            }
+                            let _ = opts;
+                            let resp = serde_json::json!({ "ok": true, "message": msg }).to_string();
+                            write_http(&mut stream, "200 OK", "application/json", resp.as_bytes());
+                        }
+                        Err(e) => {
+                            write_http(&mut stream, "400 Bad Request", "text/plain", e.as_bytes());
+                        }
+                    }
+                }
+                Err(e) => {
+                    write_http(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        format!("invalid JSON: {e}").as_bytes(),
+                    );
+                }
+            }
+        } else {
+            write_http(&mut stream, "404 Not Found", "text/plain", b"not found");
+        }
+    }
+    Ok((true, String::new()))
+}
+
+fn handle_review_api(
+    ledger_path: &Path,
+    cases: &[(String, PathBuf, String)],
+    payload: &ReviewApiPayload,
+    head: Option<&str>,
+    reviewer: Option<&str>,
+) -> Result<String, String> {
+    let mut ledger = load_review_ledger(ledger_path).map_err(|e| e.to_string())?;
+    let msg = match payload.action.as_str() {
+        "approve" => {
+            let n = approve_entries(
+                &mut ledger,
+                cases,
+                Some(&payload.ids),
+                head,
+                reviewer,
+                payload.reason.as_deref(),
+            );
+            format!("Approved {n} case(s) in {}", ledger_path.display())
+        }
+        "waive" => {
+            let reason = payload.reason.as_deref().unwrap_or("");
+            for id in &payload.ids {
+                waive_entry(&mut ledger, cases, id, reason, head, reviewer)
+                    .map_err(|e| e.to_string())?;
+            }
+            format!("Waived {} case(s) in {}", payload.ids.len(), ledger_path.display())
+        }
+        "revoke" => {
+            let n = revoke_entries(&mut ledger, &payload.ids);
+            format!("Revoked {n} case(s) in {}", ledger_path.display())
+        }
+        other => return Err(format!("unknown review action `{other}`")),
+    };
+    save_review_ledger(ledger_path, &ledger).map_err(|e| e.to_string())?;
+    Ok(msg)
+}
+
+fn refresh_report_reviews(
+    report: &mut kayo_dsl::lang::audit::AuditReport,
+    cases: &[(String, PathBuf, String)],
+    ledger: &kayo_dsl::lang::audit::review::ReviewLedger,
+    repo_root: Option<&Path>,
+) {
+    for c in &mut report.cases {
+        if let Some((_, abs, src)) = cases.iter().find(|(id, _, _)| id == &c.id) {
+            c.review = reconcile_case(&c.id, abs, src, ledger, repo_root);
+        }
+    }
+    let approved = report
+        .cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::Approved)
+        .count();
+    let waived = report
+        .cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::Waived)
+        .count();
+    let stale = report
+        .cases
+        .iter()
+        .filter(|c| c.review.status == CaseReviewStatus::StaleWaiver)
+        .count();
+    let pending = report
+        .cases
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.review.status,
+                CaseReviewStatus::Changed | CaseReviewStatus::New
+            )
+        })
+        .count();
+    if let Some(rev_axis) = report.axes.iter_mut().find(|a| a.key == "review") {
+        *rev_axis = kayo_dsl::lang::audit::AxisScore::build(
+            "signoff",
+            "review",
+            "Human Sign-Off (REVIEW.toml)",
+            false,
+            approved,
+            stale,
+            waived,
+            pending,
+            "review",
+        );
+    }
+}
+
+fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}

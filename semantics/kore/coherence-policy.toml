@@ -1,0 +1,44 @@
+# KORE-in-K expected-end coherence policy for `kayo kore coherence semantics/kore`.
+# Only true corpus policy lives here; decided naming-only parameters (Q23FIN) are
+# derived automatically from `open-points.toml` and `texts/*/entry.toml`.
+
+# kk:t462-requested-module-absent: required refusal entry when `module_absent = true`.
+module_absent_id = "kk:t462-requested-module-absent"
+
+# kk:t423-unstated-fact-conditional-end (7): required entry on `undetermined` ends.
+undetermined_id = "kk:t423-unstated-fact-conditional-end (7)"
+
+# READINGS_INADMISSIBLE (SCHEMA.md): required ticket iff a block's readings are inadmissible.
+inadmissible_ticket = "unsupported:readings-inadmissible"
+
+# kk:t400-ctor-functional: constructor term value-count open point for counted symbols.
+ctor_functional_id = "kk:t400-ctor-functional"
+
+# kk:t397-functional-attribute-alone: functional attribute open point on counted symbols.
+functional_attr_id = "kk:t397-functional-attribute-alone"
+
+# kk:t493-injective-attribute-alone: injective attribute open point on counted symbols.
+injective_attr_id = "kk:t493-injective-attribute-alone"
+
+# kk:t03-applied-rule-blocks: applied rule blocking open point (automatic single-rule empty-finals release).
+applied_rule_blocks_id = "kk:t03-applied-rule-blocks"
+
+# Entries excluded from automatic naming-only derivation (n1met.ts NOT_NAMING_ONLY):
+# - kk:t90-float-literal-forms: literal-form acceptance changes validity/matching, not just naming.
+# - kk:t207-hook-result-sort: hook signature / result-sort typing changes validity, not just naming.
+naming_only_excluded_entries = [
+  "kk:t90-float-literal-forms",
+  "kk:t207-hook-result-sort",
+]
+
+# Counted-symbol openness exemptions (countopen.ts EXEMPT):
+# Free set variables on the RHS of a rewrite rule govern reachability independently of constructor value counts.
+[exempt_controls]
+c402-setvar-rhs-both-sides = "free set variable on both sides of rewrite rule (countopen EXEMPT)"
+c403-setvar-rhs-only = "free set variable on RHS of rewrite rule (countopen EXEMPT)"
+# ATTR2 (the ATTR2 review's A2R-02): c402's text with an ATTR2 head in a non-declared form, which states nothing, so c402's theory and c402's exemption.
+c12416-attr-form-setvar-sort-dv-payload = "c402's text and theory: free set variable on both sides of rewrite rule (countopen EXEMPT)"
+c12417-attr-form-setvar-sort-dv-sort-parameter = "c402's text and theory: free set variable on both sides of rewrite rule (countopen EXEMPT)"
+c12418-attr-form-setvar-symbol-overload-sort-parameter = "c402's text and theory: free set variable on both sides of rewrite rule (countopen EXEMPT)"
+# HOOKFORM (the specification review's rulings ATTRFORM-2 and ATTR-UNREAD): c402's text with hook{}(inert{}()) on z, which states nothing, so c402's theory and c402's exemption.
+c12821-hook-form-setvar-symbol-hook-payload = "c402's text and theory: free set variable on both sides of rewrite rule (countopen EXEMPT)"

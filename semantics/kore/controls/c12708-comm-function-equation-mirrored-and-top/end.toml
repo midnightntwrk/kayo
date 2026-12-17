@@ -1,0 +1,23 @@
+# The end the native kore.k must give the control c12708-comm-function-equation-mirrored-and-top (lane
+# THEORY3, invariance triage r18 family M1: commute-symmetric-predicates at c10910). Paired with
+# c10910-comm-function-head-no-sibling in FLOW.toml (relation commute, same_kind). Kills MUTATIONS
+# t12-mirrored-value-mark-kept. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "C10910-COMM-FUNCTION-HEAD-NO-SIBLING"
+argument = '''
+The text: c10910-comm-function-head-no-sibling's, with e1's conclusion written
+\equals(\and(one, \top), f(X0, X1)) where c10910 writes \equals(f(X0, X1), \and(one, \top)). \equals is
+symmetric (introduction-to-matching-logic.tex:880-885), so the sentences have the same models. By
+kk:t12-eq-priority-owise [ruling.kore] (2nd bullet) only the second is f's equation axiom; the two
+differ in theory only where f has another equation axiom whose number orders against e1 (its 5th
+bullet, and the corrected ruling on \equals operand order of 2026-12-14). f has no other sentence of
+either form, so the two texts state one theory, and c10910's argument applies word for word: the comm
+law (kk:t406-ctor-algebraic-attribute (5)) makes f(b, a) and f(a, b) one element, e1 states f(a, b) =
+one (kk:t11-eq-applies), \and(one, \top) denotes [one] (kk:t745-propositional-connectives-quantifiers
+(2)), and no rewrite axiom is written (kk:t06-final-configuration). The end is {one} under every
+reading of kk:t13-fn-no-equation, as c10910 argues. Before THEORY3 the mirrored sentence was turned to
+f's equation with the value \and{S}(one) that writtenKind's mark left on the written left side, which
+was not read as one's element, and kore.k answered f(b, a) unevaluated.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

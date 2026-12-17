@@ -1,0 +1,38 @@
+# The end kore.k must give the control c9544-memo-function-applied-twice (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane REALSHAPES); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+A function declared memo{}() applied twice at one argument and once at another: KEVM's #dasmOpCode
+(5dd05ea, ETHEREUM-SIMULATION#331, declared function, functional, memo and total; one of KEVM's four
+memo symbols, all in optimizations.md or evm.md), cut to one argument and two opcodes plus its owise
+fallback, in kompile's form (literal arguments as \in(X0, \dv(..)), the owise premise the negated
+disjunction of its siblings' premises). symbol'Kywd', Source and Location dropped.
+The text: Int by its hook; the constructors STOP, ADD : -> OpCode, INVALID : Int -> OpCode and ops :
+OpCode^3 -> S, with their one-value sentences; dasm : Int -> OpCode declared function, functional,
+memo and total, with its one-value sentence; e0, dasm(X0) = STOP where X0 is in 0; e1, dasm(X0) = ADD
+where X0 is in 1; e2, dasm(X0) = INVALID(W) where X0 is in W and neither e0's nor e1's premise holds,
+carrying owise{}(). No rewrite axiom. The start is ops(dasm(1), dasm(1), dasm(9)), ground.
+The key. kk:t12-eq-priority-owise [ruling.kore] (settled; the form is the key, ruled 2026-11-25) decides the
+equation case: an axiom \implies{R}(P, \equals{S,R}(f(T1, .., Tn), Q)) with no simplification
+attribute is an equation axiom of f and enters the theory whatever its other attributes (2026-12-14). memo is an evaluation strategy: "one function in each model whether or not its results are cached"
+(2026-12-10, DECISIONS.md "Metadata attributes state no fact"). The declaration's memo is
+read by one rule of kore.k, nameAttrsOnly (kore-theory.k), which lists it among the attributes that state
+no sentence; that reader does not bear at this shape (dasm carries function, functional and total), so
+the control's charge is that the two applications at 1 and the one at 9 each take the equation the
+argument selects.
+The values (kk:t10-fn-innermost, kk:t11-eq-applies). At 1, e1 applies, e0 does not (1 is not 0), and
+e2's premise fails (e1's disjunct holds): dasm(1) = ADD, at both places. At 9, e0 and e1 fail and e2
+applies with W = 9: dasm(9) = INVALID(9). ops(ADD, ADD, INVALID(9)) is one element; no rewrite axiom
+stands at S, so it is final (kk:t06-final-configuration). The end: {ops(ADD, ADD, INVALID(9))}.
+What this control tells. That a memo function's repeated application at one argument is one value and
+its owise equation still applies at another. Dropping memo from nameAttrsOnly's list survives the whole
+of FLOW.toml (pre-land review, PRE-RS-04): its two readers are svSym, reached only at texts outside the
+boundary whose documents accept a ticket, and paramEnd's undetermined, which no program of FLOW.toml
+reaches (lane REALSHAPES, measured: replacing that rule's answer by its ticket survives FLOW.toml, and
+c9314-r13det-width-metadata, which writes memo and smt-lemma in paramEnd's very shape, reaches its end by
+another reader). So no control kills the drop, and no row is written.
+'''
+
+[[end]]
+finals = ["Lblops{}(LblADD'Unds'EVM'Unds'BinStackOp{}(), LblADD'Unds'EVM'Unds'BinStackOp{}(), LblINVALID'Unds'EVM'Unds'InvalidOp{}(\\dv{SortInt{}}(\"9\")))"]

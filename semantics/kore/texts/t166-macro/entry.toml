@@ -1,0 +1,66 @@
+id = "t166-macro"
+kind = "text"
+family = "frontend"
+subject = "Productions tagged macro, macro-rec, alias and alias-rec, with one rule each, used in a function equation: what the kompiled text holds of them."
+retro = ["S5"]
+origin = "kcore-spec fixture e2-macro"
+
+[text]
+files = ["t166-macro.k"]
+kompile = "accepts"
+frontend = "as-ruled"
+
+[ruling]
+status = "settled"
+form = "means"
+statement = "The macro rules are applied during compilation, on every term they match: f(X) is (X + 1) + (X + 2) + (X + 3) + (X + 4), each use of m1, m2, a1 and a2 in f's rule replaced by the right side of its macro rule."
+reason = '''
+(1) macro, alias, macro-rec and alias-rec mark a macro production; macro rules are applied statically during compilation on all terms they match (user_manual.md:1265-1271).
+(2) The four rules have m1, m2, a1 and a2 at the top of their left sides, so they are macro rules, and each matches the use of its symbol in f's rule. Applied statically on f's rule, they replace m1(X) by X +Int 1, m2(X) by X +Int 2, a1(X) by X +Int 3 and a2(X) by X +Int 4: f(X) is (X + 1) + (X + 2) + (X + 3) + (X + 4).'''
+
+[ruling.kore]
+statement = '''(1) The four symbols are declared with macro{}() (and alias, alias-rec, macro-rec), functional{}() and injective{}() (kore.txt:2, 4, 8, 10), and f's equation is \equals(f(X0), ((X + 1) + (X + 2) + (X + 3)) + (X + 4)) (kore.txt:89-92): the equation states what the ruling states.
+(2) The written text holds one axiom of each of the four: its functional axiom, for every integer K0 one Int element equal to a1(K0), a2(K0), m1(K0) and m2(K0) (kore.txt:56, 58, 66, 68; the form of introduction-to-matching-logic.tex:960-964). No other axiom names them; the macro rules are not written. So an application of m1, m2, a1 or a2 left in a KORE text, m1(5) among them, is one Int element, and no sentence says which: kk:t14-total-no-equation's shape. The functional axioms state nothing the K text does not: there each application is replaced by the right side of its macro rule, one integer ([ruling] (2)).
+(3) The attribute macro states nothing beyond compilation. K's manual gives it its meaning, that the production's rules are applied statically during compilation (user_manual.md:1265-1271), and an attribute has the meaning a text gives it (kk:t396-ctor-attribute-alone, point (8)); in the written text the compilation is done, and the attribute adds no sentence: none gives m1(5) the value 6. What injective{}() states of the four with no injectivity axiom behind it is the question kk:t396-ctor-attribute-alone leaves open for constructor (its point (4)); nothing in (1)-(3) rests on it.'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:8"
+quote = '''symbol Lblm1{}(SortInt{}) : SortInt{} [functional{}(), injective{}(), macro{}(), symbol'Kywd'{}("m1")]'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:66"
+quote = '''axiom{R} \exists{R} (Val:SortInt{}, \equals{SortInt{}, R} (Val:SortInt{}, Lblm1{}(K0:SortInt{}))) [functional{}()] // functional'''
+
+[[ruling.kore.basis]]
+source = "matching-logic"
+locator = "haskell-backend/docs/introduction-to-matching-logic.tex:960-964 (K 7.1.337)"
+quote = '''For example, if $f$ is a unary symbol, then the pattern equation ``$\forall x\,.\,\exists y\,.\,f(x) = y$'' (the convention for free variables allows us to drop the universal quantifier) states that in any model $M$, the set $f_M(a)$ contains precisely one element for any $a\in M$; i.e. $f$ is a total function.'''
+
+[[ruling.kore.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1265-1271 (K 7.1.337)"
+quote = "Macro rules are applied statically during compilation on all terms that they match, and statically before program execution on the initial configuration."
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:92"
+quote = '''       Lbl'UndsPlus'Int'Unds'{}(Lbl'UndsPlus'Int'Unds'{}(Lbl'UndsPlus'Int'Unds'{}(Lbl'UndsPlus'Int'Unds'{}(VarX:SortInt{},\dv{SortInt{}}("1")),Lbl'UndsPlus'Int'Unds'{}(VarX:SortInt{},\dv{SortInt{}}("2"))),Lbl'UndsPlus'Int'Unds'{}(VarX:SortInt{},\dv{SortInt{}}("3"))),Lbl'UndsPlus'Int'Unds'{}(VarX:SortInt{},\dv{SortInt{}}("4"))),'''
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1265-1271 (K 7.1.337)"
+quote = "A production can be tagged with the `macro`, `alias`, `macro-rec`, or `alias-rec` attributes. In all cases, what this signifies is that this is a macro production. Macro rules are rules where the top symbol of the left-hand-side are macro labels. Macro rules are applied statically during compilation on all terms that they match, and statically before program execution on the initial configuration. Currently, macro rules are required to not have side conditions, although they can contain sort checks."
+
+[[ruling.kore.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:223-228 (K 7.1.337)"
+quote = "Attributes are hints to the backend, often collected by the frontend. Some attributes express syntactic information, while others express semantic information. All semantic information contained in attributes should correspond to axioms declared explicitly. The hints indicate when the backend may use faster algorithms, more efficent data structures, and so on. The meaning of particular attributes is implementation-defined."
+
+[[observe]]
+file = "kore.txt"
+absent = "Lblm1{}(Var"
+
+[rules]
+attribute = ["macro", "macro-rec", "alias'Kywd'", "alias-rec"]

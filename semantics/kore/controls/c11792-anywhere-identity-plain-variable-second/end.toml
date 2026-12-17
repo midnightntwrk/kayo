@@ -1,0 +1,66 @@
+# The end the native kore.k must give the control c11792-anywhere-identity-plain-variable-second (lane
+# EQORD round 2, ledger (37): section 3's identitySide read an anywhere identity's premise only as
+# \in(X, C), the variable first, and the anywhere premise form, anyConjuncts, only as \in(X, T)):
+# c11789-anywhere-identity-plain-variable-first's text, copied whole, with the anywhere equation's
+# premise written \in(e, X0) for \in(X0, e), nothing else changed. The argument below from "The text."
+# on is c11789's. No kore-k.toml: the gate reads this file. Its twin is c11789 (FLOW.toml, relation
+# reorder, same_kind). Killer of MUTATIONS identity-premise-written-order.
+module = "ANYWHERE-EXTRA"
+argument = '''
+EQORD round 2. This text differs from c11789's in one operand order: the anywhere equation's premise
+is \in{S, R}(e, X0) where c11789 writes \in{S, R}(X0, e). \in{S1, S2}(P, Q) denotes the carrier of S2
+where [P] and [Q] share an element and the empty set elsewhere, \ceil{S1, S2}(\and{S1}(P, Q))
+(kk:t746-definedness-equality-membership [ruling] (1)), and \and is commutative, so the two premises
+denote one set at every valuation of X0, and the two sentences hold in the same models; the
+conclusion \equals(k(X0), k(e)) and the attribute anywhere{}() are as written in both. A premise is
+no equation axiom's conclusion of kk:t12's form, where alone the ruling of 2026-12-14 (corrected the
+same day) makes operand order positional; elsewhere it is a same-theory relation. Every other
+sentence is c11789's, so the texts have the same models, and c11789's argument, which reads of this
+premise only that it holds exactly where X0 is e's element, gives this text the same open points and
+the same default end. Before EQORD round 2 kore.k answered unsupported:eq-off-form here (79,543 polls at main
+cf9b0f35): the premise was off the anywhere premise form (anyConjuncts), so the equation was unread;
+with that form read in either order and identitySide still reading \in(X, C) alone, the answer is
+a ticket (155,336 polls, measured on the lane's tree before rule
+[identity-premise-variable-second]), where c11789's is the finals g(k(a), k(b)).
+c11789's argument follows.
+The text. Sorts S and T; a, b and e at () : S, each with constructor{}(), functional{}() and
+injective{}(); k at (S) : S with anywhere{}(), functional{}() and injective{}(), no function{}() and
+no constructor{}(), as kompile declares an anywhere production; g at (S, S) : T and done at () : T,
+each with constructor{}(), functional{}() and injective{}(). The one-value axioms of a, b, e, every
+k-term, every g-term and done; the no-confusion axioms of a, b and e pairwise, of g with itself and of
+done with every g-term; the no-junk sentences of S (a, b, e and the k-terms) and of T (done and the
+g-terms); the rewrite axiom g(X, X) => done; and one anywhere equation, carrying anywhere{}():
+\implies{R}(\in{S, R}(X0, e), \equals{S, R}(k(X0), k(e))). The start is g(k(a), k(b)).
+The anywhere equation. \in(X0, e) holds exactly where X0's element is e's (e is one element;
+kk:t746-definedness-equality-membership [ruling] (1)), and there k(X0) and k(e) denote one set; so the
+sentence states k(e) = k(e), which every interpretation satisfies: it relates no two different terms.
+The readings. kk:t818-kore-anywhere-apart's decided congruence-apart (row kore-anywhere-apart): k
+carries neither function{}() nor constructor{}() and heads the left side of an equation carrying the
+axiom attribute anywhere{}(), so each two ground terms built from k and S's constructors are one
+element where the congruence the anywhere equations generate relates them and share no element where
+it does not. That congruence relates each term to itself alone, so k(a) and k(b) share no element.
+kk:t493-injective-attribute-alone: under its decided injectivity-unless-equated, k heads both sides of
+its anywhere equation (rule 5's pattern (b)), so the attribute states nothing of k; under
+injectivity-axiom it states k's no confusion with itself, and k(a), k(b) are apart since a and b are
+(introduction-to-matching-logic.tex:1017-1027). Either way, under congruence-apart k(a) and k(b) are
+apart in every model. Models exist: S the ground terms of a, b, e and k, each its own element (the
+congruence is the identity), T done and the g-terms over S, g(x, x) stepping to done.
+The step. g(k(a), k(b)) is one element (g's, k's, a's and b's one-value axioms). The one rewrite axiom's
+left side g(X, X) meets it only at a valuation where X is k(a)'s element and k(b)'s, and the two are
+apart, so it does not apply (kk:t02-step-successors [ruling.kore] (1), (2)); no other rewrite axiom
+exists, so the start is final (kk:t06-final-configuration). The default end is the finals
+g(k(a), k(b)).
+The strict end. Under t818's written-only the apartness of k(a) and k(b) is unstated, and under
+t493's attribute-only, unique-output and injectivity-unless-equated the attribute adds none: the model
+with every k-term one element w (k constant at w) satisfies every written sentence, and there
+g(k(a), k(b)) is g(w, w), which steps to done, final. So the strict end is open on t818 and t493
+jointly; under injectivity-axiom k(a) and k(b) are apart whatever t818's reading, and the end is the
+default's.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['Lblg{}(Lblk{}(Lbla{}()), Lblk{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart", injective-attribute-meaning = "injectivity-unless-equated" }

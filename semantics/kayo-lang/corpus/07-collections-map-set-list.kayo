@@ -1,0 +1,14 @@
+// 07: Built-in `Map`, `Set`, and `List` collections including general `List::fold` and `.last`.
+fn demo_collections() -> (Option<U64>, (Bool, U64)) {
+    let m0 = Map::empty();
+    let m1 = Map::insert(m0, 1, 99);
+    let s0 = Set::empty();
+    let s1 = Set::insert(s0, 42);
+    let xs = List::push([10, 20], 30) ++ [40];
+    let total = List::fold(xs, 0, |acc, n| acc + n);
+    (Map::get(m1, 1), (Set::contains(s1, 42), total + xs.last))
+}
+
+test collections_map_set_list {
+    demo_collections()
+}

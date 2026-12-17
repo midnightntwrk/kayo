@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12304-apart-operand-written-twice (lane THEORY,
+# owed-miss ledger (33), review r17 blind1-step5b's note N2, its probe g2-apart-three, copied whole):
+# c10890-set-constants-split-beside-nojunk's text with its apart axiom written
+# \not(\and(st(X0), done, done)). Read under the ruling NORMREAD-IDEM (2026-12-15). kayo's boundary
+# reads that axiom as UnreadAxiom (kayo item 44), so the text is Unjudged.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text. c10890-set-constants-split-beside-nojunk's text, sentence for sentence, with one change: its
+apart axiom \not(\and(st(X0), done)) is written \not{T}(\and{T}(st(X0), done(), done())), done twice.
+The sentence. \and{T}(P1, .., Pn) denotes [P1] ∩ .. ∩ [Pn] at every n and every valuation
+(kk:t745-propositional-connectives-quantifiers (2), (3)(a)), and [done] ∩ [done] = [done], so the
+written \and denotes [st(X0)] ∩ [done] at each valuation, the set c10890's \and(st(X0), done) denotes,
+and the two \not's denote the same set at each valuation. An axiom holds where its pattern denotes the
+whole carrier at every valuation (tex:767-768), so the two axioms hold in the same models, and the
+text has c10890's models.
+The end is then c10890's, argued there: KItem's carrier is {e}; Set's elements are {} and {e}; s1 and
+s2 are each one of them, independently; st is one way, so st(s2) meets st(s1) exactly where s2 = s1;
+the models M1 (s1 = s2 = {e}) and M2 (s1 = {}, s2 = {e}) both satisfy every sentence, and the start
+steps to done in M1 and is final in M2 (kk:t02-step-successors, kk:t06-final-configuration). The end
+is the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3, W1 and
+W2): done under the predicate that st(s1) and the start meet, and st(s2) cut by st(s1).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lbls1{}()), Lblst{}(Lbls2{}()))))''',
+  '''\and{SortT{}}(Lblst{}(Lbls2{}()), \not{SortT{}}(Lblst{}(Lbls1{}())))''',
+]

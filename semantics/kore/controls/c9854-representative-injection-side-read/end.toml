@@ -1,0 +1,31 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on c5183,
+# REP6: ctorEqSide is widened to a side headed by an injection whose argument is constructor-only,
+# consistent with ruling (ii)). The measure of MUTATIONS representative-injection-side-unread (its
+# mutant answers a ticket here, which kills no unjudged program; the killer is owed); c9855 is this
+# text with the \equals's operands commuted (FLOW.toml, relation commute, same_kind). Written by hand;
+# kayo judges this end.toml directly (no kore-k.toml).
+module = "REP-INJ-SIDE"
+argument = '''
+The text. Sorts B and T; the one symbol inj of the prelude's shape carrying sortInjection{}(); at B the
+constant b carrying constructor{}() and functional{}(); at T the constant k carrying anywhere{}() and
+functional{}(); the subsort sentence of B < T written with inj, with the attribute subsort{B, T}();
+the one equation \equals(k(), inj{B,T}(b())), with no attribute; no rewrite axiom. The start is k().
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: B = T = {0}, b and k both 0, inj the identity. k
+carries anywhere{}(), one of the attributes kk:t401-inj-ctor-distinct (4)'s scope test excludes, so
+t401's convention sets no k-term apart from inj{B,T}'s elements; no other convention speaks of k. k is
+functional, so k() denotes one element (kk:t397-functional-attribute-alone), and the equation makes
+k() and inj{B,T}(b()) one set (introduction-to-matching-logic.tex:880-885). So the final is
+inj{B,T}(b())'s element in every model.
+Its spelling. The two sides are ground, and by the canonical representative (2026-12-14): (1)
+inj{B,T}(b()) is built only from constructors, an injection counting as a constructor where its
+argument is built only from them (the ruling (ii)), and k() is not (k carries no constructor{}());
+so inj{B,T}(b()) is the representative, and the sentence is held as k's equation whose value is
+inj{B,T}(b()), whichever operand is written first. The end is {inj{B,T}(b())}. Unread, as before the
+widening (ctorEqSide admitted no side headed by an injection), the equation leaves k() with no read
+sentence and kore.k answers the ticket unsupported:eq-off-form, which claims nothing: the widened read is what
+decides the value.
+'''
+
+[[end]]
+finals = ['inj{SortB{}, SortT{}}(Lblb{}())']

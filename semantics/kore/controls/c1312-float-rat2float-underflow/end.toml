@@ -1,0 +1,66 @@
+# The end the native kore.k must give the control c1312-float-rat2float-underflow (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1312-FLOAT-RAT2FLOAT-UNDERFLOW"
+argument = '''
+The text, as c1569-float-rat2float-host-unevaluated's: sorts F and N declared with
+hook{}("FLOAT.Float") and hook{}("INT.Int"); r2f at (N, N, N, N) : F declared with
+hook{}("FLOAT.rat2float"), function and not total, as K's text declares #Rat2Float (rat.md:226);
+constructors go and c of two arguments, K-shaped; and the one rewrite axiom
+go => c(r2f(-1, 2^151, 24, 8), r2f(1, 2^150, 24, 8)), the integers written in full as \dv's of N. No
+name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. Rat2Float's equations give the hook its value at the numerator and positive denominator of
+the rational in RAT's canonical form (rat.md:227-228), -1 / 2^151 and 1 / 2^150 being in that form, and
+24, 8 binary32's fields. The hook gives what K's text states of Rat2Float (kk:t537-rat2float-nearest,
+(4), 2026-11-30, stated under both readings of its one open point, above-range, which no
+argument here reaches): below the least normal float the rational rounds to nearest, ties to
+even, among the subnormal floats and the zero of its sign. binary32's least subnormal float is 2^-149,
+its significand 1, odd. -2^-151 is a quarter of it from -0.0f and three quarters from -2^-149, so its
+value is -0.0f, the zero of its sign (t537's reason, above). 2^-150 is halfway between 0.0f
+(significand 0, even) and 2^-149 (odd), so its value is 0.0f (t537's reason, above).
+c is a constructor, go's rule has no requires and c-terms are no left side, so its one successor is
+final (kk:t06-final-configuration). The end is {c(-0.0p24x8, 0.0p24x8)}, the same under
+every reading of the points the run meets but the count below.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}() (K-shaped). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's one-value axiom, which the K-shaped text writes, is stated (t400
+[ruling.kore] (1), (4)); under kk:t397-functional-attribute-alone's functional-axiom, the registry's
+decided default (functional-attribute-meaning), the attribute states one value at every argument. Under
+either the argument above holds, and its end is the [default_end] below. Under at-least-one and
+stated-laws-only together, c's one-value axiom keeps its at-least part alone and no other sentence bounds
+the c-term: it may denote two elements v1 and v2, and go's step, which the rule writes into that c-term,
+reaches v1 alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart; the
+t400 parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. c also carries
+injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)):
+t493's unique-output states the functional pattern for c (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most part of c stands under t397's functional-axiom, t400's one-value, or t493's unique-output
+(the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded
+here). The count is asked at the
+end, where the c-term is final (C1); r2f's values are t537's, stated under both its readings, and need
+none.
+What kore.k answers. krust's backend, kore.k's host, evaluates FLOAT.rat2float since RAT2FLOAT
+(main 232fd3663b), and since FLOATSUP5 kore.k's rule for the hook applies it inside the range (fR2f,
+rule t827-rat2float-nonzero-denominator): both rationals are nonzero and below the threshold, and the
+control reaches its end (FLOATSUP5's head kdfloatsup5 4bda4c573e, desktop kcompile and krun with
+krust at main f9e2574b24, answer.ts --expect: equal), so it has no waiver. It tells the zero's sign
+and the tie at the least subnormal from a flush to the least subnormal.
+The spelling of the end (2026-12-11, DEEPREVIEW Q10 (a), K090 C003-01). Ends compare by
+meaning: T3's done clause asks that the finals denote the final elements in every model. The end
+writes the zero it reaches with a zero literal, whose datum is kk:t290-float-literal-neg-zero's point:
+under t290's rest that literal may denote the other zero of its format, so t290 parts the strict end,
+and its decided written-sign (float-zero-literal-sign) is in the defaults below, as at
+native/controls/c1562-float-max-min-zero and c509-floatslice-zero-difference-stated.
+'''
+
+[[end]]
+open = ["kk:t290-float-literal-neg-zero"]
+
+[default_end]
+defaults = { float-zero-literal-sign = "written-sign" }
+finals = ['Lblc{}(\dv{SortF{}}("-0.0p24x8"), \dv{SortF{}}("0.0p24x8"))']

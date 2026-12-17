@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10870-lhs-function-constant-pigeonhole (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS; OWEDDIAG-4's probe f1, owed-miss ledger (11)): a function
+# constant in a rewrite axiom's left side, matched by its facts.
+module = "C10870-LHS-FUNCTION-CONSTANT-PIGEONHOLE"
+argument = '''
+The text: sorts S and T; constants a, b and e of S, each declared with function{}() alone, with no
+equation, and each stated by a written sentence to denote one element; the apart sentences
+\not(\and(a, b)) and \not(\and(a, e)); the sentence \forall X, Y, Z:S. \or(X = Y, Y = Z, X = Z); T's
+constructors st over S and done, with their one-value, injectivity, apartness and no-junk sentences;
+and the rewrite axiom st(b) => done, whose left side applies the function constant b. The start is
+st(e).
+The values. No equation gives a, b or e a value (kk:t13-fn-no-equation, decided default rest: each
+interpretation gives each its own value), and the written one-value sentences make each exactly one
+element. S has at most two elements (the \forall sentence), and a's element is neither b's nor e's
+(written), so e's element is b's in every model: the pigeonhole, as at c10751. The text has a model:
+S = {0, 1}, a = 0, b = e = 1, T the st-terms over {0, 1} and done.
+The step. kk:t02-step-successors [ruling.kore] (1)-(3) read the rewrite axiom by its left side as
+written, a pattern, and no shape of it: st(b) denotes, in each model, st's value at b's element (k-rust-
+the ruling FNLHS: a ground application of a hookless function symbol in a left side is read as the
+term its value is). st(e) is that element in every model, so the axiom applies and the one successor
+is done; done is apart from every st-term (written), so no left side meets it and it is final
+(kk:t06-final-configuration). The end is {done} in every model. No open point bears.
+How kore.k reads it: b has no equation, equality or unread sentence and its one-value fact is written,
+so rule [t02-lhs-function-read] keeps st(b) as written and the matcher meets b against e as two
+unnamed values, which the forced equalities' closure makes one. What this control kills:
+t02-lhs-function-unread (the gate's ticket unsupported:fn-lhs kept, as before FNLHS), a ticket at an
+Inside text whose end is this value.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

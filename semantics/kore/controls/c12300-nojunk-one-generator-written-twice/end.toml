@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c12300-nojunk-one-generator-written-twice (lane
+# THEORY, ledger (32), review r17 blind1-step5b's note N1, its probe fe6-fn-dup): D's no-junk
+# sentence lists its one generator c twice. It kills MUTATIONS normread-idem-copies-kept (the
+# ruling NORMREAD-IDEM, 2026-12-15: the read form writes the copy once).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text. D has the constructor c and the function constant e (function{}(), functional{}(),
+total{}(), no equation), each with its written one-value sentence \exists Val. Val = c() and
+\exists Val. Val = e(). T has the constructors t(D) and u, each with its written one-value sentence;
+t is written one way (\implies(\and(t(X0), t(Y0)), t(\and(X0, Y0)))) and t and u are written apart.
+D's no-junk sentence is \or{D}(c(), c(), \bottom{D}()) and T's is \or{T}(\exists X0. t(X0), u(),
+\bottom{T}()). The one rewrite axiom is t(c) => u; the start is t(e).
+D. \or{D}(P1, .., Pn) denotes the union of its operands' sets at every number of operands
+(kk:t745-propositional-connectives-quantifiers (2), (3)(a)), so D's no-junk sentence denotes
+[c] ∪ [c] ∪ ∅ = [c], and an axiom holds where its pattern denotes the whole carrier (tex:767-768):
+in every model [c] is all of D. c's written one-value sentence makes [c] exactly one element
+(kk:t746-definedness-equality-membership: \exists Val. Val = c() holds where c denotes one element),
+so D has exactly one element. e's written one-value sentence makes [e] one element of D, so [e] = [c]
+in every model. No default is read: each one-value fact is a written sentence, which holds under
+every reading of kk:t400-ctor-functional.
+The run (kk:t01-rule-applies, kk:t02-step-successors). t is applied to one element, so [t(e)] =
+[t(c)], one element (t's written one-value sentence). The left side t(c) denotes that element, so
+the axiom applies and its one successor is u, one element. u is written apart from every t-term, so
+u is not in [t(c)], no rule applies at u, and u is final (kk:t06-final-configuration). t(e) itself is
+not final: the axiom applies there in every model.
+The end is {u} in every model. The text has a model: D = {0}, T = {t0, u0}, c = e = 0, t(0) = t0,
+u = u0, the rewrite relation t0 -> u0.
+'''
+
+[[end]]
+finals = ['Lblu{}()']

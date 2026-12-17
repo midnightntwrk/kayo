@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12827-hook-keyword-fn-in-lhs-twin (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM; the text is the HOOKFORM review's probe l6, copied whole); it
+# has no catalogue entry.
+module = "L6"
+argument = '''
+The text: a sort S, N declared by a hooked-sort sentence with hook{}("INT.Int"), constructors r(N) : S
+and d : S with their one-value sentences and their apartness written, f(N) : N declared by a symbol
+sentence with function{}(), functional{}() and total{}() and its one-value sentence written, no
+equation of f, and one rewrite axiom r(f(1)) => d. The start is r(f(1)).
+f(1) is one element (the written sentence), some integer v no sentence names; the start is r(v), one
+element. The rule's left side is the same ground pattern, r(f(1)), so it denotes the same element
+r(v) in every model: the start meets it, whatever v is, and steps to d (kk:t02-step-successors). d is
+apart from every r-term (the written \not), so no left side holds it, and it is final
+(kk:t06-final-configuration). The end is [d] in every model, f's value never read.
+'''
+
+[[end]]
+finals = ['Lbld{}()']

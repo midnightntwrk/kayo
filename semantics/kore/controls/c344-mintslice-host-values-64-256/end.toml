@@ -1,0 +1,57 @@
+# The end the native kore.k must give the control c344-mintslice-host-values-64-256 (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C344-MINTSLICE-HOST-VALUES-64-256"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The added one-value axioms are of the total MINT operations at elements (KSHAPE2).
+The text: a sort M{W} declared with hook{}("MINT.MInt"), sorts SixtyFour and TwoFiftySix with no
+attribute, a sort N declared with hook{}("INT.Int") and a sort B with hook{}("BOOL.Bool"); at the
+instance M{TwoFiftySix}, and (MINT.and) at (M{TwoFiftySix}, M{TwoFiftySix}) : M{TwoFiftySix}, bw
+(MINT.bitwidth) and svb (MINT.svalue) at (M{TwoFiftySix}) : N; at the instance M{SixtyFour}, uv
+(MINT.uvalue) and sv (MINT.svalue) at (M{SixtyFour}) : N, slt (MINT.slt) at (M{SixtyFour},
+M{SixtyFour}) : B, udiv (MINT.udiv) at (M{SixtyFour}, M{SixtyFour}) : M{SixtyFour}; constants go and
+c of eight arguments; the one-value axioms of go and of every c-term; the apart axiom
+\not(\and(go, c(..))); and the one rewrite axiom of go. No name is read (kk:t405-hook-attribute
+[ruling.kore] (1)).
+The signatures. K's text states each MINT hook at every width its declaration's parameter ranges
+over (kk:t454-sort-parametric-hook-signature, settled), and a declaration passes
+kk:t405-hook-attribute [ruling.kore] (2)'s test where its sorts are an instance of the library's
+(domains.md:2906, 2923-2924, 3007, 3017, 3032): each declaration here writes one instance in every
+MInt place and a sort of the hook's domain elsewhere, so all seven pass. Each instance holds
+literals of one width only, so its sort argument writes that width, SixtyFour 64 and TwoFiftySix
+256: a literal marks its sort's width (t454 (6), t427 (4)). Nothing is read from the names, and no
+case t427 (4) leaves unruled is met (a sort no literal marks, marks read as another width than the
+literal's, literals of two suffixes at one sort).
+The literals (kk:t427-mint-literal-width (2), (3)): an Int literal, p or P, the width's digits.
+12p256, 10p256, 0p64, 200p64, 7p64 and +300p64 have 0 <= v < 2^(N-1): the machine integer of that
+value under both readings (t427 (2)); 007P256 is 7 at width 256. -1p64, 18446744073709551615p64 (2^64
+- 1) and the p256 literal of 2^256 - 1 each have -2^(N-1) <= v < 2^N, half-range literals, which
+t427 (9) leaves to another entry and which are not t427's out-of-range point (its (5), v < -2^(N-1)
+or v >= 2^N). kk:t810-mint-carrier (settled, d2fe22cba4) names each, under every reading of t427:
+the machine integer whose signed or unsigned reading is v, the 64 one-bits for the first two, the
+256 one-bits for the third (DEEPREVIEW K105, C013a-03; N1WIT, 2026-12-11).
+The values, each from its operation's sentence (domains.md:2903-2915, 2975-2997, 3024-3041):
+- 12p256 &MInt 10p256: the bitwise and, 8 at width 256;
+- MInt2Unsigned(-1p64): the unsigned reading of the 64 one-bits, 18446744073709551615;
+- MInt2Signed(18446744073709551615p64): their signed reading in 2's complement, -1;
+- bitwidthMInt(007P256): 256;
+- MInt2Signed of the 256 one-bits: -1 (its top bit set, the signed reading is v - 2^256);
+- -1p64 <sMInt 0p64: -1 < 0, true;
+- 200p64 /uMInt 7p64: 28 at width 64 (a divisor not 0, kk:t441-mint-division-by-zero not met);
+- +300p64 as a value: 300 at width 64 (in range, unlike +300p8 in c340).
+Each value is written in its one spelling: an MInt as "<unsigned>p<width>", an Int as its numeral,
+a Bool as true or false.
+The step. go is go's left side, and the result c(..) denotes one element by c's one-value axiom, so
+go steps to it and to no other (kk:t02-step-successors [ruling.kore] (2) and (3)); no c-term is go's
+element by the apart axiom, so it is final (kk:t06-final-configuration). No literal of the text is
+at t427's point, so the end rests on no reading of it.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+The strict block stated `defaults` beside its finals, the earlier shape (README.md, "A control's default-mode end"); STRICTSWEEP moved them to [default_end], with t427 in the open set. N1WIT (2026-12-11, DEEPREVIEW K105) takes t427 and mint-literal-out-of-range out again: the literals the strict block's defaults rested on are half-range, which kk:t810-mint-carrier names under every reading of t427 (above); the old defaults rested on the registry row's reason ("That also settles the half-range literals"), which predates t810.
+'''
+
+[[end]]
+finals =['''Lblc{}(\dv{SortM{SortTwoFiftySix{}}}("8p256"), \dv{SortN{}}("18446744073709551615"), \dv{SortN{}}("-1"), \dv{SortN{}}("256"), \dv{SortN{}}("-1"), \dv{SortB{}}("true"), \dv{SortM{SortSixtyFour{}}}("28p64"), \dv{SortM{SortSixtyFour{}}}("300p64"))''']

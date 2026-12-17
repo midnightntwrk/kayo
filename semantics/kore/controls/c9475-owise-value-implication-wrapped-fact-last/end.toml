@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c9475-owise-value-implication-wrapped-fact-last (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "M"
+argument = '''
+native/controls/c9474-owise-value-implication-wrapped-fact-first's text with its last two sentences swapped: e2, the
+equation axiom f(X) = b with owise{}(), is written before p, the same implication under a conjunction of one operand.
+The order of a theory's sentences states nothing, and c9474's argument gives the end unchanged
+(kk:t12-eq-priority-owise [ruling.kore]): no model, nomodel("kk:t836-written-facts-no-denotation"), as c9474's.
+The ids (lane EVALCOST, review r19 blind round 3 EVAL-J-1, 2026-12-15). No written sentence makes a and b
+apart: the apartness the no model uses is kk:t396-ctor-attribute-alone's, and every reading of t396 states it
+(its (4): a and b carry constructor{}(); under constructors-unless-equated the facts are withheld only at a symbol
+heading the left side of a no-claim equation, and f heads e1, p and e2; under stated-laws-only the sentences pair
+f, which carries no constructor{}(), with a and with b, so they speak of no pair of constructors; under
+no-confusion and constructors-for-sort a is apart from b whatever sentences stand). t836's naming line names
+beside it an entry whose convention supplies the apartness the no model uses, as t396 (its no confusion), in the
+end where every reading states that fact (KCore with the reviewer, 2026-12-05); every route to the end needs it
+(KCore's RANK rule, c5300's argument). So the end is nomodel{t396, t836}, the strict end and the default end
+alike; it named t836 alone before.
+'''
+
+[[end]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

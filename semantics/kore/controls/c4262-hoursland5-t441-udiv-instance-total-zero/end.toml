@@ -1,0 +1,78 @@
+# The end the native kore.k must give the control c4262-hoursland5-t441-udiv-instance-total-zero
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect writes
+# kore-k.toml beside it from this file.
+module = "C4262-HOURSLAND5-T441-UDIV-INSTANCE-TOTAL-ZERO"
+argument = '''
+The text: udiv{W} is hooked MINT.udiv at (M{W}, M{W}) : M{W}, declared at one sort parameter W with
+function{}() and total{}(), and no axiom states that udiv has a value, at any instance or as a schema.
+The rewrite axioms are go => c(udiv{SixtyFour}(7p64, 0p64)) and c(X) => d. The run starts at go.
+The instance. A declaration with sort parameters is one operation for each assignment of sorts to its
+parameters, and its instance at sorts Ss is the symbol a declaration without sort parameters at those
+sorts is (kk:t454-sort-parametric-hook-signature (1)). So udiv{SixtyFour} is hooked MINT.udiv at
+(M{SixtyFour}, M{SixtyFour}) : M{SixtyFour}, and its attributes are the declaration's, that is, every
+member's of the family.
+The value of udiv{SixtyFour}(7p64, 0p64). The divisor is zero: kk:t441-mint-division-by-zero's point,
+where K's text states no value and no absence of one (its (3)-(5)); its readings choose between them
+(no-value, some-value, rest, modulus-dividend). This text's declaration writes total{}() beside
+function{}(): the symbol has exactly one value at every argument (kk:t465-total-with-function,
+settled; function{}() the upper bound, total{}() the lower), read through kk:t405-hook-attribute
+[ruling.kore] (1)'s bridge, keyed on the attribute strings and the signature, hooked or not (the
+existence basis (e), 2026-12-02 05:00), at every instance of the family.
+The readings. t441's readings are flat: none carries a scope clause over a total declaration ("None of
+the four is total", t441 (2), describes K's library, not a limit on the reading; REACH, KCore's reading
+checked by the reviewer against t441, kk:t447-replaceat-memset-negative-start, kk:t296-total-silent-hook,
+c4111, c4247 and this control, 2026-12-05). Under no-value the application is the empty set
+(kk:t405-hook-attribute [ruling] (B)) and t465 makes it exactly one element of M{SixtyFour}; no subset
+of the carrier is both (introduction-to-matching-logic.tex:704-713, 960-964), so the text has no model,
+which t465's reason (5) states: a fact giving its symbol no value at some argument leaves the text no
+model. Under some-value, rest and modulus-dividend the application is one element v that no sentence
+names (rest's "none" is excluded by t465, modulus-dividend's quotient is as rest leaves it), and the
+end is the one below. So t441 parts the end. kk:t296-total-silent-hook does not keep the value: its (5)
+limits t296 to points where no prose states a value, and its (4) rejects t296's own reading entry-wide;
+it is no yield of t441's decided reading.
+The steps where the application has a value. go's one successor is c(v); c(X) => d gives c(v) the
+successor d, final (no left side holds d): the finals are {d}. go's right side then has a value, so
+kk:t03-applied-rule-blocks does not part the end, and d does not hold the application, so no condition
+stands beside it.
+The counts of go, c and d are c4261-hoursland3-t465-mint2bytes-instance-total's: kk:t400-ctor-functional's
+test selects them, and they carry functional{}() and injective{}() without function{}(), so the end
+parts only where t400's at-least-one, kk:t397-functional-attribute-alone's stated-laws-only and a
+reading of kk:t493-injective-attribute-alone other than unique-output (the functional pattern, its
+(6), whose at-most half is d's at-most part; d is in its scope by its (9)) are all taken (a t423 (7)
+pair: d two elements, finals {d1} against {d1, d2}; the ruling on t400 with t397, 2026-12-02
+07:15; c126's test). So the strict end is open on {t397, t400, t493}: the at-most part of d stands
+under t397's functional-axiom, t400's one-value, or t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). With t441 (above), the strict end is open on {t397, t400, t441, t493}; t468
+and t03 are not open.
+The default end. The registry decides mint-division-by-zero = no-value (t441's [default]); under it the
+text has no model, whatever t397, t400 and t493 give, since no model has an end to count. The entry
+named is the one that supplies the one value, t465 (its reason (5)), by role as HOOKNV names a stated
+no value at a total function (native/controls/c5340-hooknv-t465-total-get-past-end):
+kk:t836-written-facts-no-denotation's clause (c) leaves a no value beside the one value function{}()
+beside total{}() states to t465 (t836 reason (6), "Narrowed (the hook form)"). t441's reading is
+recorded among the defaults, not named. The [default_end] is nomodel(kk:t465-total-with-function).
+kore.k reads it at rule t441-mint-div-zero-no-value (hNoValueDecided) and, through mintParamAt, rule
+t465-decided-no-value-total-no-model.
+What this control tells. reach-decided-no-value-total-yields-taken, the decided no value yielding to
+t465's one value (HOURSLAND5's reading, which REACH reverses): the application the unnamed value v and
+the end {d}, a value where the default end has no model. t441-total-declared-unread, the decided no
+value read as the unsorted one: the application empty with the clash unread, go no successor, the end
+{}. Reading t465's one-value fact only where the symbol is applied at no sort arguments (mutation
+t465-instance-unread) gives the instance no one value, so t441's no value stands alone and the end is
+{} too. The same text less total{}() ends in {} (t441's default, nothing stating the one value).
+'''
+
+[[end]]
+open = ["kk:t441-mint-division-by-zero"]
+
+[default_end]
+nomodel = ["kk:t465-total-with-function"]
+defaults = { mint-division-by-zero = "no-value" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t465-total-with-function"]
+under = "default"
+evidence = "argued"

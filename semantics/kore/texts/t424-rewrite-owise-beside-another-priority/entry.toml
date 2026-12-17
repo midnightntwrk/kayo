@@ -1,0 +1,139 @@
+id = "t424-rewrite-owise-beside-another-priority"
+kind = "text"
+family = "priority"
+subject = "A rewrite axiom whose attributes hold owise{}() and priority{}(\"40\"), two marks stating two numbers, beside an axiom of priority{}(\"50\"), a number between them: which number the axiom has, and so the end of the run from a. The point kk:t02-step-successors [ruling.kore] (1) leaves open for owise beside a priority of another number, ruled here for a rewrite axiom at the KORE level; the entry's text is hand-written KORE in kk:t410-two-priority-attributes's form."
+rests_on = ["kk:t02-step-successors"]
+
+[text]
+files = ["t424-rewrite-owise-beside-another-priority.kore"]
+kompile = "not-run"
+
+[ruling]
+status = "unsettled"
+reason = '''
+(1) The marks. Each states a number (kk:t02-step-successors [ruling.kore] (1)): owise{}() states 200 (user_manual.md:1739-1741), and priority{}("40"), one string literal of digits only, states 40 (user_manual.md:1732-1733). A rule has one number, by which it is tried (user_manual.md:1727-1730). Where the two marks state one number the axiom has that number (owise{}() with priority{}("200"), kk:t246-owise-prio200-agree). Here they state two, and no sentence says which holds, as for the K rule that carries the same two marks (kk:t213-rule-owise-prio40 (2), kk:t112-prio-owise-written-rejected (3)): the point is open, with no default.
+(2) The readings that give the axiom a stated number. The two numbers are stated by two attribute symbols, owise and priority, so a reading tells them apart by the mark that states each, not by the place of the mark in the list, the order of attributes being never significant (kore-syntax.md:229): priority-attribute (the priority attribute's number holds, here 40) and priority-owise (owise's number holds, 200, the number owise alone states and the one on which the two marks agree in kk:t246-owise-prio200-agree). They are of the kind of kk:t410-two-priority-attributes's priority-smaller and priority-larger, each giving the axiom one of the stated numbers; t410 keys its two by value because its marks are two applications of one symbol, told apart by nothing else. Keyed by value here, the smaller and the larger number each coincide, at every N, with one of these two: below 200 the priority attribute's number is the smaller, above 200 the larger. So the names hold for every N other than 200, and value adds no reading.
+(3) not-a-rule, the reading once taken from kk:t112-prio-owise-written-rejected's not-a-definition for an axiom whose marks state two numbers, does not hold here, and kk:t410-two-priority-attributes (4) rules it out for two priority attributes on the same two grounds: in both texts the marks of one axiom state two numbers.
+- The source of the analogy separates nothing. not-a-definition reads "a K definition is a text kompile accepts": a reading of which K texts are definitions. A KORE text is a definition where it meets the conditions of kore-syntax.md's validity (kore-syntax.md:301), and no condition names a tool's acceptance; so not-a-definition reaches no KORE text, this one or t410's alike, and it neither gives nor denies not-a-rule here more than there.
+- What keeps the reading from this pair is a settled ruling of its sentence form. kk:c61-rule-owise-prio40-only, settled, rules in its [ruling.kore] that a rewrite axiom carrying owise{}() and priority{}("40") alone at its sort has every sentence of the theory in one form whichever of the two stated numbers it has, and that t02 (1) keeps that form; t410's [ruling.kore] names that text as one that keeps its form. A written sentence states what its form states, whoever wrote it, so that ruling holds of a hand-written axiom of the same form. Under not-a-rule such an axiom would have no rewrite sentence, and the configuration it steps alone at its sort would have no successor, against that ruling. A reading here cannot overrule a settled entry; were not-a-rule ruled in for this pair, kk:c61-rule-owise-prio40-only and kk:t213-rule-owise-prio40 would be re-ruled with it.
+(4) No other reading. The axiom standing as a rule at each of the two numbers is none: a rule has one number (user_manual.md:1727-1730), and here it would give the end of priority-attribute. owise read as "tried after every other rule" beside a priority 40 that is tried before r' would order the axiom both before and after r', which no ordering does; owise is the number 200 (user_manual.md:1739-1741). A number the text does not name (kk:t409-priority-not-numeral's unstated) is none: both candidates are stated.
+(5) This entry has no K text: the K text that carries this pair beside a second rewrite rule is kk:t112-prio-owise-written-rejected's, and the catalogue holds no KORE text of it. Its text is hand-written KORE (t424-rewrite-owise-beside-another-priority.kore), in t410's form, the form of [ruling.kore].
+(6) owise{}() beside priority attributes that state two or more numbers. owise's 200 is stated there too, and is a candidate beside them.
+- The sentences that give owise its number read no other attribute of the rule: "when you use the `owise` attribute, what you are doing is implicitly setting the priority of the rule to `200`" (user_manual.md:1739-1741), and "If the rule has the `owise` attribute, it is instead given the priority 200" (k-tutorial 1_basic/07_side_conditions/README.md:129-130). kk:t02-step-successors [ruling.kore] (1) states it of the mark: owise{}() gives 200. The manual writes its owise rule equivalently with priority(200) (user_manual.md:1732-1737), so owise is a statement of the number, as kk:t246-owise-prio200-agree (2) rules.
+- K's text makes a number give way to a priority attribute only for the default: "a rule with no attributes indicating its priority is assigned the priority 50" (user_manual.md:1748-1749). No sentence makes owise's 200 give way so, and none speaks of how many priority attributes a rule carries.
+- "Implicitly" (user_manual.md:1727-1728, 1740) says how owise sets the number, without writing it; it says nothing of which number holds where another mark states another. Read as "an explicit number holds", it is priority-attribute, which (2) keeps a reading and no sentence settles. The tutorial's "However, it is also possible to directly assign a numerical priority to a rule via the `priority` attribute" (:133-135) introduces "an alternative way we could express the same two rules", a rule with a priority in place of owise, not a rule carrying both. Neither sentence reads the count of priority attributes, so neither can leave priority-owise a reading beside one stated number and none beside two.
+- So the marks of such an axiom state the numbers of its priority attributes and 200. A rule has one number (user_manual.md:1727-1730), no sentence says which of them holds, and each is a candidate: the point is kk:t410-two-priority-attributes's, whose (3) makes every stated number a candidate where three or more are stated, 200 among them here. Leaving 200 out would hold that a priority attribute's number holds over owise's, this entry's priority-attribute, which no sentence settles. Readings only add, so the candidates are all of them, and by t02 (1) a sentence keeps its form only where it is the same under every candidate, 200 included ([ruling.kore], the form).
+- This entry's text states one number beside owise, so no reading's answer changes.
+(7) kk:t400-ctor-functional's point at this text. Its reader's test ([ruling.kore] (3)) selects a, b and c: each is declared by a symbol sentence, not a hooked one, at SortS{}, with no attribute, and :8-10 are each the written one-value sentence of a selected symbol. Under its reading one-value each is a sentence the text states, and the ends of [ruling.kore]'s two bullets are the ends under the two numbers. Under at-least-one the at-most part of each is set aside (its [ruling.kore] (1), (4)), and only its at-least part stands: each constant denotes at least one element. No other sentence bounds b or c: :12-14 state only that no two constants share an element, the marks and the conventions say nothing of how many elements a constant denotes, and no symbol carries function{}(), whose bound (kk:t244-eq-many-valued-no-functional) is keyed on it. Under priority-attribute take two models of what then stands, with the same carrier {0, 1, 2, 3} and the same symbols: a denotes {0}, b denotes {1, 2}, and c denotes {3}. In one 0 steps to 1 alone, and in the other 0 steps to 2 alone. Each satisfies every sentence that stands: the at-least parts of :8-10, :12-14 (no two of the three sets share an element), r at 40 (0, all of a, has a successor in b), r' at 50 guarded by r's App (its left side denotes nothing), the result restriction (\ceil(b) holds) and the closure (only 0 steps, and only into b). Their finals from a are {1} and {2}, neither 1 nor 2 having a successor, while every pattern without \next, \rewrites or \mu denotes the same set in both: Lblb{}() denotes {1, 2} in both. Under priority-owise the same pair with c denoting {2, 3} and b {1}, 0 stepping to 2 in one and to 3 in the other by r' at 50, r at 200 guarded, gives the finals {2} and {3}. So under at-least-one the text has no end of finals form under either number, and this entry rules no other form. Before the T400-END reversal (a8, 2026-12-12) two assignments that differed only at kk:t400-ctor-functional gave different ends, and the strict end was open on it beside this entry's own, each reading's [reading.kore.end] open on it with its end under one-value as [reading.kore.default_end]. A reading adds hypotheses and deletes no written sentence, so under at-least-one the at-most part of each of :8-10 stands as under one-value, and the point does not bear: each reading's [reading.kore.end] is the end its bullet states ({Lblb{}()} under priority-attribute, {Lblc{}()} under priority-owise), and under the default the end is priority-attribute's, [ruling.kore.default_end].'''
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1739-1741 (K 7.1.337)"
+quote = "In fact, when you use the `owise` attribute, what you are doing is implicitly setting the priority of the rule to `200`."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1732-1733 (K 7.1.337)"
+quote = "You can specify the priority of a rule with the `priority` attribute."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1727-1730 (K 7.1.337)"
+quote = "In practice, each rule in your semantics is implicitly or explicitly assigned a numerical priority. Rules are tried in increasing order of priority, starting at zero and trying each increasing numerical value successively."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1732-1737 (K 7.1.337)"
+quote = "You can specify the priority of a rule with the `priority` attribute. For example, I could equivalently write the second rule above as: ... rule foo(_) => 1 [priority(200)]"
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1748-1749 (K 7.1.337)"
+quote = "a rule with no attributes indicating its priority is assigned the priority 50."
+
+[[ruling.basis]]
+source = "tutorial"
+locator = "k-distribution/k-tutorial/1_basic/07_side_conditions/README.md:129-130 (K 7.1.337)"
+quote = "By default, a rule is assigned a priority of 50. If the rule has the `owise` attribute, it is instead given the priority 200."
+
+[[ruling.basis]]
+source = "tutorial"
+locator = "k-distribution/k-tutorial/1_basic/07_side_conditions/README.md:133-135 (K 7.1.337)"
+quote = "However, it is also possible to directly assign a numerical priority to a rule via the `priority` attribute. For example, here is an alternative way we could express the same two rules"
+
+[[ruling.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:229 (K 7.1.337)"
+quote = "The order of attributes is _never_ significant."
+
+[[ruling.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:301 (K 7.1.337)"
+quote = "A valid Kore definition conforms to the grammar of `<definition>` described above and the following conditions:"
+
+[ruling.kore]
+statement = '''The form: a rewrite axiom r = \rewrites{S}(L, R) whose attributes hold owise{}() and one or more applications priority{}("N"), each with one string-literal argument of digits only (else kk:t409-priority-not-numeral's point), that state one number N other than 200 (where they state two or more, kk:t410-two-priority-attributes's point, with owise's 200 a candidate beside the numbers they state (reason (6); t02 (1): owise{}() gives 200), so that it bears where another rewrite axiom of the sort has a number q between the least and the largest of those numbers and 200, both included; where N is 200, the one number of kk:t246-owise-prio200-agree). The text this entry speaks of, t424-rewrite-owise-beside-another-priority.kore: at the one sort SortS{}, r = \rewrites{SortS{}}(Lbla{}(), Lblb{}()) with owise{}() and priority{}("40") (:16), beside r' = \rewrites{SortS{}}(Lbla{}(), Lblc{}()) with priority{}("50"), a number between 40 and 200 (:17); neither has a requires. Its axioms at :8-10 are the written one-value sentences of the constants a, b and c, symbols kk:t400-ctor-functional's reader's test selects, and those at :12-14 state that no two share an element. Under that entry's reading one-value, the default of the parameter constructor-term-value-count, each constant denotes one element, and the ends below turn on r's number alone. It is kk:t410-two-priority-attributes's text with r's two marks in place of priority{}("40") and priority{}("60"), and r''s number written. The run starts at Lbla{}() (start.kore), at the module T424-REWRITE-OWISE-BESIDE-ANOTHER-PRIORITY. Under kk:t02-step-successors's conventions and one-value:
+- priority-attribute: r has 40, and no axiom has a smaller number, so r is unchanged; r' has 50 and is guarded by r's App, which holds a: a steps to b alone, and the end is {Lblb{}()};
+- priority-owise: r has 200 and is guarded by r''s App, which holds a; r' has 50, and no axiom has a smaller number: a steps to c alone, and the end is {Lblc{}()}.
+The readings give two ends, so the end is this entry's open point. It is not kk:t400-ctor-functional's open point: :8-10 are written one-value sentences, which fix the count of a, b and c under every reading (T400-END reversed, a8 2026-12-12; reason (7)). So the strict end is open on this entry's point alone, and under its default, the policy least-candidate's pick priority-attribute here, it is {Lblb{}()}, [ruling.kore.default_end]. (Revised 2026-12-12, T400TAIL2: the end was open on kk:t400-ctor-functional as well, the at-most part of each of :8-10 read as set aside under its at-least-one.)
+Where it bears. By t02 (1), the sentences whose form differs between the two numbers stay open, and each other keeps its form. A reading gives every axiom of the form the number of its mark, and a guard of (1) reads only which axioms of its sort have a smaller number, so the forms differ exactly where the order of two rewrite axioms of one sort differs between the readings: for one axiom of the form with number N, where another rewrite axiom of its sort has a number q with min(N, 200) <= q <= max(N, 200). The sentences that differ are the guard of r (q below max(N, 200)), the guard of each such other axiom (q above min(N, 200)), and the closure (2) at that sort, whose disjuncts hold the guards. The end turns on those sentences only through their instances at the terms the run reaches. The end is the set of terms reachable from the start to which no rule applies (kk:t06-final-configuration), and whether a rule applies reads its App, which no number enters (kk:t06-final-configuration [ruling.kore]), so the readings make the same reached terms final. A reached term steps only by a rule whose restricted left side holds it, only to an element of that rule's right side under the same valuation, and by each such rule to one (t02 (1)-(3)): its successors are fixed by the instances of the guards and of the closure at that term, and no instance at another term enters them. Every term the step reaches is of the start's sort, and a rewrite axiom of another sort is no competitor there and steps no element of it (t02 (1) and (2)), so the sentences of another sort have no instance the run reaches. The instances of the open sentences at a term agree, each restricted left side holding the term under every reading or under none, unless the term is held, in some model, both by r's App and by that of another axiom of a number in that interval, and by that of no axiom of a number below the interval: the order of two axioms bears on a term only where both apply to it (kk:t02-step-successors reason (2)). So where the instances agree at every term the run reaches, every such term has the same successors under every reading, the readings reach the same terms from the start, and the end is the one set every reading gives, however the sentences differ elsewhere; the end is open only where they differ at a reached term, and there only where the readings' sets of ends differ. An axiom of the form alone at its sort, or beside axioms of numbers outside that interval only, keeps every sentence's form (kk:c61-rule-owise-prio40-only's text is one), as kk:t410-two-priority-attributes now rules for two priority attributes; beside one of a number in the interval whose App holds no term the run reaches, the sentences differ and the end is still one set. In this text r and r' both apply at a, the start, and no axiom of a smaller number does: a steps to b under priority-attribute and to c under priority-owise, and the end is open.'''
+rests_on = ["kk:t02-step-successors"]
+
+[[ruling.kore.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:223-228 (K 7.1.337)"
+quote = "The meaning of particular attributes is implementation-defined."
+
+[ruling.kore.end]
+open = "kk:t424-rewrite-owise-beside-another-priority"
+
+[[reading]]
+name = "priority-attribute"
+statement = "The priority attribute's number holds, whatever owise states: the axiom has 40."
+answer = "a steps to b alone: the axiom of 40 blocks the axiom of 50."
+consequence = "Beside an axiom of a number between 40 and 200 that matches, the axiom blocks it."
+value = "not-a-value"
+
+[reading.kore.end]
+finals = ["Lblb{}()"]
+
+[[reading]]
+name = "priority-owise"
+statement = "owise's number holds, whatever the priority attribute states: the axiom has 200, the number owise alone states."
+answer = "a steps to c alone: the axiom of 50 blocks it."
+consequence = "Beside an axiom of a number between 40 and 200 that matches, that axiom blocks this one."
+value = "not-a-value"
+
+[reading.kore.end]
+finals = ["Lblc{}()"]
+
+[[note]]
+implementation = "kompile"
+text = "kompile 7.1.337 writes the pair owise{}(), priority{}(\"40\") on a rewrite axiom where the rule is alone (kk:t213-rule-owise-prio40 kore.txt:103, kk:c61-rule-owise-prio40-only kore.txt:95), and refuses the K text with a second rewrite rule beside it after writing a definition (kk:t112-prio-owise-written-rejected kompile.txt). Evidence only."
+
+[[note]]
+implementation = "krust"
+text = "k-rust's KORE parser and validity check (through the prebuilt napi binding's KoreDefinition.parse and validity(), 2026-11-24) read the hand-written text, one module of 12 sentences, and find it valid (validity() is null); start.kore parses as a pattern (parseKore). Evidence only."
+
+[default]
+parameter = "rule-owise-beside-priority"
+policy = "least-candidate"
+picks = ["priority-attribute", "priority-owise"]
+decided_by = "KCore"
+reason = '''The manual defines owise as a priority: "when you use the `owise` attribute, what you are doing is implicitly setting the priority of the rule to `200`" (user_manual.md:1739-1741), so a rule carrying owise and priority(N) is a rule assigned two numbers, 200 and N. Row rule-with-two-priorities reads such a rule by what assigning a number means: rules are tried in increasing order of priority (1727-1730), so a rule assigned two numbers is tried at the smaller and acts there. Here that is priority-attribute where N < 200 and priority-owise where N > 200, the two agreeing at N = 200 (kk:t246-owise-prio200-agree), and owise beside two or more numbers is the least of them all (kk:t424-rewrite-owise-beside-another-priority (6)). Reading owise as a mark of another kind, a place after the other rules that a number beside it cannot move, would give the one attribute two meanings: a priority when alone, and something else beside a number.'''
+
+[[note]]
+implementation = "kore.k"
+text = "KD-PRIO (KDEFAULTS, k-rust-a8's ruling, 2026-11-27): the native kore.k computes this entry's default in every run, the strict run included: the policy least-candidate of parameter rule-owise-beside-priority, one rule per pick (kore.k section 2, ruleNum): an axiom of owise{}() beside a priority attribute of one number n runs at n where n < 200 (kk:t424-rewrite-owise-beside-another-priority#priority-attribute) and at 200 where n > 200 (kk:t424-rewrite-owise-beside-another-priority#priority-owise). Where the order at the start's sort differs between n and 200, kore.k answered open(\"kk:t424-rewrite-owise-beside-another-priority\") before (prepareAt); it now runs there (ruleNum), so this entry's text, owise and 40 beside 50, ends in {Lblb{}()}, the end of priority-attribute, where [ruling.kore.end] states the strict open end. Owise beside two or more numbers is kk:t410-two-priority-attributes's form and takes its default, the least candidate, 200 among them. No hypothesis of this entry is read (unsupported:readings-unread). The other pick on each side of 200 is a mutation: t424-priority-owise-taken (n < 200 given 200), killed by native/controls/c38-t424-ends-differ; t424-priority-attribute-taken (n > 200 given n), killed by native/controls/c120-kdprio-t424-above-200."
+
+# The end in default mode (SCHEMA.md 2.3): the policy least-candidate takes priority-attribute here,
+# since r's one stated number, 40, is below owise's 200; r has 40, below r''s 50, so a steps to b
+# alone ([ruling.kore] statement, its priority-attribute bullet); this end restates
+# priority-attribute's [reading.kore.end]. b's count is fixed by its written one-value sentence
+# (T400-END reversed, a8 2026-12-12; reason (7)).
+[ruling.kore.default_end]
+finals = ["Lblb{}()"]
+readings = { rule-owise-beside-priority = "priority-attribute" }
+
+[rules]
+attribute = ["owise", "priority"]

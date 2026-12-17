@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10830-t806-held-dv-key-step (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written by hand;
+# it has no catalogue entry.
+module = "C10830-T806-HELD-DV-KEY-STEP"
+argument = '''
+Owed miss (9) of the OWED-MISS LEDGER, OWEDDIAG finding 2 (its probe w2-step); fix lane COLLKEY.
+D = \dv{SortT{}}("x") at T hooked BOOL.Bool: "x" is no Bool literal, so no sentence of the text constrains
+D (kk:t405-hook-attribute (12)): in some models D has no element, in others one or several. The one rule
+is go => r(in_keys(inj(D), M), lookupOrDefault(M, inj(D), 9)), M = [0, 10) |-> 1.
+Where D has an element d, inj{T,KItem}(d) is no Int (kk:t401-inj-ctor-distinct (2): T and N share no sort
+below both), so in_keys is false and lookupOrDefault gives its default
+(kk:t806-rangemap-non-int-arguments): whatever D's elements are, the right side is the one element
+r(false, inj(9)), so there is no kk:t423-unstated-fact-conditional-end (7) pair. Where D has none, inj(D),
+both queries and the right side denote nothing (kk:t30-hooks-strict (1)), and kk:t03-applied-rule-blocks's
+point bears: under its decided default applied-blocks go is not final and there is no final; under the
+other reading go is final. So the strict end is open on t03, and the default end is r(false, inj(9)) where
+D has an element: the finals list of r(false, inj(9)) under \ceil(D) (t423 (5)), as at
+controls/c1265-str2tok-t529-off-literal-unstated. The right side as written (a residual of unknown
+definedness) is true in every model but is no representative of the end (the KILLERS D5 ruling).
+r and the range constructor carry constructor{}(), functional{}() and injective{}() with no written
+one-value or no-confusion sentence, so that r(false, inj(9)) is one element and that the range is one
+range rest on kk:t397-functional-attribute-alone, kk:t400-ctor-functional and
+kk:t493-injective-attribute-alone: the strict end is open on them too, and the default end is under their
+decided defaults (OWEDDIAG's addendum on w2-step).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['\and{SortS{}}(Lblr{}(\dv{SortB{}}("false"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), \ceil{SortT{}, SortS{}}(\dv{SortT{}}("x")))']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", injective-attribute-meaning = "injectivity-unless-equated", rule-blocks-with-undefined-result = "applied-blocks" }

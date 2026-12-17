@@ -1,0 +1,44 @@
+# The end the native kore.k must give the control c3685-floatnan2-max-nan-rest (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C3685-FLOATNAN2-MAX-NAN-REST"
+argument = '''
+The text: c2310-libhook-t405-foreign-defined's, with mx declared with hook{}("FLOAT.max") at (F, F) :
+F, F a sort hooked FLOAT.Float, function{}() and no total{}(), as K's text declares maxFloat
+(domains.md:1622), with no one-value axiom; go => c(mx(NaN, 1.0)) and c(X) => d, NaN and 1.0 \dv's of
+F. No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+Absence read: the text writes the one-value axioms of go, of every c-term and of d, and none of mx.
+The value of mx(NaN, 1.0). maxFloat is a hook K's text describes, and no sentence states its value at
+a NaN operand (kk:t523-float-max-min (5) lists it as not ruled; kk:t814-float-max-min-zero and
+kk:t821-float-max-min-formats rule finite data alone). Two operands of one format, binary64, one a NaN:
+the point nan-operand of kk:t846-float-max-min-special-operands. Its readings:
+  - nan-propagates, the registry's decided default (parameter float-max-min-nan-operand): mx(NaN, 1.0)
+    is a NaN of binary64, which datum not said; go steps to that c-term and c(X) => d gives d: {d}.
+  - number-operand: mx(NaN, 1.0) is 1.0, the operand that is a number; c(1.0) steps to d: {d}.
+  - nan-no-value: mx(NaN, 1.0) denotes nothing (kk:t10-fn-innermost); under
+    kk:t03-applied-rule-blocks's applied-blocks no state is final, {}; under
+    undefined-rhs-does-not-block go is final, {go}.
+kk:t468-rand-uuid-results is not this point: KCore's ruling of 2026-12-04 (FLOATROWS scope) takes t468
+only at a hook no sentence describes.
+The strict end is open on t846 and on t03, which bears under nan-no-value; the count of d (as at
+c2310) adds kk:t400-ctor-functional.
+The end under the registry's decided defaults, float-max-min-nan-operand's nan-propagates and
+constructor-term-value-count's one-value: {d}, the [default_end] below.
+kore.k reads the row since N1B (2026-12-10; rule t846-nan-propagates, a NaN of binary64 whose datum no
+sentence names) and reaches {d}. Before, it read the point by the declaration (rule t523-nan-declared,
+then t468-declared-none-rest) and answered the conditioned final d where the application is defined,
+true under the row but withholding its value, under a FLOW.toml expectation waiver (ticket
+unsupported:float-special-row-unread, retired by N1B); until FLOATRELABEL (2026-12-04) this end was that
+conditioned final, read at t468's rest.
+What this control tells. Under t846-nan-operand-nan-no-value-taken go has no successor, {}, apart
+from this end. c3686, whose text declares minFloat's symbol total with its one-value axiom, ends at the
+unnamed application.
+'''
+
+[[end]]
+open = ["kk:t846-float-max-min-special-operands", "kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lbld{}()']
+defaults = { float-max-min-nan-operand = "nan-propagates" }

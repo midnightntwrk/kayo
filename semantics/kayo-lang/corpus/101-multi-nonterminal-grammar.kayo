@@ -1,0 +1,59 @@
+// Positive corpus case: multi-nonterminal `grammar` with shared `tokens` group,
+// `..MiniToks;` spread, multiple `Nt -> AstTy` blocks, EBNF `?` and `,*`,
+// typed nonterminal references (exercising `check_grammar_syms_known`),
+// operator precedence inside a sub-nonterminal, and `LR(1)` unambiguity proof.
+
+tokens MiniToks {
+    #[skip]
+    Ws = "[ \\t\\r\\n]+",
+    #[highlight(number)]
+    Num: Int = "[0-9]+",
+    #[highlight(ident)]
+    Id: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum MiniExpr {
+    Lit(Int),
+    Var(Str),
+    Call(Str, List<MiniExpr>),
+    Add(MiniExpr, MiniExpr),
+    Mul(MiniExpr, MiniExpr),
+}
+
+enum MiniStmt {
+    Let(Str, Option<MiniExpr>, MiniExpr),
+}
+
+enum MiniProg {
+    Single(MiniStmt),
+}
+
+grammar MiniLang -> MiniProg {
+    ..MiniToks;
+
+    MiniProg -> MiniProg {
+        s: MiniStmt => MiniProg::Single(s);
+    }
+
+    MiniStmt -> MiniStmt {
+        "let" Id(name) ty: MiniExpr? "=" val: MiniExpr ";" => MiniStmt::Let(name, ty, val);
+    }
+
+    MiniExpr -> MiniExpr {
+        Num(n) => MiniExpr::Lit(n);
+        Id(x) => MiniExpr::Var(x);
+        Id(f) "(" args: MiniExpr,* ")" => MiniExpr::Call(f, args);
+        "(" e ")" => e;
+        a "*" b => MiniExpr::Mul(a, b);
+        a "+" b => MiniExpr::Add(a, b);
+
+        precedence {
+            left MiniExpr::Mul;
+            left MiniExpr::Add;
+        }
+    }
+}
+
+test multi_nonterminal_grammar_highlight {
+    MiniLang_highlight(["let", "x1", "=", "f", "(", "1", ",", "2", ")", "+", "3", ";"])
+}

@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); rule
+# [premise-rederive-after-fix]). A loose B fixed by \equals(B, E) with E one way at B's value
+# (fixLoose): W, derived from B while B was loose, kept B's old mark. c11745 renames A to Z.
+# Killer of MUTATIONS premise-rederive-after-fix-dropped (by determinacy against c11745).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11740's signature and e2 (one sort S; a, b, one, two, s constructors and functional, s
+injective with its axiom written, k functional alone, the four constants pairwise apart; e2,
+priority 60, f(X0, X1) = two under \top). e1 is f(A, C) = one under \in(A, k(B)) and \in(B, s(W))
+and \in(C, s(E)) and \equals(B, E) and \equals(W, a). The start is f(k(s(b)), s(s(b))).
+The end. At C = s(s(b)), \in(C, s(E)) holds only where E denotes s(b)'s element (s injective,
+kk:t396-ctor-attribute-alone with the injective{}() attribute and its written axiom;
+kk:t746-definedness-equality-membership (1)); \equals(B, E) holds only where B denotes E's element
+(kk:t746 (1); kk:t750-element-variable (2): each is one element at a valuation), so B denotes
+s(b)'s; there \in(B, s(W)) holds only where W denotes b's element, and \equals(W, a) only where W
+denotes a's. a and b are apart by a written axiom, so no valuation satisfies e1's premise, whatever
+k denotes: e1 applies nowhere at this argument (kk:t11-eq-applies), and e2 applies
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two} in every model.
+c11745 renames e1's variable A to Z: the same sentence (DECISIONS PB2-02), the same end. Before
+PREMBIND2 c11744 answered unsupported:unstated-fact and c11745 answered {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

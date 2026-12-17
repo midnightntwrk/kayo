@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c12862-tie-constructor-attribute-apart-names-t396 (lane
+# EVALCOST; review r19 blind round 3, EVAL-J-1, probe p09a: a tie whose two values are apart by
+# kk:t396-ctor-attribute-alone's convention alone). Written by hand; no kore-k.toml: the gate reads this file.
+module = "MAIN"
+argument = '''
+The text. S has the constants a, b and c, each declared constructor{}(), functional{}() and injective{}()
+with its written one-value axiom; no sentence writes any two of them apart, and none equates them. f(S)
+is a function with its written one-value axiom. Two equation axioms of f, each of
+kk:t12-eq-priority-owise's form with premise \top and no mark (so both of the number 50): f(X0) = b and
+f(X0) = c. No rewrite axiom. The start is f(a).
+The tie. Both equations apply at a's element (premise \top) and neither has a sibling of a smaller
+number, so both enter unrestricted (t12 [ruling.kore]) and state f(a) to be b's set and c's set
+(kk:t11-eq-applies): the two sets are one in every model.
+The apartness. No written sentence makes b and c apart; it is kk:t396-ctor-attribute-alone's. Every
+reading of t396 states two constructors whose terms no sentence equates apart (its (4)): b and c carry
+constructor{}(); under constructors-unless-equated the facts are withheld only at a symbol heading the
+left side of a no-claim equation, and b and c head none (f heads both equations); under
+stated-laws-only the two equations pair f, which carries no constructor{}(), with b and with c, so they
+speak of no pair of constructors; under no-confusion and constructors-for-sort b is apart from c
+whatever sentences stand. So under every reading b's and c's sets share no element, and b's written
+one-value axiom gives b's set an element: f(a)'s set would be empty and not, and the text has no model.
+The ids. The no model is kk:t836-written-facts-no-denotation's clause (a), a tie of apart values. t836's
+statement names beside itself an entry whose convention supplies the apartness the no model uses, as
+kk:t396-ctor-attribute-alone (its no confusion), in the end where every reading of it states that fact
+(its naming line; KCore with the reviewer, 2026-12-05). Every route to the end needs t396's apartness (no
+written sentence supplies it: with the constructor attributes taken away, review r19's probe p09b, kore.k
+answers the ticket unsupported:unstated-fact, no apartness known), and every reading states it, so the end is
+nomodel{t396, t836}, the strict end and the default end alike. Before EVALCOST kore.k named t836 alone.
+'''
+
+[[end]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10860-conjread-conjunct-beside-premise-conjunct
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane CONJREAD: the bare-\and spelling of controls/c10859 (the Fable pre-land review's probe q20),
+# by the instruction of 2026-12-15.
+module = "C10860-CONJREAD-CONJUNCT-BESIDE-PREMISE-CONJUNCT"
+argument = '''
+The text: controls/c10859-conjread-part-beside-premise-part's, with its conjunctive sentence written
+as a bare conjunction of two implications: \and(\implies(\equals(g(a), c), \equals(f(a), b)),
+\implies(\equals(g(a), c), \equals(g(a), b))). An axiom holds where its pattern is the whole carrier,
+and an intersection is the whole carrier exactly where each operand is (introduction-to-matching-
+logic.tex:732-736), so the sentence states each implication, and \or(\not(P), \and(E1, E2)) is
+\and(\or(\not(P), E1), \or(\not(P), E2)) at every valuation (tex:680): the two texts state one
+theory. By c10859's argument it has no model: g(X0) = c makes the premise hold, so g(a) = b and
+g(a) = c, and b and c are apart.
+The end: nomodel("kk:t836-written-facts-no-denotation"), with its [[p3]] record, so a run's done
+answer is accepted (SCHEMA.md's rule P3_BESIDE).
+What this control guards. kore.k reads each conjunct as it would be read alone (rule
+[bare-conjunction-sentences]), each at its own place (partPlace, from conjEquality). Were the
+conjuncts at one place (mutation conjread-parts-share-place), g(a) = b would be set aside while g(a)
+= c's premise is judged, as at c10859. A value at a text with no model is vacuously true, so the end
+accepts every done answer and the control kills no mutation: it records the reading, the
+NOMODEL-ONLY ruling (b).
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

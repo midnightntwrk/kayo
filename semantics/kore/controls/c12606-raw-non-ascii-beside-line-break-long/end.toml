@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12606-raw-non-ascii-beside-line-break-long (review
+# r18 blind2-validate finding B2V-01). Written by hand; its kore-k.toml is written from it by kayo
+# expect. One literal past 12 characters holds both a raw line feed and a raw U+00E9, so both
+# classes are decided by counts (rules t492-raw-character-counted and t807-control-character-counted,
+# kore-validate.k section 0), and the entry named is t492's. A reader that drops the count of the
+# characters at or above U+0080 names kk:t807 here instead; one that drops both reads the text as
+# valid and ends at {Lbla{}()}.
+module = "C12606-RAW-NON-ASCII-BESIDE-LINE-BREAK-LONG"
+argument = '''
+The text. One sort SortS{}, one constant Lbla{}() of it, and nothing else but the constant's
+attribute note{}(L), whose string literal L holds 68 characters between its quotes: 63 letters a, a
+line feed U+000A written as itself, then c, a, f and U+00E9 written as itself (the two bytes of its
+UTF-8 encoding, one character). The start is Lbla{}().
+Validity. A string literal holds only escape sequences and the printable ASCII characters U+0020
+through U+007E other than '"' and '\' (kore-syntax.md:17-29, <char>). U+000A is below U+0020 and
+U+00E9 above U+007E, so L is no <string-literal> on either count, and the text conforms to no
+<definition>: it is not a valid KORE definition, by kk:t492-raw-non-ascii-literal (1), (3) at the
+U+00E9 and by kk:t807-string-literal-control-character (1), (3) at the line feed.
+Both refusals are true, and where a text holds both a raw character at or above U+0080 and a raw
+control character the refusal names kk:t492-raw-non-ascii-literal, the entry t807 rests on
+(kk:t807 (5), reason (4), 2026-11-30), before any entry of the validity family (kk:t492 (5)).
+The end is refused("kk:t492-raw-non-ascii-literal").
+'''
+
+[[end]]
+refused = "kk:t492-raw-non-ascii-literal"

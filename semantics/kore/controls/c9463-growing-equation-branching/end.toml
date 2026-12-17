@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9463-growing-equation-branching (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+T2, R14A-06. The text has no rewrite axiom, so every element the start denotes is final (kk:t06-final-configuration,
+kk:t02-step-successors): the finals are written by the start itself, {f(a)}, whatever the one equation
+f(X) = d(f(s(X)), f(s(s(X)))) makes it denote.
+What kore.k answers: the bounded search (kore.k section 5) ends at unsupported:search-bound within the poll bound; the end is owed and
+waived in FLOW.toml with that ticket as what kore.k reaches.
+'''
+
+[[end]]
+finals = ['f{}(a{}())']

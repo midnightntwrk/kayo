@@ -1,0 +1,74 @@
+# The end the native kore.k must give the control c750-kdbytes5-t538-mint-unsigned (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C750-KDBYTES5-T538-MINT-UNSIGNED"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), M{W} with
+hook{}("MINT.MInt") at one parameter and a plain sort 8; a plain sort E with BE declared with the
+symbol attribute of K's BE, its KORE id LblbigEndianBytes, the one kompile writes for that constant;
+i2b, len and ratm declared with the hooks BYTES.int2bytes, length and
+replaceAtMInt, ratm at (B, M{8}, B) : B, an instance of K's {Width} declaration (domains.md:2153;
+kk:t454-sort-parametric-hook-signature, per instance); the one-value axioms of go, every c-term and
+BE; go and c apart; and the one rewrite axiom go => c(len(ratm(i2b(200, 0, BE), 150p8, i2b(50, 0,
+BE)))). The run starts at go.
+The values. i2b(200, 0, BE) is 200 zero bytes and i2b(50, 0, BE) 50 (kk:t180-int2bytes-length (2)).
+150p8 has 2^7 <= 150 < 2^8, a half-range literal, which kk:t427-mint-literal-width (9) leaves to
+another entry: it is not t427's out-of-range point (its (5), v < -2^(N-1) or v >= 2^N).
+kk:t810-mint-carrier (settled, d2fe22cba4) names it, under every reading of t427: the machine integer
+of 8 bits whose unsigned value is 150, its signed value -106 (DEEPREVIEW K105; N1WIT, 2026-12-11;
+until N1WIT this control called 150p8 t427's out-of-range point).
+- ratm at index 150p8 and a src of 50 bytes: how the MInt index is read is
+  kk:t538-bytes-mint-signedness's point, which the registry decides (bytes-mint-argument-signedness,
+  default unsigned; kore.k rule t538-bytes-mint-unsigned): the index is 150. The operation is then
+  replaceAtBytes at the Int index 150 (t538 (3)), where index + N = 150 + 50 = 200 is the length:
+  kk:t178-replaceat-end-bound's point, carried over unchanged, which the registry decides
+  (replaceat-end-bound, description; rule t178-replaceat-end-bound): dest's first 150 bytes then src,
+  200 bytes, so len is 200.
+So go steps to c(200), which no rule rewrites (kk:t06-final-configuration).
+What this control tells. Under t538's signed reading the index is -106, and index + N = -56 is no
+valid index: no value, and the end is {} (t538-signed-taken).
+The strict end. Each of the two points moves the end: under t538's signed the end is {} (above);
+under t178's letter replaceAt at index + N equal to the length has no value. So the strict end is
+open on kk:t178-replaceat-end-bound and kk:t538-bytes-mint-signedness, and the default end {c(200)}
+follows from the registry's decided readings (rows bytes-mint-argument-signedness, unsigned, and
+replaceat-end-bound, description, kcore/open-points.toml).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The step at a right side with no value. Under t538's signed, or t178's letter, go's right side has no
+value, and whether go is then final is kk:t03-applied-rule-blocks's point: {} under applied-blocks,
+{go} under undefined-rhs-does-not-block. So t03 moves the end and is in the strict open set, the full
+dependency set (2026-12-10), which the set above left out; "the end is {}" above is the end under
+applied-blocks. The [default_end] {c(200)} does not rest on t03: under the decided readings the right
+side has a value.
+The hook at a plain sort (K099, DEEPREVIEW V-R044b). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so each of its applications is one element of B under every reading
+(kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names it, 200
+and 50 zero bytes as above; under its rest no sentence names it, and each is a byte array of any
+length L and N. ratm reads the two at 150p8. At the index 150 (t538's unsigned), where 150 + N < L the
+description gives a value under every reading, and where N >= 1 and 150 + N > L the #False sentence
+gives none (kk:t178-replaceat-end-bound's reason): both kinds of model are models of t207's rest, so
+the end differs by model whatever the other readings. At the index -106 (t538's signed): where src
+is empty it is kk:t448-replaceat-empty-off-range's point (description gives dest, letter no value);
+where N >= 1 and -106 + N is a valid index of dest, kk:t447-replaceat-memset-negative-start's (no-value
+gives none, rest leaves it to each interpretation); elsewhere no value. So under t207's rest with
+t538's signed, t447's no-value and t448's letter, ratm has no value in every model and the end is {}
+or {go} as t03 reads it, and under t447's rest or t448's description it has a value in some models and
+none in others. So t207 moves the end against hook-carries' {c(200)}, and t447 and t448 do under
+t207's rest and t538's signed: the strict end is open on t03, t178, t207, t447, t448 and t538. The
+[default_end] {c(200)} rests on hook-carries, which names dest and src, so its defaults name
+hook-at-declared-sort; it does not rest on t447 or t448, whose points the decided readings do not
+meet.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t178-replaceat-end-bound", "kk:t207-hook-result-sort", "kk:t447-replaceat-memset-negative-start", "kk:t448-replaceat-empty-off-range", "kk:t538-bytes-mint-signedness"]
+
+[default_end]
+finals = ['Lblc{}(\dv{SortN{}}("200"))']
+defaults = { bytes-mint-argument-signedness = "unsigned", hook-at-declared-sort = "hook-carries", replaceat-end-bound = "description" }

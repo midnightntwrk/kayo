@@ -1,0 +1,7 @@
+[]
+module C12473-FLOAT-ATAN-NEAR-MIDPOINT
+  // F is Float's domain by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // atanFloat, by its hook attribute, a total function, as K's text declares it (domains.md:1589)
+  hooked-symbol Lblatan{}(SortF{}) : SortF{} [function{}(), functional{}(), total{}(), hook{}("FLOAT.atan")]
+endmodule []

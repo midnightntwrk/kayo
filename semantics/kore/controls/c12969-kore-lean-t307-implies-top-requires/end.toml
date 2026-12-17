@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12969-kore-lean-t307-implies-top-requires:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12969-KORE-LEAN-T307-IMPLIES-TOP-REQUIRES"
+argument = '''
+c1721-kddefgaps-t307-top-at-bool with r1's requires equality wrapped in unkeyed
+\implies{SortS{}}(\top{SortS{}}(), \equals{SortB{}, SortS{}}(\top{SortB{}}(), \dv{SortB{}}("true"))).
+Because the conclusion contains no function application, rewrite, or implication, propositional
+unit canonicalization reduces \implies(\top, Q) to Q (kore-validate.k UNITS / canonImp), exposing
+the exact kk:t307-req-predicate-at-bool requires form.
+Both guard classification and executable left-hand-side interpretation must read the same normalized
+condition: under evaluates-to-true r1 fails and r2 yields {Lblc{}()}; under the registry's decided
+default can-evaluate-to-true r1 applies at X = 1 and yields {Lblb{}()} (kk:t02-step-successors,
+kk:t06-final-configuration). The strict end is open on kk:t307-req-predicate-at-bool.
+'''
+
+[[end]]
+open = ["kk:t307-req-predicate-at-bool"]
+
+[default_end]
+finals = ["Lblb{}()"]
+defaults = { requires-predicate-at-bool = "can-evaluate-to-true" }

@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c10833-t716-held-dv-key-choice-apart (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry.
+module = "C10833-T716-HELD-DV-KEY-CHOICE-APART"
+argument = '''
+Fix lane COLLKEY (owed miss (9)): the matcher's reader of a RangeMap key (rmChSideBy). The one rule is
+t(inj(D)) => u, D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by no sentence
+(kk:t405-hook-attribute (12)); the start is t(ch(M)), M = [10, 11) |-> 2 ++ [0, 1) |-> 1 binding the two
+keys 10 and 0, ch hooked RANGEMAP.choice.
+The rule applies at a model only where t(ch(M)) and t(inj(D)) share an element, that is (t a constructor,
+injective) where ch(M) and inj(D) do. Where D has no element, inj(D) denotes nothing
+(kk:t30-hooks-strict (1)) and shares no element with anything. Where D has elements, each inj(d) is no Int
+and no Range (kk:t401-inj-ctor-distinct (2): no sort lies below both T and N, nor below both T and Range),
+while ch(M) is one key M binds, an Int under t469's decided choice-key and a range under its other
+readings (kk:t716-rangemap-choice-which-key, kk:t469-rangemap-element-choice-writings): apart under every
+reading. So the rule applies in no model, and the start is final in every model
+(kk:t06-final-configuration [ruling] (1)): the finals list holding the start as written, ch(M) the unnamed
+value it is (t716 (2)).
+'''
+
+[[end]]
+finals = ['''Lblt{}(Lblch{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("11"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))))''']

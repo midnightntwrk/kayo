@@ -1,0 +1,37 @@
+# The end kore.k must give the control c9602-guard-not-equals-several-element-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane MATCH); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+The negated guard of controls/c9600-guard-equals-several-element-value: \not(\equals(X, m())), where
+the match takes X to a pattern that denotes several elements in every model.
+The text: c9600's, with done, a constructor with functional{}() at C, and the rule
+go(X) => done where \not(\equals(X, m())). As at c9600, a and b are one element each and apart
+(kk:t397-functional-attribute-alone's default functional-axiom), m() is the whole of A by
+\or(m(), \bottom), so it has at least two elements in every model, and no sentence gives m one value
+(kk:t490-anywhere-symbol-attribute, kk:t400-ctor-functional (3)). The start is go(m()).
+The step. X is one element at each valuation (kk:t750-element-variable (2)) and m() has at least two,
+so \equals(X, m()) fails and its \not holds at every valuation, in every model. Each element of the
+start is go(x) for an element x of A, in go(X) at X = x, where the guard holds: the rule applies to
+it and gives done (kk:t01-rule-applies [ruling]; kk:t234-lhs-and-pred [ruling] (1);
+kk:t02-step-successors). done is one element (functional{}()), its result has a value, so no point of
+kk:t03-applied-rule-blocks is met; done is apart from every go-term (kk:t396-ctor-attribute-alone's
+default, both constructors) and no rule applies to it: final (kk:t06-final-configuration). A model:
+A = {a, b}, m() = {a, b}, C = {go(a), go(b), done}. The end: {done}.
+What this control tells. The other direction of c9600's fault: the guard read at X = m() is the
+equality of m() with itself, its \not fails, the rule is taken not to apply and the start final, an
+end false in every model. kore.k reads a guard at the match's valuation only where each value it
+reads has one element by the facts (rule [guard-value-one-element], kore-match.k section 4), so it
+answers the missing fact's undecided answer, a sound ticket. It kills the mutation
+guard-value-one-element-dropped (taken: finals {go(m())}).
+The strict end is open on kk:t396-ctor-attribute-alone, kk:t397-functional-attribute-alone and
+kk:t400-ctor-functional: that a, b and done are one element each, and done apart from every go-term,
+rests on their defaults; [default_end] is the end under them.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['Lbldone{}()']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

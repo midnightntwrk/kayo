@@ -1,0 +1,24 @@
+module = "BOOLEAN-PRODUCT"
+argument = '''
+K-DET, r16/invtriage INV-A2 (lane REPRESENTATIVE): c9110-r12fix-same-test's text under kayo kore transform
+--transform commute-symmetric-predicates --seed 0, which writes each \equals with its operands
+swapped, the two equation conclusions \equals(f(X), 7) and \equals(f(Y), 8) among them.
+f's two sentences in the equation form have one number, 50, and neither is owise, so f has no
+ordering sibling: by kk:t12-eq-priority-owise [ruling.kore] (5th bullet) the mirrored and the
+written sentences state one theory (the corrected ruling on \equals operand order, 2026-12-14:
+"at a head with no ordering sibling (c9110, c9111)"). The premises' \equals are mirrored too,
+and their operand order is same-theory everywhere (same ruling). So this text states c9110-r12fix-same-test's
+theory, and its end is c9110-r12fix-same-test's, argued there:
+Both test arguments denote the in-range value 1 at width 8 (kk:t427).
+The total function gives exactly one Boolean there (kk:t465, kk:t405).
+Exactly one premise holds, the same for every input of f (kk:t11, kk:t12).
+The sole step from go gives the displayed pair, final by the written exclusion (kk:t02, kk:t06).
+Take free tagged pairs and either constant test, with f constantly 7 or constantly 8 respectively.
+The residual denotes exactly that diagonal pair in each model.
+Before rule [t12-mirrored-equation-unordered] kore.k read the mirrored conclusions as equalities
+of f, not equations, and answered an exact three-way split on test(1p8) = false (true in every
+model, but another answer than c9110-r12fix-same-test's). Killer of MUTATIONS t12-mirrored-equation-unordered-dropped.
+'''
+
+[[end]]
+finals = ['pair{}(f{}(\dv{N{}}("3")),f{}(\dv{N{}}("4")))']

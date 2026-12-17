@@ -1,0 +1,59 @@
+# The end the native kore.k must give the control c10157-range-element-foreign-value-meet (README.md,
+# "Controls"). Lane KILLERS AB6 (kayo main 2881770): the killer of t207-element-range-any-value-sort-taken.
+# Lane UNNAMED (owed-miss ledger (24)): the end re-derived in W1/W2's spelling by the ruling (option A).
+module = "C10157-RANGE-ELEMENT-FOREIGN-VALUE-MEET"
+argument = '''
+The text: c2186-kdt469apart-t469-hook-declared-sort's, with elem's value argument at a sort V that is
+below no sort (so no element of V is a KItem), a constructor v of V, elem declared total with its
+one-value sentence written and no injective{}(), and the start g(e1, e2), where e1 = elem([0, 1), v)
+and e2 = elem([0, 2), v), the range bounds Ints injected into KItem along the written pair N < KItem.
+What e1 and e2 denote. elem carries RANGEMAP.elementRng, whose library graph takes a Range and a KItem
+(domains.md:525). Its value argument is declared at V, a sort that is not the library's, at the
+library's arity: kk:t207-hook-result-sort (7)'s point. By the ruling at KILLERS AB5 (DECISIONS.md;
+Q21, Q26) the library graph at a declared argument sort that is not the library's states nothing at a
+foreign element, and v's element is foreign (V is below no sort, so it is no KItem). So the hook
+says nothing of e1 or e2. The written sentences make each exactly one element of R (elem's one-value
+sentence; total{}() beside function{}()), and R's carrier is the library's range maps (its sort
+hook). No sentence relates e1 to e2: elem carries no injective{}(), and the sort's concat, element
+and unit marks state RANGEMAP's laws, which hold of any two range maps.
+The models. M1: e1 = e2 = the empty range map; M2: e1 the empty range map, e2 a one-entry map. Each
+keeps every sentence (the one-value sentences, b apart from every g-term, the subsort sentence, the
+rewrite axiom with its transitions read in that model). They differ in elem's interpretation, so the
+finals vary with a fact the text leaves open, and the end is t423's conditioned list
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii); the ruling at FOREIGNHOOK), not undetermined.
+The run. g(X, X) => b is the one rule; it has no requires and its right side holds no variable. The
+start T = g(e1, e2) is one element in every model (g's one-value sentence, e1 and e2 one element
+each). L = \exists X. g(X, X), X at R and the binder at S (../SCHEMA.md 2.3, W1, "A left side with
+variables", CONDEND2), denotes the union of the rule's left-side instances. Since T is one element,
+in each model T is within that union or shares no element with it, and \ceil{S, S}(\and{S}(T, L))
+(W2's predicate, its operands in A4's order) holds exactly where T is an instance of the left side,
+that is, exactly where the rule applies to T (kk:t01-rule-applies, kk:t02-step-successors). This
+reads no one-way fact of g and no fact of elem: it is the applicability of the rule itself, true
+under every reading of kk:t493-injective-attribute-alone.
+  - Where it holds, the rule applies at some valuation, and the successor is b whichever valuation
+    it is (b holds no variable); b is apart from every g-term (the constructor sentence), so no rule
+    applies there and b is final (kk:t06-final-configuration): b under that predicate.
+  - Where it does not, no rule applies to T and T is final: T cut by L, W1's \and{S}(T, \not{S}(L)).
+The two conditions are complementary, so the list is one list in every model. In M1 the first
+condition holds (e1 = e2, X bound to it); in M2, where g is one to one, it fails, and the finals are
+{g(e1, e2)}. Both elements are defined, so kk:t03-applied-rule-blocks does not bear, and no other open
+point bears on elem's value at v. The bound variable is written VarAlpha0 (CONDALPHA), compared up to
+renaming.
+Spelling (the ruling, option A, lane UNNAMED): W1/W2 over the whole left side, as main holds at
+c8520, c8711, c10402, c9724 and c2132 (a variable met twice at two unnamed applications). The earlier
+end wrote the pair predicate \ceil{R, S}(\and{R}(e1, e2)), which equals the condition above only
+through g's one-way fact; the ruling keeps one spelling for one condition.
+What this control tells. A reader that takes elem at V as the library operation (rmValSort true at
+every value sort) reads e1 and e2 as two one-entry range maps with different ranges, apart, and
+answers {g(e1, e2)} unconditioned: false in M1, where the finals are {b}. kore.k answered the gate's
+unsupported:hook until lane FOREIGNHOOK, then unsupported:unstated-fact, section 5b's hook gate
+([t423-condnf-read]) supplying elem's one-way and apart facts as if its hook could state them. Since
+lane UNNAMED the gate leaves out a symbol whose hook states nothing at any of its applications
+(hookSilentSym), and kore.k answers this list. The text is Inside (kayo kore boundary).
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblb{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblv{}()), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), Lblv{}())), \exists{SortS{}}(VarAlpha0:SortR{}, Lblg{}(VarAlpha0:SortR{}, VarAlpha0:SortR{})))))''',
+  '''\and{SortS{}}(Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblv{}()), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), Lblv{}())), \not{SortS{}}(\exists{SortS{}}(VarAlpha0:SortR{}, Lblg{}(VarAlpha0:SortR{}, VarAlpha0:SortR{}))))''',
+]

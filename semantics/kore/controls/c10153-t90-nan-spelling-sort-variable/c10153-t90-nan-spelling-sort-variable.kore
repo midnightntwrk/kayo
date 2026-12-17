@@ -1,0 +1,7 @@
+[]
+module C10153-T90-NAN-SPELLING-SORT-VARIABLE
+  // F is Float's domain, by its sort hook; its name says nothing
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // one rewrite axiom at every sort X: the literal NaNd at X steps to the literal 1.0 at X
+  axiom{X} \rewrites{X} (\dv{X}("NaNd"), \dv{X}("1.0")) []
+endmodule []

@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); r2 re-review follow-up).
+# c11768 with e1's variable Z renamed to A (DECISIONS PB2-02: the same sentence).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, one, two (constructors, functional, pairwise apart), t : S -> S constructor,
+functional, injective with its injectivity axiom written, j : S -> S carrying functional{}() alone;
+M hooked MAP.Map with its unit, element and concatenation, KItem hooked INT.Int. f : S, S, M, M -> S has
+e1, f(X0, X1, X2, X3) = one under \or(C, \bottom), C the conjunction of \in(X0, j(P)), \in(P, t(A)),
+\in(A, t(W)), \equals(A, E), \in(X1, t(E)), \equals(W, a),
+\in(X2, concat(elem(H0, H2), H1)), \in(X3, concat(elem(G0, G2), G1)); e2, priority 60, f(..) = two
+under \top. The start is f(j(t(t(a))), t(t(a)), {5 |-> 6, 7 |-> 8}, {1 |-> 20, 2 |-> 30}).
+The end. \or(C, \bottom) holds exactly where C does. \in(X1, t(E)) at X1 = t(t(a)) holds only at
+E = t(a) (t injective, kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); \equals(A, E) then only at A = t(a), \in(A, t(W)) only
+at W = a, where \equals(W, a) holds; \in(P, t(A)) holds at P = t(t(a)) and \in(X0, j(P)) at
+X0 = j(t(t(a))) (j functional). \in(X3, concat(elem(G0, G2), G1)) and \in(X2, concat(elem(H0, H2), H1)) hold at each split of
+their maps into one pair and the rest (kk:t38-collection-patterns [ruling]; kk:t34-collection-values;
+kk:t36-map-concat). So C holds at a valuation, e1 applies (kk:t11-eq-applies)
+before e2 (kk:t12-eq-priority-owise [ruling.kore]). The end is {one} in every model.
+The same sentence as c11768's, the same end.
+'''
+
+[[end]]
+finals = ['Lblone{}()']

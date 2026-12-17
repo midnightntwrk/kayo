@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c10872-lhs-function-constant-written-apart (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane FNLHS; OWEDDIAG-4's probe f3): a function constant in a rewrite
+# axiom's left side, apart from the start's by a written sentence.
+module = "C10872-LHS-FUNCTION-CONSTANT-WRITTEN-APART"
+argument = '''
+The text is c10870's: a, b and e function constants of S with no equation, each stated to denote one
+element; a apart from b and from e (written); S of at most two elements; st and done T's constructors,
+st injective (written); the rewrite axiom st(b) => done. The start is st(a).
+a's element is not b's (the written \not(\and(a, b))), and st is injective (the written sentence
+\implies(\and(st(X0), st(Y0)), st(\and(X0, Y0)))), so st(a) and st(b) share no element in any model: the
+left side st(b), read as a pattern (kk:t02-step-successors [ruling.kore] (1)-(3); the ruling
+FNLHS), never holds st(a). No other axiom exists, so st(a) has no successor and is final
+(kk:t06-final-configuration). The end is {st(a)} in every model. No open point bears.
+This is the no-match side of the reading: the separation kore.k reads (apartAt at a and b: the written
+sentence, apartStated) holds in every model, as a no-match must. Kills t02-lhs-function-unread (its
+ticket at this Inside text).
+'''
+
+[[end]]
+finals = ['''Lblst{}(Lbla{}())''']

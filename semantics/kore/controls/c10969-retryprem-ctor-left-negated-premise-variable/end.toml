@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10969-retryprem-ctor-left-negated-premise-variable
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): an argument pattern of a one-to-one constructor over a
+# variable, beside a premise variable only the retry decides. Judged Inside (kayo kore boundary), so
+# the end is owed.
+module = "C10969-RETRYPREM-CTOR-LEFT-NEGATED-PREMISE-VARIABLE"
+argument = '''
+The text: a and b are constants and s of one argument, each a constructor; a, b and every s-term are
+one element (written), pairwise share none (written), and s is one to one (its written
+\implies(\and(s(X0), s(Y0)), s(\and(X0, Y0)))). f is a total function of S to S, one value at each
+argument. f's equation axioms: e1, \implies(\and(\in(Y, b), \not(\in(X0, a))), \equals(f(s(Y)), a)),
+of the number 50; e2, \implies(\top, \equals(f(Z), b)), owise{}(), of the number 200, which
+kk:t12-eq-priority-owise [ruling.kore] (A_200) restricts by e1's premise and argument pattern under
+\exists.
+Let t be s(b)'s element. e1 states f(t) = a wherever some Y, X0 have t in s(Y)'s set, Y in b's and X0
+not in a's (kk:t11-eq-applies; kk:t750-element-variable (3)): Y = b's element and X0 = b's element do
+(kk:t746-definedness-equality-membership (1): b's element is not a's), so f(t) = a, and e2's
+restriction fails at t. A model exists (the free terms over a, b and s, f(s(b)) := a, f := b
+elsewhere). The representative is the constructor term a (kk:t06-final-configuration). The end is
+{a}.
+Before RETRYPREM kore.k answered unsupported:unbound-var: X0 is in no argument pattern, and the retry
+that finds X0 = b ran only for variable argument patterns.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

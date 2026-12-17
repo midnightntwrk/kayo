@@ -1,0 +1,86 @@
+# The end the native kore.k must give the control c4190-condnfinj-nojunk-inj-equation-nomodel
+# (README.md, "Controls"; CONDNFINJ, the ruling of 2026-12-01 on CONDNF6: the inj hole is a
+# soundness hole, fixed with a witness): the module whose theory is read, the end, and the argument for
+# it from the entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect
+# writes kore-k.toml beside it from this file.
+# native/controls/c3981-condnfgaps-nojunk-exists-inst-nomodel's text without inj{E, D}'s one-value
+# sentence: the equation alone puts the injection's values in D.
+module = "C4190-CONDNFINJ-NOJUNK-INJ-EQUATION-NOMODEL"
+argument = '''
+The text. native/controls/c3981-condnfgaps-nojunk-exists-inst-nomodel's text without its one-value
+axiom of the injection at E and D: sorts D and E apart from every sort of the run, a constant a of D and
+constants e1 and e2 of E, carrying no attribute, and f : D -> E carrying function{}(); the one-value
+axioms of a, e1 and e2; the equation axiom{R} \equals{E, R}(f(inj{E, D}(X:E)), X:E), inj the symbol
+declared with sortInjection{}(), with no subsort attribute written for any pair; the apart axiom
+\not(\and(e1, e2)); and the no-junk sentence axiom{} \or{D}(a, \bottom{D}()) [constructor{}()]. The
+start is ys(z).
+The theory has no model. A disjunction denotes the union of what its disjuncts denote
+(introduction-to-matching-logic.tex:732-736), and an axiom
+holds in a model only where it denotes the whole carrier, so every element of D is in a's, and a's is
+one element (its one-value axiom): D has exactly one element, call it d. No sentence states how many
+values inj{E, D} has at an element of E, and the argument needs none: a symbol applied to the empty
+set denotes the empty set (introduction-to-matching-logic.tex:704-715, kk:t399-inj-coherence-convention
+[ruling.kore] (5) reads the same clause), so where inj{E, D}(x) were empty f(inj{E, D}(x)) would be
+empty, and the equation at X := x, which holds at every valuation, makes it {x}, an element. So
+inj{E, D}(x) is a nonempty set of D's elements at every x of E, that is {d}. At X := x1 in e1's and
+X := x2 in e2's (each one element, their one-value axioms), f applied to {d} is {x1} and is {x2}: x1 =
+x2, an element of e1's and of e2's, which the apart axiom denies. So no model satisfies the text,
+whatever the other sentences, and under every reading of every entry (the argument reads only written
+sentences and no attribute; t399's injectivity convention adds sentences only along a written subsort
+pair, of which there is none, kk:t399-inj-coherence-convention [ruling.kore] (3)-(4)): the end is
+nomodel. Without the no-junk sentence the text has a model (D with an element for each x of E,
+inj{E, D} that element, f its inverse), and its end is c3570's conditioned list.
+The readings, and the id (CONDNFDECIDE, 2026-12-02). "Under every reading" above does not stand: the
+argument uses a's one-value axiom's at-most part (D one element), and kk:t400-ctor-functional's test
+selects a (a symbol sentence, result sort not SortK, no excluded attribute), so that part stands under
+one-value only (the ruling of 2026-12-01 23:20 on BYTES2). Under at-least-one the text has a
+model: D = {d1, d2}, a both, inj{E, D}(x_i) = {d_i}, f(d_i) = {x_i}, e1 = {x1}, e2 = {x2}, and c3570's
+model on the run's sorts (c3570's strict end is itself open on t400). So the strict end is open on t400
+and the no model is the default end. The entry that states it is kk:t836-written-facts-no-denotation:
+written facts demand at one application, f(d), the subsets {x1} and {x2}, which no subset is (its
+clause (i), a carrier confined by a no-junk sentence, reason (6i)'s second form, through the at-most
+part, which names this control: the one t_i, a, is a ground constant whose written one-value sentence
+confines D to one element; the apartness written, as its narrowing asks; that at-most part, at a
+symbol t400's test selects, needed, so under one-value only, as (6i)'s readings say). kk:t192-sort-no-constructor states that a carrier is
+not empty; it states no no model (the disjunction's denotation, one step of the argument, is the
+matching-logic introduction's, introduction-to-matching-logic.tex:732-736), so it is no id of this end (ids are part of the value, NOMODELSET).
+What kore.k answered from CONDNFDECIDE until the P3CUT series. Rule [t192-nojunk-one-collapse]
+(kore.k, the nomodel checks before the start was read) decided this no model by value and answered
+nomodel(kk:t836-written-facts-no-denotation), the default end, before the split gate was reached. The
+gate's history follows; what kore.k answers now is after it.
+What kore.k answered before. kore.k did not decide that the text has no model. Before CONDNFINJ its split
+gate (rule [t423-condnf-nojunk-apart]) set the no-junk sentence aside: apart from the fact's element
+closure, a base (a, a valued nullary symbol), no over-count it could see (njNoOther passed inj over as
+a symbol whose result sort is D, and no pair of the subsort relation is written below D), and the one
+read sentence at D, the equation, of a covered form (rule [t423-condnf-nojunk-readforms]); so it split
+on whether ys(z) is ys(w)'s element and answered c3570's conditioned list, a value at a text with no
+model, unsound (krust krun of the CONDNFGAPS kore.k merged with main, CONDNFINJ). Since CONDNFINJ the
+read-forms test also asks that no read sentence apply an injection whose result sort is the no-junk
+sentence's sort (rule [t423-condnf-nojunk-inj]): the equation applies
+inj{E, D}, whose values must lie in D's carrier though no generator need build them, so the sentence is
+held as bearing and the ticket stands: kore.k answers the interim unsupported("unsupported:unstated-fact"),
+which is not this end (FLOW.toml's waiver).
+Since the P3CUT series took the whole-text no-model checks, [t192-nojunk-one-collapse] among them, out
+of kore.k's run (whether the text has a model is P3), the gate is reached again. Since P3CUT4
+(2026-12-10) rule [t423-condnf-nojunk-apart] sets aside every unread no-junk sentence apart from the
+element closure, asking no base, count or read form (those establish only that a model exists, P3):
+the split is taken and kore.k answers c3570's conditioned list, a value that holds vacuously at this
+text with no model (OBLIGATIONS.md T3, "Consequence"), beside the [[p3]] record below.
+What this control killed. Before CONDNFDECIDE the mutation t423-condnf-nojunk-inj-passed-taken
+(MUTATIONS.toml), which let an injection into the sort pass the over-count test, answered c3570's
+conditioned list here. Since P3CUT4 the apart rule asks no over-count, so kore.k answers that list
+itself and this control tells no mutation of the apart rule apart; the rule
+t192-nojunk-one-collapse, whose mutation it once met, is out of kore.k's run.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12), so the end does not move with kk:t400-ctor-functional (nor kk:t397-functional-attribute-alone, kk:t493-injective-attribute-alone) and the strict end of Th_∅ is the no model this argument derives under one-value: the nomodel end below, the strict end since T400TAIL2, its P3 record under "strict". What the paragraphs above say of an open strict end, of at-least-one setting the at-most part aside, and of a default end, is superseded.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

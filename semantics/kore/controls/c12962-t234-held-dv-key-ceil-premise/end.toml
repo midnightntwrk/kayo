@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12962-t234-held-dv-key-ceil-premise (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry.
+module = "C12962-T234-HELD-DV-KEY-CEIL-PREMISE"
+argument = '''
+Ledger (9) residue (the COLLKEY review's p17); fix lane COLL2. controls/c10831-t806-held-dv-key-premise's text
+with the premise written as a \ceil conjunct of the left side: the one rule is \and(P, go) => ok, P =
+\ceil(in_keys(inj(D), M)), M = [0, 10) |-> 1. D = \dv{SortT{}}("x") at T hooked BOOL.Bool, constrained by no
+sentence (kk:t405-hook-attribute (12)).
+The rule applies exactly where P holds (kk:t234-lhs-and-pred [ruling] (1); P is a predicate, holding where
+its operand denotes something, kk:t746-definedness-equality-membership [ruling] (1)). Where D has no
+element, in_keys(inj(D), M) denotes nothing (kk:t30-hooks-strict (1)), P fails, the rule does not apply
+and go is final. Where D has elements, each is no Int (kk:t401-inj-ctor-distinct (2)), so in_keys is
+false at each (kk:t806-rangemap-non-int-arguments): its operand denotes false, P holds, the rule applies,
+and ok, which has a value in every model, is the one successor and is final; kk:t03 does not bear. The
+end is the conditioned list {go where not P, ok where P} (kk:t423-unstated-fact-conditional-end (5)), as
+at c10831. P holds exactly where D has an element, so the same end may be spelled with \ceil(D); it is
+written with the rule's own predicate.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblgo{}(), \not{SortS{}}(\ceil{SortB{}, SortS{}}(Lblink{}(inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))))))''',
+  '''\and{SortS{}}(Lblok{}(), \ceil{SortB{}, SortS{}}(Lblink{}(inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))))''',
+]

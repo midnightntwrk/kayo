@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c10890-set-constants-split-beside-nojunk (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Owed-miss ledger (5) (KILLERS lane E5's probe c10523-listhole-set-constants-open; the ruling at KILLERS
+# E5 LANDED): a split at an Inside owed text where KItem's no-junk sentence sits beside two Set constants
+# no hook gives. Killer of nojunk-collection-closed-asked (MUTATIONS.toml).
+module = "C10890-SET-CONSTANTS-SPLIT-BESIDE-NOJUNK"
+argument = '''
+The text. A plain sort KItem with one constant a, its one-value axiom and KItem's no-junk sentence
+\or{KItem}(a(), \bottom{KItem}()); a sort Set hooked SET.Set whose unit, element (at KItem) and
+concatenation are the hooked symbols unit, el and cat as kompile writes a Set's; constants s1 and s2
+of Set, no attribute, each with its one-value axiom and nothing else written of them; a plain sort T
+with st : Set -> T and done : T, each with constructor{}() and its one-value axiom, the apart axiom
+\not(\and(st(X0), done)), st's one-way axiom \implies(\and(st(X0), st(Y0)), st(\and(X0, Y0))), and
+T's no-junk sentence \or{T}(\exists X0:Set. st(X0), done, \bottom); and the rewrite axiom
+st(s1) => done. The start is st(s2). It is c10510-listhole-nojunk-set-constants-decide's text
+without the two apart axioms \not(\and(sN, unit())), with st's one-way axiom and T's no-junk
+sentence written.
+The boundary judges the text Inside (kayo kore boundary: verdict Inside, no repair).
+The theory. Every element of KItem is in a's set (a disjunction denotes the union of its operands, and
+an axiom holds only where it denotes the whole carrier, introduction-to-matching-logic.tex:732-736),
+and a's set is one element e (its written one-value axiom), so KItem's carrier is {e}. Set is hooked
+SET.Set with its unit, element and concatenation named and its element at KItem, so it passes
+kk:t405-hook-attribute [ruling.kore] (2)'s test, and its elements are the finite sets of KItem's
+elements (kk:t34-collection-values [ruling.kore] (2), (3), settled): the two sets {} and {e}. s1 and s2
+are one element each, and no sentence states more of them: each is {} or {e}, independently. st's
+one-way axiom makes st(x) and st(y) share no element where x and y differ (st applied to the empty
+set is empty, tex:704-715), so st(s2) meets st(s1) exactly where s2 = s1.
+What is stated of the start. Two models satisfy every sentence, KItem = {e}, Set = {{}, {e}} and
+T = {st({}), st({e}), done} pairwise distinct in both:
+  M1: s1 = s2 = {e};
+  M2: s1 = {}, s2 = {e}.
+In each, the one-value axioms, the apart and one-way axioms and both no-junk sentences hold (every
+element of T is an st-term or done). In M1 the start st(s2) is st(s1)'s element, so the rewrite axiom's
+left side meets it and it steps to done (kk:t02-step-successors [ruling.kore] (1), (2)); done is one
+element apart from every st-term, so no left side meets it and it is final
+(kk:t06-final-configuration). In M2 the start shares no element with st(s1), no rule applies, and it is
+final. So whether the start meets the left side is a fact the theory does not decide: kind (ii) of
+kk:t423-unstated-fact-conditional-end (6), and (7)'s limit is not met (the start one element, the
+right side done one element holding no variable).
+The end: the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3,
+W1 and W2): done final under W2's predicate that st(s1) and the start meet (the \and's operands in
+A4's order, the left side first), and st(s2) final under the cut, where it shares no element with
+st(s1). In every model the finals are exactly the one whose condition holds there.
+What the control tells apart. Section 5b's set-aside of KItem's no-junk sentence asked, until lane
+NJGUARD, that every symbol whose result is a collection sort over KItem be that collection's own unit,
+element or concatenation (njCollClosed, rule [listhole-nojunk-coll-closed]); s1 and s2 are not, so the
+sentence was held as bearing and kore.k answered unsupported:unstated-fact at this Inside owed end
+(KILLERS lane E5's probe, measured again by lane NJGUARD at main 48854c5). The test is no longer asked
+(the SOUND-WEAKER argument, kore-step.k at njOnlyGens): the sentence is set aside, the split is taken,
+and kore.k writes the list. The mutant nojunk-collection-closed-asked asks the test again and keeps
+the ticket.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lbls1{}()), Lblst{}(Lbls2{}()))))''',
+  '''\and{SortT{}}(Lblst{}(Lbls2{}()), \not{SortT{}}(Lblst{}(Lbls1{}())))''',
+]

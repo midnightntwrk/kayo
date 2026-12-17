@@ -1,0 +1,23 @@
+// 87: Refusal — calling an undeclared rule on a sub-machine (`unknown-submachine-rule`).
+
+machine Timer {
+    tapes {
+        div: U64,
+    }
+    rule tick() {
+        div: d => d + 1,
+    }
+}
+
+compose BadCall {
+    tapes {
+        t: Timer,
+    }
+    step go() {
+        t.nonexistent();
+    }
+}
+
+test refuse_unknown_submachine_rule {
+    BadCall::init({ t: Timer::init({ div: 0 }) }).go()
+}

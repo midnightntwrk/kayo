@@ -1,0 +1,16 @@
+# The end the native kore.k must give the control c10403-anywhere-left-and-top-implies-same-head
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS D4): the killer of keeps2-spine-head-outer-tops-only.
+# No kore-k.toml beside it: kayo check derives the case from this file, so the end below is judged.
+module = "C10403-ANYWHERE-LEFT-AND-TOP-IMPLIES-SAME-HEAD"
+argument = '''
+The text: c7124-keeps2-anywhere-same-head-top-subtree's, but k's one sentence with the axiom attribute anywhere{}() is \implies(\top, \equals(\and(k(a), \top), k(b))): the \top operand on the left side, under an \implies. Sorts A and T; a and b at A, written apart; done at T; k at (A) : T carrying anywhere{}(), functional{}() and injective{}(), no constructor attribute. Each symbol has its written one-value sentence; done is apart from every k-term. The one rewrite axiom is k(a) => done, and the start is k(b).
+What the sentence states. \top{T} denotes T's whole carrier and \and the meet, so \and(k(a), \top) denotes what k(a) does at every valuation (introduction-to-matching-logic.tex 732-736), and the premise \top holds at every valuation: every model makes k(a) and k(b) one element.
+k's injectivity. kk:t493-injective-attribute-alone as amended (2026-12-12) reads an anywhere equation's sides through \and with \top removed, at any nesting, and the equation through one \implies premise: here k heads both sides, so the sentence is rule 5's pattern (b), and under the default injectivity-unless-equated the attribute states nothing of k. The text has a model: A = {a, b}, T = {v, done}, k constant v, done apart from v. Under t493's other reading (the attribute states injectivity) k(a) = k(b) gives a = b against the written apartness, and the text has no model, where any list holds vacuously.
+The run. In every model the start k(b) is k(a)'s element, so k(a)'s rule applies at it (kk:t02-step-successors) and done is its one successor; done is apart from every k-term, so no rule applies there (kk:t06-final-configuration). The end is {done}, strict and default, as at c7124.
+What this control tells. The sentence is no equation axiom (kk:t12-eq-priority-owise keys one on its written form), so the left side stays the one-operand \and{T}(k(a)) that writtenKind keeps; the anywhere exception reads its head through andTop (kore.k section 3, spineHead). A reader that takes the \and as written finds no head, keeps k's injectivity, lifts a apart b to k(a) apart k(b), and answers {k(b)}, the start as final: false in every model.
+The boundary leaves the text Unjudged (no-junk unstated at A and T, k's one way unstated), so a ticket is accepted here; a wrong value is not. The text made Inside (constructors a, b, done and the no-junk sentences of A and T, measured on killers-d) has kore.k answer unsupported:unstated-fact, so that shape is not used.
+'''
+
+[[end]]
+finals = ['Lbldone{}()']

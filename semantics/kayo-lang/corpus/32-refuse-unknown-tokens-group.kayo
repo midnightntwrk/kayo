@@ -1,0 +1,11 @@
+// 32 (Refusal): Spreading an undeclared `tokens` group (`..MissingLex;`) inside `grammar` must be refused.
+enum E { Lit(Int) }
+
+grammar BadGrammar -> E {
+    ..MissingLex;
+    Num(n) => E::Lit(n);
+}
+
+test refuse_unknown_tokens_group {
+    BadGrammar_parse(["1"])
+}

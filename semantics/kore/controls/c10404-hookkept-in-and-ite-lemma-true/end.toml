@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c10404-hookkept-in-and-ite-lemma-true (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane KILLERS D5): the killer of hookkept-in-and-unread.
+# No kore-k.toml beside it: kayo check derives the case from this file, so the end below is judged.
+module = "C10404-HOOKKEPT-IN-AND-ITE-LEMMA-TRUE"
+argument = '''
+The text: Bool declared with hook{}("BOOL.Bool"); ite{S} at (Bool, S, S) : S declared with
+hook{}("KEQUAL.ite"), function, total and functional, as K's text declares #if; constructors go, a and b
+at S, each with its written one-value sentence, pairwise apart by written \not(\and(..)) sentences; the
+rewrite axiom go => ite{S}(true, a, b), the literal a \dv of Bool; and one equation axiom of ite at S,
+written by hand: ite{S}(X0, X1, X2) = \and(B1, \top) under the premise \top, \in(X0, \and(\dv true,
+_Gen0)), \in(X1, B1) and \in(X2, _Gen1). Its condition argument is in the argument-pattern form kompile
+writes where a literal and a variable are both given (domains.md:1143, false andBool _, is written
+\in(X0, \and(\dv false, _Gen0)), as c4600 carries it); the sentence itself is the text's own, of the
+shape of kk:t336-ite-own-hook's pick(true, X, _) => X. The start is go. No name is read
+(kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. Bool's elements are true and false, distinct, and no other (kk:t405-hook-attribute (D)).
+The hook gives ite at every sort the conditional: ite(c, x, y) is x where c is true and y where c is
+false (kk:t32-keq-ite; at a sort of the text's own, kk:t336-ite-own-hook (2), and kk:t195-ite-other-sort).
+The sentence. \and(\dv true, _Gen0) denotes the meet of true's element and _Gen0's
+(introduction-to-matching-logic.tex:732-736), so the premise holds at a valuation exactly where X0 and
+_Gen0 are both true, X1 is B1's element and X2 is _Gen1's; \and(B1, \top) denotes what B1 does. Where the
+premise holds the sentence states ite(true, B1, _Gen1) = B1, which the hook's value gives; elsewhere it
+states nothing. So it is true at every valuation, of the hook's value, and its one possible effect, a no
+model where it is false at some valuation (kk:t340-hook-eq-values; kk:t193-hook-eq-user (3)), does not
+arise: the text has models, and in each ite at S is the conditional (kk:t336-ite-own-hook (4)).
+The step. go steps to ite(true, a, b) (kk:t02-step-successors), which is a in every model by the hook.
+a is one element by its one-value sentence and apart from go, the one left side, so no rule applies
+there and it is final (kk:t06-final-configuration). The end is {a}, strict and default.
+No unsettled entry bears: kk:t32-keq-ite and kk:t336-ite-own-hook are settled, and the count of a is
+fixed by its written one-value sentence (T400-END reversed, 2026-12-12).
+What this control kills. hookkept-in-and-unread (MUTATIONS.toml) makes rule hookkept-in-and never apply,
+so a premise conjunct \in(X, \and(A, B)) of two conjuncts other than \top falls to hbInAt's owise rule
+and reads no value. The ite sentence's reader (itePrem, kore.k section 9, KEQUAL.ite's own sentences)
+then leaves the premise open, the sentence is not decided true and stays kept on ite's list, and the
+application ite(true, a, b) answers ite's ticket unsupported:hook-eq (plainHook false at iteChecked)
+where the end is {a} (measured on killers-d, lane D5). The boundary judges the text Inside and owed, so a
+ticket is no accepted answer here.
+Fragility: the kill rests on kore.k ticketing at an ite application beside a kept sentence, the area of
+AB3's N4 finding (unsupported:hook-eq beside a true ite sentence) and of HOOKSENT's pending ruling. If
+the fix that follows lets a hook value stand beside an unproven true sentence, this kill dissolves and
+the row needs another killer.
+The shape the brief named, BOOL.and's lemma beside andBool(true, g()) with g a total function with no
+equation, was measured first and is not a killer: kore.k answers unsupported:hook-arg there (the hook
+at a held argument), a ticket under kore.k and the mutant alike.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

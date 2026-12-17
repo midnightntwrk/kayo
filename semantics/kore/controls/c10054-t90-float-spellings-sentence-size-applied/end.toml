@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c10054-t90-float-spellings-sentence-size-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS a2, the killer of t90-infinity-token-canonical-spelling-unread,
+# t90-nan-literal-canonical-spelling-unread and t90-out-of-range-canonical-spelling-unread).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10054-T90-FLOAT-SPELLINGS-SENTENCE-SIZE-APPLIED"
+argument = '''
+The text: KItem declared with hook{}("BOOL.Bool"), N with hook{}("INT.Int"), F with hook{}("FLOAT.Float"),
+T with hook{}("LIST.List") and its unit, element and concat attributes; unit, elem, concat and size by
+LIST's hooks and and by hook{}("BOOL.and"), at the library's signatures, each function, functional and
+total, with its one-value axiom; constructors go and c of one argument at N, with their one-value,
+injectivity, apartness and no-junk axioms; three equation axioms of size, each
+\implies(\and(X1 = true, X1 = false, L = L), size(elem(and(X1, and(X2, .. and(X5, X6))))) = 1),
+X1..X6 variables of KItem and L a Float literal written twice: Infinity at the suffix p..053x11, NaN at
+p..053x11 and 1.0e39 at p..024x8, each suffix's N with some 290 leading zeros; and the rewrite axiom
+go => c(size(elem(true))). The start is go. No name is read (kk:t405-hook-attribute [ruling.kore] (1)
+to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test (A and D): KItem's
+elements are true and false, T's the finite sequences of them, elem the sequence of one item, size the
+number of items (kk:t34-collection-values [ruling], [ruling.kore] (2)-(3)). A suffix pNxM names the
+format of N bits of precision and M of exponent, N and M decimal numerals (kk:t90-float-literal-forms
+(1)-(2)), so a numeral with leading zeros names the same N: each L is a literal of binary64 or binary32
+and denotes one element, its infinity, its NaN (kk:t90-nan-literal-spellings-one) and its out-of-range
+value (KDFLOATCANON, a function of the rational and the format), whatever the spelling.
+The sentences. Each is true at every valuation, so adds nothing to size (kk:t193-hook-eq-user (3)): its
+conclusion holds, since elem of either Boolean is a list of one item, whose size is 1; and its premise
+fails, since X1 is not both true and false. The text has the model in which each symbol is its hook.
+The step. go steps to c(size(elem(true))) = c(1), one element by c's one-value axiom, and to nothing
+else (kk:t02-step-successors (1), (2)); no rewrite axiom's left side is a c-term, so c(1) is final
+(kk:t06-final-configuration). The end: the finals c(\dv{N}("1")). No unsettled entry bears.
+What this control kills. kore.k reads a hook sentence only where its reads fit the read cap (rule
+hook-eq-read-cap): the valuations (here 64) times the sentence's size, a \dv one node and one more for
+each 32 characters of its text, at most 2,000. kore.k writes each L in its one spelling at load
+(canonDv, dvSpell), a short text, so each sentence fits, holds at all 64 valuations, and is dropped:
+size, with no sentence left, gives c(1). Each t90-*-canonical-spelling-unread mutant keeps its literal
+as the source wrote it, some 300 characters, so its sentence no longer fits, is kept unread, and size
+answers the hook-equation ticket unsupported:hook-eq where the text has the finals c(1) (measured,
+lane KILLERS a2, one probe per mutant). The control is Inside (kayo kore boundary), so its end rejects
+the ticket and accepts the baseline's finals (the Q30; kayo item 25).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

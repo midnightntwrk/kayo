@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10804-held-dv-sibling-alias-named (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV, the pre-land review's probe p05: c10450 with D named by an alias whose one value is
+# stated. Control of rule [unwritable-sibling-held-dv-undetermined]'s guards (2) and (3).
+module = "C10804-HELD-DV-SIBLING-ALIAS-NAMED"
+argument = '''
+The text: native/controls/c10450-held-dv-sibling-after-step's (N with INT.Int's sort hook, L with
+LIST.List's, el and mk at LIST.element and LIST.make, go, r : L x N -> S and k : N -> KItem
+constructors with their one-value, injectivity, apartness and no-junk axioms; no symbol hooked
+LIST.unit or LIST.concat; the one rewrite axiom go => R, R = r(mk(0, k(0)), D), D = \dv{SortN{}}("x")),
+plus the alias A() : N defined A() := D and the axiom \exists Val. Val = A(). The start is go.
+kayo kore boundary judges the text Unjudged (the alias), so the end accepts a ticket; a value other
+than the end is refuted.
+D. "x" decodes to no Int literal, so kk:t405-hook-attribute [ruling.kore] (11) gives D no literal
+sentence. An alias stands for its definition: A() denotes what D denotes, in every model
+(kore-syntax.md's alias sentences). The axiom states that A() denotes exactly one element
+(introduction-to-matching-logic.tex:960-964), so D denotes one integer d in every model.
+The successor and the end are c10803's: mk(0, k(0)) is the empty list e, one element
+(kk:t356-list-off-range [ruling.kore] (1)); R denotes exactly {r(e, d)} (kk:t30-hooks-strict (1), r
+one-valued); go steps to it alone (kk:t02-step-successors [ruling.kore] (1) to (3)); no left side
+holds an r-term, so it is final (kk:t06-final-configuration). Fin is {r(e, d)}, which R as written
+denotes in every model: finals [R], strict (kk:t03-applied-rule-blocks does not bear, R having an
+element in every model). No constructor term denotes e or d, so R as written is the end, as at c10800.
+Not undetermined: D is one element in every model, so R denotes Fin in every model and no pair of
+models alike in every symbol has different finals.
+What this control tells. kore.k answers the writer's ticket unsupported:list-unwritten, which the
+Unjudged boundary accepts. Rule [unwritable-sibling-held-dv-undetermined]'s test (3) (heldFree)
+refuses D, which the one-value sentence of A() names, and test (2)'s keepsStop refuses r, that
+sentence bearing at N in its scan. The mutation heldstop-guards-both-dropped answers undetermined, a
+false claim, killed by value.
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lblmk{}(\dv{SortN{}}("0"), Lblk{}(\dv{SortN{}}("0"))), \dv{SortN{}}("x"))''']

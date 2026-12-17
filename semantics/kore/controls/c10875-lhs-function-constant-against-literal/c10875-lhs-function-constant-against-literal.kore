@@ -1,0 +1,15 @@
+[]
+module C10875-LHS-FUNCTION-CONSTANT-AGAINST-LITERAL
+  sort SortT{} []
+  // N is Int's domain by its sort hook
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  // b is a function constant of N with no equation, stated to denote one element
+  symbol Lblb{}() : SortN{} [function{}()]
+  symbol Lblst{}(SortN{}) : SortT{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbldone{}() : SortT{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortN{}, \equals{SortN{}, R} (Val:SortN{}, Lblb{}())) []
+  axiom{R} \exists{R} (Val:SortT{}, \equals{SortT{}, R} (Val:SortT{}, Lbldone{}())) [functional{}()]
+  axiom{} \not{SortT{}} (\and{SortT{}} (Lbldone{}(), Lblst{}(Y0:SortN{}))) []
+  // st(b) steps to done; no sentence names b's integer
+  axiom{} \rewrites{SortT{}} (Lblst{}(Lblb{}()), Lbldone{}()) []
+endmodule []

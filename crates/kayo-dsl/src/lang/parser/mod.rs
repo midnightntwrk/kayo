@@ -1,0 +1,329 @@
+#![forbid(unsafe_code)]
+//! Recursive-descent + Pratt parser for finalized `kayo-lang`.
+
+mod compose;
+mod decl;
+mod expr;
+mod grammar;
+mod pat;
+
+use crate::lang::ast::{Program, TopItem, TypeExpr};
+use crate::lang::span::{LangError, Span};
+use crate::lang::token::{Token, TokenKind, lex};
+
+/// Parse a `.kayo` source string into a surface [`Program`].
+///
+/// # Errors
+///
+/// Returns [`LangError::Parse`] on any lexical or syntax error.
+pub fn parse_program(src: &str) -> Result<Program, LangError> {
+    let tokens = lex(src)?;
+    let mut parser = Parser::new(tokens);
+    parser.parse_program()
+}
+
+pub(super) struct Parser {
+    pub(super) tokens: Vec<Token>,
+    pub(super) pos: usize,
+    /// Pending second `>` when splitting a `>>` token while closing nested generic types.
+    pub(super) pending_gt: Option<Span>,
+    /// Disables `Enum::Variant { ... }` brace parsing inside unparenthesized `if`/`match` headers.
+    pub(super) no_struct_brace: bool,
+}
+
+impl Parser {
+    const fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            pending_gt: None,
+            no_struct_brace: false,
+        }
+    }
+
+    fn peek(&self) -> &Token {
+        self.tokens
+            .get(self.pos)
+            .unwrap_or_else(|| &self.tokens[self.tokens.len() - 1])
+    }
+
+    fn peek_at(&self, offset: usize) -> &Token {
+        let idx = self.pos.saturating_add(offset);
+        self.tokens
+            .get(idx)
+            .unwrap_or_else(|| &self.tokens[self.tokens.len() - 1])
+    }
+
+    fn peek_kind(&self) -> &TokenKind {
+        &self.peek().kind
+    }
+
+    fn span(&self) -> Span {
+        self.peek().span
+    }
+
+    fn bump(&mut self) -> Token {
+        let tok = self.peek().clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn eat(&mut self, expected: &TokenKind) -> bool {
+        if self.peek_kind() == expected {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, expected: &TokenKind, label: &str) -> Result<Span, LangError> {
+        if self.peek_kind() == expected {
+            Ok(self.bump().span)
+        } else {
+            Err(LangError::parse(
+                self.span(),
+                format!("expected {label}, found `{:?}`", self.peek_kind()),
+            ))
+        }
+    }
+
+    fn expect_gt(&mut self) -> Result<Span, LangError> {
+        if let Some(sp) = self.pending_gt.take() {
+            return Ok(sp);
+        }
+        match self.peek_kind() {
+            TokenKind::Gt => Ok(self.bump().span),
+            TokenKind::Shr => {
+                let sp = self.bump().span;
+                self.pending_gt = Some(Span::new(sp.start + 1, sp.end, sp.line, sp.col + 1));
+                Ok(Span::new(sp.start, sp.start + 1, sp.line, sp.col))
+            }
+            other => Err(LangError::parse(
+                self.span(),
+                format!("expected `>`, found `{other:?}`"),
+            )),
+        }
+    }
+
+    fn expect_ident(&mut self) -> Result<(String, Span), LangError> {
+        match self.peek_kind().clone() {
+            TokenKind::Ident(name) => {
+                let sp = self.bump().span;
+                Ok((name, sp))
+            }
+            other => Err(LangError::parse(
+                self.span(),
+                format!("expected identifier, found `{other:?}`"),
+            )),
+        }
+    }
+
+    /// Accept identifiers OR contextual field/projection keywords (like `tapes` in `.tapes`,
+    /// `states`, `left`, `right`, `tokens`, `token`, `grammar`, `query`, `rule`, `handle`).
+    fn expect_field_or_ident(&mut self) -> Result<(String, Span), LangError> {
+        let sp = self.span();
+        let name = match self.peek_kind().clone() {
+            TokenKind::Ident(s) => s,
+            TokenKind::KwTapes => "tapes".to_owned(),
+            TokenKind::KwStates => "states".to_owned(),
+            TokenKind::KwLeft => "left".to_owned(),
+            TokenKind::KwRight => "right".to_owned(),
+            TokenKind::KwTokens => "tokens".to_owned(),
+            TokenKind::KwToken => "token".to_owned(),
+            TokenKind::KwGrammar => "grammar".to_owned(),
+            TokenKind::KwQuery => "query".to_owned(),
+            TokenKind::KwRule => "rule".to_owned(),
+            TokenKind::KwRemove => "remove".to_owned(),
+            TokenKind::KwHandle => "handle".to_owned(),
+            TokenKind::KwTest => "test".to_owned(),
+            TokenKind::KwLaw => "law".to_owned(),
+            TokenKind::KwMapping => "mapping".to_owned(),
+            TokenKind::KwMachine => "machine".to_owned(),
+            other => {
+                return Err(LangError::parse(
+                    sp,
+                    format!("expected field or identifier, found `{other:?}`"),
+                ));
+            }
+        };
+        self.bump();
+        Ok((name, sp))
+    }
+
+    fn expect_str(&mut self) -> Result<(String, Span), LangError> {
+        match self.peek_kind().clone() {
+            TokenKind::Str(s) => {
+                let sp = self.bump().span;
+                Ok((s, sp))
+            }
+            other => Err(LangError::parse(
+                self.span(),
+                format!("expected string literal, found `{other:?}`"),
+            )),
+        }
+    }
+
+    fn expect_int(&mut self) -> Result<(i128, Span), LangError> {
+        if self.eat(&TokenKind::Minus) {
+            let sp0 = self.span();
+            match self.peek_kind().clone() {
+                TokenKind::Int(v) => {
+                    let sp = self.bump().span;
+                    Ok((-v, sp0.merge(sp)))
+                }
+                other => Err(LangError::parse(
+                    sp0,
+                    format!("expected integer after `-`, found `{other:?}`"),
+                )),
+            }
+        } else {
+            match self.peek_kind().clone() {
+                TokenKind::Int(v) => {
+                    let sp = self.bump().span;
+                    Ok((v, sp))
+                }
+                other => Err(LangError::parse(
+                    self.span(),
+                    format!("expected integer literal, found `{other:?}`"),
+                )),
+            }
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<Program, LangError> {
+        let mut items = Vec::new();
+        let mut tests = Vec::new();
+        while *self.peek_kind() != TokenKind::Eof {
+            if *self.peek_kind() == TokenKind::KwTest {
+                tests.push(self.parse_test_decl()?);
+            } else {
+                items.push(self.parse_top_item()?);
+            }
+        }
+        Ok(Program { items, tests })
+    }
+
+    fn parse_top_item(&mut self) -> Result<TopItem, LangError> {
+        match self.peek_kind() {
+            TokenKind::KwImport => self.parse_import(),
+            TokenKind::KwConst => self.parse_const(),
+            TokenKind::KwStruct | TokenKind::KwLinear | TokenKind::KwAffine => {
+                self.parse_struct().map(TopItem::Struct)
+            }
+            TokenKind::KwEnum => self.parse_enum().map(TopItem::Enum),
+            TokenKind::Hash | TokenKind::KwPartial | TokenKind::KwFn => {
+                self.parse_fn().map(|f| TopItem::Fn(Box::new(f)))
+            }
+            TokenKind::KwTapes => self.parse_tapes_group(),
+            TokenKind::KwExtern => self.parse_extern_hook().map(TopItem::ExternHook),
+            TokenKind::KwLaw => self.parse_law().map(TopItem::Law),
+            TokenKind::KwMapping => self.parse_mapping().map(TopItem::Mapping),
+            TokenKind::KwTokens => self.parse_tokens_group(),
+            TokenKind::KwGrammar => self.parse_grammar().map(TopItem::Grammar),
+            TokenKind::KwMachine => self.parse_machine().map(TopItem::Machine),
+            TokenKind::KwCompose => self.parse_compose().map(TopItem::Compose),
+            TokenKind::KwQuery => self.parse_query().map(TopItem::Query),
+            other => Err(LangError::parse(
+                self.span(),
+                format!("unexpected top-level token `{other:?}`"),
+            )),
+        }
+    }
+
+    fn parse_type(&mut self) -> Result<TypeExpr, LangError> {
+        if self.eat(&TokenKind::LParen) {
+            let mut elems = vec![self.parse_type()?];
+            self.expect(&TokenKind::Comma, "`,`")?;
+            elems.push(self.parse_type()?);
+            while self.eat(&TokenKind::Comma) {
+                if *self.peek_kind() == TokenKind::RParen {
+                    break;
+                }
+                elems.push(self.parse_type()?);
+            }
+            self.expect(&TokenKind::RParen, "`)`")?;
+            let mut acc = elems.pop().expect("tuple has at least 2 elements");
+            while let Some(prev) = elems.pop() {
+                acc = TypeExpr::Tuple(Box::new(prev), Box::new(acc));
+            }
+            return Ok(acc);
+        }
+        let (name, _) = self.expect_ident()?;
+        match name.as_str() {
+            "Unit" => Ok(TypeExpr::Unit),
+            "Bool" => Ok(TypeExpr::Bool),
+            "U8" => Ok(TypeExpr::U8),
+            "U16" => Ok(TypeExpr::U16),
+            "U32" => Ok(TypeExpr::U32),
+            "U64" => Ok(TypeExpr::U64),
+            "I64" => Ok(TypeExpr::I64),
+            "U256" => Ok(TypeExpr::U256),
+            "Int" => Ok(TypeExpr::Int),
+            "Str" => Ok(TypeExpr::Str),
+            "Bytes" => Ok(TypeExpr::Bytes),
+            "Option" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let t = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Option(Box::new(t)))
+            }
+            "Result" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let t = self.parse_type()?;
+                self.expect(&TokenKind::Comma, "`,`")?;
+                let e = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Result(Box::new(t), Box::new(e)))
+            }
+            "List" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let t = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::List(Box::new(t)))
+            }
+            "Trace" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let m = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Trace(Box::new(m)))
+            }
+            "Map" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let k = self.parse_type()?;
+                self.expect(&TokenKind::Comma, "`,`")?;
+                let v = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Map(Box::new(k), Box::new(v)))
+            }
+            "Set" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let t = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Set(Box::new(t)))
+            }
+            "Pool" => {
+                self.expect(&TokenKind::Lt, "`<`")?;
+                let m = self.parse_type()?;
+                self.expect_gt()?;
+                Ok(TypeExpr::Pool(Box::new(m)))
+            }
+            _ => {
+                let mut args = Vec::new();
+                if self.eat(&TokenKind::Lt) {
+                    while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Shr
+                    {
+                        args.push(self.parse_type()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect_gt()?;
+                }
+                Ok(TypeExpr::Named(name, args))
+            }
+        }
+    }
+}

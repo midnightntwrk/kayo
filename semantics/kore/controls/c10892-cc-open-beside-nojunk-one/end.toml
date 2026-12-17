@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10892-cc-open-beside-nojunk-one (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Owed-miss ledger (17) (the ruling at KILLERS C7 LANDED; KILLERS lane C7's probe corp2
+# c10307-cc-open-third-constant-no-t-nojunk, its \ceil operands put in W2's order): c10891's text
+# without T's no-junk sentence, so A's alone meets the closure's set. Killer of
+# cc-open-nojunk-set-aside-scanned (MUTATIONS.toml).
+module = "C10892-CC-OPEN-BESIDE-NOJUNK-ONE"
+argument = '''
+The text: c10891-cc-open-beside-nojunk-both's without T's no-junk sentence: c10306-cc-open-third-
+constant-inside's sentences and A's no-junk sentence \or{A}(a, b, c, \bottom). The start is k(c).
+The boundary judges the text Inside (kayo kore boundary: verdict Inside, one repair), with c10306's
+repair same-head-anywhere-injective (kk:t493: injective unless equated).
+A's no-junk sentence states that every element of A is a's, b's or c's (a disjunction denotes the
+union of its operands, and an axiom holds where it denotes the whole carrier,
+introduction-to-matching-logic.tex:732-736; kk:t710: the one-step property).
+What is stated of the start. Whether k(c) is k(a)'s element is a fact the theory does not decide: the
+two models of c10891's argument, A = {a, b, c} in both,
+  M1: T = {done, e1, e2}, k(a) = k(b) = e1, k(c) = e2;
+  M2: T = {done, e1}, k(a) = k(b) = k(c) = e1,
+satisfy every sentence of this text (a subset of c10891's), A's no-junk sentence among them. In M1
+k(c) is final (kk:t06-final-configuration); in M2 it steps to done, which is final. The fact is kind
+(ii) of kk:t423-unstated-fact-conditional-end (6), and (7)'s limit is not met (the start and done one
+element each, done holding no variable).
+The end: the conditioned list (kk:t423-unstated-fact-conditional-end (5), (6)(ii); ../SCHEMA.md 2.3,
+W1 and W2): k(c) final under the cut, and done final under W2's predicate that k(a) and the start
+meet (the left side first).
+What the control tells apart. A's no-junk sentence alone was enough for the closure's scan to turn the
+open verdict to ccOff (an unread sentence meeting the set; kore.k answered unsupported:unstated-fact,
+measured, lane NJGUARD, at main 48854c5). Section 5b sets it aside, so the scan reads it as set aside
+(ccVerdictRel) and kore.k writes the list. The mutant cc-open-nojunk-set-aside-scanned keeps the
+ticket at this Inside owed end.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortT{}}(Lblk{}(Lblc{}()), \not{SortT{}}(Lblk{}(Lbla{}())))''',
+  '''\and{SortT{}}(Lbldone{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblk{}(Lbla{}()), Lblk{}(Lblc{}()))))''',
+]

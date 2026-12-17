@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c4602-hookkept-c05-hooks-one-rule (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKKEPT2, the UNDEC0 ruling (3): one small control per NORECORD row);
+# it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file. The
+# eleven hooks of c05-hooks, at that case's own worked points, in one rule's requires.
+module = "C4602-HOOKKEPT-C05-HOOKS-ONE-RULE"
+argument = '''
+The text: Int and Bool declared with hook{}("INT.Int") and hook{}("BOOL.Bool"); mul, sub, eq, ne, lt,
+le, gt, ge, not, and, or declared with hook{}("INT.mul"), ("INT.sub"), ("INT.eq"), ("INT.ne"),
+("INT.lt"), ("INT.le"), ("INT.gt"), ("INT.ge"), ("BOOL.not"), ("BOOL.and"), ("BOOL.or") at K's
+signatures for them, so each passes kk:t405-hook-attribute [ruling.kore] (2)'s test and has the hook's
+value at every argument (t405 A); constructors go and done at S with their one-value axioms and the
+apart axiom; one rewrite axiom go => done whose requires is the conjunction below equal to true. No name
+is read.
+The requires holds the points kk:c05-hooks [ruling] (1) and (2) work, each by domains.md's prose on the
+operation (1232-1238 for *Int and -Int, 1324-1325 for the comparisons, 1106-1109 for notBool, andBool,
+orBool): -7 *Int 2 = -14 and -7 -Int 2 = -9, so the two ==Int are true; -5 <Int -9 and -5 <=Int -9 are
+false, so their negations are true; -14 >Int -3 and -14 >=Int -3 are false, their negations true;
+-3 =/=Int -1 is true; -5 >Int -9 orBool -14 <Int -3 is true orBool true, true. The conjunction of true
+values is true. So the rule applies at go (kk:t01-rule-applies) and go steps to done alone
+(kk:t02-step-successors); done, apart from go, is final (kk:t06-final-configuration). The end: done alone.
+Were any point read wrongly the requires would be false, no rule would apply, and go itself would be
+final: the end distinguishes.
+The count of done (T400-END, 2026-12-01): go and done carry functional{}() and kk:t400-ctor-functional's
+test selects them; they also carry injective{}() without function{}(), so they are in
+kk:t493-injective-attribute-alone's scope (its (9)). So the strict end is open on {t397, t400, t493}: the
+at-most part of done stands under kk:t397-functional-attribute-alone's functional-axiom, t400's one-value,
+or t493's unique-output (the functional pattern), as at c4600-hookkept-prelude-lemmas (KCore,
+2026-12-05), and the end above is the [default_end] under t397's and t400's decided defaults.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

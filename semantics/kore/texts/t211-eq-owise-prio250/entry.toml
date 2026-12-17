@@ -1,0 +1,84 @@
+id = "t211-eq-owise-prio250"
+kind = "text"
+family = "priority"
+subject = "A function equation of priority 250 beside an [owise] equation: f(X) => X [priority(250)] and f(_) => 0 [owise]. Which of the two gives f(3)."
+retro = ["P3"]
+origin = "kcore-spec fixture c3-eq-owise-sib-prio250"
+rests_on = ["kk:t04-rule-priority-owise", "kk:t11-eq-applies", "kk:t12-eq-priority-owise"]
+
+[text]
+files = ["t211-eq-owise-prio250.k"]
+kompile = "accepts"
+frontend = "differs"
+frontend_difference = "The manual tries the [owise] equation, of priority 200, before the equation of priority 250 (user_manual.md:1739-1746), so f(x) = 0 at every x; the [owise] axiom kompile writes has a premise that negates every other equation whatever its priority (kore.txt:81-114), here the pattern X, which every integer matches, so it states nothing, and the axiom of priority 250 states f(x) = x at every x (kore.txt:63-78)."
+
+[ruling]
+status = "settled"
+form = "means"
+statement = "The [owise] equation has priority 200 and the other 250, so the [owise] equation is tried first; it matches every integer and has no requires, so it applies everywhere: f(3) = 0, f(x) = 0 at every integer x, and the equation of priority 250 is never tried. The ruling is the one kk:t04-rule-priority-owise gives a rewrite rule of priority above 200 beside an [owise] one; nothing in its sentences sets equations apart from rules."
+reason = """
+(1) Each rule is assigned a numerical priority and rules are tried in increasing order of it (user_manual.md:1722-1730); owise implicitly sets the rule's priority to 200, and the manual writes its owise equation equivalently with priority(200) (user_manual.md:1732-1741); rules of a priority higher than 200 apply after all rules with owise have been tried (user_manual.md:1745-1746), and the tutorial says the same, a rule of a priority higher than 200 being tried after a rule with the owise attribute (k-tutorial 1_basic/07_side_conditions/README.md:190-193). The section's example is a function equation, so these sentences give an equation its order as they give a rewrite rule its order (kk:t04-rule-priority-owise, kk:t12-eq-priority-owise).
+(2) The sentence that owise rules apply only if all the other rules have been tried and failed (user_manual.md:1711-1713) is stated as rough ("Very roughly"), and the manual then gives its ground: the rule is tried after the other because it has a larger number (user_manual.md:1722-1727). Read with its ground, "the other rules" are the rules of a smaller number: the sentence does not order an [owise] rule after a rule of a larger number, which 1745-1746 orders after it.
+(3) So the [owise] equation, of 200, is tried before the equation of 250; it matches every integer and has no requires, so it applies at every integer (kk:t11-eq-applies): f(x) = 0, and the equation of 250 is never tried.
+(4) The implementations, weighed with the text, each at its level (owner, 2026-11-30: the text is one piece of evidence; their facts are in this entry's notes). At the K level, this ruling's, one implementation gives f(3) = 3 (kk:c60-eq-owise-prio250's out(3)) and the other f(3) = 0, as (3) does. The departure does not carry. (a) Its answer is the written KORE's: kompile's [owise] premise negates every sibling whatever its number, so the written sentences state f(3) = 3 ([text].frontend_difference, [ruling.kore]). The KORE it runs is a different text from the K text, and agreeing with that text is evidence of what kompile writes, not of K's order. (b) Its own sources disagree on the order the attribute gives: one of its two engines gives the [owise] equation the number 200, as user_manual.md:1739-1741 states, and the other the last number of all, after 250, against that sentence. An order the same implementation states two ways, one of them contradicting the manual's explicit number, is no reading of the manual. (c) The other implementation agrees with (3): it orders by the attribute's 200 and does not read the written premise. So at the K level f(x) = 0 stands. At the KORE level ([ruling.kore]) the roles turn: the written sentences state f(x) = x, the implementation that departs here agrees with them, and the one that agrees here departs there by dropping a written premise in favour of an attribute; KORE leaves the meaning of particular attributes to the implementation (kore-syntax.md:222-228), so where an attribute and a written axiom disagree the axiom is the sentence of the theory (native/controls/c10-t211-owise-premise). Neither level's answer moves."""
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1739-1746 (K 7.1.337)"
+quote = "In fact, when you use the `owise` attribute, what you are doing is implicitly setting the priority of the rule to `200`. This has a couple of implications: 1. Multiple rules with the owise attribute all have the same priority and thus can apply in any order. 2. Rules with priority higher than `200` apply **after** all rules with the `owise` attribute have been tried."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1711-1713 (K 7.1.337)"
+quote = "Very roughly, rules without an attribute indicating their priority apply first, followed by rules with the `owise` attribute only if all the other rules have been tried and failed."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1722-1730 (K 7.1.337)"
+quote = "In particular, the second rule above will only be tried after the first rule has been shown not to apply. This is because the first rule has a lower number assigned for its priority than the second rule. In practice, each rule in your semantics is implicitly or explicitly assigned a numerical priority. Rules are tried in increasing order of priority, starting at zero and trying each increasing numerical value successively."
+
+[[ruling.basis]]
+source = "manual"
+locator = "docs/user_manual.md:1732-1737 (K 7.1.337)"
+quote = "You can specify the priority of a rule with the `priority` attribute. For example, I could equivalently write the second rule above as: ... rule foo(_) => 1 [priority(200)]"
+
+[[ruling.basis]]
+source = "tutorial"
+locator = "k-distribution/k-tutorial/1_basic/07_side_conditions/README.md:190-193 (K 7.1.337)"
+quote = "As a final note, remember that if you assign a rule a priority higher than 200, it will be tried **after** a rule with the `owise` attribute, and if you assign a rule a priority less than 50, it will be tried **before** a rule with no explicit priority."
+
+[ruling.kore]
+statement = '''The equation of priority 250 is the axiom f(X0) = X at X0 = X, with priority 250 as an attribute and no premise (kore.txt:63-78); the [owise] equation is f(X0) = 0 under the premise that X0 is no instance of the pattern X (kore.txt:81-114), which no integer satisfies. The written sentences state f(x) = x at every x, which is not the ruling (f(x) = 0): the premise orders the [owise] equation after the equation of 250, against its priority.
+The theory, with the conventions, is the same. Under kk:t12-eq-priority-owise [ruling.kore]'s priority restriction of equations the [owise] axiom has 200 (owise{}(), kore.txt:114) and the other 250 (kore.txt:78). The [owise] axiom has no sibling of a smaller number, so it enters unchanged, and its premise, which no integer satisfies, states nothing. The axiom of 250 is restricted by the [owise] axiom's premise under \exists, which holds nowhere, so its restricted premise holds wherever its written one does: f(x) = x at every x. The theory has a model, f the identity on the integers, and K's order, the [owise] equation tried first and giving f(x) = 0, is unreachable from it: kompile's [owise] premise negates every other equation of f whatever its number (kore.txt:83-98), the equation of 250 included, and so orders the [owise] equation after a sibling K's text orders after it. That is a frontend difference ([text].frontend_difference), not a text with no model. The restriction states less than each written axiom and adds no sentence, so every model of the written axioms is a model of the theory. A convention leaves a text with no model only where it adds a sentence that a written one contradicts (kk:t401-inj-ctor-distinct [ruling.kore] (7)), and none is added here. The same holds wherever a kompiled [owise] premise of this shape stands beside a sibling of any number above 200 whose premise overlaps the [owise] equation's argument pattern (kk:t426-eq-owise-beside-numbered-sibling reason (6)).'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:83-98"
+quote = '''\not{R} ( \or{R} ( \exists{R} (Var'Unds'Gen0:SortInt{}, \and{R} ( \top{R}(), \and{R} ( \in{SortInt{}, R} ( X0:SortInt{}, Var'Unds'Gen0:SortInt{} ), \top{R} () ) )), \bottom{R}() ) )'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:78"
+quote = '''[UNIQUE'Unds'ID{}("8ccac49a0098d59c265093c6cec6d897e48fed1c6209f481f071d8d00fafab2c"), priority{}("250")]'''
+
+[[ruling.kore.basis]]
+source = "kompiled"
+locator = "kore.txt:114"
+quote = '''[UNIQUE'Unds'ID{}("ffa19f6c87b632e253e9ebfea5001e866029d9e0e23f0fe4e591c3989b20d206"), owise{}()]'''
+
+[[ruling.kore.basis]]
+source = "kore-syntax"
+locator = "haskell-backend/docs/kore-syntax.md:222-228 (K 7.1.337)"
+quote = "The meaning of particular attributes is implementation-defined."
+
+[[note]]
+implementation = "haskell"
+text = '''Measured and read from source (2026-11-30). Measured: the catalogue case c60-eq-owise-prio250 (evidence.json; its haskell disposition) gives out(3). Source, haskell-backend v0.1.155 (the repo-root haskell-backend/ copy): the kore engine gives an [owise] axiom with no priority the number owisePriority (kore/src/Kore/Attribute/Axiom.hs:287-289), which is 200 (kore/src/Kore/Attribute/Priority.hs:45), and its Equation record carries the premise in fields of its own (requires and antiLeft, kore/src/Kore/Equation/Equation.hs:121-129); whether and how it evaluates the [owise] premise is not read here. The booster engine reads owise as the priority maxBound, the last of all, "lowest priority if 'owise'" (booster/library/Booster/Definition/Attributes/Reader.hs:99-118), so it tries the equation of 250 first. out(3) is the written KORE's answer, and which engine gave it, and by which route, is not established here. Reason (4) weighs this.'''
+
+[[note]]
+implementation = "llvm"
+text = '''Measured and read from source (2026-11-30). Measured: c60-eq-owise-prio250 (evidence.json) gives out(0), as the ruling does; native/controls/c10-t211-owise-premise, record31's llvm-direct leg (e5's screen of 2026-11-30), gives the attribute's order where the written premise gives another. Source, llvm-backend v0.1.140 (submodule f02284f0 of the K checkout at 4a46d12314): the decision-tree compiler gives an owise axiom the number 200 (llvm-backend/src/main/native/llvm-backend/matching/src/main/scala/org/kframework/backend/llvm/matching/Parser.scala:157-162), and its equation parser matches the premise's \not conjunct with a wildcard and drops it (Parser.scala:273-281), keeping only the requires and the argument patterns. Reason (4) weighs this.'''
+
+[[observe]]
+file = "kore.txt"
+contains = '''\exists{R} (Var'Unds'Gen0:SortInt{},'''

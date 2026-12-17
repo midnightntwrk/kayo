@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10970-retryprem-negated-conjunction-unbound
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane RETRYPREM (owed-miss ledger (22)): an \in conjunct of a one-element term under \not, whose
+# variable must not be bound there (EQWIT2's shut variable). Judged Inside (kayo kore boundary), so the
+# end is owed.
+module = "C10970-RETRYPREM-NEGATED-CONJUNCTION-UNBOUND"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. f's equation axioms: e1, \implies(\not(\and(\in(X0, a), \not(\in(X0, b)))), \equals(f(b),
+a)), of the number 40; e2, \implies(\top, \equals(f(Y), c)), of the number 50.
+e1 states f(b) = a wherever its premise holds at some valuation of X0 (kk:t11-eq-applies;
+kk:t750-element-variable (3)). At X0 = b's element, \in(X0, a) is empty
+(kk:t746-definedness-equality-membership (1): b's element is not a's), so the \and is empty and its
+\not the carrier (introduction-to-matching-logic.tex:680, 732-736): e1 applies at b and f(b) = a. e2's
+restriction (kk:t12-eq-priority-owise [ruling.kore], A_50) fails at b, so e2 states nothing there. A
+model exists (f(b) = a, f(a) = f(c) = c). The representative is the constructor term a
+(kk:t06-final-configuration). The end is {a}.
+The \and stands under \not: at X0 = a's element it is the carrier and the premise empty, but that is
+one valuation, not every one. Binding X0 to a's element there (as \in(X0, a) binds X0 in the premise's
+own conjunction) would judge the premise false at every valuation, and answer {c}.
+What this control tells (measured, lane RETRYPREM). kore.k answers {a} through the premise's retry
+(the witness X0 = b), since the \not's free X0 is unbound (jNotAt). It kills the mutation
+eq-premise-retry-variable-args-only (the retry refused at the ground argument pattern b: the ticket).
+It does not kill t746-in-unvalued-one-element-shut-bound, since jNotAt answers the unbound X0 before
+the inner conjunction's verdict is read.
+'''
+
+[[end]]
+finals = ['''Lbla{}()''']

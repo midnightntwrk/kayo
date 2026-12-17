@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 3, rule
+# [written-values-order-free]; the rulings of 2026-12-14, "sentence order is a same-theory relation",
+# "the canonical representative", and its tie ruling of the same day). c9817 and c9818 hold one set
+# of sentences in two orders; FLOW.toml pairs them (same_kind).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants b and z carrying constructor{}() and functional{}(); constants c, m
+and e and g from S to S carrying functional{}() alone; the two axioms \equals(g(c), e) and
+\equals(g(c), m); no rewrite axiom. The start is g(c). c9817 writes the e equation first, c9818 the
+m equation first.
+One theory. A text's theory is its set of sentences (2026-12-14), so the two texts have one end.
+The end. g(c) denotes one element (kk:t397-functional-attribute-alone: c and g are functional), and
+both axioms hold, so e, m and g(c) denote that element in every model. No rewrite axiom applies
+(kk:t02-step-successors, kk:t06-final-configuration). The text has models: S = {0, 1}, z 1 and
+everything else 0.
+Its spelling. By the canonical representative neither e nor m is built only from constructors, and
+both have one node, so criteria 1 and 2 do not order them. The tie ruling (2026-12-14): where two
+applying equations give values the comparator cannot order, the term as written stays, since either
+value is the one element both equations hold of and criterion 3 keeps the written term. The end is
+{g(c)} in both orders. Before rule [written-values-order-free] c9817 answered {e} and c9818 {m}.
+'''
+
+[[end]]
+finals = ['g{}(c{}())']

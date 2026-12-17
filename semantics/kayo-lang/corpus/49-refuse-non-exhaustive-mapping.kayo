@@ -1,0 +1,15 @@
+// 49 (Refusal): Bidirectional `mapping` missing an enum variant on its RHS must be refused statically (`non-exhaustive-mapping`).
+enum Op {
+    Nop,
+    Halt,
+    Add,
+}
+
+mapping op_code : U8 <-> Op {
+    0x00 <-> Op::Nop,
+    0x76 <-> Op::Halt,
+}
+
+test refuse_non_exhaustive_mapping {
+    op_code_decode(0x00)
+}

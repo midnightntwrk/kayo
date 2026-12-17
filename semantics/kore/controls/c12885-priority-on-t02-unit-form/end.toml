@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12885-priority-on-t02-unit-form (lane VALID2;
+# blind round 3, decls+validate, B3DV-01; the reading on B3DV-01: a side is in t02's form where it
+# is written as its read normal form, up to t02's own \and(P, \top) unit). The in-form twin of
+# c12880-priority-on-implies-top-left. Kills MUTATIONS priority-off-form-t02-unit-unread. Written by
+# hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12880-priority-on-implies-top-left's signature and sentences (its end.toml states them),
+with the axiom of priority{}("40") written \rewrites(\and{S}(go, \top{S}()), \and{S}(\top{S}(), c(3)))
+and go => c(5) at priority{}("45"). The start is go.
+The form. kk:t02-step-successors [statement] (kore.txt:111-135) writes a rewrite axiom
+\rewrites(\and(P, \top), \and(Q, \top)): each side is a meet of its pattern with \top, t02's own
+unit, which the reading on B3DV-01 allows. Less that unit the sides are go and c(3), each written as
+its read normal form (no law of UNITS or NORMREAD-IDEM rewrites them). The order of the meet's two
+operands is no law that rewrites a node (\and is commutative, kk:t745-propositional-connectives-
+quantifiers (2)), so \and(\top, c(3)) is the unit written first. So the axiom is a written rule of
+t02's form, and its mark's number 40 is read (kk:t409-priority-not-numeral: "40" is a numeral).
+The step. At go both rules apply; the rule at 40 restricts every rule of a larger number at the
+states it applies to (kk:t02-step-successors (1)), so go => c(5) at 45 does not apply at go. go's one
+successor is c(3), final (no left side holds a c(n), kk:t06-final-configuration). The end is
+{c(3)} in every model.
+'''
+
+[[end]]
+finals = ['''Lblc{}(\dv{SortN{}}("3"))''']

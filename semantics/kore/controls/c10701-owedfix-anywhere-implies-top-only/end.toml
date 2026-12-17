@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10701-owedfix-anywhere-implies-top-only (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane OWEDFIX (the rulings A1 and A2 on INSIDE403): INSIDE403's probe p7. Judged Inside
+# (kayo kore boundary), so the end is owed.
+module = "C10701-OWEDFIX-ANYWHERE-IMPLIES-TOP-ONLY"
+argument = '''
+The text: native/controls/c10700-owedfix-anywhere-merged-beside-nojunk's, with the anywhere axiom
+written \implies(\top, \equals(k(a), k(b))): the left side k(a) bare, so the wrapper is the one
+spelling apart from INSIDE403's p6, the bare \equals(k(a), k(b)), on which kore.k gave {done} before
+OWEDFIX. The start is k(b).
+The theory and the step are c10700's: \implies(\top, Q) denotes what Q does at every valuation
+(\implies is \or(\not(P), Q) and \not(\top) is \bottom, introduction-to-matching-logic.tex:679-684),
+so the axiom states k(a) = k(b) in every model (tex:880-885); k carries no function{}(), so the
+sentence is no equation axiom of kk:t12-eq-priority-owise and its form is no key. k(b) is k(a)'s
+element, so k(a) => done applies (kk:t02-step-successors [ruling.kore] (2), (3)), and done, apart
+from every k-term by the written no-confusion axiom, is final (kk:t06-final-configuration). The end
+is {done}.
+The readings, as at c10700: kk:t493-injective-attribute-alone's decided injectivity-unless-equated
+states nothing of k (rule 5's pattern (b)); under its rival injectivity-axiom a and b would share an
+element, which their no-confusion denies, so there is no model. The strict end is open on t493 and
+the [default_end] is {done}. kk:t818-kore-anywhere-apart and kk:t396-ctor-attribute-alone add only
+apartness the text writes.
+Why kore.k reaches it (OWEDFIX). Before OWEDFIX kore.k answered unsupported:unstated-fact here and {done} at
+p6, one theory: the answer depended on the spelling. The A2 reads \implies(\top, Q) as Q in canonPat
+(the sentence is then p6's), and the A1 lets the closure's merged verdict stand beside the unread
+no-junk sentences; either alone gives {done}.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

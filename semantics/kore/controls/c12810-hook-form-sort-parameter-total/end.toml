@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c12810-hook-form-sort-parameter-total (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-02; the text is its probe p63, copied
+# whole); it has no catalogue entry.
+module = "P63-HOOK-SORT-ARGUMENT"
+argument = '''
+The text is native/controls/c12818-hook-form-plain-total-fn's with add declared by the hooked-symbol
+keyword and carrying hook{SortN{}}("INT.add"); every other sentence and the start are the same.
+The attribute. hook's form is hook{}("NAME"), with no sort parameter (the ruling ATTRFORM-2). A sort
+parameter makes the head another form: it names no hook and states nothing (ATTR-UNREAD), and the
+keyword states no sentence (t405 (1)). So the text states c12818's theory and the end is c12818's,
+finals [r(add(1, 1))].
+Before lane HOOKFORM kore.k answered unsupported:hook here: against c12818, a K-DET pair.
+What this control kills. Mutation hook-form-stringless-total-by-name, as at c12808.
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))''']

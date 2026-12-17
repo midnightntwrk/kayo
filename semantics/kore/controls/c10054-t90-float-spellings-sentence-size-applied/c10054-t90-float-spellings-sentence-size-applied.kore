@@ -1,0 +1,37 @@
+[]
+module C10054-T90-FLOAT-SPELLINGS-SENTENCE-SIZE-APPLIED
+  sort SortS{} []
+  // KItem is Bool's domain here by its sort hook; N is Int's, the sort of a list's size; F is Float's
+  hooked-sort SortKItem{} [hook{}("BOOL.Bool")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  // T is List's domain by its sort hook, its element symbol declared at (KItem)
+  hooked-sort SortT{} [concat{}(Lblconcat{}()), element{}(Lblelem{}()), hook{}("LIST.List"), unit{}(Lblunit{}())]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblunit{}() : SortT{} [function{}(), functional{}(), hook{}("LIST.unit"), total{}()]
+  hooked-symbol Lblelem{}(SortKItem{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.element"), total{}()]
+  hooked-symbol Lblconcat{}(SortT{}, SortT{}) : SortT{} [function{}(), functional{}(), hook{}("LIST.concat"), total{}()]
+  hooked-symbol Lblsize{}(SortT{}) : SortN{} [function{}(), functional{}(), hook{}("LIST.size"), total{}()]
+  hooked-symbol Lbland{}(SortKItem{}, SortKItem{}) : SortKItem{} [function{}(), functional{}(), hook{}("BOOL.and"), total{}()]
+  // go and every c-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortN{}))) [functional{}()]
+  // c(X) and c(Y) are one element only where X and Y are one integer
+  axiom{} \implies{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}} (X0:SortN{}, Y0:SortN{}))) [constructor{}()]
+  // no element is both go and a c-term
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortN{}))) [constructor{}()]
+  // every element of S is go or a c-term
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortN{}, Lblc{}(X0:SortN{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblunit{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblelem{}(K0:SortKItem{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblconcat{}(K0:SortT{}, K1:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblsize{}(K0:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, Lbland{}(K0:SortKItem{}, K1:SortKItem{}))) [functional{}()]
+  // three sentences of size, each true: the size of a one-item list is 1, and the premise fails at every valuation (X1 is not both true and false); each premise also equates a Float literal with itself, written in a long spelling of one element (Infinity, NaN, and 1.0e39 out of binary32's range, each at a suffix with leading zeros)
+  axiom{R} \implies{R} (\and{R} (\equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("true")), \equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("false")), \equals{SortF{}, R} (\dv{SortF{}}("Infinityp00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000053x11"), \dv{SortF{}}("Infinityp00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000053x11"))), \equals{SortN{}, R} (Lblsize{}(Lblelem{}(Lbland{}(X1:SortKItem{}, Lbland{}(X2:SortKItem{}, Lbland{}(X3:SortKItem{}, Lbland{}(X4:SortKItem{}, Lbland{}(X5:SortKItem{}, X6:SortKItem{}))))))), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R} (\and{R} (\equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("true")), \equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("false")), \equals{SortF{}, R} (\dv{SortF{}}("NaNp00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000053x11"), \dv{SortF{}}("NaNp00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000053x11"))), \equals{SortN{}, R} (Lblsize{}(Lblelem{}(Lbland{}(X1:SortKItem{}, Lbland{}(X2:SortKItem{}, Lbland{}(X3:SortKItem{}, Lbland{}(X4:SortKItem{}, Lbland{}(X5:SortKItem{}, X6:SortKItem{}))))))), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R} (\and{R} (\equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("true")), \equals{SortKItem{}, R} (X1:SortKItem{}, \dv{SortKItem{}}("false")), \equals{SortF{}, R} (\dv{SortF{}}("1.0e39p00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000024x8"), \dv{SortF{}}("1.0e39p00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000024x8"))), \equals{SortN{}, R} (Lblsize{}(Lblelem{}(Lbland{}(X1:SortKItem{}, Lbland{}(X2:SortKItem{}, Lbland{}(X3:SortKItem{}, Lbland{}(X4:SortKItem{}, Lbland{}(X5:SortKItem{}, X6:SortKItem{}))))))), \dv{SortN{}}("1"))) []
+  // go steps to c of the size of the list true
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblsize{}(Lblelem{}(\dv{SortKItem{}}("true"))))) []
+endmodule []

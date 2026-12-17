@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c9455-duplicate-equations-reprinted (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+OBS-2, text B (with c9454): c9454's text with each equation written a second time, its right side \and(\top, t) for \and(t, \top)
+(kk:t745-propositional-connectives-quantifiers). It states c9454's theory, so the final is the element a (kk:t06-final-configuration).
+Its strict end is c9454's by the same theory and start: the start as written, exact (Q23 (a), Q62 (a), EXACT_STRICT_DEFAULT), since a
+and s occur more than once below r and are one element only under kk:t400-ctor-functional's one-value or
+kk:t397-functional-attribute-alone's functional-axiom (kk:t493-injective-attribute-alone's unique-output alike), beside the
+[default_end] {a} under those two defaults.
+'''
+
+[[end]]
+finals = ['r{}(s{}(s{}(a{}())), a{}(), s{}(s{}(s{}(a{}()))))']
+
+[default_end]
+finals = ['a{}()']
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom" }

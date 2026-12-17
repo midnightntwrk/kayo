@@ -1,0 +1,716 @@
+//! Unified Core Wasm 2.0 + WebAssembly Component Model `.wast` oracle powered by `wast 263` + `wasmtime 51`.
+//!
+//! Executes arbitrary Core and Component `.wast` scripts live on `wasmtime` (including multi-module
+//! and multi-component `(register ...)`, `externref`/`funcref`, `tail-call`, `bulk-memory`,
+//! `multi-value`, `"iface#func"` sub-instance exports, and per-component store poisoning on traps),
+//! returning one canonical [`WastActionOutcome`] per executable script action (`invoke`,
+//! `assert_return`, `assert_trap`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use wasmtime::component::types::{ComponentExtern, ComponentItem};
+use wasmtime::component::{
+    Component, ComponentExportIndex, Linker as CompLinker, LinkerInstance, Val as CompVal,
+};
+use wasmtime::{
+    Config, Engine, ExternRef, Linker as CoreLinker, Module, Store, Val as CoreVal,
+};
+use wast::component::WastVal;
+use wast::core::{AbstractHeapType, HeapType, WastArgCore};
+use wast::parser::{self, ParseBuffer};
+use wast::{QuoteWat, Wast, WastArg, WastDirective, WastExecute, WastInvoke, Wat};
+
+use crate::HookError;
+
+/// Canonical value produced by `wasmtime 51` for a Core Wasm or Component Model `.wast` action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WastOracleVal {
+    /// Core `i32` (raw 32-bit pattern).
+    I32(u32),
+    /// Core `i64` (raw 64-bit pattern).
+    I64(u64),
+    /// Core `f32` (raw IEEE-754 bit pattern).
+    F32(u32),
+    /// Core `f64` (raw IEEE-754 bit pattern).
+    F64(u64),
+    /// Core `funcref` (`false` = null, `true` = non-null).
+    FuncRef(bool),
+    /// Core `externref` (`None` = null, `Some(host_id)` = non-null).
+    ExternRef(Option<u32>),
+    /// Component `bool`.
+    CBool(bool),
+    /// Component `s8`.
+    CS8(i8),
+    /// Component `u8`.
+    CU8(u8),
+    /// Component `s16`.
+    CS16(i16),
+    /// Component `u16`.
+    CU16(u16),
+    /// Component `s32`.
+    CS32(i32),
+    /// Component `u32`.
+    CU32(u32),
+    /// Component `s64`.
+    CS64(i64),
+    /// Component `u64`.
+    CU64(u64),
+    /// Component `f32` bits.
+    CF32(u32),
+    /// Component `f64` bits.
+    CF64(u64),
+    /// Component `char` Unicode scalar value.
+    CChar(u32),
+    /// Component UTF-8 `string`.
+    CString(String),
+    /// Component `list<T>`.
+    CList(Vec<Self>),
+    /// Component `record { field: val, ... }`.
+    CRecord(Vec<(String, Self)>),
+    /// Component `tuple<...>`.
+    CTuple(Vec<Self>),
+    /// Component `variant` case + optional payload.
+    CVariant(String, Option<Box<Self>>),
+    /// Component `enum` case name.
+    CEnum(String),
+    /// Component `option<T>`.
+    COption(Option<Box<Self>>),
+    /// Component `result<T, E>`.
+    CResult(Result<Option<Box<Self>>, Option<Box<Self>>>),
+    /// Component `flags` set of active flag names.
+    CFlags(Vec<String>),
+}
+
+/// Outcome of a single executable `.wast` action (`invoke`, `assert_return`, or `assert_trap`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WastActionOutcome {
+    /// Action returned cleanly with these values.
+    Return(Vec<WastOracleVal>),
+    /// Action trapped cleanly (expected by `assert_trap`).
+    Trap,
+}
+
+enum ActiveInst {
+    Core(wasmtime::Instance),
+    Component(usize),
+}
+
+struct CompSlot {
+    component: Component,
+    store: Arc<Mutex<Store<()>>>,
+    inst: wasmtime::component::Instance,
+}
+
+fn build_wast_oracle_engine() -> Result<Engine, HookError> {
+    let mut cfg = Config::new();
+    cfg.wasm_tail_call(true)
+        .wasm_component_model(true)
+        .wasm_multi_value(true)
+        .wasm_bulk_memory(true)
+        .cranelift_nan_canonicalization(true);
+    #[cfg(target_family = "wasm")]
+    {
+        cfg.target("pulley32")
+            .map_err(|e| HookError::GuestTrap(format!("pulley target failed: {e}")))?;
+        cfg.signals_based_traps(false)
+            .memory_guard_size(0)
+            .memory_reservation(0)
+            .memory_init_cow(false);
+    }
+    Engine::new(&cfg).map_err(|e| HookError::GuestTrap(format!("wasmtime oracle engine: {e}")))
+}
+
+/// Runs a Core Wasm or WebAssembly Component Model `.wast` script live on `wasmtime 51`,
+/// returning one [`WastActionOutcome`] per `invoke`, `assert_return`, or `assert_trap` directive.
+///
+/// # Errors
+///
+/// Returns [`HookError::GuestTrap`] if the script fails to parse, encode, instantiate, or
+/// unexpectedly traps (or fails to trap on `assert_trap`).
+#[expect(clippy::too_many_lines)]
+pub fn run_wast_script_oracle(source: &str) -> Result<Vec<WastActionOutcome>, HookError> {
+    let buf = ParseBuffer::new(source)
+        .map_err(|e| HookError::GuestTrap(format!("wast lex error: {e}")))?;
+    let wast = parser::parse::<Wast<'_>>(&buf)
+        .map_err(|e| HookError::GuestTrap(format!("wast parse error: {e}")))?;
+
+    let engine = build_wast_oracle_engine()?;
+    let mut core_store = Store::new(&engine, ());
+    let mut core_linker: CoreLinker<()> = CoreLinker::new(&engine);
+    let mut registered_core: BTreeMap<String, wasmtime::Instance> = BTreeMap::new();
+    let mut comp_linker: CompLinker<()> = CompLinker::new(&engine);
+
+    let mut comp_slots: Vec<CompSlot> = Vec::new();
+    let mut registered_comps: BTreeMap<String, usize> = BTreeMap::new();
+    let mut active: Option<ActiveInst> = None;
+    let mut named: HashMap<String, ActiveInst> = HashMap::new();
+    let mut outcomes: Vec<WastActionOutcome> = Vec::new();
+
+    for directive in wast.directives {
+        match directive {
+            WastDirective::Module(mut qwat) => {
+                let is_comp = matches!(
+                    qwat,
+                    QuoteWat::Wat(Wat::Component(_)) | QuoteWat::QuoteComponent(..)
+                );
+                let id = qwat.name().map(|n| n.name().to_owned());
+                let bytes = qwat
+                    .encode()
+                    .map_err(|e| HookError::GuestTrap(format!("wast encode error: {e}")))?;
+
+                if is_comp {
+                    let comp = Component::new(&engine, &bytes)
+                        .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
+                    let mut store = Store::new(&engine, ());
+                    let inst = comp_linker
+                        .instantiate(&mut store, &comp)
+                        .map_err(|e| HookError::GuestTrap(format!("component instantiate: {e}")))?;
+                    let slot_idx = comp_slots.len();
+                    comp_slots.push(CompSlot {
+                        component: comp,
+                        store: Arc::new(Mutex::new(store)),
+                        inst,
+                    });
+                    if let Some(name) = id {
+                        named.insert(name, ActiveInst::Component(slot_idx));
+                    }
+                    active = Some(ActiveInst::Component(slot_idx));
+                } else {
+                    let module = Module::new(&engine, &bytes)
+                        .map_err(|e| HookError::GuestTrap(format!("core module compile: {e}")))?;
+                    let inst = core_linker
+                        .instantiate(&mut core_store, &module)
+                        .map_err(|e| HookError::GuestTrap(format!("core instantiate: {e}")))?;
+                    if let Some(name) = id {
+                        named.insert(name, ActiveInst::Core(inst));
+                    }
+                    active = Some(ActiveInst::Core(inst));
+                }
+            }
+            WastDirective::Register { name, module, .. } => {
+                let target = resolve_inst(active.as_ref(), &named, module.map(|id| id.name()))?;
+                match target {
+                    ActiveInst::Core(inst) => {
+                        let inst = *inst;
+                        if registered_core.insert(name.to_owned(), inst).is_some() {
+                            core_linker = CoreLinker::new(&engine);
+                            for (key, &instance) in &registered_core {
+                                core_linker
+                                    .instance(&mut core_store, key, instance)
+                                    .map_err(|e| HookError::GuestTrap(format!("core register: {e}")))?;
+                            }
+                        } else {
+                            core_linker
+                                .instance(&mut core_store, name, inst)
+                                .map_err(|e| HookError::GuestTrap(format!("core register: {e}")))?;
+                        }
+                    }
+                    ActiveInst::Component(slot_idx) => {
+                        let slot_idx = *slot_idx;
+                        if registered_comps.insert(name.to_owned(), slot_idx).is_some() {
+                            comp_linker = CompLinker::new(&engine);
+                            for (reg_name, &reg_idx) in &registered_comps {
+                                register_component(
+                                    &engine,
+                                    &mut comp_linker,
+                                    reg_name,
+                                    &comp_slots[reg_idx],
+                                )?;
+                            }
+                        } else {
+                            register_component(&engine, &mut comp_linker, name, &comp_slots[slot_idx])?;
+                        }
+                    }
+                }
+            }
+            WastDirective::Invoke(inv) => {
+                let outcome =
+                    run_invoke(active.as_ref(), &named, &mut core_store, &comp_slots, &inv)?;
+                outcomes.push(outcome);
+            }
+            WastDirective::AssertReturn { exec, .. } | WastDirective::AssertTrap { exec, .. } => {
+                let outcome = run_execute(
+                    &engine,
+                    &core_linker,
+                    &comp_linker,
+                    active.as_ref(),
+                    &named,
+                    &mut core_store,
+                    &comp_slots,
+                    exec,
+                )?;
+                outcomes.push(outcome);
+            }
+            other => {
+                return Err(HookError::GuestTrap(format!(
+                    "unsupported WAST directive: {other:?}"
+                )));
+            }
+        }
+    }
+
+    Ok(outcomes)
+}
+
+fn resolve_inst<'a>(
+    active: Option<&'a ActiveInst>,
+    named: &'a HashMap<String, ActiveInst>,
+    id: Option<&str>,
+) -> Result<&'a ActiveInst, HookError> {
+    match id {
+        Some(name) => named
+            .get(name)
+            .ok_or_else(|| HookError::GuestTrap(format!("unknown instance `${name}`"))),
+        None => active.ok_or_else(|| {
+            HookError::GuestTrap("no active module or component instance".to_owned())
+        }),
+    }
+}
+
+fn register_component(
+    engine: &Engine,
+    comp_linker: &mut CompLinker<()>,
+    name: &str,
+    slot: &CompSlot,
+) -> Result<(), HookError> {
+    let comp_ty = slot.component.component_type();
+    let mut linker_inst = comp_linker
+        .instance(name)
+        .map_err(|e| HookError::GuestTrap(format!("linker instance `{name}`: {e}")))?;
+    let mut guard = slot
+        .store
+        .try_lock()
+        .map_err(|_| HookError::GuestTrap("registered component store locked".to_owned()))?;
+    register_component_exports(
+        engine,
+        &mut guard,
+        &slot.store,
+        &slot.inst,
+        None,
+        comp_ty.exports(engine),
+        &mut linker_inst,
+    )
+}
+
+fn register_component_exports<'a>(
+    engine: &'a Engine,
+    store: &mut Store<()>,
+    store_arc: &Arc<Mutex<Store<()>>>,
+    inst: &wasmtime::component::Instance,
+    parent_export: Option<&ComponentExportIndex>,
+    exports: impl Iterator<Item = (&'a str, ComponentExtern<'a>)>,
+    linker_inst: &mut LinkerInstance<'_, ()>,
+) -> Result<(), HookError> {
+    for (export_name, ext) in exports {
+        match ext.ty {
+            ComponentItem::ComponentFunc(_) => {
+                let export_idx = inst
+                    .get_export_index(&mut *store, parent_export, export_name)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!("component export func `{export_name}` missing"))
+                    })?;
+                let func = inst
+                    .get_func(&mut *store, export_idx)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!("component export `{export_name}` not a func"))
+                    })?;
+                let target_store = Arc::clone(store_arc);
+                linker_inst
+                    .func_new(export_name, move |_cx, _ty, params, results| {
+                        let mut guard = target_store.try_lock().map_err(|_| {
+                            wasmtime::format_err!("cannot reenter registered component instance")
+                        })?;
+                        func.call(&mut *guard, params, results)
+                    })
+                    .map_err(|e| HookError::GuestTrap(format!("link func `{export_name}`: {e}")))?;
+            }
+            ComponentItem::ComponentInstance(sub_ty) => {
+                let export_idx = inst
+                    .get_export_index(&mut *store, parent_export, export_name)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!(
+                            "component export instance `{export_name}` missing"
+                        ))
+                    })?;
+                let mut sub_linker = linker_inst
+                    .instance(export_name)
+                    .map_err(|e| HookError::GuestTrap(format!("sub instance `{export_name}`: {e}")))?;
+                register_component_exports(
+                    engine,
+                    store,
+                    store_arc,
+                    inst,
+                    Some(&export_idx),
+                    sub_ty.exports(engine),
+                    &mut sub_linker,
+                )?;
+            }
+            ComponentItem::Module(_) => {
+                let export_idx = inst
+                    .get_export_index(&mut *store, parent_export, export_name)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!("component export module `{export_name}` missing"))
+                    })?;
+                let module = inst
+                    .get_module(&mut *store, export_idx)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!("component export `{export_name}` not a module"))
+                    })?;
+                linker_inst
+                    .module(export_name, &module)
+                    .map_err(|e| HookError::GuestTrap(format!("link module `{export_name}`: {e}")))?;
+            }
+            ComponentItem::Resource(_) => {
+                let export_idx = inst
+                    .get_export_index(&mut *store, parent_export, export_name)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!(
+                            "component export resource `{export_name}` missing"
+                        ))
+                    })?;
+                let res_ty = inst
+                    .get_resource(&mut *store, export_idx)
+                    .ok_or_else(|| {
+                        HookError::GuestTrap(format!(
+                            "component export `{export_name}` not a resource"
+                        ))
+                    })?;
+                linker_inst
+                    .resource(export_name, res_ty, |_, _| Ok(()))
+                    .map_err(|e| HookError::GuestTrap(format!("link resource `{export_name}`: {e}")))?;
+            }
+            ComponentItem::Type(_) | ComponentItem::Component(_) | ComponentItem::CoreFunc(_) => {}
+        }
+    }
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_execute(
+    engine: &Engine,
+    core_linker: &CoreLinker<()>,
+    comp_linker: &CompLinker<()>,
+    active: Option<&ActiveInst>,
+    named: &HashMap<String, ActiveInst>,
+    core_store: &mut Store<()>,
+    comp_slots: &[CompSlot],
+    exec: WastExecute<'_>,
+) -> Result<WastActionOutcome, HookError> {
+    match exec {
+        WastExecute::Invoke(inv) => run_invoke(active, named, core_store, comp_slots, &inv),
+        WastExecute::Wat(mut wat) => {
+            let is_comp = matches!(wat, Wat::Component(_));
+            let bytes = wat
+                .encode()
+                .map_err(|e| HookError::GuestTrap(format!("wat encode: {e}")))?;
+            if is_comp {
+                let comp = Component::new(engine, &bytes)
+                    .map_err(|e| HookError::GuestTrap(format!("component compile: {e}")))?;
+                let mut store = Store::new(engine, ());
+                if comp_linker.instantiate(&mut store, &comp).is_err() {
+                    return Ok(WastActionOutcome::Trap);
+                }
+            } else {
+                let module = Module::new(engine, &bytes)
+                    .map_err(|e| HookError::GuestTrap(format!("module compile: {e}")))?;
+                if core_linker.instantiate(core_store, &module).is_err() {
+                    return Ok(WastActionOutcome::Trap);
+                }
+            }
+            Ok(WastActionOutcome::Return(Vec::new()))
+        }
+        WastExecute::Get { module, global, .. } => {
+            let target = resolve_inst(active, named, module.map(|id| id.name()))?;
+            match target {
+                ActiveInst::Core(inst) => {
+                    let g = inst
+                        .get_global(&mut *core_store, global)
+                        .ok_or_else(|| HookError::GuestTrap(format!("global `{global}` missing")))?;
+                    let val = g.get(&mut *core_store);
+                    Ok(WastActionOutcome::Return(vec![core_val_to_oracle(
+                        &val,
+                        core_store,
+                    )?]))
+                }
+                ActiveInst::Component(_) => Err(HookError::GuestTrap(
+                    "cannot `(get ...)` a global on a component".to_owned(),
+                )),
+            }
+        }
+    }
+}
+
+fn run_invoke(
+    active: Option<&ActiveInst>,
+    named: &HashMap<String, ActiveInst>,
+    core_store: &mut Store<()>,
+    comp_slots: &[CompSlot],
+    inv: &WastInvoke<'_>,
+) -> Result<WastActionOutcome, HookError> {
+    let target = resolve_inst(active, named, inv.module.map(|id| id.name()))?;
+    match target {
+        ActiveInst::Core(inst) => {
+            let func = inst
+                .get_func(&mut *core_store, inv.name)
+                .ok_or_else(|| {
+                    HookError::GuestTrap(format!("core export func `{}` not found", inv.name))
+                })?;
+            let args: Vec<CoreVal> = inv
+                .args
+                .iter()
+                .map(|arg| wast_arg_to_core(core_store, arg))
+                .collect::<Result<_, _>>()?;
+            let mut results = vec![CoreVal::I32(0); func.ty(&*core_store).results().len()];
+            let call = func.call(&mut *core_store, &args, &mut results);
+            if call.is_err() {
+                return Ok(WastActionOutcome::Trap);
+            }
+            let vals = results
+                .iter()
+                .map(|v| core_val_to_oracle(v, core_store))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(WastActionOutcome::Return(vals))
+        }
+        ActiveInst::Component(slot_idx) => {
+            let slot = &comp_slots[*slot_idx];
+            let mut store = slot
+                .store
+                .try_lock()
+                .map_err(|_| HookError::GuestTrap("component store locked".to_owned()))?;
+            let func = lookup_comp_func(&slot.inst, &mut store, inv.name)?;
+            let args: Vec<CompVal> = inv
+                .args
+                .iter()
+                .map(wast_arg_to_comp)
+                .collect::<Result<_, _>>()?;
+            let n_results = func.ty(&*store).results().len();
+            let mut results = vec![CompVal::Bool(false); n_results];
+            let call = func.call(&mut *store, &args, &mut results);
+            drop(store);
+            if call.is_err() {
+                return Ok(WastActionOutcome::Trap);
+            }
+            let vals = results
+                .iter()
+                .map(comp_val_to_oracle)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(WastActionOutcome::Return(vals))
+        }
+    }
+}
+
+fn lookup_comp_func(
+    inst: &wasmtime::component::Instance,
+    store: &mut Store<()>,
+    name: &str,
+) -> Result<wasmtime::component::Func, HookError> {
+    if let Some(f) = inst.get_func(&mut *store, name) {
+        return Ok(f);
+    }
+    if let Some((iface, func_name)) = name.split_once('#') {
+        let iface_idx = inst
+            .get_export_index(&mut *store, None, iface)
+            .ok_or_else(|| {
+                HookError::GuestTrap(format!("component export instance `{iface}` not found"))
+            })?;
+        let func_idx = inst
+            .get_export_index(&mut *store, Some(&iface_idx), func_name)
+            .ok_or_else(|| {
+                HookError::GuestTrap(format!(
+                    "component export func `{func_name}` in `{iface}` not found"
+                ))
+            })?;
+        return inst.get_func(&mut *store, func_idx).ok_or_else(|| {
+            HookError::GuestTrap(format!("export `{name}` is not a component function"))
+        });
+    }
+    Err(HookError::GuestTrap(format!(
+        "component export func `{name}` not found"
+    )))
+}
+
+fn wast_arg_to_core(core_store: &mut Store<()>, arg: &WastArg<'_>) -> Result<CoreVal, HookError> {
+    match arg {
+        WastArg::Core(c) => match c {
+            WastArgCore::I32(n) => Ok(CoreVal::I32(*n)),
+            WastArgCore::I64(n) => Ok(CoreVal::I64(*n)),
+            WastArgCore::F32(f) => Ok(CoreVal::F32(f.bits)),
+            WastArgCore::F64(f) => Ok(CoreVal::F64(f.bits)),
+            WastArgCore::RefNull(HeapType::Abstract {
+                ty: AbstractHeapType::Func,
+                ..
+            }) => Ok(CoreVal::FuncRef(None)),
+            WastArgCore::RefNull(HeapType::Abstract {
+                ty: AbstractHeapType::Extern,
+                ..
+            }) => Ok(CoreVal::ExternRef(None)),
+            WastArgCore::RefExtern(n) => {
+                let eref = ExternRef::new(core_store, *n)
+                    .map_err(|e| HookError::GuestTrap(format!("externref alloc: {e}")))?;
+                Ok(CoreVal::ExternRef(Some(eref)))
+            }
+            other => Err(HookError::GuestTrap(format!(
+                "unsupported core WAST arg: {other:?}"
+            ))),
+        },
+        WastArg::Component(v) => Err(HookError::GuestTrap(format!(
+            "unexpected component arg in core invoke: {v:?}"
+        ))),
+        _ => Err(HookError::GuestTrap("unsupported WAST arg".to_owned())),
+    }
+}
+
+fn wast_arg_to_comp(arg: &WastArg<'_>) -> Result<CompVal, HookError> {
+    match arg {
+        WastArg::Component(v) => wast_val_to_comp(v),
+        WastArg::Core(c) => Err(HookError::GuestTrap(format!(
+            "unexpected core arg in component invoke: {c:?}"
+        ))),
+        _ => Err(HookError::GuestTrap("unsupported WAST arg".to_owned())),
+    }
+}
+
+fn wast_val_to_comp(v: &WastVal<'_>) -> Result<CompVal, HookError> {
+    Ok(match v {
+        WastVal::Bool(b) => CompVal::Bool(*b),
+        WastVal::U8(n) => CompVal::U8(*n),
+        WastVal::S8(n) => CompVal::S8(*n),
+        WastVal::U16(n) => CompVal::U16(*n),
+        WastVal::S16(n) => CompVal::S16(*n),
+        WastVal::U32(n) => CompVal::U32(*n),
+        WastVal::S32(n) => CompVal::S32(*n),
+        WastVal::U64(n) => CompVal::U64(*n),
+        WastVal::S64(n) => CompVal::S64(*n),
+        WastVal::F32(f) => CompVal::Float32(f32::from_bits(f.bits)),
+        WastVal::F64(f) => CompVal::Float64(f64::from_bits(f.bits)),
+        WastVal::Char(c) => CompVal::Char(*c),
+        WastVal::String(s) => CompVal::String((*s).to_owned()),
+        WastVal::List(xs) => {
+            CompVal::List(xs.iter().map(wast_val_to_comp).collect::<Result<_, _>>()?)
+        }
+        WastVal::Record(fs) => CompVal::Record(
+            fs.iter()
+                .map(|(k, val)| Ok(((*k).to_owned(), wast_val_to_comp(val)?)))
+                .collect::<Result<_, _>>()?,
+        ),
+        WastVal::Tuple(xs) => {
+            CompVal::Tuple(xs.iter().map(wast_val_to_comp).collect::<Result<_, _>>()?)
+        }
+        WastVal::Variant(case, pay) => CompVal::Variant(
+            (*case).to_owned(),
+            pay.as_deref()
+                .map(wast_val_to_comp)
+                .transpose()?
+                .map(Box::new),
+        ),
+        WastVal::Enum(case) => CompVal::Enum((*case).to_owned()),
+        WastVal::Option(opt) => CompVal::Option(
+            opt.as_deref()
+                .map(wast_val_to_comp)
+                .transpose()?
+                .map(Box::new),
+        ),
+        WastVal::Result(res) => CompVal::Result(match res {
+            Ok(val) => Ok(val
+                .as_deref()
+                .map(wast_val_to_comp)
+                .transpose()?
+                .map(Box::new)),
+            Err(val) => Err(val
+                .as_deref()
+                .map(wast_val_to_comp)
+                .transpose()?
+                .map(Box::new)),
+        }),
+        WastVal::Flags(fs) => CompVal::Flags(fs.iter().map(|s| (*s).to_owned()).collect()),
+        WastVal::Map(_) => {
+            return Err(HookError::GuestTrap(
+                "component map values are not supported".to_owned(),
+            ));
+        }
+    })
+}
+
+fn core_val_to_oracle(v: &CoreVal, core_store: &Store<()>) -> Result<WastOracleVal, HookError> {
+    Ok(match v {
+        CoreVal::I32(n) => WastOracleVal::I32(n.cast_unsigned()),
+        CoreVal::I64(n) => WastOracleVal::I64(n.cast_unsigned()),
+        CoreVal::F32(b) => WastOracleVal::F32(*b),
+        CoreVal::F64(b) => WastOracleVal::F64(*b),
+        CoreVal::FuncRef(None) => WastOracleVal::FuncRef(false),
+        CoreVal::FuncRef(Some(_)) => WastOracleVal::FuncRef(true),
+        CoreVal::ExternRef(None) => WastOracleVal::ExternRef(None),
+        CoreVal::ExternRef(Some(eref)) => {
+            let id = eref
+                .data(core_store)
+                .map_err(|e| HookError::GuestTrap(format!("externref data: {e}")))?
+                .and_then(|d| d.downcast_ref::<u32>())
+                .copied()
+                .unwrap_or(0);
+            WastOracleVal::ExternRef(Some(id))
+        }
+        other => {
+            return Err(HookError::GuestTrap(format!(
+                "unsupported core return value: {other:?}"
+            )));
+        }
+    })
+}
+
+fn comp_val_to_oracle(v: &CompVal) -> Result<WastOracleVal, HookError> {
+    Ok(match v {
+        CompVal::Bool(b) => WastOracleVal::CBool(*b),
+        CompVal::S8(n) => WastOracleVal::CS8(*n),
+        CompVal::U8(n) => WastOracleVal::CU8(*n),
+        CompVal::S16(n) => WastOracleVal::CS16(*n),
+        CompVal::U16(n) => WastOracleVal::CU16(*n),
+        CompVal::S32(n) => WastOracleVal::CS32(*n),
+        CompVal::U32(n) => WastOracleVal::CU32(*n),
+        CompVal::S64(n) => WastOracleVal::CS64(*n),
+        CompVal::U64(n) => WastOracleVal::CU64(*n),
+        CompVal::Float32(f) => WastOracleVal::CF32(f.to_bits()),
+        CompVal::Float64(f) => WastOracleVal::CF64(f.to_bits()),
+        CompVal::Char(c) => WastOracleVal::CChar(u32::from(*c)),
+        CompVal::String(s) => WastOracleVal::CString(s.clone()),
+        CompVal::List(xs) => {
+            WastOracleVal::CList(xs.iter().map(comp_val_to_oracle).collect::<Result<_, _>>()?)
+        }
+        CompVal::Record(fs) => WastOracleVal::CRecord(
+            fs.iter()
+                .map(|(k, val)| Ok((k.clone(), comp_val_to_oracle(val)?)))
+                .collect::<Result<_, _>>()?,
+        ),
+        CompVal::Tuple(xs) => {
+            WastOracleVal::CTuple(xs.iter().map(comp_val_to_oracle).collect::<Result<_, _>>()?)
+        }
+        CompVal::Variant(case, pay) => WastOracleVal::CVariant(
+            case.clone(),
+            pay.as_deref()
+                .map(comp_val_to_oracle)
+                .transpose()?
+                .map(Box::new),
+        ),
+        CompVal::Enum(case) => WastOracleVal::CEnum(case.clone()),
+        CompVal::Option(None) => WastOracleVal::COption(None),
+        CompVal::Option(Some(inner)) => {
+            WastOracleVal::COption(Some(Box::new(comp_val_to_oracle(inner)?)))
+        }
+        CompVal::Result(Ok(inner)) => WastOracleVal::CResult(Ok(inner
+            .as_deref()
+            .map(comp_val_to_oracle)
+            .transpose()?
+            .map(Box::new))),
+        CompVal::Result(Err(inner)) => WastOracleVal::CResult(Err(inner
+            .as_deref()
+            .map(comp_val_to_oracle)
+            .transpose()?
+            .map(Box::new))),
+        CompVal::Flags(fs) => WastOracleVal::CFlags(fs.clone()),
+        other => {
+            return Err(HookError::GuestTrap(format!(
+                "unsupported component return value: {other:?}"
+            )));
+        }
+    })
+}

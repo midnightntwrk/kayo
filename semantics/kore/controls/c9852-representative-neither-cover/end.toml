@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP7; the ruling on mutual
+# cover of 2026-12-14, REP6: where neither side covers the other, no orientation is held). The
+# measure of MUTATIONS representative-neither-cover-written (unkilled; its killer is owed). Written by hand; kayo
+# judges this end.toml directly (no kore-k.toml).
+module = "REP-NEITHER"
+argument = '''
+The text. One sort S; the constants a and b, each carrying constructor{}() and functional{}(); f and h
+from S to S, each carrying functional{}() alone; the one axiom \equals(f(X), h(Y)), X and Y element
+variables of S; no rewrite axiom. The start is f(a).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: S = {0, 1}, a 0 and b 1 (apart, as
+kk:t396-ctor-attribute-alone's default states of constructors), and f and h both constantly 0, which
+satisfies the axiom at every X and Y. f is functional, so f(a) denotes one element
+(kk:t397-functional-attribute-alone). So the final is f(a)'s element in every model.
+Its spelling. f(X)'s variables {X} are not among h(Y)'s {Y}, nor the reverse, so neither side covers
+the other (the ruling (i)): held toward either side, the value written would carry a variable no
+match of the other side binds. By the ruling on mutual cover no orientation is held, and the start
+is met as written (rule [representative-neither-cover], repNone; a term met as written denotes its own
+element in every model). The end is {f(a)}. Held as f's equation with the value h(Y), the start's
+value would read a variable no match binds; kore.k's unbound-variable gate answers that with a ticket,
+which claims nothing.
+'''
+
+[[end]]
+finals = ['Lblf{}(Lbla{}())']

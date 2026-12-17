@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c12709-numbered-equation-written-twice-in-or (lane
+# THEORY3, invariance triage r18 probe p1; the ruling FORM-BEFORE-IDEM of 2026-12-15). Paired with
+# c12710-numbered-equation-written-twice-in-and in FLOW.toml (relation duplicate, same_kind). It pins
+# that reading a doubled operand once never makes a sentence an equation axiom it was not written as.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text: S with a and b, each stated one element and stated apart; f : S carries function{}(). The
+sentences of f: \or(E, E) with priority 40, E being \implies(\top, \equals(f(), a)), and
+\implies(\top, \equals(f(), b)) with priority 50. No rewrite axiom; the start is f().
+The forms. kk:t12-eq-priority-owise [ruling.kore] (2nd bullet) keys an equation axiom on its written
+form \implies(P, \equals(f(..), Q)); \or(E, E) is not that form. By the ruling FORM-BEFORE-IDEM an
+entry keyed on an exact written form comes before NORMREAD-IDEM's read form, so the first sentence is
+no equation axiom of f and carries no number: it is read by its plain meaning. \or(E, E) denotes [E]
+(kk:t745-propositional-connectives-quantifiers (2), (3)(a)), so it states f() = a at every valuation,
+unrestricted (CONJREAD's reading of a written fact, like c12710's \and(E, E)). The second is f's only
+equation axiom: no equation of a number ordering before 50 exists, so t12 restricts it by nothing, and
+it states f() = b.
+So a = b, against the written apartness of a and b: the written facts together have no denotation
+(kk:t836-written-facts-no-denotation), and the text has no model. The end is nomodel.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

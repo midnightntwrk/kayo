@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c9458-growing-sibling-many-equations (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "MAIN"
+argument = '''
+T2, R14C-01 (route c): c9210's text, the sibling equalities c(X, Y) = c(Y, X) and c(X, Y) = c(s(X), Y) with 40 further
+equalities c(X, Y) = c(s^k(X), Y), and the one rule c(a, a) => c(a, a). Every equality holds at all arguments
+(kk:t12-eq-priority-owise, kk:t750-element-variable), so the start, the rule's source and its result denote one set, c(a, a)'s.
+Each member steps within it, and closure admits no other target (kk:t02-step-successors). Every reached state steps again, so
+there are no finals (kk:t06-final-configuration), whatever the count of equalities. What kore.k answers: by the ruling on
+mutual cover (lane REP7) each equality c(X, Y) = c(s^k(X), Y) is held as c's equation toward c(X, Y), its smaller side, and the
+commutation ties and is held by no head, so c(a, a) meets no equation that applies, steps to itself, and the end {} is reached.
+When those equalities were held toward their larger sides, the evaluation of c(a, a) met a new application at every frame and
+was cut by its share (kore.k section 5, "the bounded search") at the ticket unsupported:search-bound, accepted here, within the poll
+bound, since the share is divided only by equalities whose left side may apply. The reviewer's document gave the ticket as the end; the end is the value, and the ticket is accepted beside it.
+'''
+
+[[end]]
+finals = []

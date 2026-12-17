@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c104-kerr-unit-undeclared (README.md, "Controls";
+# KERR): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C104-KERR-UNIT-UNDECLARED"
+argument = '''
+The text: c97-kerr-t100-unit's, with plus declared with unit{}(Lbly{}()), Lbly declared nowhere in
+the text. The start is x, which applies no symbol carrying a unit attribute.
+Valid. An attribute is no pattern of the theory, and kore-syntax.md's validity conditions (:299-331)
+name no attribute (kk:t396-ctor-attribute-alone (1)); the k-rust binding's validity() gives null for
+this text. So the undeclared Lbly inside unit{}() is not refused.
+The law. Lbly() is no pattern of the text, so no form of t100 (2)'s law is a well-sorted
+sentence, (2)(i): the attribute states no law, and plus heads none.
+The errata. plus's declaration is of a shape of (2) (i), its only unit{}() naming an e declared
+nowhere, and t100 [ruling.kore] (4) makes no sentence an erratum at such a shape, so the three
+sentences of (4)(a)'s and (b)'s form at plus are the facts they state, kept (the ruling of
+2026-12-11, ERRATA2B; from BOUNDALIAS until then (4)'s "for any e" left them out as errata, from
+2026-11-30 the statement that the attribute names nothing kept them, and before, the ruling on
+KERR Q3, 2026-11-27, left the point unread).
+The start x applies no symbol and no rule rewrites it, so the end is {x}, under either reading of the
+erratum condition.
+What this control tells. The theory read (errataCheck at judge) gives no ticket at an undeclared unit.
+Reading the three sentences as facts gives {x} too (x applies no plus), so this control tells the
+ticket from the meaning, not the two readings apart; c2793 tells those, and c108 reads the step.
+Re-argued by ERRATA2B (2026-12-11): the end is unmoved.
+'''
+
+[[end]]
+finals = ["Lblx{}()"]

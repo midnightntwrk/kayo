@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12968-kore-lean-t307-mixed-string-true-guard:
+# promoted from a KORE-in-Lean audit catch.
+module = "C12968-KORE-LEAN-T307-MIXED-STRING-TRUE-GUARD"
+argument = '''
+c1721-kddefgaps-t307-top-at-bool extended with hooked sort SortD{} (STRING.String) and an additional
+conjunct \or(\equals{SortD{}, SortS{}}(\top{SortD{}}(), \dv{SortD{}}("true")), \equals(b, c)) on r1.
+kk:t307-req-predicate-at-bool applies only to BOOL.Bool predicate equalities at top-level requires
+conjuncts, never to a STRING.String equality that happens to spell "true" or to predicates nested
+inside a disjunction.
+Because SortD{}'s carrier contains strings other than "true" and b is apart from c, both disjuncts
+of the second conjunct are false in every model under every reading of kk:t307-req-predicate-at-bool.
+Hence r1 never applies, and r2 (priority 60) steps go(1) to Lblc{}() (kk:t08-priority-order,
+kk:t02-step-successors [ruling.kore] (2), (3)), which is final (kk:t06-final-configuration).
+Rewriting the String equality into membership would erroneously fire r1 and return {Lblb{}()}.
+'''
+
+[[end]]
+open = ["kk:t307-req-predicate-at-bool"]
+
+[default_end]
+finals = ["Lblc{}()"]
+defaults = { requires-predicate-at-bool = "can-evaluate-to-true" }

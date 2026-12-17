@@ -1,0 +1,14 @@
+# The end the native kore.k must give the control c9766-hostsize3-length-pad (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3; the r16 ruling N3-debt). kore-k.toml beside it is written
+# from this file in the shape kayo kore expect wrote.
+module = "C-HOSTSIZE3"
+argument = '''
+The text is c9760's. The start is len(padl("ab", 2097153, 7)).
+The fewest reading of kk:t181-pad-at-least pads the two bytes 97 and 98 on the left with byte 7 up to 2097153 bytes, since 2097153 is more than the input's length 2; so padl's value is one sequence of 2097153 bytes.
+By kk:t720-bytes-empty-length-concat-reverse (3) its length is 2097153.
+No rewrite axiom applies, so that number is the only final by kk:t06-final-configuration (1).
+What this control tells. The pad is past the host's allowance and held; its length is read from the pad's own arguments (pastLenBy's pad branch), never from its bytes.
+'''
+[[end]]
+finals = ['\dv{SortN{}}("2097153")']

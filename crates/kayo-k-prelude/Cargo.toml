@@ -1,0 +1,11 @@
+[package]
+name = "kayo-k-prelude"
+version.workspace = true
+edition.workspace = true
+license = "(MIT OR Apache-2.0) AND NCSA"
+rust-version.workspace = true
+repository.workspace = true
+description = "Optional embedded Reference-K 7.1.337 standard prelude sources for kayo-frontend"
+
+[lints]
+workspace = true

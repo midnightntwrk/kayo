@@ -1,0 +1,18 @@
+// 40 (Refusal): Invoking an input rule in the wrong machine state (`Running` instead of `WaitingJoypad`) must refuse.
+machine HostCheck {
+    tapes { a: U8 }
+
+    states {
+        Running,
+        WaitingJoypad,
+    }
+
+    rule recv_joypad(buttons: U8): WaitingJoypad -> Running {
+        a: _ => buttons,
+    }
+}
+
+test refuse_wrong_state_input {
+    // Starts in `Running`, so calling `.recv_joypad(40)` directly must fail loudly (`input-rule-not-enabled`)!
+    HostCheck::init({ a: 0 }).recv_joypad(40)
+}

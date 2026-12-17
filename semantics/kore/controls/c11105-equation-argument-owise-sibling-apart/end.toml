@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c11105-equation-argument-owise-sibling-apart
+# (README.md, "Controls"). Written by hand (lane FORCEDEQ, ledger (15), the ruling R1): the owise
+# sibling of an equation whose argument pattern holds a function constant.
+module = "C11105-EQUATION-ARGUMENT-OWISE-SIBLING-APART"
+argument = '''
+The text: sorts S and T; constants a and c of S, each with function{}() and functional{}() and its
+one-value sentence written, and the written sentence \not(\and(a, c)); g : S -> T with function{}()
+alone; T's constructors go, v, w and r(T), with their one-value, injectivity, apartness and no-junk
+sentences. Two equation axioms of g: e1, g(a) = v under the premise \top, no attribute; e2,
+g(X0) = w under the premise \top, carrying owise{}(). The rewrite axiom go => r(g(c)); the start go.
+a and c are one element each, ea and ec, and ea is not ec (the \not sentence). By
+kk:t12-eq-priority-owise e2 holds at an element x exactly where no equation of a smaller priority
+applies at x: e1's left side g(a) denotes g at ea only, and ec is not ea, so e1 does not apply at ec
+and e2 does: g(ec) = w. The step gives r(w) (kk:t02-step-successors), apart from go (written), with no
+other rule, final (kk:t06-final-configuration). The end is {r(w)} in every model; no open point bears.
+Model: S = {0, 1}, a = 0, c = 1, g(0) = v, g(1) = w.
+The reading changes which instances e1's pattern denotes, not the order of e1 and e2: a run that took
+e1 at c, or e2 beside e1 where the two meet, would answer r(v) or two finals.
+What it kills. forcedeq-equation-argument-read-dropped: e1's argument pattern a is left to the gate,
+and kore.k answers unsupported:fn-lhs, a ticket at an Inside owed text against these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblw{}())''',
+]

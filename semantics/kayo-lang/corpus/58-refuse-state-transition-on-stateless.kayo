@@ -1,0 +1,14 @@
+// 58 (Refusal): Using a `: From -> To` state transition on a stateless machine must be refused (`state-transition-on-stateless-machine`).
+machine Stateless {
+    tapes {
+        x: U64,
+    }
+
+    rule bad_trans: Running -> Halted {
+        x: v => v + 1,
+    }
+}
+
+test refuse_state_transition_on_stateless {
+    Stateless::run({ x: 0 })
+}

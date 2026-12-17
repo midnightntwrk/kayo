@@ -1,0 +1,16 @@
+[]
+module C12967-KORE-LEAN-DIAGONAL-ALIAS-TOP-ARG
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblb{}() : SortS{} []
+  alias fwd{A}(A, A) : A where fwd{A}(X:A, Y:A) := \rewrites{A} (X:A, Y:A) []
+  alias back{B}(B, B) : B where back{B}(X:B, Y:B) := fwd{B}(Y:B, X:B) []
+  alias id{A}(A) : A where id{A}(@X:A) := @X:A []
+  // diag expands by substitution to \exists Z. (X \in Z /\ Z = Y); at (\top, \top) this is empty on >= 2 elements
+  alias diag{}(SortS{}, SortS{}) : SortS{} where diag{}(X:SortS{}, Y:SortS{}) := \exists{SortS{}}(Z:SortS{}, \and{SortS{}}(\in{SortS{}, SortS{}}(X:SortS{}, Z:SortS{}), \equals{SortS{}, SortS{}}(Z:SortS{}, Y:SortS{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) []
+  axiom{} \not{SortS{}} (diag{}(\top{SortS{}}(), \top{SortS{}}())) []
+  axiom{} back{SortS{}}(Lblb{}(), Lbla{}()) []
+endmodule []

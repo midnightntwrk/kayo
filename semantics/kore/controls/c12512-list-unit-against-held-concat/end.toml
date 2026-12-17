@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12512-list-unit-against-held-concat
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, review r17 coll-review COLL-R3 (its probe d13): the unit against a concatenation holding a
+# LIST.make past hostIntBits went to the step's split and a ticket at 1.46M polls.
+module = "C12512-LIST-UNIT-AGAINST-HELD-CONCAT"
+argument = '''
+The text is c12511's (the review's CR text; see its argument). The start is
+r(3, lcat(make(2147483648, a), lu())).
+The value. a is a constructor constant, one element, so make(2^31, a) is the one list of 2^31 items
+each a (kk:t356-list-off-range [ruling.kore] (1)); lu() is the empty list; their concatenation is the
+concatenation of the two sequences (kk:t34-collection-values [ruling.kore] (2)(b)), the same list of
+2^31 items. So the start is one element, r(3, M), M that list.
+The step. The one axiom at k = 3 is r(3, lu()) => d(b). The empty list and M are lists of different
+numbers of items, so they are different elements (t34 [ruling.kore] (2)(c)); r is injective, so
+r(3, lu()) and the start share no element, and no axiom applies (no other left side is at k = 3). The
+start is final (kk:t06-final-configuration (1)). The end is that one final; kore.k writes the
+concatenation's value as the held make it equals, r(3, make(2147483648, a)).
+What kore.k answers. The concatenation is held with its operands read (rule list-concat-past-held),
+and the unit against it is read by the two counts (rule t34-held-list-count-apart, listTally): 0
+against 2^31, apart. It answers this end (measured, 623,028 polls on gate7). Main 8ac7987e answered
+unsupported:coll-arg; the first form of the lane's rules answered unsupported:unstated-fact at 1,458,630.
+What it kills. Mutation list-make-held-unit-unread (the counts unread).
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("3"), Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))']

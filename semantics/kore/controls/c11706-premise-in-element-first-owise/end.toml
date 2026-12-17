@@ -1,0 +1,24 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01). c11706 against
+# c11707: an [owise] equation whose written premise is \not(\exists Y. (\in(X0, s(Y)) and
+# \in(Y, a)) or \bottom) and \in(X0, Z), its inner membership in the two operand orders.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11700's signature and facts; the function f with two equations: e1, f(X0) = one under
+\in(X0, s(a)) and \top; e2 [owise], f(X0) = two under \not(\exists Y. (\in(X0, s(Y)) and \in(Y, a))
+or \bottom) and \in(X0, Z). The start is f(s(b)).
+The end. e1's premise at X0 = s(b) is \in(s(b), s(a)): s is injective and a, b are apart by a
+written axiom, so s(b) and s(a) denote two elements and the membership fails
+(kk:t746-definedness-equality-membership (1)). So e1 does not apply. e2's written premise at
+X0 = s(b): for any y, \in(s(b), s(Y)) at Y = y holds only where y is b's element (s injective), and
+\in(Y, a) only where y is a's; a and b are apart, so no y satisfies both, the \exists denotes the
+empty set, the disjunction with \bottom too, and its \not holds; \in(X0, Z) holds at Z = s(b). An
+[owise] equation applies where its written premise holds and no other equation of its function
+applies (kk:t12-eq-priority-owise [ruling.kore], kk:t426-eq-owise-beside-numbered-sibling (6)):
+both hold, so f(s(b)) = two in every model. The end is {two}.
+c11707 writes the inner membership \in(s(Y), X0): the same set at every valuation (\and commutes;
+DECISIONS 2026-12-14, \in operand order is in F2's list). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

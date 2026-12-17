@@ -1,0 +1,72 @@
+// 77: `compose Name emits Ev` with `emit` statements + World-2 event trace query,
+// AND nested `while` loops inside `compose run { ... }` lowered cleanly to recursive helpers.
+
+enum JobEvent {
+    BatchDone { count: U64 },
+}
+
+machine Counter {
+    tapes {
+        val: U64,
+    }
+
+    rule add(n: U64) -> U64 {
+        val: v => v + n,
+    } where {
+        v + n
+    }
+}
+
+compose JobRunner emits JobEvent {
+    tapes {
+        ctr: Counter,
+        batches: U64,
+    }
+
+    step dispatch(n: U64) {
+        let total = ctr.add(n);
+        batches = batches + 1;
+        emit JobEvent::BatchDone { count: total };
+    }
+}
+
+query total_emitted_counts(tr: Trace<JobRunner>) -> U64 {
+    tr |> List::fold(0, |acc, step| match (step.event) {
+        Option::Some(JobEvent::BatchDone { count }) => acc + count,
+        Option::None => acc,
+    })
+}
+
+compose GridWalker {
+    tapes {
+        row: U64,
+        col: U64,
+        cells: U64,
+    }
+
+    run {
+        while (row < 3) {
+            col = 0;
+            while (col < 2) {
+                cells = cells + 1;
+                col = col + 1;
+            };
+            row = row + 1;
+        };
+    }
+}
+
+test compose_emits_and_nested_while {
+    let jr = JobRunner::init({
+        ctr: Counter::init({ val: 0 }),
+        batches: 0,
+    }).dispatch(4).dispatch(6);
+
+    let gw = GridWalker::run({
+        row: 0,
+        col: 0,
+        cells: 0,
+    });
+    // emitted counts: 4 then 10 => sum 14; nested while visits 3 * 2 = 6 cells
+    (total_emitted_counts(jr), (jr.last.tapes.batches, gw.last.tapes.cells))
+}

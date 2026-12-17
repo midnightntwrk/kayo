@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9767-hostsize3-float-overflow-wide-format (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 3, PRE-HS2-02 of the review r16/pre-hostsize2; its spelling corrected
+# in round 4). kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "HOSTSIZE2"
+argument = '''
+The text is c7786's. The start 1.0e1000000001p200x15 is the rational 10^1000000001 at the format of precision 200 and 15 exponent bits.
+The decimal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2); kk:t141-float-thin-formats (2) gives the format its data and its two infinities. Its largest datum is below 2^(emax + 1) with emax = 2^14 - 1, and 10^1000000001 is far above it, so the literal is at t90's point out-of-range-literal.
+Every reading of that point is a function of the literal's rational value and format alone (t90 (2)-(3)), so any spelling of that rational and format names the start's element under each reading.
+One element is written in one spelling that denotes it under every reading (DECISIONS Q20 (a); the corrected ruling on PRE-HS2-02, 2026-12-14): past the host's allowance, the rational's canonical scientific spelling, 1.0e+1000000001p200x15, the exponent's sign written.
+No rule applies, so it is the only final by kk:t06-final-configuration (1) under every reading.
+What this control tells. kore.k reads the literal as an fOvf at this format too, and spells it by rule t90-far-overflow-scientific-spelling, as at c7786 (lane HOSTSIZE round 4).
+'''
+[[end]]
+finals = ['\dv{SortF{}}("1.0e+1000000001p200x15")']

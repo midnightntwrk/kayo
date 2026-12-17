@@ -1,0 +1,12 @@
+// 45: Function `requires` refinement precondition + checked fixed-width arithmetic (`U16`/`U32`/`U64`).
+fn safe_sub_u32(a: U32, b: U32) -> U32 requires a >= b {
+    a - b
+}
+
+fn checked_widths(a: U16, b: U32, c: U64) -> (U16, U32, U64) {
+    (a + 10, safe_sub_u32(b, 5), c * 2)
+}
+
+test fn_requires_and_checked_widths {
+    checked_widths(100, 50, 25)
+}

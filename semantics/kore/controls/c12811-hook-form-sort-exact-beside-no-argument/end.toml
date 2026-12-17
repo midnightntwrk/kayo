@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12811-hook-form-sort-exact-beside-no-argument
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-04; the text is its probe p65,
+# copied whole); it has no catalogue entry.
+module = "P65-SORT-HOOK-BESIDE-STRINGLESS"
+argument = '''
+The text is native/controls/c12814-hook-form-exact-alone's theory written with the hooked keywords
+(which state no sentence, t405 (1)), and with SortN carrying hook{}() beside hook{}("INT.Int").
+The attribute. hook{}() is the head in another form than hook{}("NAME"): it names no hook and states
+nothing at a sort (the rulings ATTRFORM-2 and ATTR-UNREAD; the ruling on B3HC-03/04: the text reads as
+the exact hook alone). So N is Int's domain (kk:t405-hook-attribute (3)), add is INT.add at
+(Int, Int) : Int, and the end is c12814's: finals [r(2)].
+Before lane HOOKFORM kore.k answered unsupported:add-sig here (N not read as INT.Int): against c12814, a
+K-DET pair.
+What this control kills. Mutation hook-form-name-by-name: the sort's hook named only where every head
+named hook is in hook's form; the mutant answers the signature ticket at an Inside text whose end is a
+value.
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

@@ -1,0 +1,14 @@
+// 82: Refusal — wildcard `let _ = asset;` cannot silently drop a `linear` value (`linear-unconsumed`).
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+fn swallow_with_wild(a: TransferAsset) -> U64 {
+    let _ = a;
+    0
+}
+
+test refuse_linear_wildcard_drop {
+    swallow_with_wild(new TransferAsset { amount: 99 })
+}

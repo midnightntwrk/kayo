@@ -1,0 +1,71 @@
+# The end the native kore.k must give the control c753-kdbytes5-codec-values (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C753-KDBYTES5-CODEC-VALUES"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: as c751-kdbytes5-t541-decode-ill-formed's, with len and enc declared with the hooks
+BYTES.length and encodeBytes, c of three N arguments, and the one rewrite axiom
+go => c(slen(dec("UTF-32BE", i2b(4, 65, BE))), len(enc("UTF-16LE", "AB")),
+slen(dec("UTF-16BE", i2b(4, 4259906, BE)))). The run starts at go.
+The values (kk:t539-bytes-encode-decode-wellformed, settled, at its five names). i2b(4, 65, BE) is
+00 00 00 41, one UTF-32 code unit read big-endian, 00000041, the scalar value U+0041 (D90): dec is
+"A", of length 1. enc("UTF-16LE", "AB") is 41 00 42 00, of length 4. i2b(4, 4259906, BE) is
+00 41 00 42, two UTF-16 code units read big-endian, 0041 and 0042, each outside D800..DFFF and so the
+scalar value of its own number (D91): dec is "AB", of length 2.
+So go steps to c(1, 4, 2), which no rule rewrites (kk:t06-final-configuration).
+What this control tells. The guards of kore.k's decodeBytes pass well-formed input to the host's
+hook, and encodeBytes at a listed name is the host's.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written
+constructor that kk:t400-ctor-functional's test selects is open on its count). The test
+([ruling.kore] (3)) selects c, a symbol sentence at a sort other than SortK with none of the attributes
+it excludes, and c carries functional{}(). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's written one-value axiom is stated (t400 [ruling.kore] (1), (4));
+under kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds c(1, 4, 2):
+it may denote two elements v1 and v2, and go's step, which the rule writes into c(1, 4, 2), reaches v1
+alone in one model and both in another (as at native/controls/c57-h3-keq-literals-apart; the t400
+parting test 3(a), 2026-11-30), so no pattern list gives the finals in every model. c also carries
+injective{}() without function{}(), so it is in kk:t493-injective-attribute-alone's scope (its (9)):
+t493's unique-output states the functional pattern for c (its (6);
+introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part, and t493's other
+readings state an injectivity or nothing, and no value count, so the two-element model stands under
+them. The three points part the end only together, so the strict end is open on {t397, t400, t493}:
+the at-most part of c stands under t397's functional-axiom, t400's one-value, or t493's unique-output
+(the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded
+here). The count is asked at the
+end, where c(1, 4, 2) is final (C1); the codec values are the hooks' and need none.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12): c's one-value
+axiom is written, so t397, t400 and t493 part no end here, and what the paragraph above says of an
+open strict end on them is superseded.
+The hook at a plain sort (K099, DEEPREVIEW V-R044b). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so i2b(4, 65, BE) and i2b(4, 4259906, BE) are each one element of B under every
+reading (kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names
+them, the bytes above, at which both decodings have a value; under its rest no sentence names them,
+and each is a byte array of any length and content. dec reads them at UTF-32BE and UTF-16BE: at an
+array whose length is no multiple of the code unit's it has no value
+(kk:t542-decodebytes-partial-code-unit, settled), at a well-formed one a value
+(kk:t539-bytes-encode-decode-wellformed, settled). Both kinds of model are models of t207's rest, so
+under it go's right side has a value in some models and none in others, whatever the reading of
+kk:t541-decodebytes-ill-formed (whose point, an ill-formed array of whole code units, rest also
+meets), and the end differs by model; where it has none, whether go is final is
+kk:t03-applied-rule-blocks's point. So t207 moves the end against hook-carries' {c(1, 4, 2)}, and t03
+moves it under t207's rest: the strict end is open on t03 and t207, the full dependency set (2026-12-10), and t541 parts none. The [default_end] {c(1, 4, 2)}, the finals the strict block stated
+before, verbatim, rests on hook-carries, which names the bytes, so its defaults name
+hook-at-declared-sort; it does not rest on t03, at whose point the decided readings do not meet a
+right side with no value.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort"]
+
+[default_end]
+finals =['Lblc{}(\dv{SortN{}}("1"), \dv{SortN{}}("4"), \dv{SortN{}}("2"))']
+defaults = { hook-at-declared-sort = "hook-carries" }

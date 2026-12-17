@@ -1,0 +1,64 @@
+# The end the native kore.k must give the control c757-kdbytes6-t539-utf8-non-shortest (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from
+# this file.
+module = "C757-KDBYTES6-T539-UTF8-NON-SHORTEST"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+The text: as c751-kdbytes5-t541-decode-ill-formed's, with the one rewrite axiom
+go => c(slen(dec("UTF-8", i2b(2, 49327, BE)))). The run starts at go.
+The values. i2b(2, 49327, BE) is the bytes C0 AF (kk:t180-int2bytes-length (2)), two whole UTF-8 code
+units. C0 is in no first-byte range of Table 3-7 (kk:t539-bytes-encode-decode-wellformed
+external_quote[9]), so the sequence is ill-formed; it is the standard's own example of one, "because
+C0 is not well-formed in the First Byte column" (t539 external_quote[23]), a non-shortest form, by
+Table 3-6's bits the code point U+002F (t539 external_quote[24]). That is kk:t541-decodebytes-ill-formed's
+point, decided no-value (rule t541-decodebytes-ill-formed-no-value): dec has no value, and neither
+has the right side. So go has no successor and the end is {} (kk:t06-final-configuration).
+What this control tells. Table 3-7's ranges, not Table 3-6's bit distribution alone, decide the
+domain: the non-shortest forms the standard says were problematic before Version 3.1 are ill-formed in
+the version read (t539-utf8-non-shortest-taken hands C0 AF to the host's decodeBytes, which has no
+value there: the run ends in \bottom with no answer).
+The strict end (KCore's c704 check, 2026-12-05; this block stated {} before it, the end under two
+decided defaults). go having no successor is kk:t03-applied-rule-blocks's point, go => c(..) being
+the one rule, at its decided default applied-blocks: under undefined-rhs-does-not-block the rule has
+been tried and failed, no rule applies to go, and go is final, {go} (kk:t06-final-configuration
+leaves this case to t03). dec's no value is kk:t541-decodebytes-ill-formed's decided no-value: under
+its reading maximal-subparts dec has a value and go steps to a c-term. Both points move the end, so
+the strict end is open on both, as c751-kdbytes5-t541-decode-ill-formed's, and the default end {}
+follows from the registry's decided readings (rows decodebytes-ill-formed-input, no-value, and
+rule-blocks-with-undefined-result, applied-blocks, kcore/open-points.toml).
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+The count's defaults (DEEPREVIEW K151, the joint-bearing ruling, 2026-12-11). Under the decided
+readings the rule's right side has no value, so the [default_end] {} holds no c term, and the count's
+readings leave it {}: an application at an argument with no value denotes nothing, whatever c's
+element count. The default end does not rest on functional-attribute-meaning or
+constructor-term-value-count, which leave its defaults. Under a reading named above at
+which the right side has a value, the step writes a c term into the final, and c's written
+one-value sentence fixes its count there too, so the count parts no end and is in no strict open set.
+The hook at a plain sort (K099, DEEPREVIEW V-R044b). The text declares BYTES.int2bytes at
+(SortN{}, SortN{}, SortE{}) : SortB{}, its order argument at the plain sort SortE{}, not the sort
+Endianness at which K's text states the hook: kk:t798-hookless-library-sort-recognition
+[ruling.kore] (4) makes that signature kk:t207-hook-result-sort (7)'s point. i2b carries function{}()
+and total{}(), so i2b(2, 49327, BE) is one element of B under every reading
+(kk:t465-total-with-function). Under t207's decided hook-carries the hook's operation names it, the
+bytes C0 AF above; under its rest no sentence names it, and it is a byte array of any length and
+content. dec reads it at UTF-8: at a well-formed array, such as 41, it has a value
+(kk:t539-bytes-encode-decode-wellformed, settled), and at an ill-formed one it is t541's point, where
+no-value gives none, maximal-subparts a String and rest leaves it to each interpretation. So under
+t207's rest with t541's maximal-subparts dec has a value at every array, and go steps to c of the
+unnamed length; with t541's no-value or rest, dec has a value in the models with a well-formed array
+and not in every other, and the end differs by model. So t207 moves the end against hook-carries' {},
+and t541 moves it under t207's rest as under hook-carries: the strict end is open on t03, t207 and
+t541, the full dependency set (2026-12-10). The [default_end] {} rests on hook-carries, which
+names the bytes (under rest with the other defaults, the models with a well-formed array reach a
+c-term), so its defaults name hook-at-declared-sort.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t541-decodebytes-ill-formed"]
+
+[default_end]
+finals = []
+defaults = { decodebytes-ill-formed-input = "no-value", hook-at-declared-sort = "hook-carries", rule-blocks-with-undefined-result = "applied-blocks" }

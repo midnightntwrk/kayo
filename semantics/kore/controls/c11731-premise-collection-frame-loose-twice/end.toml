@@ -1,0 +1,30 @@
+# The end the native kore.k must give this control (lane PREMBIND2; review r17 prembind-review, probe
+# e2; rules [premise-collection-frame-why] and [premise-one-way-over-loose]). c11730 with the frame
+# G1 bound loose first through h, then again through the collection pattern below the loose k.
+# Killer of MUTATIONS premise-collection-frame-why-dropped (by its end: the mutant answers {two}).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11730's with a second unary h : M -> S carrying functional{}() alone; f : S x S -> S
+has e1, f(X0, X1) = one under \in(X0, k(Y)) and \in(X1, h(G1)) and
+\in(Y, concat(elem(G0, G2), G1)) and \equals(G1, unit), and e2, priority 60, f(X0, X1) = two
+under \top. The start is f(k(m), h(n)), m = {1 |-> 10, 2 |-> 20}, n = {2 |-> 20}.
+e1's premise. As at c11730 (kk:t750-element-variable (2), kk:t38-collection-patterns [ruling],
+kk:t746-definedness-equality-membership (1)): G1 = unit makes Y the one-pair map {G0 |-> G2}, so
+\in(X0, k(Y)) at X0 = k(m) asks k(m) = k({K |-> V}) for some K, V, and \in(X1, h(G1)) at
+X1 = h(n) asks h(n) = h(unit). The premise holds at some valuation exactly where both hold; e1
+then gives one (kk:t11-eq-applies), and elsewhere e2 gives two (kk:t12-eq-priority-owise
+[ruling.kore]).
+The end varies across models: where k and h are constant (a model of every sentence) both hold and
+f = one; where k and h are one to one neither does (m has two pairs, n is not empty) and f = two.
+The end is the conditioned list below. With no fact of k or h the run owes no value (Outside).
+Before PREMBIND2 the collection conjunct read G1 one way (its frame unwalked), so
+[premise-one-way-over-loose] replaced G1's loose binding from h, G1 = unit failed definitively,
+and the run answered {two}, a value of the injective models only (review r17 prembind-review).
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \and{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblh{}(Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20"))), Lblh{}(Lblunit{}()))), \ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{}))))))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\and{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblh{}(Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20"))), Lblh{}(Lblunit{}()))), \ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{})))))))))',
+]

@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c6949-mintcensus3-t454-claim-literal
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane MINTCENSUS3, ASTRA VMINT-04); it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6949-MINTCENSUS3-T454-CLAIM-LITERAL"
+argument = '''
+The claim equates 0p16 with itself at SortM{SortW}. Its pattern is written over this signature, though it adds no assumption or convention (kk:t692-claim-sentence (1), (2), Q72).
+Thus its suffix counts beside the index 1p8 at the same sort. SortW supplies no width by name, leaving two marks under kk:t454-sort-parametric-hook-signature (4), reason (6).
+The start go rewrites to c of gm{SortW} at the two-item list and index 1p8. If the signature passes at width 8, the residual denotes c(k(2)).
+If it fails, the hook supplies no graph (kk:t405-hook-attribute (2), (14)). Only function bounds gm, with no equation or one-value fact. Under kk:t468-rand-uuid-results at rest it may give one item or none.
+The apart axiom excludes go from every c-term, so no successor has a step. Applied-blocks gives exactly the residual below, even for an empty interpretation of the silent gm.
+Under the other reading go is also final just when that residual is empty. The descriptions therefore work across t454 and t468 (Q23, Q64), while the empty interpretation distinguishes the two readings of kk:t03-applied-rule-blocks.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortW{}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

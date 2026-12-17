@@ -1,0 +1,62 @@
+# The end the native kore.k must give the control c1569-float-rat2float-host-unevaluated (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1569-FLOAT-RAT2FLOAT-HOST-UNEVALUATED"
+argument = '''
+#Rat2Float alone, split off c1002-float-pow-rem-rat2float (whose run answers pow's host ticket
+first), on the shape of c1101-minthost-t561-pow: one program per host ticket.
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"); r2f at
+(N, N, N, N) : F declared with hook{}("FLOAT.rat2float"), function and not total, as K's text
+declares #Rat2Float (rat.md:226); constructors go and c of two arguments, K-shaped; and the one
+rewrite axiom go => c(r2f(1, 3, 24, 8), r2f(1, 2, 53, 11)), each literal a \dv of N. No name is
+read (kk:t405-hook-attribute [ruling.kore] (1) to (3)).
+The values. Rat2Float's two equations give the hook its value at (numerator, denominator,
+precision, exponent bits) of the rational in RAT's canonical form (rat.md:227-228), and the hook
+gives that application what K's text states of Rat2Float (kk:t537-rat2float-nearest (1), stated under
+every reading of its one open point, above-range, which neither rational here meets);
+1/3 and 1/2 are in that form, and 24, 8 and 53, 11 are binary32's and binary64's fields.
+Rat2Float(1 /Rat 3, 24, 8) is the binary32 float nearest 1/3, 11184811 * 2^-25, the literal
+0.33333334f's datum, and Rat2Float(1 /Rat 2, 53, 11) is 0.5 (t537 points 3 and 1). 1/3 lies strictly
+between 11184810 * 2^-25 and 11184811 * 2^-25, nearer the second (its distance 2^-25 / 3 against
+2 * 2^-25 / 3), so no tie is met; 11184811 * 2^-25 is exactly 0.3333333432674407958984375, written
+with binary32's suffix.
+c is a constructor, go's rule has no requires and c-terms are no left side, so its one successor is
+final (kk:t06-final-configuration). The end is {c(0.3333333432674407958984375p24x8, 0.5p53x11)}.
+The count of the c-term (T400-END; the ruling of 2026-12-02: a strict end at a rule-written constructor
+that kk:t400-ctor-functional's test selects is open on its count). The test ([ruling.kore] (3)) selects c,
+a symbol sentence at a sort other than SortK with none of the attributes it excludes, and c carries
+functional{}() (its K shape). Under t400's one-value, the registry's decided default
+(constructor-term-value-count), c's one-value axiom is stated (t400 [ruling.kore] (1), (4)); under
+kk:t397-functional-attribute-alone's functional-axiom, the registry's decided default
+(functional-attribute-meaning), the attribute states one value at every argument. Under either the
+argument above holds, and its end is the [default_end] below. Under at-least-one and stated-laws-only
+together, c's one-value axiom keeps its at-least part alone and no other sentence bounds the c-term at
+the two floats: it may denote two elements v1 and v2, and go's step, which the rule writes into that
+c-term, reaches v1 alone in one model and both in another (as at
+native/controls/c57-h3-keq-literals-apart; the t400 parting test 3(a), 2026-11-30), so no pattern list
+gives the finals in every model. c also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional pattern
+for c (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is that at-most part,
+and t493's other readings state an injectivity or nothing, and no value count, so the two-element
+model stands under them. The three points part the end only together, so the strict end is open on
+{t397, t400, t493}: the at-most part of c stands under t397's functional-axiom, t400's one-value, or
+t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set
+{t397, t400} is superseded here). The count is asked at the end, where the c-term is final (C1); r2f's values are the
+hook's and need none.
+What kore.k answers. krust's backend, kore.k's host, evaluates FLOAT.rat2float since RAT2FLOAT
+(main 232fd3663b), and since FLOATSUP5 kore.k applies it at a nonzero rational below the threshold
+and a format the host computes (fR2f, rule t827-rat2float-nonzero-denominator), so the control
+reaches its end (FLOATSUP5's head kdfloatsup5 4bda4c573e, desktop kcompile and krun with krust at
+main f9e2574b24, answer.ts --expect: equal), and it has no waiver. A host gap would be a kore.k
+ticket at that hook, never a reason to compute the hook in K. Since the ruling of 2026-11-30 t537 (4) settles the tie (to the
+float of even significand), the range below the least normal float and the rational 0 (the positive
+zero), each IEEE 754's rounding to nearest, and leaves one point open, above-range, which KCore's
+registry decides overflow-to-infinity (row rat2float-above-range; c1310-c1313 hold these points).
+So the rule applying the hook decides nothing before it beyond the domain fR2f already tests, unless
+a host departs from IEEE 754's rounding there. Once reached this control tells the argument order and
+the rounding to nearest at binary32 (1/3 rounded towards zero is 11184810 * 2^-25).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortF{}}("0.3333333432674407958984375p24x8"), \dv{SortF{}}("0.5p53x11"))']

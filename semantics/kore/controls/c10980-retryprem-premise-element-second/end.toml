@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c10980-retryprem-premise-element-second (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane RETRYPREM after PREMBIND: c10962 (the CONJREAD review's q06) with each premise membership
+# written with the element variable second. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10980-RETRYPREM-PREMISE-ELEMENT-SECOND"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S, one value at each
+argument. Two sentences state f: s1, \implies(\and(\in(a, X0), \in(b, X0)), \and(\equals(f(X0), b),
+\equals(f(b), a))), and s2, \implies(\top, \equals(f(X0), c)).
+s1. \in(a, X0) is \ceil(\and(a, X0)) (kk:t746-definedness-equality-membership (1)): a and X0 each
+denote one element (a by its one-value axiom, X0 by kk:t750-element-variable (2)), so their meet is
+non-empty exactly where X0's element is a's; likewise \in(b, X0) exactly where it is b's. a and b
+share no element, so the premise, the intersection of the two (introduction-to-matching-logic.tex:
+732-736), is empty at every valuation of X0 (kk:t750-element-variable (3)). \implies(P, Q) is
+\or(\not(P), Q) (tex:680), the carrier wherever P is empty, so s1 holds in every model and states
+nothing, neither part (the ruling CONJREAD).
+s2 is an equation axiom of f in kk:t12-eq-priority-owise's written form, of the number 50; f has no
+other numbered equation axiom (s1's parts are equalities, never numbered: CONJREAD), so nothing
+restricts it, and it states f(X0) = c at every X0 (kk:t11-eq-applies). So f(b) denotes c's element in
+every model; a model exists (f constantly c). No rewrite axiom: the representative is the constructor
+term c (kk:t06-final-configuration). The end is {c}, the end of c10962, whose text differs only in
+the operand order of the two memberships, which states one theory (DECISIONS 2026-12-14's \in operand
+order, F2).
+What this control tells (lane RETRYPREM). [premise-in-element-second] (PREMBIND) hands each conjunct,
+X0 unvalued, to bindMirror; rule [t746-in-unvalued-one-element-mirror] binds X0 to a's element from
+the first, and the second then fails at it, at every valuation: the premise is empty, {c}. It kills
+the mutation t746-in-unvalued-one-element-mirror-unread (the mirror refused): X0 stays unvalued, its
+reading is unsupported:unbound-var and the retry, which proves a premise true only, finds no witness:
+the ticket.
+'''
+
+[[end]]
+finals = ['''Lblc{}()''']

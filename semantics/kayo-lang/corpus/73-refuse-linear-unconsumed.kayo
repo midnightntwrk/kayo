@@ -1,0 +1,14 @@
+// 73: Refusal — dropping a `linear struct` without consuming it (`linear-unconsumed`).
+
+linear struct TransferAsset {
+    amount: U64,
+}
+
+fn leak_asset(a: TransferAsset) -> U64 {
+    let amt = a.amount;
+    amt
+}
+
+test refuse_linear_unconsumed {
+    leak_asset(new TransferAsset { amount: 50 })
+}

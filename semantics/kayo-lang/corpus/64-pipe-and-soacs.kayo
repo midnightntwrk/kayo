@@ -1,0 +1,26 @@
+// 64: Futhark-style stdlib SOACs (`List::map`, `List::filter`, `List::filter_map`,
+// `Map::entries`, `Map::retain`, `Map::reduce_by_key`) and the `|>` pipe operator.
+// Verifies deterministic canonical key ordering across CoreEval, Native, Symbolic, and Lean 4.
+
+fn demo_pipe_soacs(xs: List<U64>, events: List<(U64, U64)>) -> (List<U64>, List<(U64, U64)>) {
+    let doubled_evens = xs
+        |> List::filter(|x| (x % 2) == 0)
+        |> List::map(|x| x * 2);
+
+    // Out-of-order (key, delta) pairs verify canonical sorted Map::entries order
+    // (including 2 < 10 numeric key ordering across BTreeMap / KORE / Lean KayoMap!).
+    let filtered = events
+        |> List::filter_map(|p| match (p) {
+            (k, v) => if k >= 2 { Option::Some((k, v)) } else { Option::None },
+        });
+    let totals = filtered
+        |> Map::reduce_by_key(0, |acc, d| acc + d)
+        |> Map::retain(|k, v| v >= 9);
+
+    let sum_doubled = doubled_evens |> List::fold(0, |acc, v| acc + v);
+    (List::push(doubled_evens, sum_doubled), Map::entries(totals))
+}
+
+test pipe_and_soacs {
+    demo_pipe_soacs([1, 2, 3, 4, 5, 6], [(10, 3), (2, 5), (10, 7), (1, 100), (2, 4)])
+}

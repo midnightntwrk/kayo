@@ -1,0 +1,24 @@
+# The end the native kore.k must give the control c12501-list-make-held-unit-pattern
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2, the unit pattern answered unsupported:unstated-fact): the List
+# unit in a left side against a LIST.make application held past hostIntBits.
+module = "C12501-LIST-MAKE-HELD-UNIT-PATTERN"
+argument = '''
+The text is c12500's (see its argument for the theory). The start is r(3, make(2147483648, a)): by
+kk:t356-list-off-range [ruling.kore] (1) the one list of 2^31 items each a, so the start is one element.
+The step. The one axiom at k = 3 is r(3, lu()) => d(b). lu() is the empty list (LIST.unit, total), and a
+list of no items and a list of 2^31 items are different elements: kk:t34-collection-values [ruling.kore]
+(2)(c), P is \bottom where one of n and m is 0 and the other not. So r(3, lu()) and the start share no
+element, and the axiom gives the start no successor. No other axiom's left side is at k = 3, so no axiom
+applies and the start is final (kk:t06-final-configuration (1)). The end is the start as written, the
+held application being the list it denotes (the MAKEGUARD ruling: hold, don't ticket).
+What kore.k answers. The two values are compared by the List matcher (collValues, madeHeld), which reads
+the held application by its count, so the unit pattern takes no valuation (measured). Main 6d4dcec6
+read lu() as a function's application and answered unsupported:unstated-fact.
+What it kills. Mutation list-make-held-unit-unread.
+'''
+
+[[end]]
+finals = ['Lblr{}(\dv{SortN{}}("3"), Lbllmake{}(\dv{SortN{}}("2147483648"), Lbla{}()))']

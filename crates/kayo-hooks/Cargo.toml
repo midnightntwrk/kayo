@@ -1,0 +1,30 @@
+[package]
+name = "kayo-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "KORE hook descriptor table, domain math primitives, and optional WebAssembly guest hook execution"
+
+[features]
+default = []
+wasm-hooks = ["dep:wasmi"]
+wasm-components = ["dep:wasmtime", "dep:wast", "dep:wit-component", "dep:wit-parser"]
+
+[dependencies]
+num-bigint = { workspace = true }
+num-traits = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+wasmi = { workspace = true, optional = true }
+wasmtime = { workspace = true, optional = true, features = ["component-model", "cranelift", "gc", "gc-drc", "runtime"] }
+wast = { workspace = true, optional = true }
+wit-component = { workspace = true, optional = true }
+wit-parser = { workspace = true, optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasmtime = { workspace = true, optional = true, features = ["pulley", "custom-virtual-memory"] }
+
+[lints]
+workspace = true

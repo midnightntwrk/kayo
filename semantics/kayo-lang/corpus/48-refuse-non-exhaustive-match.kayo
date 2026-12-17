@@ -1,0 +1,17 @@
+// 48 (Refusal): Non-exhaustive `match` over a declared enum must be refused statically (`non-exhaustive-match`).
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+fn code(c: Color) -> U8 {
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    }
+}
+
+test refuse_non_exhaustive_match {
+    code(Color::Red)
+}

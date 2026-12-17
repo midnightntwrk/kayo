@@ -1,0 +1,18 @@
+# The end the native kore.k must give the control c9457-growing-equation-sibling (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+T2, R14A-05: the shape of c9210 with d(X, X) for s(X), and no rewrite axiom. c is functional, so c(a, a) denotes one element
+(kk:t397-functional-attribute-alone); the two equalities hold at every argument (kk:t12-eq-priority-owise, kk:t750-element-variable) and equate it
+with c(d(a, a), a), c(a, d(a, a)), ..., every one a name of that element. No rewrite axiom applies, so that element is final and
+the end is {c(a, a)} (kk:t06-final-configuration (1)). What kore.k answers: by the ruling on mutual cover (lane REP7) the second
+equality is held as c's equation toward c(X, Y), its smaller side, and the commutation ties and is held by no head, so c(a, a) meets
+no equation that applies and is final: {c(a, a)}. When the second equality was held toward its larger side, the evaluation met a
+new, larger application at every frame and was cut by its share (kore.k section 5) at the ticket unsupported:search-bound, accepted here.
+The reviewer's end (no finals) reads the text as c9210's, which has a rewrite axiom; this one has none.
+'''
+
+[[end]]
+finals = ['c{}(a{}(),a{}())']

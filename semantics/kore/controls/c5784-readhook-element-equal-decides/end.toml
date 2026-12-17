@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c5784-readhook-element-equal-decides (README.md,
+# "Controls"; READHOOK): written by hand; kayo kore expect writes kore-k.toml beside it.
+module = "C5784-READHOOK-ELEMENT-EQUAL-DECIDES"
+argument = '''
+The text. Sorts T and E and L, L hooked as LIST.List over E (unit, element el : E -> L, concat cat);
+constants a and b at E, st : E -> T and done : T, each with its one-value axiom and no attribute; the
+sentence el(a) = el(b) at L; and the rewrite axiom st(b) => done at T. The start is st(a).
+The theory (K215; DEEPREVIEW C067b-01, C067b-03; the record said {done}, which is false). el is
+declared at SortE, not SortKItem, so L fails kk:t405-hook-attribute [ruling.kore] (2)'s test, and
+kk:t34-collection-values, which states sequence values only at a sort that passes it, does not reach
+L: the hooks there are kk:t207-hook-result-sort (7)'s point. Under t207's rest no sentence gives L's
+elements, and el(a) = el(b) holds at L = {l}, whatever E is: a and b may be apart. Nor is st(a)
+apart from st(b) or done from st(b) by any sentence. So in a model where st(a) is not st(b), st(a)
+is final (no rule applies); where it is, the run steps to done, which is final where done is not
+st(b), and where done is st(b) the rule loops at done and nothing is final
+(kk:t06-final-configuration). Models of each: E = {u, u'} with a = u, b = u', L = {l},
+T = {st(u), st(u'), done} pairwise apart; and E = {u}, T = {t}, st(u) = done = t. The two
+conditioned finals below, \and(st(a), \not st(b)) and \and(done, \not st(b), \ceil(st(a) and
+st(b))), denote the end in every model of every reading, so they are the strict end. A ruling
+question is open, and the end above is the sound one until it is answered (DEEPREVIEW C067b-03's
+residual): whether t207's hook-carries at (7) makes L hold the finite sequences over E's elements,
+pairwise distinct, el one to one. If it does, el(a) = el(b) forces a = b under it, and the strict
+end opens on t207 with the default end \and(done, \not st(b)).
+Why it is a READHOOK control. The sentence applies a and b, the fact's own symbols, so it lies in
+the split gate's closure with no carrier coupling. It is an equality at a hooked function's
+application, el, whose values the hook fixes: no reader takes it to decide a step (no equation of
+el defines el's value, which is the hook's), yet a gate that counts it among the read sentences
+holds it as used, takes the split on whether st(b) meets st(a), and answers the conditioned list of
+st(a) and done, a wrong end at a text with a model.
+'''
+
+[[end]]
+finals = [
+  '\and{SortT{}}(Lblst{}(Lbla{}()), \not{SortT{}}(Lblst{}(Lblb{}())))',
+  '\and{SortT{}}(Lbldone{}(), \not{SortT{}}(Lblst{}(Lblb{}())), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblst{}(Lbla{}()), Lblst{}(Lblb{}()))))',
+]

@@ -1,0 +1,63 @@
+// 79: Guarded rule typestate union (`{Idle, Active}`) resolved cleanly via `match (worker)`
+// + `Map::map_step` over stateful sub-machines.
+
+machine Worker {
+    tapes {
+        work: U64,
+    }
+    states { Idle, Active }
+
+    // Guarded rule: if `key != 42`, returns `Option::None` and stays `Idle`!
+    // Static typestate tracks post-state as `{Idle, Active}`, requiring `match (w)` before `run_job`.
+    rule activate(key: U64) -> Bool : Idle -> Active {
+        work: w => w + 1,
+    } where {
+        requires key == 42;
+        true
+    }
+
+    rule run_job(units: U64) -> U64 : Active -> Active {
+        work: w => w + units,
+    } where {
+        w + units
+    }
+}
+
+compose Cluster {
+    tapes {
+        workers: Map<U64, Worker>,
+        done: U64,
+    }
+
+    step wake_and_run(key: U64, units: U64) {
+        let outputs = Map::map_step(workers, |id, w| match (w) {
+            Worker::Idle => {
+                let ok = w.activate(key);
+                match (ok) {
+                    Option::Some(true) => match (w) {
+                        Worker::Active => w.run_job(units),
+                        Worker::Idle => 0,
+                    },
+                    _ => 0,
+                }
+            },
+            Worker::Active => w.run_job(units),
+        });
+        let sum = outputs |> List::fold(0, |acc, p| match (p) { (_, v) => acc + v });
+        done = done + sum;
+    }
+}
+
+test compose_map_step_and_guarded_typestate {
+    let m0 = Map::insert(Map::empty(), 1, Worker::init({ work: 0 }));
+    let m1 = Map::insert(m0, 2, Worker::init({ work: 10 }));
+    let t1 = Cluster::init({
+        workers: m1,
+        done: 0,
+    })
+    .wake_and_run(99, 5)   // wrong key -> both stay Idle, done == 0
+    .wake_and_run(99, 5);  // still wrong key -> STILL Idle, done == 0!
+    assert(t1.last.tapes.done == 0);
+    let t2 = t1.wake_and_run(42, 5);  // right key -> both activate (+1) and run (+5): (0+6) + (10+6) = 22!
+    t2.last.tapes.done
+}

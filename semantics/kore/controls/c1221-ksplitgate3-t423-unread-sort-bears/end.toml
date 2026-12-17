@@ -1,0 +1,53 @@
+# The end the native kore.k must give the control c1221-ksplitgate3-t423-unread-sort-bears (README.md,
+# "Controls"; SPLITGATE3, the ruling (B) of 2026-11-30): the module whose theory is read, the
+# end, and the argument for it from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C1221-KSPLITGATE3-T423-UNREAD-SORT-BEARS"
+argument = '''
+The text: one sort S; constants a, b and e of S, none carrying an attribute; the one-value axioms
+of a, b and e; the apart axioms \not(\and(a, b)) and \not(\and(a, e)); the axiom
+\forall X, Y, Z:S. \or(X = Y, Y = Z, X = Z), which carries no attribute, applies no symbol and is
+written at S; and the rewrite axiom b => a. The start is e.
+The theory. S has at most two elements (the \forall axiom: of any three, two are one). a, b and e
+are one element each, and a's is neither b's nor e's. So S's elements are a's and b's, and e's,
+which is not a's, is b's: by the pigeonhole, a fact no sentence writes of b and e by name. Both
+readings of kk:t400-ctor-functional's point keep it (a, b and e carry no attribute, so its reader's
+test selects them, [ruling.kore] (3)): under one-value each is one element by the written axioms;
+under at-least-one the at-most part of each is an erratum ((1), (4)), and a, b and e are non-empty,
+a apart from b and from e; a set of at most two elements holding a's non-empty part and b's,
+disjoint, gives each one element and leaves e none but b's. So t400's point does not bear.
+The step at e. e is b's element, so b => a applies (kk:t02-step-successors [ruling.kore] (1) and
+(2)) and e steps to a's element. At a no rule applies: a is apart from b (written). So a is final,
+and the end is {a} in every model.
+What kore.k did here from FCTICKET to FCP3 (now: N1E below). Since FCTICKET (the ruling of 2026-12-05) kore.k answered the
+interim unsupported("unsupported:unstated-fact") under a FLOW.toml precision waiver (measured: krust
+krun of the kcompile of FCTICKET's kore.k, answer.ts --expect). Rule [forcedeq-pigeonhole] still
+reads the \forall axiom as t842's check reads a carrier bound (n = 2) and makes e and b one set ({a},
+n - 1 symbols written apart from both), but FORCEDEQ's consistency test (fcConsistent) asks the
+matcher at (b, e) without that fact, and its verdict is the unstated fact's ticket, which the
+matcher answers from the read facts alone; since FCTICKET no undecided verdict counts as no clash
+(rule [fc-consistent-theory-silent]), so nothing is recorded, rule [forcedeq-meet] does not apply,
+and the run reaches the split gate on whether e is b's element. There rule [t423-condnf-unread]
+keeps the ticket where a sentence no reader takes may bear on the fact the split rests on, here the
+\forall axiom, written at S, the sort of b's and e's terms. The history: before FORCEDEQ kore.k took
+no reader of the axiom and answered the same ticket at the same gate, waived; from FORCEDEQ to
+FCTICKET the pair was recorded, rule [forcedeq-meet] took e, which has one value, as b's element at
+the match, no split was asked and the answer was {a}, the end. The mutation
+t423-condnf-unread-sort-dropped (MUTATIONS.toml) drops the gate's clause; this control told it
+apart until FORCEDEQ (taken, the split was made and the answer was the conditioned list of e cut by
+b and a under their meet, SPLITGATE3's measure), and since FCTICKET the gate is reached here again
+(not re-run). The mutations forcedeq-meet-dropped and forcedeq-pigeonhole-dropped moved this control
+to that ticket from FORCEDEQ to FCTICKET; since FCTICKET kore.k answers it itself and they leave the
+answer unchanged (by the rules, not run). Without the \forall axiom the text has the model
+{0, 1, 2}, a = {0}, b = {1}, e = {2}, where e is final, and the end is that conditioned list.
+N1E (2026-12-10, measured; supersedes every "ticket" statement above): kore.k answers this end {a}
+by rules [forcedeq-pigeonhole] and [forcedeq-meet], recorded with no consistency test since FCP3
+(3ceb74db33). Sound: the written bound and a's written apartness from b and e put e and b in one
+element in every model, and whether the theory has a model is P3's; each rule's -dropped mutant
+answers unsupported:unstated-fact here.
+'''
+
+[[end]]
+finals = [
+  '''Lbla{}()''',
+]

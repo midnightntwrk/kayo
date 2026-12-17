@@ -1,0 +1,25 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); r2 re-review follow-up; rule [premise-rederive-after-fix], seedFixed).
+# P is bound loose by k; the binding from P is put off and made last (looseNow), so Z is first valued
+# loose there, and in this order of the conjuncts \in(Z, s(W)) derives W from it before \equals(Z, E)
+# fixes Z: the conjunction is bound again, with Q, bound by a nested \exists, never seeded. c11777 renames Z to A, where the fix comes first.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b, one, two (constructors, functional, pairwise apart by written axioms),
+s : S -> S constructor, functional, injective with its injectivity axiom written, and k : S -> S
+carrying functional{}() alone. f : S, S -> S has e1, f(X0, X1) = one under \in(X0, k(P)) and
+\in(P, s(Z)) and \in(Z, s(W)) and \equals(Z, E) and \in(X1, s(E)) and \equals(W, a) and
+\exists Q. \equals(Q, X1), and e2,
+priority 60, f(X0, X1) = two under \top. The start is f(k(s(s(b))), s(s(b))).
+The end. \in(X1, s(E)) at X1 = s(s(b)) holds only at E = s(b) (s injective,
+kk:t396-ctor-attribute-alone with its written axiom; kk:t746-definedness-equality-membership (1);
+kk:t750-element-variable (2)); \equals(Z, E) then only at Z = s(b), and \in(Z, s(W)) only at W = b.
+\equals(W, a) fails there, b and a apart (\exists Q. \equals(Q, X1) holds at every valuation,
+Q taken to X1's element; kk:t750-element-variable (2)). So e1's premise holds at no valuation, whatever k
+denotes and whatever P is, e1 applies nowhere (kk:t11-eq-applies) and e2 gives two
+(kk:t12-eq-priority-owise [ruling.kore], its A_p bullets). The end is {two} in every model.
+c11777 renames e1's variable Z to A: the same sentence (DECISIONS PB2-02), the same end.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

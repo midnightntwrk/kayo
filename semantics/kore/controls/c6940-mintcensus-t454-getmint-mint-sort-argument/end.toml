@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c6940-mintcensus-t454-getmint-mint-sort-argument
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane MINTCENSUS, ASTRA REV6-04); it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C6940-MINTCENSUS-T454-GETMINT-MINT-SORT-ARGUMENT"
+argument = '''
+In gm{I}(SortL, I) the sort argument supplies the whole index sort. Substituting SortM{SortW} gives the MInt place SortM{SortW} (kk:t454-sort-parametric-hook-signature (1), (2)).
+Its parameter SortW writes no numeral. The index 1p8 in go's rewrite and 0p16 in d's rewrite mark it with two widths, a case left unruled by t454 (4) and kk:t427-mint-literal-width (4).
+The start go has one value. The apart axioms exclude d there and exclude both go and d at every c-term. Hence only go's rule can fire, and all its results are final.
+At width 8 gm{SortM{SortW}} selects the second item k(2). If the signature has no single width, kk:t405-hook-attribute (2), (14) leaves a function without an equation, totality or a one-value sentence.
+Under kk:t468-rand-uuid-results at rest it may give any one item or none. The residual below keeps the actual sort argument and denotes c of exactly the items returned, including the empty case.
+Thus applied-blocks gives the residual alone. The other blocking reading also gives go just when the residual is empty, across every width and function reading (Q23, Q64).
+An empty interpretation of this gm instance is allowed at rest when the hook is silent, so kk:t03-applied-rule-blocks alone parts the end.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks"]
+
+[default_end]
+finals = ['Lblc{}(Lblgm{SortM{SortW{}}}(Lblcat{}(Lblel{}(Lblk{}(\dv{SortN{}}("1"))), Lblel{}(Lblk{}(\dv{SortN{}}("2")))), \dv{SortM{SortW{}}}("1p8")))']
+defaults = { random-and-uuid-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

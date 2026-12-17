@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10708-owedfix-kind-written-left-implies-step
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX, after the pre-land review's probe g5 (<review-probe>
+# controls/g5-left-implies-top-step): a sentence's t12 kind is read on its written form (the
+# ruling on the review's probe g1). Judged Unjudged by kayo kore boundary (not owed); its end is kept
+# so that a changed value kills.
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: sorts A and T; a and b at () : A and done at () : T, each with constructor{}(), functional{}()
+and injective{}(); k at (A) : T with functional{}() alone; f at () : T with function{}() alone. The
+one-value axioms of a, b, done and every k-term; the no-confusion axioms of a and b and of done and
+every k-term. Two sentences of f:
+s1, no attribute: \implies(\top, \equals(\implies(\top, f()), k(a)));
+s2, owise{}(): \implies(\top, \equals(f(), k(b))).
+The rewrite axiom k(a) => done. The start is k(b).
+The kinds. kk:t12-eq-priority-owise [ruling.kore] keys an equation axiom on the written form
+\implies(P, \equals(f(..), Q)), f a function symbol. s1's \equals has the left side \implies(\top, f()),
+no application, so s1 is no equation axiom of f: a sentence as written, with no number, restricting
+nothing (the ruling: the kind is decided on the written sentence, and reading it changes it
+not). s2 is f's one equation axiom; owise gives it the number 200, and with no other equation axiom of
+f its restriction A_200 is \bottom, so it holds as written: f() = k(b).
+The theory. \implies(\top, P) denotes what P does at every valuation (introduction-to-matching-logic.
+tex:679-684), so s1 states f() = k(a). So k(a) and k(b) are one set, f()'s, in every model (tex:880-885),
+one element by k's one-value axiom. No sentence makes k(a) and k(b) apart: k carries no injective{}()
+or constructor{}(), and the no-confusion axioms written are of a and b and of done against k-terms.
+The step. The start k(b) is k(a)'s element, so the left side of k(a) => done meets it and the successor
+is done (kk:t02-step-successors [ruling.kore] (2), (3)). The one left side, k(a), is apart from done by
+the written no-confusion axiom, so done is final (kk:t06-final-configuration). The end is {done}.
+A model: A = {a, b}, T = {done, e}, k(a) = k(b) = e, f() = e, the transition e -> done. No open entry
+bears (kk:t493-injective-attribute-alone and kk:t396-ctor-attribute-alone add only what the written
+axioms state of the nullary a, b and done), so this is the strict end.
+What it kills. With s1's kind read on its canonical form (the mutation owedfix-kind-read-from-canon),
+canonPat's \implies(\top, f()) = f() makes s1 an equation axiom of f at 50, which restricts s2 to
+nothing; f() = k(a) alone stands, k(b) is not read as k(a), and the start gets another answer.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

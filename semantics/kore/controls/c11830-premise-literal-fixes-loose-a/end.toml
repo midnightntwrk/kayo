@@ -1,0 +1,22 @@
+# The end the native kore.k must give this control (lane PREMBIND3, ledger (42); rule
+# [premise-literal-fixes-loose]). N is bound loose by \in(A, k(N)) (k carries functional{}() alone) and
+# \equals(N, 1) fixes it at the literal, so M, copied from N by \in(M, N) after the fix, is one way and
+# \equals(M, 2) fails at every valuation. Before the rule N stayed loose and the failure was a stop (a
+# ticket). c11831 is this text with A, M renamed (FLOW.toml, relation rename).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with one and two (constructors, functional, apart by a written axiom), the hooked sort
+KItem (INT.Int), k : KItem -> S carrying functional{}() alone, and f : S -> S a function. e1 is
+f(A) = one under \in(A, k(N)) and \in(M, N) and \equals(N, 1) and \equals(M, 2); e2, priority 60,
+is f(X0) = two under \top. The start is f(k(1)).
+The end. \in(M, N) of two element variables holds exactly where M and N denote one element, and
+\equals(N, 1), \equals(M, 2) exactly where N denotes 1's element and M 2's
+(kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)). 1 and 2 are two Int
+literals and denote two elements (kk:t405-hook-attribute), so no valuation meets all three, the
+premise holds at no valuation, and e1 applies nowhere (kk:t11-eq-applies). e2 then gives two
+(kk:t12-eq-priority-owise [ruling.kore]) in every model: the end is {two}.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c12509-list-updatemint-plain-two-suffix
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL (the T3 after MINTW's B2M-01, confirmed by the MINTW review's probe g12, whose text this
+# is: plain LIST.updateMInt at an unruled width answered the updated list).
+module = "C12509-LIST-UPDATEMINT-PLAIN-TWO-SUFFIX"
+argument = '''
+The text: L hooked LIST.List with its unit nil, element el and concatenation cat (each total); M{W}
+hooked MINT.MInt; SortX a sort whose name writes no width; constants k and j of KItem with their
+one-value axioms; constructors ck, cl, cb of S (attributes only); gm, um, sub declared without sort
+parameters at SortM{SortX}, hooked LIST.getMInt, LIST.updateMInt and BYTES.substrMInt, function and
+not total. No rewrite axiom.
+The start is cl(um(cat(el(k), el(k)), 1p8, j), 3p16). No axiom rewrites anything, so the end is the
+start's value, final (kk:t06-final-configuration (1)), wherever it has one.
+The width. um's declaration without sort parameters is the instance of the library's {Width}
+declaration at its own sorts (kk:t454-sort-parametric-hook-signature (1)). SortX's name writes no
+width, and MInt literals of suffixes 8 and 16 sit at SortM{SortX}, so t454 [ruling.kore] (4) gives
+SortX a width at each suffix and rules no signature there, and kk:t427-mint-literal-width (4) leaves
+the width open.
+Two models. (A) At width 8 the signature test is passed and the hook gives updateMInt its value
+(kk:t405-hook-attribute (2)): index 1 of [k, k] set to j, the list [k, j]. (B) Where no single width
+passes the signature test the hook states no equation (t405 (2), (14)), so um is a function only its
+declaration constrains, and the constant interpretation um = .List is a model of the text (the
+countermodel; MINTW review, g12). Take cl injective in both (no sentence forbids it) and 3p16 one
+element E in both. The start is cl([k, j], E) in (A) and cl(.List, E) in (B), two elements, the two
+lists having different item counts (kk:t34-collection-values [ruling.kore] (2)(c)). So the text fixes
+no one end: the ends of (A) and (B) differ, and nothing but the unruled width chooses between them.
+The end is that undetermined point, written as the width ticket.
+What kore.k answers. Rule t454-plain-list-width-unruled answers ticketMIntWidth before the host is
+asked (measured). Main 43779092 answered the final cl([k, j], 3p16), the value under (A) alone.
+What it kills. Mutation t454-plain-list-width-unruled-dropped.
+'''
+
+[[end]]
+unsupported = "unsupported:mint-width"

@@ -1,0 +1,26 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 3, rule
+# [written-values-order-free]; the rulings of 2026-12-14, "sentence order is a same-theory relation"
+# and "the canonical representative"). c9815 and c9816 hold one set of sentences in two orders;
+# FLOW.toml pairs them (same_kind). Killer of MUTATIONS written-values-first-taken (c9816, by the end).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants b and z carrying constructor{}() and functional{}(); constants c, m
+and e and g from S to S carrying functional{}() alone; the two axioms \equals(g(c), b) and
+\equals(g(c), m); no rewrite axiom. The start is g(c). c9815 writes the b equation first, c9816 the
+m equation first.
+One theory. A text's theory is its set of sentences (2026-12-14, "sentence order is a
+same-theory relation"), so the two texts have one set of models and one end.
+The end. c is functional, so c denotes one element, and g is functional, so g(c) denotes one element
+(kk:t397-functional-attribute-alone); both axioms hold, so b, m and g(c) denote that one element in
+every model. No rewrite axiom applies, so the start is final (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: S = {0, 1}, b, c, m, e and g(0) and g(1) 0, z 1
+(b and z apart, as constructors-unless-equated states, kk:t396-ctor-attribute-alone).
+Its spelling. By the canonical representative (2026-12-14) the term built only from constructors and
+domain values comes first: b, against m and g(c). So the end is {b} in both orders. Before rule
+[written-values-order-free], the first written equation that applied gave the value, so c9816
+answered {m}, a spelling of the same element by sentence order.
+'''
+
+[[end]]
+finals = ['b{}()']

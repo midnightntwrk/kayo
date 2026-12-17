@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12971-kore-lean-malformed-hasdomainvalues-no-base:
+# promoted from KORE-in-Lean Stage-2 Audit Gate 10c.
+module = "C12971-KORE-LEAN-MALFORMED-HASDOMAINVALUES-NO-BASE"
+argument = '''
+c2198-finfollow-no-base-plain-sort with malformed attribute hasDomainValues{}("x") placed on SortT{}.
+Only the exact form hasDomainValues{}() with no sort parameters and no arguments marks a sort as
+carrying domain values (kore-theory.k:453-465); hasDomainValues{}("x") is inert.
+SortT{} therefore remains a plain sort with no hook, no domain values, no subsort, and only the
+unary constructor s(SortT{}) : SortT{}.
+Every carrier is non-empty (kk:t192-sort-no-constructor (1)). Under the registry's decided defaults
+(kk:t396-ctor-attribute-alone = constructors-unless-equated, kk:t710-ctor-terms-finite = generated),
+no finite constructor term inhabits SortT{}, yielding nomodel({kk:t396-ctor-attribute-alone,
+kk:t710-ctor-terms-finite}). Under one-step or weaker t396 readings a model exists and go is final,
+so the strict end is open on both entries.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+defaults = { constructor-attribute-meaning = "constructors-unless-equated", constructor-terms-finite = "generated" }
+
+[[p3]]
+nomodel = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+under = "default"
+evidence = "argued"

@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10943-t405-rat-add-foreign-elements-after-step
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane FOREIGNHOOK, owed-miss ledger (12): lane KILLERS AB5's probe r3. kore.k answered
+# unsupported:hook here, a ticket at an Inside owed end.
+module = "C10943-T405-RAT-ADD-FOREIGN-ELEMENTS-AFTER-STEP"
+argument = '''
+The text. Rat is declared with no hook attribute and no sort below it; a and b are constructors of
+Rat, written one-valued and apart; c of Rat into S and go of S are constructors, written one-valued
+and apart. add : (Rat, Rat) : Rat carries hook{}("RAT.add"), function{}(), functional{}() and
+total{}(), and its one-value sentence is written. The one rewrite axiom is go => c(add(a, b)), and
+the start is go.
+add(a, b). Rat carries no sort hook (kk:t763-rat-sort), and no Int is below it, so a and b are
+foreign elements of RAT.add's library graph, declared at an argument sort that is not the library's
+at the library's arity. By the ruling at lane KILLERS AB5 (DECISIONS.md "KILLERS AB5";
+DEEPREVIEW Q21, Q26) the graph states nothing there, and that is not "no value". add's written
+one-value sentence makes add(a, b) exactly one element of Rat in every model, which no sentence
+names.
+The end. go's rule applies at go, and c(add(a, b)) is its one successor (kk:t02-step-successors),
+one element in every model. No rule applies there, since go is apart from every c-term (written),
+so it is final (kk:t06-final-configuration). The finals are [c(add(a, b))] in every model, whatever
+element add(a, b) is; the text has a model (any element of Rat for add(a, b)).
+What it kills. Mutation t405-rat-foreign-elements-ticket keeps the gate's ticket at RAT.add's
+foreign elements and answers unsupported:hook at this Inside owed text.
+'''
+
+[[end]]
+finals = ['''Lblc{}(Lbladd{}(Lbla{}(), Lblb{}()))''']

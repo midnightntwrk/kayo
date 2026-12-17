@@ -1,0 +1,18 @@
+# The end kore.k must give the control c9500-deep-written-start (README.md, "Controls";
+# READCOST): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text, start and final were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, r14 review A OBS-1 (READCOST): a start written thirty deep, in a text with no axiom.
+The start is s^30(a), a ground application of a and s, symbols declared without sort parameters, and a
+pattern of the signature at S.
+No rewrite axiom stands at S, so no element of the start has a successor (kk:t02-step-successors),
+and every one is final (kk:t06-final-configuration). So the finals are the start's elements, however
+many they are, and the end is {s^30(a)}, the start itself, in every model; no open point bears.
+Before READCOST kore.k's gate (fnTerm) read every argument twice, so reading a start n deep cost 2^n:
+s^11(a) ran out of polls. This start, read once per level, ends well within them.
+'''
+
+[[end]]
+finals = ['''s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))))))))))))))))))))''']

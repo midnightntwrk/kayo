@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c9769-hostsize4-far-overflow-keq-infinity (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane HOSTSIZE round 4: The check, DECISIONS "Correction (the reviewer): my PRE-HS2-02 ruling was
+# wrong", of the review r16/pre-hostsize2's measured KEQUAL.eq of a far literal against Infinity).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "HOSTSIZE4"
+argument = '''
+The text: sorts K, hooked FLOAT.Float, and Bool; keq at (K, K) : Bool with hook KEQUAL.eq, function and total. The start is keq of the literal 1.0e1000000001p53x11 against the token Infinityp53x11.
+The literal belongs to both syntaxes of kk:t90-float-literal-forms (1)-(2), at binary64; its rational 10^1000000001 is above binary64's rounding threshold T, so it is at t90's point out-of-range-literal. The token is of the second production (domains.md:1496), whose value is kk:t144-float-comparisons's point float-infinity-token-order (t144 (6); the ruling Q25, 2026-12-11).
+keq is ==K: by kk:t32-keq-ite (2), at arguments that each denote one element, true where they are one element and false where they are two. Each argument denotes one element under every reading of both points (t90 (3), the literal sentence rounds the literal to one value of its format; t144, the token names one value of its format).
+Strict mode. t90 leaves two readings: overflow-to-infinity, under which the literal is binary64's positive infinity, and rest, under which it is some datum of binary64 per interpretation, finite or not. Under rest there are models where it is a finite datum and keq is false, and where it is the infinity, so neither true nor false holds in every model: two assignments that differ only at t90's point give different ends. t144 leaves ends (the token is the value above every other, the positive infinity) and rest (some value of the format): under overflow-to-infinity and rest the same holds, so t144's point parts the end too. The strict end is open on both.
+Default mode. The registry decides float-literal-above-range = overflow-to-infinity and float-infinity-token-order = ends (open-points.toml). Under both the literal and the token are binary64's positive infinity, one element, so keq is true in every model: the [default_end].
+This is the same answer, by the same rule (t90-out-of-range-match-token), as an overflow inside the host's allowance, 1.0e400p53x11 against Infinityp53x11 (true on main 20c9cc3 too). kore.k reads no hypothesis of either point (a run naming t90's rest is refused, unsupported:readings-unread), so its run is the default run.
+What this control tells. A far literal is read as the overflow it is (fOvf, t90-range-by-digit-count), matched against the token by sign and format; a reader that matched a far literal by its spelling, or that answered true without the decided readings, is not what the defaults give. On main the far literal at binary64 is the FLOAT-FORMAT ticket (lane HOSTSIZE round 4).
+'''
+[[end]]
+open = ["kk:t144-float-comparisons", "kk:t90-float-literal-forms"]
+
+[default_end]
+finals = ['\dv{SortBool{}}("true")']
+defaults = { float-literal-above-range = "overflow-to-infinity", float-infinity-token-order = "ends" }

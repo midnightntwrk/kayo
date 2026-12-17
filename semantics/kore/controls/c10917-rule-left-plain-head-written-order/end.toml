@@ -1,0 +1,32 @@
+# The end the native kore.k must give the control c10917-rule-left-plain-head-written-order (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane CONVLAW: the swap of argument orders is read only at a head whose comm law is
+# settled); it has no catalogue entry.
+module = "C10917-RULE-LEFT-PLAIN-HEAD-WRITTEN-ORDER"
+argument = '''
+The text (a bare :N is a line of c10917-rule-left-plain-head-written-order.kore): the sorts S and Top; the
+constants a and b of S (:5, :6); p : S, S -> S with constructor{}() and functional{}() (:8), and no
+comm{}(); top : S -> Top and the constant fin of Top (:9, :10); one-value sentences of a, b, fin, every
+p-term and every top-term (:12-:16); written apartness of a and b and of fin from every top-term (:18,
+:19); one rewrite axiom r, top(p(X, a)) => fin (:21). The start is top(p(a, b)). kayo kore boundary: Inside.
+The step. r applies at the start's element exactly where it is in top(p(X, a)) at some valuation
+(kk:t02-step-successors (1), (2)). Under kk:t396-ctor-attribute-alone's default reading
+constructors-unless-equated, p and top are one way (injective) and no sentence equates p-terms, so
+top(p(a, b)) = top(p(X, a)) needs a = X and b = a, and b is written apart from a: r applies at no
+valuation. No other rewrite axiom is written, so the start is final (kk:t06-final-configuration), and
+the default end is {top(p(a, b))}. p carries no comm{}(), so kk:t406-ctor-algebraic-attribute (5) adds no
+law at p, and p(a, b) and p(b, a) are not made one element.
+The strict end. t396 is unsettled: under a reading where p's constructor{}() states no one way, p(a, b)
+and p(b, a) may be one element, and r may apply. So the strict end is open on t396, and the default end,
+under constructors-unless-equated, is {top(p(a, b))}. The text has a model: the term model.
+What this control kills.
+  - Mutation comm-match-law-unread (the other argument order tried at every head, the law unread) matches
+    p(X, a) against p(b, a) at X = b and answers {fin}, false under the default reading: killed by value.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['top{}(p{}(a{}(), b{}()))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

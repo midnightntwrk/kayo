@@ -1,0 +1,62 @@
+# The end the native kore.k must give the control c21-t409-equation (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written
+# by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this
+# file.
+module = "C21-T409-EQUATION"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+An end under a decided default of an open point (KSHAPE2): the shaped text adds no no-confusion,
+injectivity or one-value axiom here (each constructor's facts are written by hand); beside the marks
+only the no-junk axiom of the constructors' sort is new.
+KSHAPE3: that axiom bounds f(a) to a constant's element and picks none; each class still gives b or
+c, each apart from d, so the residual and its finality stand.
+The text: at the one sort SortS{}, f a function symbol; e, f(X0) = b where X0 is a, with
+priority{}("-1"); e', f(X0) = c where X0 is a, with no priority mark; the rewrite axiom
+d => f(a). Each constant denotes one element, and no two share one.
+e's form. Its priority attribute's string is not one or more digits only:
+kk:t409-priority-not-numeral's form, which covers equation axioms of a function symbol since its
+widening (reason (6); [ruling.kore], "The exact form of the point"). e' has 50
+(kk:t12-eq-priority-owise [ruling.kore]: neither mark, 50), and its premise holds with e's at a:
+"Where it bears on an equation axiom r of f" is met.
+The registry decides t409's point (parameter priority-not-a-numeral, policy nonnegative-numeral-else-unstated, which picks unstated at "-1"; KDROWS3,
+the ruling (A): the no-hypothesis run is the decision). Under unstated e has a natural
+number no sentence names, and each interpretation fixes one (a rank is a natural number,
+kk:t02-step-successors [ruling.kore] (1)). Only its order against e''s 50 bears:
+- below 50, e restricts e' at a: f(a) = b, and d steps to b, the end {b};
+- at 50, a tie: neither restricts the other, both hold at a and state b and c, two elements,
+  and f carries function{}(): no interpretation with that number is a model
+  (kk:t248-owise-beside-prio200's and kk:t210-eq-several-owise's rule for a tie that disagrees);
+- above 50, e' restricts e at a: f(a) = c, and d steps to c, the end {c}.
+So the text's models are those of a number other than 50: in each, f(a) denotes b or c by that
+number, and the classes disagree on f(a)'s value. The number is no element of any model: it picks
+which theory the text is, so no condition a pattern can state tells the classes apart.
+The end (the ruling for t409 at an equation, rule [t409-unstated-ends] at the
+application): where the classes disagree on an application's value, the application stays
+unevaluated and the end holds it as a pattern (../SCHEMA.md 2.3, "A value the text names none
+of"). d steps to f(a), the pattern Lblf{}(Lbla{}()), which in every model of the text denotes
+exactly f(a)'s value there, b or c, one element in each. Then f(a) is matched against the one
+rule's left side d: in every model f(a) is b or c, and b and c are each apart from d (the written
+\not(\and(b, d)) and \not(\and(c, d))), so no element of f(a) is in d in any model, no rule
+applies, and the state is final (kk:t06-final-configuration). So the end is finals
+[Lblf{}(Lbla{}())], exact in every model of the union of the classes: in a model where e's number
+is below 50 it denotes {b}, where above, {c}, the ends each class's run reaches. (From KDROWS3 to
+KDROWS3c kore.k answered the interim unsupported("unsupported:eq-silent") here, the ends combined at the
+run's end; before KDROWS3 it forked on the three readings, whose ends {b}, {c} and no model
+differ, and answered open("kk:t409-priority-not-numeral"), the strict end of the written text,
+which [ruling.kore] still states.)
+FNMEET's whole-text check, case (C): e and e' disagree at a (b and c written apart) and both written premises hold there, so neither (A) nor (B) holds, but the end f(a) is exact whichever of them wins; the tie's interpretations are no models (above) and every ordered one, below or above 50, gives this one end, so the end is model-independent and fmNum reads no tie at e's open number (a value, not unsupported:theory-fn-meet-undecided).
+The tie leaving no model makes the end neither nomodel nor strict-open (2026-12-04, as distinct from c4995's ruling): there a READING, a different theory, left no model, so no model was that reading's end; here, under the one decided default, the tie's interpretations are simply not models of the text, the remaining models all agree on the end, and nomodel would be the end only if no interpretation survived.
+The reading the end rests on: kk:t409-priority-not-numeral#unstated, the registry's decided
+default, which this branch's [[end]] records in its `defaults` key (a single other key states the end).
+The alternatives part from it: under unread-is-50 e has 50, the tie above, no model by no settled
+entry, the interim unsupported("unsupported:eq-no-model") (mutation t409-unread-is-50-taken); under
+as-integer e has -1, below 50, and the end is {b} (mutation t409-as-integer-taken).
+'''
+
+[[end]]
+open = "kk:t409-priority-not-numeral"
+
+[default_end]
+finals = ["Lblf{}(Lbla{}())"]
+defaults = {priority-not-a-numeral = "unstated"}

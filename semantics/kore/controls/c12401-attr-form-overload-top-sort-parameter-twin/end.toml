@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c12401-attr-form-overload-top-sort-parameter-twin
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, blind round 2's D2-01: the reviewer's probe
+# top2-anywhere-none, the no-attribute twin of c12400); it has no catalogue entry.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c12401-attr-form-overload-top-sort-parameter-twin.kore). Sorts S and T;
+inj carries sortInjection{}() (:5); a at S, c and e at T (:6-8), each with its written one-value
+sentence (:9-11), so each is one element; c carries anywhere{}() (:7); the subsort axiom S < T (:12)
+makes inj{S,T}(From) one element; the axiom \top{R}() (:13) carries no attribute and states nothing
+(\top denotes every element at every valuation); the rewrite axiom inj{S,T}(a) => e (:14). The start is c (start.kore).
+What the theory states of c, e and inj{S,T}(a). kk:t401-inj-ctor-distinct (settled) parts an injection
+at S < T from a symbol its scope test selects at T ([ruling.kore] (4)): e is a symbol sentence of no
+attribute, so it is selected, and e is apart from inj{S,T}(a). c carries anywhere{}(), which the scope
+test excludes, so t401 states nothing of c and inj{S,T}(a). No sentence equates c with inj{S,T}(a) or
+parts them, and no family is named (no overload attribute is written), so kk:t407-overload-uncovered
+does not reach the text. c and e: whether they are apart changes nothing below.
+Two models show the fact open. (1) S = {s}, T = {x, y}, a = s, inj(s) = x, c = x, e = y. (2) The same
+with T = {x, y, z} and c = z. Each satisfies every sentence (each constant one element, inj one element,
+e apart from inj(a)).
+The step (kk:t02-step-successors [ruling.kore] (1), (2)). The rewrite axiom applies at the start's
+element exactly where it is inj{S,T}(a)'s. In (1) c is x, which steps to e = y; y is not inj(a)'s
+element (t401), so no left side meets it and it is final (kk:t06-final-configuration). In (2) c is z,
+which no left side meets: z is final. So the end is the conditional end of
+kk:t423-unstated-fact-conditional-end, settled, each final under its condition: c where c is not
+inj{S,T}(a), and e where c meets inj{S,T}(a). Every entry it rests on is settled, and no registry
+point is touched (no constructor, functional, injective, overload, priority or hook attribute), so it
+is not open.
+What this control tells. It is the twin of native/controls/c12400-attr-form-overload-top-sort-parameter,
+a same_theory pair in FLOW.toml (relation reprint, same_kind): the two texts differ by
+symbol-overload{SortT{}}(Lblc{}(), Lble{}()) on :13 alone, an attribute that states nothing (the
+ruling of 2026-12-15, B1M extended to symbol-overload), so they state one theory.
+'''
+
+[[end]]
+finals = ['\and{SortT{}}(Lblc{}(), \not{SortT{}}(inj{SortS{}, SortT{}}(Lbla{}())))', '\and{SortT{}}(Lble{}(), \ceil{SortT{}, SortT{}}(\and{SortT{}}(Lblc{}(), inj{SortS{}, SortT{}}(Lbla{}()))))']

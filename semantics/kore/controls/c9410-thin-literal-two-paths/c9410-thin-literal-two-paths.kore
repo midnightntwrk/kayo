@@ -1,0 +1,12 @@
+[]
+module MAIN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblk{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblk{}(\dv{SortF{}}("1.0p1x8"))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lbld{}()) []
+  axiom{} \rewrites{SortS{}}(Lbld{}(), Lblk{}(\dv{SortF{}}("1.0p1x8"))) []
+endmodule []

@@ -1,0 +1,16 @@
+// 72: Refusal — declaring a rule transitioning out of a `terminal` state (`transition-from-terminal-state`).
+
+machine Projectile {
+    tapes {
+        x: U64,
+    }
+    states { Flying, terminal Despawned }
+
+    rule revive() : Despawned -> Flying {
+        x: v => v + 1,
+    }
+}
+
+test refuse_transition_from_terminal {
+    Projectile::run({ x: 0 })
+}

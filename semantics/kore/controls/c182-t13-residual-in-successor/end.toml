@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c182-t13-residual-in-successor (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file.
+module = "C182-T13-RESIDUAL-IN-SUCCESSOR"
+argument = '''
+The text: at the one sort SortS{}, the constants a, b, c and d and the unary e, each with
+constructor{}() and functional{}(); f a function symbol with function{}() alone (no functional{}(),
+no total{}(), and no one-value axiom for f); its one equation axiom, f(X0) = b where X0 is a; the
+rewrite axiom d => e(f(c)). The start is d.
+The symbols' facts. functional{}() states one value of each constructor under
+kk:t397-functional-attribute-alone's decided default functional-axiom, and constructor{}() makes
+the constructors of SortS pairwise apart under kk:t396-ctor-attribute-alone's decided default
+constructors-unless-equated, and under every reading of t396 here, no sentence of the text equating
+constructor terms (t396 reason (4), as at c124); so d and e(X) are apart at every X.
+At f(c). The equation's premise fails at c (a and c are apart), so no equation applies there:
+kk:t13-fn-no-equation's point; f carries function{}(), so f(c) denotes at most one element.
+The decided default. KCore's registry decides t13's point (parameter
+function-application-without-equation, default rest; KDEFAULTS, the ruling (A) of
+2026-11-27). Rest computes nothing at f(c) (KDROWS3): the application stays as written,
+a residual that denotes, per interpretation, none or one element. The rule's left side d matches
+the start, and it has no requires, so it applies there whatever its right side denotes, under t03's
+decided default applied-blocks. In an interpretation where f(c) is one element v, e(f(c)) is the
+one element e(v), d's one successor; no rule applies to it, since d is apart from e(v), so it is
+final (kk:t06-final-configuration). Where f(c) is none, e(f(c)) is none too (an application whose
+argument denotes nothing denotes nothing, kk:t10-fn-innermost (2)): the rule applies at d and gives
+no successor (kk:t02-step-successors [ruling.kore] (3)), d is no final, and there is no final
+configuration. So in every model the pattern e(f(c)) denotes exactly the finals. Its condition,
+\ceil(f(c)), is absorbed: f(c) occurs in it under an application only (../SCHEMA.md 2.3's
+conditioned normal form, CONDNF, absorption; "The definedness of a residual application the state
+holds is not written"). No match inspects which element f(c) is. The end is finals
+[Lble{}(Lblf{}(Lblc{}()))], unconditioned.
+The alternatives: under closure-none f(c) denotes nothing, d's right side has none, d applies and
+is no final, the end finals [] (mutation t13-closure-none-taken gives done of the empty set), which
+the control pins. Under any-member f(c) is one unnamed element in every model, so e(f(c)) is d's one
+successor and final in every model, and the end is the same pattern [Lble{}(Lblf{}(Lblc{}()))]:
+where the application stays in the final, rest's residual and any-member's unnamed element are one
+term, so this control does not tell them apart (mutation t13-any-member-taken gives this end).
+native/controls/c2080-dropres-residual-dropped does, where a later step drops the application: the
+default's end is g under \ceil(f(c)), any-member's {g}.
+The strict end. Since closure-none moves the end, and so does t03's
+undefined-rhs-does-not-block (where f(c) is none, the rule is tried and fails and d is final), the
+strict end is open on kk:t03-applied-rule-blocks and kk:t13-fn-no-equation, and the default end above
+follows from the registry's decided readings (rows function-application-without-equation, rest, and
+rule-blocks-with-undefined-result, applied-blocks, kcore/open-points.toml).
+The count (STRICTSWEEP, 2026-12-11; DEEPREVIEW K021, the class sent to one sweep; count-openness rule 1).
+kk:t400-ctor-functional's reader's test ([ruling.kore] (3)) selects e.
+A term of such a symbol at arguments of one element each has at least one element under every reading (t400 reason (2)); at most one is stated by kk:t400-ctor-functional's one-value (whether or not the one-value axiom is written: under at-least-one its at-most part is an erratum, its [ruling.kore] (1)); kk:t397-functional-attribute-alone's functional-axiom, where the symbol carries functional{}(); no other reading of the three states it.
+A rewrite axiom's right side writes the e term of the end above, at the top or through constructors, collections and injections, not as the value of a function{}() symbol's equation (which that attribute's convention bounds to one element).
+Under the other readings of the three together the term may denote two elements v1 and v2, and the step that writes it reaches v1 alone in one model and both in another (the t400 parting test 3(a), 2026-11-30; T400-END, b21213e468), so no pattern list gives the finals in every model.
+So each of kk:t397-functional-attribute-alone and kk:t400-ctor-functional parts the end, and the strict end is open on them, beside the ids named above; this supersedes any sentence above that calls the end settled or names a smaller open set.
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t13-fn-no-equation", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ["Lble{}(Lblf{}(Lblc{}()))"]
+defaults = { function-application-without-equation = "rest", rule-blocks-with-undefined-result = "applied-blocks", functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

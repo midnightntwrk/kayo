@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12901-alias-rec-form-sort-parameter-root-class
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane THEORY4; blind round 3, theory+match, finding B3TM-01; the
+# ruling ATTRFORM-2, extended to macro, macro-rec, alias-rec and alias'Kywd'); it has no catalogue
+# entry.
+module = "C12901-ALIAS-REC-FORM-SORT-PARAMETER-ROOT-CLASS"
+argument = '''
+The text is native/controls/c5787-anywhere2-t818-root-class-apart's, with its module renamed and the
+constant c, a member of f's root class {f, c}, declared with alias-rec{SortS{}}() beside its
+constructor{}(); every other sentence and the start st(f(b)) are the same.
+The attribute. K's alias-rec attribute is the mark alias-rec{}() (kk:t400-ctor-functional
+[ruling.kore] (3); texts/t166-macro/kore.txt). By the ruling ATTRFORM-2, extended on 2026-12-15 to
+macro, macro-rec, alias-rec and alias'Kywd', each is exact at its nullary form, and every other form,
+a sort parameter included, states nothing (ATTR-UNREAD). So c is c5787's c and the text states
+c5787's theory.
+The end is c5787's, by its argument, as native/controls/c12900-macro-form-payload-root-class argues
+it: {st(f(b))} under the decided congruence-apart, the strict end open on t818.
+What this control is for. As at c12900: since the ruling MACRO-UNREAD it kills no row (anyRootsFree
+reads no macro or alias attribute in any form) and is kept as a value control.
+'''
+
+[[end]]
+open = ["kk:t818-kore-anywhere-apart"]
+
+[default_end]
+finals = ['Lblst{}(Lblf{}(Lblb{}()))']
+defaults = { kore-anywhere-apart = "congruence-apart" }

@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c1621-hookeqc2-t34-list-unit-left-false-kept
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane HOOKEQC2); it has no catalogue entry. kayo kore expect
+# writes kore-k.toml beside it from this file. A sentence in the form of List's left unit sentence whose
+# right side is the unit, not the variable: false of LIST.concat, so not one of kk:t34-collection-values
+# [ruling.kore] (2)(b)'s sentences, and not decided by HOOKEQC's form test (c1619's sentence mirrored).
+module = "C1621-HOOKEQC2-T34-LIST-UNIT-LEFT-FALSE-KEPT"
+argument = '''
+The text: c1904-kdlistpat-t38-list-head-beside-frame's, with one sentence added:
+\equals(concat(unit(), K), unit()) [unit{}()], K an element variable of T. KItem declared with
+hook{}("INT.Int"); T with hook{}("LIST.List"), its element symbol elem declared at (KItem); unit, elem
+and concat by their LIST hooks, at () : T, (KItem) : T and (T, T) : T, which pass
+kk:t405-hook-attribute [ruling.kore] (2)'s test; a at T and b at (KItem, T); their one-value,
+no-confusion, apart and no-junk axioms; the rewrite axiom a(concat(elem(X), F)) => b(X, F). The start is
+a(concat(elem(1), elem(2))). No name is read, and the sentence's attribute unit{}() is not read either.
+The values. By the hook attributes, T's elements are the finite sequences of KItem's elements, unit the
+empty one, elem the one of one item and concat their concatenation, the empty sequence its unit
+(kk:t405-hook-attribute A and D; kk:t34-collection-values [ruling], reason (3), [ruling.kore] (2)-(3)).
+The sentence. It holds at every valuation of K (introduction-to-matching-logic.tex:767-768), so at K the
+list of the one item 1, elem(1), it states concat(unit(), elem(1)) = unit(). The hook gives the left
+side the list of the one item 1, and the right side is the list of no item: two lists
+(kk:t34-collection-values [ruling.kore] (2)(c)). No subset is both, so the text has no model (as
+kk:t340-hook-eq-values (3) says of its own text's equation: the list of one element is not the list of
+none). The sentence is a bare \equals, no equation axiom by kk:t12-eq-priority-owise [ruling.kore]'s
+classification, so it is no equation of a hooked symbol, t340's construct, but
+kk:t836-written-facts-no-denotation's clause (e) in its hook form: a written sentence that states an
+application to be another set than the value K's text states through a hook at decided arguments.
+The end: no model, its ids by t836's naming line, the role each entry plays: t836, the construct, and
+t34, whose different collections, different elements ([ruling.kore] (2)(c)) supplies the apartness of
+the two lists. t405's (A), the hooks' values, is a premise; no two domain values need be apart here.
+nomodel {t34, t836}. No unsettled entry bears. (Revised for K097: the id was t340's before t836's
+naming line.)
+kore.k decides only the sentences of kk:t34-collection-values [ruling.kore] (2)(b)'s forms against the
+hook (ccKeep, section 9, HOOKEQC); this one is of none of them (its right side is not its variable), so
+it stays on concat's list; since HOOKEQ4 hlKeep (section 9) reads it at K the list of the item 0, a
+witness, and the run answers nomodel(kk:t340-hook-eq-values) (before, the interim ticket
+unsupported:hook-eq under an expectation waiver in native/FLOW.toml). The
+sentence's other side, unit(), applies unit too, so unit's list holds it as well; the run never applies
+unit, the frame taking elem(2).
+What this control kills. hook-eq-coll-unit-left-unchecked (MUTATIONS.toml) takes a sentence of the left
+unit sentence's form as true of the hook without testing that its right side is its variable (rule
+t34-hook-eq-unit-left), so it drops this false sentence from concat's list, and the run goes on to
+b(1, elem(2)) where the text has no model.
+'''
+
+[[end]]
+nomodel = ["kk:t34-collection-values", "kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t34-collection-values", "kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

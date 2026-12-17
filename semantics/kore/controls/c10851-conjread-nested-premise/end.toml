@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10851-conjread-nested-premise (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): OWEDDIAG's probe g7-nested-prem. Judged
+# Inside (kayo kore boundary), so the end is owed.
+module = "C10851-CONJREAD-NESTED-PREMISE"
+argument = '''
+The text: S's elements are the constructors a, b and c (written: one value each, pairwise apart,
+and S's only elements by the no-junk \or); f is a total function of S to S. Three sentences state f:
+\implies(\in(X0, a), \implies(\in(X1, a), \equals(f(X0), b))), \implies(\top, \equals(f(b), a)) and
+\implies(\top, \equals(f(c), c)).
+The first sentence. \implies(P, Q) denotes \or(\not(P), Q) (introduction-to-matching-logic.tex:680),
+so \implies(P, \implies(Q, E)) denotes \or(\not(P), \not(Q), E), which is \implies(\and(P, Q), E) at
+every valuation (tex:732-736, \and the intersection). \and(\in(X0, a), \in(X1, a)) holds exactly at
+X0 = X1 = a's element, so the sentence states f(a) = b (tex:880-885) and nothing at any other
+valuation. It is no equation axiom of f: kk:t12-eq-priority-owise [ruling.kore] keys one on the
+written form \implies(P, \equals(f(..), Q)), and this sentence's conclusion is an \implies. So it is
+a sentence of the theory as written (t12's 3rd bullet), with no number. The other two sentences are
+f's equation axioms at b and at c, both of number 50 (no mark), so no restriction bears on any of
+them (t12: none has a sibling of a smaller number).
+No rewrite axiom: the start f(a) denotes b's element in every model, and the representative is the
+constructor term b (kk:t06-final-configuration). The end is {b}.
+OWEDDIAG (finding 3) measured kore.k's unsupported:eq-off-form here before CONJREAD: the sentence was read by
+no reader. CONJREAD reads the inner \equals under the \and of the two premises as an equality.
+'''
+
+[[end]]
+finals = ['''Lblb{}()''']

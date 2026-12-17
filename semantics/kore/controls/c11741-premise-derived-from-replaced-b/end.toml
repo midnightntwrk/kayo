@@ -1,0 +1,18 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); rule
+# [premise-rederive-after-fix]). c11740's text with e1's variable A renamed D (review r17's PREMBIND
+# probe dv2): canonPat's key now visits \in(C, s(B)) before k's conjunct, so B is bound one way first.
+# Killer of MUTATIONS premise-rederive-after-fix-dropped (by determinacy, with c11740).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+c11740's text with e1's free variable A renamed D throughout e1. An axiom's free variables are
+universally quantified, so the renaming states the same sentence (DECISIONS PB2-02), and the theory
+is c11740's. c11740's argument gives the end: at C = s(s(b)), s injective forces B to s(b)'s
+element and then W to b's, which \equals(W, a) contradicts (a and b apart by a written axiom), so e1
+applies nowhere (kk:t396-ctor-attribute-alone, kk:t746-definedness-equality-membership (1),
+kk:t750-element-variable (2), kk:t11-eq-applies) and e2 gives two
+(kk:t12-eq-priority-owise [ruling.kore]). The end is {two} in every model.
+'''
+
+[[end]]
+finals = ['Lbltwo{}()']

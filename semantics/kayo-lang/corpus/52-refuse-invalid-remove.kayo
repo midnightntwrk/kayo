@@ -1,0 +1,20 @@
+// 52 (Refusal): `remove rule` targeting a rule not present in the base machine must be refused (`invalid-remove`).
+machine Base {
+    tapes {
+        x: U64,
+    }
+
+    rule inc {
+        x: v => v + 1,
+    }
+}
+
+fn id_proj(x: U64) -> U64 { x }
+
+machine BadChild refines Base via id_proj {
+    remove rule nonexistent;
+}
+
+test refuse_invalid_remove {
+    BadChild::run({ x: 0 })
+}

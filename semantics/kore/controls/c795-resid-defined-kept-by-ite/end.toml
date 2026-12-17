@@ -1,0 +1,45 @@
+# The ends the native kore.k must give the control c795-resid-defined-kept-by-ite (README.md,
+# "Controls"): the module whose theory is read, one [[end]] block per assignment of readings, and the
+# argument for them from the entries' rulings. Written by hand; it has no catalogue entry.
+# kayo kore expect writes kore-k.toml beside it from this file.
+module = "C795-RESID-DEFINED-KEPT-BY-ITE"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps.
+Read under its decided default (KSHAPE3): the added facts are r apart from a, b, c and d, r
+one-to-one, ite's one value at elements, and SortS{}'s no-junk over the constructors a, b, c, d
+and r; f is no constructor, so f(a) may still be b or c by e's number, every such model satisfies
+them, and none names f(a)'s value: f(a) stays defined and unnamed, and ite's value is a.
+The text: at the one sort SortS{}, constants a, b, c and d, r of one argument, and f a function
+symbol; a sort B declared with hook{}("BOOL.Bool"); ite declared with hook{}("KEQUAL.ite") at the
+library's signature {Sort} (Bool, Sort, Sort) : Sort, applied at S, which passes t405 [ruling.kore]
+(2)'s test per instance (kk:t454-sort-parametric-hook-signature [ruling.kore] (2)); e, f(X0) = b
+where X0 is a, with priority{}("-1"); e', f(X0) = c where X0 is a, with no priority mark; the rewrite
+axiom d => r(ite(true, a, f(a))). Each constant and every r-term denotes one element; no two
+constants share one, and no r-term is d. No name is read (kk:t405-hook-attribute [ruling.kore] (1)
+to (3)).
+At f(a), as in native/controls/c21-t409-equation: e's priority is kk:t409-priority-not-numeral's
+form, decided unstated, and the text's models are those whose number for e is other than 50; in
+each, f(a) denotes one element, b below 50 and c above. So f(a) is defined in every model, which
+value no sentence names: the application stays as a residual of decided definedness (resDefined).
+The end. #if C #then X #else Y #fi has no value where an argument has none (kk:t30-hooks-strict),
+and here each has one in every model: the condition is true, so the value is a in every model
+(kk:t32-keq-ite), and d steps to r(a). No left side holds r(a) (no r-term is d), so it is final
+(kk:t06-final-configuration): {r(a)}, the same in every model, and no condition on f(a) is needed,
+since f(a) has a value wherever the text has a model.
+FNMEET's whole-text check, case (C): as at c21 e and e' disagree at a and both written premises hold there, the tie's interpretations are no models, and in every ordered one f(a) has a value, b or c, which ite's value a does not read (it needs f(a)'s definedness only), so {r(a)} holds whichever equation wins and fmNum reads no tie at e's open number.
+What this control tells. Read a residual of decided definedness as one of unknown definedness at the
+value that drops it (mutation resid-defined-read-unknown), the end is unsupported:eq-silent, though the end is
+{r(a)} in every model. It stands beside native/controls/c794-resid-dropped-by-ite, whose residual's
+definedness is not known.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below, which states the finals the strict block stated before, verbatim; the default end does not move.
+The strict block stated `defaults` beside its finals, the earlier shape (README.md, "A control's default-mode end"); STRICTSWEEP moves them to [default_end], where an open strict end names the entry of each parameter its default end rests on: priority-not-a-numeral's entry kk:t409-priority-not-numeral, whose readings part the end (the argument above: f(a) denotes b below 50 and c above), joins the open set, as ENDCHECK converted c118 and c187.
+'''
+
+[[end]]
+open = ["kk:t409-priority-not-numeral"]
+
+[default_end]
+finals = ["Lblr{}(Lbla{}())"]
+defaults = { priority-not-a-numeral = "unstated" }

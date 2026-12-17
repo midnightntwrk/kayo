@@ -1,0 +1,43 @@
+# The end the native kore.k must give the control c10852-conjread-conjunct-beside-owise (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane CONJREAD (the ruling CONJREAD on OWEDDIAG (10)): the conjuncts are held as equalities,
+# never as numbered equation axioms. Judged Inside (kayo kore boundary). Its twin
+# c10853-conjread-split-beside-owise writes the two conjuncts as two equation axioms; the pair shows
+# that splitting changes the theory where f has an owise sibling.
+module = "C10852-CONJREAD-CONJUNCT-BESIDE-OWISE"
+argument = '''
+The text: c10850-conjread-conjunction-premise's sorts, constructors and total function f, with two
+sentences stating f: the conjunctive sentence \implies(\in(X0, a), \and(\equals(f(X0), b),
+\equals(f(b), a))) of c10850, and \implies(\top, \equals(f(X0), c)) carrying owise{}().
+The conjunctive sentence states f(a) = b and f(b) = a (c10850's argument: \and is the intersection
+and \implies(P, Q) is \or(\not(P), Q), introduction-to-matching-logic.tex:680, 732-736). It is no
+equation axiom of f: kk:t12-eq-priority-owise [ruling.kore] keys one on the written form
+\implies(P, \equals(f(..), Q)), and "No other axiom is one, whatever it states"; so it has no number,
+is in no A_p, restricts nothing and competes with nothing (t12's 3rd bullet), and it is a sentence of
+the theory as written.
+The owise sentence is f's one equation axiom, of number 200 (t12's marks). Its A_200 is the
+disjunction over f's other equation axioms of a smaller number, and there is none, so A_200 is
+\bottom and the axiom is unchanged: f(x) = c at every x (t12's 4th bullet).
+So the theory states f(a) = b and f(a) = c at once. b and c are apart by the written no-confusion
+axiom, so no model gives f(a) both (tex:880-885): the text has no model, and the end is nomodel under
+kk:t836-written-facts-no-denotation's reading (as c22-bare-equals-conflict, an equation axiom and a
+written equality stating apart values of one application; t12's 3rd bullet). The start f(a) applies
+f there.
+Split, the conjuncts would be two equation axioms of number 50, and the owise axiom's A_200 would
+hold at X0 = a and at X0 = b, so it would state f(c) = c alone; that theory has the model f(a) = b,
+f(b) = a, f(c) = c and the end {b} (c10853). The ruling holds the conjuncts as equalities because the
+written form is t12's key, and the two theories part here.
+'''
+
+[[end]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the strict run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t836-written-facts-no-denotation"]
+under = "strict"
+evidence = "argued"

@@ -1,0 +1,35 @@
+// 86: Refusal — guarded rule leaves sub-machine in union `{Idle, Active}` (`wrong-submachine-state`).
+// Calling an `Active`-only rule immediately after a guarded `Idle -> Active` rule without `match (w)` is refused.
+
+machine Worker {
+    tapes {
+        work: U64,
+    }
+    states { Idle, Active }
+
+    rule activate(key: U64) : Idle -> Active {
+        work: w => w + 1,
+    } where {
+        requires key == 42;
+    }
+
+    rule run_job() : Active -> Active {
+        work: w => w + 10,
+    }
+}
+
+compose BadGuardedSequence {
+    tapes {
+        w: Worker,
+    }
+
+    run {
+        let _ = w.activate(99);
+        // Refused: `activate` is guarded (`requires`), so `w` may still be `Idle`!
+        w.run_job();
+    }
+}
+
+test refuse_guarded_typestate_union {
+    BadGuardedSequence::run({ w: Worker::init({ work: 0 }) })
+}

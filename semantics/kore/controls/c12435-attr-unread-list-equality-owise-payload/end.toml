@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12435-attr-unread-list-equality-owise-payload
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ATTR2 re-review's A2RR-02 and its probe
+# le-owise-payload); it has no catalogue entry.
+module = "C12435-ATTR-UNREAD-LIST-EQUALITY-OWISE-PAYLOAD"
+argument = '''
+The text is native/controls/c8666-burn-coll-membership-loop's, with its module renamed and the bare
+equality r(X) = a carrying owise{}("x"); every other sentence and the start are the same.
+The attribute. owise's declared form is owise{}() (the rulings of 2026-12-15, B1M; ledger (40));
+owise{}("x") is that head in another form, which states nothing, so the sentence is the bare equality
+r(X) = a as c8666 writes it, and the text states c8666's theory. The end is c8666's, by its argument: in
+every model the bare equality gives r(l) = a for every list l (kk:t12-eq-priority-owise, third bullet);
+the start applies r to the empty list, every element of a lies in r(l), so the sole rule applies again
+with an inhabited result, and no reachable element is final (kk:t02-step-successors,
+kk:t06-final-configuration): the finals [].
+What this control kills. Mutation attr-form-plain-sentence-empty-list (the bare equality read only
+where its attribute list is empty): the equality is unread and the run answers a ticket where its twin
+c8666 answers [] (same_theory reprint pair, determinacy). The text is Outside the boundary, as c8666's
+is, so the kill is the pair's. Since lane THEORY4 (t12: a bare equality's marks rank nothing) the bare
+equality is read whatever its attributes and no longer reaches plainSen, so this control no longer
+kills that row (its killer is now c12911). The end is unchanged.
+'''
+
+[[end]]
+finals = []

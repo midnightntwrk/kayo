@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c12821-hook-form-setvar-symbol-hook-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15); it has
+# no catalogue entry.
+module = "C12821-HOOK-FORM-SETVAR-SYMBOL-HOOK-PAYLOAD"
+argument = '''
+The text is native/controls/c402-setvar-rhs-both-sides's, with its module renamed and the symbol z
+carrying hook{}(inert{}()); every other sentence and the start a(z) are the same (it is
+native/controls/c12418-attr-form-setvar-symbol-overload-sort-parameter's text with hook's non-form in
+place of symbol-overload's).
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2;
+kk:t405-hook-attribute keys its conventions on that string). hook{}(inert{}()) is the head in another
+form: it names no hook and states nothing (ATTRFORM-2; ATTR-UNREAD), so z carries no attribute that
+states anything and the text states c402's theory. The end is c402's, by its argument: open on
+kk:t411-rewrite-free-set-variable, and under its decided model-condition undetermined, naming
+kk:t423-unstated-fact-conditional-end (7).
+What this control kills. Mutation hook-form-inert-unread (hook in another form not inert): z's
+attribute list is not read as metadata alone at svSym, the witness is not shown, and the mutant keeps the
+free set variable's ticket where c402 answers undetermined: against c402 (same_theory reprint pair,
+same_kind; determinacy).
+'''
+
+[[end]]
+open = "kk:t411-rewrite-free-set-variable"
+
+[default_end]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }
+defaults = { rewrite-free-set-variable = "model-condition" }

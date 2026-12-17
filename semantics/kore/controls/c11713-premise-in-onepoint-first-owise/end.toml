@@ -1,0 +1,22 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding S5B-03 of review r17
+# blind1-step5b, its side A, probe op0-base). c11713 against c11714: c4872's text, module renamed P,
+# with the owise premise's one-point membership in the two operand orders.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text is controls/c4872-c10reads2-nested-onepoint's, its module renamed P (the blind review's
+probe op0-base, copied whole), and so is the start, d. c4872's argument gives the end: S = {a, g}
+and T = {b, c, d} by constructors, apart facts and no-junk sentences; e, f(X0) = b where X0 is a's
+element (priority 250), and e', f(X0) = c [owise] under \not(\exists Y. B) beside X0 in Z, where B
+is \in(X0, Y) and \in(Y, a) in kompile's \and nesting. \in of two element variables is the whole
+carrier where they are one element and empty elsewhere (kk:t746-definedness-equality-membership
+(1), kk:t750-element-variable (2)), so \exists Y. B holds exactly where X0 is a's element and e''s
+premise exactly where it is not (kk:t12-eq-priority-owise [ruling.kore],
+kk:t426-eq-owise-beside-numbered-sibling (6)). At a, e gives f(a) = b and e' states nothing; d steps
+to f(a)'s element b (kk:t02-step-successors [ruling.kore]), which no left side holds. The end is {b}.
+c11714 writes \in(X0, Y) as \in(Y, X0): the same set at every valuation (\and commutes; DECISIONS
+2026-12-14, \in operand order is a same-theory relation in premises, F2). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lblb{}()']

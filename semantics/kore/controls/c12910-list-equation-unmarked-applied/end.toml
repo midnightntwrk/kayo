@@ -1,0 +1,19 @@
+module = "M"
+argument = '''
+The text: sorts S, KItem; N hooked to INT.Int; L hooked to LIST.List with element el; k of N to
+KItem (functional); r of L to S carrying function{}() and functional{}(); constructors g and go of S
+with the apart axiom \not(\and(g, go)); el (LIST.element, total) and mk (LIST.make, of N and KItem
+to L); and one function equation of r in t12's form, carrying no attribute:
+\implies(\top, \equals(r(X), g)), X an element variable of L. The start: r(mk(0, k(0))). No rewrite.
+The end. kk:t12-eq-priority-owise: an equation \implies(P, \equals(f(..), Q)) of a function symbol
+is an equation axiom; with premise \top it holds at every argument, so r(X) = g for every element X
+of L. mk(0, k(0)) is LIST.make at the length 0 (t34): the empty list, one element of L, whatever
+k(0) denotes. So r(mk(0, k(0))) is g's one element, no rewrite applies to g, and the end is the
+finals {g}.
+What this control is for. It is the unmarked twin of c12911 (FLOW same_theory reprint pair): the
+two texts differ only by owise{}("x") on the equation, which states nothing (ATTR-UNREAD), so they
+state one theory and owe one end.
+'''
+
+[[end]]
+finals = ['Lblg{}()']

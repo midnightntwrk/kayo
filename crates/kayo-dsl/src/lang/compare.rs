@@ -1,0 +1,2369 @@
+#![forbid(unsafe_code)]
+//! Differential comparison harness and `kayo-adapter/1`-compatible leg runners for `kayo-lang`.
+//!
+//! Every backend leg (`core-eval`, `symbolic`, `native`, `lean`, `tooling`) is evaluated against a
+//! single canonical `kayo-val/1` outcome representation, with explicit anti-shortcut structural gates
+//! and separation between shared frontend static refusals and backend runtime execution so stubs
+//! never masquerade as passing tests.
+
+use crate::lang::ast::{TestDecl, TypeExpr};
+use crate::lang::backend::lean::{LeanBackend, emit_batch_lean_spec};
+use crate::lang::backend::native::{NativeBackend, emit_batch_native_lib};
+use crate::lang::backend::symbolic::SymbolicBackend;
+use crate::lang::backend::tooling::ToolingBackend;
+use crate::lang::backend::Backend as _;
+use crate::lang::check::check_and_elaborate;
+use crate::lang::core_eval::{
+    EvalOutcome, Val, component_val_to_val, eval_program, eval_program_with_wasm_hooks,
+    eval_tests_batch_with_wasm_hooks, val_to_component_val,
+};
+use crate::lang::core_ir::{CoreProgram, IntWidth};
+use crate::lang::parser::parse_program;
+use crate::lang::span::LangError;
+use crate::lang::u256::KayoU256;
+use kayo_bundle::NullTelemetrySink;
+use kayo_hooks::{EntryIndex, GuestHookDispatch, SmallInt, WasmHookRuntime};
+use kayo_kore::{Pattern, parse_definition, parse_pattern, validate_definition, validate_pattern};
+use kayo_symbolic::{
+    ExecutionBudget, ExternalHookRegistry, ExternalHookValue, NativeSymbolicEngine, RunRequest,
+    RuntimeConfig, SymbolicEngine as _,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Protocol tag for `kayo-adapter/1` compatibility.
+pub const KAYO_ADAPTER_PROTOCOL: &str = "kayo-adapter/1";
+
+/// Differential evaluator leg under comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompareLeg {
+    /// `A1`: Sealed Core-IR reference interpreter (`core_eval`).
+    CoreEval,
+    /// `A2`: `SymbolicLayer` KORE emission + real `kayo-symbolic` execution.
+    Symbolic,
+    /// `A3`: `NativeLayer` `#![no_std]` Rust emission + `rustc` compile & execute.
+    Native,
+    /// `A4`: `LeanLayer` zero-`sorry` Lean 4 emission + structural/kernel check.
+    Lean,
+    /// `A5`: `ToolingLayer` `TextMate` / Tree-sitter / `unparse` validation.
+    Tooling,
+}
+
+impl CompareLeg {
+    /// All standard backend comparison legs (excluding the reference `CoreEval`).
+    pub const ALL_BACKENDS: [Self; 4] = [Self::Symbolic, Self::Native, Self::Lean, Self::Tooling];
+
+    /// Stable kebab-case identifier for CLI and JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CoreEval => "core-eval",
+            Self::Symbolic => "symbolic",
+            Self::Native => "native",
+            Self::Lean => "lean",
+            Self::Tooling => "tooling",
+        }
+    }
+
+    /// Parse a leg identifier from CLI text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string on an unrecognized leg name.
+    pub fn parse_name(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "core-eval" | "core_eval" | "a1" => Ok(Self::CoreEval),
+            "symbolic" | "kore" | "a2" => Ok(Self::Symbolic),
+            "native" | "rust" | "a3" => Ok(Self::Native),
+            "lean" | "lean4" | "a4" => Ok(Self::Lean),
+            "tooling" | "a5" => Ok(Self::Tooling),
+            other => Err(format!(
+                "unknown compare leg `{other}` (expected core-eval, symbolic, native, lean, tooling)"
+            )),
+        }
+    }
+}
+
+/// Whether a refusal happened in the shared static checker or during runtime evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefusalPhase {
+    /// Rejected statically during parse or `A1` elaboration.
+    Static,
+    /// Rejected dynamically during execution (e.g., `int-underflow`, `assertion-failed`).
+    Runtime,
+}
+
+/// Canonical `kayo-val/1` outcome shared across every leg.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum CanonicalOutcome {
+    /// Normal termination with canonical value rendering.
+    Finished {
+        /// Canonical `kayo-val/1` value representation.
+        value: String,
+    },
+    /// Canonical refusal with Stage-0 refusal reason code.
+    Refused {
+        /// Canonical Stage-0 refusal code.
+        code: String,
+        /// Static vs runtime refusal phase.
+        phase: RefusalPhase,
+    },
+    /// Honest coverage gap (not counted as agreement!).
+    Incomplete {
+        /// Structured reason explaining what is not yet lowered or verified.
+        reason: String,
+    },
+    /// Unexpected compiler/runtime error or crash.
+    Error {
+        /// Diagnostic message.
+        message: String,
+    },
+    /// Leg is not applicable to this program (e.g., `tooling` on a spec with no `grammar`).
+    NotApplicable,
+}
+
+/// Verdict for a single `(program, leg)` pair compared against the `core-eval` reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum LegVerdict {
+    /// Runtime execution result (or runtime refusal) matches reference bit-for-bit.
+    Agree,
+    /// Shared static refusal matches reference (tracked separately from runtime execution!).
+    StaticRefusalAgree,
+    /// Leg honestly reported an unimplemented/stubbed coverage gap.
+    Incomplete {
+        /// Gap reason identifier.
+        reason: String,
+    },
+    /// Hard mismatch between leg output and reference oracle!
+    Disagree {
+        /// Reference outcome.
+        expected: CanonicalOutcome,
+        /// Leg outcome.
+        actual: CanonicalOutcome,
+    },
+    /// Unexpected leg crash or compiler failure.
+    Error {
+        /// Diagnostic message.
+        message: String,
+    },
+    /// Leg does not apply to this program.
+    NotApplicable,
+}
+
+/// Per-case comparison result across all requested legs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseCompareResult {
+    /// Case identifier (file stem).
+    pub id: String,
+    /// Source file path.
+    pub path: PathBuf,
+    /// Reference outcome from `core-eval`.
+    pub reference: CanonicalOutcome,
+    /// Verdict per requested leg.
+    pub legs: BTreeMap<String, LegVerdict>,
+}
+
+/// Aggregate scoreboard for one leg across a suite of cases.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegSummary {
+    /// Runtime execution cases agreeing bit-for-bit with reference.
+    pub runtime_agree: usize,
+    /// Total runtime-executable cases (valid specs + runtime refusals).
+    pub runtime_total: usize,
+    /// Static refusal cases matching reference (separated so backend scores aren't inflated).
+    pub static_refusal_agree: usize,
+    /// Cases honestly marked `Incomplete`.
+    pub incomplete: usize,
+    /// Hard disagreements (bugs or broken lowering).
+    pub disagree: usize,
+    /// Unexpected errors/crashes.
+    pub error: usize,
+    /// Not-applicable cases (e.g., `tooling` without `grammar`).
+    pub not_applicable: usize,
+    /// Breakdown of `Incomplete` counts by reason (highest-leverage hill-climb targets!).
+    pub blockers: BTreeMap<String, usize>,
+}
+
+/// Complete differential comparison report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareReport {
+    /// Ordered per-case comparison results.
+    pub cases: Vec<CaseCompareResult>,
+    /// Per-leg aggregate scoreboard.
+    pub summaries: BTreeMap<String, LegSummary>,
+}
+
+impl CompareReport {
+    /// Returns `true` if there are zero hard disagreements and zero unexpected errors across all legs.
+    #[must_use]
+    pub fn is_consistent(&self) -> bool {
+        self.summaries
+            .values()
+            .all(|s| s.disagree == 0 && s.error == 0)
+    }
+
+    /// Render a concise human-readable scoreboard.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "kayo-lang differential scoreboard ({} cases):",
+            self.cases.len()
+        );
+        for (leg, sum) in &self.summaries {
+            let _ = writeln!(
+                out,
+                "  {leg:<10} runtime: {:>2}/{:<2} | static-refusal: {:>2} | incomplete: {:>2} | disagree: {} | error: {}",
+                sum.runtime_agree,
+                sum.runtime_total,
+                sum.static_refusal_agree,
+                sum.incomplete,
+                sum.disagree,
+                sum.error
+            );
+            for (reason, count) in &sum.blockers {
+                let _ = writeln!(out, "             blocker: {reason} ({count})");
+            }
+        }
+        for case in &self.cases {
+            for (leg, verdict) in &case.legs {
+                match verdict {
+                    LegVerdict::Disagree { expected, actual } => {
+                        let _ = writeln!(
+                            out,
+                            "  DISAGREE [{leg}] {}: expected={expected:?} actual={actual:?}",
+                            case.id
+                        );
+                    }
+                    LegVerdict::Error { message } => {
+                        let _ = writeln!(out, "  ERROR    [{leg}] {}: {message}", case.id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Render a [`Val`] into canonical `kayo-val/1` text (erasing integer width tags to match Stage 0).
+#[must_use]
+pub fn canonicalize_val(val: &Val) -> String {
+    match val {
+        Val::Unit => "unit".to_owned(),
+        Val::Int(_, n) => format!("int({n})"),
+        Val::U256(u) => format!("int({})", u.to_dec_string()),
+        Val::Bytes(bs) => {
+            let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
+            format!("bytes([{}])", parts.join(", "))
+        }
+        Val::Bool(b) => format!("bool({b})"),
+        Val::Str(s) => format!("str({s:?})"),
+        Val::Some(v) => format!("some({})", canonicalize_val(v)),
+        Val::None => "none".to_owned(),
+        Val::Ok(v) => format!("ok({})", canonicalize_val(v)),
+        Val::Err(v) => format!("err({})", canonicalize_val(v)),
+        Val::Tuple(a, b) => format!("tuple({}, {})", canonicalize_val(a), canonicalize_val(b)),
+        Val::List(xs) => {
+            let parts: Vec<String> = xs.iter().map(canonicalize_val).collect();
+            format!("list([{}])", parts.join(", "))
+        }
+        Val::Map(entries) => {
+            let parts: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{} => {}", canonicalize_val(k), canonicalize_val(v)))
+                .collect();
+            format!("map({{{}}})", parts.join(", "))
+        }
+        Val::Set(xs) => {
+            let parts: Vec<String> = xs.iter().map(canonicalize_val).collect();
+            format!("set({{{}}})", parts.join(", "))
+        }
+        Val::Struct(name, fields) => format!("struct({name}{{{}}})", canonicalize_fields(fields)),
+        Val::Ctor(e, v, args) => {
+            if args.is_empty() {
+                format!("ctor({e}::{v})")
+            } else {
+                let parts: Vec<String> = args.iter().map(canonicalize_val).collect();
+                format!("ctor({e}::{v}({}))", parts.join(", "))
+            }
+        }
+        Val::CtorStruct(e, v, fields) => {
+            format!("ctor_struct({e}::{v}{{{}}})", canonicalize_fields(fields))
+        }
+        Val::Step {
+            machine,
+            tapes,
+            state,
+            event,
+        } => format!(
+            "step({machine}, state={}, tapes={{{}}}, event={})",
+            canonicalize_val(state),
+            canonicalize_fields(tapes),
+            canonicalize_val(event)
+        ),
+    }
+}
+
+fn canonicalize_fields(fields: &BTreeMap<String, Val>) -> String {
+    fields
+        .iter()
+        .map(|(k, v)| format!("{k}: {}", canonicalize_val(v)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Evaluate a `.kayo` source string on a single [`CompareLeg`].
+#[must_use]
+pub fn evaluate_leg(leg: CompareLeg, source: &str) -> CanonicalOutcome {
+    match leg {
+        CompareLeg::CoreEval => eval_leg_core(source),
+        CompareLeg::Symbolic => eval_leg_symbolic(source),
+        CompareLeg::Native => eval_leg_native(source),
+        CompareLeg::Lean => eval_leg_lean(source),
+        CompareLeg::Tooling => eval_leg_tooling(source),
+    }
+}
+
+fn elaborate_or_refusal(source: &str) -> Result<CoreProgram, CanonicalOutcome> {
+    let program = parse_program(source).map_err(lang_error_to_outcome)?;
+    check_and_elaborate(&program).map_err(lang_error_to_outcome)
+}
+
+fn lang_error_to_outcome(err: LangError) -> CanonicalOutcome {
+    match err {
+        LangError::Refusal { code, .. } => CanonicalOutcome::Refused {
+            code: code.to_owned(),
+            phase: RefusalPhase::Static,
+        },
+        other => CanonicalOutcome::Error {
+            message: other.to_string(),
+        },
+    }
+}
+
+/// Evaluate a sealed [`CoreProgram`] directly on a single [`CompareLeg`].
+#[must_use]
+pub fn evaluate_core_leg(leg: CompareLeg, core: &CoreProgram) -> CanonicalOutcome {
+    evaluate_core_leg_with_hooks(leg, core, &BTreeMap::new())
+}
+
+/// Evaluate a sealed [`CoreProgram`] on a single [`CompareLeg`] with live WebAssembly Component
+/// or Core Module hook runtimes attached (`CoreEval`, `Symbolic`, and `Native` execute them live).
+#[must_use]
+pub fn evaluate_core_leg_with_hooks(
+    leg: CompareLeg,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    match leg {
+        CompareLeg::CoreEval => eval_core_program_with_hooks(core, wasm_hooks),
+        CompareLeg::Symbolic => eval_core_symbolic_with_hooks(core, wasm_hooks),
+        CompareLeg::Native => eval_core_native_with_hooks(core, wasm_hooks),
+        CompareLeg::Lean => eval_core_lean(core),
+        CompareLeg::Tooling => eval_core_tooling(core),
+    }
+}
+
+/// Evaluate every `test` block in a sealed [`CoreProgram`] across `legs`, returning
+/// `(test_name, per_leg_outcomes)`.
+#[must_use]
+pub fn compare_core_all_tests(
+    core: &CoreProgram,
+    legs: &[CompareLeg],
+) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
+    compare_core_all_tests_with_hooks(core, legs, &BTreeMap::new())
+}
+
+/// Evaluate a batch of `TestDecl`s on a single [`CompareLeg`], compiling World-1 (`base_core`)
+/// **ONCE** per leg (instead of $N$ times per vector) for `CoreEval`, `Native`, and `Lean`.
+#[must_use]
+pub fn evaluate_core_leg_batch_with_hooks(
+    leg: CompareLeg,
+    base_core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<CanonicalOutcome> {
+    if tests.is_empty() {
+        return Vec::new();
+    }
+    if tests.len() == 1 {
+        let mut single = base_core.clone();
+        single.tests = vec![tests[0].clone()];
+        return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
+    }
+    match leg {
+        CompareLeg::CoreEval => eval_tests_batch_with_wasm_hooks(base_core, tests, wasm_hooks)
+            .into_iter()
+            .map(|out| match out {
+                EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
+                    value: canonicalize_val(&val),
+                },
+                EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
+                    code,
+                    phase: RefusalPhase::Runtime,
+                },
+            })
+            .collect(),
+        CompareLeg::Native => eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks),
+        CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
+        CompareLeg::Symbolic | CompareLeg::Tooling => tests
+            .iter()
+            .map(|t| {
+                let mut single = base_core.clone();
+                single.tests = vec![(*t).clone()];
+                evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)
+            })
+            .collect(),
+    }
+}
+
+/// Evaluate every `test` block in a sealed [`CoreProgram`] across `legs` with live WebAssembly
+/// Component / Core Module hook runtimes attached.
+#[must_use]
+pub fn compare_core_all_tests_with_hooks(
+    core: &CoreProgram,
+    legs: &[CompareLeg],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
+    let test_refs: Vec<&TestDecl> = core.tests.iter().collect();
+    let mut per_leg: BTreeMap<CompareLeg, Vec<CanonicalOutcome>> = BTreeMap::new();
+    for &leg in legs {
+        per_leg.insert(
+            leg,
+            evaluate_core_leg_batch_with_hooks(leg, core, &test_refs, wasm_hooks),
+        );
+    }
+    let mut reports = Vec::with_capacity(core.tests.len());
+    for (idx, test) in core.tests.iter().enumerate() {
+        let mut outcomes = BTreeMap::new();
+        for &leg in legs {
+            if let Some(res) = per_leg.get(&leg).and_then(|v| v.get(idx)) {
+                outcomes.insert(leg, res.clone());
+            }
+        }
+        reports.push((test.name.clone(), outcomes));
+    }
+    reports
+}
+
+fn eval_leg_core(source: &str) -> CanonicalOutcome {
+    let program = match elaborate_or_refusal(source) {
+        Ok(c) => c,
+        Err(outcome) => return outcome,
+    };
+    eval_core_program(&program)
+}
+
+fn eval_core_program(program: &CoreProgram) -> CanonicalOutcome {
+    match eval_program(program) {
+        EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
+            value: canonicalize_val(&val),
+        },
+        EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
+            code,
+            phase: RefusalPhase::Runtime,
+        },
+    }
+}
+
+fn eval_core_program_with_hooks(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    match eval_program_with_wasm_hooks(program, wasm_hooks) {
+        EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
+            value: canonicalize_val(&val),
+        },
+        EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
+            code,
+            phase: RefusalPhase::Runtime,
+        },
+    }
+}
+
+fn eval_leg_symbolic(source: &str) -> CanonicalOutcome {
+    let core = match elaborate_or_refusal(source) {
+        Ok(c) => c,
+        Err(outcome) => return outcome,
+    };
+    eval_core_symbolic(&core)
+}
+
+fn eval_core_symbolic(core: &CoreProgram) -> CanonicalOutcome {
+    eval_core_symbolic_with_hooks(core, &BTreeMap::new())
+}
+
+fn eval_core_symbolic_with_hooks(
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    let output = match SymbolicBackend.emit(core) {
+        Ok(o) => o,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("SymbolicBackend::emit failed: {e}"),
+            };
+        }
+    };
+    let Some(kore_file) = output.files.iter().find(|f| f.path == "definition.kore") else {
+        return CanonicalOutcome::Error {
+            message: "SymbolicBackend omitted definition.kore".to_owned(),
+        };
+    };
+
+    // Anti-shortcut Gate 1: definition must parse and validate strictly in `kayo_kore`
+    let def = match parse_definition(&kore_file.contents) {
+        Ok(d) => d,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("invalid emitted KORE: {e}"),
+            };
+        }
+    };
+    if let Err(e) = validate_definition(&def) {
+        return CanonicalOutcome::Error {
+            message: format!("KORE validation failed: {e}"),
+        };
+    }
+
+    // Anti-shortcut Gate 2: reject abstract placeholder variables in machine rules
+    if kore_file.contents.contains("VarTNext") || kore_file.contents.contains("VarEvNext") {
+        return CanonicalOutcome::Incomplete {
+            reason: "symbolic-abstract-machine-rules".to_owned(),
+        };
+    }
+
+    // Anti-shortcut Gate 3: must declare a real executable `LblTestMain{}()` entry symbol
+    if !kore_file.contents.contains("LblTestMain{}") {
+        return CanonicalOutcome::Incomplete {
+            reason: "symbolic-no-test-entry".to_owned(),
+        };
+    }
+
+    // Execute `LblTestMain{}()` inside Kayo's real symbolic engine (`kayo-symbolic`)
+    let Ok(init_pat) = parse_pattern("LblTestMain{}()") else {
+        return CanonicalOutcome::Error {
+            message: "failed to parse LblTestMain{}() pattern".to_owned(),
+        };
+    };
+    if let Err(e) = validate_pattern(&init_pat) {
+        return CanonicalOutcome::Error {
+            message: format!("invalid LblTestMain pattern: {e}"),
+        };
+    }
+
+    let budget = ExecutionBudget::default()
+        .with_max_steps(20_000)
+        .with_max_polls(500_000);
+    let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
+    let ext_registry = if wasm_hooks.is_empty() {
+        None
+    } else {
+        let reg = Arc::new(build_symbolic_external_hooks(core, wasm_hooks));
+        rt_cfg = rt_cfg.with_external_hooks_registry(&reg);
+        Some(reg)
+    };
+    let config = rt_cfg.into_arc();
+    let mut engine = match NativeSymbolicEngine::from_kore_definition(&def, "KAYO-SPEC", config) {
+        Ok(e) => e,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("kayo-symbolic compile error: {e}"),
+            };
+        }
+    };
+    if let Some(reg) = ext_registry {
+        engine = engine.with_external_hooks(reg);
+    }
+    let req = RunRequest::single_path(init_pat).with_budget(budget);
+    let res = match engine.run(&req, &NullTelemetrySink) {
+        Ok(r) => r,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("kayo-symbolic run error: {e}"),
+            };
+        }
+    };
+    let Some(final_pat) = res.states.first() else {
+        return CanonicalOutcome::Incomplete {
+            reason: "symbolic-no-final-state".to_owned(),
+        };
+    };
+    decode_kore_outcome(final_pat, core)
+}
+
+fn decode_kore_outcome(pat: &Pattern, core: &CoreProgram) -> CanonicalOutcome {
+    let text = pat.to_kore_string();
+    if text == "LblTestMain{}()" {
+        return CanonicalOutcome::Incomplete {
+            reason: "symbolic-unreduced-test-entry".to_owned(),
+        };
+    }
+    if let Some(code) = extract_kore_dv_app(&text, "LblRefused") {
+        return CanonicalOutcome::Refused {
+            code,
+            phase: RefusalPhase::Runtime,
+        };
+    }
+    match decode_kore_val(pat, core) {
+        Some(val) => CanonicalOutcome::Finished { value: val },
+        None => CanonicalOutcome::Incomplete {
+            reason: format!("symbolic-unrecognized-kore-result:{text}"),
+        },
+    }
+}
+
+fn extract_kore_dv_app(text: &str, sym: &str) -> Option<String> {
+    let prefix = format!("{sym}{{}}(\\dv{{SortString{{}}}}(\"");
+    let rest = text.strip_prefix(&prefix)?;
+    let code = rest.strip_suffix("\"))")?;
+    Some(code.to_owned())
+}
+
+fn decode_kore_val(pat: &Pattern, core: &CoreProgram) -> Option<String> {
+    let Pattern::Application { symbol, args, .. } = pat else {
+        return None;
+    };
+    let sname = symbol.as_str();
+    match (sname, args.as_ref()) {
+        ("LblValUnit", []) => Some("unit".to_owned()),
+        ("LblValInt", [Pattern::DomainValue { value, .. }]) => Some(format!("int({value})")),
+        ("LblValBool", [Pattern::DomainValue { value, .. }]) => Some(format!("bool({value})")),
+        ("LblValStr", [Pattern::DomainValue { value, .. }]) => Some(format!("str({value:?})")),
+        ("LblOptNone", []) => Some("none".to_owned()),
+        ("LblOptSome", [inner]) => Some(format!("some({})", decode_kore_val(inner, core)?)),
+        ("LblResOk", [inner]) => Some(format!("ok({})", decode_kore_val(inner, core)?)),
+        ("LblResErr", [inner]) => Some(format!("err({})", decode_kore_val(inner, core)?)),
+        ("LblTuple", [a, b]) => Some(format!(
+            "tuple({}, {})",
+            decode_kore_val(a, core)?,
+            decode_kore_val(b, core)?
+        )),
+        ("LblListNil", []) => Some("list([])".to_owned()),
+        ("LblListCons", [_, _]) => decode_kore_list(pat, core),
+        ("LblMapEmpty", []) => Some("map({})".to_owned()),
+        ("LblMapEntry", [_, _, _]) => decode_kore_map(pat, core),
+        ("LblSetEmpty", []) => Some("set({})".to_owned()),
+        ("LblSetElem", [_, _]) => decode_kore_set(pat, core),
+        ("LblBytes", [inner]) => decode_kore_bytes(inner),
+        _ => decode_kore_adt(sname, args.as_ref(), core),
+    }
+}
+
+fn decode_kore_bytes(pat: &Pattern) -> Option<String> {
+    let mut items = Vec::new();
+    let mut cur = pat;
+    while let Pattern::Application {
+        symbol: s,
+        args: as_,
+        ..
+    } = cur
+    {
+        if s.as_str() == "LblListNil" && as_.is_empty() {
+            return Some(format!("bytes([{}])", items.join(", ")));
+        }
+        if s.as_str() == "LblListCons" && as_.len() == 2 {
+            if let Pattern::Application {
+                symbol: bs,
+                args: bargs,
+                ..
+            } = &as_[0]
+                && bs.as_str() == "LblValInt"
+                && let [Pattern::DomainValue { value, .. }] = bargs.as_ref()
+            {
+                items.push(value.clone());
+                cur = &as_[1];
+                continue;
+            }
+            return None;
+        }
+        return None;
+    }
+    None
+}
+
+fn decode_kore_list(pat: &Pattern, core: &CoreProgram) -> Option<String> {
+    let mut items = Vec::new();
+    let mut cur = pat;
+    while let Pattern::Application {
+        symbol: s,
+        args: as_,
+        ..
+    } = cur
+    {
+        if s.as_str() == "LblListNil" && as_.is_empty() {
+            return Some(format!("list([{}])", items.join(", ")));
+        }
+        if s.as_str() == "LblListCons" && as_.len() == 2 {
+            items.push(decode_kore_val(&as_[0], core)?);
+            cur = &as_[1];
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn decode_kore_map(pat: &Pattern, core: &CoreProgram) -> Option<String> {
+    let mut entries = Vec::new();
+    let mut cur = pat;
+    while let Pattern::Application {
+        symbol: s,
+        args: as_,
+        ..
+    } = cur
+    {
+        if s.as_str() == "LblMapEmpty" && as_.is_empty() {
+            return Some(format!("map({{{}}})", entries.join(", ")));
+        }
+        if s.as_str() == "LblMapEntry" && as_.len() == 3 {
+            let k = decode_kore_val(&as_[0], core)?;
+            let v = decode_kore_val(&as_[1], core)?;
+            entries.push(format!("{k} => {v}"));
+            cur = &as_[2];
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn decode_kore_set(pat: &Pattern, core: &CoreProgram) -> Option<String> {
+    let mut elems = Vec::new();
+    let mut cur = pat;
+    while let Pattern::Application {
+        symbol: s,
+        args: as_,
+        ..
+    } = cur
+    {
+        if s.as_str() == "LblSetEmpty" && as_.is_empty() {
+            return Some(format!("set({{{}}})", elems.join(", ")));
+        }
+        if s.as_str() == "LblSetElem" && as_.len() == 2 {
+            elems.push(decode_kore_val(&as_[0], core)?);
+            cur = &as_[1];
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn decode_kore_adt(sym: &str, args: &[Pattern], core: &CoreProgram) -> Option<String> {
+    use crate::lang::ast::VariantKind;
+    use crate::lang::backend::symbolic::sanitize_id;
+
+    // Structs
+    for s in &core.structs {
+        if sym == format!("LblStruct{}", sanitize_id(&s.name)) && args.len() == s.fields.len() {
+            let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
+            for (f, a) in s.fields.iter().zip(args) {
+                pairs.push((f.name.clone(), decode_kore_val(a, core)?));
+            }
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let rendered: Vec<String> = pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            return Some(format!("struct({}{{{}}})", s.name, rendered.join(", ")));
+        }
+    }
+    // Machine tapes (`Tapes`)
+    for m in &core.machines {
+        if sym == format!("LblTapes{}", sanitize_id(&m.name)) && args.len() == m.tapes.len() {
+            let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
+            for (t, a) in m.tapes.iter().zip(args) {
+                pairs.push((t.name.clone(), decode_kore_val(a, core)?));
+            }
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let rendered: Vec<String> = pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            return Some(format!("struct(Tapes{{{}}})", rendered.join(", ")));
+        }
+    }
+    // Enum tuple/unit/struct variants
+    for e in &core.enums {
+        for v in &e.variants {
+            let e_id = sanitize_id(&e.name);
+            let v_id = sanitize_id(&v.name);
+            match &v.kind {
+                VariantKind::Unit if sym == format!("LblEnum{e_id}V{v_id}") && args.is_empty() => {
+                    return Some(format!("ctor({}::{})", e.name, v.name));
+                }
+                VariantKind::Tuple(ts)
+                    if sym == format!("LblEnum{e_id}V{v_id}") && args.len() == ts.len() =>
+                {
+                    let ds: Option<Vec<String>> =
+                        args.iter().map(|a| decode_kore_val(a, core)).collect();
+                    return Some(format!("ctor({}::{}({}))", e.name, v.name, ds?.join(", ")));
+                }
+                VariantKind::Struct(fs)
+                    if sym == format!("LblEnumS{e_id}V{v_id}") && args.len() == fs.len() =>
+                {
+                    let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
+                    for (f, a) in fs.iter().zip(args) {
+                        pairs.push((f.name.clone(), decode_kore_val(a, core)?));
+                    }
+                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                    let rendered: Vec<String> =
+                        pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                    return Some(format!(
+                        "ctor_struct({}::{}{{{}}})",
+                        e.name,
+                        v.name,
+                        rendered.join(", ")
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn eval_leg_native(source: &str) -> CanonicalOutcome {
+    let core = match elaborate_or_refusal(source) {
+        Ok(c) => c,
+        Err(outcome) => return outcome,
+    };
+    eval_core_native(&core)
+}
+
+fn eval_core_native(core: &CoreProgram) -> CanonicalOutcome {
+    eval_core_native_with_hooks(core, &BTreeMap::new())
+}
+
+fn eval_core_native_with_hooks(
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    let output = match NativeBackend.emit(core) {
+        Ok(o) => o,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("NativeBackend::emit failed: {e}"),
+            };
+        }
+    };
+    let Some(lib_rs) = output.files.iter().find(|f| f.path == "src/lib.rs") else {
+        return CanonicalOutcome::Error {
+            message: "NativeBackend omitted src/lib.rs".to_owned(),
+        };
+    };
+
+    // Anti-shortcut Gate 1: must be pure `#![no_std]` with zero `unsafe`, zero interpreter imports
+    if !lib_rs.contents.contains("#![no_std]") || lib_rs.contents.contains("unsafe ") {
+        return CanonicalOutcome::Error {
+            message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
+        };
+    }
+    if lib_rs.contents.contains("kayo_dsl") || lib_rs.contents.contains("core_eval") {
+        return CanonicalOutcome::Error {
+            message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
+        };
+    }
+
+    // Anti-shortcut Gate 2: reject `unimplemented!` / `todo!` stubs honestly as `Incomplete`
+    if lib_rs.contents.contains("unimplemented!") || lib_rs.contents.contains("todo!") {
+        return CanonicalOutcome::Incomplete {
+            reason: "native-contains-unimplemented".to_owned(),
+        };
+    }
+
+    // Anti-shortcut Gate 3: reject stubbed machine `resume()` returning initial state unchanged
+    if !core.machines.is_empty() && !lib_rs.contents.contains("__kayo_step_") {
+        return CanonicalOutcome::Incomplete {
+            reason: "native-stubbed-machine".to_owned(),
+        };
+    }
+
+    // Anti-shortcut Gate 4: must emit executable `__kayo_test_main`
+    if !lib_rs.contents.contains("pub fn __kayo_test_main()") {
+        return CanonicalOutcome::Incomplete {
+            reason: "native-no-test-entry".to_owned(),
+        };
+    }
+
+    run_native_crate_and_parse(&lib_rs.contents, core, wasm_hooks)
+}
+
+fn run_native_crate_and_parse(
+    lib_src: &str,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kayo-cmp-native-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return CanonicalOutcome::Error {
+            message: format!("temp dir failed: {e}"),
+        };
+    }
+    let outcome = compile_and_exec_native(&dir, lib_src, core, wasm_hooks);
+    let _ = fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn compile_and_exec_native(
+    dir: &Path,
+    lib_src: &str,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    let lib_path = dir.join("spec.rs");
+    let rlib_path = dir.join("libspec.rlib");
+    let driver_path = dir.join("driver.rs");
+    let bin_path = dir.join("driver");
+    if let Err(e) = fs::write(&lib_path, lib_src) {
+        return CanonicalOutcome::Error {
+            message: format!("write spec.rs: {e}"),
+        };
+    }
+    let build_lib = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--crate-name=spec",
+            "-D",
+            "warnings",
+            "-o",
+        ])
+        .arg(&rlib_path)
+        .arg(&lib_path)
+        .output();
+    let Ok(lib_out) = build_lib else {
+        return CanonicalOutcome::Incomplete {
+            reason: "rustc-unavailable".to_owned(),
+        };
+    };
+    if !lib_out.status.success() {
+        return CanonicalOutcome::Error {
+            message: format!(
+                "rustc lib failed: {}",
+                String::from_utf8_lossy(&lib_out.stderr).trim()
+            ),
+        };
+    }
+    let driver_src = if wasm_hooks.is_empty() {
+        "fn main() { println!(\"{}\", spec::__kayo_test_main()); }\n".to_owned()
+    } else {
+        NATIVE_HOOK_DRIVER_SRC.to_owned()
+    };
+    if let Err(e) = fs::write(&driver_path, driver_src) {
+        return CanonicalOutcome::Error {
+            message: format!("write driver.rs: {e}"),
+        };
+    }
+    let build_bin = Command::new("rustc")
+        .args(["--edition=2024", "-o"])
+        .arg(&bin_path)
+        .arg("--extern")
+        .arg(format!("spec={}", rlib_path.display()))
+        .arg(&driver_path)
+        .output();
+    let Ok(bin_out) = build_bin else {
+        return CanonicalOutcome::Incomplete {
+            reason: "rustc-unavailable".to_owned(),
+        };
+    };
+    if !bin_out.status.success() {
+        return CanonicalOutcome::Error {
+            message: format!(
+                "rustc driver failed: {}",
+                String::from_utf8_lossy(&bin_out.stderr).trim()
+            ),
+        };
+    }
+    if !wasm_hooks.is_empty() {
+        return run_native_driver_with_hooks(&bin_path, core, wasm_hooks);
+    }
+    let Ok(run_out) = Command::new(&bin_path).output() else {
+        return CanonicalOutcome::Error {
+            message: "failed to execute compiled native driver".to_owned(),
+        };
+    };
+    if !run_out.status.success() {
+        return CanonicalOutcome::Error {
+            message: format!(
+                "native driver panicked: {}",
+                String::from_utf8_lossy(&run_out.stderr).trim()
+            ),
+        };
+    }
+    let stdout = String::from_utf8_lossy(&run_out.stdout).trim().to_owned();
+    parse_canonical_line(&stdout)
+}
+
+const NATIVE_BATCH_DRIVER_SRC: &str = r#"use std::io::Write;
+
+fn main() {
+    let mut out = std::io::stdout().lock();
+    for idx in 0..spec::__kayo_batch_len() {
+        let res = spec::__kayo_batch_run(idx, None);
+        writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
+        out.write_all(res.as_bytes()).unwrap();
+        writeln!(out).unwrap();
+    }
+    out.flush().unwrap();
+}
+"#;
+
+const NATIVE_BATCH_HOOK_DRIVER_SRC: &str = r#"use std::io::{BufRead, Write};
+
+fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
+    let mut out = std::io::stdout().lock();
+    let mut line = format!("__KAYO_HOOK__|{hook}|{op}");
+    for a in args {
+        line.push('|');
+        line.push_str(a);
+    }
+    writeln!(out, "{line}").ok()?;
+    out.flush().ok()?;
+    drop(out);
+    let mut resp = String::new();
+    std::io::stdin().lock().read_line(&mut resp).ok()?;
+    let trimmed = resp.trim_end_matches(['\r', '\n']);
+    trimmed.strip_prefix("__KAYO_HOOK_OK__|").map(str::to_owned)
+}
+
+fn main() {
+    for idx in 0..spec::__kayo_batch_len() {
+        let res = spec::__kayo_batch_run(idx, Some(dispatch_via_stdio));
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "@@@KAYO_VEC {idx} {}", res.len()).unwrap();
+        out.write_all(res.as_bytes()).unwrap();
+        writeln!(out).unwrap();
+        out.flush().unwrap();
+    }
+}
+"#;
+
+fn eval_core_native_batch_with_hooks(
+    base_core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<CanonicalOutcome> {
+    let count = tests.len();
+    let lib_src = emit_batch_native_lib(base_core, tests);
+    if !lib_src.contains("#![no_std]") || lib_src.contains("unsafe ") {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "NativeLayer violated #![no_std] / zero-unsafe contract".to_owned(),
+            };
+            count
+        ];
+    }
+    if lib_src.contains("kayo_dsl") || lib_src.contains("core_eval") {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "NativeLayer anti-shortcut violation: imported interpreter!".to_owned(),
+            };
+            count
+        ];
+    }
+    if lib_src.contains("unimplemented!") || lib_src.contains("todo!") {
+        return vec![
+            CanonicalOutcome::Incomplete {
+                reason: "native-contains-unimplemented".to_owned(),
+            };
+            count
+        ];
+    }
+    if !base_core.machines.is_empty() && !lib_src.contains("__kayo_step_") {
+        return vec![
+            CanonicalOutcome::Incomplete {
+                reason: "native-stubbed-machine".to_owned(),
+            };
+            count
+        ];
+    }
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "kayo-cmp-native-batch-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return vec![
+            CanonicalOutcome::Error {
+                message: format!("temp dir failed: {e}"),
+            };
+            count
+        ];
+    }
+    let out = compile_and_exec_native_batch(&dir, &lib_src, base_core, count, wasm_hooks);
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+fn compile_native_batch_binary(
+    dir: &Path,
+    lib_src: &str,
+    optimize: bool,
+    has_hooks: bool,
+) -> Result<PathBuf, CanonicalOutcome> {
+    let lib_path = dir.join("spec.rs");
+    let rlib_path = dir.join("libspec.rlib");
+    let driver_path = dir.join("driver.rs");
+    let bin_path = dir.join("driver");
+    fs::write(&lib_path, lib_src).map_err(|e| CanonicalOutcome::Error {
+        message: format!("write spec.rs: {e}"),
+    })?;
+    let mut lib_cmd = Command::new("rustc");
+    lib_cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name=spec"]);
+    if optimize {
+        lib_cmd.arg("-O");
+    }
+    let lib_out = lib_cmd
+        .args(["-D", "warnings", "-o"])
+        .arg(&rlib_path)
+        .arg(&lib_path)
+        .output()
+        .map_err(|_| CanonicalOutcome::Incomplete {
+            reason: "rustc-unavailable".to_owned(),
+        })?;
+    if !lib_out.status.success() {
+        return Err(CanonicalOutcome::Error {
+            message: format!(
+                "rustc batch lib failed: {}",
+                String::from_utf8_lossy(&lib_out.stderr).trim()
+            ),
+        });
+    }
+    let driver_src = if has_hooks {
+        NATIVE_BATCH_HOOK_DRIVER_SRC
+    } else {
+        NATIVE_BATCH_DRIVER_SRC
+    };
+    fs::write(&driver_path, driver_src).map_err(|e| CanonicalOutcome::Error {
+        message: format!("write driver.rs: {e}"),
+    })?;
+    let mut bin_cmd = Command::new("rustc");
+    bin_cmd.arg("--edition=2024");
+    if optimize {
+        bin_cmd.arg("-O");
+    }
+    let bin_out = bin_cmd
+        .arg("-o")
+        .arg(&bin_path)
+        .arg("--extern")
+        .arg(format!("spec={}", rlib_path.display()))
+        .arg(&driver_path)
+        .output()
+        .map_err(|_| CanonicalOutcome::Incomplete {
+            reason: "rustc-unavailable".to_owned(),
+        })?;
+    if !bin_out.status.success() {
+        return Err(CanonicalOutcome::Error {
+            message: format!(
+                "rustc batch driver failed: {}",
+                String::from_utf8_lossy(&bin_out.stderr).trim()
+            ),
+        });
+    }
+    Ok(bin_path)
+}
+
+fn compile_and_exec_native_batch(
+    dir: &Path,
+    lib_src: &str,
+    core: &CoreProgram,
+    count: usize,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<CanonicalOutcome> {
+    let optimize = core.fns.len() >= 30 || count >= 20;
+    let bin_path = match compile_native_batch_binary(dir, lib_src, optimize, !wasm_hooks.is_empty())
+    {
+        Ok(p) => p,
+        Err(outcome) => return vec![outcome; count],
+    };
+    if !wasm_hooks.is_empty() {
+        return run_native_batch_driver_with_hooks(&bin_path, core, count, wasm_hooks);
+    }
+    let Ok(run_out) = Command::new(&bin_path).output() else {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "failed to execute compiled native batch driver".to_owned(),
+            };
+            count
+        ];
+    };
+    if !run_out.status.success() {
+        return vec![
+            CanonicalOutcome::Error {
+                message: format!(
+                    "native batch driver panicked: {}",
+                    String::from_utf8_lossy(&run_out.stderr).trim()
+                ),
+            };
+            count
+        ];
+    }
+    parse_batch_framed_outputs(&run_out.stdout, count)
+}
+
+fn run_native_batch_driver_with_hooks(
+    bin_path: &Path,
+    core: &CoreProgram,
+    count: usize,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> Vec<CanonicalOutcome> {
+    use std::io::Read as _;
+
+    let Ok(mut child) = Command::new(bin_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "failed to spawn compiled native batch driver".to_owned(),
+            };
+            count
+        ];
+    };
+    let Some(mut child_stdin) = child.stdin.take() else {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "native batch driver missing stdin pipe".to_owned(),
+            };
+            count
+        ];
+    };
+    let Some(child_stdout) = child.stdout.take() else {
+        return vec![
+            CanonicalOutcome::Error {
+                message: "native batch driver missing stdout pipe".to_owned(),
+            };
+            count
+        ];
+    };
+
+    let mut results = vec![
+        CanonicalOutcome::Error {
+            message: "native batch driver did not emit result for vector".to_owned(),
+        };
+        count
+    ];
+    let mut reader = BufReader::new(child_stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
+            let mut parts = rest.split('|');
+            let hook_name = parts.next().unwrap_or("");
+            let op_name = parts.next().unwrap_or("");
+            let raw_args: Vec<&str> = parts.collect();
+            let reply = dispatch_wire_hook_call(core, wasm_hooks, hook_name, op_name, &raw_args);
+            let msg = reply.map_or_else(
+                || "__KAYO_HOOK_ERR__\n".to_owned(),
+                |v| format!("__KAYO_HOOK_OK__|{v}\n"),
+            );
+            if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
+                break;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("@@@KAYO_VEC ") {
+            let mut parts = rest.split_whitespace();
+            let idx = parts.next().and_then(|s| s.parse::<usize>().ok());
+            let byte_len = parts.next().and_then(|s| s.parse::<usize>().ok());
+            if let (Some(i), Some(len)) = (idx, byte_len) {
+                let mut buf = vec![0u8; len];
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let mut nl = String::new();
+                let _ = reader.read_line(&mut nl);
+                if i < count {
+                    let payload = String::from_utf8_lossy(&buf);
+                    results[i] = parse_canonical_line(payload.trim());
+                }
+            }
+        }
+    }
+    drop(child_stdin);
+    let _ = child.wait();
+    results
+}
+
+fn parse_batch_framed_outputs(bytes: &[u8], count: usize) -> Vec<CanonicalOutcome> {
+    use std::io::Read as _;
+
+    let mut results = vec![
+        CanonicalOutcome::Error {
+            message: "batch runner omitted vector output".to_owned(),
+        };
+        count
+    ];
+    let mut reader = BufReader::new(bytes);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("@@@KAYO_VEC ") {
+            let mut parts = rest.split_whitespace();
+            let idx = parts.next().and_then(|s| s.parse::<usize>().ok());
+            let byte_len = parts.next().and_then(|s| s.parse::<usize>().ok());
+            if let (Some(i), Some(len)) = (idx, byte_len) {
+                let mut buf = vec![0u8; len];
+                if reader.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let mut nl = String::new();
+                let _ = reader.read_line(&mut nl);
+                if i < count {
+                    let payload = String::from_utf8_lossy(&buf);
+                    results[i] = parse_canonical_line(payload.trim());
+                }
+            }
+        }
+    }
+    results
+}
+
+fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<CanonicalOutcome> {
+    let count = tests.len();
+    let lean_src = match emit_batch_lean_spec(base_core, tests) {
+        Ok(s) => s,
+        Err(e) => {
+            return vec![
+                CanonicalOutcome::Error {
+                    message: format!("LeanBackend batch emit failed: {e}"),
+                };
+                count
+            ];
+        }
+    };
+    if !lean_toolchain_available() {
+        return vec![
+            CanonicalOutcome::Incomplete {
+                reason: "lean-toolchain-unavailable".to_owned(),
+            };
+            count
+        ];
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-batch-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return vec![
+            CanonicalOutcome::Error {
+                message: format!("temp dir failed: {e}"),
+            };
+            count
+        ];
+    }
+    let file_path = dir.join("Spec.lean");
+    if let Err(e) = fs::write(&file_path, &lean_src) {
+        let _ = fs::remove_dir_all(&dir);
+        return vec![
+            CanonicalOutcome::Error {
+                message: format!("write Spec.lean: {e}"),
+            };
+            count
+        ];
+    }
+    let run = Command::new("lean").arg("--run").arg(&file_path).output();
+    let _ = fs::remove_dir_all(&dir);
+    let Ok(out) = run else {
+        return vec![
+            CanonicalOutcome::Incomplete {
+                reason: "lean-exec-failed".to_owned(),
+            };
+            count
+        ];
+    };
+    if !out.status.success() {
+        return vec![
+            CanonicalOutcome::Error {
+                message: format!(
+                    "lean --run batch failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            };
+            count
+        ];
+    }
+    parse_batch_framed_outputs(&out.stdout, count)
+}
+
+const NATIVE_HOOK_DRIVER_SRC: &str = r#"use std::io::{BufRead, Write};
+
+fn dispatch_via_stdio(hook: &str, op: &str, args: &[String]) -> Option<String> {
+    let mut out = std::io::stdout().lock();
+    let mut line = format!("__KAYO_HOOK__|{hook}|{op}");
+    for a in args {
+        line.push('|');
+        line.push_str(a);
+    }
+    writeln!(out, "{line}").ok()?;
+    out.flush().ok()?;
+    drop(out);
+    let mut resp = String::new();
+    std::io::stdin().lock().read_line(&mut resp).ok()?;
+    let trimmed = resp.trim_end_matches(['\r', '\n']);
+    trimmed.strip_prefix("__KAYO_HOOK_OK__|").map(str::to_owned)
+}
+
+fn main() {
+    println!("{}", spec::__kayo_test_main_with_ext(Some(dispatch_via_stdio)));
+}
+"#;
+
+fn run_native_driver_with_hooks(
+    bin_path: &Path,
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> CanonicalOutcome {
+    let Ok(mut child) = Command::new(bin_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return CanonicalOutcome::Error {
+            message: "failed to spawn compiled native driver".to_owned(),
+        };
+    };
+    let Some(mut child_stdin) = child.stdin.take() else {
+        return CanonicalOutcome::Error {
+            message: "native driver missing stdin pipe".to_owned(),
+        };
+    };
+    let Some(child_stdout) = child.stdout.take() else {
+        return CanonicalOutcome::Error {
+            message: "native driver missing stdout pipe".to_owned(),
+        };
+    };
+
+    let mut reader = BufReader::new(child_stdout);
+    let mut final_line = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("__KAYO_HOOK__|") {
+            let mut parts = rest.split('|');
+            let hook_name = parts.next().unwrap_or("");
+            let op_name = parts.next().unwrap_or("");
+            let raw_args: Vec<&str> = parts.collect();
+            let reply = dispatch_wire_hook_call(core, wasm_hooks, hook_name, op_name, &raw_args);
+            let msg = reply.map_or_else(
+                || "__KAYO_HOOK_ERR__\n".to_owned(),
+                |v| format!("__KAYO_HOOK_OK__|{v}\n"),
+            );
+            if child_stdin.write_all(msg.as_bytes()).is_err() || child_stdin.flush().is_err() {
+                break;
+            }
+        } else if !trimmed.is_empty() {
+            trimmed.clone_into(&mut final_line);
+        }
+    }
+    drop(child_stdin);
+    let Ok(status) = child.wait() else {
+        return CanonicalOutcome::Error {
+            message: "failed waiting for native driver".to_owned(),
+        };
+    };
+    if !status.success() {
+        return CanonicalOutcome::Error {
+            message: format!("native driver exited with {status}"),
+        };
+    }
+    parse_canonical_line(&final_line)
+}
+
+fn dispatch_wire_hook_call(
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    hook_name: &str,
+    op_name: &str,
+    raw_args: &[&str],
+) -> Option<String> {
+    let runtime = wasm_hooks.get(hook_name)?;
+    let hook_decl = core.hooks.iter().find(|h| h.name == hook_name)?;
+    let (entry_idx, fn_sig) = hook_decl
+        .fns
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.name == op_name)?;
+    if raw_args.len() != fn_sig.params.len() {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(raw_args.len());
+    for (raw, p) in raw_args.iter().zip(&fn_sig.params) {
+        vals.push(parse_wire_val(raw, &p.ty)?);
+    }
+    let res_val = invoke_runtime_val(
+        runtime,
+        hook_name,
+        op_name,
+        u32::try_from(entry_idx).ok()?,
+        &fn_sig.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>(),
+        &fn_sig.ret_ty,
+        &vals,
+    )?;
+    Some(format_wire_val(&res_val))
+}
+
+fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
+    match ty {
+        TypeExpr::Unit => Some(Val::Unit),
+        TypeExpr::Bool => match raw {
+            "true" => Some(Val::Bool(true)),
+            "false" => Some(Val::Bool(false)),
+            _ => None,
+        },
+        TypeExpr::U256 => KayoU256::from_str_radix(raw, 10).map(Val::U256),
+        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 | TypeExpr::Int => {
+            let n = raw.parse::<i128>().ok()?;
+            Some(Val::Int(IntWidth::from_type(ty), n))
+        }
+        TypeExpr::Str => Some(Val::Str(raw.to_owned())),
+        TypeExpr::Bytes => decode_hex_bytes(raw).map(|bs| Val::Bytes(Arc::new(bs))),
+        TypeExpr::Named(enum_name, args) if args.is_empty() => {
+            Some(Val::Ctor(enum_name.clone(), raw.to_owned(), Vec::new()))
+        }
+        _ => None,
+    }
+}
+
+fn format_wire_val(v: &Val) -> String {
+    match v {
+        Val::Bool(b) => b.to_string(),
+        Val::Int(_, n) => n.to_string(),
+        Val::U256(u) => u.to_dec_string(),
+        Val::Str(s) => s.clone(),
+        Val::Bytes(bs) => encode_hex_bytes(bs),
+        _ => String::new(),
+    }
+}
+
+fn encode_hex_bytes(bs: &[u8]) -> String {
+    let mut out = String::with_capacity(bs.len() * 2);
+    for &b in bs {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    let bs = hex.as_bytes();
+    if !bs.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bs.len() / 2);
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut i = 0;
+    while i < bs.len() {
+        out.push((nib(bs[i])? << 4) | nib(bs[i + 1])?);
+        i += 2;
+    }
+    Some(out)
+}
+
+fn invoke_runtime_val(
+    runtime: &WasmHookRuntime,
+    hook_name: &str,
+    op_name: &str,
+    entry_idx: u32,
+    param_tys: &[TypeExpr],
+    ret_ty: &TypeExpr,
+    args: &[Val],
+) -> Option<Val> {
+    match runtime {
+        WasmHookRuntime::Component(comp) => {
+            let mut cargs = Vec::with_capacity(args.len());
+            for (i, a) in args.iter().enumerate() {
+                cargs.push(val_to_component_val(a, param_tys.get(i)).ok()?);
+            }
+            let cres = comp.invoke_typed(Some(hook_name), op_name, &cargs).ok()?;
+            component_val_to_val(&cres, ret_ty).ok()
+        }
+        WasmHookRuntime::CoreModule(core_mod) => {
+            let mut payload = Vec::new();
+            payload.push(1u8);
+            payload.extend_from_slice(&u32::try_from(args.len()).ok()?.to_le_bytes());
+            for a in args {
+                match a {
+                    Val::Int(_, n) => {
+                        let d = n.to_string();
+                        payload.push(1u8);
+                        payload.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
+                        payload.extend_from_slice(d.as_bytes());
+                    }
+                    Val::U256(u) => {
+                        let d = u.to_dec_string();
+                        payload.push(1u8);
+                        payload.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
+                        payload.extend_from_slice(d.as_bytes());
+                    }
+                    Val::Bool(b) => {
+                        payload.push(2u8);
+                        payload.push(u8::from(*b));
+                    }
+                    Val::Str(s) => {
+                        payload.push(3u8);
+                        payload.extend_from_slice(&u32::try_from(s.len()).ok()?.to_le_bytes());
+                        payload.extend_from_slice(s.as_bytes());
+                    }
+                    Val::Bytes(bs) => {
+                        payload.push(4u8);
+                        payload.extend_from_slice(&u32::try_from(bs.len()).ok()?.to_le_bytes());
+                        payload.extend_from_slice(bs);
+                    }
+                    _ => return None,
+                }
+            }
+            let resp = core_mod.invoke(EntryIndex(entry_idx), &payload).ok()?;
+            let out = &resp.payload;
+            if out.len() < 3 || out[0] != 1 || out[1] == 0 {
+                return None;
+            }
+            match out[2] {
+                1 if out.len() >= 7 => {
+                    let dlen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
+                    let dec = std::str::from_utf8(out.get(7..7 + dlen)?).ok()?;
+                    parse_wire_val(dec, ret_ty)
+                }
+                2 if out.len() >= 4 => Some(Val::Bool(out[3] != 0)),
+                3 if out.len() >= 7 => {
+                    let slen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
+                    let s = std::str::from_utf8(out.get(7..7 + slen)?).ok()?;
+                    Some(Val::Str(s.to_owned()))
+                }
+                4 if out.len() >= 7 => {
+                    let blen = u32::from_le_bytes([out[3], out[4], out[5], out[6]]) as usize;
+                    let bs = out.get(7..7 + blen)?.to_vec();
+                    match ret_ty {
+                        TypeExpr::U256 => Some(Val::U256(KayoU256::from_be_bytes(&bs))),
+                        _ => Some(Val::Bytes(Arc::new(bs))),
+                    }
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+fn build_symbolic_external_hooks(
+    core: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> ExternalHookRegistry {
+    let mut enabled_pairs = std::collections::BTreeSet::new();
+    let mut reg = ExternalHookRegistry::new();
+
+    for h in &core.hooks {
+        let Some(runtime) = wasm_hooks.get(&h.name) else {
+            continue;
+        };
+        for (idx, f) in h.fns.iter().enumerate() {
+            enabled_pairs.insert((h.name.clone(), f.name.clone()));
+            let hook_key = format!("KAYO.{}.{}", h.name, f.name);
+            let runtime_c = Arc::clone(runtime);
+            let hname = h.name.clone();
+            let opname = f.name.clone();
+            let param_tys: Vec<TypeExpr> = f.params.iter().map(|p| p.ty.clone()).collect();
+            let ret_ty = f.ret_ty.clone();
+            let entry_idx = u32::try_from(idx).unwrap_or(0);
+
+            reg = reg.with_hook(hook_key, move |ext_args| {
+                if ext_args.len() != param_tys.len() {
+                    return Ok(None);
+                }
+                let mut vals = Vec::with_capacity(ext_args.len());
+                for (ea, pty) in ext_args.iter().zip(&param_tys) {
+                    let v = match (ea, pty) {
+                        (ExternalHookValue::Bool(b), TypeExpr::Bool) => Val::Bool(*b),
+                        (ExternalHookValue::String(s), TypeExpr::Str) => Val::Str(s.clone()),
+                        (ExternalHookValue::String(variant), TypeExpr::Named(ename, args))
+                            if args.is_empty() =>
+                        {
+                            Val::Ctor(ename.clone(), variant.clone(), Vec::new())
+                        }
+                        (ExternalHookValue::String(hex), TypeExpr::Bytes) => {
+                            let Some(bs) = decode_hex_bytes(hex) else {
+                                return Err("invalid hex bytes argument".to_owned());
+                            };
+                            Val::Bytes(Arc::new(bs))
+                        }
+                        (ExternalHookValue::Int(si), TypeExpr::U256) => {
+                            let Some(u) = KayoU256::from_str_radix(&si.to_string(), 10) else {
+                                return Err("invalid U256 argument".to_owned());
+                            };
+                            Val::U256(u)
+                        }
+                        (ExternalHookValue::Int(si), ty) => {
+                            let Ok(n) = si.to_string().parse::<i128>() else {
+                                return Err("invalid int argument".to_owned());
+                            };
+                            Val::Int(IntWidth::from_type(ty), n)
+                        }
+                        _ => return Ok(None),
+                    };
+                    vals.push(v);
+                }
+                let Some(res) = invoke_runtime_val(
+                    &runtime_c,
+                    &hname,
+                    &opname,
+                    entry_idx,
+                    &param_tys,
+                    &ret_ty,
+                    &vals,
+                ) else {
+                    return Ok(None);
+                };
+                let ext_res = match res {
+                    Val::Bool(b) => ExternalHookValue::Bool(b),
+                    Val::Str(s) => ExternalHookValue::String(s),
+                    Val::U256(u) => {
+                        let dec = u.to_dec_string();
+                        let si = SmallInt::parse_radix(&dec, 10)
+                            .map_err(|e| format!("u256 to SmallInt failed: {e}"))?;
+                        ExternalHookValue::Int(si)
+                    }
+                    Val::Int(_, n) => {
+                        let si = SmallInt::parse_radix(&n.to_string(), 10)
+                            .map_err(|e| format!("int to SmallInt failed: {e}"))?;
+                        ExternalHookValue::Int(si)
+                    }
+                    _ => return Ok(None),
+                };
+                Ok(Some(ext_res))
+            });
+        }
+    }
+
+    reg.with_hook("KAYO.hookEnabled", move |args| {
+        let [ExternalHookValue::String(h), ExternalHookValue::String(o)] = args else {
+            return Ok(Some(ExternalHookValue::Bool(false)));
+        };
+        Ok(Some(ExternalHookValue::Bool(
+            enabled_pairs.contains(&(h.clone(), o.clone())),
+        )))
+    })
+}
+
+/// Parse a `finished:<val>` or `refused:<code>` line emitted by an external leg.
+#[must_use]
+pub fn parse_canonical_line(line: &str) -> CanonicalOutcome {
+    if let Some(val) = line.strip_prefix("finished:") {
+        CanonicalOutcome::Finished {
+            value: val.trim().to_owned(),
+        }
+    } else if let Some(code) = line.strip_prefix("refused:") {
+        CanonicalOutcome::Refused {
+            code: code.trim().to_owned(),
+            phase: RefusalPhase::Runtime,
+        }
+    } else if let Some(reason) = line.strip_prefix("incomplete:") {
+        CanonicalOutcome::Incomplete {
+            reason: reason.trim().to_owned(),
+        }
+    } else {
+        CanonicalOutcome::Error {
+            message: format!("malformed canonical outcome line: `{line}`"),
+        }
+    }
+}
+
+/// Resolve the direct `lean` binary once per process (preferring `elan which lean` to bypass
+/// `elan`'s per-invocation update check proxy, falling back to `lean` on `PATH`).
+fn resolve_lean_binary() -> Option<&'static Path> {
+    static LEAN_BIN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    LEAN_BIN
+        .get_or_init(|| {
+            if let Ok(out) = Command::new("elan").args(["which", "lean"]).output()
+                && out.status.success()
+            {
+                let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            if Command::new("lean")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                return Some(PathBuf::from("lean"));
+            }
+            None
+        })
+        .as_deref()
+}
+
+/// Return `true` if a working `lean` binary is available on `PATH`.
+#[must_use]
+pub fn lean_toolchain_available() -> bool {
+    resolve_lean_binary().is_some()
+}
+
+fn eval_leg_lean(source: &str) -> CanonicalOutcome {
+    let core = match elaborate_or_refusal(source) {
+        Ok(c) => c,
+        Err(outcome) => return outcome,
+    };
+    eval_core_lean(&core)
+}
+
+fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
+    let output = match LeanBackend.emit(core) {
+        Ok(o) => o,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("LeanBackend::emit failed: {e}"),
+            };
+        }
+    };
+    let Some(spec_lean) = output.files.iter().find(|f| f.path == "Spec.lean") else {
+        return CanonicalOutcome::Error {
+            message: "LeanBackend omitted Spec.lean".to_owned(),
+        };
+    };
+
+    // Anti-shortcut Gate 1: zero `sorry`, zero `axiom`, zero `unsafe`/`implemented_by`, `autoImplicit false`
+    if !spec_lean.contents.contains("set_option autoImplicit false")
+        || spec_lean.contents.contains("sorry")
+        || spec_lean.contents.contains("\naxiom ")
+        || spec_lean.contents.contains("\nunsafe ")
+        || spec_lean.contents.contains("implemented_by")
+    {
+        return CanonicalOutcome::Error {
+            message: "LeanLayer violated zero-sorry / zero-axiom / zero-unsafe / autoImplicit contract"
+                .to_owned(),
+        };
+    }
+
+    // Anti-shortcut Gate 2: reject stubbed `Step? := none` or `def law_... : Prop := True`
+    if !core.machines.is_empty()
+        && spec_lean.contents.contains("Step? (c :")
+        && spec_lean.contents.contains("  none\n")
+    {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-stubbed-machine-step".to_owned(),
+        };
+    }
+    if !core.laws.is_empty() && spec_lean.contents.contains(": Prop := True") {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-stubbed-laws".to_owned(),
+        };
+    }
+    if !spec_lean.contents.contains("def __kayo_test_main") {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-no-eval-entry".to_owned(),
+        };
+    }
+
+    if !lean_toolchain_available() {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-toolchain-unavailable".to_owned(),
+        };
+    }
+    run_lean_spec_and_parse(&spec_lean.contents)
+}
+
+fn run_lean_spec_and_parse(spec_src: &str) -> CanonicalOutcome {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        return CanonicalOutcome::Error {
+            message: format!("temp dir failed: {e}"),
+        };
+    }
+    let outcome = exec_lean_driver(&dir, spec_src);
+    let _ = fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
+    let lean_path = dir.join("Driver.lean");
+    let mut driver = String::with_capacity(spec_src.len() + 96);
+    driver.push_str(spec_src);
+    driver.push_str("\ndef main : IO Unit := IO.println KayoSpec.__kayo_test_main\n");
+    if let Err(e) = fs::write(&lean_path, driver) {
+        return CanonicalOutcome::Error {
+            message: format!("write Driver.lean: {e}"),
+        };
+    }
+    let Some(lean_bin) = resolve_lean_binary() else {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-toolchain-unavailable".to_owned(),
+        };
+    };
+    let Ok(out) = Command::new(lean_bin).arg("--run").arg(&lean_path).output() else {
+        return CanonicalOutcome::Incomplete {
+            reason: "lean-toolchain-unavailable".to_owned(),
+        };
+    };
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return CanonicalOutcome::Error {
+            message: format!("lean --run failed: {detail}"),
+        };
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last_line = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    parse_canonical_line(last_line)
+}
+
+fn eval_leg_tooling(source: &str) -> CanonicalOutcome {
+    let core = match elaborate_or_refusal(source) {
+        Ok(c) => c,
+        Err(outcome) => return outcome,
+    };
+    eval_core_tooling(&core)
+}
+
+fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
+    if core.grammars.is_empty() && core.hooks.is_empty() {
+        return CanonicalOutcome::NotApplicable;
+    }
+    let output = match ToolingBackend.emit(core) {
+        Ok(o) => o,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("ToolingBackend::emit failed: {e}"),
+            };
+        }
+    };
+    if !core.hooks.is_empty() {
+        let Some(wit_file) = output.files.iter().find(|f| f.path == "wit/hooks.wit") else {
+            return CanonicalOutcome::Error {
+                message: "missing wit/hooks.wit for spec with extern hooks".to_owned(),
+            };
+        };
+        if let Err(e) = kayo_hooks::validate_wit_document(&wit_file.contents) {
+            return CanonicalOutcome::Error {
+                message: format!("generated wit/hooks.wit invalid: {e}"),
+            };
+        }
+        if core.grammars.is_empty() {
+            return CanonicalOutcome::Finished {
+                value: format!("tooling(wit=ok,hooks={})", core.hooks.len()),
+            };
+        }
+    }
+    for g in &core.grammars {
+        let slug = g.name.to_ascii_lowercase();
+        let Some(tm) = output
+            .files
+            .iter()
+            .find(|f| f.path == format!("{slug}.tmLanguage.json"))
+        else {
+            return CanonicalOutcome::Error {
+                message: format!("missing {slug}.tmLanguage.json"),
+            };
+        };
+        if serde_json::from_str::<serde_json::Value>(&tm.contents).is_err() {
+            return CanonicalOutcome::Error {
+                message: format!("invalid JSON in {slug}.tmLanguage.json"),
+            };
+        }
+        let has_ts = output
+            .files
+            .iter()
+            .any(|f| f.path == format!("{slug}/grammar.js"));
+        let has_hl = output
+            .files
+            .iter()
+            .any(|f| f.path == format!("{slug}/queries/highlights.scm"));
+        let has_unp = output
+            .files
+            .iter()
+            .any(|f| f.path == format!("{slug}.unparse.txt"));
+        if !has_ts || !has_hl || !has_unp {
+            return CanonicalOutcome::Error {
+                message: format!("incomplete ToolingLayer artifact set for `{}`", g.name),
+            };
+        }
+    }
+    CanonicalOutcome::Finished {
+        value: format!("tooling-ok({}-grammars)", core.grammars.len()),
+    }
+}
+
+/// Judge a single leg's outcome against the `core-eval` reference outcome.
+#[must_use]
+pub fn judge_leg(
+    leg: CompareLeg,
+    reference: &CanonicalOutcome,
+    actual: &CanonicalOutcome,
+) -> LegVerdict {
+    if matches!(actual, CanonicalOutcome::NotApplicable) {
+        return LegVerdict::NotApplicable;
+    }
+    if let CanonicalOutcome::Error { message } = actual {
+        return LegVerdict::Error {
+            message: message.clone(),
+        };
+    }
+    if let CanonicalOutcome::Incomplete { reason } = actual {
+        return LegVerdict::Incomplete {
+            reason: reason.clone(),
+        };
+    }
+    // Tooling validates grammar and WIT artifacts rather than running test bodies.
+    if leg == CompareLeg::Tooling
+        && matches!(
+            reference,
+            CanonicalOutcome::Finished { .. }
+                | CanonicalOutcome::Refused {
+                    phase: RefusalPhase::Runtime,
+                    ..
+                }
+        )
+        && matches!(actual, CanonicalOutcome::Finished { .. })
+    {
+        return LegVerdict::Agree;
+    }
+    match (reference, actual) {
+        (
+            CanonicalOutcome::Refused {
+                code: c1,
+                phase: RefusalPhase::Static,
+            },
+            CanonicalOutcome::Refused {
+                code: c2,
+                phase: RefusalPhase::Static,
+            },
+        ) if c1 == c2 => LegVerdict::StaticRefusalAgree,
+        (a, b) if a == b => LegVerdict::Agree,
+        _ => LegVerdict::Disagree {
+            expected: reference.clone(),
+            actual: actual.clone(),
+        },
+    }
+}
+
+/// Run a differential comparison across a slice of `(id, path, source)` cases and requested legs.
+#[must_use]
+pub fn compare_cases(cases: &[(String, PathBuf, String)], legs: &[CompareLeg]) -> CompareReport {
+    let mut results = Vec::with_capacity(cases.len());
+    let mut summaries: BTreeMap<String, LegSummary> = legs
+        .iter()
+        .map(|l| (l.as_str().to_owned(), LegSummary::default()))
+        .collect();
+
+    for (id, path, src) in cases {
+        let reference = eval_leg_core(src);
+        let is_runtime_case = !matches!(
+            reference,
+            CanonicalOutcome::Refused {
+                phase: RefusalPhase::Static,
+                ..
+            }
+        );
+        let mut leg_verdicts = BTreeMap::new();
+        for &leg in legs {
+            let actual = if leg == CompareLeg::CoreEval {
+                reference.clone()
+            } else {
+                evaluate_leg(leg, src)
+            };
+            let verdict = judge_leg(leg, &reference, &actual);
+            if let Some(sum) = summaries.get_mut(leg.as_str()) {
+                record_verdict(sum, &verdict, is_runtime_case);
+            }
+            leg_verdicts.insert(leg.as_str().to_owned(), verdict);
+        }
+        results.push(CaseCompareResult {
+            id: id.clone(),
+            path: path.clone(),
+            reference,
+            legs: leg_verdicts,
+        });
+    }
+
+    CompareReport {
+        cases: results,
+        summaries,
+    }
+}
+
+fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: bool) {
+    match verdict {
+        LegVerdict::Agree => {
+            sum.runtime_agree += 1;
+            sum.runtime_total += 1;
+        }
+        LegVerdict::StaticRefusalAgree => {
+            sum.static_refusal_agree += 1;
+        }
+        LegVerdict::Incomplete { reason } => {
+            if is_runtime_case {
+                sum.runtime_total += 1;
+            }
+            sum.incomplete += 1;
+            *sum.blockers.entry(reason.clone()).or_insert(0) += 1;
+        }
+        LegVerdict::Disagree { .. } => {
+            if is_runtime_case {
+                sum.runtime_total += 1;
+            }
+            sum.disagree += 1;
+        }
+        LegVerdict::Error { .. } => {
+            if is_runtime_case {
+                sum.runtime_total += 1;
+            }
+            sum.error += 1;
+        }
+        LegVerdict::NotApplicable => {
+            sum.not_applicable += 1;
+        }
+    }
+}
+
+/// Discover `.kayo` cases from a single `.kayo` file, a directory of `.kayo` files, or a
+/// `FLOW.toml` manifest (`[[program]] id = "..." file = "..."`), sorted deterministically.
+///
+/// # Errors
+///
+/// Returns [`LangError::Io`] if reading the path or directory fails.
+pub fn load_kayo_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, LangError> {
+    if target.is_file() {
+        if target.extension().is_some_and(|ext| ext == "toml") {
+            return load_flow_toml_cases(target);
+        }
+        let id = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec")
+            .to_owned();
+        let src = fs::read_to_string(target).map_err(|e| LangError::Io {
+            context: target.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        return Ok(vec![(id, target.to_path_buf(), src)]);
+    }
+    let mut paths: Vec<PathBuf> = fs::read_dir(target)
+        .map_err(|e| LangError::Io {
+            context: target.display().to_string(),
+            detail: e.to_string(),
+        })?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "kayo"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let id = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec")
+            .to_owned();
+        let src = fs::read_to_string(&p).map_err(|e| LangError::Io {
+            context: p.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        out.push((id, p, src));
+    }
+    Ok(out)
+}
+
+fn load_flow_toml_cases(manifest: &Path) -> Result<Vec<(String, PathBuf, String)>, LangError> {
+    let base_dir = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let raw = fs::read_to_string(manifest).map_err(|e| LangError::Io {
+        context: manifest.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let mut out = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_file: Option<String> = None;
+    let mut in_program = false;
+
+    for line in raw.lines().chain(std::iter::once("[[program]]")) {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if in_program
+                && let (Some(id), Some(rel)) = (cur_id.take(), cur_file.take())
+            {
+                let full = base_dir.join(&rel);
+                let src = fs::read_to_string(&full).map_err(|e| LangError::Io {
+                    context: full.display().to_string(),
+                    detail: e.to_string(),
+                })?;
+                out.push((id, full, src));
+            }
+            cur_id = None;
+            cur_file = None;
+            in_program = trimmed == "[[program]]";
+            continue;
+        }
+        if !in_program {
+            continue;
+        }
+        if let Some(val) = parse_toml_kv(trimmed, "id") {
+            cur_id = Some(val);
+        } else if let Some(val) = parse_toml_kv(trimmed, "file") {
+            cur_file = Some(val);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_toml_kv(line: &str, key: &str) -> Option<String> {
+    let rest = line.strip_prefix(key)?.trim_start();
+    let rest = rest.strip_prefix('=')?.trim();
+    let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
+    Some(inner.to_owned())
+}
+
+/// Single `kayo-adapter/1` JSONL request frame (wire-compatible with `kayo-check`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterFrameRequest {
+    /// Must equal `"kayo-adapter/1"`.
+    pub protocol: String,
+    /// Monotonic request ID.
+    pub id: u64,
+    /// Case identifier.
+    pub case: String,
+    /// `.kayo` source text.
+    pub input: String,
+}
+
+/// Single `kayo-adapter/1` JSONL response frame (wire-compatible with `kayo-check`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterFrameResponse {
+    /// Always `"kayo-adapter/1"`.
+    pub protocol: String,
+    /// Echoed request ID.
+    pub id: u64,
+    /// `"ok"`, `"incomplete"`, or `"error"`.
+    pub status: String,
+    /// Projected value (`{"Text": ...}`) when `status == "ok"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    /// BLAKE3 hex digest of canonical value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_digest: Option<String>,
+    /// Diagnostic message on `incomplete` or `error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Handle a single `kayo-adapter/1` request frame using `leg`.
+#[must_use]
+pub fn handle_adapter_request(leg: CompareLeg, req: &AdapterFrameRequest) -> AdapterFrameResponse {
+    if req.protocol != KAYO_ADAPTER_PROTOCOL {
+        return AdapterFrameResponse {
+            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+            id: req.id,
+            status: "error".to_owned(),
+            value: None,
+            output_digest: None,
+            message: Some(format!(
+                "unsupported protocol `{}` (expected `{KAYO_ADAPTER_PROTOCOL}`)",
+                req.protocol
+            )),
+        };
+    }
+    match evaluate_leg(leg, &req.input) {
+        CanonicalOutcome::Finished { value } => {
+            let text = format!("finished:{value}");
+            let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+            AdapterFrameResponse {
+                protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+                id: req.id,
+                status: "ok".to_owned(),
+                value: Some(serde_json::json!({ "Text": text })),
+                output_digest: Some(digest),
+                message: None,
+            }
+        }
+        CanonicalOutcome::Refused { code, .. } => {
+            let text = format!("refused:{code}");
+            let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+            AdapterFrameResponse {
+                protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+                id: req.id,
+                status: "ok".to_owned(),
+                value: Some(serde_json::json!({ "Text": text })),
+                output_digest: Some(digest),
+                message: None,
+            }
+        }
+        CanonicalOutcome::Incomplete { reason } => AdapterFrameResponse {
+            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+            id: req.id,
+            status: "incomplete".to_owned(),
+            value: None,
+            output_digest: None,
+            message: Some(reason),
+        },
+        CanonicalOutcome::NotApplicable => AdapterFrameResponse {
+            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+            id: req.id,
+            status: "incomplete".to_owned(),
+            value: None,
+            output_digest: None,
+            message: Some("not-applicable".to_owned()),
+        },
+        CanonicalOutcome::Error { message } => AdapterFrameResponse {
+            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+            id: req.id,
+            status: "error".to_owned(),
+            value: None,
+            output_digest: None,
+            message: Some(message),
+        },
+    }
+}

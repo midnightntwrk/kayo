@@ -1,0 +1,41 @@
+# The end the native kore.k must give the control c1343-t100-unit-shape-one-law-sorted (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file. kk:t100-ctor-unit [ruling.kore] (2)(ii): a unit{}() shape where some form of the law
+# is well sorted but none is of (2)'s form (the ruling with KCore, 2026-12-04).
+module = "C1343-T100-UNIT-SHAPE-ONE-LAW-SORTED"
+argument = '''
+The text: sorts S and T, no subsort between them. a and go of S, e of T, and c at (S, T) : S carrying
+unit{}(e()). Every symbol carries constructor{}() and has one value at every argument by a written
+sentence. No sentence is an equation. The one rewrite axiom is go => c(a(), e()); the start is go.
+The unit law. kk:t100-ctor-unit [ruling.kore] (2)'s convention states the right and left unit laws at
+c : S, S -> S with e of result sort S; c here is (S, T) : S with e of sort T, so it is not of that form.
+But a form of the law is well sorted: c(K:S, e()) = K:S, the right unit law, both sides of sort S, e at
+the argument of its own sort. (The left law c(e(), K:S) = K:S is not: e is no pattern of S.) So this is
+(2)(ii), a shape where some law is well-sorted but not of (2)'s form: K's text states no form of the law
+there and no entry holds the point, unlike (2)(i), where no form is well sorted and the attribute states
+nothing (native/controls/c5152-cycunit-hartsres-no-operand-sort-acyclic,
+native/controls/c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic).
+The open fact. Where the right unit law holds, c(a(), e()) = a(), and go's one successor is a; where
+no law holds, c(a(), e()) may be another element, as in the term model, and go's one successor is
+c(a(), e())'s. (Under kk:t396-ctor-attribute-alone's default constructors-unless-equated c, a (2)(ii)
+unit shape, is a law cell, at which the attribute states neither c's injectivity nor c apart from
+another constructor of S: t396 rule 5; a and go are no cells and are apart.) No entry rules which, so
+no list of bare terms is the end.
+The end (K203; ../SCHEMA.md 2.3, "Which list an assignment gives", the Q23 (a), as ENTRIES5 applied
+it at native/controls/c5235-unitsub-t100-inj-shape-rewrite-lhs-ticket). Under one-value go's element g
+steps to c(a(), e())'s element ce, its one successor (kk:t02-step-successors). ce is final unless it
+is g, where g steps to itself and nothing is final: the model S = {g, x}, go = g, a = x, T = {u},
+e = u, c(x, u) = g, c(g, u) = x keeps every written sentence, c being a law cell with no apartness
+from go. So the list [\and(c(a(), e()), \not(go()))] denotes the finals in every model: {a} under the
+right unit law, c(a(), e())'s element in the term model, nothing in the loop model. Its guard is
+needed, so it is the most decided list. It is the end, a value, and no ticket: the [default_end]
+below, under t400's one-value. The strict end is open on kk:t400-ctor-functional: t400 (3)'s test
+selects every symbol here, and under at-least-one the written one-value axioms keep only their
+at-least parts, so c(a(), e()) may be several elements and go may step to each. No symbol carries
+functional{}(), so t397 does not reach them. kore.k answers the ticket unsupported:unit-shape (evUnit at
+unitOther), no value where the text fixes one: a precision gap, no wrong value.
+'''
+
+[[end]]
+finals = ['\and{SortS{}}(Lblc{}(Lbla{}(), Lble{}()), \not{SortS{}}(Lblgo{}()))']

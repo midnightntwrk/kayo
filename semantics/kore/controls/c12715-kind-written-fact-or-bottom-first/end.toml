@@ -1,0 +1,19 @@
+# The end the native kore.k must give the control c12715-kind-written-fact-or-bottom-first (lane
+# THEORY3, review r18 theory3-review T3R-01, probe w4; the ruling FORM-BEFORE-IDEM, amended). Paired
+# with c12714-kind-written-fact-or-bottom-second in FLOW.toml (relation commute, same_kind). Kills
+# MUTATIONS written-kind-unit-looked-into. Written by hand; kayo judges this end.toml directly (no
+# kore-k.toml).
+module = "C10708-OWEDFIX-KIND-WRITTEN-LEFT-IMPLIES-STEP"
+argument = '''
+The text: c12714-kind-written-fact-or-bottom-second's, with the disjunction \or(E, \bottom) written
+\or(\bottom, E), E = \implies(\top, \equals(\implies(\top, f()), k(a))). \or is commutative
+(kk:t745-propositional-connectives-quantifiers (3)(a): union at every valuation), so the two texts
+state one theory, and c12714's argument applies word for word: the sentence is read by its plain
+meaning as f() = k(a) unrestricted, k(a) = k(b) by the owise axiom, the start k(b) steps to done
+(kk:t02-step-successors), and done is final (kk:t06-final-configuration). The end is {done} in every
+model. Before THEORY3's review fix the mark was placed by the first operand as written, here \bottom,
+so the whole \implies was marked and the fact unread: kore.k answered a conditioned list.
+'''
+
+[[end]]
+finals = ['''Lbldone{}()''']

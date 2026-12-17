@@ -1,0 +1,99 @@
+# The end the native kore.k must give the control c1903-kdcoll-t39-cell-elem-frame (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane KDCOLL); it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. It carries c1900's Map pattern, one element pattern beside one frame, at a
+# cell collection's sort (kk:t39-cell-collection-map) with two instances.
+module = "C1903-KDCOLL-T39-CELL-ELEM-FRAME"
+argument = '''
+Text K-shaped by the K-shaping tool (kompileShape's marks, no-confusion and no-junk axioms); the
+derivation below uses only the hand-written sentences, which the shaped text keeps (the no-junk axioms
+of S and XCell are the tool's, which name no successor).
+The text: I declared with hook{}("INT.Int"); XM with hook{}("MAP.Map"), its element symbol xbind
+declared at (I, XCell); the instance cell x : I -> XCell and the collection cell xs : XM -> S, both
+declared with cell{}(), as in c232-collslice-cell-map-order; xunit, xbind and xconcat by their MAP hooks;
+r : (XCell, XM) -> S, no cell; the one-value axioms of every x-, xs-, r-, xunit- and xbind-term; the
+no-confusion axioms of x, xs and r; the apart axiom \not(\and(xs(X0), r(Y0, Y1))); the no-junk axioms
+of XCell (x-terms) and S (xs- and r-terms); and the rewrite axiom xs(xconcat(xbind(K, C), M)) =>
+r(C, M), K of I, C of XCell and M of XM element variables. The start is
+xs(xconcat(xbind(1, x(1)), xbind(2, x(2)))).
+XM is a cell collection's sort by kk:t405-hook-attribute [ruling.kore] (5)'s test: it is the argument
+sort of xs, declared with cell{}(), and xbind is declared at (I, XCell), XCell the result sort of x,
+declared with cell{}(), and I x's first argument sort. So by kk:t39-cell-collection-map [ruling.kore]
+the hooks state at XM what MAP's do at Map, with I the key and XCell the value: xunit the empty map,
+xbind(k, c) the binding of k to c, xconcat of two collections with no key in common the map of the
+bindings of both (kk:t36-map-concat), every element of XM such a finite map
+(kk:t34-collection-values, its [ruling.kore] (4) at a cell collection's sort). \dv{I}("1") and ("2")
+are the integers 1 and 2, one element each and apart (kk:t405-hook-attribute [ruling.kore] (3)), and
+x(1), x(2) one element each by x's one-value axiom.
+The start. xbind(1, x(1)) and xbind(2, x(2)) are the maps of the bindings 1 |-> x(1) and 2 |-> x(2);
+their keys are apart, so xconcat gives m, the map of both (kk:t36-map-concat [ruling.kore] (3), by
+kk:t39-cell-collection-map [ruling.kore] at XM), and the start is xs(m), one element.
+The match. As at c1900-kdcoll-t38-elem-beside-frame, at every valuation the rewrite axiom gives every
+element its left side denotes a successor (kk:t38-collection-patterns [ruling] reason (2)), and by xs's
+no-confusion axiom the left side denotes xs(m) exactly where xconcat(xbind(K, C), M) denotes m.
+kk:t38-collection-patterns [ruling.kore] (2) derives where that is from kk:t36-map-concat [ruling.kore]
+(2) and (3) and kk:t34-collection-values [ruling.kore] (3) alone, which kk:t39-cell-collection-map
+[ruling.kore] states at XM as at Map; so the same derivation holds here: exactly where K |-> C is a
+binding of m and M the map of m's other bindings. Two valuations: K = 1, C = x(1), M = 2 |-> x(2), and
+K = 2, C = x(2), M = 1 |-> x(1).
+The step. xs(m) has the successors r(x(1), xbind(2, x(2))) and r(x(2), xbind(1, x(1))), each one
+element by r's one-value axiom, and no other (kk:t38-collection-patterns [ruling] reason (5),
+kk:t02-step-successors [ruling.kore] (2) and (3)). They are two elements, x(1) and x(2) apart by x's
+no-confusion axiom, though no sentence needs it. No r-term is an xs-term by the apart axiom, so no rule
+applies to either, and each is final (kk:t06-final-configuration).
+The end: the finals r(x(1), xbind(2, x(2))) and r(x(2), xbind(1, x(1))), each one-binding map written as
+its xbind term (../SCHEMA.md 2.3's normal form of a collection, a convention, not a ruling). No
+unsettled entry bears but kk:t397-functional-attribute-alone, kk:t400-ctor-functional and
+kk:t493-injective-attribute-alone (below):
+xunit and xbind are one element each by their hooks (kk:t405-hook-attribute [ruling] (A)) and by
+their written sentences, x, xs and r by their written sentences under t400's one-value and by their
+functional{}() under t397's functional-axiom, and every right side has a value, so
+kk:t03-applied-rule-blocks's point is not met.
+The count of the right side (T400K, 2026-12-02; the t400 parting test 3(a), with
+kk:t423-unstated-fact-conditional-end (7)'s pair). The rewrite's right side is headed by a symbol
+kk:t400-ctor-functional's reader's test selects ([ruling.kore] (3): a symbol sentence at a result sort
+other than SortK{}, none of the attributes it excludes; cell{}(), constructor{}(), functional{}() and
+injective{}() are none of them), and the one sentence that bounds that head's count from above is its
+written one-value axiom, of kompile's form \exists Val. Val = h(K0, ..) (t400 [ruling.kore] (1), (4)):
+no unit law, equation or other sentence of the text bounds it (unlike the unit laws of
+native/controls/c98-kerr-t100-unit-step), but for the head's functional{}() (next paragraph). Under
+t400's at-least-one the axiom keeps its at-least part alone, and where the attribute states nothing
+either, a final's right-side term T may denote two elements v1 and v2. Take two models that agree on
+every symbol, with T = {v1, v2}: in one the step reaches v1 alone, in the other v2 alone. Each
+satisfies every sentence that stands there (the at-least parts, the apart and no-confusion axioms, the
+rewrite axiom, which asks for a successor in T, and the closure, which steps only into T), their
+finals differ, and every pattern without \next or \rewrites denotes the same set in both. So no
+pattern list gives the finals in every such model. Under one-value, the registry's decided default
+(parameter constructor-term-value-count), the end is the finals above, the [default_end] below. This
+paragraph is the same in every cell control T400K opens.
+t400 together with t397 (the ruling, 2026-12-02 07:15; T400K2). Under t400's at-least-one
+the at-most part of a written one-value axiom is set aside as the erratum (t400 [ruling.kore] (1),
+(4)), so the one sentence left that can bound a selected symbol's count from above is its
+functional{}() attribute, kk:t397-functional-attribute-alone's point (and its injective{}() under
+kk:t493-injective-attribute-alone's unique-output, below). Here every symbol whose count
+can part the end carries functional{}(). Under t397's decided reading functional-axiom (parameter
+functional-attribute-meaning) the attribute states that symbol's one value at every argument, as
+though that sentence were written, so with t400 at at-least-one the term is one element and the end
+is the [default_end]'s; under stated-laws-only the attribute states nothing, and at at-least-one the
+pair of models above parts the end. With t397 at stated-laws-only, moving t400 alone moves the end
+the same way: one-value states the one value, at-least-one does not. So each point moves the end at
+some assignment of the other (the open-set test of
+native/controls/c126-kdefaults-t397-functional-value), the end parts only where both take their
+non-default readings. r also carries injective{}() without function{}(), so it is in
+kk:t493-injective-attribute-alone's scope (its (9)): t493's unique-output states the functional
+pattern for r (its (6); introduction-to-matching-logic.tex:960-964), whose at-most half is r's
+at-most part, and t493's other readings state an injectivity or nothing, and no value count, so the
+pair stands under them. So the strict end is open on {t397, t400, t493}: the at-most part of r stands
+under t397's functional-axiom, t400's one-value, or t493's unique-output (the functional pattern) (KCore, 2026-12-05; the 2026-12-01 set {t397, t400} is superseded here). Under the registry's
+decided defaults, functional-axiom and one-value, the
+end is the [default_end] below. (An earlier reading here held that functional{}() beside a written
+one-value axiom is not t397's point; that holds under one-value only, where the written axiom bounds
+the count, and not under at-least-one.) This paragraph is the same in every control T400K2 opens on
+both points, but for the sentences naming its symbol and t493 (ENDS493E).
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblx{}(\dv{SortI{}}("1")), Lblxbind{}(\dv{SortI{}}("2"), Lblx{}(\dv{SortI{}}("2"))))''',
+  '''Lblr{}(Lblx{}(\dv{SortI{}}("2")), Lblxbind{}(\dv{SortI{}}("1"), Lblx{}(\dv{SortI{}}("1"))))''',
+]

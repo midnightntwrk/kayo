@@ -1,0 +1,848 @@
+#![forbid(unsafe_code)]
+//! Expression, function/law call, and temporal match evaluation for `core_eval`.
+
+use super::grammar::{grammar_highlight, grammar_parse, parse_tokens, parse_tokens_lr};
+use super::machine::{
+    eval_init_tapes, init_machine_state, invoke_input_rule, run_machine_loop, try_auto_rules,
+    try_handle_arms,
+};
+use super::pattern::{eval_query_clauses, match_pat};
+use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
+use super::{
+    CallDepthGuard, Env, EvalFlow, MAX_CALL_DEPTH, StepFlow, Val, World, eval_hook_binds,
+    with_hooks, with_mode,
+};
+use crate::lang::ast::{
+    BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp,
+};
+use crate::lang::core_ir::IntWidth;
+use crate::lang::grammar_lr::lex_grammar_source;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
+    match expr {
+        Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
+        Expr::Int(n, _) => EvalFlow::Ok(Val::Int(IntWidth::Int, *n)),
+        Expr::BigInt(n, _) => EvalFlow::Ok(Val::U256(*n)),
+        Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
+        Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
+        Expr::Var(x, _) => env
+            .get(x)
+            .or_else(|| w.consts.get(x))
+            .cloned()
+            .map_or_else(|| EvalFlow::Refused("unbound-var".to_owned()), EvalFlow::Ok),
+        Expr::Some(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Some(Box::new(v))),
+        Expr::None(_) => EvalFlow::Ok(Val::None),
+        Expr::Ok(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Ok(Box::new(v))),
+        Expr::Err(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Err(Box::new(v))),
+        Expr::Tuple(a, b, _) => eval_tuple(a, b, w, env),
+        Expr::Forall { var, list_id, pred, .. } => {
+            eval_quantifier(true, var, list_id, pred, expr.span(), w, env)
+        }
+        Expr::Exists { var, list_id, pred, .. } => {
+            eval_quantifier(false, var, list_id, pred, expr.span(), w, env)
+        }
+        Expr::MachineInit { machine, fields, hook_binds, .. } => {
+            eval_machine_init(machine, fields, hook_binds, w, env)
+        }
+        Expr::MachineRun { machine, fields, handle_arms, hook_binds, .. } => {
+            eval_machine_run(machine, fields, handle_arms, hook_binds, w, env)
+        }
+        Expr::MethodCall { base, method, args, .. } => eval_method_call(base, method, args, w, env),
+        Expr::ListFold { list, init, acc_var, elem_var, body, .. } => {
+            eval_list_fold(list, init, acc_var, elem_var, body, w, env)
+        }
+        Expr::Assert { cond, rest, .. } => eval_assert(cond, rest.as_deref(), w, env),
+        Expr::QualCall { ns, op, args, .. } => eval_qual_call_expr(ns, op, args.as_deref(), w, env),
+        Expr::CtorStruct { enum_name, variant, fields, .. } => {
+            eval_ctor_struct(enum_name, variant, fields, w, env)
+        }
+        Expr::StructLit { name, base, fields, .. } => {
+            eval_struct_lit(name, base.as_deref(), fields, w, env)
+        }
+        Expr::List(es, _) => eval_list_lit(es, w, env),
+        Expr::ListCons { head, tail, .. } => eval_list_cons(head, tail, w, env),
+        Expr::Field { base, field, .. } => eval_field(base, field, w, env),
+        Expr::Try(e, _) => eval_try(e, w, env),
+        Expr::Let { pat, ty, value, body, .. } => eval_let(pat, ty.as_deref(), value, body, w, env),
+        Expr::If { cond, then_br, else_br, .. } => match eval_expr(cond, w, env) {
+            EvalFlow::Ok(Val::Bool(true)) => eval_expr(then_br, w, env),
+            EvalFlow::Ok(Val::Bool(false)) => eval_expr(else_br, w, env),
+            EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
+            other => other,
+        },
+        Expr::Match { scrutinee, arms, .. } => eval_match(scrutinee, arms, w, env),
+        Expr::TemporalMatch { trace, s1, mid, s2, clauses, then_br, else_br, .. } => {
+            eval_temporal_match(trace, s1, mid, s2, clauses, then_br, else_br, w, env)
+        }
+        Expr::Call { callee, args, .. } => eval_call_expr(callee, args, w, env),
+        Expr::Discard(inner, _) => eval_expr(inner, w, env),
+        Expr::Lambda { .. } => EvalFlow::Refused("undesugared-lambda".to_owned()),
+        Expr::MethodHandle { .. } => EvalFlow::Refused("undesugared-method-handle".to_owned()),
+        Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
+            (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
+            (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
+            (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => checked_int(width, -n),
+            (UnOp::Neg, EvalFlow::Ok(_)) => EvalFlow::Refused("neg-non-int".to_owned()),
+            (_, other) => other,
+        },
+        Expr::Binary { op, lhs, rhs, .. } => eval_binary(*op, lhs, rhs, w, env),
+        Expr::IsPat { expr, pat, .. } => match eval_expr(expr, w, env) {
+            EvalFlow::Ok(v) => EvalFlow::Ok(Val::Bool(match_pat(pat, &v, &Env::new()).is_some())),
+            other => other,
+        },
+    }
+}
+
+pub(super) fn map_ok(flow: EvalFlow, f: impl FnOnce(Val) -> Val) -> EvalFlow {
+    match flow {
+        EvalFlow::Ok(v) => EvalFlow::Ok(f(v)),
+        other => other,
+    }
+}
+
+pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
+    let v1 = match eval_expr(a, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    map_ok(eval_expr(b, w, env), |v2| Val::Tuple(Box::new(v1), Box::new(v2)))
+}
+
+pub(super) fn eval_quantifier(
+    is_forall: bool,
+    var: &str,
+    list_id: &str,
+    pred: &Expr,
+    span: crate::lang::span::Span,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let list_v = match eval_expr(&Expr::Var(list_id.to_owned(), span), w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    let Val::List(elems) = list_v else {
+        let code = if is_forall { "forall-non-list" } else { "exists-non-list" };
+        return EvalFlow::Refused(code.to_owned());
+    };
+    for el in elems {
+        let mut e2 = env.clone();
+        e2.insert(var.to_owned(), el);
+        match eval_expr(pred, w, &e2) {
+            EvalFlow::Ok(Val::Bool(b)) if b != is_forall => return EvalFlow::Ok(Val::Bool(b)),
+            EvalFlow::Ok(Val::Bool(_)) => {}
+            EvalFlow::Ok(_) => {
+                let code = if is_forall { "forall-non-bool" } else { "exists-non-bool" };
+                return EvalFlow::Refused(code.to_owned());
+            }
+            other => return other,
+        }
+    }
+    EvalFlow::Ok(Val::Bool(is_forall))
+}
+
+pub(super) fn eval_machine_init(
+    machine: &str,
+    fields: &[(String, Expr)],
+    hook_binds: &[crate::lang::ast::HookBind],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    if w.mode != 2 {
+        return EvalFlow::Refused("machine-run-in-world1".to_owned());
+    }
+    let Some(&m) = w.machines.get(machine) else {
+        return EvalFlow::Refused("unknown-machine".to_owned());
+    };
+    let extra = match eval_hook_binds(hook_binds, w, env) {
+        Ok(h) => h,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let w2 = with_hooks(w, extra);
+    let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
+        Ok(t) => t,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let init_st = init_machine_state(m);
+    EvalFlow::Ok(Val::List(vec![Val::Step {
+        machine: m.name.clone(),
+        tapes: init_tapes,
+        state: Box::new(init_st),
+        event: Box::new(Val::None),
+    }]))
+}
+
+pub(super) fn eval_machine_run_last(
+    machine: &str,
+    fields: &[(String, Expr)],
+    handle_arms: &[HandleArm],
+    hook_binds: &[crate::lang::ast::HookBind],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    if w.mode != 2 {
+        return EvalFlow::Refused("machine-run-in-world1".to_owned());
+    }
+    let Some(&m) = w.machines.get(machine) else {
+        return EvalFlow::Refused("unknown-machine".to_owned());
+    };
+    let extra = match eval_hook_binds(hook_binds, w, env) {
+        Ok(h) => h,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let w2 = with_hooks(w, extra);
+    let mut tapes = match eval_init_tapes(fields, m, &w2, env) {
+        Ok(t) => t,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let mut cur_st = init_machine_state(m);
+    let mut last_event = Val::None;
+    let rule_world = with_mode(&w2, 1);
+    for _ in 0..200_000 {
+        match try_auto_rules(m, &tapes, &cur_st, &rule_world) {
+            StepFlow::Stepped(step) => {
+                tapes = step.tapes;
+                cur_st = step.state;
+                last_event = step.event;
+            }
+            StepFlow::Refused(r) => return EvalFlow::Refused(r),
+            StepFlow::Stuck => {
+                if handle_arms.is_empty() {
+                    break;
+                }
+                match try_handle_arms(handle_arms, m, &tapes, &cur_st, &w2) {
+                    StepFlow::Stepped(step) => {
+                        tapes = step.tapes;
+                        cur_st = step.state;
+                        last_event = step.event;
+                    }
+                    StepFlow::Stuck => break,
+                    StepFlow::Refused(r) => return EvalFlow::Refused(r),
+                }
+            }
+        }
+    }
+    EvalFlow::Ok(Val::Step {
+        machine: m.name.clone(),
+        tapes,
+        state: Box::new(cur_st),
+        event: Box::new(last_event),
+    })
+}
+
+pub(super) fn eval_machine_run(
+    machine: &str,
+    fields: &[(String, Expr)],
+    handle_arms: &[HandleArm],
+    hook_binds: &[crate::lang::ast::HookBind],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    if w.mode != 2 {
+        return EvalFlow::Refused("machine-run-in-world1".to_owned());
+    }
+    let Some(&m) = w.machines.get(machine) else {
+        return EvalFlow::Refused("unknown-machine".to_owned());
+    };
+    let extra = match eval_hook_binds(hook_binds, w, env) {
+        Ok(h) => h,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let w2 = with_hooks(w, extra);
+    let init_tapes = match eval_init_tapes(fields, m, &w2, env) {
+        Ok(t) => t,
+        Err(r) => return EvalFlow::Refused(r),
+    };
+    let init_st = init_machine_state(m);
+    let trace = vec![Val::Step {
+        machine: m.name.clone(),
+        tapes: init_tapes.clone(),
+        state: Box::new(init_st.clone()),
+        event: Box::new(Val::None),
+    }];
+    run_machine_loop(m, init_tapes, init_st, handle_arms, trace, 200_000, &w2)
+}
+
+pub(super) fn eval_method_call(
+    base: &Expr,
+    method: &str,
+    args: &[Expr],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    if w.mode != 2 {
+        return EvalFlow::Refused("machine-run-in-world1".to_owned());
+    }
+    let base_v = match eval_expr(base, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    let mut arg_vals = Vec::with_capacity(args.len());
+    for a in args {
+        match eval_expr(a, w, env) {
+            EvalFlow::Ok(v) => arg_vals.push(v),
+            other => return other,
+        }
+    }
+    let Val::List(mut trace) = base_v else {
+        return EvalFlow::Refused("invalid-trace-method".to_owned());
+    };
+    let Some(Val::Step { machine, tapes, state, .. }) = trace.last().cloned() else {
+        return EvalFlow::Refused("invalid-trace-method".to_owned());
+    };
+    let Some(&m) = w.machines.get(&machine) else {
+        return EvalFlow::Refused("unknown-machine".to_owned());
+    };
+    if method == "resume" && arg_vals.is_empty() {
+        return run_machine_loop(m, tapes, *state, &[], trace, 200_000, w);
+    }
+    match invoke_input_rule(m, method, arg_vals, &tapes, &state, w) {
+        StepFlow::Stepped(step) => {
+            trace.push(Val::Step {
+                machine: m.name.clone(),
+                tapes: step.tapes,
+                state: Box::new(step.state),
+                event: Box::new(step.event),
+            });
+            EvalFlow::Ok(Val::List(trace))
+        }
+        StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
+        StepFlow::Refused(r) => EvalFlow::Refused(r),
+    }
+}
+
+pub(super) fn eval_list_fold(
+    list: &Expr,
+    init: &Expr,
+    acc_var: &str,
+    elem_var: &str,
+    body: &Expr,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let list_v = match eval_expr(list, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    let Val::List(elems) = list_v else {
+        return EvalFlow::Refused("fold-non-list".to_owned());
+    };
+    let mut acc = match eval_expr(init, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    for el in elems {
+        let mut e2 = env.clone();
+        e2.insert(acc_var.to_owned(), acc);
+        e2.insert(elem_var.to_owned(), el);
+        acc = match eval_expr(body, w, &e2) {
+            EvalFlow::Ok(v) => v,
+            other => return other,
+        };
+    }
+    EvalFlow::Ok(acc)
+}
+
+pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: &Env) -> EvalFlow {
+    match eval_expr(cond, w, env) {
+        EvalFlow::Ok(Val::Bool(true)) => {
+            rest.map_or(EvalFlow::Ok(Val::Bool(true)), |r| eval_expr(r, w, env))
+        }
+        EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Refused("assertion-failed".to_owned()),
+        EvalFlow::Ok(_) => EvalFlow::Refused("assert-non-bool".to_owned()),
+        other => other,
+    }
+}
+
+pub(super) fn eval_qual_call_expr(
+    ns: &str,
+    op: &str,
+    args: Option<&[Expr]>,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let Some(arg_exprs) = args else {
+        return EvalFlow::Ok(Val::Ctor(ns.to_owned(), op.to_owned(), Vec::new()));
+    };
+    let mut vals = Vec::with_capacity(arg_exprs.len());
+    for a in arg_exprs {
+        match eval_expr(a, w, env) {
+            EvalFlow::Ok(v) => vals.push(v),
+            other => return other,
+        }
+    }
+    eval_qual_call(ns, op, vals, w)
+}
+
+pub(super) fn eval_ctor_struct(
+    enum_name: &str,
+    variant: &str,
+    fields: &[(String, Expr)],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let decl_fields = w
+        .program
+        .enums
+        .iter()
+        .find(|e| e.name == enum_name)
+        .and_then(|e| e.variants.iter().find(|v| v.name == variant))
+        .and_then(|v| match &v.kind {
+            crate::lang::ast::VariantKind::Struct(fs) => Some(fs.as_slice()),
+            _ => None,
+        });
+    let mut map = BTreeMap::new();
+    for (k, e) in fields {
+        match eval_expr(e, w, env) {
+            EvalFlow::Ok(v) => {
+                let coerced = decl_fields
+                    .and_then(|fs| fs.iter().find(|f| f.name == *k))
+                    .map_or(v.clone(), |f| coerce_type(&f.ty, v));
+                map.insert(k.clone(), coerced);
+            }
+            other => return other,
+        }
+    }
+    EvalFlow::Ok(Val::CtorStruct(enum_name.to_owned(), variant.to_owned(), map))
+}
+
+pub(super) fn eval_struct_lit(
+    name: &str,
+    base: Option<&Expr>,
+    fields: &[(String, Expr)],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let decl_fields = w
+        .program
+        .structs
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.fields.as_slice());
+    let mut map = if let Some(b) = base {
+        match eval_expr(b, w, env) {
+            EvalFlow::Ok(Val::Struct(_, bm)) => bm,
+            EvalFlow::Ok(_) => return EvalFlow::Refused("update-non-struct".to_owned()),
+            other => return other,
+        }
+    } else {
+        BTreeMap::new()
+    };
+    for (k, e) in fields {
+        match eval_expr(e, w, env) {
+            EvalFlow::Ok(v) => {
+                let coerced = decl_fields
+                    .and_then(|fs| fs.iter().find(|f| f.name == *k))
+                    .map_or(v.clone(), |f| coerce_type(&f.ty, v));
+                map.insert(k.clone(), coerced);
+            }
+            other => return other,
+        }
+    }
+    EvalFlow::Ok(Val::Struct(name.to_owned(), map))
+}
+
+pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &Env) -> EvalFlow {
+    let mut out = Vec::with_capacity(es.len());
+    for e in es {
+        match eval_expr(e, w, env) {
+            EvalFlow::Ok(v) => out.push(v),
+            other => return other,
+        }
+    }
+    EvalFlow::Ok(Val::List(out))
+}
+
+pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
+    let h = match eval_expr(head, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    match eval_expr(tail, w, env) {
+        EvalFlow::Ok(Val::List(mut tl)) => {
+            tl.insert(0, h);
+            EvalFlow::Ok(Val::List(tl))
+        }
+        EvalFlow::Ok(_) => EvalFlow::Refused("cons-tail-not-list".to_owned()),
+        other => other,
+    }
+}
+
+pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &Env) -> EvalFlow {
+    if field == "last"
+        && let Expr::MachineRun {
+            machine,
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } = base
+    {
+        return eval_machine_run_last(machine, fields, handle_arms, hook_binds, w, env);
+    }
+    match eval_expr(base, w, env) {
+        EvalFlow::Ok(Val::Struct(_, m) | Val::CtorStruct(_, _, m)) => m
+            .get(field)
+            .cloned()
+            .map_or_else(|| EvalFlow::Refused("missing-field".to_owned()), EvalFlow::Ok),
+        EvalFlow::Ok(Val::Step { tapes, state, event, .. }) => match field {
+            "tapes" => EvalFlow::Ok(Val::Struct("Tapes".to_owned(), tapes)),
+            "state" => EvalFlow::Ok(*state),
+            "event" => EvalFlow::Ok(*event),
+            _ => EvalFlow::Refused("missing-field".to_owned()),
+        },
+        EvalFlow::Ok(Val::List(vs)) if field == "last" && !vs.is_empty() => {
+            EvalFlow::Ok(vs[vs.len() - 1].clone())
+        }
+        EvalFlow::Ok(Val::List(vs)) if field == "first" && !vs.is_empty() => {
+            EvalFlow::Ok(vs[0].clone())
+        }
+        EvalFlow::Ok(_) => EvalFlow::Refused("missing-field".to_owned()),
+        other => other,
+    }
+}
+
+pub(super) fn eval_try(e: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
+    match eval_expr(e, w, env) {
+        EvalFlow::Ok(Val::Some(v)) => EvalFlow::Ok(*v),
+        EvalFlow::Ok(Val::None) => EvalFlow::PropNone,
+        EvalFlow::Ok(Val::Ok(v)) => {
+            if w.mode == 1 {
+                EvalFlow::Refused("result-try-in-rule".to_owned())
+            } else {
+                EvalFlow::Ok(*v)
+            }
+        }
+        EvalFlow::Ok(Val::Err(err_v)) => {
+            if w.mode == 1 {
+                EvalFlow::Refused("result-try-in-rule".to_owned())
+            } else {
+                EvalFlow::PropErr(*err_v)
+            }
+        }
+        EvalFlow::Ok(_) => EvalFlow::Refused("try-non-option-result".to_owned()),
+        other => other,
+    }
+}
+
+pub(super) fn eval_let(
+    first_pat: &Pat,
+    first_ty: Option<&TypeExpr>,
+    first_val: &Expr,
+    first_body: &Expr,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let mut cur_env = env.clone();
+    let mut pat = first_pat;
+    let mut ty = first_ty;
+    let mut val_expr = first_val;
+    let mut body = first_body;
+    loop {
+        let raw_v = match eval_expr(val_expr, w, &cur_env) {
+            EvalFlow::Ok(v) => v,
+            other => return other,
+        };
+        let v = match ty {
+            Some(t) => coerce_type(t, raw_v),
+            None => raw_v,
+        };
+        let Some(next_env) = match_pat(pat, &v, &cur_env) else {
+            return EvalFlow::Refused("let-pattern-mismatch".to_owned());
+        };
+        cur_env = next_env;
+        if let Expr::Let {
+            pat: next_pat,
+            ty: next_ty,
+            value: next_val,
+            body: next_body,
+            ..
+        } = body
+        {
+            pat = next_pat;
+            ty = next_ty.as_deref();
+            val_expr = next_val;
+            body = next_body;
+        } else {
+            return eval_expr(body, w, &cur_env);
+        }
+    }
+}
+
+pub(super) fn eval_match(scrutinee: &Expr, arms: &[(Pat, Expr)], w: &World<'_>, env: &Env) -> EvalFlow {
+    let v = match eval_expr(scrutinee, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    for (p, b) in arms {
+        if let Some(env2) = match_pat(p, &v, env) {
+            return eval_expr(b, w, &env2);
+        }
+    }
+    EvalFlow::Refused("non-exhaustive-match".to_owned())
+}
+
+#[expect(clippy::too_many_arguments, reason = "temporal match AST fields")]
+pub(super) fn eval_temporal_match(
+    trace: &Expr,
+    s1: &str,
+    mid: &str,
+    s2: &str,
+    clauses: &[QueryClause],
+    then_br: &Expr,
+    else_br: &Expr,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
+    let tv = match eval_expr(trace, w, env) {
+        EvalFlow::Ok(v) => v,
+        other => return other,
+    };
+    let Val::List(steps) = tv else {
+        return EvalFlow::Refused("temporal-match-non-list".to_owned());
+    };
+    for i in 0..steps.len() {
+        for j in (i + 1)..steps.len() {
+            let mut e2 = env.clone();
+            e2.insert(s1.to_owned(), steps[i].clone());
+            e2.insert(mid.to_owned(), Val::List(steps[(i + 1)..j].to_vec()));
+            e2.insert(s2.to_owned(), steps[j].clone());
+            if let Some(e3) = eval_query_clauses(clauses, &e2, w) {
+                return eval_expr(then_br, w, &e3);
+            }
+        }
+    }
+    eval_expr(else_br, w, env)
+}
+
+pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &Env) -> EvalFlow {
+    let mut vals = Vec::with_capacity(args.len());
+    for a in args {
+        match eval_expr(a, w, env) {
+            EvalFlow::Ok(v) => vals.push(v),
+            other => return other,
+        }
+    }
+    if let Some(gname) = callee.strip_suffix("_parse_str")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::Str(src)] => {
+                let lexed: Vec<String> = lex_grammar_source(g, src);
+                let refs: Vec<&str> = lexed.iter().map(String::as_str).collect();
+                let parsed = if g.is_multi_nonterm() {
+                    parse_tokens_lr(g, &refs, w)
+                } else {
+                    parse_tokens(g, &refs)
+                };
+                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+            }
+            _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_lex")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::Str(src)] => {
+                let lexed = lex_grammar_source(g, src)
+                    .into_iter()
+                    .map(Val::Str)
+                    .collect();
+                EvalFlow::Ok(Val::List(lexed))
+            }
+            _ => EvalFlow::Refused("grammar-lex-non-str".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_parse")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::List(toks)] => EvalFlow::Ok(grammar_parse(g, toks, w)),
+            _ => EvalFlow::Refused("grammar-parse-non-list".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_highlight")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::List(toks)] => EvalFlow::Ok(Val::List(grammar_highlight(g, toks))),
+            _ => EvalFlow::Refused("grammar-highlight-non-list".to_owned()),
+        };
+    }
+    if let Some(&f) = w.fns.get(callee) {
+        *w.fn_hits.borrow_mut().entry(callee.to_owned()).or_default() += 1;
+        if let Some((m, r)) = callee.split_once("__call_") {
+            *w.rule_hits
+                .borrow_mut()
+                .entry(format!("{m}::{r}"))
+                .or_default() += 1;
+        }
+        return eval_call_fn(f, vals, env, w);
+    }
+    if let Some(&q) = w.queries.get(callee) {
+        if w.mode != 2 {
+            return EvalFlow::Refused("query-in-where".to_owned());
+        }
+        let mut qenv = Env::new();
+        for (p, v) in q.params.iter().zip(vals) {
+            qenv.insert(p.name.clone(), coerce_type(&p.ty, v));
+        }
+        return finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &qenv));
+    }
+    if let Some(&l) = w.laws.get(callee) {
+        if w.mode != 2 {
+            return EvalFlow::Refused("unknown-fn".to_owned());
+        }
+        return eval_call_law(l, vals, w);
+    }
+    EvalFlow::Refused("unknown-fn".to_owned())
+}
+
+pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
+    match op {
+        BinOp::And => match eval_expr(lhs, w, env) {
+            EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Ok(Val::Bool(false)),
+            EvalFlow::Ok(Val::Bool(true)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(_) => EvalFlow::Refused("and-non-bool".to_owned()),
+            other => other,
+        },
+        BinOp::Or => match eval_expr(lhs, w, env) {
+            EvalFlow::Ok(Val::Bool(true)) => EvalFlow::Ok(Val::Bool(true)),
+            EvalFlow::Ok(Val::Bool(false)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(_) => EvalFlow::Refused("or-non-bool".to_owned()),
+            other => other,
+        },
+        BinOp::Implies => match eval_expr(lhs, w, env) {
+            EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Ok(Val::Bool(true)),
+            EvalFlow::Ok(Val::Bool(true)) => eval_expr(rhs, w, env),
+            EvalFlow::Ok(_) => EvalFlow::Refused("implies-non-bool".to_owned()),
+            other => other,
+        },
+        _ => {
+            let v1 = match eval_expr(lhs, w, env) {
+                EvalFlow::Ok(v) => v,
+                other => return other,
+            };
+            let v2 = match eval_expr(rhs, w, env) {
+                EvalFlow::Ok(v) => v,
+                other => return other,
+            };
+            apply_binop(op, v1, v2)
+        }
+    }
+}
+
+pub(super) fn eval_call_fn(f: &FnDecl, args: Vec<Val>, caller_env: &Env, w: &World<'_>) -> EvalFlow {
+    let cur_depth = w.call_depth.get();
+    if cur_depth >= MAX_CALL_DEPTH {
+        return EvalFlow::Refused("call-depth-exceeded".to_owned());
+    }
+    w.call_depth.set(cur_depth + 1);
+    let _depth_guard = CallDepthGuard(Rc::clone(&w.call_depth));
+
+    let mut fenv = Env::new();
+    for (p, v) in f.params.iter().zip(args) {
+        fenv.insert(p.name.clone(), coerce_type(&p.ty, v));
+    }
+    let owned_world;
+    let fn_world: &World<'_> = if w.mode == 0 {
+        w
+    } else {
+        owned_world = with_mode(w, 0);
+        &owned_world
+    };
+    if let Some(req) = &f.requires {
+        match eval_expr(req, fn_world, &fenv) {
+            EvalFlow::Ok(Val::Bool(true)) => {}
+            EvalFlow::Ok(Val::Bool(false)) => {
+                return EvalFlow::Refused("fn-requires-failed".to_owned());
+            }
+            other => return other,
+        }
+    }
+    if let Some(meas_expr) = &f.decreases {
+        let mval = match eval_expr(meas_expr, fn_world, &fenv) {
+            EvalFlow::Ok(v) => v,
+            other => return other,
+        };
+        let m: i128 = match mval {
+            Val::Int(_, n) => n,
+            Val::List(vs) => vs.len() as i128,
+            _ => -1,
+        };
+        if m < 0 {
+            return EvalFlow::Refused("decreases-negative".to_owned());
+        }
+        let mkey = format!("__measure_{}", f.name);
+        if let Some(Val::Int(_, prev_m)) = caller_env.get(&mkey)
+            && m >= *prev_m
+        {
+            return EvalFlow::Refused("decreases-not-decreasing".to_owned());
+        }
+        fenv.insert(mkey, Val::Int(IntWidth::Int, m));
+    }
+    finish_fn_call(&f.ret_ty, eval_expr(&f.body, fn_world, &fenv))
+}
+
+pub(super) fn finish_fn_call(ret_ty: &TypeExpr, res: EvalFlow) -> EvalFlow {
+    match res {
+        EvalFlow::Ok(v) => EvalFlow::Ok(coerce_type(ret_ty, v)),
+        EvalFlow::PropNone => EvalFlow::Ok(Val::None),
+        EvalFlow::PropErr(e) => EvalFlow::Ok(Val::Err(Box::new(e))),
+        EvalFlow::Refused(r) => EvalFlow::Refused(r),
+    }
+}
+
+pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> EvalFlow {
+    match &law.body {
+        LawBody::Expr(e) => eval_expr(e, w, &Env::new()),
+        LawBody::ForallVal { params, body } => {
+            let mut env = Env::new();
+            for (p, v) in params.iter().zip(args) {
+                env.insert(p.name.clone(), coerce_type(&p.ty, v));
+            }
+            eval_expr(body, w, &env)
+        }
+        LawBody::Steps { s1, s2, body, .. } => {
+            let Some(Val::List(steps)) = args.first() else {
+                return EvalFlow::Ok(Val::Bool(true));
+            };
+            for pair in steps.windows(2) {
+                let mut env = Env::new();
+                env.insert(s1.clone(), pair[0].clone());
+                env.insert(s2.clone(), pair[1].clone());
+                match eval_expr(body, w, &env) {
+                    EvalFlow::Ok(Val::Bool(true)) => {}
+                    EvalFlow::Ok(Val::Bool(false)) => return EvalFlow::Ok(Val::Bool(false)),
+                    EvalFlow::Ok(_) => return EvalFlow::Refused("law-non-bool".to_owned()),
+                    other => return other,
+                }
+            }
+            EvalFlow::Ok(Val::Bool(true))
+        }
+        LawBody::Runs {
+            first,
+            mid,
+            last,
+            body,
+            ..
+        } => {
+            let Some(Val::List(steps)) = args.first() else {
+                return EvalFlow::Ok(Val::Bool(true));
+            };
+            if steps.len() < 2 {
+                return EvalFlow::Ok(Val::Bool(true));
+            }
+            let mut env = Env::new();
+            env.insert(first.clone(), steps[0].clone());
+            if let Some(mname) = mid {
+                env.insert(mname.clone(), Val::List(steps[1..steps.len() - 1].to_vec()));
+            }
+            env.insert(last.clone(), steps[steps.len() - 1].clone());
+            eval_expr(body, w, &env)
+        }
+    }
+}

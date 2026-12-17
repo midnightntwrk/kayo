@@ -1,0 +1,41 @@
+# The end the native kore.k must give this control (lane PREMBIND2; review r17 prembind-review, probe
+# e1; rule [premise-collection-frame-why]). A Map frame variable bound through a collection pattern
+# whose element was itself bound below a symbol no fact makes one way, then read by a conjunct that
+# fails at the bound value.
+# Killer of MUTATIONS premise-collection-frame-why-dropped (by its end: the mutant answers {two}).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with the constants one and two (constructors, functional, apart by a written axiom) and
+k : M -> S carrying functional{}() alone (no one-way or apart fact); M hooked MAP.Map with its unit,
+element and concatenation, KItem hooked INT.Int, unit and elem functional. f : S -> S has e1,
+f(X0) = one under \in(X0, k(Y)) and \in(Y, concat(elem(G0, G2), G1)) and \equals(G1, unit), and
+e2, priority 60, f(X0) = two under \top. The start is f(k(m)) with m = concat(elem(1, 10),
+elem(2, 20)), the map {1 |-> 10, 2 |-> 20}.
+The values. M's elements are the finite maps over the integers, elem(K, V) the one-pair map,
+unit the empty one, concat the union of two maps with no key in common
+(kk:t405-hook-attribute [ruling.kore] (2), (3); kk:t34-collection-values; kk:t36-map-concat).
+k(m) is one element (k functional, kk:t397-functional-attribute-alone).
+e1's premise. An element variable is one element at each valuation (kk:t750-element-variable (2)).
+\in(Y, concat(elem(G0, G2), G1)) with G1 = unit holds exactly where Y is the one-pair map
+{G0 |-> G2} (kk:t38-collection-patterns [ruling], kk:t746-definedness-equality-membership (1)), and
+\in(X0, k(Y)) at X0 = k(m) holds exactly where k(Y) and k(m) are one element. So e1's premise holds
+at some valuation exactly where k(m) = k({K |-> V}) for some integers K, V; e1 applies there
+(kk:t11-eq-applies) and gives one. Where it holds at none, e2, whose premise is \top and whose only
+smaller-numbered sibling is e1, applies (kk:t12-eq-priority-owise [ruling.kore], its A_p bullets)
+and gives two.
+The end varies across models. Where k is constant (a model: every sentence holds, k functional
+only) the condition holds and f(k(m)) = one; where k is one to one it fails (m has two pairs, so
+it is no one-pair map) and f(k(m)) = two. So the end is the conditioned list below: one under the
+condition, two under its complement. A value alone, {two} in particular, is one model's. With no
+fact of k the run owes no value here (the text is Outside: k's one-way and apart facts unstated).
+Before PREMBIND2 the frame G1 was read one way (a collection's frame was not walked, occNone read
+as noWhy), G1 = unit failed definitively at the one split, and the run answered {two}: a T3, on
+main since EQONEWAY.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lblone{}(), \ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{})))))))',
+  '\and{SortS{}}(Lbltwo{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\exists{SortS{}}(K:SortKItem{}, \exists{SortS{}}(V:SortKItem{}, \and{SortS{}}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("10")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("20")))), Lblk{}(Lblelem{}(K:SortKItem{}, V:SortKItem{}))))))))',
+]

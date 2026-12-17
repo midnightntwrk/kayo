@@ -1,0 +1,39 @@
+# The end the native kore.k must give the control c1404-rangebuf-t355-lookup-off-domain (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file.
+module = "C1404-RANGEBUF-T355-LOOKUP-OFF-DOMAIN"
+argument = '''
+Lane RANGEBUF2: a lookup off the map, kk:t355-rangemap-off-domain's point, at the registry's decided
+default no-value (parameter rangemap-off-domain; native/DEFAULTS.toml).
+The text: as c1401's, with look at (R, KItem) : KItem (RANGEMAP.lookup, not total). Write n for
+inj{SortN{}, SortKItem{}}(\dv{SortN{}}("n")).
+The start is r(look(rcat([0, 2) r|-> 1, [5, 7) r|-> 2), 3)): the map binds 0, 1, 5 and 6 (pairs apart,
+t355 (1)), and 3 is in no range of it.
+The strict end. t355 (3) and (6): at a key not in the map the text states neither a value nor the
+absence of one, so the point is open. Under no-value M [ 3 ] has no value, and the start, r at an
+argument with no value, denotes nothing; under rest M [ 3 ] is some KItem or none per interpretation,
+and the start is r at it. The two give different ends: open on kk:t355-rangemap-off-domain.
+The end under the registry's decided default no-value (parameter rangemap-off-domain,
+kcore/open-points.toml): look's application has no value, so r at it has none (application at an
+argument that denotes nothing denotes nothing): the start denotes nothing, and the end is done of the
+empty set (kk:t07-undefined-initial-term). No rewrite axiom is written, so no kk:t03-applied-rule-blocks
+default is leaned on. It kills t355-rest-taken.
+The strict end under DEEPREVIEW Q23 (a) (2026-12-11; lane STRICTSWEEP2; ../SCHEMA.md 2.3, "Which list
+an assignment gives"), superseding the open set above. No rule applies, so in every model the finals are
+exactly the states the start denotes, and a final that holds an application carries its definedness
+pointwise (the EXISTLOSS correction; native/controls/c1414-range5-t469-choice-empty). So the
+start with its one argument held as written denotes the end in every model under every reading of kk:t355-rangemap-off-domain, its
+other arguments being values every reading states. The readings name values (or no value) that list
+leaves unnamed, and no two of them name one element by different spellings (Q10's case), so naming
+alone parts nothing: kk:t355-rangemap-off-domain moves the end under no assignment and leaves the open set. The strict end
+is that list, exact, and the [default_end] below, under the decided reading, stands beside it and differs
+from it by meaning (EXACT_STRICT_DEFAULT).
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lbllook{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3"))))''']
+
+[default_end]
+finals = []
+defaults = { rangemap-off-domain = "no-value" }

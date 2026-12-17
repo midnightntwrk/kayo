@@ -1,0 +1,17 @@
+# The end the native kore.k must give the control c9481-rewrite-result-ensures-last (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 15); it has no catalogue entry. kore-k.toml is written beside it from this
+# file, in kayo kore expect's form.
+module = "MAIN"
+argument = '''
+native/controls/c9480-rewrite-result-ensures-first's text with its two rewrite axioms swapped: r2,
+0 => \and(\equals(true, true), 1), is written before r1, 0 => \and(1, \equals(true, true)). The order of a theory's
+sentences states nothing, and c9480's argument gives the end unchanged: \equals(true, true) denotes the whole carrier,
+each right side denotes 1, and the end is {1} (kk:t02-step-successors, kk:t06-final-configuration). Since the ruling
+ENSFORM (2026-12-15) r1 and r2 are one read kind, a rule with an ensures (kk:t05-rule-ensures-result), so whether
+axiomsOnce keeps both or one changes no step. kore.k splits both right sides and answers {1}, as at c9480; before
+ENSFORM it refused r2 with unsupported("unsupported:connective"), and the end was owed under a waiver, now gone.
+'''
+
+[[end]]
+finals = ['\dv{SortN{}}("1")']

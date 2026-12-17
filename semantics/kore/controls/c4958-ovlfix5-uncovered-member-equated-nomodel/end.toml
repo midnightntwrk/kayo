@@ -1,0 +1,65 @@
+# The end the native kore.k must give the control c4958-ovlfix5-uncovered-member-equated-nomodel
+# (README.md, "Controls"; OVLFIX5): the module whose theory is read, the end, and the argument for
+# it from the entries' rulings. Written by hand; it has no catalogue entry. kayo kore expect
+# writes kore-k.toml beside it from this file.
+module = "C4958-OVLFIX5-UNCOVERED-MEMBER-EQUATED-NOMODEL"
+argument = '''
+The text: sorts Int, Key and Exp, Int and Key each below Exp (the two subsort axioms), no sort below
+either; constants one of Int, key of Key, c and done of Exp, each with constructor{}() and
+functional{}(). An overload family of result sort Exp (kk:t407-overload-uncovered [ruling.kore] (2))
+of two members: g at Exp and p at Int, each with constructor{}() and functional{}(); the overload
+axiom g(inj{Int,Exp}(X)) = p(X). No member stands at Key. One-value sentences of one, key, c, done, g
+and p written. One more written equation, p(Y:Int) = g(inj{Key,Exp}(key())). The harness: top of Exp
+and fin, of sort Top, written apart and top written one way. One rewrite axiom r: top(p(X:Int)) =>
+fin. The start is top(g(inj{Key,Exp}(key()))).
+The written text alone. Every written axiom holds at every valuation (the ruling 3 of
+2026-12-03). Carriers are non-empty, so take any element i of Int: p(i) is g(inj{Key,Exp}(key()))'s
+set by the written equation, one element by g's one-value sentence, so r applies to the start at
+X = i, its successor fin is final (no rewrite axiom applies to fin; kk:t06-final-configuration), and
+the start is no final. The written text has models: Int = {1}, Key = {k}, Exp = {c, done, i1, k1, e}
+with inj(1) = i1 and inj(k) = k1, g every argument to e, p(1) = e (so g(inj(1)) = e = p(1)), Top free
+over Exp with fin; every written sentence holds there.
+The point. The family is closed under meets (its one pair meets at Int, where p stands), so the
+policy meet-closed-family (registry row overload-uncovered-arguments) picks overload-equal. g's
+argument inj{Key,Exp}(key()) is covered by no overload more specific than g: it shares no element
+with any inj{Int,Exp}(y), Int and Key having no sort at or below both (kk:t401-inj-ctor-distinct (2)).
+Under overload-equal g(x) there shares no element with any p(y) (its statement: two members' terms
+share none unless they are one member, each at arguments no more specific overload covers), while the
+written text makes every p(i) g(inj{Key,Exp}(key()))'s element: under that reading the text has no
+model. Under overload-equal-covered-only nothing is stated of g's term there against p's, every model
+is one of the written text's, and the end is the finals fin. So the strict end is open on
+kk:t407-overload-uncovered, and in default mode the theory has no model. That no model is
+kk:t836-written-facts-no-denotation's clause (f), as at its siblings: the written equation makes
+p(i) and g(inj{Key,Exp}(key())) one set, g's written one-value sentence gives it an element, and
+t407's overload-equal makes them share none. Its one minimal route also uses kk:t401-inj-ctor-distinct
+(2)'s apartness of inj{Key,Exp}(key()) from every inj{Int,Exp}(y), which is what leaves g's argument
+uncovered. By t836's naming line (an entry whose convention or reading supplies an apartness the no
+model uses is named beside t836: a settled one, as t401, wherever it is used, and t407, unsettled, in
+the default end with its reading recorded among the defaults) the default end and its [[p3]] record
+name {t401, t407, t836} (K198, a sibling REVSWEEP's sweep missed; the earlier set was {t407}). In no
+reading is the start the end.
+What kore.k reached before OVLFIX5 (main at 1727f5ae43, krust 75ce2b3a34): the finals
+top(g(inj{Key,Exp}(key()))), a value no reading gives. Rule [t407-overload-equal-uncovered] read the
+P-pattern against the Q-term apart at a meet-closed family without asking whether another sentence
+reaches the members' terms ("the restriction is the only sentence equating them", assumed). Since
+OVLFIX5 the meet-closed reading asks the family clean (rule [t407-overload-equal-uncovered-clean],
+ovlFamClean); p's equation makes it not clean and the verdict is unsupported:overload-uncovered, a ticket, no value.
+The mutant ovlfix5-uncovered-clean-unread (MUTATIONS.toml) drops the test and answers the start's
+finals here, a kill by value.
+The count (RECFIX, 2026-12-12; BLINDCMP b118/b119; count-openness rule 1b; BLIND-2: the T400 criterion applies to unowed controls too): under kk:t407-overload-uncovered's overload-equal-covered-only r applies and its step writes fin, which the argument above gives as the end there. fin carries constructor{}() and functional{}() only, and no one-value sentence of fin is written (read through the binding, countopen's oneValueWritten), so fin's at most one element is stated by kk:t400-ctor-functional's one-value or by kk:t397-functional-attribute-alone's functional-axiom and by no other reading: under at-least-one and stated-laws-only together fin may denote two elements v1 and v2, and r's step reaches v1 alone in one model and both in another, so no list gives the finals in every model (the t400 parting test 3(a)), as at the twin native/controls/c4943-ovlfix-unstated-general-least-applies. So t397 and t400 join the strict open set. The [default_end] is nomodel, which rests on no reading of the count, and does not move. the count-openness check reads owed controls only, which is why this control kept the narrower set.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+defaults = { overload-uncovered-arguments = "overload-equal" }
+
+# P3 record (SCHEMA.md's rule P3_RECORD; tracker 2.1, 3.11 Q13): the claim that the text's
+# theory has no model under the default run, kept apart from the end kore.k must answer. Its evidence is
+# this file's argument (CONTROLS_ARGUE_THEIR_END).
+[[p3]]
+nomodel = ["kk:t401-inj-ctor-distinct", "kk:t407-overload-uncovered", "kk:t836-written-facts-no-denotation"]
+under = "default"
+evidence = "argued"

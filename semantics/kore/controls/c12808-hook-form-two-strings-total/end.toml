@@ -1,0 +1,20 @@
+# The end the native kore.k must give the control c12808-hook-form-two-strings-total (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, blind round 3's B3HC-02; the text is its probe p61, copied
+# whole); it has no catalogue entry.
+module = "P61-HOOK-TWO-STRINGS"
+argument = '''
+The text is native/controls/c12818-hook-form-plain-total-fn's with add declared by the hooked-symbol
+keyword and carrying hook{}("INT.add", "x"); every other sentence and the start are the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). Two strings are the
+head in another form: it names no hook, not INT.add either, and states nothing (ATTRFORM-2;
+ATTR-UNREAD). The keyword states no sentence (t405 (1)'s bridge reads attributes). So the text states
+c12818's theory: add is a total function no sentence names a value of, and the end is c12818's,
+finals [r(add(1, 1))]. The INT.add value 2 is not taken: nothing states it.
+Before lane HOOKFORM kore.k answered unsupported:hook here: against c12818, a K-DET pair.
+What this control kills. Mutation hook-form-stringless-total-by-name (the keyword's total function read
+as hooked by the head's name): the gate's ticket at an Inside text whose end is a value.
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lbladd{}(\dv{SortN{}}("1"), \dv{SortN{}}("1")))''']

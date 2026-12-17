@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c10450-held-dv-sibling-after-step (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Killer of k224b-kept-siblings-unread (MUTATIONS.toml; KILLERS lane D6, campaign 059f045): c6271's
+# held-dv sibling reached after a step, where the mutant's unwritable end is a false value. End
+# corrected by OWEDDIAG (r16, finding 1, the ruling): the end is t423 (7)'s undetermined, not the
+# finals list D7 recorded; lane HELDDV's rule [unwritable-sibling-held-dv-undetermined] reaches it.
+module = "C10450-HELD-DV-SIBLING-AFTER-STEP"
+argument = '''
+The text: native/controls/c6271-k224b-held-dv-sibling's (N with INT.Int's sort hook, L with
+LIST.List's, el and mk at LIST.element and LIST.make, r : L x N -> S and k : N -> KItem constructors
+with their one-value, injectivity and no-junk axioms; no symbol hooked LIST.unit or LIST.concat), plus a
+constructor go of S (its one-value axiom, apart from every r-term, in S's no-junk sentence), the one
+rewrite axiom go => r(mk(0, k(0)), D) with D = \dv{SortN{}}("x"). The start is go. The text states
+its theory plainly, with no sentence added to move its boundary (the padding ruling, KILLERS D6):
+kayo kore boundary judges it Inside, and the end below is owed.
+D. "x" decodes to no Int literal, so kk:t405-hook-attribute (11) gives D no denotation, and no
+sentence of the text constrains it: across the models D denotes no element, one, or several integers.
+The successor. mk(0, k(0)) is the empty list, one element e of L in every model
+(kk:t356-list-off-range [ruling.kore] (1)), which no symbol of the text writes. A symbol's
+interpretation is extended to sets pointwise (kk:t30-hooks-strict (1)), so the right side
+r(mk(0, k(0)), D) denotes {r(e, d) | d in D}: nothing where D is empty, one element where D is one.
+The end. go is in the rule's left side, and the rule has no requires. No left side holds an r-term,
+and r is apart from go, so every element the right side denotes is final
+(kk:t06-final-configuration).
+- D one element d: go's one successor is r(e, d), and Fin is {r(e, d)}.
+- D empty: the right side has no value; under t03's applied-blocks Fin is empty, under
+  undefined-rhs-does-not-block Fin is {go} (kk:t03-applied-rule-blocks).
+- D two elements, d1 = 0 and d2 = 1 (Int's carrier is the integers): the right side denotes
+  r(e, 0) and r(e, 1), apart since r is injective (its injectivity axiom) and 0 and 1 are apart. Take
+  two models alike in carrier and in every symbol's interpretation, D among them, in one of which go
+  steps to r(e, 0) alone and in the other to r(e, 1) alone. Each satisfies every sentence of the
+  text: no sentence but the rewrite axiom writes D, none holds \next, \rewrites or \mu, and go's
+  element has a successor in the right side's set, as the rewrite axiom asks
+  (kk:t02-step-successors [ruling.kore] (3)). Their finals from go are {r(e, 0)} and {r(e, 1)}, while
+  every pattern without \next, \rewrites or \mu denotes the same set in both:
+  kk:t423-unstated-fact-conditional-end (7)'s pair.
+No reading of t03 fixes a list (the pair exists under each, t03 bearing only where D is empty), and
+t423 (7) rules that no other form holds there: the end is undetermined, strict (as at
+native/controls/c30-h0-int-not-literal, where the held \dv sits beside a literal; here it sits beside
+an argument whose value is unwritable, counted as one element, OWEDDIAG-1). The finals list
+[r(mk(0, k(0)), D)] that KILLERS lane D7 recorded denotes {r(e, 0), r(e, 1)} in both models of the
+pair, whose finals are {r(e, 0)} and {r(e, 1)}, so it is not the end (OWEDDIAG, the ruling).
+What this control tells. Before lane HELDDV kore.k answered the writer's ticket
+unsupported:list-unwritten (keptBy's owise: an unwritable argument is kept at a holding head only
+where each sibling is one element in every model), a miss of this owed end (owed miss (8)). Rule
+[unwritable-sibling-held-dv-undetermined] (kore.k section 5a's neighbour at stepAt) reads the right
+side itself and answers undetermined. The mutation k224b-kept-siblings-unread drops the siblings'
+test and answers unwritable(SortL{}, kk:t356-list-off-range (1)), which claims a value in Fin in every
+model: false where D denotes nothing, a kill by value.
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

@@ -1,0 +1,45 @@
+# The end the native kore.k must give the control c10893-closure-congruence-beside-kept-nojunk
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# The Inside killer of owedfix-a1-unread-blocks-merged (the ruling A1 on INSIDE403) once the
+# closure's scan reads the no-junk sentences section 5b sets aside (lane NJGUARD, owed-miss ledger (17)):
+# c10707's no-junk sentences are all set aside there, so B's is kept here by a function constant of B
+# it does not list.
+module = "C10893-CLOSURE-CONGRUENCE-BESIDE-KEPT-NOJUNK"
+argument = '''
+The text: c10707-owedfix-closure-congruence-beside-nojunk's, with one more symbol, q at () : B with
+function{}() and functional{}(), and q's one-value axiom; nothing else is written of q. The start is c.
+The boundary judges the text Inside (kayo kore boundary: verdict Inside, c10707's one repair
+same-head-anywhere-injective).
+The theory. c10707's argument holds unchanged for every sentence c10707 has: the two anywhere axioms
+state \equals(k(a), k(b)) and \equals(m(k(a)), c), and a symbol's application to a set is the union of
+its applications at the set's elements (introduction-to-matching-logic.tex:704-715), so m(k(b)) is c's
+element in every model. q is one element (its one-value axiom), and B's no-junk sentence (a
+disjunction denotes the union of its operands, and an axiom holds where it denotes the whole carrier,
+tex:732-736; kk:t710: the one-step property) makes it k(a)'s or k(b)'s element, which is one element:
+so q is k(a)'s element. No sentence relates q to the run.
+The step. As at c10707: the start c is m(k(b))'s element, so the left side of m(k(b)) => done meets it
+and the successor is done (kk:t02-step-successors [ruling.kore] (2), (3)); done is apart from c and
+from every m-term (written), so it is final (kk:t06-final-configuration), and the end is {done}.
+The readings. As at c10707: kk:t493-injective-attribute-alone's decided injectivity-unless-equated
+states nothing of k, and the rival injectivity-axiom leaves no model (a and b would share an element),
+so the strict end is open on t493 and the [default_end] is {done}. kk:t818-kore-anywhere-apart's
+readings do not part it. A model: c10707's (A = {a, b}, B = {e}, k(a) = k(b) = e, T = {done, c},
+m(e) = c, the transition c -> done) with q = e.
+What it tells apart. As at c10707, the ground congruence closure merges m(k(b)) with m(k(a)) and with
+c. Section 5b does not set B's no-junk sentence aside: q is a symbol of result B that B's
+sentence does not list (njNoOther), so neither [t423-condnf-nojunk-generated] nor
+[t451-nojunk-member-closed] takes it, and it stays an unread sentence that meets the fact's set. With
+the A1 the merged verdict stands beside it and kore.k gives {done}; with the scan failing at an unread
+sentence (owedfix-a1-unread-blocks-merged) it answers unsupported:unstated-fact at this owed end (measured,
+lane NJGUARD, gate5: kore.k {done}, the mutant the ticket, value_diff). At c10707 itself the mutant now
+answers {done} too (measured, the same run): no unread sentence the scan reads meets the set there.
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

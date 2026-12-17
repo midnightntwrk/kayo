@@ -1,0 +1,56 @@
+# The end the native kore.k must give the control c10605-unit-member-general-pattern-unit-term (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the OVLCLEAN review's probe u1-unit-attr-specific-member-general-vs-ctor);
+# it has no catalogue entry.
+module = "C10605-UNIT-MEMBER-GENERAL-PATTERN-UNIT-TERM"
+argument = '''
+The text: sorts S, W and P, S below W (the subsort axiom; inj carries sortInjection{}() only). The constants
+e and a of S and w of W, carrying constructor{}() and functional{}(). The family:
+  - q at (W, S) and c at (S, S), both of result S, carrying constructor{}() and functional{}();
+  - c also carries unit{}(e());
+  - the overload axiom q(inj{S,W}(K0), K1) = c(K0, K1), with symbol-overload{}(q(), c()).
+check : S -> P and found of P carry constructor{}() and functional{}(), with check apart from found
+written. Every symbol has a written one-value sentence. One rewrite axiom r = check(q(X, Y)) => found, X of W
+and Y of S. The start is check(a()).
+The unit law. c : S, S -> S carries exactly one unit{}(e()), e of no argument and of result S. So by
+kk:t100-ctor-unit [ruling.kore] (2), a settled entry, the attribute states the law: c(e, Y) and c(Y, e)
+denote what Y denotes, for every Y of S. c is a unit cell, rule 5's pattern (a) of
+kk:t396-ctor-attribute-alone.
+The step, in every model. Each of the following holds:
+  - a is one element, and the law at Y = a makes c(e, a) that element;
+  - the overload axiom at K0 = e, K1 = a makes q(inj(e), a) c(e, a)'s element (inj(e) and q(inj(e), a) are
+    one element each by their written sentences);
+  - so check(a) is check(q(inj(e), a))'s element.
+r applies at the start, at X = inj(e) and Y = a (kk:t02-step-successors (1), (2)). It is the one rewrite
+axiom, so the start steps to found and is final in no model. found is final (kk:t06-final-configuration):
+by the written sentence it is apart from every check-term, so r's left side does not meet it. The end is
+{found}.
+The rulings this end does not need, and the one it agrees with.
+  - The end rests on no fact of kk:t407-overload-uncovered: only written sentences and the unit law are
+    used.
+  - It agrees with the ruling OVLCLEAN (2026-12-14): t407's overload-equal statements are withheld
+    at a member that is a law cell, unit included. If they were taken here, a, a constant of S outside the
+    family, would be apart from q's terms at arguments no overload more specific than q covers, and from
+    c's terms, the least member's, at every argument. But a is c(e, a)'s element by the law. So there would
+    be no model under the default.
+  - Every symbol's one value is written, so neither kk:t397-functional-attribute-alone nor
+    kk:t400-ctor-functional moves the end.
+The strict end.
+  - Under t407's distinct, and under kk:t197-overload-ctor's distinct, the members share no element at any
+    argument, but the written overload axiom makes q(inj(e), a) and c(e, a) one element. So there is no
+    model.
+  - Under overload-equal-covered-only and as-written the end is {found}.
+  - So the strict end is open on t197 and t407, and the default end is {found}.
+What kore.k answers, and what this control kills.
+  - kore.k answers unsupported:overload-uncovered, a ticket. The clean test the outside verdict asks (ovlOutsideFam,
+    ovlFamClean) fails at the law conjunct of ovlAllClean, since c is a unit cell (unitEquates).
+  - Mutation ovlfix3-mirror-member-only (rule [t407-overload-equal-outside-family] true) reads q apart from
+    a and answers the finals {check(a())}. That value is false in every model: killed by value.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = ['Lblfound{}()']
+defaults = { overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

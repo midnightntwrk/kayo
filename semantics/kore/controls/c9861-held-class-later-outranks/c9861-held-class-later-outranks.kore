@@ -1,0 +1,12 @@
+[]
+module MAIN
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}()]
+  symbol h{}() : S{} [functional{}()]
+  symbol g{}(S{}) : S{} [functional{}()]
+  symbol c{}(S{}, S{}) : S{} [functional{}()]
+  axiom{R} \equals{S{}, R}(c{}(X:S{}, a{}()), s{}(X:S{})) []
+  axiom{R} \equals{S{}, R}(c{}(X:S{}, a{}()), g{}(X:S{})) []
+  axiom{R} \equals{S{}, R}(g{}(h{}()), s{}(a{}())) []
+endmodule []

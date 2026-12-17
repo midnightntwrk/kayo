@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c12883-priority-on-implies-top-copy-left (lane
+# VALID2; blind round 3, decls+validate, B3DV-01 and B3DV-04, probe f11; the rulings PRIO-OFF-FORM,
+# NORMREAD-IDEM and the reading on B3DV-01). c12880-priority-on-implies-top-left's text with the left
+# side written \implies(\top, \or(go, go)): c12722's copy under an \implies. Kills MUTATIONS
+# priority-off-form-read-on-spine-only. Written by hand; no kore-k.toml: the gate reads this file.
+module = "M"
+argument = '''
+The text. c12880-priority-on-implies-top-left's (its end.toml states it), with the axiom of
+priority{}("40") written \rewrites(\implies{S}(\top{S}(), \or{S}(go, go)), c(3)). The start is go.
+The plain meaning. \implies(\top, X) denotes [X] and \or(go, go) denotes [go] (union is idempotent;
+kk:t745-propositional-connectives-quantifiers, NORMREAD-IDEM), so the axiom states, by its plain
+meaning, the rewrite of go to c(3).
+The number. The left side reads as go through two laws (canonImp, then the copy), and is written
+as neither, so by the ruling on B3DV-01 it is off t02's form (FORM-BEFORE-IDEM, amended), as
+c12722's \or(go, go) is: the \implies only hid the copy from a guard that walked a fixed spine. The
+axiom is a rewrite with no rank beside go => c(5) at 45, and the ruling PRIO-OFF-FORM answers the
+text with the ticket unsupported:priority-off-form, never a value. Taking the number gives {c(3)} (main
+b5b4961a's answer).
+'''
+
+[[end]]
+unsupported = "unsupported:priority-off-form"

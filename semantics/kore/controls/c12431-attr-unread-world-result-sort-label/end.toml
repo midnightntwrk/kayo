@@ -1,0 +1,30 @@
+# The end the native kore.k must give the control c12431-attr-unread-world-result-sort-label (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane ATTR2, the ATTR2 re-review's A2RR-01 and its probe wo-label); it has no
+# catalogue entry.
+module = "C12431-ATTR-UNREAD-WORLD-RESULT-SORT-LABEL"
+argument = '''
+The text is native/controls/c5905-krules2-t207-world-off-sort-none's, with its module renamed and the
+sort R carrying label{}("R"); every other sentence and the start go are the same.
+The attribute. label names a declaration and states no sentence (kk:t756-symbol-label-names; kore.k's
+nameAttrsOnly passes it as metadata), and an attribute whose head no entry gives a reading at a sort
+states nothing (the ruling ATTR-UNREAD of 2026-12-15). R carries no sort hook and no
+hasDomainValues{}(), and the text states c5905's theory. The end is c5905's, by its argument: g is
+IO.getc at (N) : R, and R holds none of #getc's values (no sort hook, no declared domain values, no
+sort below or above it, no constructor at it), so g(5) has no value, c(g(5)) denotes nothing, and under
+the decided applied-blocks go has no successor and is no final: the finals [] under the defaults, the
+strict end open on t03, t207 and t787, as at c5905. The countermodel to {c(g(5))} (the re-review's):
+N the integers, R = {r}, S = {go, c(r)}, g IO.getc's graph at (N) : R, which holds no pair.
+What this control kills. Mutation attr-form-world-result-sort-absence (worldResOff reads "no attribute"
+as the empty list): the label blocks the world-off reading, t787's rest applies, and the mutant answers
+{c(g(5))}, a final that is no element of the model above: false by value, and against c5905
+(same_theory reprint pair, determinacy). kore.k before the fix answered so (worldResOff passed only
+attrInert heads).
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t207-hook-result-sort", "kk:t787-io-world-results"]
+
+[default_end]
+finals = []
+defaults = { hook-at-declared-sort = "hook-carries", io-world-results = "rest", rule-blocks-with-undefined-result = "applied-blocks" }

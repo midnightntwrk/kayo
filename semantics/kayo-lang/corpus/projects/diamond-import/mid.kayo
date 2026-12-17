@@ -1,0 +1,2 @@
+import base::{quad_u64};
+fn quad_plus_one(x: U64) -> U64 { quad_u64(x) + 1 }

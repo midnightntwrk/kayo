@@ -1,0 +1,33 @@
+# The end the native kore.k must give the control c12908-cycle-function-constructor-no-generator
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane THEORY4; blind round 3, theory+match, its lead on the cycle
+# readers' constructor{}() tests); it has no catalogue entry.
+module = "M"
+argument = '''
+The text is native/controls/c2090-nonground-t710-occurs's (module renamed M) with one more constant g of
+T carrying function{}() and constructor{}(), and its one-value axiom; every other sentence and the start
+check(Y, s(Y)) are the same. T has no hook and no domain values; z and s carry constructor{}() alone.
+The attribute at g. By the ruling on the FNLHS review's F1 (2026-12-15), kk:t396-ctor-attribute-alone
+keys every clause on the productions without the function attribute, its no-junk generators ((14))
+included: a symbol carrying function{}() is no generator, whatever else it carries, and t396 states
+neither its one way nor its apartness. So under t396's decided constructors-unless-equated T's
+generators are z and s, and g's one value (its axiom) is some element of T.
+The end. Under kk:t710-ctor-terms-finite's decided generated, every element of T is the value of a
+finite term of z and s; with s one way and apart from z (t396 at z and s, neither a unit or law cell),
+no element y has y = s(y), so r1's left side check(X, X) holds no element of check(Y, s(Y)) at any Y,
+and r2 applies: the finals {other}, as at c2090. g's value is one of those terms and adds no element.
+Without the ruling g would be a generator, and T = {z, a, s(z), ..} with g = a and s(a) = a keeps every
+sentence, t396's facts at z and s and generated (a is g's value, a finite term): y = a solves
+y = s(y). So this end rests on the ruling; the strict end is open on t396 and t710, as at c2090.
+What this control tells. cycSortClean's test (rule [varfix-sort-clean-instance]) reads constructor{}()
+at a symbol of T without asking function{}() (blind round 3's lead); at g, no cell and no member, it
+keeps T clean, which is right under the ruling, since g is no generator. A reader that read g as a
+generator would have to leave T unclean.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone", "kk:t710-ctor-terms-finite"]
+
+[default_end]
+finals = ['Lblother{}()']
+defaults = { constructor-terms-finite = "generated", constructor-attribute-meaning = "constructors-unless-equated" }

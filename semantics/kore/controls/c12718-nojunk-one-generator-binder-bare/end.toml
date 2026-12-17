@@ -1,0 +1,25 @@
+# The end the native kore.k must give the control c12718-nojunk-one-generator-binder-bare (lane
+# THEORY3, review r18 theory3-review T3R-02, probe o4; the ruling FORM-BEFORE-IDEM, amended). Paired
+# with c12303-nojunk-one-generator-vacuous-binder in FLOW.toml (relation duplicate, same_kind). Kills
+# MUTATIONS normread-bare-generator-sentence-unwrapped. Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "P"
+argument = '''
+The text: c12303-nojunk-one-generator-vacuous-binder's text with one change: D's no-junk sentence is
+\exists{D}(X:T, c()) with no \or around it, in place of \or{D}(\exists{D}(X:T, c()), \bottom{D}()).
+\or{D}(P, \bottom{D}()) denotes [P] ∪ ∅ = [P] at every valuation
+(kk:t745-propositional-connectives-quantifiers (3)(a)), so the two texts state one theory, and
+c12303's argument applies word for word. D: the \exists denotes the union over every element of M_T
+of [c()] (t745 (2); tex:727-742); c() holds no variable and M_T is non-empty in every model
+(tex:705-707; kk:t192-sort-no-constructor (1)), so it denotes [c], and the axiom holds where that is
+all of D (tex:767-768): D = [c] in every model. c's and e's written one-value sentences make each one
+element of D, so [e] = [c]. The run: [t(e)] = [t(c)], one element, the axiom t(c) => u applies, its
+one successor is u (kk:t01-rule-applies, kk:t02-step-successors), and u is written apart from every
+t-term, so it is final (kk:t06-final-configuration). The end is {u} in every model; c12303's model
+(D = {0}, T = {t0, u0}, c = e = 0, t(0) = t0, u = u0) satisfies the text.
+Before THEORY3's review fix kore.k answered the ticket unsupported:eq-silent: the bare sentence was read as
+written, with no disjunction for the no-junk readers.
+'''
+
+[[end]]
+finals = ['Lblu{}()']

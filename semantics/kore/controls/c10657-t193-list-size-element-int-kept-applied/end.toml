@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10657-t193-list-size-element-int-kept-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# The HOOKSENT ruling's probe a1 (q4; <review-probe>), an Inside owed text
+# where main answered unsupported:hook-eq; a control since that ruling (2026-12-14, (a)): a kept or
+# unread hook sentence never blocks a hook's result.
+module = "C10657-T193-LIST-SIZE-ELEMENT-INT-KEPT-APPLIED"
+argument = '''
+The text. KItem and N hooked INT.Int, T hooked LIST.List (its element at KItem); unit, elem, concat
+and size by their LIST hooks at the library's signatures, each with function{}(), total{}() and
+functional{}() and its one-value axiom written; quot hooked INT.tdiv, applied nowhere; constructors go
+and c : N -> S with their one-value, no-confusion and no-junk axioms; the rewrite axiom
+go => c(size(elem(5))); and the one other sentence \equals(size(elem(X)), 1), X of KItem.
+The sentence. elem(X) is the list of the one item X and size its length (kk:t34-collection-values
+[ruling.kore] (2)-(3)), so the sentence is true at every integer X and adds nothing to the hooks
+(kk:t193-hook-eq-user). kore.k reads it at a few integers only (rule t340-hook-eq-witness-not-proof),
+finds it true there and keeps it. Whatever kore.k makes of it, the end below rests on the other
+sentences alone, and a sentence only removes models (Mod(T) within Mod(T \ S)).
+The run. go steps to c(size(elem(5))) (kk:t02-step-successors), which is c(1) by t34; it meets no
+left side (go and c apart), so it is final (kk:t06-final-configuration). A model exists: the standard
+integers and lists.
+What it kills. A reader that stops a hook's value where a sentence it keeps applies the symbol
+answers unsupported:hook-eq at this Inside owed text, as main did before HOOKSENT (mutation
+hook-sentence-blocks-collection).
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

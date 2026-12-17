@@ -1,0 +1,60 @@
+# The end the native kore.k must give the control c11600-split-order-lesser-number-first (lane
+# SPLITORD, review r17 blind1-step finding R17S-01, a K-DET of sentence order; its probe q2-prio,
+# copied whole): two rewrite axioms at one undecided state, of priorities 10 and 20, written in
+# ascending order. Its twin c11601-split-order-lesser-number-last writes the same two axioms in the
+# other order and nothing else; a text's theory is its set of sentences and priority an attribute,
+# never a position (2026-12-14, "sentence order is a same-theory relation"), so the two state one
+# theory and owe one end (FLOW.toml pairs them, same_kind). The pair kills MUTATIONS
+# split-rule-first-written. Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S has the symbols go, e, c, h, d(F) and r(F, F), each declared with constructor{}(),
+functional{}() and injective{}() and each with its written one-value axiom \exists Val. Val = c(..);
+each pair of them is written apart (\not(\and(..)) axioms), d and r are written one way
+(\implies(\and(d(X), d(Y)), d(\and(X, Y))) and r's like it), and S's no-junk sentence is written. F
+has the constants k, m and n, declared with no attribute, each with its written one-value axiom and
+no other sentence. The rewrite axioms: go => d(k) (no priority mark: 50), d(m) => e at priority
+{}("10"), and d(n) => c at priority {}("20"), written in that order. The start is go.
+Counts. Every symbol of the text has its one-value sentence written, so each ground term is exactly
+one element in every model, under either reading of kk:t400-ctor-functional ([ruling.kore] (1): a
+written one-value sentence holds in every model and no reading deletes it). So the strict end is
+the end below; no decided default bears on it.
+The run (kk:t02-step-successors, kk:t01-rule-applies, kk:t04-rule-priority-owise: the numbers 50, 10
+and 20 read from the attributes; of the rules that apply at an element, those of the least number
+give its successors).
+  - go: only go => d(k) has a left side meeting go (go is written apart from d-terms), so go steps to
+    d(k), one element.
+  - d(k): go => d(k) does not apply (go is apart from d(k)). Whether d(k) is d(m)'s element and
+    whether it is d(n)'s rest on whether k and m, and k and n, are one element of F, which no sentence
+    states, and each holds in some model and fails in another (F's three constants may denote any
+    elements). Each is a predicate: Pm = \ceil(\and(d(k), d(m))) and Pn = \ceil(\and(d(k), d(n)))
+    hold or fail in each model, d(k) being one element (kk:t423-unstated-fact-conditional-end (5),
+    (6)(ii)). Where Pm holds, d(m) => e applies at number 10, the least, and d(n) => c does not give a
+    successor whatever Pn is: d(k) steps to e. Where Pm fails and Pn holds, d(n) => c alone applies:
+    c. Where both fail, no rule applies and d(k) is final (kk:t06-final-configuration).
+  - e and c: no left side meets them (go and d-terms are written apart from both): final.
+The end, one conditioned list in every model (../SCHEMA.md 2.3, CONDNF): e under Pm; c under \not Pm
+and Pn; d(k) cut by d(m) and d(n) (W1, \and(d(k), \not d(m), \not d(n)), denoting d(k)'s element
+exactly where it is in neither). In each model exactly one of the three conditions holds and its
+final is the model's one final; the list is the same in every model while which final a model
+reaches varies, which (5) allows.
+The spelling (the nesting). The run may split on Pm first or on Pn first; each split is exhaustive in
+every model, so both orders give lists equal in every model ([split-rule-order-free]'s argument,
+kore-step.k section 5b). Split on Pn first, both branches keep Pm open and split on it again, and the
+list is four finals: e under Pm and Pn, e under Pm and \not Pn, c under \not Pm and Pn, and the cut
+d(k); the two e-finals together denote e exactly where Pm holds, so that list denotes this one's
+finals in every model. The list below is the least-number-first nesting, the canonical spelling
+kore.k writes in either sentence order ([split-rule-order-free]: the least priority number first,
+the rule a model tries first; under its W2 predicate the greater numbers no longer bear). Before
+that rule the nesting followed the axioms' written order: this text answered the list below and its
+twin c11601 the four-final list (r17 blind1-step R17S-01, 633,655 polls against 810,427).
+The text has models: F with three elements, k, m and n each one of them, S the free term algebra
+over go, e, c, h, d and r, the rewrite relation as above.
+'''
+
+[[end]]
+finals = [
+  '\and{SortS{}}(Lble{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm{}()))))',
+  '\and{SortS{}}(Lblc{}(), \not{SortS{}}(\ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lblm{}())))), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lbld{}(Lblk{}()), Lbld{}(Lbln{}()))))',
+  '\and{SortS{}}(Lbld{}(Lblk{}()), \not{SortS{}}(Lbld{}(Lblm{}())), \not{SortS{}}(Lbld{}(Lbln{}())))',
+]

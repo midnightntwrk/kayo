@@ -1,0 +1,83 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/midnightntwrk/kayo"
+
+[workspace.dependencies]
+kayo-kore = { path = "crates/kayo-kore" }
+kayo-hooks = { path = "crates/kayo-hooks" }
+kayo-bundle = { path = "crates/kayo-bundle" }
+kayo-k-prelude = { path = "crates/kayo-k-prelude" }
+kayo-frontend = { path = "crates/kayo-frontend" }
+kayo-symbolic = { path = "crates/kayo-symbolic" }
+kayo-dsl = { path = "crates/kayo-dsl" }
+kayo-check = { path = "crates/kayo-check" }
+kayo-kore-corpus = { path = "crates/kayo-kore-corpus" }
+
+blake3 = "1.8"
+clap = { version = "4.5", features = ["derive"] }
+num-bigint = "0.4.8"
+num-traits = "0.2.19"
+postcard = { version = "1.2", features = ["use-std"] }
+rayon = "1.12"
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "alloc", "syntax", "hybrid", "unicode-perl", "unicode-case", "unicode-gencat"] }
+rustc-hash = "2.1.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
+smallvec = { version = "1.15.2", features = ["serde"] }
+tempfile = "3"
+thiserror = "2.0"
+toml = "0.8"
+wasmi = { version = "1.0.9", default-features = false }
+wasm-encoder = "0.263.0"
+wasmparser = "0.263.0"
+wasmtime = { version = "51.0.0", default-features = false }
+wast = "263.0.0"
+wit-component = "0.263.0"
+wit-parser = "0.263.0"
+zstd = "0.14"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+collapsible_if = "warn"
+format_push_string = "warn"
+large_enum_variant = "warn"
+large_stack_frames = "warn"
+needless_collect = "warn"
+result_large_err = "warn"
+significant_drop_tightening = "warn"
+unwrap_used = "warn"
+dbg_macro = "deny"
+ptr_arg = "deny"
+todo = "deny"
+unimplemented = "deny"
+assert_is_empty = "allow"
+module_name_repetitions = "allow"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"

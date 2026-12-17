@@ -1,0 +1,38 @@
+# The end the native kore.k must give the control c10750-top-axiom-beside-split (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane KILLERS UNBLOCK): an inside text whose step splits on a fact the theory leaves
+# open, beside one axiom \top{N}() written at the sort of that fact.
+module = "C10750-TOP-AXIOM-BESIDE-SPLIT"
+argument = '''
+The text: a sort S whose constructors are c over N and done, with their one-value, injectivity,
+apartness and no-junk sentences; N with INT.Int's sort hook; constants x and z of N, which carry no
+attribute, each stated to denote one integer; the axiom \top{N}(), which carries no attribute; and the
+rewrite axiom c(z) => done. The start is c(x).
+The \top axiom. \top{N}() denotes the whole carrier of N at every valuation of every model
+(introduction-to-matching-logic.tex:679-681), so every structure satisfies the sentence: the theory with
+it has exactly the models of the theory without it. It decides no fact of x, z, c or done, and it bears
+on no step.
+The facts. x and z are one integer each (the written one-value sentences; kk:t400-ctor-functional's
+decided default one-value reads them so as well). No sentence names x against z, so the theory decides
+neither x = z nor x != z: the model x = 0, z = 0 and the model x = 0, z = 1 satisfy every sentence. c is
+injective (written), so c(x) meets c(z) exactly where x is z.
+The step at c(x). The one rewrite axiom's left side is c(z), ground. Where c(x) meets c(z), c(x) and
+c(z) are one element and the axiom steps it to done (kk:t02-step-successors [ruling.kore] (1) and (2));
+done is apart from every c-term (written), so no left side meets it and it is final
+(kk:t06-final-configuration). Where c(x) does not meet c(z), no axiom applies and c(x) is final. The
+theory leaves which case holds open, so the end is kk:t423-unstated-fact-conditional-end (5)'s
+conditioned list, (6)(ii)'s kind: c(x) cut by c(z) (W1 of ../SCHEMA.md 2.3), and done under the
+predicate that c(x) meets c(z) (W2). In every model the two conditions are complementary and the
+union of the finals is the finals there: {c(x)} where x is not z, {done} where it is. No open point
+bears: every fact used is a written sentence or a decided default.
+What this control kills. c446-top-axiom-unread (MUTATIONS.toml) counts \top{R}() among the sentences
+no reader takes; written at N, it then meets the split's sorts, and the split gate (rule
+[t423-condnf-unread]) keeps the missing fact's ticket where the text has this end. The control is
+Inside (kayo kore boundary), so owed: a ticket here is less decided than the argued end.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lblc{}(Lblx{}()), \not{SortS{}}(Lblc{}(Lblz{}())))''',
+  '''\and{SortS{}}(Lbldone{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblc{}(Lblx{}()), Lblc{}(Lblz{}()))))''',
+]

@@ -1,0 +1,17 @@
+// 39 (Refusal): A stateful machine (`states { ... }`) must reject any rule omitting its `: From -> To` transition.
+machine BadStateful {
+    tapes { x: U64 }
+
+    states {
+        Running,
+        Halted,
+    }
+
+    rule forgot_state {
+        x: 0 => 1,
+    }
+}
+
+test refuse_missing_state_transition {
+    BadStateful::run({ x: 0 })
+}

@@ -1,0 +1,41 @@
+# The end the native kore.k must give the control c11201-rat-add-foreign-nonlinear-meet (README.md,
+# "Controls"). Written by hand; it has no catalogue entry. Lane UNNAMED (owed-miss ledger (24)): probe r9 of
+# lane FOREIGNHOOK, promoted, its end re-derived in W1/W2's spelling (the ruling, option A).
+module = "C11201-RAT-ADD-FOREIGN-NONLINEAR-MEET"
+argument = '''
+The text: a sort Rat with no sort hook, no sort below it, and not a sort K's text names by its KORE
+name; constructors a and b of Rat, written one-valued and apart; g of (Rat, Rat) into S and d of S,
+written one-valued, g injective (its written injectivity sentence) and apart from d; add at
+(Rat, Rat) : Rat declared with hook{}("RAT.add"), function{}(), functional{}() and total{}(), with
+its one-value sentence written and no comm{}(). One rewrite axiom, g(X, X) => d, with no requires,
+its right side holding no variable. The start is g(add(a, b), add(b, a)).
+What add(a, b) and add(b, a) denote. RAT.add's library graph takes rationals (rat.md:142-155), and
+Rat is not the library's Rat, so by the ruling at KILLERS AB5 (Q21, Q26) the graph states nothing at
+these foreign elements, its commutativity law included. The written one-value sentence makes each
+application exactly one element of Rat, which no sentence names (control c10943). No sentence relates
+the two: M1 makes both a, M2 makes add(a, b) = a and add(b, a) = b; each keeps every sentence.
+The run. The start T is one element (g's and add's one-value sentences). L = \exists X. g(X, X), X at
+Rat and the binder at S (../SCHEMA.md 2.3, W1, "A left side with variables", CONDEND2), denotes the
+union of the left side's instances; T is within it or shares no element with it, and
+\ceil{S, S}(\and{S}(T, L)) (W2's predicate, operands in A4's order) holds exactly where the rule
+applies to T (kk:t01-rule-applies, kk:t02-step-successors). That reads no one-way fact of g.
+  - Where it holds: the successor is d whichever valuation applies (d holds no variable); d is
+    apart from every g-term, so d is final (kk:t06-final-configuration).
+  - Where it does not: no rule applies, and T is final, cut by L (W1).
+Complementary conditions, so one list in every model: in M1 the first holds (finals {d}), in M2 the
+second (g one to one, a apart from b; finals {T}). The end is t423's conditioned list
+(kk:t423-unstated-fact-conditional-end (5), (6)(ii); the ruling at FOREIGNHOOK); every element is
+defined, so kk:t03-applied-rule-blocks does not bear. The bound variable is written VarAlpha0
+(CONDALPHA), compared up to renaming.
+What this control tells. kore.k answered unsupported:unstated-fact: section 5b's hook gate
+([t423-condnf-read]) supplied add's facts as if RAT.add's equations could state them at Rat. Since
+lane UNNAMED the gate leaves out a symbol whose hook states nothing at any of its applications
+(hookSilentSym). The text is Inside (kayo kore boundary). Its hookless twin (add with no hook
+attribute) answered this list on main already.
+'''
+
+[[end]]
+finals = [
+  '''\and{SortS{}}(Lbld{}(), \ceil{SortS{}, SortS{}}(\and{SortS{}}(Lblg{}(Lbladd{}(Lbla{}(), Lblb{}()), Lbladd{}(Lblb{}(), Lbla{}())), \exists{SortS{}}(VarAlpha0:SortRat{}, Lblg{}(VarAlpha0:SortRat{}, VarAlpha0:SortRat{})))))''',
+  '''\and{SortS{}}(Lblg{}(Lbladd{}(Lbla{}(), Lblb{}()), Lbladd{}(Lblb{}(), Lbla{}())), \not{SortS{}}(\exists{SortS{}}(VarAlpha0:SortRat{}, Lblg{}(VarAlpha0:SortRat{}, VarAlpha0:SortRat{}))))''',
+]

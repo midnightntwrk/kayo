@@ -1,0 +1,649 @@
+#![forbid(unsafe_code)]
+//! Git-tracked, content-hashed human sign-off ledger (`REVIEW.toml`) and pure-Rust inline diffing.
+//!
+//! Each corpus entry is signed off by its exact BLAKE3 content hash plus the commit SHA at which
+//! it was reviewed:
+//! - Unchanged files stay `Approved` across rebases, merges, and unrelated edits.
+//! - Editing a single case automatically transitions *only* that case to `Changed` (with an inline
+//!   unified diff against its own `approved_at_commit`).
+//! - Waivers carry a mandatory reason + content hash so editing a waived case immediately surfaces
+//!   it as a `StaleWaiver` soundness/review gap.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::lang::LangError;
+
+/// Current `REVIEW.toml` schema version.
+pub const REVIEW_SCHEMA_VERSION: u32 = 1;
+
+/// Recorded decision for a single corpus entry in `REVIEW.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewDecision {
+    /// Human explicitly signed off on this exact content hash.
+    Approved,
+    /// Human explicitly waived a gap/exception on this exact content hash with a reason.
+    Waived,
+}
+
+/// Single persisted entry inside `REVIEW.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewEntry {
+    /// Full lowercase hex BLAKE3 hash of the case file bytes when signed off.
+    pub blake3: String,
+    /// Recorded review decision (`approved` or `waived`).
+    pub status: ReviewDecision,
+    /// Short git commit SHA at which this entry was signed off (used for per-case inline diffs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Reviewer name/identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// Mandatory explanation when `status == Waived`, or optional note when `Approved`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Persisted `REVIEW.toml` file sitting alongside a `FLOW.toml` manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewLedger {
+    /// Schema version (currently `1`).
+    #[serde(default = "default_schema")]
+    pub schema: u32,
+    /// Map of corpus case ID -> recorded sign-off entry.
+    #[serde(default)]
+    pub cases: BTreeMap<String, ReviewEntry>,
+}
+
+const fn default_schema() -> u32 {
+    REVIEW_SCHEMA_VERSION
+}
+
+impl Default for ReviewLedger {
+    fn default() -> Self {
+        Self {
+            schema: REVIEW_SCHEMA_VERSION,
+            cases: BTreeMap::new(),
+        }
+    }
+}
+
+/// Live review status of a corpus case after comparing its current BLAKE3 against `REVIEW.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaseReviewStatus {
+    /// Exact BLAKE3 match with an `Approved` entry in `REVIEW.toml`.
+    Approved,
+    /// Exact BLAKE3 match with a `Waived` entry in `REVIEW.toml`.
+    Waived,
+    /// Previously `Approved`, but the file's BLAKE3 hash changed since sign-off.
+    Changed,
+    /// Previously `Waived`, but the file's BLAKE3 hash changed (waiver is stale!).
+    StaleWaiver,
+    /// Never recorded in `REVIEW.toml`.
+    New,
+}
+
+/// Live review reconciliation detail for a single corpus entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseReviewInfo {
+    /// Current full BLAKE3 hex hash of the case bytes.
+    pub blake3: String,
+    /// Short 12-char hash prefix for display.
+    pub short_hash: String,
+    /// Reconciled review state.
+    pub status: CaseReviewStatus,
+    /// Last signed-off commit SHA, if previously recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_commit: Option<String>,
+    /// Reviewer name, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// Waiver/approval note, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Lines added vs `approved_commit` (or full file line count when `New`).
+    pub added_lines: usize,
+    /// Lines removed vs `approved_commit`.
+    pub removed_lines: usize,
+    /// Unified diff text against `approved_commit`, when `Changed` or `StaleWaiver`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+/// Compute lowercase hex BLAKE3 digest of raw content.
+#[must_use]
+pub fn blake3_hex(content: &str) -> String {
+    blake3::hash(content.as_bytes()).to_hex().to_string()
+}
+
+/// Return the default `REVIEW.toml` path sibling to a `FLOW.toml` (or single spec file).
+#[must_use]
+pub fn review_ledger_path(manifest_path: &Path) -> PathBuf {
+    manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("REVIEW.toml")
+}
+
+fn io_err(context: impl Into<String>, detail: impl Into<String>) -> LangError {
+    LangError::Io {
+        context: context.into(),
+        detail: detail.into(),
+    }
+}
+
+/// Load `REVIEW.toml` if present, or return an empty default ledger.
+///
+/// # Errors
+/// Returns [`LangError::Io`] if reading or parsing an existing `REVIEW.toml` fails.
+pub fn load_review_ledger(path: &Path) -> Result<ReviewLedger, LangError> {
+    if !path.exists() {
+        return Ok(ReviewLedger::default());
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| io_err(format!("read {}", path.display()), e.to_string()))?;
+    toml::from_str::<ReviewLedger>(&text)
+        .map_err(|e| io_err(format!("parse {}", path.display()), e.to_string()))
+}
+
+/// Persist `REVIEW.toml` in deterministic TOML order.
+///
+/// # Errors
+/// Returns [`LangError::Io`] if serialization or writing fails.
+pub fn save_review_ledger(path: &Path, ledger: &ReviewLedger) -> Result<(), LangError> {
+    let header = "# Kayo content-hashed corpus sign-off ledger (`kayo review` / `kayo hillclimb`).\n\
+                  # Unchanged entries stay approved across rebases; editing a file invalidates only that entry.\n\n";
+    let body = toml::to_string_pretty(ledger)
+        .map_err(|e| io_err(format!("serialize {}", path.display()), e.to_string()))?;
+    std::fs::write(path, format!("{header}{body}"))
+        .map_err(|e| io_err(format!("write {}", path.display()), e.to_string()))
+}
+
+/// Reconcile a single corpus case against the loaded [`ReviewLedger`].
+#[must_use]
+pub fn reconcile_case(
+    id: &str,
+    abs_path: &Path,
+    content: &str,
+    ledger: &ReviewLedger,
+    repo_root: Option<&Path>,
+) -> CaseReviewInfo {
+    let hash = blake3_hex(content);
+    let short_hash = hash.chars().take(12).collect();
+    let Some(entry) = ledger.cases.get(id) else {
+        return CaseReviewInfo {
+            blake3: hash,
+            short_hash,
+            status: CaseReviewStatus::New,
+            approved_commit: None,
+            reviewer: None,
+            reason: None,
+            added_lines: content.lines().count(),
+            removed_lines: 0,
+            diff: None,
+        };
+    };
+
+    if entry.blake3 == hash {
+        let status = match entry.status {
+            ReviewDecision::Approved => CaseReviewStatus::Approved,
+            ReviewDecision::Waived => CaseReviewStatus::Waived,
+        };
+        return CaseReviewInfo {
+            blake3: hash,
+            short_hash,
+            status,
+            approved_commit: entry.commit.clone(),
+            reviewer: entry.reviewer.clone(),
+            reason: entry.reason.clone(),
+            added_lines: 0,
+            removed_lines: 0,
+            diff: None,
+        };
+    }
+
+    // Content hash drifted since last sign-off: compute inline unified diff against `entry.commit`
+    let status = match entry.status {
+        ReviewDecision::Approved => CaseReviewStatus::Changed,
+        ReviewDecision::Waived => CaseReviewStatus::StaleWaiver,
+    };
+    let old_text = entry
+        .commit
+        .as_deref()
+        .and_then(|rev| git_show_at_rev(rev, abs_path, repo_root));
+    let (added_lines, removed_lines, diff) = if let Some(old) = old_text {
+        let old_lbl = format!(
+            "{}:{}",
+            entry.commit.as_deref().unwrap_or("prev"),
+            display_rel(abs_path, repo_root)
+        );
+        let new_lbl = format!("worktree:{}", display_rel(abs_path, repo_root));
+        let (a, r, d) = unified_diff(&old, content, &old_lbl, &new_lbl, 2);
+        (a, r, Some(d))
+    } else {
+        (content.lines().count(), 0, None)
+    };
+
+    CaseReviewInfo {
+        blake3: hash,
+        short_hash,
+        status,
+        approved_commit: entry.commit.clone(),
+        reviewer: entry.reviewer.clone(),
+        reason: entry.reason.clone(),
+        added_lines,
+        removed_lines,
+        diff,
+    }
+}
+
+/// Sign off one or more case IDs at their current BLAKE3 hashes.
+pub fn approve_entries(
+    ledger: &mut ReviewLedger,
+    cases: &[(String, PathBuf, String)],
+    selected_ids: Option<&[String]>,
+    commit: Option<&str>,
+    reviewer: Option<&str>,
+    note: Option<&str>,
+) -> usize {
+    let mut updated = 0usize;
+    for (id, _, content) in cases {
+        if let Some(ids) = selected_ids
+            && !ids.iter().any(|wanted| wanted == id)
+        {
+            continue;
+        }
+        ledger.cases.insert(
+            id.clone(),
+            ReviewEntry {
+                blake3: blake3_hex(content),
+                status: ReviewDecision::Approved,
+                commit: commit.map(str::to_owned),
+                reviewer: reviewer.map(str::to_owned),
+                reason: note.map(str::to_owned),
+            },
+        );
+        updated += 1;
+    }
+    updated
+}
+
+/// Bootstrap `REVIEW.toml` from a historical git commit: every case that existed at `rev` is
+/// recorded with its BLAKE3 hash **at `rev`** and `commit = rev`. Unchanged files immediately
+/// reconcile as `Approved`, files modified since `rev` reconcile as `Changed` (with exact inline
+/// diffs vs `rev`), and files added after `rev` reconcile as `New`.
+pub fn approve_from_commit(
+    ledger: &mut ReviewLedger,
+    cases: &[(String, PathBuf, String)],
+    rev: &str,
+    reviewer: Option<&str>,
+    repo_root: Option<&Path>,
+) -> usize {
+    let resolved_rev = git_rev_short(rev, repo_root).unwrap_or_else(|| rev.to_owned());
+    let mut seeded = 0usize;
+    for (id, abs_path, _) in cases {
+        if let Some(old_src) = git_show_at_rev(&resolved_rev, abs_path, repo_root) {
+            ledger.cases.insert(
+                id.clone(),
+                ReviewEntry {
+                    blake3: blake3_hex(&old_src),
+                    status: ReviewDecision::Approved,
+                    commit: Some(resolved_rev.clone()),
+                    reviewer: reviewer.map(str::to_owned),
+                    reason: None,
+                },
+            );
+            seeded += 1;
+        }
+    }
+    seeded
+}
+
+/// Record an explicit content-hashed waiver for a single case ID.
+///
+/// # Errors
+/// Returns [`LangError::Io`] if `id` is not found in `cases` or `reason` is empty.
+pub fn waive_entry(
+    ledger: &mut ReviewLedger,
+    cases: &[(String, PathBuf, String)],
+    id: &str,
+    reason: &str,
+    commit: Option<&str>,
+    reviewer: Option<&str>,
+) -> Result<(), LangError> {
+    if reason.trim().is_empty() {
+        return Err(io_err(
+            "waive_entry",
+            "waiver requires a non-empty `--reason` explanation",
+        ));
+    }
+    let Some((_, _, content)) = cases.iter().find(|(cid, _, _)| cid == id) else {
+        return Err(io_err("waive_entry", format!("unknown corpus case `{id}`")));
+    };
+    ledger.cases.insert(
+        id.to_owned(),
+        ReviewEntry {
+            blake3: blake3_hex(content),
+            status: ReviewDecision::Waived,
+            commit: commit.map(str::to_owned),
+            reviewer: reviewer.map(str::to_owned),
+            reason: Some(reason.trim().to_owned()),
+        },
+    );
+    Ok(())
+}
+
+/// Remove sign-off / waiver entries for one or more case IDs.
+pub fn revoke_entries(ledger: &mut ReviewLedger, ids: &[String]) -> usize {
+    let mut removed = 0usize;
+    for id in ids {
+        if ledger.cases.remove(id).is_some() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn display_rel(path: &Path, repo_root: Option<&Path>) -> String {
+    if let Some(root) = repo_root
+        && let Ok(rel) = path.strip_prefix(root)
+    {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Locate the enclosing git repository root for `start`, if any.
+#[must_use]
+pub fn find_git_root(start: &Path) -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = if start.is_dir() {
+            start
+        } else {
+            start.parent().unwrap_or_else(|| Path::new("."))
+        };
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(dir)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8(out.stdout).ok()?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = start;
+        None
+    }
+}
+
+/// Resolve a git revision (e.g. `"HEAD"` or `"1f507f0a"`) to its short commit SHA.
+#[must_use]
+pub fn git_rev_short(rev: &str, repo_root: Option<&Path>) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["rev-parse", "--short", rev]);
+        if let Some(root) = repo_root {
+            cmd.current_dir(root);
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8(out.stdout).ok()?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (rev, repo_root);
+        None
+    }
+}
+
+/// Read the current git `user.name` if configured.
+#[must_use]
+pub fn git_user_name(repo_root: Option<&Path>) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["config", "user.name"]);
+        if let Some(root) = repo_root {
+            cmd.current_dir(root);
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8(out.stdout).ok()?;
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = repo_root;
+        None
+    }
+}
+
+/// Read the historical contents of `abs_path` at git revision `rev`, if it existed.
+#[must_use]
+pub fn git_show_at_rev(rev: &str, abs_path: &Path, repo_root: Option<&Path>) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let root = repo_root?;
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_file = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let rel = canon_file.strip_prefix(&canon_root).ok()?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let spec = format!("{rev}:{rel_str}");
+        let out = std::process::Command::new("git")
+            .args(["show", &spec])
+            .current_dir(&canon_root)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (rev, abs_path, repo_root);
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Ctx(usize, usize),
+    Del(usize),
+    Add(usize),
+}
+
+/// Pure-Rust unified diff generator (LCS on line slices with `context` lines around hunks).
+/// Returns `(added_lines, removed_lines, unified_diff_text)`.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "self-contained LCS unified diff implementation"
+)]
+pub fn unified_diff(
+    old_text: &str,
+    new_text: &str,
+    old_label: &str,
+    new_label: &str,
+    context: usize,
+) -> (usize, usize, String) {
+    let a: Vec<&str> = old_text.lines().collect();
+    let b: Vec<&str> = new_text.lines().collect();
+    let n = a.len();
+    let m = b.len();
+
+    // Trim shared prefix/suffix so LCS table stays tiny even for large specs
+    let mut prefix = 0usize;
+    while prefix < n && prefix < m && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (n - prefix)
+        && suffix < (m - prefix)
+        && a[n - 1 - suffix] == b[m - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_a = &a[prefix..n - suffix];
+    let mid_b = &b[prefix..m - suffix];
+    let ma = mid_a.len();
+    let mb = mid_b.len();
+
+    let mut ops = Vec::with_capacity(n + m);
+    for i in 0..prefix {
+        ops.push(DiffOp::Ctx(i, i));
+    }
+
+    // Fall back to whole-middle replace if middle exceeds ~4000x4000 to keep memory bounded
+    if ma.saturating_mul(mb) > 4_000_000 {
+        for i in 0..ma {
+            ops.push(DiffOp::Del(prefix + i));
+        }
+        for j in 0..mb {
+            ops.push(DiffOp::Add(prefix + j));
+        }
+    } else {
+        let cols = mb + 1;
+        let mut dp = vec![0u32; (ma + 1) * cols];
+        for i in (0..ma).rev() {
+            for j in (0..mb).rev() {
+                dp[i * cols + j] = if mid_a[i] == mid_b[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < ma && j < mb {
+            if mid_a[i] == mid_b[j] {
+                ops.push(DiffOp::Ctx(prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                ops.push(DiffOp::Del(prefix + i));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Add(prefix + j));
+                j += 1;
+            }
+        }
+        while i < ma {
+            ops.push(DiffOp::Del(prefix + i));
+            i += 1;
+        }
+        while j < mb {
+            ops.push(DiffOp::Add(prefix + j));
+            j += 1;
+        }
+    }
+
+    for k in 0..suffix {
+        ops.push(DiffOp::Ctx(n - suffix + k, m - suffix + k));
+    }
+
+    let added = ops.iter().filter(|o| matches!(o, DiffOp::Add(_))).count();
+    let removed = ops.iter().filter(|o| matches!(o, DiffOp::Del(_))).count();
+
+    if added == 0 && removed == 0 {
+        return (0, 0, String::new());
+    }
+
+    // Group non-Ctx runs into hunks with `context` surrounding lines
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        if !matches!(op, DiffOp::Ctx(_, _)) {
+            let start = idx.saturating_sub(context);
+            let end = (idx + context + 1).min(ops.len());
+            if let Some(last) = ranges.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                ranges.push((start, end));
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(out, "--- {old_label}\n+++ {new_label}");
+    for (start, end) in ranges {
+        let slice = &ops[start..end];
+        let old_start = slice
+            .iter()
+            .find_map(|o| match *o {
+                DiffOp::Ctx(i, _) | DiffOp::Del(i) => Some(i + 1),
+                DiffOp::Add(_) => None,
+            })
+            .unwrap_or(1);
+        let new_start = slice
+            .iter()
+            .find_map(|o| match *o {
+                DiffOp::Ctx(_, j) | DiffOp::Add(j) => Some(j + 1),
+                DiffOp::Del(_) => None,
+            })
+            .unwrap_or(1);
+        let old_count = slice
+            .iter()
+            .filter(|o| matches!(o, DiffOp::Ctx(_, _) | DiffOp::Del(_)))
+            .count();
+        let new_count = slice
+            .iter()
+            .filter(|o| matches!(o, DiffOp::Ctx(_, _) | DiffOp::Add(_)))
+            .count();
+        let _ = writeln!(out, "@@ -{old_start},{old_count} +{new_start},{new_count} @@");
+        for op in slice {
+            match *op {
+                DiffOp::Ctx(i, _) => {
+                    out.push(' ');
+                    out.push_str(a[i]);
+                    out.push('\n');
+                }
+                DiffOp::Del(i) => {
+                    out.push('-');
+                    out.push_str(a[i]);
+                    out.push('\n');
+                }
+                DiffOp::Add(j) => {
+                    out.push('+');
+                    out.push_str(b[j]);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    (added, removed, out)
+}

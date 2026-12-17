@@ -1,0 +1,55 @@
+# The end the native kore.k must give the control c1780-rangebuf-t790-kywd-renamed (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside
+# it from this file. It kills t790-by-kywd-taken-range and t790-rest-taken-range (MUTATIONS.toml).
+module = "C1780-RANGEBUF-T790-KYWD-RENAMED"
+argument = '''
+The text: c1400-rangebuf-rangemap-in-keys-or-default's, byte for byte but for its module name and one
+mark: the range constructor's id is LblRangeMap'Coln'Range, the id kompile writes for K's
+RangeMap:Range, and its symbol'Kywd' holds "RangeMap:Interval", which names no production of RANGEMAP.
+The start and the program are c1400's: r(ink(0, runit), lod(runit, 3, 9), ink(4, M2), ...), M2 the
+concatenation of [0, 2) r|-> 1 and [5, 7) r|-> 2, each range written with that constructor.
+The range constructor. Its two marks part: the id names RangeMap:Range and symbol'Kywd' names none.
+That is kk:t790-hook-constant-recognition's point (5) at RANGEMAP (t790 (9)), unsettled, its readings
+by-kywd (the symbol is none of Range's constructors: an element foreign to Range,
+kk:t761-library-constructor-sorts's point, no range of the map), by-id (the symbol is RangeMap:Range)
+and rest (a range written with it has no stated value).
+The strict end. The text does not choose, and the readings give different ends: the end is open on
+kk:t790-hook-constant-recognition.
+The end under the registry's decided default by-id (kk:t790-hook-constant-recognition [default];
+parameter hook-constant-recognition). The symbol is RangeMap:Range, so every range is read as at c1400,
+and every value is c1400's (kk:t735-rangemap-unit-in-keys-or-default, points 2, 4, 5, 6; c1400's
+argument): false and 9 at the unit; false, true, true, false; 1, 1, 2, 2, and 9 at -1, 2 and 7. The end
+is c1400's one final.
+What this control tells. t790-by-kywd-taken-range reads the symbol as no constructor of Range: the
+text's own constructor at Range, so each range written with it is an element no production of K's
+text builds, which is unstated (kk:t761-library-constructor-sorts (5)). K's text states r|->'s value
+only at ranges [ a , b ) (kk:t565-rangemap-lookup-update; kk:t405-hook-attribute A), so elem's value
+there is unstated, and elem, declared function{}() alone with no one-value fact written and no
+total{}(), has no existence basis: whether it has a value is kk:t468-rand-uuid-results's point
+(kk:t405-hook-attribute (14)), decided rest. The hooks are strict, so each application that reads
+M2 has a value only where elem has; it is held, a residual of unknown definedness, and the mutant's
+final differs from this one by value at ink(4, M2) (lane COLLRESID3; before it,
+unsupported:range-arg). t790-rest-taken-range reads the parted constructor as rest's statement does
+(t790 (9) names elementRng among the hooks that read Range's [ _ , _ )): the hooks' applications at a
+range written with it have no stated value, so each application that reads such a range is held, a
+residual of unknown definedness, and its final differs from this one by value at ink(4, M2) (lanes
+COLLRESID2, COLLRESID3; before them, unsupported:range-marks). Neither is the final.
+The strict end under DEEPREVIEW Q23 (a) (2026-12-11; lane STRICTSWEEP2; ../SCHEMA.md 2.3, "Which list
+an assignment gives"), superseding the open set above. No rule applies, so in every model the finals are
+exactly the states the start denotes, and a final that holds an application carries its definedness
+pointwise (the EXISTLOSS correction; native/controls/c1414-range5-t469-choice-empty). So the
+start with every argument that reads a range (3 to 13; 1 and 2 read only the unit map) held as written denotes the end in every model under every reading of kk:t790-hook-constant-recognition, its
+other arguments being values every reading states. The readings name values (or no value) that list
+leaves unnamed, and no two of them name one element by different spellings (Q10's case), so naming
+alone parts nothing: kk:t790-hook-constant-recognition moves the end under no assignment and leaves the open set. The strict end
+is that list, exact, and the [default_end] below, under the decided reading, stands beside it and differs
+from it by meaning (EXACT_STRICT_DEFAULT).
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortB{}}("false"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9")), Lblink{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("4")), Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lblink{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lblink{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("6")), Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lblink{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7")), Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("6")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("-1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))), Lbllod{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))))''']
+
+[default_end]
+finals = ['''Lblr{}(\dv{SortB{}}("false"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9")), \dv{SortB{}}("false"), \dv{SortB{}}("true"), \dv{SortB{}}("true"), \dv{SortB{}}("false"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9")))''']
+defaults = { hook-constant-recognition = "by-id" }

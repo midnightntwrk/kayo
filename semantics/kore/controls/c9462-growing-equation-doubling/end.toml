@@ -1,0 +1,15 @@
+# The end the native kore.k must give the control c9462-growing-equation-doubling (README.md, "Controls"):
+# the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane BOUND, round 14); it has no catalogue entry. kore-k.toml is written beside it
+# from this file, in kayo kore expect's form.
+module = "M"
+argument = '''
+T2, R14A-04. The text has no rewrite axiom, so no element has a successor and every element the start denotes is final
+(kk:t06-final-configuration, kk:t02-step-successors): the finals are the start's elements, which the start itself writes, {f(a)},
+whatever the two equations of f (f(b) = b and, owise, f(X) = f(d(X, X))) make it denote.
+What kore.k answers: the bounded search (kore.k section 5) ends at unsupported:search-bound within the poll bound; the end is owed and
+waived in FLOW.toml with that ticket as what kore.k reaches.
+'''
+
+[[end]]
+finals = ['f{}(a{}())']

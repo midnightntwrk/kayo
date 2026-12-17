@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12469-float-root-fifth-of-two-to-twenty
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FLOATX, 2026-12-15; finding R18FS-01, the amended HOSTCLAIM).
+module = "C12469-FLOAT-ROOT-FIFTH-OF-TWO-TO-TWENTY"
+argument = '''
+The text: sorts F and N declared with hook{}("FLOAT.Float") and hook{}("INT.Int"), and root at
+(F, N) : F declared with hook{}("FLOAT.root"), function and not total, as K's text declares rootFloat.
+No name is read (kk:t405-hook-attribute [ruling.kore] (1) to (3)). The start is root(1048576.0, 5).
+The operand. 1048576.0 names no format, so it is a binary64 literal (kk:t90-float-literal-forms (2));
+1048576 = 2^20 is a datum of binary64, finite and positive, and the degree 5 is at least 1.
+The value. kk:t522-float-root (settled) states rootFloat(F, N) as the datum whose value r is the real
+Nth root of F, r^N = F, where such a datum exists. In integers: 16^5 = 2^20 = 1048576, so r = 16 (the
+positive real fifth root is unique), and 16 = 2^4 is a datum of binary64. The start, a function
+application with no rule to step, ends at 16.0p53x11 (kk:t06-final-configuration).
+What kore.k answers. kore.k asks the host's root R at binary32 and binary64 and tests in K, exactly,
+whether R^N = F (fRootChk, fPowEq; rule t522-root-exact). docs/FLOAT-CONTRACT.md section 3.6
+(FLOAT.root, exact box; method 1, the power-of-two reduction where the odd significand is 1 and n
+divides the exponent) states R as the root rounded once, so where the root is a datum R is that datum,
+the test holds, and the answer is the end. On kayo gate6 the host's root was binary64 powf(2^20, 1/5),
+16.000000000000003552713678800500929355621337890625; the test failed on it, and kore.k answered that
+value as t843's nearest datum to an inexact root (R18FS-01).
+What this control tells. It holds on a host meeting the contract and not on one whose root is powf.
+'''
+
+[[end]]
+finals = ['\dv{SortF{}}("16.0p53x11")']

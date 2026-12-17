@@ -1,0 +1,34 @@
+// 15: Machine refinement (`refines Base via proj`) with `override rule` and `remove rule`.
+enum Op { Legacy, Inc }
+
+machine BaseVm {
+    tapes {
+        ops: List<Op>,
+        acc: U64,
+    }
+
+    rule run_legacy {
+        ops: [Op::Legacy, rest @ ..] => rest,
+        acc: a => a + 100,
+    }
+
+    rule run_inc {
+        ops: [Op::Inc, rest @ ..] => rest,
+        acc: a => a + 1,
+    }
+}
+
+fn id_proj(x: U64) -> U64 { x }
+
+machine FastVm refines BaseVm via id_proj {
+    remove rule run_legacy;
+
+    override rule run_inc {
+        ops: [Op::Inc, rest @ ..] => rest,
+        acc: a => a + 10,
+    }
+}
+
+test refines_override_remove {
+    FastVm::run({ ops: [Op::Inc, Op::Inc, Op::Legacy], acc: 0 }).last.tapes
+}

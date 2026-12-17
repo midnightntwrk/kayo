@@ -1,0 +1,23 @@
+// 36 (Refusal): Listing a constructor in `precedence { ... }` that has no rule in the `grammar` must be refused.
+tokens CommonLex {
+    Num : Int = "[0-9]+",
+}
+
+enum E {
+    Lit(Int),
+    Add(E, E),
+}
+
+grammar BadPrecGrammar -> E {
+    ..CommonLex;
+    Num(n)  => E::Lit(n);
+    a "+" b => E::Add(a, b);
+
+    precedence {
+        left E::Typo;
+    }
+}
+
+test refuse_unknown_precedence_ctor {
+    BadPrecGrammar_parse(["1", "+", "2"])
+}

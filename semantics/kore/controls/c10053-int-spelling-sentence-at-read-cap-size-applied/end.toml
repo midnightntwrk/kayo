@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c10053-int-spelling-sentence-at-read-cap-size-applied
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane KILLERS a2, the killer of int-value-signed-spelling).
+# kore-k.toml beside it is written from this file in the shape kayo kore expect wrote.
+module = "C10053-INT-SPELLING-SENTENCE-AT-READ-CAP-SIZE-APPLIED"
+argument = '''
+The text: KItem declared with hook{}("BOOL.Bool"), N with hook{}("INT.Int"), T with hook{}("LIST.List")
+and its unit, element and concat attributes; unit, elem, concat and size by LIST's hooks, and by
+hook{}("BOOL.and"), add by hook{}("INT.add") and sub by hook{}("INT.sub"), at the library's
+signatures, each function, functional and total, with its one-value axiom; constructors go and c of one
+argument at N, with their one-value, injectivity, apartness and no-junk axioms; one sentence of the
+text's own, \equals(size(elem(and(X1, and(X2, .. and(X5, X6))))), add(1, add(sub(A, A), sub(B, B)))),
+X1..X6 variables of KItem, A an Int literal of 29 digits and B one of 140; and the rewrite axiom
+go => c(size(elem(true))). The start is go. No name is read (kk:t405-hook-attribute [ruling.kore] (1)
+to (3)).
+The values. Each hook passes kk:t405-hook-attribute [ruling.kore] (2)'s test (A and D): KItem's
+elements are true and false, T's the finite sequences of them, elem the sequence of one item, size the
+number of items (kk:t34-collection-values [ruling], [ruling.kore] (2)-(3)); add and sub are the sum and
+the difference of integers, and each literal denotes the integer it writes (kk:t405-hook-attribute
+[ruling.kore] (3)).
+The sentence. At every valuation of X1..X6 its left side is the size of a one-item list, 1, and its right
+side is 1 + ((A - A) + (B - B)) = 1, so it is true and adds nothing to size (kk:t193-hook-eq-user (3)).
+The text has the model in which each symbol is its hook.
+The step. go steps to c(size(elem(true))) = c(1), one element by c's one-value axiom, and to nothing
+else (kk:t02-step-successors (1), (2)); no rewrite axiom's left side is a c-term, so c(1) is final
+(kk:t06-final-configuration). The end: the finals c(\dv{N}("1")). No unsettled entry bears.
+What this control kills. kore.k reads a hook sentence only where its reads fit the read cap (rule
+hook-eq-read-cap): the valuations (64) times the sentence's size, a \dv one node and one more for each
+32 characters of its quoted text, at most 2,000. kore.k writes each Int literal in its one spelling at
+load (canonDv, intDv): A's quoted text is 31 characters, one node, and the sentence's size is 31, so
+64 x 31 = 1,984 reads fit, the sentence holds at every valuation, and it is dropped: size gives c(1).
+int-value-signed-spelling (MUTATIONS.toml) writes a + before every non-negative integer, so A's quoted
+text is 32 characters, two nodes each, the size 33, and 64 x 33 = 2,112 reads do not fit: the sentence
+is kept unread and size answers the hook-equation ticket unsupported:hook-eq where the text has the
+finals c(1) (measured, lane KILLERS a2; one node more under kore.k itself, B at 172 digits, also gives
+the ticket, so the sentence sits at the cap). The control is Inside (kayo kore boundary), so its end
+rejects the ticket and accepts the baseline's finals (the Q30; kayo item 25). It rests on the cap's
+constant and size measure: a change to either moves the edge, and this control with it.
+'''
+
+[[end]]
+finals = ['Lblc{}(\dv{SortN{}}("1"))']

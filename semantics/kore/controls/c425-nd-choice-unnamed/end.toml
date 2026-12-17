@@ -1,0 +1,36 @@
+# The end the native kore.k must give the control c425-nd-choice-unnamed (README.md, "Controls"): the
+# module whose theory is read, the end, and the argument for it from the entries' rulings. Written by
+# hand; it has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C425-ND-CHOICE-UNNAMED"
+argument = '''
+Node NDHOOKS, increment 1: SET.choice at a set of two members one of which is no named value.
+Re-argued in lane CHOICERES (the re-ruling of 2026-11-30, reversing its KKCOLLQ2b ruling of
+2026-11-29; ../SCHEMA.md 2.3, "A value the text names none of").
+The text: c420's sorts and hooks, read as there (ch is SET.choice at (T) : SortKItem{}), with a sort
+P, a constructor j : P -> KItem, and f : -> P, function and functional, with no equation. No axiom.
+The start is r(ch(cat(it(k(1)), it(j(f()))))).
+The values. f() is one element (functional: kk:t397-functional-attribute-alone's decided default
+functional-axiom), and no sentence names which (kk:t14-total-no-equation's point: the value exists,
+unnamed). cat of the two items is the set of both where k(1) and j(f()) are two elements, and has no
+value where they are one (kk:t35-set-concat-overlap).
+The point. Every reading of t451 states that ch of a set with a member is exactly one member of it,
+the same at every occurrence (value-order, the decided default, by one total order on KItem it names
+none of; rest; least-first and greatest-first as rest, the members being no integers), and the text
+names none. So the end holds the unnamed application itself (SCHEMA 2.3), which denotes the chosen
+member in every model; no rule inspects it, and the state is final (kk:t06-final-configuration).
+That j(f()) is no named value plays no part: nothing is ordered, and the pattern holds f() as the text
+writes it. Where f() has no value or several (the other readings of t397 and of kk:t13-fn-no-equation),
+or where the set has none, the pattern denotes the finals pointwise, as the start does. So the one
+pattern denotes the finals in every model under every reading: the end is settled, strict and
+default alike. It is written in the normal form, it(j(f())) before it(k(1)), which changes no meaning.
+Before KKCOLLQ2b kore.k ordered named values by ../SCHEMA.md 2.3's order of patterns and answered
+unsupported("unsupported:nondet-choice-unnamed") here (the ticket retired, native/TICKETS.toml); KKCOLLQ2b
+refused naming t451, arguing that the two members are apart, so no list of patterns denotes the finals
+under every total order, and forgetting the patterns that apply ch itself.
+It kills the mutant nd-choice-least-in-kore-order, which chooses by the order of patterns whatever the
+members are (taken, a final r(..) of the pattern-least member), and t451-rest-taken
+(unsupported(unsupported:hook)).
+'''
+
+[[end]]
+finals = ['''Lblr{}(Lblch{}(Lblcat{}(Lblit{}(Lblj{}(Lblf{}())), Lblit{}(Lblk{}(\dv{SortN{}}("1"))))))''']

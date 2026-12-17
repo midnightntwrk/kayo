@@ -1,0 +1,28 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE, REP6; the ruling (i) of
+# 2026-12-14, from c5183: variable cover precedes criteria 1-3 for sides with variables). Killer of
+# MUTATIONS representative-variable-cover-dropped; c9848 is this text with the \equals's operands
+# commuted (FLOW.toml, relation commute, same_kind). Written by hand; kayo judges this end.toml
+# directly (no kore-k.toml).
+module = "REP-COVER"
+argument = '''
+The text. One sort S; constants a and b and k from S to S, each carrying constructor{}(); g from S, S
+to S with no attribute; the one axiom \equals(k(X), g(X, Y)), X and Y element variables of S; no
+rewrite axiom. The start is g(a, b).
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: under kk:t396-ctor-attribute-alone's default the
+constructors a, b and k generate S apart, and g(x, y) := k(x) satisfies the axiom, which g's
+declaration (no attribute) leaves free. An axiom's free variables are universally quantified, so at
+X := a, Y := b the axiom makes g(a, b) and k(a) one set (introduction-to-matching-logic.tex:880-885),
+and k(a), an application of constructors, is one element (kk:t400-ctor-functional's default). So the
+final is k(a)'s element in every model.
+Its spelling. g(a, b) and k(a) name one element; by the ruling (i) the representative of an
+equation's side may only be a side whose variables are among the other side's: k(X) (variables {X})
+may stand for g(X, Y) (variables {X, Y}) at every X and Y, and g(X, Y) may not stand for k(X), since Y
+would be bound by no match of k(X). So the sentence is held as an equation of g whose value is k(X)
+(rule [representative-variable-cover], repCover), whichever operand is written first, and the end is
+{k(a)}. Holding it in its written orientation, k's equation with the value g(X, Y), leaves g(a, b)
+unrewritten and spells the end {g(a, b)}, the same element: a kill by the end, not by a false value.
+'''
+
+[[end]]
+finals = ['Lblk{}(Lbla{}())']

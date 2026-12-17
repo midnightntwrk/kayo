@@ -1,0 +1,14 @@
+// 24 (Refusal): Spreading two `tapes` groups that declare the same tape must be refused.
+tapes GroupA { pc: U64 }
+tapes GroupB { pc: U64 }
+
+machine Clash {
+    tapes {
+        ..GroupA,
+        ..GroupB,
+    }
+}
+
+test refuse_duplicate_tape {
+    Clash::run({ pc: 0 }).last.tapes
+}

@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c10601-law-member-itself-against-constructor (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane OVLLAW, from the OVLCLEAN review's probe l1p-comm-member-itself-vs-ctor); it has no
+# catalogue entry.
+module = "C10601-LAW-MEMBER-ITSELF-AGAINST-CONSTRUCTOR"
+argument = '''
+The text: controls/c10600-law-member-itself-against-injection's declarations and sentences (the family g at
+(Exp, Exp), p at (Int, Int) carrying comm{}(), the overload axiom g(inj(K0), inj(K1)) = p(K0, K1), the
+constants one, c and done, the harness top and fin), with the rewrite axiom r = top(p(X, Y)) => fin, X and Y
+of Int. The start is top(c()).
+The point. By top's written one way, r applies at the start exactly where c's element is some p(x, y)'s
+(kk:t02-step-successors (1), (2)). No written sentence relates c to p's terms.
+  - c carries constructor{}(), heads no equation and is no member.
+  - p is a member. No reading of kk:t396-ctor-attribute-alone states a member's no confusion (its
+    [ruling.kore], on members; rule [t396-members-left-out]).
+  - So the pair is kk:t407-overload-uncovered's point. The family is closed under meets, so the default
+    pick is overload-equal. As written, it would state p(x) apart from a constructor of Exp outside
+    every family.
+  - the ruling OVLCLEAN (2026-12-14) withholds those statements at a member that is a law cell.
+    p is one: comm{}() at a shape where the law's form is well sorted, rule 5's pattern (c);
+    kk:t406-ctor-algebraic-attribute [ruling.kore] (5) (ii). So nothing is stated of c against p's terms.
+Two models of the default theory.
+  - (A) In the family's term model c is no p-term. r does not apply, and top(c()) is final
+    (kk:t06-final-configuration).
+  - (B) In the same model with p(1, 1) made c's element (and g(inj(1), inj(1)) with it, by the overload
+    axiom), every written sentence holds. So do comm's law at (1, 1), t396's default no junk and
+    kk:t710-ctor-terms-finite's generated. r applies, and the start steps to fin. fin is final: it is
+    apart from top's terms by the written sentence.
+So the finals vary across the models of the default theory: kk:t423-unstated-fact-conditional-end
+(6)(ii)'s kind. Its end is the conditioned list (../SCHEMA.md 2.3, W1 and W2): the start cut by r's left
+side, and fin under the start meeting it. That is the split OVLCLEAN found right for this text.
+The strict end. This is c10600's argument: the strict end is open on kk:t197-overload-ctor and t407
+(under either distinct, the written overload axiom leaves no model), and on
+kk:t397-functional-attribute-alone and kk:t400-ctor-functional (fin's count, no one-value sentence of fin
+being written).
+What this control tells. kore.k reaches the list: apartWhy answers the unstated fact for p against c,
+and section 5b splits (measured at main 88224aa and after lane OVLLAW alike). A reading that took t407's
+statements at a law cell would answer the finals {top(c())}, a value that model (B) refutes.
+'''
+
+[[end]]
+open = ["kk:t197-overload-ctor", "kk:t397-functional-attribute-alone", "kk:t400-ctor-functional", "kk:t407-overload-uncovered"]
+
+[default_end]
+finals = [
+  '''\and{SortTop{}}(top{}(c{}()), \not{SortTop{}}(\exists{SortTop{}}(X:SortInt{}, \exists{SortTop{}}(Y:SortInt{}, top{}(p{}(X:SortInt{}, Y:SortInt{}))))))''',
+  '''\and{SortTop{}}(fin{}(), \ceil{SortTop{}, SortTop{}}(\and{SortTop{}}(top{}(c{}()), \exists{SortTop{}}(X:SortInt{}, \exists{SortTop{}}(Y:SortInt{}, top{}(p{}(X:SortInt{}, Y:SortInt{})))))))''',
+]
+defaults = { constructor-term-value-count = "one-value", functional-attribute-meaning = "functional-axiom", overload-covered-arguments = "overload-equal", overload-uncovered-arguments = "overload-equal" }

@@ -1,0 +1,29 @@
+# The end the native kore.k must give the control c10882-lhs-function-constant-unnumbered-priority-apart
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane FNLHS): a function constant in the left side of an axiom
+# whose priority is no number, beside another axiom at its sort, so the run is made once per order
+# class (ruleOrders) on the read left side.
+module = "C10882-LHS-FUNCTION-CONSTANT-UNNUMBERED-PRIORITY-APART"
+argument = '''
+The text: sorts S and T; function constants a and b of S with no equation, each stated to denote one
+element, a apart from b (written); T's constructors st over S, done and other, each with its one value
+written, st injective, the three apart (written); the rewrite axioms st(b) => done with the attribute
+priority{}("high"), and st(X) => other with none (50). The start is st(a).
+The numbers. "high" is no numeral, so the first axiom's number is unstated
+(kk:t409-priority-not-numeral, decided default unstated): each interpretation fixes one, and the
+step reads it only through its order against 50 (below, equal or above).
+The step at st(a), in each order. The left side st(b) is a pattern (kk:t02-step-successors
+[ruling.kore] (1)-(3); the ruling FNLHS); a's element is not b's (written) and st is
+injective (written), so st(a) is in no model in st(b), and the first axiom applies at st(a) in no
+order. st(X) => other applies at st(a) at X = a, and in every order its guard (the axioms of smaller
+number that apply) is empty, the only other axiom not applying. So in every order and every model the
+one successor is other, apart from every st-term and so final (kk:t06-final-configuration). The
+classes end alike, so the end is that end (rule [t409-unstated-ends]): {other}. No other open point
+bears.
+How kore.k reads it: the gate's ticket at st(b) is retried with b hidden (rule
+[t02-lhs-function-read]); the rules then go to ruleOrders, as without b, and each class's run reads
+st(b) as written. Kills t02-lhs-function-unread (its ticket at this Inside text).
+'''
+
+[[end]]
+finals = ['''Lblother{}()''']

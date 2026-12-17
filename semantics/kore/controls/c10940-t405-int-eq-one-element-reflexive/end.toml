@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c10940-t405-int-eq-one-element-reflexive (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane FOREIGNHOOK, owed-miss ledger (13): lane KILLERS AB5's probe h1. kore.k answered
+# unsupported:hook-arg here, a ticket at an Inside owed end.
+module = "C10940-T405-INT-EQ-ONE-ELEMENT-REFLEXIVE"
+argument = '''
+The text. N carries hook{}("INT.Int") and B hook{}("BOOL.Bool"), so N's carrier is the integers and
+B's the two Bools (kk:t405-hook-attribute's D). eq is hooked INT.eq at (N, N) : B, K's own signature
+for ==Int (domains.md:1332), so its graph is in the theory (kk:t405-hook-attribute [ruling.kore] (2)):
+eq(x, y) is true where x and y are one integer and false where they are two. c is a symbol of N
+with its one-value sentence written and no other sentence: one integer in every model, which no
+sentence names. go and s are constructors of S with their one-value and no-confusion sentences
+written. The one rewrite axiom is go => s(eq(c, c)).
+The value. In every model c denotes one integer n, and eq(c, c) is ==Int at n and n: true. So
+s(eq(c, c)) is the one element s(true) in every model; no model makes it anything else, and the text
+has a model (c any integer).
+The run. go has the one successor s(true) (kk:t02-step-successors); no left side holds an s-term,
+and s(true) is apart from go (the written no-confusion sentence), so it is final
+(kk:t06-final-configuration). The finals are [s(true)] in every model.
+What it kills. A reader that leaves INT.eq at an argument that is no literal to the hook's ticket
+answers unsupported:hook-arg at this Inside owed text (mutation t405-identity-hook-elements-unread).
+undetermined, which claims two models with different finals, is false here.
+'''
+
+[[end]]
+finals = ['''Lbls{}(\dv{SortB{}}("true"))''']

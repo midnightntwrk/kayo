@@ -1,0 +1,30 @@
+# The end the native kore.k must give this control (lane PREMBIND2, ledger (36); review r17
+# prembind2-review r3, probe m2; addSeed's verdict key).
+# Below \exists and \not (a disjunctive reader, jdAny). \equals(Z, Y) copies the loose Y (touched) and
+# \in(Q, t(Y)) then fixes Y at the same entry (recorded); the loose map M is split after looseNow, so both
+# splits record Y at one entry, one split holding and the other stopping (jj(G2) against jj(30)). MUTATIONS
+# premise-rederive-seed-verdict-unkeyed answers a ticket here (the split met first stops, and its verdict
+# is put on the holding split's run again); at an Outside control the gate admits that ticket, so this
+# control observes the mutant without killing it. c11795 is the same text at jj(20), where the other
+# split stops.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, one, two (constructors, functional, pairwise apart), t : S -> S constructor,
+functional, injective with its injectivity axiom written, j : S -> S, jj : KItem -> S and
+k : M -> S carrying functional{}() alone; M hooked MAP.Map with its unit, element and
+concatenation, KItem hooked INT.Int. f : S^4 -> S has one equation, f(X0, X1, X2, X3) = two under
+\not(\exists M G0 G2 G1 Y Q Z. \in(X0, k(M)) and \in(M, concat(elem(G0, G2), G1)) and
+\in(X1, j(Y)) and \in(X2, jj(G2)) and \in(X3, t(Q)) and \in(Q, t(Y)) and \equals(Z, Y)).
+The start is f(k({1 |-> 20, 2 |-> 30}), j(t(a)), jj(30), t(t(t(a)))).
+The end. The \exists holds in every model: at M the start's map, G0 = 2, G2 = 30, G1 = {1 |-> 20}
+(a split, kk:t38-collection-patterns [ruling]; kk:t36-map-concat), Y = t(a), Q = t(t(a)),
+Z = t(a), each conjunct holds (k, j and jj functional, so each argument denotes the one element its
+pattern denotes there; t(t(t(a))) is t(Q) and t(t(a)) is t(Y); kk:t746-definedness-equality-membership
+(1); kk:t750-element-variable (2)). Its \not fails, the one equation applies nowhere
+(kk:t11-eq-applies), and f of the start has no equation that applies: the end is the start itself
+(kk:t06-final-configuration).
+'''
+
+[[end]]
+finals = ['Lblf{}(Lblk{}(Lblconcat{}(Lblelem{}(\dv{SortKItem{}}("1"), \dv{SortKItem{}}("20")), Lblelem{}(\dv{SortKItem{}}("2"), \dv{SortKItem{}}("30")))), Lblj{}(Lblt{}(Lbla{}())), Lbljj{}(\dv{SortKItem{}}("30")), Lblt{}(Lblt{}(Lblt{}(Lbla{}()))))']

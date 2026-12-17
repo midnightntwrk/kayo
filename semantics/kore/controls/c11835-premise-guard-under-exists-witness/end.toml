@@ -1,0 +1,19 @@
+# The end the native kore.k must give this control (lane PREMBIND3, ledger (41); review r17
+# retryprem-review probe s08). Inside, owed {a}. kore.k answers EXISTS-WITNESS: no conjunct binds Z,
+# so the \exists has no witness to read, and no search over S's elements is made. Waived N3 (FLOW.toml).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. S with a, b and c (constructors, functional, injective, pairwise apart by written axioms) and
+the no-junk axiom \or(a, b, c, \bottom); f : S -> S with function{}(), functional{}() and total{}().
+e1, priority 40: f(b) = a under \exists Z. \equals(b and \in(Z, a) and \not(\in(Z, b)), \bottom).
+e2, priority 50: f(Y) = c under \top. The start is f(b).
+The end. \in(Z, a) holds exactly where Z denotes a's element and \in(Z, b) where it denotes b's
+(kk:t746-definedness-equality-membership (1); kk:t750-element-variable (2)). At Z = b the first fails,
+so the pattern b and \in(Z, a) and \not(\in(Z, b)) is empty there, and \equals(.., \bottom) holds at
+Z = b: the \exists holds in every model. e1 applies at f(b) (kk:t11-eq-applies), and before e2
+(kk:t12-eq-priority-owise [ruling.kore]); f is functional, so the end is a's one element: {a}.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

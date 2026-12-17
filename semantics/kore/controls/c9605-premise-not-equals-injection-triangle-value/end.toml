@@ -1,0 +1,39 @@
+# The end kore.k must give the control c9605-premise-not-equals-injection-triangle-value (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane MATCH); it has no catalogue entry. kore-k.toml is written beside it.
+module = "M"
+argument = '''
+The negated premise of controls/c9604-premise-equals-injection-triangle-value:
+\not(\equals(X, inj{D,A}(d))), where the premise's \in conjunct takes X, through the injection
+triangle, to a pattern that is one element in no model.
+The text: c9604's, with e1 f(X0) = done where \not(\equals(X, inj{D,A}(d))) and \in(X0, inj{A,S}(X)),
+and e2 f(Z) = other, owise{}(). As at c9604: kk:t399-inj-coherence-convention (3), (5) add the
+triangle at D < A < S and each pair's one-to-one and no one value, kk:t400-ctor-functional (3)'s test
+leaves sortInjection{}() out, inj{D,S} has its written one value, d is one element
+(kk:t397-functional-attribute-alone), the written \not(\equals(X, inj{D,A}(Y))) makes inj{D,A}(Y)
+one element at no argument, and done and other are two elements. The start f(inj{D,S}(d)) is f(s).
+The value. inj{D,A}(d) is not empty: by the triangle inj{A,S}(inj{D,A}(d)) is inj{D,S}(d), which has
+the element s, and a symbol applied to the empty set is empty (introduction-to-matching-logic.tex:
+704-715). A symbol applied to a set is the union of its applications to each element, so s is in
+inj{A,S}(x) for some element x of inj{D,A}(d). At X = x the conjunct \in(X0, inj{A,S}(X)) holds at
+X0 = s, and \not(\equals(X, inj{D,A}(d))) holds, as it does at every X by the written sentence at
+Y = d. So e1's premise holds at s at some valuation and e1 applies: f(s) = done
+(kk:t11-eq-applies). e2's owise restriction, the \not of e1's premise and argument under \exists
+(kk:t12-eq-priority-owise [ruling.kore], A_p), fails at s, so e2 states nothing there. f(s) = done in
+every model; c9604's model with f(s) = done is a model of this text. The end: {done}.
+What this control tells. The other direction of c9604's fault: the conjunct read at
+X = inj{D,A}(d) is the equality of that pattern with itself, its \not fails, e1 is taken not to apply
+and e2 gives {other}, an end false in every model (kore.k on main before lane MATCH's second round).
+kore.k judges a premise conjunct only where each value it reads has one element by the facts (rule
+[premise-value-one-element], kore-eval.k, premises), so it answers the missing fact's undecided
+answer, a sound ticket. It kills the mutation premise-value-one-element-dropped (taken: {other}).
+The strict end is open on kk:t397-functional-attribute-alone and kk:t400-ctor-functional: that d, and
+so the start, is one element rests on their defaults; [default_end] is the end under them.
+'''
+
+[[end]]
+open = ["kk:t397-functional-attribute-alone", "kk:t400-ctor-functional"]
+
+[default_end]
+finals = ['Lbldone{}()']
+defaults = { functional-attribute-meaning = "functional-axiom", constructor-term-value-count = "one-value" }

@@ -1,0 +1,24 @@
+# The end kore.k must give the control c9502-deep-written-rule-sides (README.md, "Controls";
+# READCOST): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. Its text, start and final were printed by the
+# k-rust binding from KORE JSON.
+module = "MAIN"
+argument = '''
+T2, r14 review A OBS-1 (READCOST): a rewrite axiom whose two sides are written thirty deep, and a start
+thirty deep that its left side does not meet.
+The symbols carry no attribute; their facts are written: a, b and s(X) each denote one element (the
+three \exists axioms), a, b and every s(X) pairwise share none (the three \not axioms), s is
+injective (the \implies axiom), and every element of S is a, b or some s(X) (the \or axiom). The one
+rewrite axiom is s^30(b) => s^30(a); the start is s^30(a), one element.
+The start's element is not in the left side. Injectivity, applied thirty times, puts s^30(a) and
+s^30(b)'s meet inside s^30(a and b); a and b share no element (written), and an application to an
+argument that denotes nothing denotes nothing (pointwise extension, kk:t10-fn-innermost (2)), so the
+meet is empty. So the start has no successor (kk:t02-step-successors) and is final
+(kk:t06-final-configuration). The end is {s^30(a)}, the start itself, in every model of the text; the
+facts are written, so no decided default bears.
+Before READCOST the gate read the right side's arguments twice at each level (2^30 readings), and the
+left side's collection test walked it at every level.
+'''
+
+[[end]]
+finals = ['''s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))))))))))))))))))))''']

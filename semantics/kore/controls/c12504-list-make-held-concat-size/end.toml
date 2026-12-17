@@ -1,0 +1,26 @@
+# The end the native kore.k must give the control c12504-list-make-held-concat-size
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the
+# gate derives the case from this file.
+# Lane COLL, ledger (38) (MAKEGUARD round 2, the size of a concatenation over a held application
+# answered unsupported:coll-arg).
+module = "C12504-LIST-MAKE-HELD-CONCAT-SIZE"
+argument = '''
+The text is c12500's (see its argument for the theory). The start is r(6, make(2147483648, a)), one
+element: the list of 2^31 items each a (kk:t356-list-off-range [ruling.kore] (1)).
+The first step. The one axiom at k = 6 is r(6, L) => r(1, lcat(L, li(a))). L matches the start's list,
+so the one successor is r(1, lcat(L, li(a))) at it. LIST.concat has a value at every two lists, the
+concatenation of the two sequences (kk:t34-collection-values [ruling.kore] (2)(b)), so the successor is
+r(1, M) with M the list of 2^31 + 1 items each a, one element.
+The second step. The one axiom at k = 1 is r(1, L) => e(size(L)). L matches M, and LIST.size is the
+number of a list's items (t34 (3)), so the one successor is e(2147483649). No axiom's left side is an
+e-term, so it is final (kk:t06-final-configuration (1)). The end is that one final.
+What kore.k answers. The first successor's list is held as written, lcat(make(2147483648, a), li(a))
+(rule list-concat-past-held), and LIST.size reads that bound application by its operands (rule
+list-tally-concat: 2^31 + 1 items), so it answers this end (measured). Main 6d4dcec6 answered
+unsupported:coll-arg at the first step.
+What it kills. Mutations list-concat-past-held-unread and list-tally-concat-unread.
+'''
+
+[[end]]
+finals = ['Lble{}(\dv{SortN{}}("2147483649"))']

@@ -1,0 +1,47 @@
+# The end the native kore.k must give the control c799-kd790-t790-kywd-renamed (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. kayo kore expect writes kore-k.toml
+# beside it from this file. It kills t790-by-kywd-taken and t790-rest-taken (MUTATIONS.toml).
+module = "C799-KD790-T790-KYWD-RENAMED"
+argument = '''
+Deliberately unmarked (unsupported:k-shape-configuration; kept by hand): as c796: i2b's added
+one-value axiom gives i2b(2, 258, LbllittleEndianBytes) a value, which t790's reading rest leaves
+possibly none.
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), a plain sort E;
+one constant at E whose id is LbllittleEndianBytes, the id kompile writes for LE (Lbl followed by
+LE's symbol(_) argument, user_manual.md:341-344; domains.md:2043), declared with
+symbol'Kywd'{}("le"), which holds none of the symbol(_) arguments of BYTES' constants
+(littleEndianBytes, bigEndianBytes, signedBytes, unsignedBytes; domains.md:2043-2054); i2b declared
+with hook{}("BYTES.int2bytes") at (N, N, E) : B, function and total (domains.md:2083); constants go
+and c of one argument at B; the one-value axioms of go, of every c-term and of the constant; the
+apart axiom \not(\and(go, c(X0))); and the rewrite axiom go => c(i2b(2, 258, LbllittleEndianBytes)).
+The run starts at go.
+The value of i2b(2, 258, LbllittleEndianBytes). Its order argument is a symbol whose two marks part:
+its id names LE and its symbol'Kywd' names none of the constants, LE's keyword renamed. That is
+kk:t790-hook-constant-recognition's point (5), unsettled, its readings by-kywd (the symbol is none of
+BYTES' constants, a value outside them: kk:t495-bytes-foreign-enum-value's point), by-id (the symbol
+is LE: the bytes <02 01>) and rest (the application has no stated value).
+The strict end. The text does not choose, and the readings give different ends: the end is open on
+kk:t790-hook-constant-recognition.
+The end under the registry's decided default by-id (kk:t790-hook-constant-recognition [default];
+parameter hook-constant-recognition). The symbol is the constant its id names, LE, so the value is
+the two low-order bytes of 258 in two's complement, least significant first, <02 01>
+(kk:t180-int2bytes-length, settled). go's rule has no requires, so it applies at go, and
+c(<02 01>) is go's one successor, a c-term no rule rewrites: the one final
+(kk:t06-final-configuration). That final holds a Bytes value, written as its \dv at B, declared with
+hook BYTES.Bytes (kk:t835-bytes-end-written-form, settled; gap G10): \dv{B}("\x02\x01") denotes
+exactly <02 01> (kk:t405-hook-attribute [ruling.kore] (3)). The end is {c(\dv{B}("\x02\x01"))}.
+kore.k writes it since BYTESEND (rule t835-bytes-end-dv; it answered the retired
+unsupported:bytes-end before).
+What this control tells. t790-by-kywd-taken reads the symbol as a value outside BYTES' constants,
+unsupported:bytes-enum (t495's point). t790-rest-taken leaves the application a residual of unknown
+definedness, {c(i2b(2, 258, LbllittleEndianBytes))}, which holds no Bytes value. Neither is this
+end.
+'''
+
+[[end]]
+open = "kk:t790-hook-constant-recognition"
+
+[default_end]
+finals = ['''Lblc{}(\dv{SortB{}}("\x02\x01"))''']
+defaults = { hook-constant-recognition = "by-id" }

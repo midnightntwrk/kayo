@@ -1,0 +1,18 @@
+// 57 (Refusal): Declaring more than one `states { ... }` block on a machine must be refused (`duplicate-states-block`).
+machine TwoStates {
+    tapes {
+        x: U64,
+    }
+
+    states {
+        A,
+    }
+
+    states {
+        B,
+    }
+}
+
+test refuse_duplicate_states_block {
+    TwoStates::run({ x: 0 })
+}

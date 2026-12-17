@@ -1,0 +1,607 @@
+//! Streaming BLAKE3 canonical digests over KORE AST structures with zero intermediate strings.
+
+use std::fmt;
+
+use blake3::Hasher;
+use serde::{Deserialize, Serialize};
+
+use crate::ast::{Attributes, Definition, Identifier, Module, Pattern, Sentence, Sort, VariableKind};
+
+/// Fixed-width 256-bit content digest used across bundles, caches, and oracles.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+pub struct ContentDigest([u8; 32]);
+
+impl ContentDigest {
+    /// Constructs a digest from raw bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the raw 32-byte digest.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ContentDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ContentDigest({self})")
+    }
+}
+
+impl fmt::Display for ContentDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Computes the BLAKE3 [`ContentDigest`] of an arbitrary byte slice.
+#[must_use]
+pub fn digest_bytes(bytes: &[u8]) -> ContentDigest {
+    let hash = blake3::hash(bytes);
+    ContentDigest::from_bytes(*hash.as_bytes())
+}
+
+/// Streams a [`Definition`] directly into a domain-separated BLAKE3 hasher.
+#[must_use]
+pub fn digest_definition(definition: &Definition) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:definition");
+    let mut pat_stack = Vec::new();
+    hash_attributes(&mut hasher, &definition.attributes, &mut pat_stack);
+    hash_len(&mut hasher, definition.modules.len());
+    for module in &definition.modules {
+        hash_module(&mut hasher, module, &mut pat_stack);
+    }
+    finalize(&hasher)
+}
+
+/// Streams a single [`Module`] directly into a domain-separated BLAKE3 hasher.
+#[must_use]
+pub fn digest_module(module: &Module) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:module");
+    let mut pat_stack = Vec::new();
+    hash_module(&mut hasher, module, &mut pat_stack);
+    finalize(&hasher)
+}
+
+/// Streams a single [`Sentence`] directly into a domain-separated BLAKE3 hasher.
+#[must_use]
+pub fn digest_sentence(sentence: &Sentence) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:sentence");
+    let mut pat_stack = Vec::new();
+    hash_sentence(&mut hasher, sentence, &mut pat_stack);
+    finalize(&hasher)
+}
+
+/// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher (exact structure and variable names).
+#[must_use]
+pub fn digest_pattern(pattern: &Pattern) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern");
+    let mut pat_stack = Vec::new();
+    hash_pattern_exact(&mut hasher, pattern, &mut pat_stack);
+    finalize(&hasher)
+}
+
+/// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher, canonically indexing
+/// bound variables by de Bruijn depth so alpha-equivalent bound patterns produce identical digests.
+#[must_use]
+pub fn digest_pattern_alpha_invariant(pattern: &Pattern) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern-alpha");
+    hash_pattern_alpha(&mut hasher, pattern);
+    finalize(&hasher)
+}
+
+/// Streams a [`Sort`] iteratively into a domain-separated BLAKE3 hasher.
+#[must_use]
+pub fn digest_sort(sort: &Sort) -> ContentDigest {
+    let mut hasher = new_domain_hasher(b"kayo-kore:v1:sort");
+    hash_sort(&mut hasher, sort);
+    finalize(&hasher)
+}
+
+fn new_domain_hasher(domain: &[u8]) -> Hasher {
+    let mut hasher = Hasher::new();
+    hash_len(&mut hasher, domain.len());
+    hasher.update(domain);
+    hasher
+}
+
+fn finalize(hasher: &Hasher) -> ContentDigest {
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+fn hash_tag(hasher: &mut Hasher, tag: u8) {
+    hasher.update(&[tag]);
+}
+
+fn hash_len(hasher: &mut Hasher, len: usize) {
+    let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
+    hasher.update(&len_u64.to_le_bytes());
+}
+
+fn hash_str(hasher: &mut Hasher, text: &str) {
+    hash_len(hasher, text.len());
+    hasher.update(text.as_bytes());
+}
+
+fn hash_ident(hasher: &mut Hasher, ident: &Identifier) {
+    hash_str(hasher, ident.as_str());
+}
+
+fn hash_ident_slice(hasher: &mut Hasher, idents: &[Identifier]) {
+    hash_len(hasher, idents.len());
+    for ident in idents {
+        hash_ident(hasher, ident);
+    }
+}
+
+fn hash_sort_slice(hasher: &mut Hasher, sorts: &[Sort]) {
+    hash_len(hasher, sorts.len());
+    for sort in sorts {
+        hash_sort(hasher, sort);
+    }
+}
+
+fn hash_attributes<'a>(
+    hasher: &mut Hasher,
+    attributes: &'a Attributes,
+    pat_stack: &mut Vec<&'a Pattern>,
+) {
+    hash_len(hasher, attributes.0.len());
+    for attr in &attributes.0 {
+        hash_pattern_exact(hasher, attr, pat_stack);
+    }
+}
+
+fn hash_module<'a>(
+    hasher: &mut Hasher,
+    module: &'a Module,
+    pat_stack: &mut Vec<&'a Pattern>,
+) {
+    hash_ident(hasher, &module.name);
+    hash_len(hasher, module.sentences.len());
+    for sentence in &module.sentences {
+        hash_sentence(hasher, sentence, pat_stack);
+    }
+    hash_attributes(hasher, &module.attributes, pat_stack);
+}
+
+fn hash_sentence<'a>(
+    hasher: &mut Hasher,
+    sentence: &'a Sentence,
+    pat_stack: &mut Vec<&'a Pattern>,
+) {
+    match sentence {
+        Sentence::Import { module, attributes } => {
+            hash_tag(hasher, 0x10);
+            hash_ident(hasher, module);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::SortDecl {
+            name,
+            sort_vars,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x11);
+            hash_ident(hasher, name);
+            hash_ident_slice(hasher, sort_vars);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::HookedSortDecl {
+            name,
+            sort_vars,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x12);
+            hash_ident(hasher, name);
+            hash_ident_slice(hasher, sort_vars);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::SymbolDecl {
+            symbol,
+            sort_vars,
+            arg_sorts,
+            result_sort,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x13);
+            hash_ident(hasher, symbol);
+            hash_ident_slice(hasher, sort_vars);
+            hash_sort_slice(hasher, arg_sorts);
+            hash_sort(hasher, result_sort);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::HookedSymbolDecl {
+            symbol,
+            sort_vars,
+            arg_sorts,
+            result_sort,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x14);
+            hash_ident(hasher, symbol);
+            hash_ident_slice(hasher, sort_vars);
+            hash_sort_slice(hasher, arg_sorts);
+            hash_sort(hasher, result_sort);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::AliasDecl {
+            alias,
+            sort_vars,
+            arg_sorts,
+            result_sort,
+            left,
+            right,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x15);
+            hash_ident(hasher, alias);
+            hash_ident_slice(hasher, sort_vars);
+            hash_sort_slice(hasher, arg_sorts);
+            hash_sort(hasher, result_sort);
+            hash_pattern_exact(hasher, left, pat_stack);
+            hash_pattern_exact(hasher, right, pat_stack);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::Axiom {
+            sort_vars,
+            pattern,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x16);
+            hash_ident_slice(hasher, sort_vars);
+            hash_pattern_exact(hasher, pattern, pat_stack);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+        Sentence::Claim {
+            sort_vars,
+            pattern,
+            attributes,
+        } => {
+            hash_tag(hasher, 0x17);
+            hash_ident_slice(hasher, sort_vars);
+            hash_pattern_exact(hasher, pattern, pat_stack);
+            hash_attributes(hasher, attributes, pat_stack);
+        }
+    }
+}
+
+#[inline]
+fn hash_sort(hasher: &mut Hasher, sort: &Sort) {
+    match sort {
+        Sort::Variable(name) => {
+            hash_tag(hasher, 0x20);
+            hash_ident(hasher, name);
+            return;
+        }
+        Sort::Actual { name, args } if args.is_empty() => {
+            hash_tag(hasher, 0x21);
+            hash_ident(hasher, name);
+            hash_len(hasher, 0);
+            return;
+        }
+        Sort::Actual { .. } => {}
+    }
+    let mut stack = vec![sort];
+    while let Some(node) = stack.pop() {
+        match node {
+            Sort::Variable(name) => {
+                hash_tag(hasher, 0x20);
+                hash_ident(hasher, name);
+            }
+            Sort::Actual { name, args } => {
+                hash_tag(hasher, 0x21);
+                hash_ident(hasher, name);
+                hash_len(hasher, args.len());
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+        }
+    }
+}
+
+fn hash_pattern_exact<'a>(
+    hasher: &mut Hasher,
+    pattern: &'a Pattern,
+    stack: &mut Vec<&'a Pattern>,
+) {
+    stack.clear();
+    stack.push(pattern);
+    while let Some(node) = stack.pop() {
+        hash_pattern_head_exact(hasher, node);
+        match node {
+            Pattern::ElementVariable { .. }
+            | Pattern::SetVariable { .. }
+            | Pattern::StringLiteral(_)
+            | Pattern::DomainValue { .. }
+            | Pattern::Top { .. }
+            | Pattern::Bottom { .. } => {}
+            Pattern::Application { args, .. }
+            | Pattern::And { args, .. }
+            | Pattern::Or { args, .. }
+            | Pattern::LeftAssoc { args, .. }
+            | Pattern::RightAssoc { args, .. } => {
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+            Pattern::Not { arg, .. }
+            | Pattern::Ceil { arg, .. }
+            | Pattern::Floor { arg, .. }
+            | Pattern::Next { arg, .. } => stack.push(arg),
+            Pattern::Exists { body, .. }
+            | Pattern::Forall { body, .. }
+            | Pattern::Mu { body, .. }
+            | Pattern::Nu { body, .. } => stack.push(body),
+            Pattern::Implies { left, right, .. }
+            | Pattern::Iff { left, right, .. }
+            | Pattern::Equals { left, right, .. }
+            | Pattern::In { left, right, .. }
+            | Pattern::Rewrites { left, right, .. } => {
+                stack.push(right);
+                stack.push(left);
+            }
+        }
+    }
+}
+
+fn hash_pattern_head_exact(hasher: &mut Hasher, node: &Pattern) {
+    match node {
+        Pattern::ElementVariable { name, sort } => {
+            hash_tag(hasher, 0x30);
+            hash_ident(hasher, name);
+            hash_sort(hasher, sort);
+        }
+        Pattern::SetVariable { name, sort } => {
+            hash_tag(hasher, 0x31);
+            hash_ident(hasher, name);
+            hash_sort(hasher, sort);
+        }
+        Pattern::Exists { sort, variable, .. } => {
+            hash_tag(hasher, 0x3C);
+            hash_sort(hasher, sort);
+            hash_ident(hasher, &variable.name);
+            hash_sort(hasher, &variable.sort);
+        }
+        Pattern::Forall { sort, variable, .. } => {
+            hash_tag(hasher, 0x3D);
+            hash_sort(hasher, sort);
+            hash_ident(hasher, &variable.name);
+            hash_sort(hasher, &variable.sort);
+        }
+        Pattern::Mu { variable, .. } => {
+            hash_tag(hasher, 0x3E);
+            hash_ident(hasher, &variable.name);
+            hash_sort(hasher, &variable.sort);
+        }
+        Pattern::Nu { variable, .. } => {
+            hash_tag(hasher, 0x3F);
+            hash_ident(hasher, &variable.name);
+            hash_sort(hasher, &variable.sort);
+        }
+        other => hash_pattern_head_shared(hasher, other),
+    }
+}
+
+fn hash_pattern_alpha(hasher: &mut Hasher, pattern: &Pattern) {
+    enum Step<'a> {
+        Enter(&'a Pattern),
+        LeaveBinder,
+    }
+
+    let mut stack = vec![Step::Enter(pattern)];
+    let mut binders: Vec<(VariableKind, &str)> = Vec::new();
+    let mut children = Vec::new();
+
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::LeaveBinder => {
+                let _ = binders.pop();
+            }
+            Step::Enter(node) => {
+                let pushed_binder = match node {
+                    Pattern::ElementVariable { name, sort } => {
+                        hash_tag(hasher, 0x30);
+                        hash_var_occurrence(hasher, &binders, VariableKind::Element, name);
+                        hash_sort(hasher, sort);
+                        false
+                    }
+                    Pattern::SetVariable { name, sort } => {
+                        hash_tag(hasher, 0x31);
+                        hash_var_occurrence(hasher, &binders, VariableKind::Set, name);
+                        hash_sort(hasher, sort);
+                        false
+                    }
+                    Pattern::Exists { sort, variable, .. } => {
+                        hash_tag(hasher, 0x3C);
+                        hash_sort(hasher, sort);
+                        hash_sort(hasher, &variable.sort);
+                        binders.push((variable.kind, variable.name.as_str()));
+                        true
+                    }
+                    Pattern::Forall { sort, variable, .. } => {
+                        hash_tag(hasher, 0x3D);
+                        hash_sort(hasher, sort);
+                        hash_sort(hasher, &variable.sort);
+                        binders.push((variable.kind, variable.name.as_str()));
+                        true
+                    }
+                    Pattern::Mu { variable, .. } => {
+                        hash_tag(hasher, 0x3E);
+                        hash_sort(hasher, &variable.sort);
+                        binders.push((variable.kind, variable.name.as_str()));
+                        true
+                    }
+                    Pattern::Nu { variable, .. } => {
+                        hash_tag(hasher, 0x3F);
+                        hash_sort(hasher, &variable.sort);
+                        binders.push((variable.kind, variable.name.as_str()));
+                        true
+                    }
+                    other => {
+                        hash_pattern_head_shared(hasher, other);
+                        false
+                    }
+                };
+                if pushed_binder {
+                    stack.push(Step::LeaveBinder);
+                }
+                children.clear();
+                node.direct_children(&mut children);
+                for &child in children.iter().rev() {
+                    stack.push(Step::Enter(child));
+                }
+            }
+        }
+    }
+}
+
+fn hash_var_occurrence(
+    hasher: &mut Hasher,
+    binders: &[(VariableKind, &str)],
+    kind: VariableKind,
+    name: &Identifier,
+) {
+    if let Some(depth) = binders
+        .iter()
+        .rev()
+        .position(|&(b_kind, b_name)| b_kind == kind && b_name == name.as_str())
+    {
+        hash_tag(hasher, 0xF0);
+        hash_len(hasher, depth);
+    } else {
+        hash_tag(hasher, 0xF1);
+        hash_ident(hasher, name);
+    }
+}
+
+fn hash_pattern_head_shared(hasher: &mut Hasher, node: &Pattern) {
+    match node {
+        Pattern::StringLiteral(value) => {
+            hash_tag(hasher, 0x32);
+            hash_str(hasher, value);
+        }
+        Pattern::Application {
+            symbol,
+            sort_args,
+            args,
+        } => {
+            hash_tag(hasher, 0x33);
+            hash_ident(hasher, symbol);
+            hash_sort_slice(hasher, sort_args);
+            hash_len(hasher, args.len());
+        }
+        Pattern::DomainValue { sort, value } => {
+            hash_tag(hasher, 0x34);
+            hash_sort(hasher, sort);
+            hash_str(hasher, value);
+        }
+        Pattern::Top { sort } => {
+            hash_tag(hasher, 0x35);
+            hash_sort(hasher, sort);
+        }
+        Pattern::Bottom { sort } => {
+            hash_tag(hasher, 0x36);
+            hash_sort(hasher, sort);
+        }
+        Pattern::Not { sort, .. } => {
+            hash_tag(hasher, 0x37);
+            hash_sort(hasher, sort);
+        }
+        Pattern::And { sort, args } => {
+            hash_tag(hasher, 0x38);
+            hash_sort(hasher, sort);
+            hash_len(hasher, args.len());
+        }
+        Pattern::Or { sort, args } => {
+            hash_tag(hasher, 0x39);
+            hash_sort(hasher, sort);
+            hash_len(hasher, args.len());
+        }
+        Pattern::Implies { sort, .. } => {
+            hash_tag(hasher, 0x3A);
+            hash_sort(hasher, sort);
+        }
+        Pattern::Iff { sort, .. } => {
+            hash_tag(hasher, 0x3B);
+            hash_sort(hasher, sort);
+        }
+        other => hash_pattern_head_predicate_or_assoc(hasher, other),
+    }
+}
+
+fn hash_pattern_head_predicate_or_assoc(hasher: &mut Hasher, node: &Pattern) {
+    match node {
+        Pattern::Ceil {
+            operand_sort,
+            result_sort,
+            ..
+        } => {
+            hash_tag(hasher, 0x40);
+            hash_sort(hasher, operand_sort);
+            hash_sort(hasher, result_sort);
+        }
+        Pattern::Floor {
+            operand_sort,
+            result_sort,
+            ..
+        } => {
+            hash_tag(hasher, 0x41);
+            hash_sort(hasher, operand_sort);
+            hash_sort(hasher, result_sort);
+        }
+        Pattern::Equals {
+            operand_sort,
+            result_sort,
+            ..
+        } => {
+            hash_tag(hasher, 0x42);
+            hash_sort(hasher, operand_sort);
+            hash_sort(hasher, result_sort);
+        }
+        Pattern::In {
+            operand_sort,
+            result_sort,
+            ..
+        } => {
+            hash_tag(hasher, 0x43);
+            hash_sort(hasher, operand_sort);
+            hash_sort(hasher, result_sort);
+        }
+        Pattern::Next { sort, .. } => {
+            hash_tag(hasher, 0x44);
+            hash_sort(hasher, sort);
+        }
+        Pattern::Rewrites { sort, .. } => {
+            hash_tag(hasher, 0x45);
+            hash_sort(hasher, sort);
+        }
+        Pattern::LeftAssoc {
+            symbol,
+            sort_args,
+            args,
+        } => {
+            hash_tag(hasher, 0x46);
+            hash_ident(hasher, symbol);
+            hash_sort_slice(hasher, sort_args);
+            hash_len(hasher, args.len());
+        }
+        Pattern::RightAssoc {
+            symbol,
+            sort_args,
+            args,
+        } => {
+            hash_tag(hasher, 0x47);
+            hash_ident(hasher, symbol);
+            hash_sort_slice(hasher, sort_args);
+            hash_len(hasher, args.len());
+        }
+        _ => {}
+    }
+}

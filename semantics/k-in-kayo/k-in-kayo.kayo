@@ -1,0 +1,120 @@
+// Stage 1 Bootstrap Proof-of-Concept: `k-in-kayo` (Mini-K parser, highlighter, KORE emitter,
+// and rewrite engine written in finalized `kayo-lang` itself).
+//
+// Executed natively by `kayo` via `semantics/kayo-lang/kayo-lang.k` compiled to KORE,
+// demonstrating the Stage 0 -> Stage 1 bridge before full KORE lowering is oracled against `k-rust`.
+
+tokens CommonLex {
+    #[skip]  Ws    = "[ \t\r\n]+",
+             Num   : Int = "[0-9]+",
+             Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum KAst {
+    Rule(KAst, KAst),
+    Add(KAst, KAst),
+    Lit(Int),
+    Var(Str),
+}
+
+enum KEvent {
+    Compiled { kore: Str },
+    Rewrote { term: KAst },
+}
+
+// 1. Concrete Mini-K grammar reusing `..CommonLex;` -> flat `syntax => AST;` + `precedence { ... }`
+//    generates `MiniK_parse` & `MiniK_highlight`!
+grammar MiniK -> KAst {
+    ..CommonLex;
+
+    Num(n)            => KAst::Lit(n);
+    Ident(x)          => KAst::Var(x);
+    a "+" b           => KAst::Add(a, b);
+    "rule" lhs "=>" rhs => KAst::Rule(lhs, rhs);
+
+    precedence {
+        left KAst::Add;
+        KAst::Rule;
+    }
+}
+
+// 2. K-to-KORE textual lowering written in pure `kayo-lang`!
+fn int_digit(n: Int) -> Str {
+    match (n) {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4",
+        5 => "5", 6 => "6", 7 => "7", 8 => "8", 9 => "9",
+        _ => "?",
+    }
+}
+
+fn emit_kore_term(t: KAst) -> Str {
+    match (t) {
+        KAst::Lit(n) => "\\dv{SortInt{}}(\"" ++ int_digit(n) ++ "\")",
+        KAst::Var(x) => x ++ ":SortInt{}",
+        KAst::Add(a, b) => "Lbl'_Plus_'{}(" ++ emit_kore_term(a) ++ ", " ++ emit_kore_term(b) ++ ")",
+        KAst::Rule(l, r) => "axiom{} \\rewrites{SortInt{}}(" ++ emit_kore_term(l) ++ ", " ++ emit_kore_term(r) ++ ")",
+    }
+}
+
+// 3. Single-step term substitution & rewrite engine in `kayo-lang`
+fn match_and_subst(pat: KAst, subj: KAst, rhs: KAst) -> Option<KAst> {
+    match ((pat, subj)) {
+        (KAst::Add(KAst::Var(x), KAst::Lit(0)), KAst::Add(a, KAst::Lit(0))) =>
+            match (rhs) {
+                KAst::Var(y) => if (x == y) { Option::Some(a) } else { Option::None },
+                _ => Option::None,
+            },
+        _ => Option::None,
+    }
+}
+
+tapes KCompilerState {
+    src_rules: List<List<Str> >,
+    kore_out: List<Str>,
+    parsed_rules: List<KAst>,
+}
+
+machine MiniKCompiler emits KEvent {
+    tapes {
+        ..KCompilerState,
+        term: KAst,
+        rewritten: Bool,
+    }
+
+    // Phase 1: Parse each K rule token stream via `MiniK_parse` and lower it to KORE!
+    rule compile_rule {
+        src_rules: [toks, rest @ ..] => rest,
+        parsed_rules: prs => List::push(prs, parsed),
+        kore_out: ks => List::push(ks, emit_kore_term(parsed)),
+    } where {
+        let parsed = MiniK_parse(toks)?;
+        emit KEvent::Compiled { kore: emit_kore_term(parsed) };
+    }
+
+    // Phase 2: Apply a compiled K rewrite rule directly to the target term!
+    rule apply_k_rule {
+        src_rules: [],
+        parsed_rules: [KAst::Rule(lhs, rhs), ..],
+        term: t => next_t,
+        rewritten: false => true,
+    } where {
+        let next_t = match_and_subst(lhs, t, rhs)?;
+        emit KEvent::Rewrote { term: next_t };
+    }
+}
+
+query compiled_kore_and_term(trace: Trace<MiniKCompiler>) -> (List<Str>, (KAst, List<(Str, Str)>)) {
+    let last = trace.last.tapes;
+    (last.kore_out, (last.term, MiniK_highlight(["rule", "X", "+", "0", "=>", "X"])))
+}
+
+test stage1_k_in_kayo_bootstrap {
+    let t = MiniKCompiler::run({
+        src_rules: [["rule", "X", "+", "0", "=>", "X"]],
+        kore_out: [],
+        parsed_rules: [],
+        term: KAst::Add(KAst::Lit(7), KAst::Lit(0)),
+        rewritten: false,
+    });
+    compiled_kore_and_term(t)
+}

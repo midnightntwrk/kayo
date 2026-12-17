@@ -1,0 +1,27 @@
+# The end the native kore.k must give the control c12429-attr-form-element-payload-beside-declared
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand (lane ATTR2, the ruling ATTRFORM-2 of 2026-12-15); it has no catalogue
+# entry.
+module = "C12429-ATTR-FORM-ELEMENT-PAYLOAD-BESIDE-DECLARED"
+argument = '''
+The text is native/controls/c8519-burneq-list-empty-input's, with its module renamed and the list sort L
+carrying element{}(Lblel{}(), inert{}()) beside its element{}(Lblel{}()); every other sentence and the
+start go are the same.
+The attribute. element's form is element{}(E{}()), one constant (the collection entries' element{}(..),
+kk:t34-collection-values; the ruling ATTRFORM-2). With two arguments it is another form, which states
+nothing: L's element symbol is el, by its declared element{}(Lblel{}()), and the text states c8519's
+theory. The end is c8519's, by its argument: the pushed item is \bottom, so LIST.push has no value
+(kk:t30-hooks-strict), the rule's right side denotes nothing, and under the decided applied-blocks go has
+no successor and is no final: the finals [], the strict end open on kk:t03-applied-rule-blocks.
+What this control kills. Mutation attr-form-element-by-name (element read by name): the second attribute
+names an element in no form of one constant, L's element is read as ill-formed, and the mutant answers a
+ticket where c8519 answers [] (same_theory reprint pair; determinacy), a ticket at an Inside text whose
+end is owed.
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = []
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

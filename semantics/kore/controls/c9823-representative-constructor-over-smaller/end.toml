@@ -1,0 +1,23 @@
+# The end the native kore.k must give this control (lane REPRESENTATIVE round 4, the ruling "the
+# canonical representative" of 2026-12-14, criterion (1)). Killer of MUTATIONS
+# representative-constructor-criterion-dropped. Written by hand; kayo judges this end.toml directly
+# (no kore-k.toml).
+module = "REP-CTOR-FIRST"
+argument = '''
+The text. One sort S; a constant e declared with no attribute; a constant b and h from S to S, each
+carrying constructor{}(); the one axiom \equals(e, h(b)); no rewrite axiom. The start is e.
+The end. No rewrite axiom applies, so the start is final in every model (kk:t02-step-successors,
+kk:t06-final-configuration). The text has models: under kk:t396-ctor-attribute-alone's default the
+constructors b and h generate S apart (b, h(b), h(h(b)), ...), and e denotes h(b)'s element, which
+the axiom states and nothing contradicts. So the final is e's element in every model.
+Its spelling. e and h(b) are written equal, so they denote one element; an end may spell it either
+way, and by the canonical representative (2026-12-14) the spelling is fixed: (1) a term built only
+from constructors and domain values comes before any other, so h(b) (h and b carry constructor{}())
+is the representative against e (no constructor{}()), although e is the smaller by node count (one
+node against two). Criterion (2) is never reached. So the end is {h(b)}; the sentence is held as an
+equation of e whose value is h(b) (rule [representative-canonical], repSide, repBy). Under node count
+alone the end would be spelled {e}, the same element: a kill by the end, not by a false value.
+'''
+
+[[end]]
+finals = ['Lblh{}(Lblb{}())']

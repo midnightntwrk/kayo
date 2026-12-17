@@ -1,0 +1,42 @@
+# The end the native kore.k must give the control c442-param-inj-unwritten-pair (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it. Written by hand; it
+# has no catalogue entry. kayo kore expect writes kore-k.toml beside it from this file.
+module = "C442-PARAM-INJ-UNWRITTEN-PAIR"
+argument = '''
+The text: c440-param-inj-step's text without its subsort sentence. The injection inj{SortS{},
+SortT{}} is applied in r = inj(a) => inj(b) and in the start inj(a), but the text writes no
+subsort pair S < T: no sentence gives inj{SortS{}, SortT{}}(x) one element, and the conventions of
+kk:t399-inj-coherence-convention hold along the written subsort relation only ([ruling] (3)),
+which has no pair here.
+The end. The start's term is r's left side, so r applies there, and the successor must denote one
+element (kk:t02-step-successors, the result restriction): whether inj(b) has one rests on a fact the
+text does not write. Off the relation the conventions add nothing (kk:t413-inj-no-subsort-pair
+[ruling] (2), (3)): inj{S,T} is a symbol as any other, whose facts are the written sentences, and
+a reader that gives it a written pair's sentences states more than the text (t413 [ruling] (4)).
+So the fact is missing, as at any symbol no sentence gives one element (oneValueAt, injUnread,
+rule t413-off-relation-unstated). Until L3-COND the end was unsupported("unsupported:unstated-fact"),
+the missing fact's interim answer; before COREB it was the injection's ticket unsupported:inj.
+The end by meaning (L3-COND, owner rulings via the reviewer, 2026-12-01: a ticket is never an end).
+No sentence writes inj{S,T} but the rewrite axiom, which constrains the transitions and not what
+inj{S,T}(a) and inj{S,T}(b) denote, so each may denote no element of T, one, or several, and they
+may share elements (a and b are apart at S, which says nothing of their images under a symbol no
+sentence bounds). Take two models alike in every symbol's interpretation: a = {0}, b = {1} at S,
+T = {2, 3, 4}, inj(a) = {2}, inj(b) = {3, 4}; in one 2 steps to 3 alone, in the other to 4 alone.
+Each satisfies every sentence (the one-value and apart axioms at S; the rewrite axiom, 2 having a
+successor in inj(b), which is defined; the closure, only inj(a)'s element stepping, into inj(b)),
+and neither 3 nor 4 is inj(a)'s, so the finals are {3} and {4} while every pattern without \next,
+\rewrites or \mu denotes one set in both: kk:t423-unstated-fact-conditional-end (7)'s pair. The
+pair has defined results, so it stands under both readings of kk:t03-applied-rule-blocks (which
+bears at an empty inj(b)), and kk:t400-ctor-functional's at-least-one only widens the models (a and
+b are in its test, inj is not). So no reading's models fix one list, and by t423 (7) the text
+determines no finals list: the end is undetermined (../SCHEMA.md 2.3), the shape of
+c44-h1-bool-not-literal. kore.k answers that end (rule t423-held-app-start-undetermined, section
+5a'': the start inj(a) and its one successor inj(b) both lack inj's one value, a and b are apart, no
+subsort sentence is written, so sortInjection{}() adds no convention (t399 [ruling] (3), t413
+[ruling] (2), (3)), and the pair is built from a model with inj(a) one new element and inj(b) two;
+UNSTATED3). (Before UNSTATED3 it answered the missing fact's ticket unsupported:unstated-fact, under a
+FLOW.toml expectation waiver.)
+'''
+
+[[end]]
+undetermined = { entry = "kk:t423-unstated-fact-conditional-end (7)" }

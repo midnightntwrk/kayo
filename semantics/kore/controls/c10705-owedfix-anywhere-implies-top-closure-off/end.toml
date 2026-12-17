@@ -1,0 +1,40 @@
+# The end the native kore.k must give the control c10705-owedfix-anywhere-implies-top-closure-off
+# (README.md, "Controls"): the module whose theory is read, the end, and the argument for it from the
+# entries' rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate
+# derives the case from this file.
+# Lane OWEDFIX (the ruling A2 on INSIDE403): the killer of owedfix-a2-implies-top-kept that
+# A1 does not cover. Judged Inside (kayo kore boundary), so the end is owed.
+module = "C10705-OWEDFIX-ANYWHERE-IMPLIES-TOP-CLOSURE-OFF"
+argument = '''
+The text: native/controls/c10701-owedfix-anywhere-implies-top-only's, with one more symbol h at (A) : T
+carrying constructor{}(), functional{}() and injective{}(), its one-value axiom, its no-confusion
+axioms against done and against k, its injectivity axiom, and an h disjunct in T's no-junk sentence.
+The anywhere axiom is written \implies(\top, \equals(k(a), k(b))) with anywhere{}(). The start is k(b).
+The theory. \implies(\top, Q) denotes what Q does at every valuation (introduction-to-matching-logic.tex:
+679-684), so the axiom states k(a) = k(b) in every model (tex:880-885); k carries no function{}(), so
+the sentence is no equation axiom of kk:t12-eq-priority-owise and its form is no key. h's sentences
+state that h is one way and apart from done and from every k-term; they say nothing of k(a) against
+k(b).
+The step, as at c10700 and c10701. k(b) is k(a)'s element, so k(a) => done applies
+(kk:t02-step-successors [ruling.kore] (2), (3)); done, apart from every k-term by the written
+no-confusion axiom, is final (kk:t06-final-configuration). The end is {done}.
+The readings. kk:t493-injective-attribute-alone's decided injectivity-unless-equated states nothing of
+k (rule 5's pattern (b)); under its rival injectivity-axiom a and b would share an element, which their
+no-confusion denies: no model. The strict end is open on t493 and the [default_end] is {done}.
+kk:t818-kore-anywhere-apart and kk:t396-ctor-attribute-alone add only apartness and injectivity the
+text writes. A model: A = {a, b}, T = {done, e, h(a), h(b)}, k(a) = k(b) = e, the transition e -> done.
+What it tells apart. The ground congruence closure (section 5b, [t12-ctor-equation-closure-meets])
+reads only sentences whose symbols are of arity 0 or not one way, and h's apart facts, which meet the
+fact's set, apply h, which is one way: the closure decides nothing here, with or without the A1. So
+the equality is read by forcedeq-written alone, which reads a bare \equals: with the A2 (canonPat
+reads \implies(\top, Q) as Q) kore.k gives {done}; with the wrapper kept (the mutation
+owedfix-a2-implies-top-kept) it answers unsupported:unstated-fact at this owed end (measured, lane
+OWEDFIX).
+'''
+
+[[end]]
+open = ["kk:t493-injective-attribute-alone"]
+
+[default_end]
+finals = ['''Lbldone{}()''']
+defaults = { injective-attribute-meaning = "injectivity-unless-equated" }

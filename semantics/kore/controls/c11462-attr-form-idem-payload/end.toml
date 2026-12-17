@@ -1,0 +1,37 @@
+# The end the native kore.k must give the control c11462-attr-form-idem-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries' rulings.
+# Written by hand (lane ATTRFORM, blind round 17's B1M-02: idem read by its head's name, its payload
+# ignored; the ruling of 2026-12-15); it has no catalogue entry. The text is the review's probe
+# p006-idem-payload.
+module = "M"
+argument = '''
+The text (a bare :N is a line of c11462-attr-form-idem-payload.kore): the sorts S and Top; the constants a
+and b of S (:5, :6); c : S, S -> S with constructor{}(), functional{}() and idem{}("note") (:7); top : S ->
+Top and the constant fin of Top (:8, :9); one-value sentences of a, b, fin, every c-term and every top-term
+(:10-:14); written apartness of a and b and of fin from every top-term (:15, :16); one rewrite axiom r,
+top(a) => fin (:17). The start is top(c(a, a)).
+The attribute. kk:t406-ctor-algebraic-attribute [ruling.kore] (5) keys the idem law c(x, x) = x on the
+declaration's idem{}(). idem{}("note") is an attribute no entry gives a meaning
+(kk:t811-function-attribute-arguments (5)), so by the ruling of 2026-12-15 it states nothing, and the
+text means what it means without it: c carries constructor{}() and functional{}() and no law.
+The step. r applies at the start's element exactly where top(c(a, a)) is in top(a)
+(kk:t02-step-successors). Under kk:t396-ctor-attribute-alone's default reading constructors-unless-equated,
+c is a constructor and no cell of rule 5 (no law attribute in its declared form, no written equation
+heads it), and top is one way; c(a, a) and a are terms of two constructors of S, apart by t396's no
+confusion, so top(c(a, a)) is not top(a) and r does not apply. The start is final
+(kk:t06-final-configuration): the default end is {top(c(a, a))}. In the term model c(a, a) is not a, so
+{fin} is false there.
+The strict end. t396 is unsettled: under a reading where constructor{}() states no apartness, c(a, a) may
+be a and r may apply. So the strict end is open on t396, and the default end is {top(c(a, a))}.
+What this control kills.
+  - Mutation attr-form-law-by-name (a law attribute read by its head's name in any form): idem{}("note")
+    is taken for the idem law, the matcher reads c(a, a) as a, and the mutant answers {fin}, false in the
+    term model: killed by value.
+'''
+
+[[end]]
+open = ["kk:t396-ctor-attribute-alone"]
+
+[default_end]
+finals = ['top{}(c{}(a{}(), a{}()))']
+defaults = { constructor-attribute-meaning = "constructors-unless-equated" }

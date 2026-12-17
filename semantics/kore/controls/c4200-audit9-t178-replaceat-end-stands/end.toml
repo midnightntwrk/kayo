@@ -1,0 +1,52 @@
+# The end the native kore.k must give the control c4200-audit9-t178-replaceat-end-stands (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (AUDIT9, 2026-12-01); kayo kore expect writes kore-k.toml beside it.
+module = "C4200-AUDIT9-T178-REPLACEAT-END-STANDS"
+argument = '''
+The text: a sort B declared with hook{}("BYTES.Bytes"), N with hook{}("INT.Int"), a plain sort E with
+BE declared with the symbol attribute of K's BE, its KORE id LblbigEndianBytes, the one kompile writes
+for that constant; i2b and rat declared with the hooks BYTES.int2bytes and BYTES.replaceAt at the
+sorts K's text states them at, rat function{}() and no total{}(); constants go and c of one Bytes
+argument; the one-value axioms of go, every c-term, BE and i2b; go and c apart; c one-to-one; the
+no-junk axioms of S and E; and the one rewrite axiom go => c(rat(i2b(4, 0, BE), 2, i2b(2, 258, BE))).
+The run starts at go. It is c303-bytesslice-t178-replaceat-end's replaceAt, held by c as it is, read by
+no other hook.
+The value. i2b(4, 0, BE) = [0, 0, 0, 0] and i2b(2, 258, BE) = [1, 2] (kk:t180-int2bytes-length (2)).
+rat([0, 0, 0, 0], 2, [1, 2]): index + N = 2 + 2 = 4, the length, which is no valid index
+(kk:t177-bytes-valid-index), so the #False sentence's letter excludes the value the description names
+(domains.md:2143-2149). That is kk:t178-replaceat-end-bound's point. The registry decides it,
+parameter replaceat-end-bound, default description (kcore/open-points.toml): [0, 0, 1, 2], one element.
+The end. go steps to c([0, 0, 1, 2]), which no rule rewrites (kk:t06-final-configuration): the end is
+{c([0, 0, 1, 2])}.
+What this control tells. Under t178's letter rat(..) has no value, the rule gives go no successor
+(kk:t03-applied-rule-blocks's decided default applied-blocks) and the end is {}. Under t178's rest the
+text states neither a value nor its absence, so rat(..) is a residual of unknown definedness; c holds it
+and nothing reads it, so under applied-blocks the final is c of the residual application itself,
+{c(rat(i2b(4, 0, BE), 2, i2b(2, 258, BE)))} (SCHEMA.md 2.3), a value by meaning that differs from the
+default's. c303 reads the same replaceAt through bytes2int and length, where the residual meets other
+hooks and kore.k answers a ticket; here it stands. Three readings, three ends: the strict end is open
+on kk:t178-replaceat-end-bound.
+t03 in the strict end (CTRLT03b, 2026-12-10; the ruling of that day: a strict end's open set names
+every point the answer depends on under some combination of readings of the other open points). go's
+one rewrite axiom has no requires and no competitor. Of t178's readings, under letter rat(..) has no
+value, and under rest rat(..) may have none (each interpretation gives it a value or none). In a model
+where rat(..) has no value, the right side c(rat(..)) denotes nothing, so the axiom gives go no
+successor (kk:t02-step-successors). Whether go is then final is kk:t03-applied-rule-blocks's question:
+kk:t06-final-configuration states that a configuration to which no rule can be applied is final, and
+leaves to t03 whether a rule applies when its result has no value. Under applied-blocks go is not
+final, and under undefined-rhs-does-not-block it is. The end {} written above for letter is the
+applied-blocks one; under undefined-rhs-does-not-block it is {go}. The end written above for rest,
+c(rat(..)) with its definedness condition absorbed, is the applied-blocks one: under
+undefined-rhs-does-not-block go would also be final in each model where rat(..) has no value. So under
+letter and rest the end depends on t03's reading, and the strict end is open on t03 beside t178. Under
+description, rat(..) has a value, t03's point is not met, and the [default_end] is unchanged.
+The count is fixed by the written one-value sentence (T400-END reversed, 2026-12-12).
+Under the registry's decided defaults (functional-attribute-meaning = functional-axiom, constructor-term-value-count = one-value) the argument above holds, and its end is the [default_end] below; the default end does not move.
+'''
+
+[[end]]
+open = ["kk:t03-applied-rule-blocks", "kk:t178-replaceat-end-bound"]
+
+[default_end]
+finals = ['''Lblc{}(\dv{SortB{}}("\x00\x00\x01\x02"))''']
+defaults = { replaceat-end-bound = "description" }

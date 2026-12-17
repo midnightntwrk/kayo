@@ -1,0 +1,21 @@
+# The end the native kore.k must give the control c12819-hook-form-partial-fn-equation-payload (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand (lane HOOKFORM, the rulings ATTRFORM-2 and ATTR-UNREAD of 2026-12-15); it has
+# no catalogue entry.
+module = "C12819-HOOK-FORM-PARTIAL-FN-EQUATION-PAYLOAD"
+argument = '''
+The text is native/controls/c12820-hook-form-partial-fn-equation-twin's with f carrying
+hook{}(inert{}()) beside function{}(); every other sentence and the start are the same.
+The attribute. hook's form is hook{}("NAME"), one string (the ruling ATTRFORM-2). hook{}(inert{}()) is
+the head in another form: it names no hook and states nothing (ATTR-UNREAD), so the text states c12820's
+theory and the end is c12820's: f(1) = 1 + 1 = 2 by f's equation, finals [r(2)].
+f is not declared total: this is the text where fnSym's test and the equation readers' (eqDefines,
+hookHead) decide without kk:t465-total-with-function's one value.
+Before lane HOOKFORM kore.k answered unsupported:hook here: against c12820, a K-DET pair.
+What this control kills. Mutation hook-form-function-by-name: f read as hooked by the head's name at
+fnSym and the equation readers, and the mutant answers the gate's ticket at an Inside text whose end is
+a value, and against c12820 (determinacy).
+'''
+
+[[end]]
+finals = ['''Lblr{}(\dv{SortN{}}("2"))''']

@@ -1,0 +1,49 @@
+# The end the native kore.k must give the control c10802-mul-zero-held-after-step (README.md,
+# "Controls"): the module whose theory is read, the end, and the argument for it from the entries'
+# rulings. Written by hand; it has no catalogue entry. No kore-k.toml sits beside it: the gate derives
+# the case from this file.
+# Lane HELDDV, owed miss (14) of the OWED-MISS LEDGER: KILLERS lane AB5's probe v2. Control of rule
+# [int-mul-zero-absorbs].
+module = "C10802-MUL-ZERO-HELD-AFTER-STEP"
+argument = '''
+The text: N with INT.Int's sort hook; constructors go and s : N -> S with their one-value,
+injectivity, apartness and no-junk axioms; mul hooked INT.mul at (N, N) : N, function, functional and
+total; the one rewrite axiom go => s(mul(D, 0)), D = \dv{SortN{}}("x"). The start is go. kayo kore
+boundary judges the text Inside, so the end is owed.
+D. "x" decodes to no Int literal, so no literal sentence of kk:t405-hook-attribute [ruling.kore]
+(11) speaks of D, and no other sentence names it: across the models D denotes any set of integers,
+empty, one, or several.
+The right side. mul's signature passes INT.mul's (t405 (2)), so mul is the product at every pair of
+integers, and d * 0 = 0 at every integer d. A symbol's interpretation is extended to sets pointwise
+(kk:t30-hooks-strict): mul(D, 0) denotes {0} wherever D has an element, however many, and nothing
+where D is empty; s(mul(D, 0)) denotes {s(0)} there and nothing where D is empty. It is at most one
+element in every model, and that element, where it exists, is s(0)'s.
+The step. go is apart from every s-term, so no rule applies at s(0), which is final
+(kk:t06-final-configuration). Where D has an element go's one successor is s(0) (kk:t02-step-successors
+[ruling.kore] (3)). Where D is empty the right side has no value, and whether go is final is
+kk:t03-applied-rule-blocks's point:
+- Default, applied-blocks: go is no final configuration and has no successor. Fin is {s(0)} where D
+  has an element and empty where it has none: the finals list [s(0) /\ \ceil(D)], the term under the
+  predicate that D has an element (../SCHEMA.md 2.3, a conditioned final; the spelling of a dropped
+  held \dv's condition, as OWEDDIAG's w2 end {r(false, inj 9) /\ \ceil(D)} and DEFDROP's ends).
+- Under undefined-rhs-does-not-block go is also final where D is empty: Fin is
+  [s(0) /\ \ceil(D), go /\ \not(\ceil(D))].
+The readings differ where D is empty, so the strict end is open on t03.
+Not the right side as written. [s(mul(D, 0))] denotes Fin in every model too, but it is a residual
+equal to the end, and the end's representative is the constructor term s(0) under its condition
+(KILLERS D5's ruling: a residual is not the owed end where a constructor representative exists; the
+canonical representative's criterion 1). Not undetermined: no two models have different finals while
+alike in every symbol, since s(mul(D, 0)) is at most one element, the same one, in every model.
+What this control tells. Before lane HELDDV kore.k held mul(D, 0) as written (rule t815-hook-held),
+the step's held-\dv test (5) (section 5a) found the context's value the same integer at every witness,
+which shows no constancy at every integer, and the ticket unsupported:unstated-fact stood. Rule
+[int-mul-zero-absorbs] reads INT.mul's sentence at a zero operand: the value 0, which drops D,
+so keptIn marks it with D's definedness and the step writes s(0) under \ceil(D).
+'''
+
+[[end]]
+open = "kk:t03-applied-rule-blocks"
+
+[default_end]
+finals = ['''\and{SortS{}}(Lbls{}(\dv{SortN{}}("0")), \ceil{SortN{}, SortS{}}(\dv{SortN{}}("x")))''']
+defaults = { rule-blocks-with-undefined-result = "applied-blocks" }

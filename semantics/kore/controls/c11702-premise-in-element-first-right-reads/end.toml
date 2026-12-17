@@ -1,0 +1,21 @@
+# The end the native kore.k must give this control (lane PREMBIND, finding R17E-01). c11702 against
+# c11703: the premise \in(X0, s(Y)) in the two operand orders, with the right side reading Y.
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "M"
+argument = '''
+The text. c11700's signature and facts (a, b, one, two and s constructors and functional, s
+injective, a, b, one, two pairwise apart); the function f with one equation, f(X0) = Y under the
+premise \in(X0, s(Y)). The start is f(s(a)).
+The end. \in(X0, s(Y)) is \ceil(\and(X0, s(Y))) (kk:t746-definedness-equality-membership (1)). At
+X0 = s(a) it holds where s(Y) denotes s(a)'s element, which by s's injectivity
+(kk:t396-ctor-attribute-alone, the injective{}() attribute) is exactly where Y denotes a. The
+equation holds at every valuation (kk:t11-eq-applies), so at X0 = s(a), Y = a it states
+f(s(a)) = a, and no other valuation with X0 = s(a) satisfies the premise. f has one equation, so no
+priority restriction applies (kk:t12-eq-priority-owise [ruling.kore]). So f(s(a)) = a in every
+model, a final constructor term: the end is {a}.
+c11703 writes \in(s(Y), X0): the same membership (\and commutes; DECISIONS 2026-12-14, \in operand
+order is in F2's list). Same theory, same end.
+'''
+
+[[end]]
+finals = ['Lbla{}()']

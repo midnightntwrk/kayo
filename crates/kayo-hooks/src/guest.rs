@@ -1,0 +1,402 @@
+//! Capped-pool WebAssembly guest hook runtime contract.
+//!
+//! Pure-Rust configuration and dispatch types are always available. The pure-Rust `wasmi`
+//! interpreter integration is gated behind the optional `wasm-hooks` Cargo feature (disabled by
+//! default so development and release binaries stay lean).
+
+use serde::{Deserialize, Serialize};
+
+use crate::HookError;
+
+/// Default maximum number of pooled WebAssembly guest instances.
+pub const DEFAULT_MAX_INSTANCES: u32 = 16;
+
+/// Default total linear-memory cap for a guest pool (`64 MiB`), avoiding multi-GiB virtual
+/// reservations.
+pub const DEFAULT_MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default deterministic fuel ceiling charged per guest hook invocation.
+pub const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
+
+/// Minimum WebAssembly linear memory size (one `64 KiB` Wasm page).
+pub const WASM_PAGE_BYTES: usize = 64 * 1024;
+
+const fn default_fuel_per_call() -> u64 {
+    DEFAULT_FUEL_PER_CALL
+}
+
+/// Dense index identifying one exported hook entry inside a guest provider manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct EntryIndex(pub u32);
+
+/// Configuration bounding a guest WebAssembly hook instance pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GuestPoolConfig {
+    /// Maximum number of concurrently pooled guest instances.
+    pub max_instances: u32,
+    /// Total linear-memory ceiling in bytes across the pool.
+    pub max_memory_bytes: usize,
+    /// Whether calls fall back to transient on-demand instantiation when the pool is full.
+    pub fallback_to_ondemand: bool,
+    /// Deterministic fuel limit allocated per guest hook call.
+    #[serde(default = "default_fuel_per_call")]
+    pub fuel_per_call: u64,
+}
+
+impl Default for GuestPoolConfig {
+    fn default() -> Self {
+        Self {
+            max_instances: DEFAULT_MAX_INSTANCES,
+            max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: DEFAULT_FUEL_PER_CALL,
+        }
+    }
+}
+
+impl GuestPoolConfig {
+    /// Validates that the pool memory cap is at least one Wasm page, fuel per call is non-zero,
+    /// and at least one allocation path (pooled or on-demand) is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::DomainError`] when `max_memory_bytes < WASM_PAGE_BYTES`,
+    /// `fuel_per_call == 0`, or both pooling (`max_instances == 0`) and `fallback_to_ondemand`
+    /// are disabled.
+    pub fn validate(&self) -> Result<(), HookError> {
+        if self.max_memory_bytes < WASM_PAGE_BYTES {
+            return Err(HookError::DomainError(format!(
+                "guest pool max_memory_bytes ({}) must be at least one Wasm page ({WASM_PAGE_BYTES})",
+                self.max_memory_bytes
+            )));
+        }
+        if self.fuel_per_call == 0 {
+            return Err(HookError::DomainError(
+                "guest pool fuel_per_call must be greater than zero".into(),
+            ));
+        }
+        if self.max_instances == 0 && !self.fallback_to_ondemand {
+            return Err(HookError::DomainError(
+                "guest pool requires max_instances > 0 or fallback_to_ondemand = true".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Selects the allocation strategy given the current number of checked-out pooled instances.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::GuestResourceExhausted`] when the pool is saturated and
+    /// `fallback_to_ondemand` is `false`.
+    pub fn select_strategy(
+        &self,
+        active_pooled_instances: u32,
+    ) -> Result<GuestAllocationStrategy, HookError> {
+        if active_pooled_instances < self.max_instances {
+            Ok(GuestAllocationStrategy::Pooled)
+        } else if self.fallback_to_ondemand {
+            Ok(GuestAllocationStrategy::OnDemandFallback)
+        } else {
+            Err(HookError::GuestResourceExhausted(format!(
+                "guest pool saturated at {} active instances with on-demand fallback disabled",
+                self.max_instances
+            )))
+        }
+    }
+
+    /// Returns the per-instance linear-memory ceiling in bytes derived from `max_memory_bytes`.
+    #[must_use]
+    pub const fn per_instance_memory_bytes(&self) -> usize {
+        if self.max_instances == 0 {
+            self.max_memory_bytes
+        } else {
+            let slots = self.max_instances as usize;
+            let share = self.max_memory_bytes / slots;
+            if share < WASM_PAGE_BYTES {
+                WASM_PAGE_BYTES
+            } else {
+                share
+            }
+        }
+    }
+}
+
+/// Strategy used to service a guest hook invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GuestAllocationStrategy {
+    /// Reuse a pre-allocated slot from the capped guest instance pool.
+    Pooled,
+    /// Allocate a transient single-call guest instance outside the pool.
+    OnDemandFallback,
+}
+
+/// Encoded response returned by a guest hook invocation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestCallResponse {
+    /// ABI-encoded outcome payload returned by the guest module.
+    pub payload: Vec<u8>,
+    /// Allocation strategy that serviced the call.
+    pub strategy_used: GuestAllocationStrategy,
+}
+
+/// Host dispatch contract for invoking external WebAssembly guest hooks.
+pub trait GuestHookDispatch: Send + Sync {
+    /// Returns the pool and memory-cap configuration governing this dispatcher.
+    fn pool_config(&self) -> &GuestPoolConfig;
+
+    /// Returns whether `entry` is registered with this dispatcher.
+    fn supports_entry(&self, entry: EntryIndex) -> bool;
+
+    /// Invokes guest hook `entry` with an ABI-encoded `request_payload`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::UnknownHook`] when `entry` is unregistered,
+    /// [`HookError::GuestTrap`] if the guest traps or returns malformed ABI data, or
+    /// [`HookError::GuestResourceExhausted`] when memory, fuel, or pool limits are exceeded.
+    fn invoke(
+        &self,
+        entry: EntryIndex,
+        request_payload: &[u8],
+    ) -> Result<GuestCallResponse, HookError>;
+}
+
+/// Returns `true` when the optional `wasm-hooks` Cargo feature is compiled in.
+#[must_use]
+pub const fn wasm_hooks_enabled() -> bool {
+    cfg!(feature = "wasm-hooks")
+}
+
+/// Returns `true` when the `wasm-components` runtime feature (`wasmtime` Component Model) is compiled in.
+#[must_use]
+pub const fn wasm_components_enabled() -> bool {
+    cfg!(feature = "wasm-components")
+}
+
+/// Kind of WebAssembly binary detected from its 8-byte preamble (`\0asm` + version/layer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WasmBinaryKind {
+    /// Core WebAssembly module (`\0asm\x01\x00\x00\x00`).
+    CoreModule,
+    /// WebAssembly Component Model binary (`\0asm\x0d\x00\x01\x00`).
+    Component,
+}
+
+impl WasmBinaryKind {
+    /// Detects whether `bytes` starts with a core WebAssembly module header or a Component Model header.
+    #[must_use]
+    pub fn detect(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
+            return None;
+        }
+        match &bytes[4..8] {
+            [0x01, 0x00, 0x00, 0x00] => Some(Self::CoreModule),
+            // Component Model layer byte is `0x01` at index 6 (version 0x0d/0x0a..).
+            [_, 0x00, 0x01, 0x00] => Some(Self::Component),
+            _ => None,
+        }
+    }
+}
+
+/// Converts a `kayo-lang` CamelCase or `snake_case` identifier into canonical WIT kebab-case.
+///
+/// Examples:
+/// - `EvmCrypto` -> `evm-crypto`
+/// - `f32_add` -> `f32-add`
+/// - `keccak256` -> `keccak256`
+#[must_use]
+pub fn to_wit_kebab(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let chars: Vec<char> = name.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' {
+            if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        } else if c.is_ascii_uppercase() {
+            let prev_is_lower_or_digit =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let next_is_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+            let prev_is_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+            if (prev_is_lower_or_digit || (prev_is_upper && next_is_lower))
+                && !out.ends_with('-')
+                && !out.is_empty()
+            {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Runtime-neutral typed value exchanged across a WebAssembly Component Model hook boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ComponentVal {
+    /// Unit / void result.
+    Unit,
+    /// Boolean value (`bool`).
+    Bool(bool),
+    /// Unsigned 8-bit integer (`u8`).
+    U8(u8),
+    /// Unsigned 16-bit integer (`u16`).
+    U16(u16),
+    /// Unsigned 32-bit integer (`u32`).
+    U32(u32),
+    /// Unsigned 64-bit integer (`u64`).
+    U64(u64),
+    /// Signed 64-bit integer (`s64`).
+    S64(i64),
+    /// Exact 256-bit unsigned integer (`tuple<u64, u64, u64, u64>` in little-endian limb order).
+    U256([u64; 4]),
+    /// UTF-8 string (`string`) — also used for arbitrary-precision canonical base-10 `Int`.
+    String(String),
+    /// Raw byte buffer (`list<u8>`).
+    Bytes(Vec<u8>),
+    /// Homogeneous list (`list<T>`).
+    List(Vec<Self>),
+    /// Optional value (`option<T>`).
+    Option(Option<Box<Self>>),
+    /// Result value (`result<T, E>`).
+    Result(Result<Box<Self>, Box<Self>>),
+    /// Fixed-arity tuple (`tuple<...>`).
+    Tuple(Vec<Self>),
+    /// Named-field record (`record { ... }`).
+    Record(Vec<(String, Self)>),
+    /// Tagged union variant (`variant { ... }`).
+    Variant(String, Option<Box<Self>>),
+    /// Unit-only enumeration (`enum { ... }`).
+    Enum(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES, EntryIndex,
+        GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
+        WASM_PAGE_BYTES, wasm_hooks_enabled,
+    };
+    use crate::HookError;
+
+    struct EchoGuest {
+        config: GuestPoolConfig,
+    }
+
+    impl GuestHookDispatch for EchoGuest {
+        fn pool_config(&self) -> &GuestPoolConfig {
+            &self.config
+        }
+
+        fn supports_entry(&self, entry: EntryIndex) -> bool {
+            entry.0 == 0
+        }
+
+        fn invoke(
+            &self,
+            entry: EntryIndex,
+            request_payload: &[u8],
+        ) -> Result<GuestCallResponse, HookError> {
+            if !self.supports_entry(entry) {
+                return Err(HookError::UnknownHook(format!("guest entry {}", entry.0)));
+            }
+            let strategy_used = self.config.select_strategy(0)?;
+            Ok(GuestCallResponse {
+                payload: request_payload.to_vec(),
+                strategy_used,
+            })
+        }
+    }
+
+    #[test]
+    fn default_config_caps_memory_at_64_mib() {
+        let config = GuestPoolConfig::default();
+        assert_eq!(config.max_instances, DEFAULT_MAX_INSTANCES);
+        assert_eq!(config.max_memory_bytes, DEFAULT_MAX_MEMORY_BYTES);
+        assert_eq!(config.max_memory_bytes, 64 * 1024 * 1024);
+        assert_eq!(config.fuel_per_call, DEFAULT_FUEL_PER_CALL);
+        assert!(config.fallback_to_ondemand);
+        assert!(config.validate().is_ok());
+        assert_eq!(config.per_instance_memory_bytes(), 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn strategy_selection_respects_pool_cap_and_fallback() {
+        let fallback_on = GuestPoolConfig {
+            max_instances: 2,
+            max_memory_bytes: 2 * WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: DEFAULT_FUEL_PER_CALL,
+        };
+        assert_eq!(
+            fallback_on.select_strategy(0),
+            Ok(GuestAllocationStrategy::Pooled)
+        );
+        assert_eq!(
+            fallback_on.select_strategy(1),
+            Ok(GuestAllocationStrategy::Pooled)
+        );
+        assert_eq!(
+            fallback_on.select_strategy(2),
+            Ok(GuestAllocationStrategy::OnDemandFallback)
+        );
+
+        let fallback_off = GuestPoolConfig {
+            fallback_to_ondemand: false,
+            ..fallback_on
+        };
+        assert!(matches!(
+            fallback_off.select_strategy(2),
+            Err(HookError::GuestResourceExhausted(_))
+        ));
+    }
+
+    #[test]
+    fn validation_rejects_under_one_page_or_unusable_pool() {
+        let tiny_mem = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: WASM_PAGE_BYTES - 1,
+            fallback_to_ondemand: true,
+            fuel_per_call: DEFAULT_FUEL_PER_CALL,
+        };
+        assert!(matches!(tiny_mem.validate(), Err(HookError::DomainError(_))));
+
+        let zero_fuel = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: WASM_PAGE_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: 0,
+        };
+        assert!(matches!(zero_fuel.validate(), Err(HookError::DomainError(_))));
+
+        let zero_paths = GuestPoolConfig {
+            max_instances: 0,
+            max_memory_bytes: WASM_PAGE_BYTES,
+            fallback_to_ondemand: false,
+            fuel_per_call: DEFAULT_FUEL_PER_CALL,
+        };
+        assert!(matches!(
+            zero_paths.validate(),
+            Err(HookError::DomainError(_))
+        ));
+    }
+
+    #[test]
+    fn mock_guest_dispatch_invokes_supported_entries() {
+        let guest = EchoGuest {
+            config: GuestPoolConfig::default(),
+        };
+        let response = guest
+            .invoke(EntryIndex(0), b"hello")
+            .expect("entry 0 should succeed");
+        assert_eq!(response.payload, b"hello");
+        assert_eq!(response.strategy_used, GuestAllocationStrategy::Pooled);
+        assert!(matches!(
+            guest.invoke(EntryIndex(1), b""),
+            Err(HookError::UnknownHook(_))
+        ));
+        assert_eq!(wasm_hooks_enabled(), cfg!(feature = "wasm-hooks"));
+    }
+}

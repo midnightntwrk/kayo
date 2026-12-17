@@ -1,0 +1,22 @@
+# The end the native kore.k must give the control c11101-written-equality-one-value-premise (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, ledger (15) "one-value facts unread at an equation's
+# argument", the ruling (1a)): c11100 with the premise written at b and the start's argument at a.
+module = "C11101-WRITTEN-EQUALITY-ONE-VALUE-PREMISE"
+argument = '''
+The text: c11100-written-equality-one-value-argument's, with g's one equation g(X0) = v under the premise
+X0 in b and the rewrite axiom go => r(g(a)). The start is go.
+a and b. b denotes one element e in every model (its written one-value sentence), and the written a = b
+makes a denote {e} too (introduction-to-matching-logic.tex:880-885).
+g(a). g(a) is g(e). At X0 = e the premise e in b holds, so g's one equation (no other equation of g;
+kk:t12-eq-priority-owise) gives g(e) = v. So r(g(a)) = r(v), go's one successor
+(kk:t02-step-successors), apart from go and at no rule, so final (kk:t06-final-configuration). The end is
+{r(v)} in every model; no open point bears. The text has a model: S = {0}, a = b = 0, g(0) = v.
+What it kills. forcedeq-one-value-member-dropped and forcedeq-one-value-read-dropped: a's one value is
+not derived, g's argument gate meets a with no one-value fact and kore.k answers unsupported:unstated-fact,
+as on main 1436404: a ticket at an Inside owed text against these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblv{}())''',
+]

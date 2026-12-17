@@ -1,0 +1,28 @@
+# The end the native kore.k must give the control c11100-written-equality-one-value-argument (README.md,
+# "Controls"). Written by hand (lane FORCEDEQ, ledger (15) "one-value facts unread at an equation's
+# argument", the ruling (1a)): a constant one element through a written equality with a one-element one.
+module = "C11100-WRITTEN-EQUALITY-ONE-VALUE-ARGUMENT"
+argument = '''
+The text: sorts S and T; constants a and b of S, a declared with function{}() alone and no sentence of
+its value count, b with function{}() and functional{}() and its written one-value sentence; g from S to
+T, function{}() alone; T's constructors go, v and r(T), with their one-value, injectivity, apartness and
+no-junk sentences. The written sentence a = b (a bare \equals); g's one equation g(X0) = v under the
+premise X0 in a (kk:t12-eq-priority-owise: no other equation of g, so its restriction leaves the
+premise as written); the rewrite axiom go => r(g(b)). The start is go.
+a and b. b denotes one element e in every model (its written one-value sentence). a = b holds in every
+model: \equals denotes the whole carrier exactly where its operands denote one set
+(introduction-to-matching-logic.tex:880-885), so a denotes {e} too.
+g(b). g(b) is g(e). At X0 = e the premise e in a holds (a is {e}), so the equation gives g(e) = v. So
+r(g(b)) = r(v), one element, go's one successor (kk:t02-step-successors). r(v) is apart from go
+(written) and no rule is at it, so it is final (kk:t06-final-configuration). The end is {r(v)} in every
+model; no open point bears. The text has a model: S = {0}, a = b = 0, g(0) = v.
+What it kills. forcedeq-one-value-member-dropped and forcedeq-one-value-read-dropped: a's one value is
+not derived from a = b, so g's argument gate meets a with no one-value fact (the evaluation reads the
+equality and holds a in g's argument) and kore.k answers unsupported:unstated-fact, as on main 1436404: a
+ticket at an Inside owed text against these finals.
+'''
+
+[[end]]
+finals = [
+  '''Lblr{}(Lblv{}())''',
+]

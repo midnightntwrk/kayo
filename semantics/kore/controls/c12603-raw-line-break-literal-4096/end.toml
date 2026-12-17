@@ -1,0 +1,31 @@
+# The end the native kore.k must give the control c12603-raw-line-break-literal-4096 (a cost
+# control for review r18 blind2-validate finding B2V-01; its probe t04-raw-lf-4096, the text written
+# again whole). Written by hand; its kore-k.toml is written from it by kayo expect. Its twins are
+# c12600 (3 characters), c12601 (640) and c12602 (1280): the same text with a shorter literal. What
+# it guards beside the refusal is the poll count: the raw-literal search walked a literal a character
+# a step, each step reading the whole literal, so its cost grew with the square of the literal's
+# length (B2V-01, at main 8ac7987e on gate7: 88,546 polls at c12601's 640 characters, 291,316 at
+# c12602's 1280, and this text met the frozen bound 2,007,000). Past 12 characters the classes are now decided by
+# counts, linear in the length.
+module = "C12603-RAW-LINE-BREAK-LITERAL-4096"
+argument = '''
+The text. One sort SortS{}, one constant Lbla{}() of it, and nothing else but the constant's
+attribute note{}(L), whose string literal L holds 4096 characters between its quotes: 64 lines of
+63 letters a, each line ended by a line feed, U+000A, written as itself. The start is Lbla{}().
+Validity. A string literal holds only escape sequences and the printable ASCII characters U+0020
+through U+007E other than '"' and '\' (kore-syntax.md:17-29, <char>); U+000A is below U+0020. A
+raw line feed inside a literal does not end it, which ends at its closing quote
+(kk:t807-string-literal-control-character (5), reason (3)). So L is no <string-literal>, the
+attribute no application pattern, and the text conforms to no <definition>: it is not a valid KORE
+definition (kk:t807 (1), (3): the class of a C0 control written as itself, wherever the literal
+stands, an attribute's argument among them; kk:t492-raw-non-ascii-literal (1)'s step at a character
+below the printable range). The text holds no character at or above U+0080, so kk:t492's refusal
+does not stand beside it (t807 (5)'s order names t492 only where both do).
+An invalid text is refused naming the entry that rules it, before any entry of the validity family
+and whatever its run would be (kk:t807 (5); kk:t492-raw-non-ascii-literal (5)). The end is
+refused("kk:t807-string-literal-control-character"), as at its twins of 3, 640 and 1280 characters:
+the literal's length bears on no condition of the grammar.
+'''
+
+[[end]]
+refused = "kk:t807-string-literal-control-character"

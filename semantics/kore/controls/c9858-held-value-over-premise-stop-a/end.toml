@@ -1,0 +1,34 @@
+# The end the native kore.k must give this control (lane REP9, PRE-REP-01 of r16/pre-rep; rule
+# [written-value-over-stop]; the ruling on PRE-REP-01, "the meet: a value stands over a stop").
+# c9858 and c9859 hold one set of sentences in two orders; FLOW.toml pairs them (same_kind). Killers
+# of MUTATIONS written-stop-over-value (both, by the end).
+# Written by hand; kayo judges this end.toml directly (no kore-k.toml).
+module = "MAIN"
+argument = '''
+The text. One sort S; constants a, b and c0 carrying constructor{}() and functional{}(); the
+constant w and the unary k carrying functional{}() alone; the axioms \equals(k(w), b) and
+\forall X. \implies(\equals(X, c0), \equals(k(X), a)); no rewrite axiom. The start is k(w). c9858
+writes the bare equation first, c9859 the premised one first. No sentence states w and c0 equal or
+apart.
+One theory. A text's theory is its set of sentences (2026-12-14), so the two texts have one set
+of models and one end.
+The end. w and k are functional, so k(w) denotes one element (kk:t397-functional-attribute-alone),
+and the bare axiom makes it b's in every model. No rewrite axiom applies, so the start is final
+(kk:t02-step-successors, kk:t06-final-configuration). Every model has w apart from c0: were they one
+element, the premised axiom would make k(w) a's element too, and a and b are apart
+(kk:t396-ctor-attribute-alone). The text has models: S = {0, 1, 2}, a 0, b 1, c0 2, w 0, k(0) 1,
+k(1) 0, k(2) 0.
+Its spelling. Both axioms are held as k's equations, with the values b and a; both right sides are
+ground, built only from constructors and of one node, so they form one class and both are judged.
+At k(w) the bare one applies and gives b; the premised one's premise \equals(w, c0) has no verdict
+(no sentence states it), so its answer is the missing fact's ticket. A value stands over a stop
+(the ruling on PRE-REP-01): b is k(w)'s element in every model, the ticket claims nothing, and
+were the premise to hold the text would have no model and b would stand vacuously. b is built only
+from constructors, so it is the representative (the criterion 1). So the end is {b} in both
+orders.
+Before. From lane REPRESENTATIVE round 3 to REP8 a stop stood over a value, and the state's
+evaluation had no verdict: the start stayed as written, {k(w)}, the same element unspelled.
+'''
+
+[[end]]
+finals = ['b{}()']
