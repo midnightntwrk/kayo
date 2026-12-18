@@ -45,7 +45,7 @@ def complement (a b : Pat) : Bool :=
 def conjoin (s : KSort) (a b : Pat) : Pat :=
   if isBot a || isBot b || complement a b then .bot s
   else if isTop a then b
-  else if isTop b || a == b then a
+  else if isTop b || a == b || (Plain.alpha (· == ·) a b && a.every EquationOrder.wellBound) then a
   else .bin .conj s a b
 
 def disjoin (s : KSort) (a b : Pat) : Pat :=

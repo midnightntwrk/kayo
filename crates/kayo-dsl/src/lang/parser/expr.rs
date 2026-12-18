@@ -109,7 +109,11 @@ impl Parser {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
-                let (field, fsp) = self.expect_field_or_ident()?;
+                let (field, fsp) = if let TokenKind::Int(i @ (0 | 1)) = self.peek_kind() {
+                    (i.to_string(), self.bump().span)
+                } else {
+                    self.expect_field_or_ident()?
+                };
                 if self.eat(&TokenKind::LParen) {
                     let mut args = Vec::new();
                     while *self.peek_kind() != TokenKind::RParen {

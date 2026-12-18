@@ -270,6 +270,24 @@ pub(super) fn try_desugar_soac(
     counter: &mut usize,
 ) -> Option<Expr> {
     match (ns, op, args) {
+        // Keep the optional accessors consistent with List::get on empty lists.
+        ("List", "first" | "head" | "last", [xs]) => {
+            let mut list = desugar_expr(xs, counter);
+            if op == "last" {
+                list = Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: "reverse".to_owned(),
+                    args: Some(vec![list]),
+                    span: sp,
+                };
+            }
+            Some(Expr::QualCall {
+                ns: ns.to_owned(),
+                op: "get".to_owned(),
+                args: Some(vec![list, Expr::Int(0, sp)]),
+                span: sp,
+            })
+        }
         ("List", "map", [xs, Expr::Lambda { params, body, .. }]) => {
             let acc = next_id(counter, "map_acc");
             let el = next_id(counter, "map_el");

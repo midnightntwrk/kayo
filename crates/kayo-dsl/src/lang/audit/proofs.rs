@@ -1,49 +1,31 @@
 #![forbid(unsafe_code)]
 //! Z3 formal law / overlap / bounds verification and Lean / grammar class proof collection.
 
-use std::path::PathBuf;
+use serde::Deserialize;
+use std::path::Path;
 
 use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
-use crate::lang::check::check_and_elaborate;
-use crate::lang::compare::{CanonicalOutcome, CompareReport, LegVerdict};
-use crate::lang::parser::parse_program;
 use crate::lang::prove::{
     LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3, z3_available,
 };
 
-pub(super) fn run_corpus_proofs(
-    cases: &[(String, PathBuf, String)],
-    compare: &CompareReport,
+pub(super) fn collect_core_proofs(
+    id: &str,
+    core: &crate::lang::core_ir::CoreProgram,
+    lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
-) -> ProofAuditSummary {
-    let mut summary = ProofAuditSummary {
-        z3_available: z3_available(),
-        ..ProofAuditSummary::default()
-    };
-    for ((id, _, src), cmp) in cases.iter().zip(compare.cases.iter()) {
-        if matches!(cmp.reference, CanonicalOutcome::Refused { .. }) {
-            continue;
-        }
-        let Ok(prog) = parse_program(src) else {
-            continue;
-        };
-        let Ok(core) = check_and_elaborate(&prog) else {
-            continue;
-        };
-        let lean_live_ok = matches!(cmp.legs.get("lean"), Some(LegVerdict::Agree));
-        collect_lean_and_grammar_proofs(id, &core, lean_live_ok, grammar_req, &mut summary);
-
-        if summary.z3_available
-            && (!core.laws.is_empty() || !core.machines.is_empty())
-            && let Ok(rep) = prove_core_laws_with_z3(&core)
-        {
-            fold_prove_report(id, &rep, &mut summary);
-        }
+    summary: &mut ProofAuditSummary,
+) {
+    collect_lean_and_grammar_proofs(id, core, lean_live_ok, grammar_req, summary);
+    if summary.z3_available
+        && (!core.laws.is_empty() || !core.machines.is_empty())
+        && let Ok(rep) = prove_core_laws_with_z3(core)
+    {
+        fold_prove_report(id, &rep, summary);
     }
-    summary
 }
 
 pub(super) fn run_single_core_proof(
@@ -56,12 +38,7 @@ pub(super) fn run_single_core_proof(
         z3_available: z3_available(),
         ..ProofAuditSummary::default()
     };
-    collect_lean_and_grammar_proofs(label, core, lean_live_ok, grammar_req, &mut summary);
-    if summary.z3_available
-        && let Ok(rep) = prove_core_laws_with_z3(core)
-    {
-        fold_prove_report(label, &rep, &mut summary);
-    }
+    collect_core_proofs(label, core, lean_live_ok, grammar_req, &mut summary);
     summary
 }
 
@@ -178,4 +155,65 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
             counterexample: bw.counterexample.clone(),
         });
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProofBenchmark {
+    frozen_theorems: Option<usize>,
+    axioms: Vec<String>,
+    current: Option<ProofMeasurement>,
+    iteration: Vec<ProofMeasurement>,
+}
+
+#[derive(Default, Deserialize)]
+struct ProofMeasurement {
+    theorems: Option<usize>,
+    warm_ms: Option<u64>,
+    audit_passed: Option<bool>,
+    freeze_check_passed: Option<bool>,
+}
+
+pub(super) fn proof_package(
+    target: &Path,
+    configured: Option<&Path>,
+) -> Option<super::LeanProofPackageAudit> {
+    let base = if target.is_dir() {
+        target
+    } else {
+        target.parent()?
+    };
+    let dir = if let Some(path) = configured {
+        base.join(path)
+    } else {
+        ["lean-proofs", "lean", "proofs"]
+            .into_iter()
+            .map(|name| base.join(name))
+            .find(|dir| {
+                ["BENCHMARK.toml", "lakefile.lean", "lakefile.toml"]
+                    .iter()
+                    .any(|f| dir.join(f).is_file())
+            })?
+    };
+    let mut benchmark: ProofBenchmark = std::fs::read_to_string(dir.join("BENCHMARK.toml"))
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default();
+    let latest = benchmark
+        .current
+        .or_else(|| benchmark.iteration.pop())
+        .unwrap_or_default();
+    let frozen = std::fs::read_to_string(dir.join("freeze.txt"))
+        .ok()
+        .filter(|s| s.starts_with("kayo-freeze/v2\n"))
+        .map(|s| s.lines().skip(3).filter(|l| !l.is_empty()).count());
+    Some(super::LeanProofPackageAudit {
+        path: configured.unwrap_or(&dir).display().to_string(),
+        theorems: latest.theorems,
+        frozen_theorems: frozen.or(benchmark.frozen_theorems),
+        freeze_check_passed: latest.freeze_check_passed,
+        audit_passed: latest.audit_passed,
+        axioms: benchmark.axioms,
+        warm_ms: latest.warm_ms,
+    })
 }

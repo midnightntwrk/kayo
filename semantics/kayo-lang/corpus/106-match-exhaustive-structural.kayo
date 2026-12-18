@@ -1,0 +1,12 @@
+// 106: exhaustive nested, tuple, `|`, list, struct, `Result` and non-linear matches are accepted.
+enum Op { Push(U8), Pop, Dup(U8, U8) }
+struct P { x: U8, y: U8 }
+fn a(o: Op) -> U8 { match o { Op::Push(0) | Op::Pop => 0, Op::Push(n) => n, Op::Dup(_, m) => m } }
+fn b(t: (Bool, Bool)) -> U8 { match t { (true, true) => 3, (true, false) => 2, (false, true) => 1, (false, false) => 0 } }
+fn c(xs: List<U8>) -> U8 { match xs { [] => 0, [h] => h, [h, _, ..] => h + 1 } }
+fn d(p: P) -> U8 { match p { P { x: 0, .. } => 0, P { x, y } => x + y } }
+fn e(r: Result<U8, U8>) -> U8 { match r { Result::Ok(v) | Result::Err(v) => v } }
+fn f(p: (U8, U8)) -> Bool { match p { (x, x) => true, _ => false } }
+test match_exhaustive_structural {
+    ((a(Op::Push(0)), a(Op::Dup(1, 9))), ((b((true, false)), c([4, 5, 6])), ((d(new P { x: 2, y: 3 }), e(Result::Err(8))), f((1, 2)))))
+}

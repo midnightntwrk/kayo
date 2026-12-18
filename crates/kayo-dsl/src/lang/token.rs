@@ -20,6 +20,8 @@ pub enum TokenKind {
     Bool(bool),
 
     // Keywords
+    /// `pub`
+    KwPub,
     /// `import`
     KwImport,
     /// `const`
@@ -507,6 +509,7 @@ impl<'a> Lexer<'a> {
             "remove" => TokenKind::KwRemove,
             "where" => TokenKind::KwWhere,
             "requires" => TokenKind::KwRequires,
+            "pub" => TokenKind::KwPub,
             "let" => TokenKind::KwLet,
             "emit" => TokenKind::KwEmit,
             "extern" => TokenKind::KwExtern,

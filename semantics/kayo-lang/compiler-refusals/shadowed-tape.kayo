@@ -1,0 +1,4 @@
+compose Counter {
+    tapes { x: U64 }
+    step set(x: U64) { x = 1; }
+}

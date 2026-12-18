@@ -12,7 +12,9 @@ use kayo_dsl::lang::audit::review::{
     git_user_name, load_review_ledger, reconcile_case, review_ledger_path, revoke_entries,
     save_review_ledger, waive_entry,
 };
-use kayo_dsl::lang::audit::{AuditOptions, render_next_text, render_summary_text, run_audit};
+use kayo_dsl::lang::audit::{
+    AuditOptions, LegsSource, render_next_text, render_summary_text, run_audit,
+};
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
 use kayo_dsl::lang::flow::{is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest};
 use serde::Deserialize;
@@ -61,7 +63,7 @@ pub struct AuditCmdParams<'a> {
     /// Target `FLOW.toml`, corpus directory, or `.kayo` file.
     pub target: &'a Path,
     /// Comma-separated legs string.
-    pub legs: &'a str,
+    pub legs: Option<&'a str>,
     /// Fast `core-eval`-only inner-loop mode.
     pub fast: bool,
     /// Emit compact prioritized agent worklist (`--next`).
@@ -108,7 +110,7 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
     if is_kayo_flow_manifest(target) {
-        let (manifest, _) =
+        let (manifest, loaded) =
             prepare_kayo_flow(target, None).map_err(|e| CliError::Lang(Box::new(e)))?;
         let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
         let mut out = Vec::with_capacity(manifest.program.len());
@@ -117,6 +119,7 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
             let src = std::fs::read_to_string(&abs).unwrap_or_default();
             out.push((p.id.clone(), abs, src));
         }
+        out.extend(loaded.self_test_sources());
         Ok(out)
     } else {
         load_kayo_cases(target).map_err(|e| CliError::Lang(Box::new(e)))
@@ -128,13 +131,16 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
 /// # Errors
 /// Returns [`CliError`] if manifest loading, audit evaluation, HTML writing, or `--serve` binding fails.
 pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError> {
-    let legs = if p.fast {
-        vec![CompareLeg::CoreEval]
+    let (legs, legs_source) = if p.fast {
+        (vec![CompareLeg::CoreEval], LegsSource::Fast)
+    } else if let Some(csv) = p.legs {
+        (parse_legs_csv(csv)?, LegsSource::Cli)
     } else {
-        parse_legs_csv(p.legs)?
+        (AuditOptions::default().legs, LegsSource::Default)
     };
     let opts = AuditOptions {
         legs,
+        legs_source,
         run_mutations: !p.no_mutations,
         mutation_cap: p.per_spec_mutants,
         run_prove: !p.no_prove,

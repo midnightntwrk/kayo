@@ -5,7 +5,7 @@ import KoreLean.Proofs.WrittenProfiles
 namespace KoreLean.EquationOrder
 
 variable {sig : Signature} {M : Model} {η ρ : Valuation M} {σ τ : SortEnv}
-  {p test : Pat} {z : M.Val} {vs : List M.Val} {lhs sibling : Lhs} {g : Formula}
+  {p test : Pat} {z : M.Val} {vs : List M.Val} {lhs sibling : Lhs} {f g : Formula} {stem : String} {params : List String}
 
 private theorem shared_value {x : Var} {ps qs : List Pat}
     (elem : x.isSet = false) (found : shared x ps qs = true)
@@ -150,7 +150,7 @@ private theorem injective_on {α β : Type} {f : α → β} {l : List α} {a b :
     · exact ih nodup.2 ta tb
 
 private theorem relayFrom_mem {i : Nat} {ps : List (Var × Var)} {r : Var × Var × Var}
-    (mem : r ∈ relayFrom i ps) : ∃ j, (r.1, r.2.2) ∈ ps ∧ r.2.1 = relayVar j r.1 r.2.2 := by
+    (mem : r ∈ relayFrom stem i ps) : ∃ j, (r.1, r.2.2) ∈ ps ∧ r.2.1 = relayVar stem j r.2.2 := by
   induction ps generalizing i with
   | nil => cases mem
   | cons pair rest ih =>
@@ -162,8 +162,8 @@ private theorem relayFrom_mem {i : Nat} {ps : List (Var × Var)} {r : Var × Var
       exact ⟨j, .tail _ inside, named⟩
 
 private theorem relay_facts :
-    ((relays lhs sibling).map (·.2.1)).Nodup ∧
-      ∀ r ∈ relays lhs sibling, (r.1, r.2.2) ∈ aligned lhs.args sibling.args ∧
+    ((relays stem lhs sibling).map (·.2.1)).Nodup ∧
+      ∀ r ∈ relays stem lhs sibling, (r.1, r.2.2) ∈ aligned lhs.args sibling.args ∧
         r.1 ∈ sibling.premise.freeVars ∧ r.2.1.ty = r.2.2.ty ∧ r.2.1.isSet = false ∧
         r.2.1 ∉ sibling.premise.freeVars ∧
         ∀ pair ∈ aligned lhs.args sibling.args, pair.2 ≠ r.2.1 := by
@@ -191,33 +191,29 @@ private theorem relay_facts :
     when its premise has variables absent from the chosen equation.
     No inverse match or property of the earlier RHS is assumed. -/
 theorem linkedBlocker_complete
-    (ok : linkedBlocker? sig lhs g = some test)
-    (key : lhs? g.body = some sibling)
+    (ok : linkedBlocker? sig stem params lhs sibling = some test)
     (same : sibling.predicate.subst τ = lhs.predicate.subst σ)
     (sorted : η.Sorted sig τ) (holds : M.denote τ η sibling.premise z)
     (left : M.denoteArgs σ ρ lhs.args vs) (right : M.denoteArgs τ η sibling.args vs)
     (carrier : M.carrier (lhs.predicate.subst σ) z) :
     M.denote σ ρ test z := by
   unfold linkedBlocker? at ok
-  obtain ⟨other, h, ok⟩ := Option.bind_eq_some_iff.mp ok
-  have eq := Option.some.inj (h.symm.trans key)
-  subst other
   obtain ⟨predEq, ok⟩ := Written.after_guard ok
   obtain ⟨fixed, ok⟩ := Written.after_guard ok
   obtain ⟨nodes, ok⟩ := Written.after_guard ok
   obtain ⟨free, result⟩ := Written.after_guard ok
-  have eq : close lhs.predicate ((relays lhs sibling).map (·.2.1))
-      (linked lhs.predicate ((relays lhs sibling).map fun r => (r.2.1, r.2.2))
+  have eq : close lhs.predicate ((relays stem lhs sibling).map (·.2.1))
+      (linked lhs.predicate ((relays stem lhs sibling).map fun r => (r.2.1, r.2.2))
         (close lhs.predicate (locals lhs sibling) (linked lhs.predicate (links lhs sibling)
-          (linked lhs.predicate ((relays lhs sibling).map fun r => (r.1, r.2.1))
+          (linked lhs.predicate ((relays stem lhs sibling).map fun r => (r.1, r.2.1))
             sibling.premise)))) = test :=
     Option.some.inj result
   subst test
   simp only [List.all_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at free
   rw [eq_of_beq predEq] at same
   rw [independent_denote same η _ fixed] at holds
-  obtain ⟨nodup, facts⟩ := relay_facts (lhs := lhs) (sibling := sibling)
-  let rs := relays lhs sibling
+  obtain ⟨nodup, facts⟩ := relay_facts (stem := stem) (lhs := lhs) (sibling := sibling)
+  let rs := relays stem lhs sibling
   let ws := rs.map (·.2.1)
   have ground_ty : ∀ x ∈ sibling.premise.freeVars, ∀ (σ' : SortEnv),
       x.ty.subst σ' = x.ty := fun x hx σ' =>
@@ -394,17 +390,13 @@ private theorem memberships_hold {t : KSort} {ξ : Valuation M} {ps qs tests : L
         · exact inner c old
 
 private theorem sharpBlocker_complete
-    (ok : sharpBlocker? sig lhs g = some test)
-    (key : lhs? g.body = some sibling)
+    (ok : sharpBlocker? sig params lhs sibling = some test)
     (same : sibling.predicate.subst τ = lhs.predicate.subst σ)
     (sorted : η.Sorted sig τ) (holds : M.denote τ η sibling.premise z)
     (left : M.denoteArgs σ ρ lhs.args vs) (right : M.denoteArgs τ η sibling.args vs)
     (carrier : M.carrier (lhs.predicate.subst σ) z) :
     M.denote σ ρ test z := by
   unfold sharpBlocker? at ok
-  obtain ⟨other, h, ok⟩ := Option.bind_eq_some_iff.mp ok
-  have eq := Option.some.inj (h.symm.trans key)
-  subst other
   obtain ⟨predEq, ok⟩ := Written.after_guard ok
   obtain ⟨fixed, ok⟩ := Written.after_guard ok
   obtain ⟨nodes, ok⟩ := Written.after_guard ok
@@ -485,8 +477,82 @@ private theorem sharpBlocker_complete
     · rw [List.mem_singleton.mp last]
       exact premise'
 
+private theorem exchange_twice (x : Var) (name : String) (y : Var) :
+    exchange x name (exchange x name y) = y := by
+  by_cases h : y = x
+  · subst y
+    simp [exchange]
+    split <;> grind
+  by_cases k : y = { x with name }
+  · subst y
+    simp [exchange, h]
+  · simp [exchange, h, k]
+
+private def exchanged (x : Var) (name : String) (η : Valuation M) : Valuation M :=
+  ⟨η.elem ∘ exchange x name, η.sets ∘ exchange x name⟩
+
+private theorem exchange_beq (x : Var) (name : String) (y u : Var) :
+    (exchange x name u == y) = (u == exchange x name y) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+  constructor
+  · intro eq; rw [← eq, exchange_twice]
+  · intro eq; rw [eq, exchange_twice]
+
+private theorem exchange_put (x : Var) (name : String) (η : Valuation M) (y : Var) (v : M.Val) :
+    (exchanged x name η).put (exchange x name y) v = exchanged x name (η.put y v) := by
+  simp only [exchanged, Valuation.put, Function.comp_def, exchange_beq]
+
+private theorem exchange_putSet (x : Var) (name : String) (η : Valuation M) (y : Var)
+    (a : Region M.Val) :
+    (exchanged x name η).putSet (exchange x name y) a = exchanged x name (η.putSet y a) := by
+  simp only [exchanged, Valuation.putSet, Function.comp_def, exchange_beq]
+
+mutual
+  private theorem exchange_denote (x : Var) (name : String) (η : Valuation M) (p : Pat) :
+      M.denote τ (exchanged x name η) (exchangePat x name p) = M.denote τ η p := by
+    cases p with
+    | var y =>
+      have kind : (exchange x name y).isSet = y.isSet := rfl
+      simp only [exchangePat, Model.denote, kind, exchanged, Function.comp_apply, exchange_twice]
+    | app h ps => simp only [exchangePat, Model.denote, exchange_args x name η ps]
+    | un _ _ p | test _ _ _ p =>
+      simp only [exchangePat, Model.denote, exchange_denote x name η p]
+    | bin _ _ p q | cmp _ _ _ p q =>
+      simp only [exchangePat, Model.denote, exchange_denote x name η p, exchange_denote x name η q]
+    | bind b s y p =>
+      have ty : (exchange x name y).ty = y.ty := rfl
+      have ih := fun ρ : Valuation M => exchange_denote x name ρ p
+      simp only [exchangePat, Model.denote, Model.quantify, ty, exchange_put, exchange_putSet, ih]
+    | _ => rfl
+
+  private theorem exchange_args (x : Var) (name : String) (η : Valuation M) (ps : List Pat) :
+      M.denoteArgs τ (exchanged x name η) (exchangeArgs x name ps) = M.denoteArgs τ η ps := by
+    cases ps with
+    | nil => rfl
+    | cons p ps =>
+      simp only [exchangeArgs, Model.denoteArgs, exchange_denote x name η p, exchange_args x name η ps]
+end
+
+theorem freshen_complete (pairs : List (Var × String))
+    (sorted : η.Sorted sig τ) (holds : M.denote τ η sibling.premise z)
+    (right : M.denoteArgs τ η sibling.args vs) :
+    let other := freshen sibling pairs
+    other.predicate = sibling.predicate ∧ ∃ ν : Valuation M, ν.Sorted sig τ ∧
+      M.denote τ ν other.premise z ∧ M.denoteArgs τ ν other.args vs := by
+  induction pairs generalizing sibling η with
+  | nil => exact ⟨rfl, η, sorted, holds, right⟩
+  | cons pair rest ih =>
+    obtain ⟨x, name⟩ := pair
+    let next := { sibling with
+      premise := exchangePat x name sibling.premise
+      args := exchangeArgs x name sibling.args }
+    exact ih (sibling := next) (η := exchanged x name η)
+      (fun y hy => sorted (exchange x name y) hy)
+      ((congrFun (exchange_denote x name η sibling.premise) z).symm ▸ holds)
+      ((congrFun (exchange_args x name η sibling.args) vs).symm ▸ right)
+
 theorem blocker_complete
-    (ok : blocker? sig lhs g = some test)
+    (ok : blocker? sig f lhs g = some test)
     (key : lhs? g.body = some sibling)
     (same : sibling.predicate.subst τ = lhs.predicate.subst σ)
     (sorted : η.Sorted sig τ) (holds : M.denote τ η sibling.premise z)
@@ -494,10 +560,20 @@ theorem blocker_complete
     (carrier : M.carrier (lhs.predicate.subst σ) z) :
     M.denote σ ρ test z := by
   unfold blocker? at ok
+  rw [key] at ok
+  let target := Schemas.keys f.body
+  let stem := freshStem (target ++ Schemas.keys g.body)
+  let pairs := changes stem target lhs sibling
+  let other := freshen sibling pairs
+  obtain ⟨pred, ν, sorted', holds', right'⟩ := freshen_complete pairs sorted holds right
+  have same' : other.predicate.subst τ = lhs.predicate.subst σ := by rw [pred, same]
+  change (match sharpBlocker? sig g.params lhs other with
+    | some p => some p
+    | none => linkedBlocker? sig stem g.params lhs other) = some test at ok
   split at ok
   next sharp =>
     cases ok
-    exact sharpBlocker_complete sharp key same sorted holds left right carrier
-  next => exact linkedBlocker_complete ok key same sorted holds left right carrier
+    exact sharpBlocker_complete sharp same' sorted' holds' left right' carrier
+  next => exact linkedBlocker_complete ok same' sorted' holds' left right' carrier
 
 end KoreLean.EquationOrder

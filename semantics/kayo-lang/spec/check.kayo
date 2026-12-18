@@ -32,30 +32,42 @@ struct CheckedCompose {
 }
 
 struct CheckEnv {
+    private_items: Map<Str, Bool>,
+    type_params: Map<Str, List<Str>>,
+    resource_floor: Option<Str>,
     struct_kinds: Map<Str, Str>,
     struct_fields: Map<Str, List<KFieldDecl>>,
     enums: Map<Str, List<Str>>,
+    variants: Map<Str, List<KVariantDecl>>,
+    local_types: Map<Str, KType>,
     tapes_groups: Map<Str, List<KTapeDecl>>,
     tokens_groups: Set<Str>,
     tokens_group_names: Map<Str, List<Str>>,
     hooks: Set<Str>,
     queries: Set<Str>,
     fns_ret: Map<Str, KType>,
+    declared_machines: Set<Str>,
     machines: Map<Str, CheckedMachine>,
     composes: Map<Str, CheckedCompose>,
 }
 
 fn empty_check_env() -> CheckEnv {
     new CheckEnv {
+        private_items: Map::empty(),
+        type_params: Map::empty(),
+        resource_floor: Option::None,
         struct_kinds: Map::empty(),
         struct_fields: Map::empty(),
         enums: Map::empty(),
+        variants: Map::empty(),
+        local_types: Map::empty(),
         tapes_groups: Map::empty(),
         tokens_groups: Set::empty(),
         tokens_group_names: Map::empty(),
         hooks: Set::empty(),
         queries: Set::empty(),
         fns_ret: Map::empty(),
+        declared_machines: Set::empty(),
         machines: Map::empty(),
         composes: Map::empty(),
     }
@@ -101,7 +113,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 },
                 KTopItem::Enum(n, _, vs) => {
                     let vnames = variant_list_vec(vs) |> List::map(|v| variant_name(v));
-                    new CheckEnv { ..env, enums: Map::insert(env.enums, n, vnames) }
+                    new CheckEnv { ..env, enums: Map::insert(env.enums, n, vnames), variants: Map::insert(env.variants, n, variant_list_vec(vs)) }
                 },
                 KTopItem::TapesGroup(n, ts) => new CheckEnv {
                     ..env,
@@ -116,9 +128,25 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     ..env,
                     hooks: Set::insert(env.hooks, n),
                 },
-                KTopItem::Query(n, _, _, _) => new CheckEnv {
+                KTopItem::Mapping(n, src, dst, _) => new CheckEnv {
+                    ..env, fns_ret: Map::insert(Map::insert(env.fns_ret, n ++ "_decode", container_type("Option", dst)), n ++ "_encode", src),
+                },
+                KTopItem::Grammar(n, ty, _) => {
+                    let ret = container_type("Option", KType::Named(ty));
+                    new CheckEnv { ..env, fns_ret: Map::insert(Map::insert(env.fns_ret, n ++ "_parse", ret), n ++ "_parse_str", ret) }
+                },
+                KTopItem::Const(n, ty, _) => new CheckEnv { ..env, local_types: Map::insert(env.local_types, n, ty) },
+                KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, body)) => {
+                    let variants = body |> List::fold(Map::insert(env.variants, n, []), |acc, mi| match mi {
+                        KMachineItem::States(vs) => Map::insert(acc, n, variant_list_vec(vs)),
+                        _ => acc,
+                    });
+                    new CheckEnv { ..env, variants: variants, declared_machines: Set::insert(env.declared_machines, n) }
+                },
+                KTopItem::Query(n, _, ret, _) => new CheckEnv {
                     ..env,
                     queries: Set::insert(env.queries, n),
+                    fns_ret: Map::insert(env.fns_ret, n, ret),
                 },
                 KTopItem::Fn(fd) => match fd {
                     KFnDecl::Fn(_, n, _, ret, _, _) | KFnDecl::PartialFn(_, n, _, ret, _, _) =>
@@ -126,42 +154,42 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 },
                 _ => env,
             };
-            collect_decls(rest, env2)
+            let params = match item {
+                KTopItem::Struct(n, KOptTypeParams::Some(ids), _) | KTopItem::LinearStruct(n, KOptTypeParams::Some(ids), _)
+                | KTopItem::AffineStruct(n, KOptTypeParams::Some(ids), _) | KTopItem::Enum(n, KOptTypeParams::Some(ids), _) =>
+                    Map::insert(env2.type_params, n, id_list_vec(ids)),
+                _ => env2.type_params,
+            };
+            let locals = match item {
+                KTopItem::Machine(KMachineDecl::Machine(n, _, _, Option::Some(t), _))
+                | KTopItem::Compose(KComposeDecl::Compose(n, _, Option::Some(t), _)) => Map::insert(env2.local_types, "#event:" ++ n, KType::Named(t)),
+                _ => env2.local_types,
+            };
+            collect_decls(rest, new CheckEnv { ..env2, type_params: params, local_types: locals })
         },
     }
 }
 
 // --- Transitive linear / affine type classification ---
 
-fn type_resource_kind_depth(ty: KType, env: CheckEnv, depth: Int) -> Str {
-    if depth <= 0 {
-        "copy"
-    } else {
-        match ty {
-            KType::Named(n) => {
-                let direct = Map::get_or(env.struct_kinds, n, "copy");
-                if direct == "linear" {
-                    "linear"
-                } else if direct == "affine" {
-                    "affine"
-                } else {
-                    match Map::get(env.struct_fields, n) {
-                        Option::Some(fs) => fields_resource_kind(fs, env, depth - 1),
-                        Option::None => "copy",
-                    }
-                }
-            },
-            KType::Generic(n, args) => {
-                let ts = type_list_vec(args);
-                types_resource_kind(ts, env, depth - 1)
-            },
-            KType::Tuple(a, rest) => {
-                let ka = type_resource_kind_depth(a, env, depth - 1);
-                let kb = types_resource_kind(type_list_vec(rest), env, depth - 1);
-                combine_resource_kind(ka, kb)
-            },
-            _ => "copy",
-        }
+fn type_resource_kind_inner(ty: KType, env: CheckEnv, seen: Set<Str>) -> Str {
+    match ty {
+        KType::Named(n) => if Set::contains(seen, n) { "copy" } else {
+            let path = Set::insert(seen, n);
+            let own = Map::get_or(env.struct_kinds, n, "copy");
+            let fields = fields_resource_kind(Map::get_or(env.struct_fields, n, []), env, path);
+            Map::get_or(env.variants, n, []) |> List::fold(combine_resource_kind(own, fields), |acc, v| {
+                let k = match v {
+                    KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => types_resource_kind(type_list_vec(ts), env, path),
+                    KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => fields_resource_kind(field_decl_list_vec(fs), env, path),
+                    _ => "copy",
+                };
+                combine_resource_kind(acc, k)
+            })
+        },
+        KType::Generic(n, args) => combine_resource_kind(type_resource_kind_inner(KType::Named(n), env, seen), types_resource_kind(type_list_vec(args), env, seen)),
+        KType::Tuple(a, rest) => types_resource_kind(List::concat([a], type_list_vec(rest)), env, seen),
+        _ => "copy",
     }
 }
 
@@ -171,24 +199,24 @@ fn combine_resource_kind(a: Str, b: Str) -> Str {
     else { "copy" }
 }
 
-fn fields_resource_kind(fs: List<KFieldDecl>, env: CheckEnv, depth: Int) -> Str {
+fn fields_resource_kind(fs: List<KFieldDecl>, env: CheckEnv, seen: Set<Str>) -> Str {
     match fs {
         [] => "copy",
         [KFieldDecl::Field(_, ty), rest @ ..] =>
-            combine_resource_kind(type_resource_kind_depth(ty, env, depth), fields_resource_kind(rest, env, depth)),
+            combine_resource_kind(type_resource_kind_inner(ty, env, seen), fields_resource_kind(rest, env, seen)),
     }
 }
 
-fn types_resource_kind(ts: List<KType>, env: CheckEnv, depth: Int) -> Str {
+fn types_resource_kind(ts: List<KType>, env: CheckEnv, seen: Set<Str>) -> Str {
     match ts {
         [] => "copy",
         [t, rest @ ..] =>
-            combine_resource_kind(type_resource_kind_depth(t, env, depth), types_resource_kind(rest, env, depth)),
+            combine_resource_kind(type_resource_kind_inner(t, env, seen), types_resource_kind(rest, env, seen)),
     }
 }
 
 fn type_resource_kind(ty: KType, env: CheckEnv) -> Str {
-    type_resource_kind_depth(ty, env, 8)
+    type_resource_kind_inner(ty, env, Set::empty())
 }
 
 // --- Grammar checking (`unknown-tokens-group`, `unknown-precedence-ctor`) ---
@@ -391,7 +419,8 @@ fn check_grammar_items(ds: List<KGrammarItemDecl>, env: CheckEnv, declared: Set<
         [d, rest @ ..] => {
             let _ = match d {
                 KGrammarItemDecl::SpreadTokens(g) =>
-                    if !Set::contains(env.tokens_groups, g) { Result::Err("unknown-tokens-group") } else { Result::Ok(()) },
+                    if Map::contains(env.private_items, "tokens:" ++ g) { Result::Err("private-import") } else if !Set::contains(env.tokens_groups, g) { Result::Err("unknown-tokens-group") } else { Result::Ok(()) },
+                KGrammarItemDecl::InlineToken(_, _, Option::Some(t), _) => visible_types([t], env),
                 KGrammarItemDecl::Precedence(lvls) => check_prec_levels(lvls, declared),
                 KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub)) => {
                     let sub_ctors = collect_grammar_ctors(sub, Set::empty());
@@ -431,10 +460,12 @@ fn sum_bit_fields(bs: List<KBitField>) -> Int {
     }
 }
 
-fn check_mapping_arms(arms: List<KMappingArm>, expected_bits: Option<Int>, covered: Set<Str>) -> Result<Set<Str>, Str> {
+fn check_mapping_arms(arms: List<KMappingArm>, expected_bits: Option<Int>, covered: Set<Str>, env: CheckEnv) -> Result<Set<Str>, Str> {
     match arms {
         [] => Result::Ok(covered),
         [KMappingArm::Arm(lhs, rhs), rest @ ..] => {
+            let _ = check_pattern(lhs, env)?;
+            let _ = check_pattern(rhs, env)?;
             let _ = match (lhs, expected_bits) {
                 (KPat::Bits(bs), Option::Some(exp_w)) => {
                     if sum_bit_fields(bit_field_list_vec(bs)) != exp_w {
@@ -449,7 +480,7 @@ fn check_mapping_arms(arms: List<KMappingArm>, expected_bits: Option<Int>, cover
                 KPat::CtorUnit(_, vn) | KPat::CtorTuple(_, vn, _) | KPat::CtorStruct(_, vn, _) => Set::insert(covered, vn),
                 _ => covered,
             };
-            check_mapping_arms(rest, expected_bits, cov2)
+            check_mapping_arms(rest, expected_bits, cov2, env)
         },
     }
 }
@@ -462,7 +493,7 @@ fn all_variants_covered(vs: List<Str>, covered: Set<Str>) -> Bool {
 }
 
 fn check_mapping(a: KType, b: KType, arms: List<KMappingArm>, env: CheckEnv) -> Result<Unit, Str> {
-    let covered = check_mapping_arms(arms, type_bit_width(a), Set::empty())?;
+    let covered = check_mapping_arms(arms, type_bit_width(a), Set::empty(), env)?;
     match b {
         KType::Named(en) => match Map::get(env.enums, en) {
             Option::Some(vs) => if !all_variants_covered(vs, covered) {
@@ -479,69 +510,907 @@ fn check_mapping(a: KType, b: KType, arms: List<KMappingArm>, env: CheckEnv) -> 
 // --- Expression & Block static checks (`machine-run-in-world1`, `query-in-where`, `undeclared-hook`,
 //     `emit-without-event-tape`, `non-exhaustive-match`) ---
 
-fn pat_covers_wild(p: KPat) -> Bool {
-    match p {
-        KPat::Wild | KPat::Var(_) => true,
-        KPat::At(_, inner) => pat_covers_wild(inner),
-        KPat::Or(l, r) => pat_covers_wild(l) || pat_covers_wild(r),
-        _ => false,
+// --- Maranget usefulness: `match` exhaustiveness and arm redundancy ---
+// Normalised patterns: `Wild`, constructor `Ctor(name, args)`, record `Rec(key, sorted fields)`.
+// Ctor names: `E::V`, `Option::Some`, `Result::Ok`, `true`, `false`, `()`, `(,)`, `[]`, `::`, `#lit:..`.
+// Column heads are strings: a ctor name, or `%` ++ record key (`%{}` for an anonymous record).
+// Rows are `(pats, guarded)`; guarded rows never cover a value but still shape the column heads.
+
+enum MPat {
+    Wild,
+    Ctor(Str, List<MPat>),
+    Rec(Str, List<(Str, MPat)>),
+}
+
+fn malt(p: MPat, binders: List<Str>, opaque: Bool) -> (MPat, (List<Str>, Bool)) {
+    (p, (binders, opaque))
+}
+
+fn malts_product(parts: List<List<(MPat, (List<Str>, Bool))>>) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match parts {
+        [] => [([], ([], false))],
+        [first, rest @ ..] => malts_prefix_each(first, malts_product(rest)),
     }
 }
 
-fn collect_pat_enum_ctors(p: KPat, acc: Map<Str, Set<Str>>) -> Map<Str, Set<Str>> {
-    match p {
-        KPat::CtorUnit(en, vn) | KPat::CtorTuple(en, vn, _) | KPat::CtorStruct(en, vn, _) => {
-            let s = Map::get_or(acc, en, Set::empty());
-            Map::insert(acc, en, Set::insert(s, vn))
-        },
-        KPat::At(_, inner) => collect_pat_enum_ctors(inner, acc),
-        KPat::Or(l, r) => collect_pat_enum_ctors(r, collect_pat_enum_ctors(l, acc)),
-        _ => acc,
+fn malts_prefix_each(
+    heads: List<(MPat, (List<Str>, Bool))>,
+    tails: List<(List<MPat>, (List<Str>, Bool))>,
+) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match heads {
+        [] => [],
+        [h, hs @ ..] => List::concat(malts_prefix_one(h, tails), malts_prefix_each(hs, tails)),
     }
+}
+
+fn malts_prefix_one(
+    h: (MPat, (List<Str>, Bool)),
+    tails: List<(List<MPat>, (List<Str>, Bool))>,
+) -> List<(List<MPat>, (List<Str>, Bool))> {
+    match tails {
+        [] => [],
+        [(ps, (bs, op)), rest @ ..] => match h {
+            (hp, (hbs, hop)) => List::concat(
+                [(List::concat([hp], ps), (List::concat(hbs, bs), hop || op))],
+                malts_prefix_one(h, rest),
+            ),
+        },
+    }
+}
+
+fn ctor_malts(name: Str, parts: List<List<(MPat, (List<Str>, Bool))>>) -> List<(MPat, (List<Str>, Bool))> {
+    ctor_malts_wrap(name, malts_product(parts))
+}
+
+fn ctor_malts_wrap(name: Str, combos: List<(List<MPat>, (List<Str>, Bool))>) -> List<(MPat, (List<Str>, Bool))> {
+    match combos {
+        [] => [],
+        [(ps, meta), rest @ ..] => List::concat([(MPat::Ctor(name, ps), meta)], ctor_malts_wrap(name, rest)),
+    }
+}
+
+fn rec_malts(key: Str, fps: KFieldPatList) -> List<(MPat, (List<Str>, Bool))> {
+    let (fp_vec, _) = field_pat_list_unpack(fps);
+    let by_name = field_pats_by_name(fp_vec, Map::empty());
+    let entries = Map::entries(by_name);
+    rec_malts_wrap(key, entry_keys(entries), malts_product(entry_pat_malts(entries)))
+}
+
+fn field_pats_by_name(fps: List<KFieldPat>, acc: Map<Str, KPat>) -> Map<Str, KPat> {
+    match fps {
+        [] => acc,
+        [KFieldPat::Shorthand(f), rest @ ..] =>
+            field_pats_by_name(rest, if Map::contains(acc, f) { acc } else { Map::insert(acc, f, KPat::Var(f)) }),
+        [KFieldPat::Field(f, p), rest @ ..] =>
+            field_pats_by_name(rest, if Map::contains(acc, f) { acc } else { Map::insert(acc, f, p) }),
+    }
+}
+
+fn entry_keys(es: List<(Str, KPat)>) -> List<Str> {
+    match es {
+        [] => [],
+        [(k, _), rest @ ..] => List::concat([k], entry_keys(rest)),
+    }
+}
+
+fn entry_pat_malts(es: List<(Str, KPat)>) -> List<List<(MPat, (List<Str>, Bool))>> {
+    match es {
+        [] => [],
+        [(_, p), rest @ ..] => List::concat([normalize_pat(p)], entry_pat_malts(rest)),
+    }
+}
+
+fn rec_malts_wrap(key: Str, names: List<Str>, combos: List<(List<MPat>, (List<Str>, Bool))>) -> List<(MPat, (List<Str>, Bool))> {
+    match combos {
+        [] => [],
+        [(ps, meta), rest @ ..] =>
+            List::concat([(MPat::Rec(key, zip_fields(names, ps)), meta)], rec_malts_wrap(key, names, rest)),
+    }
+}
+
+fn zip_fields(names: List<Str>, ps: List<MPat>) -> List<(Str, MPat)> {
+    match (names, ps) {
+        ([n, ns @ ..], [p, rest @ ..]) => List::concat([(n, p)], zip_fields(ns, rest)),
+        _ => [],
+    }
+}
+
+fn add_binder(alts: List<(MPat, (List<Str>, Bool))>, x: Str) -> List<(MPat, (List<Str>, Bool))> {
+    match alts {
+        [] => [],
+        [(p, (bs, op)), rest @ ..] => List::concat([(p, (List::concat([x], bs), op))], add_binder(rest, x)),
+    }
+}
+
+fn tuple_malts(ps: List<KPat>) -> List<(MPat, (List<Str>, Bool))> {
+    match ps {
+        [] => [malt(MPat::Ctor("()", []), [], false)],
+        [p] => normalize_pat(p),
+        [p, rest @ ..] => ctor_malts("(,)", [normalize_pat(p), tuple_malts(rest)]),
+    }
+}
+
+fn list_malts(es: List<KListPatElem>) -> List<(MPat, (List<Str>, Bool))> {
+    match es {
+        [] => [malt(MPat::Ctor("[]", []), [], false)],
+        [KListPatElem::RestWild] => [malt(MPat::Wild, [], false)],
+        [KListPatElem::RestBind(x)] => [malt(MPat::Wild, [x], false)],
+        [KListPatElem::RestWild, _, ..] | [KListPatElem::RestBind(_), _, ..] => [malt(MPat::Wild, [], true)],
+        [KListPatElem::Elem(p), rest @ ..] => ctor_malts("::", [normalize_pat(p), list_malts(rest)]),
+    }
+}
+
+fn bit_binders(bs: List<KBitField>) -> List<Str> {
+    match bs {
+        [] => [],
+        [KBitField::Var(x, _), rest @ ..] => List::concat([x], bit_binders(rest)),
+        [_, rest @ ..] => bit_binders(rest),
+    }
+}
+
+fn pats_malts(ps: List<KPat>) -> List<List<(MPat, (List<Str>, Bool))>> {
+    match ps {
+        [] => [],
+        [p, rest @ ..] => List::concat([normalize_pat(p)], pats_malts(rest)),
+    }
+}
+
+// One normalised row per `|` alternative, with that alternative's binders and opacity (`bits!`,
+// or a list rest that is not last).
+fn normalize_pat(p: KPat) -> List<(MPat, (List<Str>, Bool))> {
+    match p {
+        KPat::Wild => [malt(MPat::Wild, [], false)],
+        KPat::Var(x) => [malt(MPat::Wild, [x], false)],
+        KPat::At(x, inner) => add_binder(normalize_pat(inner), x),
+        KPat::Or(l, r) => List::concat(normalize_pat(l), normalize_pat(r)),
+        KPat::IntLit(n) => [malt(MPat::Ctor("#lit:i:" ++ Int::to_str(n), []), [], false)],
+        KPat::HexLit(h) => [malt(MPat::Ctor("#lit:h:" ++ h, []), [], false)],
+        KPat::StrLit(s) => [malt(MPat::Ctor("#lit:s:" ++ s, []), [], false)],
+        KPat::BoolTrue => [malt(MPat::Ctor("true", []), [], false)],
+        KPat::BoolFalse => [malt(MPat::Ctor("false", []), [], false)],
+        KPat::Unit => [malt(MPat::Ctor("()", []), [], false)],
+        KPat::Tuple(p1, rest) => tuple_malts(List::concat([p1], pat_list_vec(rest))),
+        KPat::List(es) => list_malts(list_pat_elem_list_vec(es)),
+        KPat::CtorUnit(en, vn) => [malt(MPat::Ctor(en ++ "::" ++ vn, []), [], false)],
+        KPat::CtorTuple(en, vn, ps) => ctor_malts(en ++ "::" ++ vn, pats_malts(pat_list_vec(ps))),
+        KPat::CtorStruct(en, vn, fps) => ctor_malts(en ++ "::" ++ vn, [rec_malts(en ++ "::" ++ vn, fps)]),
+        KPat::Struct(sn, fps) => rec_malts(sn, fps),
+        KPat::AnonStruct(fps) => rec_malts("{}", fps),
+        KPat::Bits(bs) => [malt(MPat::Wild, bit_binders(bit_field_list_vec(bs)), true)],
+    }
+}
+
+fn has_dup_str(xs: List<Str>, seen: Set<Str>) -> Bool {
+    match xs {
+        [] => false,
+        [x, rest @ ..] => if Set::contains(seen, x) { true } else { has_dup_str(rest, Set::insert(seen, x)) },
+    }
+}
+
+// A row may fail even when its shape matches: a `where` guard, a repeated (non-linear) binder,
+// `bits!`, or a list rest that is not last.
+fn row_is_guarded(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool {
+    let has_guard = match wh { Option::Some(_) => true, Option::None => false };
+    has_guard || opaque || has_dup_str(binders, Set::empty())
+}
+
+fn ctor_enum_name(c: Str, i: U64, n: U64) -> Str {
+    if i + 1 >= n {
+        ""
+    } else if Str::byte_at(c, i) == Option::Some(58) && Str::byte_at(c, i + 1) == Option::Some(58) {
+        Str::slice(c, 0, i)
+    } else {
+        ctor_enum_name(c, i + 1, n)
+    }
+}
+
+fn enum_or_states(en: Str, env: CheckEnv) -> List<Str> {
+    match Map::get(env.enums, en) {
+        Option::Some(vs) => vs,
+        Option::None => match Map::get(env.machines, en) {
+            Option::Some(m) => m.sts,
+            Option::None => [],
+        },
+    }
+}
+
+fn ctor_family(c: Str, env: CheckEnv) -> Str {
+    if c == "true" || c == "false" {
+        "bool"
+    } else if c == "Option::Some" || c == "Option::None" {
+        "option"
+    } else if c == "Result::Ok" || c == "Result::Err" {
+        "result"
+    } else if c == "[]" || c == "::" {
+        "list"
+    } else if c == "()" || c == "(,)" {
+        "single"
+    } else if Str::starts_with(c, "#lit:") {
+        "lit"
+    } else {
+        let en = ctor_enum_name(c, 0, Str::len(c));
+        if List::len(enum_or_states(en, env)) > 0 { "enum:" ++ en } else { "unknown" }
+    }
+}
+
+fn prefix_ctors(en: Str, vs: List<Str>) -> List<Str> {
+    match vs {
+        [] => [],
+        [v, rest @ ..] => List::concat([en ++ "::" ++ v], prefix_ctors(en, rest)),
+    }
+}
+
+fn family_ctors(fam: Str, env: CheckEnv) -> List<Str> {
+    if fam == "bool" {
+        ["true", "false"]
+    } else if fam == "option" {
+        ["Option::Some", "Option::None"]
+    } else if fam == "result" {
+        ["Result::Ok", "Result::Err"]
+    } else if fam == "list" {
+        ["[]", "::"]
+    } else {
+        match Str::strip_prefix(fam, "enum:") {
+            Option::Some(en) => prefix_ctors(en, enum_or_states(en, env)),
+            Option::None => [],
+        }
+    }
+}
+
+fn heads_in_family(hs: List<Str>, fam: Str, env: CheckEnv) -> Bool {
+    match hs {
+        [] => true,
+        [h, rest @ ..] => !Str::starts_with(h, "%") && ctor_family(h, env) == fam && heads_in_family(rest, fam, env),
+    }
+}
+
+fn all_rec_heads(hs: List<Str>) -> Bool {
+    match hs {
+        [] => true,
+        [h, rest @ ..] => Str::starts_with(h, "%") && all_rec_heads(rest),
+    }
+}
+
+fn all_listed(want: List<Str>, have: List<Str>) -> Bool {
+    match want {
+        [] => true,
+        [w, rest @ ..] => list_contains_str(have, w) && all_listed(rest, have),
+    }
+}
+
+// A column's heads are complete when every constructor of the column's type occurs among them.
+fn sig_complete(heads: List<Str>, env: CheckEnv) -> Bool {
+    match heads {
+        [] => false,
+        [h, ..] => if Str::starts_with(h, "%") {
+            all_rec_heads(heads)
+        } else {
+            let fam = ctor_family(h, env);
+            if !heads_in_family(heads, fam, env) {
+                false
+            } else if fam == "single" {
+                true
+            } else if fam == "lit" || fam == "unknown" {
+                false
+            } else {
+                all_listed(family_ctors(fam, env), heads)
+            }
+        },
+    }
+}
+
+fn column_heads(rows: List<(List<MPat>, Bool)>, acc: List<Str>) -> List<Str> {
+    match rows {
+        [] => match acc {
+            ["%{}", h] | [h, "%{}"] => if Str::starts_with(h, "%") { [h] } else { [h, "%{}"] },
+            other => other,
+        },
+        [(ps, _), rest @ ..] => {
+            let h = match ps {
+                [MPat::Ctor(c, _), ..] => c,
+                [MPat::Rec(k, _), ..] => "%" ++ k,
+                _ => "",
+            };
+            column_heads(rest, if h == "" || list_contains_str(acc, h) { acc } else { List::push(acc, h) })
+        },
+    }
+}
+
+fn ctor_arity(c: Str, rows: List<(List<MPat>, Bool)>, best: U64) -> U64 {
+    match rows {
+        [] => best,
+        [([MPat::Ctor(c2, args), ..], _), rest @ ..] => {
+            let n = List::len(args);
+            ctor_arity(c, rest, if c2 == c && n > best { n } else { best })
+        },
+        [_, rest @ ..] => ctor_arity(c, rest, best),
+    }
+}
+
+fn rec_compatible(row_key: Str, head: Str) -> Bool {
+    head == "%" ++ row_key || (row_key == "{}" && head != "%{}")
+}
+
+fn rec_field_names(head: Str, rows: List<(List<MPat>, Bool)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match rows {
+        [] => acc,
+        [([MPat::Rec(k, fs), ..], _), rest @ ..] =>
+            rec_field_names(head, rest, if rec_compatible(k, head) { add_field_names(fs, acc) } else { acc }),
+        [_, rest @ ..] => rec_field_names(head, rest, acc),
+    }
+}
+
+fn add_field_names(fs: List<(Str, MPat)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match fs {
+        [] => acc,
+        [(f, _), rest @ ..] => add_field_names(rest, Map::insert(acc, f, true)),
+    }
+}
+
+fn bool_map_keys(es: List<(Str, Bool)>) -> List<Str> {
+    match es {
+        [] => [],
+        [(k, _), rest @ ..] => List::concat([k], bool_map_keys(rest)),
+    }
+}
+
+fn wilds(n: U64) -> List<MPat> {
+    if n == 0 { [] } else { List::concat([MPat::Wild], wilds(n - 1)) }
+}
+
+fn pad_wilds(args: List<MPat>, n: U64) -> List<MPat> {
+    let taken = List::take(args, n);
+    List::concat(taken, wilds(n - List::len(taken)))
+}
+
+fn field_pat_or_wild(fs: List<(Str, MPat)>, name: Str) -> MPat {
+    match fs {
+        [] => MPat::Wild,
+        [(f, p), rest @ ..] => if f == name { p } else { field_pat_or_wild(rest, name) },
+    }
+}
+
+fn fields_in(fs: List<(Str, MPat)>, names: List<Str>) -> List<MPat> {
+    match names {
+        [] => [],
+        [n, rest @ ..] => List::concat([field_pat_or_wild(fs, n)], fields_in(fs, rest)),
+    }
+}
+
+fn head_args(first: MPat, head: Str, names: List<Str>) -> Option<List<MPat>> {
+    match first {
+        MPat::Ctor(c, args) => if c == head { Option::Some(args) } else { Option::None },
+        MPat::Rec(k, fs) => if rec_compatible(k, head) { Option::Some(fields_in(fs, names)) } else { Option::None },
+        MPat::Wild => Option::None,
+    }
+}
+
+fn specialize_pats(ps: List<MPat>, head: Str, ar: U64, names: List<Str>) -> Option<List<MPat>> {
+    match ps {
+        [] => Option::None,
+        [MPat::Wild, rest @ ..] => Option::Some(List::concat(wilds(ar), rest)),
+        [first, rest @ ..] => match head_args(first, head, names) {
+            Option::Some(args) => Option::Some(List::concat(pad_wilds(args, ar), rest)),
+            Option::None => Option::None,
+        },
+    }
+}
+
+// `S(c, P)`: keep rows headed by `head` (or a wildcard) and expose their arguments.
+fn specialize_rows(rows: List<(List<MPat>, Bool)>, head: Str, ar: U64, names: List<Str>) -> List<(List<MPat>, Bool)> {
+    match rows {
+        [] => [],
+        [(ps, g), rest @ ..] => match specialize_pats(ps, head, ar, names) {
+            Option::Some(ps2) => List::concat([(ps2, g)], specialize_rows(rest, head, ar, names)),
+            Option::None => specialize_rows(rest, head, ar, names),
+        },
+    }
+}
+
+// `D(P)`: keep wildcard-headed rows and drop their first column.
+fn default_rows(rows: List<(List<MPat>, Bool)>) -> List<(List<MPat>, Bool)> {
+    match rows {
+        [] => [],
+        [([MPat::Wild, ps @ ..], g), rest @ ..] => List::concat([(ps, g)], default_rows(rest)),
+        [_, rest @ ..] => default_rows(rest),
+    }
+}
+
+fn any_unguarded(rows: List<(List<MPat>, Bool)>) -> Bool {
+    match rows {
+        [] => false,
+        [(_, g), rest @ ..] => !g || any_unguarded(rest),
+    }
+}
+
+fn head_arity_names(h: Str, rows: List<(List<MPat>, Bool)>) -> (U64, List<Str>) {
+    if Str::starts_with(h, "%") {
+        let names = bool_map_keys(Map::entries(rec_field_names(h, rows, Map::empty())));
+        (List::len(names), names)
+    } else {
+        (ctor_arity(h, rows, 0), [])
+    }
+}
+
+fn any_head_useful(hs: List<Str>, rows: List<(List<MPat>, Bool)>, qs: List<MPat>, env: CheckEnv) -> Bool {
+    match hs {
+        [] => false,
+        [h, rest @ ..] => {
+            let (ar, names) = head_arity_names(h, rows);
+            match_useful(specialize_rows(rows, h, ar, names), List::concat(wilds(ar), qs), env)
+                || any_head_useful(rest, rows, qs, env)
+        },
+    }
+}
+
+// Maranget's usefulness: some value matches `q` but no unguarded row of `rows`.
+fn match_useful(rows: List<(List<MPat>, Bool)>, q: List<MPat>, env: CheckEnv) -> Bool {
+    match q {
+        [] => !any_unguarded(rows),
+        [MPat::Ctor(c, args), qs @ ..] => {
+            let base = ctor_arity(c, rows, 0);
+            let ar = if List::len(args) > base { List::len(args) } else { base };
+            match_useful(specialize_rows(rows, c, ar, []), List::concat(pad_wilds(args, ar), qs), env)
+        },
+        [MPat::Rec(k, fs), qs @ ..] => {
+            let h = "%" ++ k;
+            let names = bool_map_keys(Map::entries(add_field_names(fs, rec_field_names(h, rows, Map::empty()))));
+            match_useful(specialize_rows(rows, h, List::len(names), names), List::concat(fields_in(fs, names), qs), env)
+        },
+        [MPat::Wild, qs @ ..] => {
+            let hs = column_heads(rows, []);
+            if sig_complete(hs, env) {
+                any_head_useful(hs, rows, qs, env)
+            } else {
+                match_useful(default_rows(rows), qs, env)
+            }
+        },
+    }
+}
+
+fn arm_rows(alts: List<(MPat, (List<Str>, Bool))>, wh: Option<KBlock>) -> List<(List<MPat>, Bool)> {
+    match alts {
+        [] => [],
+        [(p, (bs, op)), rest @ ..] => List::concat([([p], row_is_guarded(bs, op, wh))], arm_rows(rest, wh)),
+    }
+}
+
+fn unguarded_rows(rows: List<(List<MPat>, Bool)>) -> List<(List<MPat>, Bool)> {
+    match rows {
+        [] => [],
+        [(ps, g), rest @ ..] => if g { unguarded_rows(rest) } else { List::concat([(ps, g)], unguarded_rows(rest)) },
+    }
+}
+
+fn any_row_useful(cands: List<(List<MPat>, Bool)>, prior: List<(List<MPat>, Bool)>, env: CheckEnv) -> Bool {
+    match cands {
+        [] => false,
+        [(ps, _), rest @ ..] => match_useful(prior, ps, env) || any_row_useful(rest, prior, env),
+    }
+}
+
+fn match_coverage_loop(
+    arms: List<KMatchArm>,
+    i: U64,
+    rows: List<(List<MPat>, Bool)>,
+    redundant: List<U64>,
+    env: CheckEnv,
+) -> (Bool, List<U64>) {
+    match arms {
+        [] => (!match_useful(rows, [MPat::Wild], env), redundant),
+        [KMatchArm::Arm(p, wh, _), rest @ ..] => {
+            let new_rows = arm_rows(normalize_pat(p), wh);
+            let useful = any_row_useful(new_rows, unguarded_rows(rows), env);
+            let red2 = if useful { redundant } else { List::push(redundant, i) };
+            match_coverage_loop(rest, i + 1, List::concat(rows, new_rows), red2, env)
+        },
+    }
+}
+
+// Exhaustiveness flag and the indices of redundant arms.
+fn match_coverage(arms: List<KMatchArm>, env: CheckEnv) -> (Bool, List<U64>) {
+    match_coverage_loop(arms, 0, [], [], env)
+}
+
+fn visible_item(name: Str, env: CheckEnv) -> Result<Unit, Str> {
+    if Map::contains(env.private_items, name) { Result::Err("private-import") } else { Result::Ok(()) }
+}
+
+fn check_field_patterns(fs: List<KFieldPat>, seen: Set<Str>, env: CheckEnv) -> Result<List<Str>, Str> {
+    match fs {
+        [] => Result::Ok([]),
+        [f, rest @ ..] => {
+            let (name, pat) = match f {
+                KFieldPat::Shorthand(n) => (n, KPat::Var(n)),
+                KFieldPat::Field(n, p) => (n, p),
+            };
+            if Set::contains(seen, name) {
+                Result::Err("duplicate-pattern-field")
+            } else {
+                let names = check_pattern(pat, env)?;
+                Result::Ok(List::concat(names, check_field_patterns(rest, Set::insert(seen, name), env)?))
+            }
+        },
+    }
+}
+
+fn check_patterns(ps: List<KPat>, env: CheckEnv) -> Result<List<Str>, Str> {
+    match ps {
+        [] => Result::Ok([]),
+        [p, rest @ ..] => Result::Ok(List::concat(check_pattern(p, env)?, check_patterns(rest, env)?)),
+    }
+}
+
+fn field_type(ds: List<KFieldDecl>, name: Str) -> Option<KType> {
+    match ds {
+        [] => Option::None,
+        [KFieldDecl::Field(n, t), rest @ ..] => if n == name { Option::Some(t) } else { field_type(rest, name) },
+    }
+}
+
+fn shape_fields(fs: List<KFieldPat>, ds: List<KFieldDecl>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    let _ = match env.resource_floor {
+        Option::Some(_) => check_omitted_fields(ds, fs, env),
+        Option::None => Result::Ok(()),
+    }?;
+    shape_fields_inner(fs, ds, env, locals)
+}
+
+fn shape_fields_inner(fs: List<KFieldPat>, ds: List<KFieldDecl>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    match fs {
+        [] => Result::Ok(locals),
+        [f, rest @ ..] => {
+            let (n, p) = match f {
+                KFieldPat::Field(name, sub) => (name, sub),
+                KFieldPat::Shorthand(name) => (name, KPat::Var(name)),
+            };
+            match field_type(ds, n) {
+                Option::None => Result::Err("unknown-struct-field"),
+                Option::Some(t) => shape_fields_inner(rest, ds, env, check_shape(p, Option::Some(t), env, locals)?),
+            }
+        },
+    }
+}
+
+fn shape_items(ps: List<KPat>, ts: List<KType>, env: CheckEnv, locals: Map<Str, KType>, code: Str) -> Result<Map<Str, KType>, Str> {
+    match (ps, ts) {
+        ([], []) => Result::Ok(locals),
+        ([p, rest @ ..], [t, more @ ..]) => shape_items(rest, more, env, check_shape(p, Option::Some(t), env, locals)?, code),
+        _ => Result::Err(code),
+    }
+}
+
+fn shape_list(es: List<KListPatElem>, t: KType, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    match es {
+        [] => Result::Ok(locals),
+        [el, rest @ ..] => {
+            let next = match el {
+                KListPatElem::Elem(p) => check_shape(p, Option::Some(t), env, locals)?,
+                KListPatElem::RestBind(n) => Map::insert(locals, n, KType::Generic("List", KTypeList::Single(t))),
+                KListPatElem::RestWild => check_shape(KPat::Wild, Option::Some(container_type("List", t)), env, locals)?,
+            };
+            shape_list(rest, t, env, next)
+        },
+    }
+}
+
+fn bind_types(names: List<Str>, args: List<KType>) -> Map<Str, KType> {
+    match (names, args) {
+        ([n, ns @ ..], [t, ts @ ..]) => Map::insert(bind_types(ns, ts), n, t),
+        _ => Map::empty(),
+    }
+}
+
+fn member_bindings(ty: Option<KType>, env: CheckEnv) -> Map<Str, KType> {
+    match ty {
+        Option::Some(KType::Generic(n, ts)) => bind_types(Map::get_or(env.type_params, n, []), type_list_vec(ts)),
+        _ => Map::empty(),
+    }
+}
+
+fn substitute_type(t: KType, subst: Map<Str, KType>) -> KType {
+    match t {
+        KType::Named(n) => Map::get_or(subst, n, t),
+        KType::Generic(n, ts) => KType::Generic(n, inferred_types(substitute_types(ts, subst))),
+        KType::Tuple(a, ts) => KType::Tuple(substitute_type(a, subst), inferred_types(substitute_types(ts, subst))),
+        _ => t,
+    }
+}
+
+fn substitute_types(ts: KTypeList, subst: Map<Str, KType>) -> List<KType> {
+    type_list_vec(ts) |> List::map(|t| substitute_type(t, subst))
+}
+
+fn member_fields(ds: List<KFieldDecl>, subst: Map<Str, KType>) -> List<KFieldDecl> {
+    ds |> List::map(|d| match d { KFieldDecl::Field(n, t) => KFieldDecl::Field(n, substitute_type(t, subst)) })
+}
+
+fn check_variant_shape(p: KPat, name: Str, vs: List<KVariantDecl>, subst: Map<Str, KType>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    match vs {
+        [] => Result::Err("invalid-ctor-pattern"),
+        [v, rest @ ..] => if variant_name(v) != name {
+            check_variant_shape(p, name, rest, subst, env, locals)
+        } else {
+            match (p, v) {
+                (KPat::CtorUnit(_, _), KVariantDecl::Unit(_)) | (KPat::CtorUnit(_, _), KVariantDecl::TermUnit(_)) => Result::Ok(locals),
+                (KPat::CtorTuple(_, _, ps), KVariantDecl::Tuple(_, ts)) | (KPat::CtorTuple(_, _, ps), KVariantDecl::TermTuple(_, ts)) =>
+                    shape_items(pat_list_vec(ps), substitute_types(ts, subst), env, locals, "ctor-arity-mismatch"),
+                (KPat::CtorStruct(_, _, fs), KVariantDecl::Struct(_, ds)) | (KPat::CtorStruct(_, _, fs), KVariantDecl::TermStruct(_, ds)) => {
+                    let (fields, _) = field_pat_list_unpack(fs);
+                    shape_fields(fields, member_fields(field_decl_list_vec(ds), subst), env, locals)
+                },
+                (KPat::CtorStruct(_, _, _), _) | (_, KVariantDecl::Struct(_, _)) | (_, KVariantDecl::TermStruct(_, _)) => Result::Err("invalid-ctor-pattern"),
+                _ => Result::Err("ctor-arity-mismatch"),
+            }
+        },
+    }
+}
+
+fn type_arg(ty: Option<KType>, i: U64) -> KType {
+    match ty {
+        Option::Some(KType::Generic(_, ts)) => List::get_or(type_list_vec(ts), i, KType::Named("")),
+        _ => KType::Named(""),
+    }
+}
+
+fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
+    let known = match ty {
+        Option::Some(KType::Named(n)) => if n == "#conflict" || Map::contains(env.struct_fields, n) || Map::contains(env.variants, n) { n } else { "" },
+        Option::Some(KType::Generic(n, _)) => n,
+        Option::Some(_) => "#",
+        Option::None => "",
+    };
+    let compatible = match p {
+        KPat::BoolTrue | KPat::BoolFalse => ty == Option::Some(KType::Bool),
+        KPat::StrLit(_) => ty == Option::Some(KType::Str),
+        KPat::IntLit(_) | KPat::HexLit(_) => match component_type(ty) {
+            KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => true,
+            _ => false,
+        },
+        KPat::Unit => ty == Option::Some(KType::Unit),
+        _ => true,
+    };
+    let _ = if known != "" && !compatible { Result::Err("invalid-ctor-pattern") } else { Result::Ok(()) }?;
+    match p {
+        KPat::Wild => match env.resource_floor {
+            Option::Some(floor) => {
+                let _ = require_copy(binder_kind(ty, floor, env))?;
+                Result::Ok(locals)
+            },
+            Option::None => Result::Ok(locals),
+        },
+        KPat::Var(n) => match ty {
+            Option::Some(t) => Result::Ok(Map::insert(locals, n, t)),
+            Option::None => Result::Ok(locals),
+        },
+        KPat::Tuple(a, ps) => match ty {
+            Option::Some(KType::Tuple(t, ts)) =>
+                shape_items(List::concat([a], pat_list_vec(ps)), List::concat([t], type_list_vec(ts)), env, locals, "tuple-arity-mismatch"),
+            _ => if known == "" {
+                let parts = List::concat([a], pat_list_vec(ps));
+                shape_items(parts, parts |> List::map(|part| KType::Named("")), env, locals, "tuple-arity-mismatch")
+            } else { Result::Err("tuple-arity-mismatch") },
+        },
+        KPat::List(es) => if known == "Trace" {
+            shape_list(list_pat_elem_list_vec(es), KType::Generic("#step", KTypeList::Single(type_arg(ty, 0))), env, locals)
+        } else if known == "" || known == "List" {
+            shape_list(list_pat_elem_list_vec(es), type_arg(ty, 0), env, locals)
+        } else { Result::Err("invalid-ctor-pattern") },
+        KPat::CtorUnit(n, v) | KPat::CtorTuple(n, v, _) | KPat::CtorStruct(n, v, _) => {
+            let _ = visible_item("type:" ++ n, env)?;
+            if known != "" && known != n { Result::Err("invalid-ctor-pattern") }
+            else {
+                let vs = if n == "Option" {
+                    [KVariantDecl::Unit("None"), KVariantDecl::Tuple("Some", KTypeList::Single(type_arg(ty, 0)))]
+                } else if n == "Result" {
+                    [KVariantDecl::Tuple("Ok", KTypeList::Single(type_arg(ty, 0))), KVariantDecl::Tuple("Err", KTypeList::Single(type_arg(ty, 1)))]
+                } else { Map::get_or(env.variants, n, []) };
+                check_variant_shape(p, v, vs, member_bindings(ty, env), env, locals)
+            }
+        },
+        KPat::Struct(n, fs) => {
+            let _ = visible_item("type:" ++ n, env)?;
+            if known != "" && known != n { Result::Err("unknown-struct-pattern") }
+            else { match Map::get(env.struct_fields, n) {
+                Option::Some(ds) => {
+                    let (fields, _) = field_pat_list_unpack(fs);
+                    shape_fields(fields, member_fields(ds, member_bindings(ty, env)), env, locals)
+                },
+                Option::None => Result::Err("unknown-struct-pattern"),
+            } }
+        },
+        KPat::AnonStruct(fs) => match Map::get(env.struct_fields, known) {
+            Option::Some(ds) => {
+                let (fields, _) = field_pat_list_unpack(fs);
+                shape_fields(fields, member_fields(ds, member_bindings(ty, env)), env, locals)
+            },
+            Option::None => if known == "" {
+                let (fields, _) = field_pat_list_unpack(fs);
+                let ds = fields |> List::map(|field| match field {
+                    KFieldPat::Field(key, _) | KFieldPat::Shorthand(key) => KFieldDecl::Field(key, KType::Named("")),
+                });
+                shape_fields(fields, ds, env, locals)
+            } else { Result::Err("unknown-struct-pattern") },
+        },
+        KPat::At(n, inner) => {
+            let _ = match env.resource_floor {
+                Option::Some(floor) => if binder_kind(ty, floor, env) != "copy" { Result::Err("linear-at-alias") } else { Result::Ok(()) },
+                Option::None => Result::Ok(()),
+            }?;
+            let next = check_shape(KPat::Var(n), ty, env, locals)?;
+            check_shape(inner, ty, env, next)
+        },
+        KPat::Or(a, b) => {
+            let next = check_shape(a, ty, env, locals)?;
+            let other = check_shape(b, ty, env, locals)?;
+            let merged = Map::entries(other) |> List::fold(next, |acc, pair| match pair {
+                (n, t) => {
+                    let prev = Map::get_or(acc, n, t);
+                    let k = type_resource_kind(t, env);
+                    if k != "copy" && k == combine_resource_kind(k, type_resource_kind(prev, env)) { Map::insert(acc, n, t) } else { acc }
+                },
+            });
+            Result::Ok(merged)
+        },
+        _ => Result::Ok(locals),
+    }
+}
+
+fn check_pattern(p: KPat, env: CheckEnv) -> Result<List<Str>, Str> {
+    let _ = check_shape(p, Option::None, env, Map::empty())?;
+    match p {
+        KPat::Var(x) => Result::Ok([x]),
+        KPat::At(x, inner) => Result::Ok(List::concat([x], check_pattern(inner, env)?)),
+        KPat::Or(a, b) => {
+            let xs = check_pattern(a, env)?;
+            let ys = check_pattern(b, env)?;
+            if all_listed(xs, ys) && all_listed(ys, xs) { Result::Ok(xs) }
+            else { Result::Err("or-pat-binder-mismatch") }
+        },
+        KPat::Tuple(a, ps) => check_patterns(List::concat([a], pat_list_vec(ps)), env),
+        KPat::List(es) => {
+            let ps = list_pat_elem_list_vec(es) |> List::map(|elem| match elem {
+                KListPatElem::Elem(q) => q,
+                KListPatElem::RestBind(n) => KPat::Var(n),
+                KListPatElem::RestWild => KPat::Wild,
+            });
+            check_patterns(ps, env)
+        },
+        KPat::CtorUnit(_, _) => Result::Ok([]),
+        KPat::CtorTuple(_, _, ps) => check_patterns(pat_list_vec(ps), env),
+        KPat::CtorStruct(_, _, fs) | KPat::Struct(_, fs) | KPat::AnonStruct(fs) => {
+            let (fields, _) = field_pat_list_unpack(fs);
+            check_field_patterns(fields, Set::empty(), env)
+        },
+        KPat::Bits(bs) => Result::Ok(bit_binders(bit_field_list_vec(bs))),
+        _ => Result::Ok([]),
+    }
+}
+
+fn bind_names(names: List<Str>, env: CheckEnv) -> CheckEnv {
+    let remaining = names |> List::fold(env.private_items, |items, n| Map::remove(items, "const:" ++ n));
+    let locals = names |> List::fold(env.local_types, |items, n| Map::remove(items, n));
+    new CheckEnv { ..env, private_items: remaining, local_types: locals }
+}
+
+fn visible_types(ts: List<KType>, env: CheckEnv) -> Result<Unit, Str> {
+    match ts {
+        [] => Result::Ok(()),
+        [t, rest @ ..] => {
+            let _ = match t {
+                KType::Named(n) => if Map::contains(env.struct_fields, n) || Map::contains(env.enums, n) {
+                    visible_item("type:" ++ n, env)
+                } else {
+                    visible_item("machine:" ++ n, env)
+                },
+                KType::Generic("Trace", KTypeList::Single(KType::Named(m))) => visible_item("machine:" ++ m, env),
+                KType::Generic(n, args) => {
+                    let _ = visible_item("type:" ++ n, env)?;
+                    visible_types(type_list_vec(args), env)
+                },
+                KType::Tuple(a, args) => visible_types(List::concat([a], type_list_vec(args)), env),
+                _ => Result::Ok(()),
+            }?;
+            visible_types(rest, env)
+        },
+    }
+}
+
+fn visible_tapes(ts: List<KTapeDecl>, env: CheckEnv) -> Result<Unit, Str> {
+    match ts {
+        [] => Result::Ok(()),
+        [t, rest @ ..] => {
+            let _ = match t {
+                KTapeDecl::Rw(_, ty) | KTapeDecl::Ro(_, ty) => visible_types([ty], env),
+                KTapeDecl::Spread(n) => visible_item("tapes:" ++ n, env),
+            }?;
+            visible_tapes(rest, env)
+        },
+    }
+}
+
+fn visible_tokens(ts: List<KTokenDecl>, env: CheckEnv) -> Result<Unit, Str> {
+    match ts {
+        [] => Result::Ok(()),
+        [KTokenDecl::Token(_, _, ty, _), rest @ ..] => {
+            let _ = match ty {
+                Option::Some(t) => visible_types([t], env),
+                Option::None => Result::Ok(()),
+            }?;
+            visible_tokens(rest, env)
+        },
+    }
+}
+
+fn visible_fields(fs: KFieldDeclList, env: CheckEnv) -> Result<Unit, Str> {
+    let ts = field_decl_list_vec(fs) |> List::map(|field| match field { KFieldDecl::Field(_, t) => t });
+    visible_types(ts, env)
+}
+
+fn visible_variants(vs: List<KVariantDecl>, env: CheckEnv) -> Result<Unit, Str> {
+    match vs {
+        [] => Result::Ok(()),
+        [v, rest @ ..] => {
+            let _ = match v {
+                KVariantDecl::Struct(_, fs) | KVariantDecl::TermStruct(_, fs) => visible_fields(fs, env),
+                KVariantDecl::Tuple(_, ts) | KVariantDecl::TermTuple(_, ts) => visible_types(type_list_vec(ts), env),
+                _ => Result::Ok(()),
+            }?;
+            visible_variants(rest, env)
+        },
+    }
+}
+
+fn param_scope(ps: List<KParam>, env: CheckEnv) -> Result<CheckEnv, Str> {
+    match ps {
+        [] => Result::Ok(env),
+        [KParam::Param(n, t), rest @ ..] => {
+            let _ = visible_types([t], env)?;
+            param_scope(rest, new CheckEnv { ..bind_names([n], env), local_types: Map::insert(env.local_types, n, t) })
+        },
+    }
+}
+
+fn pattern_scope(p: KPat, ty: Option<KType>, env: CheckEnv) -> Result<CheckEnv, Str> {
+    let _ = match ty {
+        Option::None => Result::Ok(()),
+        Option::Some(t) => visible_types([t], env),
+    }?;
+    let bound = bind_names(check_pattern(p, env)?, env);
+    let locals = check_shape(p, ty, env, bound.local_types)?;
+    Result::Ok(new CheckEnv { ..bound, local_types: locals })
+}
+
+fn let_scope(p: KPat, ty: Option<KType>, val: KExpr, env: CheckEnv) -> Result<CheckEnv, Str> {
+    let inferred = match ty {
+        Option::None => infer_simple_expr_type(val, env, env.local_types, Map::empty()),
+        _ => ty,
+    };
+    pattern_scope(p, inferred, env)
+}
+
+fn state_scope(p: KStatePat, env: CheckEnv) -> Result<CheckEnv, Str> {
+    let names = match p {
+        KStatePat::Unit(_) => Result::Ok([]),
+        KStatePat::Tuple(_, ps) => check_patterns(pat_list_vec(ps), env),
+        KStatePat::Struct(_, fs) => check_pattern(KPat::AnonStruct(fs), env),
+    }?;
+    Result::Ok(bind_names(names, env))
+}
+
+fn coverage_rows(arms: List<KMatchArm>, ty: Option<KType>, env: CheckEnv) -> List<KMatchArm> {
+    let coverage = substitute_type(component_type(ty), Map::insert(Map::empty(), "", KType::Named("#conflict")));
+    arms |> List::filter(|arm| match arm {
+        KMatchArm::Arm(p, _, _) => match check_shape(p, Option::Some(coverage), env, Map::empty()) {
+            Result::Ok(_) => true,
+            Result::Err(_) => false,
+        },
+    })
 }
 
 fn check_match_exhaustiveness(arms: List<KMatchArm>, env: CheckEnv) -> Result<Unit, Str> {
-    let has_wild = check_arms_wild(arms);
-    if has_wild {
-        Result::Ok(())
-    } else {
-        let by_enum = collect_arms_ctors(arms, Map::empty());
-        check_enum_ctor_map(Map::entries(by_enum), env)
-    }
-}
-
-fn check_arms_wild(arms: List<KMatchArm>) -> Bool {
-    match arms {
-        [] => false,
-        [KMatchArm::Arm(p, wh, _), rest @ ..] => {
-            let unguarded = match wh { Option::None => true, Option::Some(_) => false };
-            if unguarded && pat_covers_wild(p) { true } else { check_arms_wild(rest) }
-        },
-    }
-}
-
-fn collect_arms_ctors(arms: List<KMatchArm>, acc: Map<Str, Set<Str>>) -> Map<Str, Set<Str>> {
-    match arms {
-        [] => acc,
-        [KMatchArm::Arm(p, _, _), rest @ ..] => collect_arms_ctors(rest, collect_pat_enum_ctors(p, acc)),
-    }
-}
-
-fn check_enum_ctor_map(entries: List<(Str, Set<Str>)>, env: CheckEnv) -> Result<Unit, Str> {
-    match entries {
-        [] => Result::Ok(()),
-        [(en, covered), rest @ ..] => {
-            let _ = match Map::get(env.enums, en) {
-                Option::Some(vs) => if !all_variants_covered(vs, covered) {
-                    Result::Err("non-exhaustive-match")
-                } else {
-                    Result::Ok(())
-                },
-                Option::None => Result::Ok(()),
-            }?;
-            check_enum_ctor_map(rest, env)
-        },
-    }
+    let (exhaustive, _) = match_coverage(arms, env);
+    if !exhaustive { Result::Err("non-exhaustive-match") } else { Result::Ok(()) }
 }
 
 // `in_world1`: true in `fn`, `rule`, `compose`; `in_rule`: true in machine `rule` diffs/`where`.
@@ -554,7 +1423,8 @@ fn check_expr_static(
     allowed_hooks: Set<Str>,
 ) -> Result<Unit, Str> {
     match e {
-        KExpr::MachineRun(_, fs) => {
+        KExpr::MachineRun(n, fs) => {
+            let _ = visible_item("machine:" ++ n, env)?;
             if in_world1 {
                 Result::Err("machine-run-in-world1")
             } else {
@@ -562,17 +1432,37 @@ fn check_expr_static(
             }
         },
         KExpr::Call(f, args) => {
-            if in_rule && Set::contains(env.queries, f) {
+            let _ = visible_item("fn:" ++ f, env)?;
+            let _ = visible_item("query:" ++ f, env)?;
+            let _ = visible_item("law:" ++ f, env)?;
+            if in_world1 && Set::contains(env.queries, f) {
                 Result::Err("query-in-where")
             } else {
                 check_exprs_static(expr_list_vec(args), env, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
-        KExpr::QualCall(ns, _, args) => {
+        KExpr::Pipe(x, KExpr::QualCall(n, op, args)) =>
+            check_expr_static(KExpr::QualCall(n, op, KExprList::Cons(x, args)), env, in_world1, in_rule, has_emits, allowed_hooks),
+        KExpr::QualCall(ns, op, args) => {
+            let _ = visible_item("type:" ++ ns, env)?;
+            let _ = visible_item("machine:" ++ ns, env)?;
+            let _ = visible_item("hook:" ++ ns, env)?;
             if in_rule && Set::contains(env.hooks, ns) && !Set::contains(allowed_hooks, ns) {
                 Result::Err("undeclared-hook")
             } else {
-                check_exprs_static(expr_list_vec(args), env, in_world1, in_rule, has_emits, allowed_hooks)
+                let es = expr_list_vec(args);
+                es |> List::fold(Result::Ok(()), |prev, arg| {
+                    let _ = prev?;
+                    match arg {
+                        KExpr::Lambda(names, body) => {
+                            let ids = id_list_vec(names);
+                            let types = callback_types(ns, op, es, ids, env, env.local_types);
+                            let scope = param_scope(callback_params(ids, types), env)?;
+                            check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
+                        },
+                        _ => check_expr_static(arg, env, in_world1, in_rule, has_emits, allowed_hooks),
+                    }
+                })
             }
         },
         KExpr::Block(b) => check_block_static(b, env, in_world1, in_rule, has_emits, allowed_hooks),
@@ -581,8 +1471,14 @@ fn check_expr_static(
             check_exprs_static(expr_list_vec(rest), env, in_world1, in_rule, has_emits, allowed_hooks)
         },
         KExpr::List(es) => check_list_elems_static(list_elem_list_vec(es), env, in_world1, in_rule, has_emits, allowed_hooks),
-        KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) | KExpr::MachineInit(_, fs) =>
-            check_field_inits_static(field_init_list_vec(fs), env, in_world1, in_rule, has_emits, allowed_hooks),
+        KExpr::StructLit(n, fs) | KExpr::QualStruct(n, _, fs) => {
+            let _ = visible_item("type:" ++ n, env)?;
+            check_field_inits_static(field_init_list_vec(fs), env, in_world1, in_rule, has_emits, allowed_hooks)
+        },
+        KExpr::MachineInit(n, fs) => {
+            let _ = visible_item("machine:" ++ n, env)?;
+            check_field_inits_static(field_init_list_vec(fs), env, in_world1, in_rule, has_emits, allowed_hooks)
+        },
         KExpr::Try(a) => {
             let is_res = match a {
                 KExpr::Call(f, _) => match Map::get(env.fns_ret, f) {
@@ -598,7 +1494,11 @@ fn check_expr_static(
                 check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)
             }
         },
-        KExpr::Field(a, _) | KExpr::IsPat(a, _) | KExpr::Neg(a) | KExpr::Not(a) =>
+        KExpr::IsPat(a, pat) => {
+            let _ = pattern_scope(pat, infer_simple_expr_type(a, env, env.local_types, Map::empty()), env)?;
+            check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)
+        },
+        KExpr::Field(a, _) | KExpr::Index(a, _) | KExpr::Neg(a) | KExpr::Not(a) =>
             check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks),
         KExpr::MethodCall(a, _, args) => {
             let _ = check_expr_static(a, env, in_world1, in_rule, has_emits, allowed_hooks)?;
@@ -627,16 +1527,25 @@ fn check_expr_static(
         KExpr::Match(KCondExpr::Wrap(scr), arms_l) => {
             let arms = match_arm_list_vec(arms_l);
             let _ = check_expr_static(scr, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            let _ = check_match_exhaustiveness(arms, env)?;
-            check_match_arms_static(arms, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let scr_ty = infer_simple_expr_type(scr, env, env.local_types, Map::empty());
+            let _ = check_match_arms_static(arms, scr_ty, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_match_exhaustiveness(coverage_rows(arms, scr_ty, env), env)
         },
-        KExpr::Lambda(_, body) | KExpr::Forall(_, _, body) | KExpr::Exists(_, _, body) =>
-            check_expr_static(body, env, in_world1, in_rule, has_emits, allowed_hooks),
-        KExpr::Let(_, _, val, body) => {
+        KExpr::Lambda(ids, body) =>
+            check_expr_static(body, bind_names(id_list_vec(ids), env), in_world1, in_rule, has_emits, allowed_hooks),
+        KExpr::Forall(n, xs, body) | KExpr::Exists(n, xs, body) => {
+            let _ = check_expr_static(KExpr::Var(xs), env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_expr_static(body, bind_names([n], env), in_world1, in_rule, has_emits, allowed_hooks)
+        },
+        KExpr::Let(p, ty, val, body) => {
             let _ = check_expr_static(val, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_expr_static(body, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let scope = let_scope(p, ty, val, env)?;
+            check_expr_static(body, scope, in_world1, in_rule, has_emits, allowed_hooks)
         },
-        _ => Result::Ok(()),
+        KExpr::Var(n) => visible_item("const:" ++ n, env),
+        KExpr::QualPath(n, _) => visible_item("type:" ++ n, env),
+        KExpr::Unit | KExpr::IntLit(_) | KExpr::HexLit(_) | KExpr::BoolTrue | KExpr::BoolFalse
+        | KExpr::StrLit(_) => Result::Ok(()),
     }
 }
 
@@ -671,8 +1580,10 @@ fn check_list_elems_static(
             let _ = check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
-        [KListElem::Spread(_), rest @ ..] =>
-            check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks),
+        [KListElem::Spread(n), rest @ ..] => {
+            let _ = check_expr_static(KExpr::Var(n), env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_list_elems_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+        },
     }
 }
 
@@ -690,7 +1601,7 @@ fn check_field_inits_static(
             let _ = match f {
                 KFieldInit::Init(_, e) | KFieldInit::Spread(e) =>
                     check_expr_static(e, env, in_world1, in_rule, has_emits, allowed_hooks),
-                KFieldInit::Shorthand(_) => Result::Ok(()),
+                KFieldInit::Shorthand(n) => check_expr_static(KExpr::Var(n), env, in_world1, in_rule, has_emits, allowed_hooks),
             }?;
             check_field_inits_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
@@ -699,6 +1610,7 @@ fn check_field_inits_static(
 
 fn check_match_arms_static(
     arms: List<KMatchArm>,
+    scr_ty: Option<KType>,
     env: CheckEnv,
     in_world1: Bool,
     in_rule: Bool,
@@ -707,13 +1619,14 @@ fn check_match_arms_static(
 ) -> Result<Unit, Str> {
     match arms {
         [] => Result::Ok(()),
-        [KMatchArm::Arm(_, wh, rhs), rest @ ..] => {
+        [KMatchArm::Arm(p, wh, rhs), rest @ ..] => {
+            let arm_env = pattern_scope(p, scr_ty, env)?;
             let _ = match wh {
-                Option::Some(b) => check_block_static(b, env, in_world1, in_rule, has_emits, allowed_hooks),
+                Option::Some(b) => check_block_static(b, arm_env, in_world1, in_rule, has_emits, allowed_hooks),
                 Option::None => Result::Ok(()),
             }?;
-            let _ = check_expr_static(rhs, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-            check_match_arms_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let _ = check_expr_static(rhs, arm_env, in_world1, in_rule, has_emits, allowed_hooks)?;
+            check_match_arms_static(rest, scr_ty, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
 }
@@ -728,8 +1641,8 @@ fn check_handle_arms_static(
 ) -> Result<Unit, Str> {
     match arms {
         [] => Result::Ok(()),
-        [KHandleArm::Arm(_, rhs), rest @ ..] => {
-            let _ = check_expr_static(rhs, env, in_world1, in_rule, has_emits, allowed_hooks)?;
+        [KHandleArm::Arm(p, rhs), rest @ ..] => {
+            let _ = check_expr_static(rhs, state_scope(p, env)?, in_world1, in_rule, has_emits, allowed_hooks)?;
             check_handle_arms_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
@@ -765,12 +1678,21 @@ fn check_block_static(
                     let _ = check_expr_static(c, env, in_world1, in_rule, has_emits, allowed_hooks)?;
                     check_block_static(body, env, in_world1, in_rule, has_emits, allowed_hooks)
                 },
-                KStmt::For(_, KCondExpr::Wrap(it), body) | KStmt::ForParen(_, it, body) => {
+                KStmt::For(p, KCondExpr::Wrap(it), body) | KStmt::ForParen(p, it, body) => {
                     let _ = check_expr_static(it, env, in_world1, in_rule, has_emits, allowed_hooks)?;
-                    check_block_static(body, env, in_world1, in_rule, has_emits, allowed_hooks)
+                    let seq = infer_simple_expr_type(it, env, env.local_types, Map::empty());
+                    let elem = match seq {
+                        Option::Some(KType::Generic("Map", _)) => KType::Tuple(type_arg(seq, 0), KTypeList::Single(type_arg(seq, 1))),
+                        _ => type_arg(seq, 0),
+                    };
+                    check_block_static(body, pattern_scope(p, Option::Some(elem), env)?, in_world1, in_rule, has_emits, allowed_hooks)
                 },
             }?;
-            check_block_static(rest, env, in_world1, in_rule, has_emits, allowed_hooks)
+            let scope = match s {
+                KStmt::Let(p, ty, val) => let_scope(p, ty, val, env)?,
+                _ => env,
+            };
+            check_block_static(rest, scope, in_world1, in_rule, has_emits, allowed_hooks)
         },
     }
 }
@@ -778,14 +1700,330 @@ fn check_block_static(
 // --- Linear & Affine Resource Checker (works identically for `fn` and `compose`!) ---
 // State map: var_name -> (kind: "linear" | "affine", consumed: Bool, struct_name: Str)
 
+fn component_type(t: Option<KType>) -> KType {
+    match t {
+        Option::Some(ty) => ty,
+        Option::None => KType::Named(""),
+    }
+}
+
+fn inferred_types(ts: List<KType>) -> KTypeList {
+    match ts {
+        [] => KTypeList::Nil,
+        [t] => KTypeList::Single(t),
+        [t, rest @ ..] => KTypeList::Cons(t, inferred_types(rest)),
+    }
+}
+
+// Fill missing payloads (None, Ok, Err and empty lists) from sibling branches.
+fn merge_components(a: KType, b: KType) -> KType {
+    let conflict = KType::Named("#conflict");
+    match (a, b) {
+        (KType::Named(""), t) | (t, KType::Named("")) => t,
+        (KType::Generic(n, xs), KType::Generic(m, ys)) => if n == m && List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
+            KType::Generic(n, merge_type_lists(xs, ys))
+        } else { conflict },
+        (KType::Tuple(x, xs), KType::Tuple(y, ys)) => if List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
+            KType::Tuple(merge_components(x, y), merge_type_lists(xs, ys))
+        } else { conflict },
+        (KType::Int, t) | (t, KType::Int) => match t {
+            KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => t,
+            _ => conflict,
+        },
+        _ => if a == b { a } else { conflict },
+    }
+}
+
+fn merge_type_lists(xs: KTypeList, ys: KTypeList) -> KTypeList {
+    match (xs, ys) {
+        (KTypeList::Single(x), KTypeList::Single(y)) => KTypeList::Single(merge_components(x, y)),
+        (KTypeList::Cons(x, ps), KTypeList::Cons(y, qs)) => KTypeList::Cons(merge_components(x, y), merge_type_lists(ps, qs)),
+        _ => xs,
+    }
+}
+
+fn merge_inferred(a: Option<KType>, b: Option<KType>) -> Option<KType> {
+    match (a, b) {
+        (Option::Some(x), Option::Some(y)) => Option::Some(merge_components(x, y)),
+        (Option::None, _) => b,
+        _ => a,
+    }
+}
+
+fn inferred_locals(p: KPat, ty: Option<KType>, env: CheckEnv, ls: Map<Str, KType>) -> Map<Str, KType> {
+    match check_shape(p, ty, env, ls) {
+        Result::Ok(next) => next,
+        Result::Err(_) => ls,
+    }
+}
+
+fn infer_field(ty: Option<KType>, field: Str, env: CheckEnv) -> Option<KType> {
+    match ty {
+        Option::Some(KType::Named(n)) => field_type(Map::get_or(env.struct_fields, n, []), field),
+        Option::Some(KType::Tuple(first, ts)) => if field == "0" { Option::Some(first) } else {
+            if field == "1" { List::get(type_list_vec(ts), 0) } else { Option::None }
+        },
+        Option::Some(KType::Generic("List", ts)) => List::get(type_list_vec(ts), 0),
+        Option::Some(KType::Generic("Trace", ts)) => Option::Some(KType::Generic("#step", ts)),
+        Option::Some(KType::Generic("#step", ts)) => match (field, ts) {
+            ("tapes", _) => Option::Some(KType::Generic("#tps", ts)),
+            ("event", KTypeList::Single(KType::Named(n))) =>
+                Option::Some(container_type("Option", Map::get_or(env.local_types, "#event:" ++ n, KType::Named("")))),
+            _ => Option::None,
+        },
+        Option::Some(KType::Generic("#tps", KTypeList::Single(KType::Named(n)))) => {
+            let tps = match Map::get(env.machines, n) {
+                Option::Some(cm) => cm.tps,
+                Option::None => match Map::get(env.composes, n) {
+                    Option::Some(cc) => cc.tps,
+                    Option::None => Map::empty(),
+                },
+            };
+            match Map::get(tps, field) {
+                Option::Some((_, t)) => Option::Some(t),
+                Option::None => Option::None,
+            }
+        },
+        Option::Some(KType::Generic(n, _)) => field_type(member_fields(Map::get_or(env.struct_fields, n, []), member_bindings(ty, env)), field),
+        _ => Option::None,
+    }
+}
+
+fn unify_type(formal: KType, actual: KType, inferred: Map<Str, KType>) -> Map<Str, KType> {
+    match (formal, actual) {
+        (KType::Named(n), t) => Map::insert(inferred, n, merge_components(Map::get_or(inferred, n, KType::Named("")), t)),
+        (KType::Generic(n, xs), KType::Generic(m, ys)) => if n == m {
+            unify_types(type_list_vec(xs), type_list_vec(ys), inferred)
+        } else { inferred },
+        (KType::Tuple(a, xs), KType::Tuple(b, ys)) => unify_types(type_list_vec(xs), type_list_vec(ys), unify_type(a, b, inferred)),
+        _ => inferred,
+    }
+}
+
+fn unify_types(xs: List<KType>, ys: List<KType>, inferred: Map<Str, KType>) -> Map<Str, KType> {
+    match (xs, ys) {
+        ([x, more @ ..], [y, rest @ ..]) => unify_types(more, rest, unify_type(x, y, inferred)),
+        _ => inferred,
+    }
+}
+
+fn constructed_type(n: Str, inferred: Map<Str, KType>, env: CheckEnv) -> KType {
+    match Map::get(env.type_params, n) {
+        Option::None => KType::Named(n),
+        Option::Some(ps) => KType::Generic(n, inferred_types(ps |> List::map(|p| Map::get_or(inferred, p, KType::Named(""))))),
+    }
+}
+
+fn infer_record(n: Str, ds: List<KFieldDecl>, fs: KFieldInitList, env: CheckEnv, ls: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> KType {
+    if !Map::contains(env.type_params, n) { KType::Named(n) } else {
+        let inferred = field_init_list_vec(fs) |> List::fold(Map::empty(), |acc, f| {
+            let (key, val) = match f {
+                KFieldInit::Init(k, v) => (k, v),
+                KFieldInit::Shorthand(k) => (k, KExpr::Var(k)),
+                KFieldInit::Spread(v) => ("", v),
+            };
+            unify_type(component_type(field_type(ds, key)), component_type(infer_simple_expr_type(val, env, ls, cur_tapes)), acc)
+        });
+        constructed_type(n, inferred, env)
+    }
+}
+
+fn container_type(n: Str, t: KType) -> KType {
+    KType::Generic(n, KTypeList::Single(t))
+}
+
+fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> Option<KType> {
+    if Map::contains(env.enums, n) {
+        let formals = Map::get_or(env.variants, n, []) |> List::fold([], |acc, v| match v {
+            KVariantDecl::Tuple(tag, ts) => if tag == op { type_list_vec(ts) } else { acc },
+            _ => acc,
+        });
+        let actuals = args |> List::map(|a| component_type(infer_simple_expr_type(a, env, ls, cur_tapes)));
+        Option::Some(constructed_type(n, unify_types(formals, actuals, Map::empty()), env))
+    } else {
+        let ts = args |> List::map(|a| component_type(infer_simple_expr_type(a, env, ls, cur_tapes)));
+        let unknown = KType::Named("");
+        let base = List::get_or(ts, 0, unknown);
+        let second = List::get_or(ts, 1, unknown);
+        let third = List::get_or(ts, 2, unknown);
+        let elem = type_arg(Option::Some(base), 0);
+        let val = type_arg(Option::Some(base), 1);
+        match (n, op) {
+            ("List", "get") | ("List", "find") | ("List", "head") | ("List", "first") | ("List", "last") => Option::Some(container_type("Option", elem)),
+            ("List", "get_or") => Option::Some(merge_components(elem, third)),
+            ("List", "concat") | ("Set", "union") => Option::Some(merge_components(base, second)),
+            ("List", "push") | ("Set", "insert") => Option::Some(container_type(n, merge_components(elem, second))),
+            ("List", "set") => Option::Some(container_type(n, merge_components(elem, third))),
+            ("List", "pop") | ("List", "tail") | ("List", "reverse") | ("List", "take") | ("List", "drop")
+            | ("List", "slice") | ("List", "sort_by") | ("List", "filter") | ("Map", "remove") | ("Set", "remove") => Option::Some(base),
+            ("List", "empty") | ("Set", "empty") => Option::Some(container_type(n, unknown)),
+            ("List", "fold") => match args {
+                [_, _, KExpr::Lambda(ids, body)] => match id_list_vec(ids) {
+                    [a, x] => {
+                        let scope = Map::insert(ls, x, elem);
+                        let once = infer_simple_expr_type(body, env, Map::insert(scope, a, second), cur_tapes);
+                        let refined = merge_components(second, component_type(once));
+                        let twice = infer_simple_expr_type(body, env, Map::insert(scope, a, refined), cur_tapes);
+                        Option::Some(merge_components(refined, component_type(twice)))
+                    },
+                    _ => Option::None,
+                },
+                _ => Option::None,
+            },
+            ("List", "map") | ("List", "filter_map") | ("List", "flat_map") | ("Option", "map") | ("Result", "map")
+            | ("Option", "and_then") | ("Result", "and_then") => match args {
+                [_, KExpr::Lambda(ids, body)] => {
+                    let scope = match id_list_vec(ids) {
+                        [id] => Map::insert(ls, id, elem),
+                        _ => ls,
+                    };
+                    let out = infer_simple_expr_type(body, env, scope, cur_tapes);
+                    match (n, op) {
+                        ("Result", "and_then") => Option::Some(merge_components(KType::Generic(n, inferred_types([unknown, val])), component_type(out))),
+                        ("Result", _) => Option::Some(KType::Generic(n, inferred_types([component_type(out), val]))),
+                        (_, "and_then") | (_, "flat_map") => out,
+                        (_, "filter_map") => Option::Some(container_type(n, type_arg(out, 0))),
+                        _ => Option::Some(container_type(n, component_type(out))),
+                    }
+                },
+                _ => Option::None,
+            },
+            ("Option", "unwrap_or") | ("Result", "unwrap_or") => Option::Some(merge_components(elem, second)),
+            ("Map", "map_step") | ("Pool", "map_step") => match args {
+                [_, KExpr::Lambda(ids, body)] => match id_list_vec(ids) {
+                    [key_name, item_name] => {
+                        let key = if n == "Pool" { KType::U64 } else { elem };
+                        let item = if n == "Pool" { elem } else { val };
+                        let scope = Map::insert(Map::insert(ls, key_name, key), item_name, item);
+                        let out = component_type(infer_simple_expr_type(body, env, scope, cur_tapes));
+                        Option::Some(container_type("List", KType::Tuple(key, KTypeList::Single(out))))
+                    },
+                    _ => Option::None,
+                },
+                _ => Option::None,
+            },
+            ("Map", "reduce_by_key") => {
+                let key = match elem { KType::Tuple(k, _) => k, _ => unknown };
+                let init_val = if List::len(args) == 3 { second } else { third };
+                Option::Some(KType::Generic("Map", inferred_types([key, init_val])))
+            },
+            ("Map", "empty") => Option::Some(KType::Generic(n, inferred_types([unknown, unknown]))),
+            ("Map", "insert") => Option::Some(KType::Generic(n, inferred_types([merge_components(elem, second), merge_components(val, third)]))),
+            ("Map", "get") | ("Map", "get_mut") => Option::Some(container_type("Option", val)),
+            ("Map", "get_or") => Option::Some(merge_components(val, third)),
+            ("Map", "entries") => Option::Some(container_type("List", KType::Tuple(elem, KTypeList::Single(val)))),
+            ("Map", "keys") | ("Set", "to_list") => Option::Some(container_type("List", elem)),
+            ("Map", "values") => Option::Some(container_type("List", val)),
+            (_, "contains") | (_, "is_empty") | ("List", "all") | ("List", "any") => Option::Some(KType::Bool),
+            (_, "len") | (_, "to_u64") => Option::Some(KType::U64),
+            (_, "to_u8") => Option::Some(KType::U8),
+            (_, "to_u32") => Option::Some(KType::U32),
+            (_, "to_i64") => Option::Some(KType::I64),
+            (_, "to_int") => Option::Some(KType::Int),
+            ("Bytes", "from_u256_be") | ("Bytes", "from_u8") | ("Bytes", "zeros") | ("Bytes", "slice") | ("Bytes", "concat") => Option::Some(KType::Bytes),
+            ("Str", "strip_prefix") | ("Str", "strip_suffix") => Option::Some(container_type("Option", KType::Str)),
+            ("Str", "byte_at") | ("Bytes", "get") => Option::Some(container_type("Option", KType::U8)),
+            ("Str", "starts_with") | ("Str", "ends_with") => Option::Some(KType::Bool),
+            ("Str", "slice") | ("Str", "unescape_lit") => Option::Some(KType::Str),
+            ("Bytes", "to_u256_be") | (_, "to_u256") => Option::Some(KType::U256),
+            (_, "to_str") | (_, "to_hex") | ("Str", "concat") => Option::Some(KType::Str),
+            _ => {
+                let width = match n {
+                    "U8" => KType::U8, "U16" => KType::U16, "U32" => KType::U32, "U64" => KType::U64,
+                    "U256" => KType::U256, "I64" => KType::I64, "Int" => KType::Int, _ => unknown,
+                };
+                if width == unknown { Option::None }
+                else if op == "checked_add" || op == "checked_sub" || op == "checked_mul" || op == "from_hex" {
+                    Option::Some(container_type("Option", width))
+                } else { Option::Some(width) }
+            },
+        }
+    }
+}
+
 fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> Option<KType> {
     match e {
-        KExpr::Var(x) => Map::get(var_tys, x),
-        KExpr::StructLit(s, _) => Option::Some(KType::Named(s)),
+        KExpr::Var(x) => match Map::get(var_tys, x) {
+            Option::Some(t) => Option::Some(t),
+            Option::None => match Map::get(cur_tapes, x) {
+                Option::Some((_, t)) => Option::Some(t),
+                Option::None => Map::get(env.local_types, x),
+            },
+        },
+        KExpr::Unit => Option::Some(KType::Unit),
+        KExpr::BoolTrue | KExpr::BoolFalse | KExpr::IsPat(_, _) => Option::Some(KType::Bool),
+        KExpr::IntLit(_) | KExpr::HexLit(_) => Option::Some(KType::Int),
+        KExpr::StrLit(_) => Option::Some(KType::Str),
+        KExpr::Neg(x) => infer_simple_expr_type(x, env, var_tys, cur_tapes),
+        KExpr::Tuple(x, xs) => {
+            let first = component_type(infer_simple_expr_type(x, env, var_tys, cur_tapes));
+            let rest = expr_list_vec(xs) |> List::map(|el| component_type(infer_simple_expr_type(el, env, var_tys, cur_tapes)));
+            Option::Some(KType::Tuple(first, inferred_types(rest)))
+        },
+        KExpr::List(es) => {
+            let elem = list_elem_list_vec(es) |> List::fold(KType::Named(""), |acc, el| {
+                let t = match el {
+                    KListElem::Expr(a) => component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes)),
+                    KListElem::Spread(n) => type_arg(infer_simple_expr_type(KExpr::Var(n), env, var_tys, cur_tapes), 0),
+                };
+                merge_components(acc, t)
+            });
+            Option::Some(container_type("List", elem))
+        },
+        KExpr::Block(KBlock::Empty) => Option::Some(KType::Unit),
+        KExpr::Block(KBlock::Tail(tail)) => infer_simple_expr_type(tail, env, var_tys, cur_tapes),
+        KExpr::Block(KBlock::StmtSeq(KStmt::Let(p, ann, val), rest)) =>
+            infer_simple_expr_type(KExpr::Let(p, ann, val, KExpr::Block(rest)), env, var_tys, cur_tapes),
+        KExpr::Block(KBlock::ExprSeq(_, rest)) | KExpr::Block(KBlock::StmtSeq(_, rest)) =>
+            infer_simple_expr_type(KExpr::Block(rest), env, var_tys, cur_tapes),
+        KExpr::Let(p, ann, val, body) => {
+            let ty = match ann {
+                Option::None => infer_simple_expr_type(val, env, var_tys, cur_tapes),
+                _ => ann,
+            };
+            infer_simple_expr_type(body, env, inferred_locals(p, ty, env, var_tys), cur_tapes)
+        },
+        KExpr::If(_, b, other) => {
+            let lhs = infer_simple_expr_type(KExpr::Block(b), env, var_tys, cur_tapes);
+            match other {
+                Option::Some(e2) => merge_inferred(lhs, infer_simple_expr_type(e2, env, var_tys, cur_tapes)),
+                Option::None => lhs,
+            }
+        },
+        KExpr::Match(KCondExpr::Wrap(scr), arms) => {
+            let ty = infer_simple_expr_type(scr, env, var_tys, cur_tapes);
+            match_arm_list_vec(arms) |> List::fold(Option::None, |acc, arm| match arm {
+                KMatchArm::Arm(p, _, rhs) =>
+                    merge_inferred(acc, infer_simple_expr_type(rhs, env, inferred_locals(p, ty, env, var_tys), cur_tapes)),
+            })
+        },
+        KExpr::Index(base, i) => infer_field(infer_simple_expr_type(base, env, var_tys, cur_tapes), Int::to_str(i), env),
+        KExpr::Field(base, field) => infer_field(infer_simple_expr_type(base, env, var_tys, cur_tapes), field, env),
+        KExpr::QualPath("Option", "None") => Option::Some(KType::Generic("Option", KTypeList::Single(KType::Named("")))),
+        KExpr::QualCall("Result", tag, args) => if tag != "Ok" && tag != "Err" { infer_call("Result", tag, expr_list_vec(args), env, var_tys, cur_tapes) } else { match expr_list_vec(args) {
+            [a] => {
+                let t = component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes));
+                let unknown = KType::Named("");
+                let ts = if tag == "Ok" { KTypeList::Cons(t, KTypeList::Single(unknown)) } else { KTypeList::Cons(unknown, KTypeList::Single(t)) };
+                Option::Some(KType::Generic("Result", ts))
+            },
+            _ => Option::None,
+        } },
+        KExpr::MachineInit(n, _) | KExpr::MachineRun(n, _) => Option::Some(KType::Generic("Trace", KTypeList::Single(KType::Named(n)))),
+        KExpr::StructLit(s, fs) => Option::Some(infer_record(s, Map::get_or(env.struct_fields, s, []), fs, env, var_tys, cur_tapes)),
+        KExpr::QualStruct(s, tag, fs) => {
+            let ds = Map::get_or(env.variants, s, []) |> List::fold([], |acc, v| match v {
+                KVariantDecl::Struct(name, fields) => if tag == name { field_decl_list_vec(fields) } else { acc },
+                _ => acc,
+            });
+            Option::Some(infer_record(s, ds, fs, env, var_tys, cur_tapes))
+        },
+        KExpr::QualPath(s, _) => Option::Some(constructed_type(s, Map::empty(), env)),
         KExpr::Call(f, _) => Map::get(env.fns_ret, f),
-        KExpr::MethodCall(KExpr::Var(sub), mname, _) => {
-            match Map::get(cur_tapes, sub) {
-                Option::Some((_, KType::Named(mty))) => match Map::get(env.machines, mty) {
+        KExpr::MethodCall(base, mname, _) => {
+            match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
+                Option::Some(KType::Generic("Trace", ts)) => Option::Some(KType::Generic("Trace", ts)),
+                Option::Some(KType::Named(mty)) => match Map::get(env.machines, mty) {
                     Option::Some(cm) => match Map::get(cm.rules, mname) {
                         Option::Some(cr) => match cr.ret_ty {
                             Option::Some(rt) => if cr.is_guarded {
@@ -793,11 +2031,11 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
                             } else {
                                 Option::Some(rt)
                             },
-                            Option::None => Option::None,
+                            Option::None => Option::Some(KType::Unit),
                         },
                         Option::None => Option::None,
                     },
-                    Option::None => Option::None,
+                    Option::None => if Map::contains(env.composes, mty) { Option::Some(KType::Unit) } else { Option::None },
                 },
                 _ => Option::None,
             }
@@ -809,27 +2047,18 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
             },
             _ => Option::None,
         },
-        KExpr::QualCall("Pool", "map_step", args) => match expr_list_vec(args) {
-            [KExpr::Var(pool_name), KExpr::Lambda(_, KExpr::MethodCall(_, mname, _))] => {
-                match Map::get(cur_tapes, pool_name) {
-                    Option::Some((_, KType::Generic("Pool", ts))) => match type_list_vec(ts) {
-                        [KType::Named(mty)] => match Map::get(env.machines, mty) {
-                            Option::Some(cm) => match Map::get(cm.rules, mname) {
-                                Option::Some(cr) => match cr.ret_ty {
-                                    Option::Some(rt) => Option::Some(KType::Generic("List", KTypeList::Single(KType::Tuple(KType::U64, KTypeList::Single(rt))))),
-                                    Option::None => Option::None,
-                                },
-                                Option::None => Option::None,
-                            },
-                            Option::None => Option::None,
-                        },
-                        _ => Option::None,
-                    },
-                    _ => Option::None,
-                }
-            },
-            _ => Option::None,
+        KExpr::QualCall(n, op, args) => infer_call(n, op, expr_list_vec(args), env, var_tys, cur_tapes),
+        KExpr::Pipe(a, KExpr::QualCall(n, op, args)) => infer_call(n, op, List::concat([a], expr_list_vec(args)), env, var_tys, cur_tapes),
+        KExpr::Try(x) => Option::Some(type_arg(infer_simple_expr_type(x, env, var_tys, cur_tapes), 0)),
+        KExpr::Not(_) | KExpr::Eq(_, _) | KExpr::Ne(_, _) | KExpr::Le(_, _) | KExpr::Lt(_, _) | KExpr::Ge(_, _) | KExpr::Gt(_, _)
+        | KExpr::And(_, _) | KExpr::Or(_, _) | KExpr::Implies(_, _) | KExpr::Forall(_, _, _) | KExpr::Exists(_, _, _) => Option::Some(KType::Bool),
+        KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b) | KExpr::Concat(a, b)
+        | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) => {
+            let lhs_ty = infer_simple_expr_type(a, env, var_tys, cur_tapes);
+            let rhs_ty = infer_simple_expr_type(b, env, var_tys, cur_tapes);
+            if lhs_ty == Option::Some(KType::Int) { merge_inferred(rhs_ty, lhs_ty) } else { merge_inferred(lhs_ty, rhs_ty) }
         },
+        KExpr::Shl(a, _) | KExpr::Shr(a, _) => infer_simple_expr_type(a, env, var_tys, cur_tapes),
         _ => Option::None,
     }
 }
@@ -919,6 +2148,68 @@ fn mark_var_consumed(x: Str, res: Map<Str, (Str, Bool)>) -> Result<Map<Str, (Str
     }
 }
 
+fn callback_types(n: Str, op: Str, args: List<KExpr>, ids: List<Str>, env: CheckEnv, locals: Map<Str, KType>) -> List<KType> {
+    let base = infer_simple_expr_type(List::get_or(args, 0, KExpr::Unit), env, locals, Map::empty());
+    let elem = match base {
+        Option::Some(KType::Generic("Trace", ts)) => KType::Generic("#step", ts),
+        _ => type_arg(base, 0),
+    };
+    match (n, op) {
+        ("List", "fold") => [component_type(infer_call(n, op, args, env, locals, Map::empty())), elem],
+        ("Map", "reduce_by_key") => if List::len(ids) == 1 { [elem] } else {
+            let init = List::get_or(args, List::len(args) - 2, KExpr::Unit);
+            let item = match elem {
+                KType::Tuple(_, ts) => if List::len(args) == 3 { List::get_or(type_list_vec(ts), 0, elem) } else { elem },
+                _ => elem,
+            };
+            [component_type(infer_simple_expr_type(init, env, locals, Map::empty())), item]
+        },
+        ("Map", _) => [elem, type_arg(base, 1)],
+        ("Pool", _) => [KType::U64, elem],
+        (_, "sort_by") => [elem, elem],
+        _ => [elem],
+    }
+}
+
+fn callback_params(ids: List<Str>, types: List<KType>) -> List<KParam> {
+    match ids {
+        [] => [],
+        [id, more @ ..] => match types {
+            [t, rest @ ..] => List::concat([KParam::Param(id, t)], callback_params(more, rest)),
+            [] => List::concat([KParam::Param(id, KType::Named(""))], callback_params(more, [])),
+        },
+    }
+}
+
+fn consume_callback(ids: List<Str>, types: List<KType>, body: KExpr, res: Map<Str, (Str, Bool)>, locals: Map<Str, KType>, env: CheckEnv, moved: Str) -> Result<Map<Str, (Str, Bool)>, Str> {
+    let outer = Map::entries(res) |> List::fold(Map::empty(), |acc, pair| match pair {
+        (key, (kind, _)) => if list_contains_str(ids, key) { acc } else { Map::insert(acc, key, (kind, true)) },
+    });
+    let params = callback_params(ids, types);
+    let (bound, scope) = bind_params_resources(params, env, outer, locals);
+    let resources = params |> List::fold(bound, |acc, p| match p {
+        KParam::Param(id, KType::Named("")) | KParam::Param(id, KType::Named("#conflict")) => if moved == "copy" { acc } else { Map::insert(acc, id, (moved, false)) },
+        _ => acc,
+    });
+    let end = consume_expr_moves(body, resources, scope, env)?;
+    let _ = verify_scope_consumed(Map::entries(end), outer)?;
+    Result::Ok(res)
+}
+
+fn consume_call(n: Str, op: Str, args: List<KExpr>, res: Map<Str, (Str, Bool)>, locals: Map<Str, KType>, env: CheckEnv) -> Result<Map<Str, (Str, Bool)>, Str> {
+    args |> List::fold(Result::Ok(res), |prev, arg| {
+        let after = prev?;
+        match arg {
+            KExpr::Lambda(names, body) => {
+                let ids = id_list_vec(names);
+                let types = callback_types(n, op, args, ids, env, locals);
+                consume_callback(ids, types, body, after, locals, env, move_kind(res, after))
+            },
+            _ => consume_expr_moves(arg, after, locals, env),
+        }
+    })
+}
+
 fn consume_expr_moves(
     e: KExpr,
     res: Map<Str, (Str, Bool)>,
@@ -928,20 +2219,39 @@ fn consume_expr_moves(
     let _ = check_field_borrow_expr(e, env, var_tys)?;
     match e {
         KExpr::Var(x) => mark_var_consumed(x, res),
-        KExpr::Field(KExpr::Var(_), _) => Result::Ok(res),
-        KExpr::Call(_, args) | KExpr::QualCall(_, _, args) => consume_expr_list(expr_list_vec(args), res, var_tys, env),
+        KExpr::Field(KExpr::Var(x), _) => match Map::get(res, x) {
+            Option::Some((_, true)) => Result::Err("linear-already-consumed"),
+            _ => Result::Ok(res),
+        },
+        KExpr::List(es) => consume_expr_list(list_elem_list_vec(es) |> List::map(|el| match el {
+            KListElem::Expr(x) => x,
+            KListElem::Spread(n) => KExpr::Var(n),
+        }), res, var_tys, env),
+        KExpr::Let(p, ty, val, body) => check_block_resources(KBlock::StmtSeq(KStmt::Let(p, ty, val), KBlock::Tail(body)), env, res, var_tys, Map::empty()),
+        KExpr::Field(x, _) | KExpr::Index(x, _) => consume_expr_moves(x, res, var_tys, env),
+        KExpr::QualCall(n, op, args) => consume_call(n, op, expr_list_vec(args), res, var_tys, env),
+        KExpr::Lambda(ids, body) => consume_callback(id_list_vec(ids), [], body, res, var_tys, env, "copy"),
+        KExpr::Forall(id, xs, body) | KExpr::Exists(id, xs, body) => {
+            let items = infer_simple_expr_type(KExpr::Var(xs), env, var_tys, Map::empty());
+            consume_callback([id], [type_arg(items, 0)], body, res, var_tys, env, "copy")
+        },
+        KExpr::Handle(a, arms) => {
+            let after = consume_expr_moves(a, res, var_tys, env)?;
+            handle_arm_list_vec(arms) |> List::fold(Result::Ok(after), |prev, arm| match arm {
+                KHandleArm::Arm(_, rhs) => consume_callback([], [], rhs, prev?, var_tys, env, "copy"),
+            })
+        },
+        KExpr::Pipe(x, KExpr::QualCall(n, op, args)) => consume_expr_moves(KExpr::QualCall(n, op, KExprList::Cons(x, args)), res, var_tys, env),
+        KExpr::Call(_, args) => consume_expr_list(expr_list_vec(args), res, var_tys, env),
         KExpr::MethodCall(recv, _, args) => {
-            let r1 = match recv {
-                KExpr::Var(_) => res,
-                other => consume_expr_moves(other, res, var_tys, env)?,
-            };
+            let r1 = consume_expr_moves(recv, res, var_tys, env)?;
             consume_expr_list(expr_list_vec(args), r1, var_tys, env)
         },
         KExpr::Tuple(a, rest) => {
             let r1 = consume_expr_moves(a, res, var_tys, env)?;
             consume_expr_list(expr_list_vec(rest), r1, var_tys, env)
         },
-        KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) => consume_field_inits(field_init_list_vec(fs), res, var_tys, env),
+        KExpr::MachineInit(_, fs) | KExpr::MachineRun(_, fs) | KExpr::StructLit(_, fs) | KExpr::QualStruct(_, _, fs) => consume_field_inits(field_init_list_vec(fs), res, var_tys, env),
         KExpr::If(KCondExpr::Wrap(c), t, el) => {
             let r_c = consume_expr_moves(c, res, var_tys, env)?;
             let r_t = check_block_resources(t, env, r_c, var_tys, Map::empty())?;
@@ -955,9 +2265,17 @@ fn consume_expr_moves(
         KExpr::Match(KCondExpr::Wrap(scr), arms_l) => {
             let scr_ty = infer_simple_expr_type(scr, env, var_tys, Map::empty());
             let r_s = consume_expr_moves(scr, res, var_tys, env)?;
-            check_match_arms_resources(match_arm_list_vec(arms_l), scr_ty, env, r_s, var_tys, Map::empty())
+            check_match_arms_resources(match_arm_list_vec(arms_l), scr_ty, move_kind(res, r_s), env, r_s, var_tys, Map::empty())
         },
         KExpr::Block(b) => check_block_resources(b, env, res, var_tys, Map::empty()),
+        KExpr::Assign(KExpr::Var(n), rhs) => {
+            let after = consume_expr_moves(rhs, res, var_tys, env)?;
+            match Map::get(after, n) {
+                Option::Some((kind, true)) => Result::Ok(Map::insert(after, n, (kind, false))),
+                Option::Some((kind, false)) => Result::Err(kind ++ "-unconsumed"),
+                Option::None => Result::Ok(after),
+            }
+        },
         KExpr::Assign(_, rhs) => consume_expr_moves(rhs, res, var_tys, env),
         KExpr::Neg(a) | KExpr::Not(a) | KExpr::Try(a) | KExpr::IsPat(a, _) =>
             consume_expr_moves(a, res, var_tys, env),
@@ -1029,70 +2347,40 @@ fn merge_branch_resources(
     }
 }
 
+fn require_copy(kind: Str) -> Result<Unit, Str> {
+    if kind == "copy" || kind == "normal" { Result::Ok(()) } else { Result::Err(kind ++ "-unconsumed") }
+}
+
+fn binder_kind(ty: Option<KType>, floor: Str, env: CheckEnv) -> Str {
+    combine_resource_kind(type_resource_kind(component_type(ty), env), floor)
+}
+
+fn move_kind(before: Map<Str, (Str, Bool)>, after: Map<Str, (Str, Bool)>) -> Str {
+    Map::entries(before) |> List::fold("copy", |acc, entry| match entry {
+        (n, (k, false)) => if Map::get(after, n) == Option::Some((k, true)) { combine_resource_kind(acc, k) } else { acc },
+        _ => acc,
+    })
+}
+
 fn bind_pat_resources(
     pat: KPat,
-    ty_opt: Option<KType>,
+    ty: Option<KType>,
     env: CheckEnv,
     res: Map<Str, (Str, Bool)>,
     var_tys: Map<Str, KType>,
+    moved: Str,
 ) -> Result<(Map<Str, (Str, Bool)>, Map<Str, KType>), Str> {
-    match pat {
-        KPat::Wild => {
-            match ty_opt {
-                Option::Some(ty) => {
-                    let k = type_resource_kind(ty, env);
-                    if k == "linear" {
-                        Result::Err("linear-unconsumed")
-                    } else if k == "affine" {
-                        Result::Err("affine-unconsumed")
-                    } else {
-                        Result::Ok((res, var_tys))
-                    }
-                },
-                Option::None => Result::Ok((res, var_tys)),
-            }
-        },
-        KPat::Var(x) => {
-            match ty_opt {
-                Option::Some(ty) => {
-                    let k = type_resource_kind(ty, env);
-                    let vt2 = Map::insert(var_tys, x, ty);
-                    let r2 = if k == "linear" || k == "affine" {
-                        Map::insert(res, x, (k, false))
-                    } else {
-                        res
-                    };
-                    Result::Ok((r2, vt2))
-                },
-                Option::None => Result::Ok((res, var_tys)),
-            }
-        },
-        KPat::CtorTuple("Option", "Some", ps) => match (pat_list_vec(ps), ty_opt) {
-            ([inner_p], Option::Some(KType::Generic("Option", ts))) => match type_list_vec(ts) {
-                [inner_t] => bind_pat_resources(inner_p, Option::Some(inner_t), env, res, var_tys),
-                _ => Result::Ok((res, var_tys)),
-            },
-            _ => Result::Ok((res, var_tys)),
-        },
-        KPat::Tuple(p1, rest) => match (pat_list_vec(rest), ty_opt) {
-            ([p2], Option::Some(KType::Tuple(t1, t_rest))) => match type_list_vec(t_rest) {
-                [t2] => {
-                    let (r1, vt1) = bind_pat_resources(p1, Option::Some(t1), env, res, var_tys)?;
-                    bind_pat_resources(p2, Option::Some(t2), env, r1, vt1)
-                },
-                _ => Result::Ok((res, var_tys)),
-            },
-            _ => Result::Ok((res, var_tys)),
-        },
-        KPat::Struct(sn, fps) => {
-            let (fp_vec, has_rest) = field_pat_list_unpack(fps);
-            match Map::get(env.struct_fields, sn) {
-                Option::Some(sfs) => bind_struct_pat_fields(sfs, fp_vec, has_rest, env, res, var_tys),
-                Option::None => Result::Ok((res, var_tys)),
-            }
-        },
-        _ => Result::Ok((res, var_tys)),
-    }
+    let declared = type_resource_kind(component_type(ty), env);
+    let floor = if declared == moved { "copy" } else { moved };
+    let scope = new CheckEnv { ..env, resource_floor: Option::Some(floor) };
+    let bindings = check_shape(pat, ty, scope, Map::empty())?;
+    let names = check_pattern(pat, env)?;
+    let vt = names |> List::fold(var_tys, |acc, n| Map::insert(acc, n, component_type(Map::get(bindings, n))));
+    let resources = names |> List::fold(res, |acc, n| {
+        let kind = binder_kind(Map::get(bindings, n), floor, env);
+        if kind == "copy" { acc } else { Map::insert(acc, n, (kind, false)) }
+    });
+    Result::Ok((resources, vt))
 }
 
 fn find_field_pat(fps: List<KFieldPat>, target: Str) -> Option<KPat> {
@@ -1105,33 +2393,15 @@ fn find_field_pat(fps: List<KFieldPat>, target: Str) -> Option<KPat> {
     }
 }
 
-fn bind_struct_pat_fields(
-    sfs: List<KFieldDecl>,
-    fps: List<KFieldPat>,
-    has_rest: Bool,
-    env: CheckEnv,
-    res: Map<Str, (Str, Bool)>,
-    var_tys: Map<Str, KType>,
-) -> Result<(Map<Str, (Str, Bool)>, Map<Str, KType>), Str> {
-    match sfs {
-        [] => Result::Ok((res, var_tys)),
-        [KFieldDecl::Field(fn_name, fty), rest @ ..] => {
-            match find_field_pat(fps, fn_name) {
-                Option::Some(sub_p) => {
-                    let (r1, vt1) = bind_pat_resources(sub_p, Option::Some(fty), env, res, var_tys)?;
-                    bind_struct_pat_fields(rest, fps, has_rest, env, r1, vt1)
-                },
-                Option::None => {
-                    let k = type_resource_kind(fty, env);
-                    if k == "linear" {
-                        Result::Err("linear-unconsumed")
-                    } else if k == "affine" {
-                        Result::Err("affine-unconsumed")
-                    } else {
-                        bind_struct_pat_fields(rest, fps, has_rest, env, res, var_tys)
-                    }
-                },
-            }
+fn check_omitted_fields(ds: List<KFieldDecl>, fps: List<KFieldPat>, env: CheckEnv) -> Result<Unit, Str> {
+    match ds {
+        [] => Result::Ok(()),
+        [KFieldDecl::Field(n, t), rest @ ..] => {
+            let _ = match find_field_pat(fps, n) {
+                Option::None => require_copy(type_resource_kind(t, env)),
+                _ => Result::Ok(()),
+            }?;
+            check_omitted_fields(rest, fps, env)
         },
     }
 }
@@ -1157,17 +2427,19 @@ fn verify_scope_consumed(entries: List<(Str, (Str, Bool))>, outer: Map<Str, (Str
 fn check_match_arms_resources(
     arms: List<KMatchArm>,
     scr_ty: Option<KType>,
+    moved: Str,
     env: CheckEnv,
     base_res: Map<Str, (Str, Bool)>,
     var_tys: Map<Str, KType>,
     cur_tapes: Map<Str, (Bool, KType)>,
 ) -> Result<Map<Str, (Str, Bool)>, Str> {
-    check_match_arms_res_loop(arms, scr_ty, env, base_res, var_tys, cur_tapes, Option::None)
+    check_match_arms_res_loop(arms, scr_ty, moved, env, base_res, var_tys, cur_tapes, Option::None)
 }
 
 fn check_match_arms_res_loop(
     arms: List<KMatchArm>,
     scr_ty: Option<KType>,
+    moved: Str,
     env: CheckEnv,
     base_res: Map<Str, (Str, Bool)>,
     var_tys: Map<Str, KType>,
@@ -1180,7 +2452,7 @@ fn check_match_arms_res_loop(
             Option::None => Result::Ok(base_res),
         },
         [KMatchArm::Arm(pat, _, rhs), rest @ ..] => {
-            let (r_bound, vt_bound) = bind_pat_resources(pat, scr_ty, env, base_res, var_tys)?;
+            let (r_bound, vt_bound) = bind_pat_resources(pat, scr_ty, env, base_res, var_tys, moved)?;
             let r_after = match rhs {
                 KExpr::Block(b) => check_block_resources(b, env, r_bound, vt_bound, cur_tapes)?,
                 other => consume_expr_moves(other, r_bound, vt_bound, env)?,
@@ -1190,7 +2462,7 @@ fn check_match_arms_res_loop(
                 Option::None => r_after,
                 Option::Some(prev) => merge_branch_resources(Map::entries(base_res), prev, r_after)?,
             };
-            check_match_arms_res_loop(rest, scr_ty, env, base_res, var_tys, cur_tapes, Option::Some(next_acc))
+            check_match_arms_res_loop(rest, scr_ty, moved, env, base_res, var_tys, cur_tapes, Option::Some(next_acc))
         },
     }
 }
@@ -1222,7 +2494,7 @@ fn check_block_res_inner(
                 KExpr::Match(KCondExpr::Wrap(scr), arms_l) => {
                     let scr_ty = infer_simple_expr_type(scr, env, var_tys, cur_tapes);
                     let r_s = consume_expr_moves(scr, res, var_tys, env)?;
-                    check_match_arms_resources(match_arm_list_vec(arms_l), scr_ty, env, r_s, var_tys, cur_tapes)?
+                    check_match_arms_resources(match_arm_list_vec(arms_l), scr_ty, move_kind(res, r_s), env, r_s, var_tys, cur_tapes)?
                 },
                 KExpr::If(KCondExpr::Wrap(c), tb, el) => {
                     let r_c = consume_expr_moves(c, res, var_tys, env)?;
@@ -1246,7 +2518,7 @@ fn check_block_res_inner(
                         Option::None => infer_simple_expr_type(val, env, var_tys, cur_tapes),
                     };
                     let r1 = consume_expr_moves(val, res, var_tys, env)?;
-                    let (r2, vt2) = bind_pat_resources(pat, inferred, env, r1, var_tys)?;
+                    let (r2, vt2) = bind_pat_resources(pat, inferred, env, r1, var_tys, move_kind(res, r1))?;
                     check_block_res_inner(rest, env, r2, vt2, cur_tapes)
                 },
                 KStmt::Discard(KExpr::Var(x)) => {
@@ -1274,12 +2546,17 @@ fn check_block_res_inner(
                         },
                         _ => Option::None,
                     };
-                    let (r_loop, vt_loop) = bind_pat_resources(pat, elem_ty, env, r_after_it, var_tys)?;
-                    let _ = check_block_resources(body, env, r_loop, vt_loop, cur_tapes)?;
+                    let (r_loop, vt_loop) = bind_pat_resources(pat, elem_ty, env, r_after_it, var_tys, move_kind(res, r_after_it))?;
+                    let end = check_block_resources(body, env, r_loop, vt_loop, cur_tapes)?;
+                    let _ = verify_scope_consumed(Map::entries(end), r_after_it)?;
+                    let _ = merge_branch_resources(Map::entries(r_after_it), r_after_it, end)?;
                     check_block_res_inner(rest, env, r_after_it, var_tys, cur_tapes)
                 },
-                KStmt::While(_, body) => {
-                    let _ = check_block_resources(body, env, res, var_tys, cur_tapes)?;
+                KStmt::While(KCondExpr::Wrap(cond), body) => {
+                    let after = consume_expr_moves(cond, res, var_tys, env)?;
+                    let _ = merge_branch_resources(Map::entries(res), res, after)?;
+                    let end = check_block_resources(body, env, after, var_tys, cur_tapes)?;
+                    let _ = merge_branch_resources(Map::entries(res), res, end)?;
                     check_block_res_inner(rest, env, res, var_tys, cur_tapes)
                 },
                 KStmt::Requires(e) | KStmt::Emit(e) | KStmt::Expr(e) => {
@@ -1312,11 +2589,41 @@ fn bind_params_resources(
     }
 }
 
+fn check_attrs_static(attrs: List<KAttr>, env: CheckEnv) -> Result<Unit, Str> {
+    match attrs {
+        [] => Result::Ok(()),
+        [KAttr::Decreases(e), rest @ ..] => {
+            let _ = check_expr_static(e, env, true, false, false, Set::empty())?;
+            check_attrs_static(rest, env)
+        },
+        [_, rest @ ..] => check_attrs_static(rest, env),
+    }
+}
+
 fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
-    let (ps, body) = match fd {
-        KFnDecl::Fn(_, _, pl, _, _, b) | KFnDecl::PartialFn(_, _, pl, _, _, b) => (param_list_vec(pl), b),
+    let (attrs, ps, ret_ty, req, body) = match fd {
+        KFnDecl::Fn(a, _, pl, rt, rq, b) | KFnDecl::PartialFn(a, _, pl, rt, rq, b) => (a, param_list_vec(pl), rt, rq, b),
     };
-    let _ = check_block_static(body, env, true, false, false, Set::empty())?;
+    let _ = visible_types([ret_ty], env)?;
+    let scope = param_scope(ps, env)?;
+    let _ = match req {
+        Option::Some(r) => check_expr_static(r, scope, true, false, false, Set::empty()),
+        Option::None => Result::Ok(()),
+    }?;
+    let _ = check_attrs_static(attrs, scope)?;
+    let _ = check_block_static(body, scope, true, false, false, Set::empty())?;
+    let guarded = match req {
+        Option::Some(r) => KBlock::StmtSeq(KStmt::Requires(r), body),
+        Option::None => body,
+    };
+    let measured = attrs |> List::fold(guarded, |b, attr| match attr {
+        KAttr::Decreases(e) => KBlock::ExprSeq(e, b),
+        _ => b,
+    });
+    check_body_resources(ps, measured, env)
+}
+
+fn check_body_resources(ps: List<KParam>, body: KBlock, env: CheckEnv) -> Result<Unit, Str> {
     let (r0, vt0) = bind_params_resources(ps, env, Map::empty(), Map::empty());
     let r_end = check_block_resources(body, env, r0, vt0, Map::empty())?;
     verify_scope_consumed(Map::entries(r_end), Map::empty())
@@ -1338,6 +2645,7 @@ fn expand_tapes(
                     if Map::contains(acc, n) {
                         Result::Err("duplicate-tape")
                     } else {
+                        let _ = visible_types([ty], env)?;
                         let _ = check_pool_type(ty, env, check_pools)?;
                         Result::Ok(Map::insert(acc, n, (false, ty)))
                     }
@@ -1346,14 +2654,15 @@ fn expand_tapes(
                     if Map::contains(acc, n) {
                         Result::Err("duplicate-tape")
                     } else {
+                        let _ = visible_types([ty], env)?;
                         let _ = check_pool_type(ty, env, check_pools)?;
                         Result::Ok(Map::insert(acc, n, (true, ty)))
                     }
                 },
-                KTapeDecl::Spread(g) => match Map::get(env.tapes_groups, g) {
+                KTapeDecl::Spread(g) => if Map::contains(env.private_items, "tapes:" ++ g) { Result::Err("private-import") } else { match Map::get(env.tapes_groups, g) {
                     Option::Some(g_ts) => expand_tapes(g_ts, env, acc, check_pools),
                     Option::None => Result::Err("unknown-tapes-group"),
-                },
+                } },
             }?;
             expand_tapes(rest, env, acc2, check_pools)
         },
@@ -1417,6 +2726,21 @@ fn check_target_states(ts: List<Str>, declared: List<Str>) -> Result<Unit, Str> 
     }
 }
 
+fn tape_scope(tps: Map<Str, (Bool, KType)>, env: CheckEnv) -> CheckEnv {
+    let entries = Map::entries(tps);
+    let names = entries |> List::map(|e| match e { (n, _) => n });
+    let locals = entries |> List::fold(env.local_types, |ls, e| match e { (n, (_, t)) => Map::insert(ls, n, t) });
+    new CheckEnv { ..bind_names(names, env), local_types: locals }
+}
+
+fn diff_scope(ds: List<KTapeDiff>, env: CheckEnv) -> Result<CheckEnv, Str> {
+    match ds {
+        [] => Result::Ok(env),
+        [KTapeDiff::Read(n, p), rest @ ..] | [KTapeDiff::Write(n, p, _), rest @ ..] =>
+            diff_scope(rest, pattern_scope(p, Map::get(env.local_types, n), env)?),
+    }
+}
+
 fn check_rule_diffs(
     ds: List<KTapeDiff>,
     tps: Map<Str, (Bool, KType)>,
@@ -1468,6 +2792,7 @@ fn check_machine_items_pass1(
                     Result::Err("duplicate-states-block")
                 } else {
                     let vs = variant_list_vec(vs_l);
+                    let _ = visible_variants(vs, env)?;
                     let st_names = vs |> List::map(|v| variant_name(v));
                     let terms = collect_terminal_states(vs, terminals);
                     check_machine_items_pass1(rest, env, tps, st_names, terms, true)
@@ -1488,7 +2813,76 @@ fn collect_terminal_states(vs: List<KVariantDecl>, acc: Set<Str>) -> Set<Str> {
     }
 }
 
+fn state_value(s: KStateExpr) -> KExpr {
+    match s {
+        KStateExpr::Unit(_) => KExpr::Unit,
+        KStateExpr::Tuple(_, es) => KExpr::Call("#state", es),
+        KStateExpr::Struct(_, fs) => KExpr::StructLit("#state", fs),
+        KStateExpr::If(c, t, f) => KExpr::If(c, KBlock::Tail(state_value(t)), Option::Some(state_value(f))),
+    }
+}
+
+fn rule_outputs(b: KBlock, outputs: KBlock) -> KBlock {
+    match b {
+        KBlock::Empty => outputs,
+        KBlock::Tail(e) => KBlock::ExprSeq(e, outputs),
+        KBlock::StmtSeq(stmt, rest) => KBlock::StmtSeq(stmt, rule_outputs(rest, outputs)),
+        KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(e, rule_outputs(rest, outputs)),
+    }
+}
+
+fn check_rule_resources(machine_name: Str, ps: List<KParam>, trans: Option<(KStatePat, KStateExpr)>, diffs: List<KTapeDiff>,
+    wh: Option<KBlock>, tps: Map<Str, (Bool, KType)>, env: CheckEnv) -> Result<Unit, Str> {
+    let (inputs, locals) = bind_params_resources(ps, env, Map::empty(), env.local_types);
+    let (initial, scope, target) = match trans {
+        Option::None => Result::Ok((inputs, locals, KExpr::Unit)),
+        Option::Some((p, to)) => {
+            let pat = match p {
+                KStatePat::Unit(n) => KPat::CtorUnit(machine_name, n),
+                KStatePat::Tuple(n, args) => KPat::CtorTuple(machine_name, n, args),
+                KStatePat::Struct(n, fs) => KPat::CtorStruct(machine_name, n, fs),
+            };
+            let (r, ls) = bind_pat_resources(pat, Option::Some(KType::Named(machine_name)), env, inputs, locals, "copy")?;
+            Result::Ok((r, ls, state_value(to)))
+        },
+    }?;
+    let writes = diffs |> List::fold(KBlock::Tail(target), |b, d| match d {
+        KTapeDiff::Read(_, _) => b,
+        KTapeDiff::Write(_, _, rhs) => KBlock::ExprSeq(rhs, b),
+    });
+    let (res, vt) = (Map::entries(tps) |> List::fold(Result::Ok((initial, scope)), |prev, entry| {
+        let (r, ls) = prev?;
+        let (name, (_, ty)) = entry;
+        let (pat, written) = diffs |> List::fold((KPat::Wild, false), |acc, d| match d {
+            KTapeDiff::Read(key, p) => if name == key { (p, false) } else { acc },
+            KTapeDiff::Write(key, p, _) => if name == key { (p, true) } else { acc },
+        });
+        let binding = if pat == KPat::Wild { KPat::Var(name) } else { pat };
+        let (bound, names) = bind_pat_resources(binding, Option::Some(ty), env, r, ls, "copy")?;
+        let framed = if written { bound } else {
+            check_pattern(binding, env)? |> List::fold(bound, |acc, id| match Map::get(acc, id) {
+                Option::Some((k, _)) => Map::insert(acc, id, (k, true)),
+                Option::None => acc,
+            })
+        };
+        Result::Ok((framed, names))
+    }))?;
+    let body = match wh {
+        Option::Some(b) => rule_outputs(b, writes),
+        Option::None => writes,
+    };
+    let end = check_block_resources(body, env, res, vt, tps)?;
+    verify_scope_consumed(Map::entries(end), inputs)
+}
+
+fn has_resources(env: CheckEnv) -> Bool {
+    Map::entries(env.struct_kinds) |> List::fold(false, |found, pair| match pair {
+        (_, kind) => found || kind == "linear" || kind == "affine",
+    })
+}
+
 fn check_machine_rules(
+    machine_name: Str,
     items: List<KMachineItem>,
     env: CheckEnv,
     tps: Map<Str, (Bool, KType)>,
@@ -1505,7 +2899,7 @@ fn check_machine_rules(
                 if !Map::contains(rules, rname) {
                     Result::Err("invalid-remove")
                 } else {
-                    check_machine_rules(rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove(rules, rname))
+                    check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, Map::remove(rules, rname))
                 }
             },
             KMachineItem::Rule(rd) => {
@@ -1544,11 +2938,32 @@ fn check_machine_rules(
                     };
                     let (from_opt, to_list) = trans_res?;
                     let diffs = rule_body_diffs(rbody);
-                    let _ = check_rule_diffs(diffs, tps, env, has_emits, allowed_hooks)?;
-                    let _ = match opt_wh {
-                        Option::Some(wb) => check_block_static(wb, env, true, true, has_emits, allowed_hooks),
+                    let args = match opt_ps {
+                        Option::Some(ps) => param_scope(param_list_vec(ps), env)?,
+                        Option::None => env,
+                    };
+                    let _ = match ret_ty {
+                        Option::Some(rt) => visible_types([rt], env),
                         Option::None => Result::Ok(()),
                     }?;
+                    let state_env = match trans_opt {
+                        Option::Some((p, _)) => state_scope(p, args)?,
+                        Option::None => args,
+                    };
+                    let names = diffs |> List::map(|d| match d {
+                        KTapeDiff::Read(n, _) | KTapeDiff::Write(n, _, _) => n,
+                    });
+                    let _ = if has_dup_str(names, Set::empty()) { Result::Err("duplicate-tape-diff") } else { Result::Ok(()) }?;
+                    let scope = diff_scope(diffs, state_env)?;
+                    let _ = check_rule_diffs(diffs, tps, scope, has_emits, allowed_hooks)?;
+                    let _ = match opt_wh {
+                        Option::Some(wb) => check_block_static(wb, scope, true, true, has_emits, allowed_hooks),
+                        Option::None => Result::Ok(()),
+                    }?;
+                    let _ = if has_resources(env) {
+                        let parameters = match opt_ps { Option::Some(pl) => param_list_vec(pl), Option::None => [] };
+                        check_rule_resources(machine_name, parameters, trans_opt, diffs, opt_wh, tps, env)
+                    } else { Result::Ok(()) }?;
                     let param_tys = match opt_ps {
                         Option::Some(pl) => param_list_vec(pl) |> List::map(|p| match p { KParam::Param(_, t) => t }),
                         Option::None => [],
@@ -1561,10 +2976,10 @@ fn check_machine_rules(
                         param_tys: param_tys,
                     };
                     let rules2 = Map::insert(rules, rname, cr);
-                    check_machine_rules(rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules2)
+                    check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules2)
                 }
             },
-            _ => check_machine_rules(rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules),
+            _ => check_machine_rules(machine_name, rest, env, tps, sts, terminals, has_emits, allowed_hooks, rules),
         },
     }
 }
@@ -1572,6 +2987,17 @@ fn check_machine_rules(
 fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> {
     match md {
         KMachineDecl::Machine(mname, opt_hooks, opt_ref, opt_emits, items) => {
+            let _ = match opt_emits {
+                Option::Some(name) => visible_item("type:" ++ name, env),
+                Option::None => Result::Ok(()),
+            }?;
+            let _ = match opt_ref {
+                Option::Some(KRefines::Refines(base, proj)) => {
+                    let _ = visible_item("machine:" ++ base, env)?;
+                    visible_item("fn:" ++ proj, env)
+                },
+                Option::None => Result::Ok(()),
+            }?;
             let base_res = match opt_ref {
                 Option::None => Result::Ok((Map::empty(), [], Set::empty(), Map::empty(), false, Set::empty())),
                 Option::Some(KRefines::Refines(bname, _)) => match Map::get(env.machines, bname) {
@@ -1586,7 +3012,7 @@ fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
                 Option::None => base_hooks,
             };
             let (tps, sts, terms) = check_machine_items_pass1(items, env, base_tapes, base_states, base_terms, false)?;
-            let rules = check_machine_rules(items, env, tps, sts, terms, has_emits, allowed_hooks, base_rules)?;
+            let rules = check_machine_rules(mname, items, tape_scope(tps, env), tps, sts, terms, has_emits, allowed_hooks, base_rules)?;
             let cm = new CheckedMachine {
                 tps: tps,
                 sts: sts,
@@ -1913,6 +3339,16 @@ fn initial_compose_ts(tps: List<(Str, (Bool, KType))>, env: CheckEnv, acc: Map<S
     }
 }
 
+fn check_step_resources(body: KBlock, ps: List<KParam>, env: CheckEnv, tps: Map<Str, (Bool, KType)>) -> Result<Unit, Str> {
+    let params = Map::entries(tps) |> List::map(|entry| match entry { (n, (_, t)) => KParam::Param(n, t) });
+    let (initial, vt) = bind_params_resources(params, env, Map::empty(), Map::empty());
+    let (res, locals) = bind_params_resources(ps, env, initial, vt);
+    let after = check_block_resources(body, env, res, locals, tps)?;
+    let _ = verify_scope_consumed(Map::entries(after), initial)?;
+    let _ = merge_branch_resources(Map::entries(initial), initial, after)?;
+    Result::Ok(())
+}
+
 fn check_compose_steps_pass(
     items: List<KComposeItem>,
     env: CheckEnv,
@@ -1937,11 +3373,10 @@ fn check_compose_steps_pass(
                 if Set::contains(steps, sname) {
                     Result::Err("shadowed-rule")
                 } else {
-                    let _ = check_block_static(body, env, true, false, has_emits, Set::empty())?;
+                    let scope = param_scope(param_list_vec(ps_l), env)?;
+                    let _ = check_block_static(body, scope, true, false, has_emits, Set::empty())?;
                     let ts_out = check_compose_block_ts(body, env, tps, ts_in, Map::empty())?;
-                    let (r0, vt0) = bind_params_resources(param_list_vec(ps_l), env, Map::empty(), Map::empty());
-                    let r_end = check_block_resources(body, env, r0, vt0, tps)?;
-                    let _ = verify_scope_consumed(Map::entries(r_end), Map::empty())?;
+                    let _ = check_step_resources(body, param_list_vec(ps_l), env, tps)?;
                     check_compose_steps_pass(rest, env, tps, has_emits, Set::insert(steps, sname), ts_in, union_ts_maps(ts_acc, ts_out), check_runs)
                 }
             },
@@ -1949,11 +3384,10 @@ fn check_compose_steps_pass(
                 if !Set::contains(steps, sname) {
                     Result::Err("invalid-override")
                 } else {
-                    let _ = check_block_static(body, env, true, false, has_emits, Set::empty())?;
+                    let scope = param_scope(param_list_vec(ps_l), env)?;
+                    let _ = check_block_static(body, scope, true, false, has_emits, Set::empty())?;
                     let ts_out = check_compose_block_ts(body, env, tps, ts_in, Map::empty())?;
-                    let (r0, vt0) = bind_params_resources(param_list_vec(ps_l), env, Map::empty(), Map::empty());
-                    let r_end = check_block_resources(body, env, r0, vt0, tps)?;
-                    let _ = verify_scope_consumed(Map::entries(r_end), Map::empty())?;
+                    let _ = check_step_resources(body, param_list_vec(ps_l), env, tps)?;
                     check_compose_steps_pass(rest, env, tps, has_emits, steps, ts_in, union_ts_maps(ts_acc, ts_out), check_runs)
                 }
             },
@@ -1961,8 +3395,7 @@ fn check_compose_steps_pass(
                 if check_runs {
                     let _ = check_block_static(body, env, true, false, has_emits, Set::empty())?;
                     let _ = check_compose_block_ts(body, env, tps, ts_in, Map::empty())?;
-                    let r_end = check_block_resources(body, env, Map::empty(), Map::empty(), tps)?;
-                    let _ = verify_scope_consumed(Map::entries(r_end), Map::empty())?;
+                    let _ = check_step_resources(body, [], env, tps)?;
                     check_compose_steps_pass(rest, env, tps, has_emits, steps, ts_in, ts_acc, check_runs)
                 } else {
                     check_compose_steps_pass(rest, env, tps, has_emits, steps, ts_in, ts_acc, check_runs)
@@ -1987,6 +3420,17 @@ fn expand_compose_tapes(items: List<KComposeItem>, env: CheckEnv, acc: Map<Str, 
 fn check_compose_decl(cd: KComposeDecl, env: CheckEnv) -> Result<CheckEnv, Str> {
     match cd {
         KComposeDecl::Compose(cname, opt_ref, opt_emits, items) => {
+            let _ = match opt_emits {
+                Option::Some(name) => visible_item("type:" ++ name, env),
+                Option::None => Result::Ok(()),
+            }?;
+            let _ = match opt_ref {
+                Option::Some(KRefines::Refines(base, proj)) => {
+                    let _ = visible_item("machine:" ++ base, env)?;
+                    visible_item("fn:" ++ proj, env)
+                },
+                Option::None => Result::Ok(()),
+            }?;
             let base_res = match opt_ref {
                 Option::None => Result::Ok((Map::empty(), Set::empty(), false)),
                 Option::Some(KRefines::Refines(bname, _)) => match Map::get(env.composes, bname) {
@@ -1999,8 +3443,8 @@ fn check_compose_decl(cd: KComposeDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
             let tps = expand_compose_tapes(items, env, base_tapes)?;
             let ts0 = initial_compose_ts(Map::entries(tps), env, Map::empty());
             // Pass 1: initial sts (steps + run); Pass 2: cross-step widened typestate fixed point!
-            let (steps1, ts1) = check_compose_steps_pass(items, env, tps, has_emits, base_steps, ts0, ts0, true)?;
-            let (_, _) = check_compose_steps_pass(items, env, tps, has_emits, base_steps, ts1, ts1, false)?;
+            let (steps1, ts1) = check_compose_steps_pass(items, tape_scope(tps, env), tps, has_emits, base_steps, ts0, ts0, true)?;
+            let (_, _) = check_compose_steps_pass(items, tape_scope(tps, env), tps, has_emits, base_steps, ts1, ts1, false)?;
             let cc = new CheckedCompose {
                 tps: tps,
                 steps: steps1,
@@ -2015,27 +3459,70 @@ fn check_compose_decl(cd: KComposeDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
 
 fn check_law_decl(ld: KLawDecl, env: CheckEnv) -> Result<Unit, Str> {
     match ld {
-        KLawDecl::Law(_, KLawBody::ForallSlice(_, mname, dom, _)) => {
-            if !Map::contains(env.machines, mname) && !Map::contains(env.composes, mname) {
+        KLawDecl::Law(_, KLawBody::ForallSlice(_, mname, dom, body)) => {
+            let _ = visible_item("machine:" ++ mname, env)?;
+            if !Set::contains(env.declared_machines, mname) && !Map::contains(env.composes, mname) {
                 Result::Err("unknown-law-machine")
             } else if dom != "steps" && dom != "runs" {
                 Result::Err("invalid-law-domain")
             } else {
-                Result::Ok(())
+                let _ = check_expr_static(body, env, false, false, true, Set::empty())?;
+                check_body_resources([], KBlock::Tail(body), env)
             }
         },
-        KLawDecl::Law(_, KLawBody::ForallVals(_, _)) => Result::Ok(()),
+        KLawDecl::Law(_, KLawBody::ForallVals(ps, body)) => {
+            let _ = check_expr_static(body, param_scope(param_list_vec(ps), env)?, false, false, true, Set::empty())?;
+            check_body_resources(param_list_vec(ps), KBlock::Tail(body), env)
+        },
     }
 }
 
 // --- Top-level program static check driver ---
+
+fn visible_hooks(hs: List<KHookItem>, env: CheckEnv) -> Result<Unit, Str> {
+    match hs {
+        [] => Result::Ok(()),
+        [KHookItem::FnSig(_, ps, rt), rest @ ..] => {
+            let _ = param_scope(param_list_vec(ps), env)?;
+            let _ = visible_types([rt], env)?;
+            visible_hooks(rest, env)
+        },
+        [KHookItem::Law(ld), rest @ ..] => {
+            let _ = check_law_decl(ld, env)?;
+            visible_hooks(rest, env)
+        },
+    }
+}
 
 fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str> {
     match items {
         [] => Result::Ok(env),
         [item, rest @ ..] => {
             let env2 = match item {
+                KTopItem::TapesGroup(_, ts) => {
+                    let _ = visible_tapes(tape_decl_list_vec(ts), env)?;
+                    env
+                },
+                KTopItem::TokensGroup(_, ts) => {
+                    let _ = visible_tokens(token_decl_list_vec(ts), env)?;
+                    env
+                },
+                KTopItem::ExternHook(_, hs) => {
+                    let _ = visible_hooks(hs, env)?;
+                    env
+                },
+                KTopItem::Struct(_, _, fs) | KTopItem::AffineStruct(_, _, fs) | KTopItem::LinearStruct(_, _, fs) => {
+                    let _ = visible_fields(fs, env)?;
+                    env
+                },
+                KTopItem::Enum(_, _, vs) => {
+                    let _ = visible_variants(variant_list_vec(vs), env)?;
+                    let names = variant_list_vec(vs) |> List::map(|v| variant_name(v));
+                    let _ = if has_dup_str(names, Set::empty()) { Result::Err("duplicate-enum-variant") } else { Result::Ok(()) }?;
+                    env
+                },
                 KTopItem::Grammar(_, g_ast_ty, ds) => {
+                    let _ = visible_item("type:" ++ g_ast_ty, env)?;
                     let declared = collect_grammar_ctors(ds, Set::empty());
                     let _ = check_grammar_items(ds, env, declared)?;
                     let (has_nt, has_top) = grammar_style_flags(ds, false, false);
@@ -2051,6 +3538,7 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
                     env
                 },
                 KTopItem::Mapping(_, a, b, arms) => {
+                    let _ = visible_types([a, b], env)?;
                     let _ = check_mapping(a, b, mapping_arm_list_vec(arms), env)?;
                     env
                 },
@@ -2064,8 +3552,16 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
                     let _ = check_law_decl(ld, env)?;
                     env
                 },
-                KTopItem::Query(_, _, _, body) => {
-                    let _ = check_block_static(body, env, false, false, false, Set::empty())?;
+                KTopItem::Query(_, ps, rt, body) => {
+                    let _ = visible_types([rt], env)?;
+                    let _ = check_block_static(body, param_scope(param_list_vec(ps), env)?, false, false, false, Set::empty())?;
+                    let _ = check_body_resources(param_list_vec(ps), body, env)?;
+                    env
+                },
+                KTopItem::Const(_, ty, value) => {
+                    let _ = visible_types([ty], env)?;
+                    let _ = check_expr_static(value, env, true, false, false, Set::empty())?;
+                    let _ = check_body_resources([], KBlock::Tail(value), env)?;
                     env
                 },
                 _ => env,
@@ -2075,11 +3571,148 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
     }
 }
 
-fn check_program(prog: KProgram) -> Result<KProgram, Str> {
+fn check_tests_static(tests: List<KTestDecl>, env: CheckEnv) -> Result<Unit, Str> {
+    match tests {
+        [] => Result::Ok(()),
+        [KTestDecl::Test(_, _, body), rest @ ..] => {
+            let _ = check_block_static(body, env, false, false, true, Set::empty())?;
+            let _ = if has_resources(env) {
+                let _ = check_block_resources(body, env, Map::empty(), env.local_types, Map::empty())?;
+                Result::Ok(())
+            } else { Result::Ok(()) }?;
+            check_tests_static(rest, env)
+        },
+    }
+}
+
+// ----- Visibility: `pub` declarations and `private-import` -----
+
+fn strip_pub(items: List<KTopItem>) -> List<KTopItem> {
+    match items {
+        [] => [],
+        [KTopItem::Pub(d), rest @ ..] => List::concat([d], strip_pub(rest)),
+        [it, rest @ ..] => List::concat([it], strip_pub(rest)),
+    }
+}
+
+fn top_item_name(it: KTopItem) -> Option<Str> {
+    match it {
+        KTopItem::Const(n, _, _) => Option::Some(n),
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) => Option::Some(n),
+        KTopItem::Enum(n, _, _) => Option::Some(n),
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => Option::Some(n),
+        KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => Option::Some(n),
+        KTopItem::Compose(KComposeDecl::Compose(n, _, _, _)) => Option::Some(n),
+        KTopItem::Mapping(n, _, _, _) => Option::Some(n),
+        KTopItem::Grammar(n, _, _) => Option::Some(n),
+        KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _)) => Option::Some(n),
+        KTopItem::TapesGroup(n, _) | KTopItem::TokensGroup(n, _) | KTopItem::ExternHook(n, _) => Option::Some(n),
+        KTopItem::Pub(_) | KTopItem::Import(_, _) => Option::None,
+    }
+}
+
+fn pub_names(items: List<KTopItem>) -> List<Str> {
+    match items {
+        [] => [],
+        [KTopItem::Pub(d), rest @ ..] => match top_item_name(d) {
+            Option::Some(n) => List::concat([n], pub_names(rest)),
+            Option::None => pub_names(rest),
+        },
+        [_, rest @ ..] => pub_names(rest),
+    }
+}
+
+fn program_items(prog: KProgram) -> List<KTopItem> {
     match prog {
-        KProgram::Program(items, tests) => {
-            let env0 = collect_decls(items, empty_check_env());
-            let _ = check_top_items(items, env0)?;
+        KProgram::Program(items, _) => items,
+    }
+}
+
+fn module_pub_names(name: Str, mods: List<(Str, KProgram)>) -> Option<List<Str>> {
+    match mods {
+        [] => Option::None,
+        [(m, prog), rest @ ..] => if m == name { Option::Some(pub_names(program_items(prog))) } else { module_pub_names(name, rest) },
+    }
+}
+
+// A module that marks anything `pub` exports only its `pub` names.
+fn check_imports_visible(items: List<KTopItem>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    match items {
+        [] => Result::Ok(()),
+        [KTopItem::Import(m, ids), rest @ ..] => match module_pub_names(m, mods) {
+            Option::Some(pubs) => if pubs != [] && !all_listed(id_list_vec(ids), pubs) {
+                Result::Err("private-import")
+            } else {
+                check_imports_visible(rest, mods)
+            },
+            Option::None => check_imports_visible(rest, mods),
+        },
+        [_, rest @ ..] => check_imports_visible(rest, mods),
+    }
+}
+
+fn private_keys(it: KTopItem) -> List<Str> {
+    match it {
+        KTopItem::Const(n, _, _) => ["const:" ++ n],
+        KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => ["type:" ++ n],
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => ["fn:" ++ n],
+        KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) | KTopItem::Compose(KComposeDecl::Compose(n, _, _, _)) => ["machine:" ++ n],
+        KTopItem::Mapping(n, _, _, _) => ["mapping:" ++ n, "fn:" ++ n ++ "_encode", "fn:" ++ n ++ "_decode"],
+        KTopItem::Grammar(n, _, _) => ["grammar:" ++ n, "fn:" ++ n ++ "_parse", "fn:" ++ n ++ "_parse_str", "fn:" ++ n ++ "_lex", "fn:" ++ n ++ "_highlight"],
+        KTopItem::Query(n, _, _, _) => ["query:" ++ n],
+        KTopItem::Law(KLawDecl::Law(n, _)) => ["law:" ++ n],
+        KTopItem::TapesGroup(n, _) => ["tapes:" ++ n],
+        KTopItem::TokensGroup(n, _) => ["tokens:" ++ n],
+        KTopItem::ExternHook(n, _) => ["hook:" ++ n],
+        KTopItem::Pub(_) | KTopItem::Import(_, _) => [],
+    }
+}
+
+fn private_decls(items: List<KTopItem>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    items |> List::fold(acc, |keys, item| private_keys(item) |> List::fold(keys, |all_keys, key| Map::insert(all_keys, key, true)))
+}
+
+fn private_siblings(name: Str, mods: List<(Str, KProgram)>, acc: Map<Str, Bool>) -> Map<Str, Bool> {
+    match mods {
+        [] => acc,
+        [(m, prog), rest @ ..] => {
+            let items = program_items(prog);
+            let next = if m == name || pub_names(items) == [] { acc } else { private_decls(items, acc) };
+            private_siblings(name, rest, next)
+        },
+    }
+}
+
+pub fn check_module_imports(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    check_module_imports_from(mods, mods)
+}
+
+fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    match todo {
+        [] => Result::Ok(()),
+        [(name, prog), rest @ ..] => {
+            let _ = check_imports_visible(program_items(prog), mods)?;
+            let private = private_siblings(name, mods, Map::empty());
+            let shared = mods |> List::fold(empty_check_env(), |acc, m| match m {
+                (_, other) => collect_decls(strip_pub(program_items(other)), acc),
+            });
+            let _ = check_in_scope(prog, new CheckEnv { ..shared, private_items: private })?;
+            check_module_imports_from(rest, mods)
+        },
+    }
+}
+
+pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {
+    check_in_scope(prog, empty_check_env())
+}
+
+fn check_in_scope(prog: KProgram, initial: CheckEnv) -> Result<KProgram, Str> {
+    match prog {
+        KProgram::Program(pub_items, tests) => {
+            let items = strip_pub(pub_items);
+            let env0 = collect_decls(items, initial);
+            let env1 = check_top_items(items, env0)?;
+            let _ = check_tests_static(tests, env1)?;
             Result::Ok(KProgram::Program(items, tests))
         },
     }

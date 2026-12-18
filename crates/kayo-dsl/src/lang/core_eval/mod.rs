@@ -30,7 +30,7 @@ pub enum Val {
     Unit,
     /// `Bool`
     Bool(bool),
-    /// Fixed-width (<=64 bit) or unbounded integer.
+    /// Fixed-width (<=64 bit) or checked 128-bit `Int`.
     Int(IntWidth, i128),
     /// Exact unsigned 256-bit integer (`U256`).
     U256(KayoU256),

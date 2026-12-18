@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 //! Static `linear`/`affine` type checker for `fn`, `rule`, `test`, and `compose`.
 
-use super::{TapeKind, rule_is_guarded};
-use crate::lang::ast::{Expr, FieldPat, Linearity, Param, Pat, StructDecl, TypeExpr};
-use crate::lang::core_ir::CoreMachine;
+use super::TapeKind;
+use crate::lang::ast::{
+    BitField, Expr, FieldDecl, FieldPat, Linearity, Param, Pat, StructDecl, TypeExpr, VariantKind,
+};
 use crate::lang::span::{LangError, Span};
+use crate::lang::usefulness::{PatternDecls, unknown_type};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Compute the effective linearity of a [`TypeExpr`] from declared `linear struct` / `affine struct`
@@ -14,22 +16,21 @@ pub fn type_linearity(ty: &TypeExpr, struct_lin: &BTreeMap<String, Linearity>) -
     match ty {
         TypeExpr::Named(name, args) => {
             let own = struct_lin.get(name).copied().unwrap_or(Linearity::Copyable);
-            args.iter()
-                .fold(own, |acc, a| max_linearity(acc, type_linearity(a, struct_lin)))
+            args.iter().fold(own, |acc, a| {
+                max_linearity(acc, type_linearity(a, struct_lin))
+            })
         }
         TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Pool(t) => {
             type_linearity(t, struct_lin)
         }
-        TypeExpr::Map(_, v) => type_linearity(v, struct_lin),
-        TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b) => max_linearity(
-            type_linearity(a, struct_lin),
-            type_linearity(b, struct_lin),
-        ),
+        TypeExpr::Map(a, b) | TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
+            max_linearity(type_linearity(a, struct_lin), type_linearity(b, struct_lin))
+        }
         _ => Linearity::Copyable,
     }
 }
 
-const fn max_linearity(a: Linearity, b: Linearity) -> Linearity {
+pub(super) const fn max_linearity(a: Linearity, b: Linearity) -> Linearity {
     match (a, b) {
         (Linearity::Linear, _) | (_, Linearity::Linear) => Linearity::Linear,
         (Linearity::Affine, _) | (_, Linearity::Affine) => Linearity::Affine,
@@ -41,11 +42,18 @@ const fn max_linearity(a: Linearity, b: Linearity) -> Linearity {
 /// `linear` field is itself `Linear`, etc.).
 #[must_use]
 pub fn compute_struct_linearities(structs: &[StructDecl]) -> BTreeMap<String, Linearity> {
+    data_linearities(structs, &PatternDecls::default())
+}
+
+pub(crate) fn data_linearities(
+    structs: &[StructDecl],
+    decls: &PatternDecls<'_>,
+) -> BTreeMap<String, Linearity> {
     let mut map: BTreeMap<String, Linearity> = structs
         .iter()
         .map(|s| (s.name.clone(), s.linearity))
         .collect();
-    for _ in 0..structs.len().saturating_add(1) {
+    loop {
         let mut changed = false;
         for s in structs {
             let mut lin = map.get(&s.name).copied().unwrap_or(Linearity::Copyable);
@@ -54,6 +62,21 @@ pub fn compute_struct_linearities(structs: &[StructDecl]) -> BTreeMap<String, Li
             }
             if map.get(&s.name).copied() != Some(lin) {
                 map.insert(s.name.clone(), lin);
+                changed = true;
+            }
+        }
+        for (&name, variants) in &decls.variants {
+            let mut lin = map.get(name).copied().unwrap_or(Linearity::Copyable);
+            let mut add = |t: &TypeExpr| lin = max_linearity(lin, type_linearity(t, &map));
+            for v in *variants {
+                match &v.kind {
+                    VariantKind::Unit => {}
+                    VariantKind::Tuple(ts) => ts.iter().for_each(&mut add),
+                    VariantKind::Struct(fs) => fs.iter().for_each(|f| add(&f.ty)),
+                }
+            }
+            if map.get(name).copied() != Some(lin) {
+                map.insert(name.to_owned(), lin);
                 changed = true;
             }
         }
@@ -79,188 +102,268 @@ pub(super) struct LinEntry {
 pub(super) struct LinEnv {
     pub(super) vars: BTreeMap<String, LinEntry>,
     pub(super) var_types: BTreeMap<String, TypeExpr>,
+    pub(super) readonly: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct LinCtx<'a> {
     pub(super) struct_lin: &'a BTreeMap<String, Linearity>,
-    pub(super) struct_fields: &'a BTreeMap<String, BTreeMap<String, TypeExpr>>,
-    pub(super) fn_ret_types: &'a BTreeMap<String, TypeExpr>,
-    pub(super) machines: &'a BTreeMap<String, CoreMachine>,
+    pub(super) decls: &'a PatternDecls<'a>,
     pub(super) submachine_vars: &'a BTreeMap<String, TapeKind>,
 }
 
-impl LinEnv {
-    pub(super) fn bind_pat(&mut self, pat: &Pat, ty: Option<&TypeExpr>, lin: Linearity) {
-        match pat {
-            Pat::Wild(psp) => {
-                if lin != Linearity::Copyable {
-                    let key = format!("__wild_{}_{}", psp.line, psp.col);
-                    self.vars.insert(
-                        key,
-                        LinEntry {
-                            lin,
-                            consumed: false,
-                            span: *psp,
-                        },
-                    );
-                }
-            }
-            Pat::Var(name, psp) => {
-                if let Some(t) = ty {
-                    self.var_types.insert(name.clone(), t.clone());
-                }
-                if lin != Linearity::Copyable {
-                    self.vars.insert(
-                        name.clone(),
-                        LinEntry {
-                            lin,
-                            consumed: false,
-                            span: *psp,
-                        },
-                    );
-                }
-            }
-            Pat::At(name, inner, psp) => {
-                if lin != Linearity::Copyable {
-                    self.vars.insert(
-                        name.clone(),
-                        LinEntry {
-                            lin,
-                            consumed: false,
-                            span: *psp,
-                        },
-                    );
-                }
-                self.bind_pat(inner, ty, Linearity::Copyable);
-            }
-            Pat::Some(inner, _) => {
-                let inner_ty = match ty {
-                    Some(TypeExpr::Option(t)) => Some(t.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat(inner, inner_ty, lin);
-            }
-            Pat::Ok(inner, _) => {
-                let inner_ty = match ty {
-                    Some(TypeExpr::Result(t, _)) => Some(t.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat(inner, inner_ty, lin);
-            }
-            Pat::Err(inner, _) => {
-                let inner_ty = match ty {
-                    Some(TypeExpr::Result(_, e)) => Some(e.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat(inner, inner_ty, lin);
-            }
-            Pat::Tuple(a, b, _) => {
-                let (ta, tb) = match ty {
-                    Some(TypeExpr::Tuple(x, y)) => (Some(x.as_ref()), Some(y.as_ref())),
-                    _ => (None, None),
-                };
-                self.bind_pat(a, ta, if ta.is_some() { Linearity::Copyable } else { lin });
-                self.bind_pat(b, tb, if tb.is_some() { Linearity::Copyable } else { lin });
-            }
-            Pat::ListCons { head, tail, .. } => {
-                let elem_ty = match ty {
-                    Some(TypeExpr::List(t)) => Some(t.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat(head, elem_ty, lin);
-                self.bind_pat(tail, ty, lin);
-            }
-            Pat::ListSingle(inner, _) => {
-                let elem_ty = match ty {
-                    Some(TypeExpr::List(t)) => Some(t.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat(inner, elem_ty, lin);
-            }
-            _ => {}
+type BinderVisitor<'a> = dyn FnMut(Option<&str>, bool, Option<&TypeExpr>, Span) + 'a;
+
+pub(crate) fn collect_pat_binders(
+    pat: &Pat,
+    ty: Option<&TypeExpr>,
+    decls: &PatternDecls<'_>,
+    visit: &mut BinderVisitor<'_>,
+) {
+    match pat {
+        Pat::Wild(sp) => visit(None, false, ty, *sp),
+        Pat::Var(n, sp) => visit(Some(n), false, ty, *sp),
+        Pat::At(n, p, sp) => {
+            visit(Some(n), true, ty, *sp);
+            collect_pat_binders(p, ty, decls, visit);
         }
+        Pat::Or(a, b, _) => {
+            collect_pat_binders(a, ty, decls, visit);
+            collect_pat_binders(b, ty, decls, visit);
+        }
+        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
+            let inner = match (pat, ty) {
+                (Pat::Some(..), Some(TypeExpr::Option(t)))
+                | (Pat::Ok(..), Some(TypeExpr::Result(t, _)))
+                | (Pat::Err(..), Some(TypeExpr::Result(_, t)))
+                | (Pat::ListSingle(..), Some(TypeExpr::List(t))) => Some(t.as_ref()),
+                _ => None,
+            };
+            collect_pat_binders(p, inner, decls, visit);
+        }
+        Pat::Tuple(a, b, _) => {
+            let (x, y) = if let Some(TypeExpr::Tuple(x, y, ..)) = ty {
+                (Some(x.as_ref()), Some(y.as_ref()))
+            } else {
+                (None, None)
+            };
+            collect_pat_binders(a, x, decls, visit);
+            collect_pat_binders(b, y, decls, visit);
+        }
+        Pat::ListCons { head, tail, .. } => {
+            let elem = if let Some(TypeExpr::List(t)) = ty {
+                Some(t.as_ref())
+            } else {
+                None
+            };
+            collect_pat_binders(head, elem, decls, visit);
+            collect_pat_binders(tail, ty, decls, visit);
+        }
+        Pat::Ctor {
+            enum_name,
+            variant,
+            args,
+            ..
+        } => {
+            let ts = if let Some(VariantKind::Tuple(ts)) = decls.variant(enum_name, variant) {
+                ts.as_slice()
+            } else {
+                &[]
+            };
+            for (i, p) in args.iter().enumerate() {
+                let payload = ts.get(i).map(|t| decls.member_type(ty, t));
+                collect_pat_binders(p, payload.as_ref(), decls, visit);
+            }
+        }
+        Pat::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } => {
+            let ds = if let Some(VariantKind::Struct(ds)) = decls.variant(enum_name, variant) {
+                ds.as_slice()
+            } else {
+                &[]
+            };
+            collect_fields(fields, ds, ty, *span, decls, visit);
+        }
+        Pat::Struct { name, fields, span } => {
+            let n = name.as_deref().or(if let Some(TypeExpr::Named(n, _)) = ty {
+                Some(n.as_str())
+            } else {
+                None
+            });
+            let ds = n
+                .and_then(|n| decls.records.get(n))
+                .copied()
+                .unwrap_or_default();
+            collect_fields(fields, ds, ty, *span, decls, visit);
+        }
+        Pat::Bits(bs, sp) => {
+            for b in bs {
+                if let BitField::Var { name, .. } = b {
+                    visit(Some(name), false, Some(&TypeExpr::U8), *sp);
+                }
+            }
+        }
+        Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => {}
+    }
+}
+
+fn collect_fields(
+    fields: &[FieldPat],
+    ds: &[FieldDecl],
+    owner: Option<&TypeExpr>,
+    span: Span,
+    decls: &PatternDecls<'_>,
+    visit: &mut BinderVisitor<'_>,
+) {
+    let mut seen = BTreeSet::new();
+    for field in fields {
+        let (FieldPat::Named(n, _) | FieldPat::Shorthand(n)) = field else {
+            continue;
+        };
+        seen.insert(n);
+        let field_ty = ds
+            .iter()
+            .find(|d| d.name == *n)
+            .map(|f| decls.member_type(owner, &f.ty));
+        let t = field_ty.as_ref();
+        if let FieldPat::Named(_, p) = field {
+            collect_pat_binders(p, t, decls, visit);
+        } else {
+            visit(Some(n), false, t, span);
+        }
+    }
+    for d in ds {
+        if !seen.contains(&d.name) {
+            visit(None, false, Some(&decls.member_type(owner, &d.ty)), span);
+        }
+    }
+}
+
+impl LinEnv {
+    pub(super) fn check_loop(&self, after: &Self, span: Span) -> Result<(), LangError> {
+        for (name, entry) in &self.vars {
+            if after
+                .vars
+                .get(name)
+                .is_none_or(|end| end.consumed != entry.consumed)
+            {
+                return Err(LangError::refusal(
+                    if entry.lin == Linearity::Linear {
+                        "linear-unconsumed"
+                    } else {
+                        "affine-unconsumed"
+                    },
+                    span,
+                    format!(
+                        "resource `{name}` must have the same availability before and after each iteration"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_tape(&mut self, name: &str, span: Span) -> Result<(), LangError> {
+        if self.readonly.contains(name) {
+            return Err(LangError::refusal(
+                "readonly-tape-mutation",
+                span,
+                format!("cannot mutate readonly tape `{name}`"),
+            ));
+        }
+        if let Some(entry) = self.vars.get_mut(name) {
+            if !entry.consumed {
+                return Err(LangError::refusal(
+                    if entry.lin == Linearity::Linear {
+                        "linear-unconsumed"
+                    } else {
+                        "affine-unconsumed"
+                    },
+                    span,
+                    format!("assignment would drop the live resource on tape `{name}`"),
+                ));
+            }
+            entry.consumed = false;
+            entry.span = span;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_binding(&self, pat: &Pat, span: Span) -> Result<(), LangError> {
+        if self.vars.is_empty() {
+            return Ok(());
+        }
+        let mut retained = self.vars.keys().map(|k| (k.clone(), ())).collect();
+        super::rewrite::remove_pat_bindings(pat, &mut retained);
+        if let Some(name) = self.vars.keys().find(|k| !retained.contains_key(*k)) {
+            return Err(LangError::refusal(
+                "linear-shadowing",
+                span,
+                format!("cannot shadow resource `{name}`"),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn bind_pat_typed(
         &mut self,
         pat: &Pat,
         ty: Option<&TypeExpr>,
+        fallback: Linearity,
         struct_lin: &BTreeMap<String, Linearity>,
-        struct_fields: &BTreeMap<String, BTreeMap<String, TypeExpr>>,
-    ) {
-        match pat {
-            Pat::Tuple(a, b, _) => {
-                if let Some(TypeExpr::Tuple(ta, tb)) = ty {
-                    self.bind_pat_typed(a, Some(ta), struct_lin, struct_fields);
-                    self.bind_pat_typed(b, Some(tb), struct_lin, struct_fields);
-                } else {
-                    let lin = ty.map_or(Linearity::Copyable, |t| type_linearity(t, struct_lin));
-                    self.bind_pat(pat, ty, lin);
-                }
+        decls: &PatternDecls<'_>,
+    ) -> Result<(), LangError> {
+        let mut error = None;
+        let declared = ty.map_or(Linearity::Copyable, |t| type_linearity(t, struct_lin));
+        let floor = if declared == fallback {
+            Linearity::Copyable
+        } else {
+            fallback
+        };
+        collect_pat_binders(pat, ty, decls, &mut |name, alias, ty, span| {
+            let lin = ty.filter(|t| **t != unknown_type()).map_or_else(
+                || fallback,
+                |t| max_linearity(floor, type_linearity(t, struct_lin)),
+            );
+            let lin = name
+                .and_then(|n| self.vars.get(n))
+                .map_or(lin, |prev| max_linearity(prev.lin, lin));
+            if alias && lin != Linearity::Copyable {
+                error = Some(LangError::refusal(
+                    "linear-at-alias",
+                    span,
+                    format!("cannot alias a {lin:?} value as `{}`", name.unwrap_or("_")),
+                ));
+                return;
             }
-            Pat::Some(inner, _) => {
-                let inner_ty = match ty {
-                    Some(TypeExpr::Option(t)) => Some(t.as_ref()),
-                    _ => None,
-                };
-                self.bind_pat_typed(inner, inner_ty, struct_lin, struct_fields);
+            if let (Some(n), Some(t)) = (name, ty) {
+                self.var_types.insert(n.to_owned(), t.clone());
             }
-            Pat::Struct { name, fields, span } => {
-                let sname = name.as_deref().or(match ty {
-                    Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
-                    _ => None,
-                });
-                if let Some(sn) = sname
-                    && let Some(fmap) = struct_fields.get(sn)
-                {
-                    let mut mentioned = BTreeSet::new();
-                    for fp in fields {
-                        match fp {
-                            FieldPat::Shorthand(f) => {
-                                mentioned.insert(f.as_str());
-                                let fty = fmap.get(f);
-                                self.bind_pat_typed(
-                                    &Pat::Var(f.clone(), *span),
-                                    fty,
-                                    struct_lin,
-                                    struct_fields,
-                                );
-                            }
-                            FieldPat::Named(f, subp) => {
-                                mentioned.insert(f.as_str());
-                                let fty = fmap.get(f);
-                                self.bind_pat_typed(subp, fty, struct_lin, struct_fields);
-                            }
-                            FieldPat::Rest => {}
-                        }
-                    }
-                    // Ensure `..` in a struct pattern cannot silently drop an unmentioned linear/affine field!
-                    for (fname, fty) in fmap {
-                        if !mentioned.contains(fname.as_str()) {
-                            let flin = type_linearity(fty, struct_lin);
-                            if flin != Linearity::Copyable {
-                                self.vars.insert(
-                                    format!("__omitted_{sn}_{fname}"),
-                                    LinEntry {
-                                        lin: flin,
-                                        consumed: false,
-                                        span: *span,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    let lin = ty.map_or(Linearity::Copyable, |t| type_linearity(t, struct_lin));
-                    self.bind_pat(pat, ty, lin);
-                }
+            if lin != Linearity::Copyable {
+                let key = name.map_or_else(
+                    || format!("__omitted_{}_{}", span.start, self.vars.len()),
+                    str::to_owned,
+                );
+                self.vars.insert(
+                    key,
+                    LinEntry {
+                        lin,
+                        consumed: false,
+                        span,
+                    },
+                );
             }
-            _ => {
-                let lin = ty.map_or(Linearity::Copyable, |t| type_linearity(t, struct_lin));
-                self.bind_pat(pat, ty, lin);
-            }
-        }
+        });
+        error.map_or(Ok(()), Err)
     }
 
     pub(super) fn consume_var(&mut self, name: &str, sp: Span) -> Result<Linearity, LangError> {
@@ -313,13 +416,21 @@ impl LinEnv {
 /// # Errors
 ///
 /// Returns [`LangError::Refusal`] on linear/affine consumption or `discard(...)` violations.
-pub fn check_fn_linearity(
+pub(crate) fn check_fn_linearity(
     params: &[Param],
     body: &Expr,
     struct_lin: &BTreeMap<String, Linearity>,
-    struct_fields: &BTreeMap<String, BTreeMap<String, TypeExpr>>,
-    fn_ret_types: &BTreeMap<String, TypeExpr>,
-    machines: &BTreeMap<String, CoreMachine>,
+    decls: &PatternDecls<'_>,
+) -> Result<(), LangError> {
+    check_body_linearity(params, std::iter::empty(), body, struct_lin, decls)
+}
+
+pub(crate) fn check_body_linearity<'a>(
+    params: &[Param],
+    guards: impl Iterator<Item = &'a Expr>,
+    body: &Expr,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &PatternDecls<'_>,
 ) -> Result<(), LangError> {
     if struct_lin.values().all(|&l| l == Linearity::Copyable) && !expr_has_discard(body) {
         return Ok(());
@@ -342,31 +453,120 @@ pub fn check_fn_linearity(
     let empty_sub = BTreeMap::new();
     let lctx = LinCtx {
         struct_lin,
-        struct_fields,
-        fn_ret_types,
-        machines,
+        decls,
         submachine_vars: &empty_sub,
     };
-    let _ = check_expr_lin(body, &mut env, lctx)?;
+    for guard in guards {
+        check_expr_lin(guard, &mut env, lctx)?;
+    }
+    check_expr_lin(body, &mut env, lctx)?;
     env.ensure_all_consumed_since(&BTreeSet::new(), body.span())
+}
+
+pub(crate) fn check_machine_linearity(
+    machine: &crate::lang::core_ir::CoreMachine,
+    struct_lin: &BTreeMap<String, Linearity>,
+    decls: &PatternDecls<'_>,
+) -> Result<(), LangError> {
+    use crate::lang::ast::WhereClause;
+    if struct_lin.values().all(|&l| l == Linearity::Copyable) {
+        return Ok(());
+    }
+    let ctx = LinCtx {
+        struct_lin,
+        decls,
+        submachine_vars: &BTreeMap::new(),
+    };
+    for rule in &machine.rules {
+        let mut env = LinEnv::default();
+        for (name, ty) in rule.input.iter().chain(&rule.extra_inputs) {
+            env.bind_pat_typed(
+                &Pat::Var(name.clone(), rule.span),
+                Some(ty),
+                Linearity::Copyable,
+                struct_lin,
+                decls,
+            )?;
+        }
+        let inputs: BTreeSet<_> = env.vars.keys().cloned().collect();
+        if let Some(st) = &rule.state_trans {
+            let p = super::synth::state_pat_to_pat(&machine.name, &st.from, st.span);
+            env.check_binding(&p, st.span)?;
+            env.bind_pat_typed(&p, None, Linearity::Copyable, struct_lin, decls)?;
+        }
+        for tape in &machine.tapes {
+            let diff = rule.diffs.iter().find(|d| d.tape == tape.name);
+            let name = Pat::Var(tape.name.clone(), rule.span);
+            let pat = diff.map_or(&name, |d| {
+                if matches!(d.pat, Pat::Wild(_)) {
+                    &name
+                } else {
+                    &d.pat
+                }
+            });
+            env.check_binding(pat, rule.span)?;
+            env.bind_pat_typed(pat, Some(&tape.ty), Linearity::Copyable, struct_lin, decls)?;
+            if diff.is_none_or(|d| d.after.is_none()) {
+                collect_pat_binders(pat, Some(&tape.ty), decls, &mut |id, _, _, _| {
+                    if let Some(entry) = id.and_then(|n| env.vars.get_mut(n)) {
+                        entry.consumed = true;
+                    }
+                });
+            }
+        }
+        for clause in &rule.where_clauses {
+            match clause {
+                WhereClause::Let(p, v, span) => {
+                    let (lin, ty) = check_expr_lin(v, &mut env, ctx)?;
+                    env.check_binding(p, *span)?;
+                    env.bind_pat_typed(p, ty.as_ref(), lin, struct_lin, decls)?;
+                }
+                WhereClause::Emit(e, _) | WhereClause::Requires(e, _) => {
+                    check_expr_lin(e, &mut env, ctx)?;
+                }
+            }
+        }
+        if let Some(st) = &rule.state_trans {
+            check_expr_lin(
+                &super::synth::state_expr_to_expr(&machine.name, &st.to, st.span),
+                &mut env,
+                ctx,
+            )?;
+        }
+        for expr in rule
+            .diffs
+            .iter()
+            .filter_map(|d| d.after.as_ref())
+            .chain(&rule.ret_expr)
+        {
+            check_expr_lin(expr, &mut env, ctx)?;
+        }
+        env.ensure_all_consumed_since(&inputs, rule.span)?;
+    }
+    Ok(())
 }
 
 pub(super) fn expr_has_discard(e: &Expr) -> bool {
     match e {
         Expr::Discard(_, _) => true,
         Expr::Let { value, body, .. } => expr_has_discard(value) || expr_has_discard(body),
-        Expr::If { cond, then_br, else_br, .. } => {
-            expr_has_discard(cond) || expr_has_discard(then_br) || expr_has_discard(else_br)
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            expr_has_discard(scrutinee) || arms.iter().any(|(_, b)| expr_has_discard(b))
-        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => expr_has_discard(cond) || expr_has_discard(then_br) || expr_has_discard(else_br),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_has_discard(scrutinee) || arms.iter().any(|(_, b)| expr_has_discard(b)),
         Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } => {
             expr_has_discard(a) || expr_has_discard(b)
         }
-        Expr::Call { args, .. } | Expr::List(args, _) | Expr::QualCall { args: Some(args), .. } => {
-            args.iter().any(expr_has_discard)
-        }
+        Expr::Call { args, .. }
+        | Expr::List(args, _)
+        | Expr::QualCall {
+            args: Some(args), ..
+        } => args.iter().any(expr_has_discard),
         Expr::MethodCall { base, args, .. } => {
             expr_has_discard(base) || args.iter().any(expr_has_discard)
         }
@@ -377,195 +577,94 @@ pub(super) fn expr_has_discard(e: &Expr) -> bool {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "linearity and type inference across all Expr variants")]
-pub(super) fn infer_expr_lin_and_ty(
+fn inferred(
     expr: &Expr,
     env: &LinEnv,
-    struct_lin: &BTreeMap<String, Linearity>,
-    fn_ret_types: &BTreeMap<String, TypeExpr>,
-    machines: &BTreeMap<String, CoreMachine>,
-    submachine_vars: &BTreeMap<String, TapeKind>,
+    ctx: LinCtx<'_>,
+    input: Linearity,
 ) -> (Linearity, Option<TypeExpr>) {
-    match expr {
-        Expr::Var(name, _) => {
-            let ty = env.var_types.get(name).cloned();
-            let lin = env
-                .vars
-                .get(name)
-                .map(|e| e.lin)
-                .or_else(|| ty.as_ref().map(|t| type_linearity(t, struct_lin)))
-                .unwrap_or(Linearity::Copyable);
-            (lin, ty)
-        }
-        Expr::StructLit { name, .. } => {
-            let ty = TypeExpr::Named(name.clone(), Vec::new());
-            let lin = struct_lin.get(name).copied().unwrap_or(Linearity::Copyable);
-            (lin, Some(ty))
-        }
-        Expr::Some(inner, _) => {
-            let (l, t) = infer_expr_lin_and_ty(inner, env, struct_lin, fn_ret_types, machines, submachine_vars);
-            (l, t.map(|x| TypeExpr::Option(Box::new(x))))
-        }
-        Expr::Tuple(a, b, _) => {
-            let (la, ta) = infer_expr_lin_and_ty(a, env, struct_lin, fn_ret_types, machines, submachine_vars);
-            let (lb, tb) = infer_expr_lin_and_ty(b, env, struct_lin, fn_ret_types, machines, submachine_vars);
-            let ty = match (ta, tb) {
-                (Some(x), Some(y)) => Some(TypeExpr::Tuple(Box::new(x), Box::new(y))),
-                _ => None,
-            };
-            (max_linearity(la, lb), ty)
-        }
-        Expr::Call { callee, .. } => {
-            if let Some(rt) = fn_ret_types.get(callee) {
-                (type_linearity(rt, struct_lin), Some(rt.clone()))
-            } else {
-                (Linearity::Copyable, None)
-            }
-        }
-        Expr::MethodCall { base, method, .. } => {
-            if let Expr::Var(vname, _) = base.as_ref() {
-                let mname = match submachine_vars.get(vname) {
-                    Some(TapeKind::SubMachine(m)) => Some(m.as_str()),
-                    _ => None,
-                };
-                if let Some(mname) = mname
-                    && let Some(m) = machines.get(mname)
-                    && let Some(rule) = m.rules.iter().find(|r| r.name == *method)
-                {
-                    let base_ret = rule.ret_ty.clone().unwrap_or(TypeExpr::Unit);
-                    let full_ret = if rule_is_guarded(rule) {
-                        TypeExpr::Option(Box::new(base_ret))
-                    } else {
-                        base_ret
-                    };
-                    return (type_linearity(&full_ret, struct_lin), Some(full_ret));
-                }
-            }
-            (Linearity::Copyable, None)
-        }
-        Expr::QualCall { ns, op, args: Some(args), .. } => {
-            if (ns == "Map" || ns == "Pool")
-                && op == "map_step"
-                && args.len() == 2
-                && let Expr::Var(coll, _) = &args[0]
-                && let Expr::Lambda { params, body, .. } = &args[1]
-                && params.len() == 2
-            {
-                let (k_ty, m_name) = match submachine_vars.get(coll) {
-                    Some(TapeKind::MapSubMachine(kt, mn)) => (kt.clone(), mn.clone()),
-                    Some(TapeKind::PoolSubMachine(mn)) => (TypeExpr::U64, mn.clone()),
-                    _ => return (Linearity::Copyable, None),
-                };
-                let mut sub_vars = submachine_vars.clone();
-                if let Pat::Var(elem_name, _) = &params[1] {
-                    sub_vars.insert(elem_name.clone(), TapeKind::SubMachine(m_name));
-                }
-                let (bl, bt) = infer_expr_lin_and_ty(
-                    body,
-                    env,
-                    struct_lin,
-                    fn_ret_types,
-                    machines,
-                    &sub_vars,
-                );
-                let out_ty = bt.map(|t| {
-                    TypeExpr::List(Box::new(TypeExpr::Tuple(Box::new(k_ty), Box::new(t))))
-                });
-                return (bl, out_ty);
-            }
-            if ns == "List" && op == "filter_map" && args.len() == 2 {
-                let (_, list_ty) = infer_expr_lin_and_ty(
-                    &args[0],
-                    env,
-                    struct_lin,
-                    fn_ret_types,
-                    machines,
-                    submachine_vars,
-                );
-                if let Expr::Lambda { params, body, .. } = &args[1] {
-                    let mut inner_env = env.clone();
-                    if let Some(TypeExpr::List(el_ty)) = list_ty.as_ref()
-                        && let Some(p) = params.first()
-                    {
-                        inner_env.bind_pat_typed(p, Some(el_ty), struct_lin, &BTreeMap::new());
-                    }
-                    let (bl, bt) = infer_expr_lin_and_ty(
-                        body,
-                        &inner_env,
-                        struct_lin,
-                        fn_ret_types,
-                        machines,
-                        submachine_vars,
-                    );
-                    let unwrapped = match bt {
-                        Some(TypeExpr::Option(inner)) => Some(TypeExpr::List(inner)),
-                        _ => None,
-                    };
-                    return (bl, unwrapped);
-                }
-            }
-            if ns == "Map" && op == "reduce_by_key" && args.len() == 4 {
-                let (il, it) = infer_expr_lin_and_ty(
-                    &args[2],
-                    env,
-                    struct_lin,
-                    fn_ret_types,
-                    machines,
-                    submachine_vars,
-                );
-                let out_ty = it.map(|v| TypeExpr::Map(Box::new(TypeExpr::U64), Box::new(v)));
-                return (il, out_ty);
-            }
-            if ns == "Map" && op == "get" && args.len() == 2 {
-                let (_, mt) = infer_expr_lin_and_ty(
-                    &args[0],
-                    env,
-                    struct_lin,
-                    fn_ret_types,
-                    machines,
-                    submachine_vars,
-                );
-                if let Some(TypeExpr::Map(_, v)) = mt {
-                    let opt = TypeExpr::Option(v);
-                    return (type_linearity(&opt, struct_lin), Some(opt));
-                }
-            }
-            (Linearity::Copyable, None)
-        }
-        Expr::If { then_br, .. } => {
-            infer_expr_lin_and_ty(then_br, env, struct_lin, fn_ret_types, machines, submachine_vars)
-        }
-        Expr::Match { arms, .. } => arms
-            .first()
-            .map_or((Linearity::Copyable, None), |(_, b)| {
-                infer_expr_lin_and_ty(b, env, struct_lin, fn_ret_types, machines, submachine_vars)
-            }),
-        _ => (Linearity::Copyable, None),
-    }
+    let ty = ctx.decls.infer(expr, &env.var_types);
+    let declared = ty
+        .as_ref()
+        .filter(|t| **t != unknown_type())
+        .map_or(Linearity::Copyable, |t| type_linearity(t, ctx.struct_lin));
+    (max_linearity(input, declared), ty)
 }
 
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "linearity checker over full Expr AST")]
+fn check_callback(
+    params: &[Pat],
+    types: &[TypeExpr],
+    fallback: &[Linearity],
+    body: &Expr,
+    env: &LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<Linearity, LangError> {
+    let mut inner = env.clone();
+    for entry in inner.vars.values_mut() {
+        entry.consumed = true;
+    }
+    for (i, p) in params.iter().enumerate() {
+        inner.check_binding(p, body.span())?;
+        let ty = types.get(i);
+        let moved = if ty
+            .is_none_or(|t| matches!(t,TypeExpr::Named(n,_) if n.is_empty() || n=="#conflict"))
+        {
+            fallback.get(i).copied().unwrap_or(Linearity::Copyable)
+        } else {
+            Linearity::Copyable
+        };
+        inner.bind_pat_typed(p, ty, moved, ctx.struct_lin, ctx.decls)?;
+    }
+    let (kind, _) = check_expr_lin(body, &mut inner, ctx)?;
+    inner.ensure_all_consumed_since(&env.vars.keys().cloned().collect(), body.span())?;
+    Ok(kind)
+}
+
+fn check_args(
+    op: &str,
+    args: &[Expr],
+    env: &mut LinEnv,
+    ctx: LinCtx<'_>,
+) -> Result<Linearity, LangError> {
+    let mut input = Linearity::Copyable;
+    for (i, arg) in args.iter().enumerate() {
+        let kind = if let Expr::Lambda { params, body, .. } = arg {
+            let types = ctx.decls.callback_types(op, args, i, &env.var_types);
+            check_callback(params, &types, &vec![input; params.len()], body, env, ctx)?
+        } else {
+            check_expr_lin(arg, env, ctx)?.0
+        };
+        input = max_linearity(input, kind);
+    }
+    Ok(input)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "linearity checker over full Expr AST"
+)]
 pub(super) fn check_expr_lin(
     expr: &Expr,
     env: &mut LinEnv,
     lctx: LinCtx<'_>,
 ) -> Result<(Linearity, Option<TypeExpr>), LangError> {
     let struct_lin = lctx.struct_lin;
-    let struct_fields = lctx.struct_fields;
-    let fn_ret_types = lctx.fn_ret_types;
-    let machines = lctx.machines;
+    let decls = lctx.decls;
     let submachine_vars = lctx.submachine_vars;
     match expr {
         Expr::Var(name, sp) => {
-            let ty = env.var_types.get(name).cloned();
             let lin = env.consume_var(name, *sp)?;
-            Ok((lin, ty))
+            Ok(inferred(expr, env, lctx, lin))
         }
         Expr::Field { base, field, span } => {
             // Reading a copyable field on a linear/affine struct borrows it without consuming the struct,
             // while rejecting reads after consumption (`linear-already-consumed`) AND rejecting borrowing
             // a linear/affine field (`linear-field-borrow`; must destructure the enclosing struct instead).
-            if let Expr::Var(name, sp) = base.as_ref()
+            let mut root = base.as_ref();
+            while let Expr::Field { base, .. } = root {
+                root = base;
+            }
+            if let Expr::Var(name, sp) = root
                 && let Some(entry) = env.vars.get(name)
                 && entry.consumed
             {
@@ -575,28 +674,23 @@ pub(super) fn check_expr_lin(
                     format!("resource `{name}` was already consumed"),
                 ));
             }
-            let base_ty = if let Expr::Var(name, _) = base.as_ref() {
-                env.var_types.get(name).cloned()
-            } else {
-                infer_expr_lin_and_ty(base, env, struct_lin, fn_ret_types, machines, submachine_vars).1
-            };
-            if let Some(TypeExpr::Named(sname, _)) = base_ty
-                && let Some(fmap) = struct_fields.get(&sname)
-                && let Some(fty) = fmap.get(field)
-            {
-                let flin = type_linearity(fty, struct_lin);
-                if flin != Linearity::Copyable {
-                    return Err(LangError::refusal(
-                        "linear-field-borrow",
-                        *span,
-                        format!(
-                            "cannot borrow linear/affine field `{field}` of `{sname}` via `.{field}`; destructure the enclosing struct instead"
-                        ),
-                    ));
-                }
-                return Ok((Linearity::Copyable, Some(fty.clone())));
+            if !matches!(root, Expr::Var(..)) {
+                check_expr_lin(root, env, lctx)?;
             }
-            Ok((Linearity::Copyable, None))
+            let ty = decls.infer(expr, &env.var_types);
+            if ty
+                .as_ref()
+                .is_some_and(|t| type_linearity(t, struct_lin) != Linearity::Copyable)
+            {
+                return Err(LangError::refusal(
+                    "linear-field-borrow",
+                    *span,
+                    format!(
+                        "cannot borrow linear/affine field `{field}`; destructure the enclosing value instead"
+                    ),
+                ));
+            }
+            Ok(inferred(expr, env, lctx, Linearity::Copyable))
         }
         Expr::Discard(inner, sp) => {
             let (lin, _) = check_expr_lin(inner, env, lctx)?;
@@ -609,6 +703,203 @@ pub(super) fn check_expr_lin(
             }
             Ok((Linearity::Copyable, Some(TypeExpr::Unit)))
         }
+        Expr::Let { .. } | Expr::If { .. } | Expr::Match { .. } => {
+            check_scoped_expr(expr, env, lctx)
+        }
+        Expr::Tuple(a, b, _)
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        }
+        | Expr::Binary { lhs: a, rhs: b, .. } => {
+            let (x, _) = check_expr_lin(a, env, lctx)?;
+            let (y, _) = check_expr_lin(b, env, lctx)?;
+            Ok(inferred(expr, env, lctx, max_linearity(x, y)))
+        }
+        Expr::Some(x, _)
+        | Expr::Ok(x, _)
+        | Expr::Err(x, _)
+        | Expr::Unary { expr: x, .. }
+        | Expr::Try(x, _)
+        | Expr::IsPat { expr: x, .. } => {
+            let (input, _) = check_expr_lin(x, env, lctx)?;
+            Ok(inferred(expr, env, lctx, input))
+        }
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        }
+        | Expr::MachineRun {
+            fields, hook_binds, ..
+        } => {
+            for hook in hook_binds {
+                check_args("", &hook.args, env, lctx)?;
+                check_expr_lin(&hook.result, env, lctx)?;
+            }
+            if let Expr::MachineRun { handle_arms, .. } = expr {
+                for arm in handle_arms {
+                    check_callback(&[], &[], &[], &arm.arg, env, lctx)?;
+                }
+            }
+            for (_, v) in fields {
+                check_expr_lin(v, env, lctx)?;
+            }
+            Ok(inferred(expr, env, lctx, Linearity::Copyable))
+        }
+        Expr::StructLit { fields, .. } | Expr::CtorStruct { fields, .. } => {
+            let mut input = Linearity::Copyable;
+            if let Expr::StructLit { base: Some(b), .. } = expr {
+                input = check_expr_lin(b, env, lctx)?.0;
+            }
+            for (_, v) in fields {
+                input = max_linearity(input, check_expr_lin(v, env, lctx)?.0);
+            }
+            Ok(inferred(expr, env, lctx, input))
+        }
+        Expr::QualCall {
+            op,
+            args: Some(args),
+            ..
+        } => {
+            let input = check_args(op, args, env, lctx)?;
+            Ok(inferred(expr, env, lctx, input))
+        }
+        Expr::List(args, _) | Expr::Call { args, .. } => {
+            let input = check_args("", args, env, lctx)?;
+            Ok(inferred(expr, env, lctx, input))
+        }
+        Expr::MethodCall { base, args, .. } | Expr::MethodHandle { base, args, .. } => {
+            let mut input = Linearity::Copyable;
+            if !matches!(base.as_ref(), Expr::Var(v, _) if submachine_vars.contains_key(v)) {
+                input = check_expr_lin(base, env, lctx)?.0;
+            }
+            let args_lin = check_args("", args, env, lctx)?;
+            Ok(inferred(expr, env, lctx, max_linearity(input, args_lin)))
+        }
+        Expr::ListFold { .. }
+        | Expr::Lambda { .. }
+        | Expr::Forall { .. }
+        | Expr::Exists { .. }
+        | Expr::TemporalMatch { .. } => check_scoped_expr(expr, env, lctx),
+        Expr::Assert { cond, rest, .. } => {
+            check_expr_lin(cond, env, lctx)?;
+            if let Some(r) = rest {
+                check_expr_lin(r, env, lctx)
+            } else {
+                Ok((Linearity::Copyable, Some(TypeExpr::Unit)))
+            }
+        }
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::None(_)
+        | Expr::QualCall { args: None, .. } => Ok(inferred(expr, env, lctx, Linearity::Copyable)),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "scoped resource flow for branches and bindings"
+)]
+fn check_scoped_expr(
+    expr: &Expr,
+    env: &mut LinEnv,
+    lctx: LinCtx<'_>,
+) -> Result<(Linearity, Option<TypeExpr>), LangError> {
+    let struct_lin = lctx.struct_lin;
+    let decls = lctx.decls;
+    match expr {
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            span,
+        } => {
+            let a = check_expr_lin(list, env, lctx)?.0;
+            let b = check_expr_lin(init, env, lctx)?.0;
+            let types = [
+                decls
+                    .infer(expr, &env.var_types)
+                    .unwrap_or_else(unknown_type),
+                decls.element_type(list, &env.var_types),
+            ];
+            let params = [
+                Pat::Var(acc_var.clone(), *span),
+                Pat::Var(elem_var.clone(), *span),
+            ];
+            let out = check_callback(&params, &types, &[b, a], body, env, lctx)?;
+            Ok(inferred(expr, env, lctx, max_linearity(out, b)))
+        }
+        Expr::Lambda { params, body, .. } => {
+            let out = check_callback(params, &[], &[], body, env, lctx)?;
+            Ok((out, None))
+        }
+        Expr::Forall {
+            var,
+            list_id,
+            pred,
+            span,
+        }
+        | Expr::Exists {
+            var,
+            list_id,
+            pred,
+            span,
+        } => {
+            let list = Expr::Var(list_id.clone(), *span);
+            let ty = decls.element_type(&list, &env.var_types);
+            check_callback(&[Pat::Var(var.clone(), *span)], &[ty], &[], pred, env, lctx)?;
+            Ok((Linearity::Copyable, Some(TypeExpr::Bool)))
+        }
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            span,
+            ..
+        } => {
+            use crate::lang::ast::QueryClause;
+            check_expr_lin(trace, env, lctx)?;
+            let mut branch = env.clone();
+            for clause in clauses {
+                match clause {
+                    QueryClause::Let(p, v, sp) => {
+                        let (lin, ty) = check_expr_lin(v, &mut branch, lctx)?;
+                        branch.check_binding(p, *sp)?;
+                        branch.bind_pat_typed(p, ty.as_ref(), lin, struct_lin, decls)?;
+                    }
+                    QueryClause::Requires(e, _) => {
+                        check_expr_lin(e, &mut branch, lctx)?;
+                    }
+                    QueryClause::RequiresForall {
+                        var,
+                        list_id,
+                        pred,
+                        span,
+                    } => {
+                        check_expr_lin(
+                            &Expr::Forall {
+                                var: var.clone(),
+                                list_id: list_id.clone(),
+                                pred: Box::new(pred.clone()),
+                                span: *span,
+                            },
+                            &mut branch,
+                            lctx,
+                        )?;
+                    }
+                }
+            }
+            let a = check_expr_lin(then_br, &mut branch, lctx)?.0;
+            branch.ensure_all_consumed_since(&env.vars.keys().cloned().collect(), *span)?;
+            let mut other = env.clone();
+            let b = check_expr_lin(else_br, &mut other, lctx)?.0;
+            reconcile_branch_envs(env, &[branch, other], *span)?;
+            Ok(inferred(expr, env, lctx, max_linearity(a, b)))
+        }
         Expr::Let {
             pat,
             ty,
@@ -619,14 +910,12 @@ pub(super) fn check_expr_lin(
             let outer_keys: BTreeSet<String> = env.vars.keys().cloned().collect();
             let (vlin, vty) = check_expr_lin(value, env, lctx)?;
             let eff_ty = ty.as_deref().or(vty.as_ref());
-            if eff_ty.is_some() {
-                env.bind_pat_typed(pat, eff_ty, struct_lin, struct_fields);
-            } else {
-                env.bind_pat(pat, None, vlin);
-            }
+            env.check_binding(pat, *span)?;
+            let saved = env.var_types.clone();
+            env.bind_pat_typed(pat, eff_ty, vlin, struct_lin, decls)?;
             let res = check_expr_lin(body, env, lctx)?;
             env.ensure_all_consumed_since(&outer_keys, *span)?;
-            // Clean out inner bindings from env
+            env.var_types = saved;
             env.vars.retain(|k, _| outer_keys.contains(k));
             Ok(res)
         }
@@ -639,10 +928,10 @@ pub(super) fn check_expr_lin(
             check_expr_lin(cond, env, lctx)?;
             let mut env_then = env.clone();
             let mut env_else = env.clone();
-            let res = check_expr_lin(then_br, &mut env_then, lctx)?;
-            let _ = check_expr_lin(else_br, &mut env_else, lctx)?;
+            let (a, _) = check_expr_lin(then_br, &mut env_then, lctx)?;
+            let (b, _) = check_expr_lin(else_br, &mut env_else, lctx)?;
             reconcile_branch_envs(env, &[env_then, env_else], *span)?;
-            Ok(res)
+            Ok(inferred(expr, env, lctx, max_linearity(a, b)))
         }
         Expr::Match {
             scrutinee,
@@ -652,132 +941,21 @@ pub(super) fn check_expr_lin(
             let (slin, sty) = check_expr_lin(scrutinee, env, lctx)?;
             let outer_keys: BTreeSet<String> = env.vars.keys().cloned().collect();
             let mut arm_envs = Vec::with_capacity(arms.len());
-            let mut ret = (Linearity::Copyable, None);
-            for (i, (pat, body)) in arms.iter().enumerate() {
+            let mut ret = Linearity::Copyable;
+            for (pat, body) in arms {
                 let mut aenv = env.clone();
-                if sty.is_some() {
-                    aenv.bind_pat_typed(pat, sty.as_ref(), struct_lin, struct_fields);
-                } else {
-                    aenv.bind_pat(pat, None, slin);
-                }
+                aenv.check_binding(pat, *span)?;
+                aenv.bind_pat_typed(pat, sty.as_ref(), slin, struct_lin, decls)?;
                 let r = check_expr_lin(body, &mut aenv, lctx)?;
                 aenv.ensure_all_consumed_since(&outer_keys, *span)?;
                 aenv.vars.retain(|k, _| outer_keys.contains(k));
-                if i == 0 {
-                    ret = r;
-                }
+                ret = max_linearity(ret, r.0);
                 arm_envs.push(aenv);
             }
             reconcile_branch_envs(env, &arm_envs, *span)?;
-            Ok(ret)
+            Ok(inferred(expr, env, lctx, ret))
         }
-        Expr::Tuple(a, b, _) => {
-            let (la, ta) = check_expr_lin(a, env, lctx)?;
-            let (lb, tb) = check_expr_lin(b, env, lctx)?;
-            let ty = match (ta, tb) {
-                (Some(x), Some(y)) => Some(TypeExpr::Tuple(Box::new(x), Box::new(y))),
-                _ => None,
-            };
-            Ok((max_linearity(la, lb), ty))
-        }
-        Expr::Some(inner, _) => {
-            let (l, t) = check_expr_lin(inner, env, lctx)?;
-            Ok((l, t.map(|x| TypeExpr::Option(Box::new(x)))))
-        }
-        Expr::Ok(inner, _) | Expr::Err(inner, _) => check_expr_lin(inner, env, lctx),
-        Expr::StructLit {
-            name, base, fields, ..
-        } => {
-            if let Some(b) = base {
-                check_expr_lin(b, env, lctx)?;
-            }
-            for (_, v) in fields {
-                check_expr_lin(v, env, lctx)?;
-            }
-            let lin = struct_lin.get(name).copied().unwrap_or(Linearity::Copyable);
-            Ok((lin, Some(TypeExpr::Named(name.clone(), Vec::new()))))
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, v) in fields {
-                check_expr_lin(v, env, lctx)?;
-            }
-            Ok((Linearity::Copyable, None))
-        }
-        Expr::List(elems, _) => {
-            let mut lin = Linearity::Copyable;
-            let mut elem_ty = None;
-            for el in elems {
-                let (l, t) = check_expr_lin(el, env, lctx)?;
-                lin = max_linearity(lin, l);
-                if elem_ty.is_none() {
-                    elem_ty = t;
-                }
-            }
-            Ok((lin, elem_ty.map(|t| TypeExpr::List(Box::new(t)))))
-        }
-        Expr::ListCons { head, tail, .. } => {
-            let (l1, _) = check_expr_lin(head, env, lctx)?;
-            let (l2, t2) = check_expr_lin(tail, env, lctx)?;
-            Ok((max_linearity(l1, l2), t2))
-        }
-        Expr::Call { callee, args, .. } => {
-            for a in args {
-                check_expr_lin(a, env, lctx)?;
-            }
-            if let Some(rt) = fn_ret_types.get(callee) {
-                Ok((type_linearity(rt, struct_lin), Some(rt.clone())))
-            } else {
-                Ok((Linearity::Copyable, None))
-            }
-        }
-        Expr::QualCall { args: Some(args), .. } => {
-            for a in args {
-                if !matches!(a, Expr::Lambda { .. }) {
-                    check_expr_lin(a, env, lctx)?;
-                }
-            }
-            Ok(infer_expr_lin_and_ty(
-                expr,
-                env,
-                struct_lin,
-                fn_ret_types,
-                machines,
-                submachine_vars,
-            ))
-        }
-        Expr::MethodCall { base, args, .. } => {
-            if !matches!(base.as_ref(), Expr::Var(v, _) if submachine_vars.contains_key(v)) {
-                check_expr_lin(base, env, lctx)?;
-            }
-            for a in args {
-                check_expr_lin(a, env, lctx)?;
-            }
-            Ok(infer_expr_lin_and_ty(
-                expr,
-                env,
-                struct_lin,
-                fn_ret_types,
-                machines,
-                submachine_vars,
-            ))
-        }
-        Expr::Unary { expr: x, .. } | Expr::Try(x, _) | Expr::IsPat { expr: x, .. } => {
-            check_expr_lin(x, env, lctx)
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            check_expr_lin(lhs, env, lctx)?;
-            check_expr_lin(rhs, env, lctx)?;
-            Ok((Linearity::Copyable, None))
-        }
-        Expr::Assert { cond, rest, .. } => {
-            check_expr_lin(cond, env, lctx)?;
-            if let Some(r) = rest {
-                check_expr_lin(r, env, lctx)
-            } else {
-                Ok((Linearity::Copyable, Some(TypeExpr::Unit)))
-            }
-        }
-        _ => Ok((Linearity::Copyable, None)),
+        _ => unreachable!(),
     }
 }
 
@@ -790,9 +968,6 @@ pub(super) fn reconcile_branch_envs(
         return Ok(());
     }
     for (name, entry) in &mut target.vars {
-        if entry.consumed {
-            continue;
-        }
         let any_consumed = branches
             .iter()
             .any(|b| b.vars.get(name).is_some_and(|e| e.consumed));
@@ -811,9 +986,7 @@ pub(super) fn reconcile_branch_envs(
                 format!("resource `{name}` consumed in some branches but not others"),
             ));
         }
-        if all_consumed {
-            entry.consumed = true;
-        }
+        entry.consumed = all_consumed;
     }
     Ok(())
 }

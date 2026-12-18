@@ -4,6 +4,62 @@
 use crate::lang::span::Span;
 use crate::lang::u256::KayoU256;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Source module provenance recorded during multi-file `.kayo` loading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModuleInfo {
+    /// Module identifier (e.g. `"ast"`, `"eval_base"`, `"main"`).
+    pub id: String,
+    /// Relative source filename/path (e.g. `"ast.kayo"`).
+    pub rel_path: String,
+    /// Direct `import` module identifiers in declaration order.
+    pub imports: Vec<String>,
+}
+
+/// Declaration namespaces used by module resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum DeclNamespace {
+    /// Global values.
+    Const,
+    /// Functions, including synthesized functions.
+    Fn,
+    /// World-2 queries.
+    Query,
+    /// Structs and enums.
+    Type,
+    /// Machines and compositions.
+    Machine,
+    /// Grammars.
+    Grammar,
+    /// Bidirectional mappings.
+    Mapping,
+    /// Laws.
+    Law,
+    /// External hook interfaces.
+    Hook,
+    /// Tape groups.
+    Tapes,
+    /// Token groups.
+    Tokens,
+}
+
+/// Namespace and local declaration name.
+pub type DeclKey = (DeclNamespace, String);
+
+/// Owning module for each declaration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DeclModules(BTreeMap<DeclNamespace, BTreeMap<String, String>>);
+
+impl DeclModules {
+    pub(crate) fn get(&self, ns: DeclNamespace, name: &str) -> Option<&String> {
+        self.0.get(&ns)?.get(name)
+    }
+
+    pub(crate) fn insert(&mut self, (ns, name): DeclKey, owner: String) {
+        self.0.entry(ns).or_default().entry(name).or_insert(owner);
+    }
+}
 
 /// Top-level parsed `.kayo` module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -12,6 +68,12 @@ pub struct Program {
     pub items: Vec<TopItem>,
     /// Named World-2 `test` blocks (ignored on module import).
     pub tests: Vec<TestDecl>,
+    /// Topologically sorted source modules (empty for single-string parses).
+    pub modules: Vec<ModuleInfo>,
+    /// Declaration namespace and name -> owning module identifier (empty for single-string parses).
+    pub decl_modules: DeclModules,
+    /// Declarations explicitly marked `pub` (mapped to Lean `@[expose]` and enforced on explicit imports).
+    pub pub_decls: BTreeSet<DeclKey>,
 }
 
 /// Top-level declaration item.
@@ -116,10 +178,17 @@ pub enum TypeExpr {
     Set(Box<TypeExpr>),
     /// `Pool<M>` (auto-keyed dynamic machine collection inside `tapes`)
     Pool(Box<TypeExpr>),
-    /// `(A, B)`
-    Tuple(Box<TypeExpr>, Box<TypeExpr>),
+    /// Right-nested pair representation. The last field indicates whether the
+    /// right child continues this tuple, distinguishing (A, B, C) from (A, (B, C)).
+    Tuple(Box<TypeExpr>, Box<TypeExpr>, bool),
     /// User-defined or generic type `Name` / `Name<T, ...>`
     Named(String, Vec<TypeExpr>),
+}
+
+impl TypeExpr {
+    pub(crate) fn pair(left: Box<Self>, right: Box<Self>) -> Self {
+        Self::Tuple(left, right, false)
+    }
 }
 
 /// Struct field declaration.

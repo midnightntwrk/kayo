@@ -14,7 +14,7 @@ tokens KayoLex {
                                 NumLit       : Int = "[0-9][0-9_]*",
                                 Ident        : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
     #[highlight(attribute)]     Attr         : Str = "#\\[[^\\]]*\\]",
-    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|compose|refines|via|emits|rule|step|run|override|remove|where|requires|let|emit|discard|extern|hook|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|for|while|new|is|test|assert|handle|with)\\b|bits!",
+    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|compose|refines|via|emits|rule|step|run|override|remove|where|requires|let|emit|discard|extern|hook|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|for|while|new|is|test|assert|handle|with)\\b|bits!",
     #[highlight(constant)]      BoolLit      : Str = "\\b(?:true|false)\\b",
     #[highlight(type)]          BuiltinType  : Str = "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
     #[highlight(type)]          TypeIdent    : Str = "\\b[A-Z][a-zA-Z0-9_]*\\b",
@@ -31,21 +31,27 @@ grammar KayoLang -> KProgram {
 
     KTopItem -> KTopItem {
         "import" Ident(m) "::" "{" ids: KIdList "}" ";" => KTopItem::Import(m, ids);
+        "pub" d: KPubDecl => KTopItem::Pub(d);
+        d: KPubDecl => d;
+        "tapes" Ident(n) "{" ts: KTapeDeclList "}" => KTopItem::TapesGroup(n, ts);
+        "extern" "hook" Ident(n) "{" hs: KHookItem* "}" => KTopItem::ExternHook(n, hs);
+        l: KLawDecl => KTopItem::Law(l);
+        "tokens" Ident(n) "{" ts: KTokenDeclList "}" => KTopItem::TokensGroup(n, ts);
+    }
+
+    // Declarations that may carry `pub`, exactly as in the Rust parser.
+    KPubDecl -> KTopItem {
+        "query" Ident(n) "(" ps: KParamList ")" "->" ret: KType "{" body: KBlock "}" => KTopItem::Query(n, ps, ret, body);
         "const" Ident(n) ":" ty: KType "=" val: KExpr ";" => KTopItem::Const(n, ty, val);
         "struct" Ident(n) tps: KOptTypeParams "{" fs: KFieldDeclList "}" => KTopItem::Struct(n, tps, fs);
         "linear" "struct" Ident(n) tps: KOptTypeParams "{" fs: KFieldDeclList "}" => KTopItem::LinearStruct(n, tps, fs);
         "affine" "struct" Ident(n) tps: KOptTypeParams "{" fs: KFieldDeclList "}" => KTopItem::AffineStruct(n, tps, fs);
         "enum" Ident(n) tps: KOptTypeParams "{" vs: KVariantList "}" => KTopItem::Enum(n, tps, vs);
         f: KFnDecl => KTopItem::Fn(f);
-        "tapes" Ident(n) "{" ts: KTapeDeclList "}" => KTopItem::TapesGroup(n, ts);
         m: KMachineDecl => KTopItem::Machine(m);
         c: KComposeDecl => KTopItem::Compose(c);
-        "extern" "hook" Ident(n) "{" hs: KHookItem* "}" => KTopItem::ExternHook(n, hs);
-        l: KLawDecl => KTopItem::Law(l);
         "mapping" Ident(n) ":" a: KType "<->" b: KType "{" arms: KMappingArmList "}" => KTopItem::Mapping(n, a, b, arms);
-        "tokens" Ident(n) "{" ts: KTokenDeclList "}" => KTopItem::TokensGroup(n, ts);
         "grammar" Ident(n) "->" Ident(ast) "{" ds: KGrammarItemDecl* "}" => KTopItem::Grammar(n, ast, ds);
-        "query" Ident(n) "(" ps: KParamList ")" "->" ret: KType "{" body: KBlock "}" => KTopItem::Query(n, ps, ret, body);
     }
 
     KOptTypeParams -> KOptTypeParams {
@@ -458,6 +464,7 @@ grammar KayoLang -> KProgram {
         Ident(m) "::" Ident(f) "(" args: KExprList ")" => KExpr::QualCall(m, f, args);
         Ident(m) "::" Ident(v) => KExpr::QualPath(m, v);
         e "." Ident(f) => KExpr::Field(e, f);
+        e "." NumLit(i) => KExpr::Index(e, i);
         e "." Ident(m) "(" args: KExprList ")" => KExpr::MethodCall(e, m, args);
         e "?" => KExpr::Try(e);
         e "is" p: KIsPat => KExpr::IsPat(e, p);
@@ -485,7 +492,7 @@ grammar KayoLang -> KProgram {
         a "==>" b => KExpr::Implies(a, b);
 
         precedence {
-            left KExpr::Field, KExpr::MethodCall, KExpr::Try;
+            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try;
             KExpr::Neg, KExpr::Not;
             left KExpr::Mul, KExpr::Div, KExpr::Rem;
             left KExpr::Add, KExpr::Sub, KExpr::Concat;
@@ -528,6 +535,7 @@ grammar KayoLang -> KProgram {
 
         // Postfix & Prefix
         e "." Ident(f) => KExpr::Field(e, f);
+        e "." NumLit(i) => KExpr::Index(e, i);
         e "." Ident(m) "(" args: KExprList ")" => KExpr::MethodCall(e, m, args);
         e "?" => KExpr::Try(e);
         e "handle" "{" arms: KHandleArmList "}" => KExpr::Handle(e, arms);
@@ -560,7 +568,7 @@ grammar KayoLang -> KProgram {
         a "=" b => KExpr::Assign(a, b);
 
         precedence {
-            left KExpr::Field, KExpr::MethodCall, KExpr::Try, KExpr::Handle;
+            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;
             KExpr::Neg, KExpr::Not;
             left KExpr::Mul, KExpr::Div, KExpr::Rem;
             left KExpr::Add, KExpr::Sub, KExpr::Concat;

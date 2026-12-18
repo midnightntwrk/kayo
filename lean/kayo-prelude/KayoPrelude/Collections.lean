@@ -1,0 +1,294 @@
+module
+
+public import KayoPrelude.Arithmetic
+
+@[expose] public section
+namespace KayoSpec
+
+structure KayoBytes where
+  data : List UInt8
+  deriving Repr, BEq, Inhabited
+
+instance : KayoCanon KayoBytes where
+  kCanon b := s!"bytes([{String.intercalate ", " (b.data.map (fun x => toString x.toNat))}])"
+
+class KayoKeyOrd (α : Type) where
+  kLt : α → α → Bool
+
+instance : KayoKeyOrd UInt8 where kLt a b := a < b
+instance : KayoKeyOrd UInt16 where kLt a b := a < b
+instance : KayoKeyOrd UInt32 where kLt a b := a < b
+instance : KayoKeyOrd UInt64 where kLt a b := a < b
+instance : KayoKeyOrd Int where kLt a b := a < b
+instance : KayoKeyOrd KayoU256 where kLt a b := a.val < b.val
+instance : KayoKeyOrd String where kLt a b := a < b
+instance : KayoKeyOrd Bool where kLt a b := (!a) && b
+instance (priority := low) {α : Type} [KayoCanon α] : KayoKeyOrd α where
+  kLt a b := KayoCanon.kCanon a < KayoCanon.kCanon b
+
+structure KayoMap (κ ν : Type) where
+  entries : List (κ × ν)
+  deriving Repr, BEq
+
+def KayoMap.empty {κ ν : Type} : KayoMap κ ν := ⟨[]⟩
+
+def KayoMap.insert {κ ν : Type} [BEq κ] [KayoKeyOrd κ] (m : KayoMap κ ν) (k : κ) (v : ν) : KayoMap κ ν :=
+  let rec go : List (κ × ν) → List (κ × ν)
+    | [] => [(k, v)]
+    | (k', v') :: rest =>
+      if k == k' then (k, v) :: rest
+      else if KayoKeyOrd.kLt k k' then (k, v) :: (k', v') :: rest
+      else (k', v') :: go rest
+  ⟨go m.entries⟩
+
+def KayoMap.get {κ ν : Type} [BEq κ] (m : KayoMap κ ν) (k : κ) : Option ν :=
+  match m.entries.find? (fun p => p.1 == k) with
+  | some p => some p.2
+  | none => none
+
+def KayoMap.getOr {κ ν : Type} [BEq κ] (m : KayoMap κ ν) (k : κ) (defVal : ν) : ν :=
+  match KayoMap.get m k with
+  | some v => v
+  | none => defVal
+
+def KayoMap.remove {κ ν : Type} [BEq κ] (m : KayoMap κ ν) (k : κ) : KayoMap κ ν :=
+  ⟨m.entries.filter (fun p => !(p.1 == k))⟩
+
+def KayoMap.contains {κ ν : Type} [BEq κ] (m : KayoMap κ ν) (k : κ) : Bool :=
+  m.entries.any (fun p => p.1 == k)
+
+def KayoMap.len {κ ν : Type} (m : KayoMap κ ν) : UInt64 := UInt64.ofNat m.entries.length
+
+instance {κ ν : Type} [KayoCanon κ] [KayoCanon ν] : KayoCanon (KayoMap κ ν) where
+  kCanon m :=
+    let parts := m.entries.map (fun p => s!"{KayoCanon.kCanon p.1} => {KayoCanon.kCanon p.2}")
+    s!"map(\{{String.intercalate ", " parts}})"
+
+structure KayoSet (α : Type) where
+  elems : List α
+  deriving Repr, BEq
+
+def KayoSet.empty {α : Type} : KayoSet α := ⟨[]⟩
+
+def KayoSet.insert {α : Type} [BEq α] [KayoCanon α] (s : KayoSet α) (x : α) : KayoSet α :=
+  let rec go : List α → List α
+    | [] => [x]
+    | y :: rest =>
+      if x == y then y :: rest
+      else if KayoCanon.kCanon x < KayoCanon.kCanon y then x :: y :: rest
+      else y :: go rest
+  ⟨go s.elems⟩
+
+def KayoSet.contains {α : Type} [BEq α] (s : KayoSet α) (x : α) : Bool :=
+  s.elems.any (fun y => y == x)
+
+def KayoSet.len {α : Type} (s : KayoSet α) : UInt64 := UInt64.ofNat s.elems.length
+
+instance {α : Type} [KayoCanon α] : KayoCanon (KayoSet α) where
+  kCanon s := s!"set(\{{String.intercalate ", " (s.elems.map KayoCanon.kCanon)}})"
+
+class KayoConcat (α : Type) where
+  kConcat : α → α → α
+
+instance : KayoConcat String where kConcat a b := a ++ b
+instance {α : Type} : KayoConcat (List α) where kConcat a b := a ++ b
+instance : KayoConcat KayoBytes where kConcat a b := ⟨a.data ++ b.data⟩
+
+def kayoListGet {α : Type} (xs : List α) (idx : UInt64) : Option α :=
+  xs[idx.toNat]?
+
+def kayoListGetOr {α : Type} (xs : List α) (idx : UInt64) (defVal : α) : α :=
+  (xs[idx.toNat]?).getD defVal
+
+def kayoListSet {α : Type} (xs : List α) (idx : UInt64) (val : α) : List α :=
+  xs.set idx.toNat val
+
+def kayoListTake {α : Type} (xs : List α) (n : UInt64) : List α :=
+  xs.take n.toNat
+
+def kayoListDrop {α : Type} (xs : List α) (n : UInt64) : List α :=
+  xs.drop n.toNat
+
+def KayoBytes.empty : KayoBytes := ⟨[]⟩
+def KayoBytes.fromU8 (b : UInt8) : KayoBytes := ⟨[b]⟩
+def KayoBytes.fromList (xs : List UInt8) : KayoBytes := ⟨xs⟩
+def KayoBytes.zeros (n : UInt64) : KayoBytes := ⟨List.replicate n.toNat (0 : UInt8)⟩
+def KayoBytes.len (b : KayoBytes) : UInt64 := UInt64.ofNat b.data.length
+def KayoBytes.get (b : KayoBytes) (idx : UInt64) : Option UInt8 := b.data[idx.toNat]?
+def KayoBytes.getOr (b : KayoBytes) (idx : UInt64) (d : UInt8) : UInt8 := (b.data[idx.toNat]?).getD d
+def KayoBytes.slice (b : KayoBytes) (off len : UInt64) : KayoBytes := ⟨(b.data.drop off.toNat).take len.toNat⟩
+def KayoBytes.concat (a b : KayoBytes) : KayoBytes := ⟨a.data ++ b.data⟩
+def KayoBytes.toU256Be (b : KayoBytes) : KayoU256 :=
+  ⟨(b.data.foldl (fun acc x => acc * 256 + x.toNat) 0) % KAYO_U256_MOD⟩
+def KayoBytes.fromU256Be (w : KayoU256) : KayoBytes :=
+  let rec go : Nat → Nat → List UInt8 → List UInt8
+    | 0, _, acc => acc
+    | n + 1, cur, acc => go n (cur / 256) (UInt8.ofNat (cur % 256) :: acc)
+  ⟨go 32 w.val []⟩
+
+def kayoListLast {α : Type} : List α → KayoRes α
+  | [] => .refused "empty-trace"
+  | [x] => .ok x
+  | _ :: xs => kayoListLast xs
+
+def kayoListFirst {α : Type} : List α → KayoRes α
+  | [] => .refused "empty-trace"
+  | x :: _ => .ok x
+
+def kayoListInit {α : Type} : List α → List α
+  | [] => []
+  | [_] => []
+  | x :: xs => x :: kayoListInit xs
+
+def kayoTemporalScan {α β : Type} (xs : List α) (chk : α → List α → α → KayoRes (Option β)) : KayoRes (Option β) :=
+  let rec scanJ (s1 : α) (mid : List α) : List α → KayoRes (Option β)
+    | [] => .ok none
+    | s2 :: ys => do
+      match (← chk s1 mid s2) with
+      | some v => pure (some v)
+      | none => scanJ s1 (mid ++ [s2]) ys
+  let rec scanI : List α → KayoRes (Option β)
+    | [] => .ok none
+    | s1 :: rest => do
+      match (← scanJ s1 [] rest) with
+      | some v => pure (some v)
+      | none => scanI rest
+  scanI xs
+
+def kayoParseIntTok (s : String) : Option Int :=
+  if s.startsWith "0x" || s.startsWith "0X" then
+    let ds := s.toList.drop 2
+    if ds.isEmpty then none
+    else
+      ds.foldlM (fun acc c =>
+        if c >= '0' && c <= '9' then some (acc * 16 + Int.ofNat (c.toNat - '0'.toNat))
+        else if c >= 'a' && c <= 'f' then some (acc * 16 + Int.ofNat (10 + c.toNat - 'a'.toNat))
+        else if c >= 'A' && c <= 'F' then some (acc * 16 + Int.ofNat (10 + c.toNat - 'A'.toNat))
+        else none) (0 : Int)
+  else
+    let rec decimal (n : Nat) (lastDigit : Bool) : List Char → Option Nat
+      | [] => if lastDigit then some n else none
+      | c :: cs =>
+        if c.isDigit then decimal (n * 10 + (c.toNat - '0'.toNat)) true cs
+        else if lastDigit && c == '_' then decimal n false cs
+        else none
+    match s.toList with
+    | '-' :: ds => (decimal 0 false ds).map Int.negOfNat
+    | ds => (decimal 0 false ds).map Int.ofNat
+
+def kayoStrStartsWith (a b : String) : Bool := a.startsWith b
+def kayoStrEndsWith (a b : String) : Bool := a.endsWith b
+def kayoStrStripPrefix (a b : String) : Option String :=
+  if a.startsWith b then some (String.ofList (a.toList.drop b.toList.length)) else none
+def kayoStrStripSuffix (a b : String) : Option String :=
+  if a.endsWith b then some (String.ofList (a.toList.take (a.toList.length - b.toList.length))) else none
+def kayoStrSlice (s : String) (startPos endPos : UInt64) : String :=
+  let bs := s.toUTF8
+  let a := min startPos.toNat bs.size
+  let b := max a (min endPos.toNat bs.size)
+  match String.fromUTF8? (bs.extract a b) with
+  | some r => r
+  | none => ""
+def kayoStrByteAt (s : String) (idx : UInt64) : Option UInt8 :=
+  let bs := s.toUTF8
+  if h : idx.toNat < bs.size then some bs[idx.toNat] else none
+def kayoStrUnescapeLit (s : String) : String :=
+  let cs0 := s.toList
+  let inner :=
+    match cs0 with
+    | '"' :: rest =>
+      match rest.reverse with
+      | '"' :: midRev => midRev.reverse
+      | _ => cs0
+    | _ => cs0
+  let rec go : List Char → List Char
+    | [] => []
+    | '\\' :: 'n' :: rest => '\n' :: go rest
+    | '\\' :: 'r' :: rest => '\r' :: go rest
+    | '\\' :: 't' :: rest => '\t' :: go rest
+    | '\\' :: '\\' :: rest => '\\' :: go rest
+    | '\\' :: '"' :: rest => '"' :: go rest
+    | ['\\'] => ['\\']
+    | '\\' :: c :: rest => '\\' :: c :: go rest
+    | c :: rest => c :: go rest
+  String.ofList (go inner)
+
+namespace KayoMap
+
+variable {κ ν : Type} [BEq κ]
+
+@[simp] theorem get_empty (k : κ) : (empty : KayoMap κ ν).get k = none := rfl
+
+theorem contains_iff_isSome_get (m : KayoMap κ ν) (k : κ) :
+    m.contains k ↔ (m.get k).isSome := by
+  unfold contains get
+  rw [List.any_eq_true, ← List.find?_isSome]
+  cases m.entries.find? (fun p => p.1 == k) <;> rfl
+
+@[simp] theorem get_remove_self (m : KayoMap κ ν) (k : κ) :
+    (m.remove k).get k = none := by
+  have h : (m.remove k).contains k = false := by
+    simp [contains, remove]
+  have hn := mt (contains_iff_isSome_get (m.remove k) k).mpr (by simp [h])
+  simpa using hn
+
+variable [LawfulBEq κ] [KayoKeyOrd κ]
+
+@[simp] theorem get_insert_self (m : KayoMap κ ν) (k : κ) (v : ν) :
+    (m.insert k v).get k = some v := by
+  obtain ⟨xs⟩ := m
+  simp only [insert, get]
+  induction xs with
+  | nil => simp [insert.go]
+  | cons p xs ih =>
+    obtain ⟨x, y⟩ := p
+    by_cases e : k = x
+    · subst x; simp [insert.go]
+    · by_cases h : KayoKeyOrd.kLt k x <;> simp [insert.go, e, Ne.symm e, h, ih]
+
+@[simp] theorem get_insert_ne (m : KayoMap κ ν) (k q : κ) (v : ν) (hne : k ≠ q) :
+    (m.insert k v).get q = m.get q := by
+  obtain ⟨xs⟩ := m
+  simp only [insert, get]
+  induction xs with
+  | nil => simp [insert.go, hne]
+  | cons p xs ih =>
+    obtain ⟨x, y⟩ := p
+    by_cases e : k = x
+    · subst x; simp [insert.go, hne]
+    · by_cases h : KayoKeyOrd.kLt k x
+      · simp [insert.go, e, h, hne]
+      · simp [insert.go, e, h]
+        by_cases hx : x = q <;> simp [hx, ih]
+
+end KayoMap
+
+namespace KayoSet
+
+variable {α : Type} [BEq α]
+
+@[simp] theorem contains_empty (x : α) : empty.contains x = false := rfl
+
+@[simp] theorem contains_insert_self [LawfulBEq α] [KayoCanon α] (s : KayoSet α) (x : α) :
+    (s.insert x).contains x = true := by
+  obtain ⟨xs⟩ := s
+  simp only [contains, insert]
+  induction xs with
+  | nil => simp [insert.go]
+  | cons y ys ih =>
+    rw [insert.go]
+    split
+    · next h => simp [eq_of_beq h]
+    · split <;> simp [ih]
+
+end KayoSet
+
+variable {α : Type}
+
+theorem kayoListGet_eq (xs : List α) (i : UInt64) : kayoListGet xs i = xs[i.toNat]? := rfl
+
+@[simp] theorem kayoListFirst_cons (x : α) (xs : List α) : kayoListFirst (x :: xs) = .ok x := rfl
+
+@[simp] theorem kayoListLast_singleton (x : α) : kayoListLast [x] = .ok x := rfl
+
+end KayoSpec

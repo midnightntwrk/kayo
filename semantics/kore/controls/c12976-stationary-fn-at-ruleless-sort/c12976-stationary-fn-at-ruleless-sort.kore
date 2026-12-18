@@ -1,0 +1,12 @@
+[]
+module C12976-STATIONARY-FN-AT-RULELESS-SORT
+  sort SortCfg{} []
+  sort SortVal{} []
+  symbol LblGo{}() : SortCfg{} [constructor{}(), functional{}()]
+  symbol LblStop{}() : SortCfg{} [constructor{}(), functional{}()]
+  symbol LblValue{}() : SortVal{} [constructor{}(), functional{}()]
+  symbol LblEval{}() : SortVal{} [function{}()]
+  axiom{R} \exists{R}(V:SortVal{}, \equals{SortVal{}, R}(V:SortVal{}, LblValue{}())) [functional{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{SortVal{}, R}(LblEval{}(), \and{SortVal{}}(LblValue{}(), \top{SortVal{}}()))) []
+  axiom{} \rewrites{SortCfg{}}(LblGo{}(), LblStop{}()) []
+endmodule []

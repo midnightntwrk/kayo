@@ -1,0 +1,3 @@
+// 112 (Refusal): `U64` `*` beyond 2^127 refuses `int-overflow` (no 128-bit host overflow).
+fn sq(x: U64) -> U64 { x * x }
+test refuse_u64_mul_overflow { sq(18446744073709551615) }

@@ -249,6 +249,9 @@ cases = "malformed/*/kore-k.toml"
 # kore-k.toml, matched first; a block taken under readings has kore-k.<entry>.<reading>.toml (its
 # read-table rows, joined by `+`), matched second, so a strict program keeps its id.
 # The patterns are relative to the corpus root, as the two above are.
+# The strict cases include two equation controls without waivers.
+# c12975-priority-exclusion-cross-sort-var-capture checks independent variable scopes.
+# c12976-stationary-fn-at-ruleless-sort checks evaluation beside a rewrite at another sort.
 [[program]]
 cases = "controls/*/kore-k.toml"
 

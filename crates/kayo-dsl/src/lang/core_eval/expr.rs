@@ -83,7 +83,10 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
-            (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => checked_int(width, -n),
+            (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => n.checked_neg().map_or_else(
+                || EvalFlow::Refused("int-overflow".to_owned()),
+                |v| checked_int(width, v),
+            ),
             (UnOp::Neg, EvalFlow::Ok(_)) => EvalFlow::Refused("neg-non-int".to_owned()),
             (_, other) => other,
         },
@@ -483,11 +486,20 @@ pub(super) fn eval_field(base: &Expr, field: &str, w: &World<'_>, env: &Env) -> 
         return eval_machine_run_last(machine, fields, handle_arms, hook_binds, w, env);
     }
     match eval_expr(base, w, env) {
-        EvalFlow::Ok(Val::Struct(_, m) | Val::CtorStruct(_, _, m)) => m
-            .get(field)
-            .cloned()
-            .map_or_else(|| EvalFlow::Refused("missing-field".to_owned()), EvalFlow::Ok),
-        EvalFlow::Ok(Val::Step { tapes, state, event, .. }) => match field {
+        EvalFlow::Ok(Val::Tuple(a, _)) if field == "0" => EvalFlow::Ok(*a),
+        EvalFlow::Ok(Val::Tuple(_, b)) if field == "1" => EvalFlow::Ok(*b),
+        EvalFlow::Ok(Val::Struct(_, m) | Val::CtorStruct(_, _, m)) => {
+            m.get(field).cloned().map_or_else(
+                || EvalFlow::Refused("missing-field".to_owned()),
+                EvalFlow::Ok,
+            )
+        }
+        EvalFlow::Ok(Val::Step {
+            tapes,
+            state,
+            event,
+            ..
+        }) => match field {
             "tapes" => EvalFlow::Ok(Val::Struct("Tapes".to_owned(), tapes)),
             "state" => EvalFlow::Ok(*state),
             "event" => EvalFlow::Ok(*event),
@@ -577,7 +589,9 @@ pub(super) fn eval_match(scrutinee: &Expr, arms: &[(Pat, Expr)], w: &World<'_>, 
         other => return other,
     };
     for (p, b) in arms {
-        if let Some(env2) = match_pat(p, &v, env) {
+        if let Some(bound) = match_pat(p, &v, &Env::new()) {
+            let mut env2 = env.clone();
+            env2.extend(bound);
             return eval_expr(b, w, &env2);
         }
     }

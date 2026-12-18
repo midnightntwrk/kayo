@@ -11,11 +11,11 @@ use kayo_dsl::lang::audit::review::{
     reconcile_case, revoke_entries, save_review_ledger, unified_diff, waive_entry,
 };
 use kayo_dsl::lang::audit::{
-    AuditOptions, AxisScore, AxisStatus, compute_floor_pct_tenths, format_floor_pct,
-    render_next_text, run_audit,
+    AuditOptions, AuditReport, AxisScore, AxisStatus, LegCell, LegCellStatus, LegRunStatus,
+    LegsSource, compute_floor_pct_tenths, format_floor_pct, render_next_text, run_audit,
 };
 use kayo_dsl::lang::check::check_and_elaborate;
-use kayo_dsl::lang::compare::CompareLeg;
+use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, NotRunReason};
 use kayo_dsl::lang::parser::parse_program;
 
 fn repo_root() -> PathBuf {
@@ -366,6 +366,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     let flow = repo_root().join("semantics/kayo-lang");
     let opts = AuditOptions {
         legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
         run_mutations: true,
         mutation_cap: 4,
         run_prove: true,
@@ -380,22 +381,21 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         report.soundness_failures
     );
 
-    // Checks axis is 100% Holds (101/101 self-hosted spec vs rust kayo-dsl oracle)
     let checks = report
         .axes
         .iter()
         .find(|a| a.key == "checks")
         .expect("checks axis");
-    assert_eq!(checks.passed, 101);
+    assert_eq!(checks.passed, 113);
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
     // Structured per-subject check row + active FLOW.toml projection
     assert_eq!(report.projection_label, "result (end)");
-    assert_eq!(report.subjects.len(), 1);
-    assert_eq!(report.subjects[0].name, "spec:kayo vs oracle:kayo-dsl");
+    assert_eq!(report.subjects.len(), 6);
+    assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 101);
+    assert_eq!(report.subjects[0].runtime_holds, 60);
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -433,17 +433,17 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "properties")
         .expect("declared properties axis");
-    assert_eq!(prop_ax.passed, 2);
-    assert_eq!(prop_ax.total, 2);
+    assert_eq!(prop_ax.passed, 4);
+    assert_eq!(prop_ax.total, 4);
     assert_eq!(prop_ax.status, AxisStatus::Pass);
 
-    // Formal Proofs target `kayo-lang` itself: Z3 laws (2/2) + `KayoLang` LR(1) grammar unambiguity (1/1)!
+    // Formal Proofs target `kayo-lang` itself: Z3 laws (8/8) + `KayoLang` LR(1) grammar unambiguity (1/1)!
     let z3_ax = report
         .axes
         .iter()
         .find(|a| a.key == "z3-laws")
         .expect("z3-laws axis");
-    assert_eq!(z3_ax.passed, 2);
+    assert_eq!(z3_ax.passed, 8);
     assert_eq!(z3_ax.status, AxisStatus::Pass);
 
     let gram_ax = report
@@ -459,7 +459,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.proofs.grammars[0].class, GrammarClass::Lr1);
     assert!(report.proofs.grammars[0].proved_unambiguous);
 
-    assert_eq!(report.cases.len(), 101);
+    assert_eq!(report.cases.len(), 115);
     assert!(
         report.coverage.static_refusal_codes.len() >= 38,
         "expected >= 38 static refusal codes"
@@ -601,7 +601,9 @@ fn eval_source(src: Str) -> Result<Str, Str> {
     }
 }
 
-law add_comm_spec: forall x: Int, y: Int . x + y == y + x;
+law add_comm_spec: forall x: Int, y: Int .
+    (x >= -9223372036854775808 && x <= 9223372036854775807 &&
+     y >= -9223372036854775808 && y <= 9223372036854775807) ==> x + y == y + x;
 
 test smoke { eval_source("1 + 2 * 3") }
 "#;
@@ -669,6 +671,7 @@ id = "div-zero-returns-zero"
 
     let opts = AuditOptions {
         legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
         run_mutations: true,
         mutation_cap: 8,
         run_prove: true,
@@ -676,6 +679,27 @@ id = "div-zero-returns-zero"
         gate: false,
     };
     let report = run_audit(&tmp.join("FLOW.toml"), &opts).expect("run spec-flow audit");
+    let override_opts = AuditOptions {
+        legs: vec![CompareLeg::Symbolic],
+        legs_source: LegsSource::Cli,
+        run_mutations: false,
+        run_prove: false,
+        ..AuditOptions::default()
+    };
+    let overridden = run_audit(&tmp, &override_opts).expect("override manifest legs");
+    assert_eq!(
+        overridden.subjects[0].run_status,
+        LegRunStatus::NotRun(NotRunReason::DisabledByCli)
+    );
+    assert_eq!(overridden.subjects[2].runtime_holds, 3);
+    assert_eq!(
+        overridden.cases[0].legs["core-eval"].status,
+        LegCellStatus::NotRun
+    );
+    assert_eq!(
+        overridden.cases[0].legs["symbolic"].status,
+        LegCellStatus::Agree
+    );
     let _ = fs::remove_dir_all(&tmp);
 
     assert_eq!(report.mode, "spec-flow");
@@ -722,4 +746,376 @@ id = "div-zero-returns-zero"
     // 6. Metamorphic property holds
     assert_eq!(report.properties.len(), 1);
     assert!(report.properties[0].holds);
+}
+
+#[test]
+fn self_hosted_spec_tests_pin_smoke_and_private_import() {
+    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::core_eval::{EvalOutcome, eval_tests_batch_with_wasm_hooks};
+    use kayo_dsl::lang::elaborate_project_or_path;
+
+    let core = elaborate_project_or_path(&repo_root().join("semantics/kayo-lang/spec/kayo.toml"))
+        .expect("elaborate self-hosted spec/kayo.toml");
+    let tests: Vec<_> = core.tests.iter().collect();
+    let outcomes = eval_tests_batch_with_wasm_hooks(&core, &tests, &std::collections::BTreeMap::new());
+    let got: Vec<(String, String)> = tests
+        .iter()
+        .zip(&outcomes)
+        .map(|(t, o)| match o {
+            EvalOutcome::Finished(v) => (t.name.clone(), canonicalize_val(v)),
+            other @ EvalOutcome::Refused(_) => (t.name.clone(), format!("{other:?}")),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                "self_hosted_kayo_smoke".to_owned(),
+                "tuple(ok(str(\"int(42)\")), tuple(err(str(\"non-exhaustive-match\")), ok(str(\"some(int(3))\"))))".to_owned()
+            ),
+            (
+                "self_hosted_private_import".to_owned(),
+                "tuple(err(str(\"private-import\")), tuple(ok(str(\"ok\")), tuple(ok(str(\"ok\")), err(str(\"parse-error\")))))".to_owned()
+            ),
+        ]
+    );
+}
+
+fn default_flow_audit() -> &'static AuditReport {
+    static REPORT: std::sync::OnceLock<AuditReport> = std::sync::OnceLock::new();
+    REPORT.get_or_init(|| {
+        run_audit(
+            &repo_root().join("semantics/kayo-lang"),
+            &AuditOptions::default(),
+        )
+        .expect("audit default manifest")
+    })
+}
+
+#[test]
+fn kayo_lang_audit_lists_five_canonical_legs() {
+    let report = default_flow_audit();
+    assert_eq!(
+        report
+            .canonical_legs
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>(),
+        ["core-eval", "native", "symbolic", "kore-lean", "lean"]
+    );
+    assert_eq!(report.subjects.len(), 6);
+    assert_eq!(report.subjects[5].name, "oracle:kayo-dsl");
+    for h in &report.canonical_legs[1..] {
+        assert_eq!(
+            h.run_status,
+            LegRunStatus::NotRun(NotRunReason::DisabledByManifest)
+        );
+    }
+    let axis = report
+        .axes
+        .iter()
+        .find(|a| a.key == "canonical-legs")
+        .expect("leg axis");
+    assert_eq!(
+        (axis.status, axis.passed, axis.uncovered),
+        (AxisStatus::Warn, 1, 4)
+    );
+    assert_eq!(
+        report
+            .gaps
+            .iter()
+            .filter(|g| g.axis == "canonical-legs")
+            .count(),
+        4
+    );
+    let html = render_audit_html(report, false);
+    let skipped: Vec<_> = html
+        .lines()
+        .filter(|l| l.contains("sub-row") && l.contains("NOT RUN"))
+        .collect();
+    assert_eq!(skipped.len(), 4);
+    assert!(skipped.iter().all(|row| !row.contains("100%")));
+    assert!(html.contains("Lean 4.37.0") && html.contains("prover-grid"));
+    let pkg = report
+        .proofs
+        .lean_proof_package
+        .as_ref()
+        .expect("proof package");
+    let benchmark: toml::Value = toml::from_str(include_str!(
+        "../../../lean/kayo-lang-proofs/BENCHMARK.toml"
+    ))
+    .expect("benchmark");
+    let current = &benchmark["current"];
+    assert_eq!(
+        pkg.theorems.and_then(|v| i64::try_from(v).ok()),
+        current["theorems"].as_integer()
+    );
+    assert_eq!(
+        pkg.warm_ms.and_then(|v| i64::try_from(v).ok()),
+        current["warm_ms"].as_integer()
+    );
+    assert_eq!(
+        pkg.frozen_theorems.and_then(|v| i64::try_from(v).ok()),
+        benchmark["frozen_theorems"].as_integer()
+    );
+    assert_eq!(pkg.freeze_check_passed, Some(true));
+    assert_eq!(pkg.audit_passed, Some(true));
+    assert!(
+        report
+            .coverage
+            .runtime_refusal_codes
+            .values()
+            .flatten()
+            .any(|id| id.starts_with("61-"))
+    );
+}
+
+#[test]
+fn corpus_file_audit_lists_five_legs() {
+    let path = repo_root().join("semantics/kayo-lang/corpus/08-mapping-exact-roundtrip.kayo");
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&path, &opts).expect("audit single file");
+    assert_eq!(report.subjects.len(), 5);
+    assert_eq!(report.canonical_legs.len(), 5);
+    assert_eq!(report.cases[0].legs.len(), 5);
+    for h in &report.canonical_legs[1..] {
+        assert_eq!(
+            h.run_status,
+            LegRunStatus::NotRun(NotRunReason::DisabledByCli)
+        );
+        assert_eq!(report.cases[0].legs[&h.name].status, LegCellStatus::NotRun);
+    }
+    assert!(report.soundness_ok);
+}
+
+#[test]
+fn spec_self_tests_run_on_all_legs() {
+    let report = default_flow_audit();
+    assert!(report.soundness_ok, "{:?}", report.soundness_failures);
+    let cases: Vec<_> = report
+        .cases
+        .iter()
+        .filter(|c| c.group_key == "spec-self-tests")
+        .collect();
+    assert_eq!(cases.len(), 2);
+    let smoke = cases
+        .iter()
+        .find(|c| c.id == "spec::self_hosted_kayo_smoke")
+        .expect("self-test");
+    assert_eq!(
+        smoke.outcome_summary,
+        r#"tuple(ok(str("int(42)")), tuple(err(str("non-exhaustive-match")), ok(str("some(int(3))"))))"#
+    );
+    for case in cases {
+        assert_eq!(case.legs.len(), 5);
+        for leg in CompareLeg::CANONICAL {
+            let cell = &case.legs[leg.as_str()];
+            match cell.status {
+                LegCellStatus::NotRun => assert!(
+                    cell.detail
+                        .as_deref()
+                        .is_some_and(|d| d.contains("toolchain"))
+                ),
+                LegCellStatus::Incomplete if leg == CompareLeg::KoreLean => {
+                    assert!(cell.detail.is_some());
+                }
+                _ => assert_eq!(cell.status, LegCellStatus::Agree, "{leg:?}: {cell:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn per_leg_cell_disagreement_is_isolated() {
+    use kayo_dsl::lang::flow::{PreparedVector, VectorProjection, grade_vector_leg_outcomes};
+    let vector = PreparedVector {
+        id: "synthetic".into(),
+        kayo_test_src: String::new(),
+        test_name: "t".into(),
+        oracle_outcome: Some("finished:int(1)".into()),
+        oracle_phase: None,
+        pinned_expect: None,
+        projection: VectorProjection::Raw,
+    };
+    let outputs = CompareLeg::CANONICAL
+        .into_iter()
+        .map(|leg| {
+            let value = if leg == CompareLeg::Native {
+                "int(2)"
+            } else {
+                "int(1)"
+            };
+            (
+                leg,
+                vec![CanonicalOutcome::Finished {
+                    value: value.into(),
+                }],
+            )
+        })
+        .collect();
+    let flow = grade_vector_leg_outcomes(&vector, None, false, &CompareLeg::CANONICAL, &outputs, 0);
+    assert!(!flow.holds);
+    assert_eq!(flow.leg_verdicts.len(), 5);
+    for (name, verdict) in &flow.leg_verdicts {
+        let cell = LegCell::from_verdict(verdict, flow.legs.get(name).cloned());
+        assert_eq!(
+            cell.status,
+            if name == "native" {
+                LegCellStatus::Disagree
+            } else {
+                LegCellStatus::Agree
+            }
+        );
+    }
+}
+
+#[test]
+fn unavailable_only_selection_never_counts_as_agreement() {
+    use kayo_dsl::lang::compare::{kore_lean_binary, lean_toolchain_available};
+    if kore_lean_binary().is_some() && lean_toolchain_available() {
+        return;
+    }
+    let file = repo_root().join("semantics/kayo-lang/corpus/08-mapping-exact-roundtrip.kayo");
+    let opts = AuditOptions {
+        legs_source: LegsSource::Cli,
+        legs: vec![CompareLeg::KoreLean],
+        run_mutations: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&file, &opts).expect("audit unavailable leg");
+    assert!(report.soundness_ok);
+    let checks = report.axes.iter().find(|a| a.key == "checks").expect("checks");
+    assert_eq!((checks.passed, checks.uncovered, checks.status), (0, 1, AxisStatus::Warn));
+    assert_eq!(report.cases[0].legs["kore-lean"].status, LegCellStatus::NotRun);
+    if kore_lean_binary().is_none() {
+        assert_eq!(report.canonical_legs[3].run_status, LegRunStatus::NotRun(
+            NotRunReason::ToolchainMissing { tool: "kore-lean".to_owned() }
+        ));
+    }
+}
+
+fn audit_fixture(path: &str) -> AuditReport {
+    run_audit(
+        &repo_root().join(path),
+        &AuditOptions {
+            legs: vec![CompareLeg::CoreEval],
+            legs_source: LegsSource::Cli,
+            run_mutations: false,
+            gate: true,
+            ..AuditOptions::default()
+        },
+    )
+    .expect("audit")
+}
+
+#[test]
+fn round2_empty_corpus() {
+    let report = audit_fixture("lean/kayo-prelude");
+    assert!(!report.gate_ok);
+    for key in ["checks", "canonical-legs"] {
+        let axis = report.axes.iter().find(|a| a.key == key).expect("axis");
+        assert_eq!(axis.status, AxisStatus::Warn);
+        assert!(axis.pct_display.contains("0 cases"), "{axis:?}");
+    }
+}
+
+#[test]
+fn round2_standalone_imports() {
+    let report = audit_fixture("semantics/kayo-lang/spec/main.kayo");
+    assert_eq!(report.proofs.laws_proved, 8);
+    assert_eq!(report.cases.len(), 2);
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|case| case.outcome_kind == "finished")
+    );
+}
+
+#[test]
+fn round2_runtime_refusal_law() {
+    let report = audit_fixture("semantics/kayo-lang/corpus/30-refuse-law-violated.kayo");
+    assert!(
+        report
+            .proofs
+            .laws
+            .iter()
+            .any(|law| law.law_name == "supply_conserved" && law.status == "refuted")
+    );
+    assert!(!report.soundness_ok);
+}
+
+#[test]
+fn round3_no_tests() {
+    let r = audit_fixture("semantics/kayo-lang/spec/ast.kayo");
+    let checks = r.axes.iter().find(|a| a.key == "checks").expect("checks");
+    assert!(r.soundness_ok && !r.gate_ok && r.cases.is_empty());
+    assert_eq!(
+        (checks.passed, checks.total, checks.status),
+        (0, 0, AxisStatus::Warn)
+    );
+    assert_eq!(checks.pct_display, "NOT RUN — no tests declared");
+    assert!(r.gaps.iter().any(|g| g.id == "no-tests"));
+}
+
+#[test]
+fn round3_directory_imports() {
+    let report = audit_fixture("semantics/kayo-lang/spec");
+    assert!(report.gate_ok && report.soundness_ok);
+    assert_eq!((report.cases.len(), report.proofs.laws_proved), (2, 8));
+    assert!(report.cases.iter().all(|c| c.outcome_kind == "finished"));
+}
+
+#[test]
+fn round3_unmanifested_directory() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("kayo-audit-imports-{}", std::process::id()));
+    fs::create_dir(&dir).expect("create audit fixtures");
+    fs::write(dir.join("lib.kayo"), "pub fn one() -> Int { 1 }").expect("write library");
+    let path = dir.to_str().expect("fixture path");
+    let empty = audit_fixture(path);
+    assert!(empty.soundness_ok && !empty.gate_ok && empty.cases.is_empty());
+    assert!(empty.gaps.iter().any(|g| g.id == "no-tests"));
+    fs::write(
+        dir.join("main.kayo"),
+        "import lib::{one}; test a { one() } test b { one() + 1 }",
+    )
+    .expect("write importer");
+    fs::write(dir.join("independent.kayo"), "test c { 3 }").expect("write standalone file");
+    let report = audit_fixture(path);
+    fs::remove_dir_all(dir).expect("clean audit fixtures");
+    assert!(report.gate_ok && report.soundness_ok);
+    assert_eq!(report.cases.len(), 3);
+    assert!(report.cases.iter().all(|c| c.outcome_kind == "finished"));
+}
+
+#[test]
+fn round4_zero_test_static_refusals() {
+    for path in [
+        "semantics/kayo-lang/compiler-refusals/duplicate-enum-variant.kayo",
+        "semantics/kayo-lang/compiler-refusals",
+    ] {
+        let report = audit_fixture(path);
+        let checks = report
+            .axes
+            .iter()
+            .find(|a| a.key == "checks")
+            .expect("checks");
+        assert_eq!(
+            (checks.passed, checks.total, checks.status),
+            (0, 0, AxisStatus::Warn)
+        );
+        assert!(!report.gate_ok && report.cases.is_empty());
+        assert!(report.gaps.iter().any(|g| g.id == "no-tests"));
+        assert!(
+            report
+                .coverage
+                .static_refusal_codes
+                .contains_key("duplicate-enum-variant")
+        );
+    }
 }

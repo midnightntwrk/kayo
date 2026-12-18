@@ -8,13 +8,13 @@
 //! verified representation.
 
 use crate::lang::ast::{
-    Assoc, EnumDecl, Expr, FnDecl, GrammarItem, GrammarRhs, HookDecl, LawDecl, MappingDecl,
-    QueryDecl, RuleDecl, StructDecl, TestDecl, TypeExpr, VariantDecl,
+    Assoc, DeclKey, DeclModules, EnumDecl, Expr, FnDecl, GrammarItem, GrammarRhs, HookDecl,
+    LawDecl, MappingDecl, QueryDecl, RuleDecl, StructDecl, TestDecl, TypeExpr, VariantDecl,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Fixed-width or unbounded integer width.
+/// Integer representation used by the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum IntWidth {
     /// Unsigned 8-bit (`0..=255`).
@@ -29,7 +29,7 @@ pub enum IntWidth {
     I64,
     /// Unsigned 256-bit.
     U256,
-    /// Unbounded mathematical integer.
+    /// Signed 128-bit integer with checked arithmetic.
     Int,
 }
 
@@ -62,7 +62,7 @@ impl IntWidth {
         }
     }
 
-    /// Bit width of a fixed-width integer (`None` for unbounded `Int`).
+    /// Mask width for explicit sized types (`None` for checked host `Int`).
     #[must_use]
     pub const fn bit_width(self) -> Option<u32> {
         match self {
@@ -197,6 +197,58 @@ pub struct OverlapSummary {
     pub proven_disjoint: usize,
 }
 
+/// Sealed source module metadata and BLAKE3 content digest in Core-IR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoreModule {
+    /// Module identifier (e.g. `"ast"`, `"eval_base"`, `"main"`).
+    pub id: String,
+    /// Relative source filename/path (e.g. `"ast.kayo"`).
+    pub rel_path: String,
+    /// Direct imported module identifiers in topological order.
+    pub imports: Vec<String>,
+    /// BLAKE3 hex content digest covering this module's declarations and imported module digests.
+    pub digest: String,
+}
+
+/// Transitive static effect summary for a [`FnDecl`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four orthogonal static effect flags for Lean monad selection"
+)]
+pub struct FnEffects {
+    /// Whether this function (or any transitive callee) may fail/refuse at runtime.
+    pub may_refuse: bool,
+    /// Whether this function (or any transitive callee) invokes an `extern hook` or machine runner.
+    pub uses_hooks: bool,
+    /// Whether this function directly uses `?` on `Option` (for Lean `Option` monad).
+    pub propagates_opt: bool,
+    /// Whether this function directly uses `?` on `Result` (for Lean `Except` monad).
+    pub propagates_err: bool,
+    /// Static upper bound on refusal codes reachable from this function.
+    pub refusal_codes: BTreeSet<String>,
+}
+
+/// 4-tier SCC recursion classification for a [`FnDecl`] driving total Lean 4 codegen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum RecursionClass {
+    /// Non-recursive (not in any cycle of the call graph).
+    NonRec,
+    /// Self-recursive with a verified structurally decreasing parameter.
+    Structural {
+        /// Zero-based index of the decreasing parameter.
+        param_index: usize,
+        /// Parameter name.
+        param_name: String,
+    },
+    /// Annotated with explicit `#[decreases(expr)]`.
+    Measure,
+    /// Recursive without structural decrease or explicit measure (needs fuel-indexed evaluator).
+    Divergent,
+    /// Explicitly declared `partial fn` in source.
+    DeclaredPartial,
+}
+
 /// Sealed, statically validated `kayo-lang` Core-IR program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreProgram {
@@ -228,6 +280,16 @@ pub struct CoreProgram {
     pub tape_groups: BTreeMap<String, Vec<CoreTape>>,
     /// Structural overlap summary across all machines.
     pub overlaps: OverlapSummary,
+    /// Topologically sorted source module metadata and content digests.
+    pub modules: Vec<CoreModule>,
+    /// Declaration namespace and name -> owning module identifier.
+    pub decl_modules: DeclModules,
+    /// Declarations explicitly marked `pub` (mapped to Lean `@[expose]`).
+    pub pub_decls: BTreeSet<DeclKey>,
+    /// Transitive static effect summary per function.
+    pub fn_effects: BTreeMap<String, FnEffects>,
+    /// 4-tier SCC recursion classification per function.
+    pub fn_recursion: BTreeMap<String, RecursionClass>,
 }
 
 impl CoreProgram {

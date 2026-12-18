@@ -203,7 +203,7 @@ impl TypeCtx {
             | Expr::MethodHandle { .. }
             | Expr::Ok(_, _)
             | Expr::Err(_, _) => None,
-            Expr::Tuple(a, b, _) => Some(TypeExpr::Tuple(
+            Expr::Tuple(a, b, _) => Some(TypeExpr::pair(
                 Box::new(self.infer_expr(a, locals).unwrap_or(TypeExpr::Int)),
                 Box::new(self.infer_expr(b, locals).unwrap_or(TypeExpr::Int)),
             )),
@@ -385,6 +385,8 @@ impl TypeCtx {
                 }
                 None
             }
+            TypeExpr::Tuple(a, ..) if field == "0" => Some(*a),
+            TypeExpr::Tuple(_, b, ..) if field == "1" => Some(*b),
             TypeExpr::List(inner) if matches!(field, "last" | "first") => Some(*inner),
             _ => None,
         }
@@ -452,7 +454,7 @@ impl TypeCtx {
                 if let Some(TypeExpr::Map(k, v)) =
                     args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
                 {
-                    Some(TypeExpr::List(Box::new(TypeExpr::Tuple(k, v))))
+                    Some(TypeExpr::List(Box::new(TypeExpr::pair(k, v))))
                 } else {
                     None
                 }
@@ -540,7 +542,7 @@ impl TypeCtx {
         if let Some(g) = callee.strip_suffix("_highlight")
             && self.grammars.contains_key(g)
         {
-            return Some(TypeExpr::List(Box::new(TypeExpr::Tuple(
+            return Some(TypeExpr::List(Box::new(TypeExpr::pair(
                 Box::new(TypeExpr::Str),
                 Box::new(TypeExpr::Str),
             ))));
@@ -578,7 +580,7 @@ impl TypeCtx {
                 }
             }
             Pat::Tuple(p1, p2, _) => {
-                if let TypeExpr::Tuple(t1, t2) = ty {
+                if let TypeExpr::Tuple(t1, t2, ..) = ty {
                     self.bind_pat_types(p1, t1, out);
                     self.bind_pat_types(p2, t2, out);
                 }
@@ -697,7 +699,7 @@ fn ty_references_named(ty: &TypeExpr, target: &str) -> bool {
         | TypeExpr::Pool(t) => {
             ty_references_named(t, target)
         }
-        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b) => {
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             ty_references_named(a, target) || ty_references_named(b, target)
         }
         _ => false,
@@ -724,7 +726,7 @@ pub fn rust_type(ty: &TypeExpr) -> String {
         TypeExpr::List(t) => format!("Vec<{}>", rust_type(t)),
         TypeExpr::Map(k, v) => format!("BTreeMap<{}, {}>", rust_type(k), rust_type(v)),
         TypeExpr::Set(t) => format!("BTreeSet<{}>", rust_type(t)),
-        TypeExpr::Tuple(a, b) => format!("({}, {})", rust_type(a), rust_type(b)),
+        TypeExpr::Tuple(a, b, ..) => format!("({}, {})", rust_type(a), rust_type(b)),
         TypeExpr::Trace(m) => {
             if let TypeExpr::Named(mn, _) = m.as_ref() {
                 format!("{mn}Trace")
@@ -849,7 +851,7 @@ fn collect_direct_value_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
             }
         }
         TypeExpr::Option(t) => collect_direct_value_named_types(t, out),
-        TypeExpr::Tuple(a, b) | TypeExpr::Result(a, b) => {
+        TypeExpr::Tuple(a, b, ..) | TypeExpr::Result(a, b) => {
             collect_direct_value_named_types(a, out);
             collect_direct_value_named_types(b, out);
         }

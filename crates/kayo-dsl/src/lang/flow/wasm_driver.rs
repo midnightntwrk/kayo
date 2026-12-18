@@ -2158,6 +2158,8 @@ pub fn prepare_wast_vectors(
                 kayo_test_src,
                 test_name: tname,
                 oracle_outcome,
+                oracle_phase: None,
+                pinned_expect: None,
                 projection: VectorProjection::WasmResult,
             });
             *batch_idx += 1;
@@ -2180,6 +2182,8 @@ pub fn prepare_wast_vectors(
                     kayo_test_src,
                     test_name: tname,
                     oracle_outcome,
+                    oracle_phase: None,
+                    pinned_expect: None,
                     projection: VectorProjection::WasmResult,
                 });
             }

@@ -120,7 +120,11 @@ pub fn seal_compose(
         });
     }
 
-    let sealed = SealedCompose {
+    let names: Vec<_> = core_tapes.iter().map(|t| t.name.clone()).collect();
+    super::lower::declare_frame(&c.name, &names, &tape_kinds, ctx);
+
+    let mut sealed = SealedCompose {
+        event_dispatch: BTreeMap::new(),
         name: c.name.clone(),
         hooks: hooks.clone(),
         emits: emits.clone(),
@@ -136,8 +140,15 @@ pub fn seal_compose(
         loop {
             let mut next_entry = entry_states.clone();
             for s in &steps {
-                let post =
-                    check_compose_body(&s.body, &s.params, &tape_kinds, &entry_states, has_emits, ctx)?;
+                let post = check_compose_body(
+                    &s.body,
+                    &s.params,
+                    &raw_tapes,
+                    &tape_kinds,
+                    &entry_states,
+                    has_emits,
+                    ctx,
+                )?;
                 for (k, vs) in post {
                     next_entry.entry(k).or_default().extend(vs);
                 }
@@ -150,13 +161,24 @@ pub fn seal_compose(
     }
     if let Some(rb) = &run_body {
         let init_states = initial_submachine_states(&tape_kinds, ctx);
-        let _ = check_compose_body(rb, &[], &tape_kinds, &init_states, has_emits, ctx)?;
+        let _ = check_compose_body(
+            rb,
+            &[],
+            &raw_tapes,
+            &tape_kinds,
+            &init_states,
+            has_emits,
+            ctx,
+        )?;
     }
 
     // Elaborate into a Stage 0 CoreMachine!
     let mut states: Vec<VariantDecl> = Vec::new();
     let mut rules: Vec<RuleDecl> = Vec::new();
 
+    if let Some(ty) = &emits {
+        tape_kinds.insert(ctx.fresh("pending"), TapeKind::Event(ty.clone()));
+    }
     if let Some(rb) = &run_body {
         elaborate_compose_run(&c.name, rb, &core_tapes, &tape_kinds, &mut states, &mut rules, ctx)?;
     } else {
@@ -164,6 +186,10 @@ pub fn seal_compose(
             let rule = elaborate_compose_step(&c.name, s, &core_tapes, &tape_kinds, ctx)?;
             rules.push(rule);
         }
+    }
+
+    if let Some(ty) = &emits {
+        super::lower::split_event_rules(&mut rules, &core_tapes, &mut sealed, ty, ctx);
     }
 
     let machine = CoreMachine {
@@ -310,6 +336,23 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
 
     // 3. Per-rule callable helper `M__call_<rule>(inst: M__Inst, params...) -> (M__Inst, RetTy | Option<RetTy>)`
     for rule in &m.rules {
+        let mut joined;
+        let rule = if ctx
+            .composes
+            .get(mname)
+            .is_some_and(|c| c.event_dispatch.contains_key(&rule.name))
+        {
+            joined = rule.clone();
+            joined.where_clauses.pop();
+            if let Some(WhereClause::Let(Pat::Tuple(_, event, _), _, span)) =
+                joined.where_clauses.last_mut()
+            {
+                **event = Pat::Wild(*span);
+            }
+            &joined
+        } else {
+            rule
+        };
         let guarded = rule_is_guarded(rule);
         let base_ret_ty = rule.ret_ty.clone().unwrap_or(TypeExpr::Unit);
         let full_ret_ty = if guarded {
@@ -317,7 +360,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
         } else {
             base_ret_ty.clone()
         };
-        let fn_ret = TypeExpr::Tuple(Box::new(inst_ty.clone()), Box::new(full_ret_ty));
+        let fn_ret = TypeExpr::pair(Box::new(inst_ty.clone()), Box::new(full_ret_ty));
         let mut params = vec![Param {
             name: "__inst".to_owned(),
             ty: inst_ty.clone(),
@@ -429,7 +472,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
             ty: inst_ty.clone(),
             span: sp,
         }],
-        ret_ty: TypeExpr::Tuple(Box::new(inst_ty), Box::new(TypeExpr::Unit)),
+        ret_ty: TypeExpr::pair(Box::new(inst_ty), Box::new(TypeExpr::Unit)),
         body: run_body,
         span: sp,
     });
@@ -628,7 +671,7 @@ pub(super) fn variant_wild_pat(enum_name: &str, v: &VariantDecl, sp: Span) -> Pa
     }
 }
 
-pub(super) fn state_pat_to_pat(enum_name: &str, sp_pat: &StatePat, sp: Span) -> Pat {
+pub(crate) fn state_pat_to_pat(enum_name: &str, sp_pat: &StatePat, sp: Span) -> Pat {
     match sp_pat {
         StatePat::Unit(v) => Pat::Ctor {
             enum_name: enum_name.to_owned(),
@@ -996,7 +1039,7 @@ pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {
             args: Some(Vec::new()),
             span: sp,
         },
-        TypeExpr::Tuple(a, b) => Expr::Tuple(
+        TypeExpr::Tuple(a, b, ..) => Expr::Tuple(
             Box::new(default_expr_for_type(a, sp)),
             Box::new(default_expr_for_type(b, sp)),
             sp,

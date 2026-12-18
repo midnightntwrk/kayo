@@ -1,0 +1,406 @@
+#![forbid(unsafe_code)]
+//! Live tests of the pinned modular and standalone Lean backends.
+use kayo_dsl::lang::{
+    backend::lean::{LeanBackend, TOOLCHAIN, emit_batch_lean_spec},
+    compare::canonicalize_val,
+    compile_project_or_path,
+    core_eval::{EvalOutcome, eval_program},
+    core_ir::CoreProgram,
+    elaborate_spec,
+};
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::OnceLock,
+    time::Instant,
+};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+fn prelude() -> PathBuf {
+    root().join("lean/kayo-prelude")
+}
+fn corpus(file: &str) -> CoreProgram {
+    compile_project_or_path(&root().join("semantics/kayo-lang/corpus").join(file))
+        .expect("compile fixture")
+        .core
+}
+
+struct Project(PathBuf);
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn log(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+fn success(o: &Output) -> String {
+    let s = log(o);
+    assert!(
+        o.status.success() && !s.contains("warning:") && !s.contains("error:"),
+        "{s}"
+    );
+    s
+}
+
+fn cli() -> &'static Path {
+    static CLI: OnceLock<PathBuf> = OnceLock::new();
+    CLI.get_or_init(|| {
+        let build = Command::new(env!("CARGO"))
+            .current_dir(root())
+            .args(["build", "-p", "kayo-cli", "--message-format=json"])
+            .output()
+            .expect("build CLI");
+        assert!(build.status.success(), "{}", log(&build));
+        String::from_utf8_lossy(&build.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find_map(|v| {
+                (v["target"]["name"] == "kayo")
+                    .then(|| v["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .expect("CLI executable")
+    })
+}
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("kayo-lean-v2-{}-{name}", std::process::id()));
+        fs::create_dir(&p).expect("fresh directory");
+        fs::write(p.join("lean-toolchain"), format!("{TOOLCHAIN}\n")).expect("pin toolchain");
+        Self(p)
+    }
+    fn emit(&self, core: &CoreProgram) -> usize {
+        LeanBackend::write_modular_project(core, &self.0, &prelude()).expect("write project")
+    }
+    fn build(&self) -> String {
+        let start = Instant::now();
+        let out = Command::new("lake")
+            .current_dir(&self.0)
+            .arg("build")
+            .output()
+            .expect("lake build");
+        eprintln!(
+            "{} build {:?}\n{}",
+            self.0.display(),
+            start.elapsed(),
+            log(&out)
+        );
+        success(&out)
+    }
+    fn probe(&self, src: &str) -> String {
+        let mut child = Command::new("lake")
+            .current_dir(&self.0)
+            .args(["env", "lean", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("Lean");
+        writeln!(
+            child.stdin.take().expect("pipe"),
+            "import Spec\nopen KayoSpec\n{src}"
+        )
+        .expect("write probe");
+        success(&child.wait_with_output().expect("Lean result"))
+    }
+    fn command(&self, op: &str, args: &[&str]) -> Output {
+        Command::new(cli())
+            .current_dir(&self.0)
+            .args(["lean", op, "."])
+            .args(args)
+            .output()
+            .expect("kayo lean")
+    }
+    fn audit(&self) {
+        let s = success(&self.command("audit", &[]));
+        eprintln!("{s}");
+        assert!(s.contains("declarations") && s.contains("0 forbidden tokens"));
+    }
+    fn parity(&self, core: &CoreProgram) -> String {
+        let expected = match eval_program(core) {
+            EvalOutcome::Finished(v) => format!("finished:{}", canonicalize_val(&v)),
+            EvalOutcome::Refused(e) => format!("refused:{e}"),
+        };
+        let actual = self.probe("#eval IO.println __kayo_test_main");
+        assert_eq!(actual.trim(), expected);
+        expected
+    }
+}
+
+#[test]
+fn self_hosted_project() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let spec = root().join("semantics/kayo-lang/spec/main.kayo");
+            let compiled = compile_project_or_path(&spec).expect("compile self-hosted spec");
+            let core = &compiled.core;
+            let p = Project::new("self");
+            p.emit(core);
+            let files = LeanBackend::emit_modular(core, &prelude())
+                .expect("modular package")
+                .files;
+            assert_eq!(files.len(), core.modules.len() + 4);
+            for file in files.iter().chain(&compiled.lean.files) {
+                assert!(
+                    !file.contents.contains("partial def") && !file.contents.contains("KoreLean"),
+                    "{}",
+                    file.path
+                );
+            }
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.contents.contains("runFuel_mono_of_step_mono"))
+            );
+            p.build();
+            p.audit();
+            let reduced = p.probe(
+                r#"
+#reduce KVal.Unit == KVal.Unit
+example : (KVal.List [.SomeVal .Unit, .Unit] == KVal.List [.SomeVal .Unit, .Unit]) = true := rfl
+example : (KVal.List [.Unit] == KVal.List [.SomeVal .Unit]) = false := rfl
+#reduce __kayo_fn_id_list_vec (.Cons "x" (.Single "y"))
+#reduce __kayo_fn_type_list_vec (.Single .U8)
+example : String → Bool := __kayo_fn_parse_kayo_ok
+example : __kayo_fn_mask_width .U8 (-1) = 255 := by decide
+example : __kayo_law_kayo_mask_matches_wrapping_u64 __KayoHooks.empty 18446744073709551615 1 =
+    .ok true := by decide +kernel
+def checkHeads (ps : List MPat) (expected : List String) : Bool :=
+  match __kayo_fn_column_heads (ps.map fun p => ([p], false)) [] with
+  | .ok hs => hs == expected
+  | .refused _ => false
+example : checkHeads [.Rec "{}" [], .Rec "S" []] ["%S"] := by decide +kernel
+example : checkHeads [.Rec "S" [], .Rec "{}" []] ["%S"] := by decide +kernel
+example : checkHeads [.Rec "{}" [], .Ctor "X" []] ["X", "%{}"] := by decide +kernel
+"#,
+            );
+            assert_eq!(reduced.trim(), "true\n[\"x\", \"y\"]\n[KType.U8]");
+            let value = p.parity(core);
+            eprintln!("self_hosted_kayo_smoke {value}");
+            assert_eq!(value, r#"finished:tuple(ok(str("int(42)")), tuple(err(str("non-exhaustive-match")), ok(str("some(int(3))"))))"#);
+            assert_eq!(p.emit(core), 0);
+            assert!(!p.build().contains("Built Spec"));
+            let mut imports = core.clone();
+            imports
+                .tests
+                .retain(|test| test.name == "self_hosted_private_import");
+            assert_eq!(imports.tests.len(), 1);
+            p.emit(&imports);
+            p.build();
+            let value = p.parity(&imports);
+            eprintln!("self_hosted_private_import {value}");
+            assert_eq!(value, r#"finished:tuple(err(str("private-import")), tuple(ok(str("ok")), tuple(ok(str("ok")), err(str("parse-error")))))"#);
+        })
+        .expect("self-hosting thread")
+        .join()
+        .expect("self-hosting");
+}
+
+#[test]
+fn ordered_machines() {
+    for (file, machine) in [
+        ("38-machine-states-typestate.kayo", "Sm83Coroutine"),
+        ("13-atomic-where-rollback.kayo", "Guarded"),
+        ("14-input-driven-rules.kayo", "Calc"),
+    ] {
+        let p = Project::new(machine);
+        let core = corpus(file);
+        p.emit(&core);
+        p.build();
+        p.audit();
+        p.parity(&core);
+        p.probe(&format!("#check {machine}_step_sound\n#check {machine}_step_complete\n#check {machine}_step_deterministic\n#check {machine}_deterministic"));
+        if machine == "Calc" {
+            p.probe("example (hooks : __KayoHooks) (c : CalcCfg) : Calc_step_fn hooks c = .propNone := rfl");
+        }
+        if machine == "Guarded" {
+            p.probe(
+                r"
+example : GuardedStep __KayoHooks.empty ⟨⟨10, false⟩, ()⟩ (some .Committed) ⟨⟨11, true⟩, ()⟩ :=
+  Guarded_step_sound rfl
+example : Guarded_step_fn __KayoHooks.empty ⟨⟨10, true⟩, ()⟩ = .propNone := rfl",
+            );
+        }
+    }
+}
+
+#[test]
+fn private_edits_and_freeze() {
+    let p = Project::new("incremental");
+    let helper = p.0.join("helper.kayo");
+    let main = p.0.join("main.kayo");
+    fs::write(
+        &main,
+        "import helper::{visible}; fn entry(n: Int) -> Int { visible(n) } test t { entry(1) }",
+    )
+    .expect("main");
+    let write = |n| {
+        fs::write(&helper,format!("fn hidden(n: Int) -> Int {{ n + {n} }} pub fn visible(n: Int) -> Int {{ hidden(n) }}")).expect("helper");
+        p.emit(&compile_project_or_path(&main).expect("compile").core)
+    };
+    write(1);
+    let proof = p.0.join("Proof.lean");
+    let theorem = |binder: &str, statement: &str, body: &str| {
+        fs::write(&proof,format!("module\npublic import Spec\nopen KayoSpec\npublic theorem stable ({binder} : Int) : __kayo_fn_entry {binder} = {statement} := by {body}\n")).expect("proof");
+    };
+    theorem("n", "__kayo_fn_visible n", "rfl");
+    success(&p.command("freeze-record", &["--out", "freeze.txt"]));
+    let check = || p.command("freeze-check", &["--freeze", "freeze.txt"]);
+    theorem("k", "__kayo_fn_visible k", "exact rfl");
+    success(&check());
+    theorem("k", "__kayo_fn_entry k", "rfl");
+    let drift = check();
+    assert!(!drift.status.success() && log(&drift).contains("statement or definition drift"));
+    theorem("k", "__kayo_fn_visible k", "rfl");
+    success(&check());
+    let stamp = || {
+        fs::metadata(p.0.join("Spec/Main.lean"))
+            .expect("metadata")
+            .modified()
+            .expect("mtime")
+    };
+    let before = stamp();
+    assert_eq!(write(2), 1);
+    assert_eq!(stamp(), before);
+    let changed = check();
+    let s = log(&changed);
+    eprintln!("{s}");
+    assert!(!changed.status.success() && s.contains("definition drift"));
+    assert!(
+        s.contains("Built Spec.Helper") && s.matches("Built ").count() == 1,
+        "{s}"
+    );
+    assert!(success(&p.command("build", &["--heartbeats"])).contains("heartbeats "));
+    for invalid in [
+        "axiom bogus : False",
+        "partial def loop (n : Nat) : Nat := loop n",
+    ] {
+        fs::write(&proof, format!("import Spec\n{invalid}\n")).expect("negative audit");
+        let rejected = p.command("audit", &[]);
+        assert!(!rejected.status.success() && log(&rejected).contains("forbidden token"));
+    }
+}
+
+#[test]
+fn measured_and_fuel_recursion() {
+    let p = Project::new("recursion");
+    let core = corpus("06-decreases-recursion.kayo");
+    p.emit(&core);
+    p.build();
+    p.parity(&core);
+    p.probe("example : __kayo_fn_collatz_steps_fuel 0 6 0 = .timeout := rfl\n#check kayo_collatz_steps_fuel_mono");
+    let bad = corpus("29-refuse-decreases-violation.kayo");
+    let batch = emit_batch_lean_spec(&bad, &bad.tests.iter().collect::<Vec<_>>()).expect("batch");
+    fs::write(p.0.join("Batch.lean"), batch).expect("batch file");
+    let result = Command::new("lean")
+        .current_dir(&p.0)
+        .args(["--run", "Batch.lean"])
+        .output()
+        .expect("batch run");
+    assert!(success(&result).contains("refused:decreases-not-decreasing"));
+}
+
+#[test]
+fn contextual_lr_and_ebnf() {
+    let source = fs::read_to_string(
+        root().join("semantics/kayo-lang/corpus/101-multi-nonterminal-grammar.kayo"),
+    )
+    .expect("grammar");
+    let (grammar, _) = source
+        .split_once("test multi_nonterminal")
+        .expect("fixture test");
+    let core = elaborate_spec(&format!(
+        r#"{grammar}
+test parse {{ MiniLang_parse_str("let x = /* skip */ f(1, 2) + 3 * 4; // tail") }}"#
+    ))
+    .expect("elaborate");
+    let p = Project::new("grammar");
+    p.emit(&core);
+    p.build();
+    assert!(p.parity(&core).contains("MiniExpr::Mul"));
+}
+
+#[test]
+fn pattern_guards_and_refusals() {
+    assert!(matches!(
+        elaborate_spec("fn bad(b: Bool) -> Int { match b { true => 1 } }"),
+        Err(kayo_dsl::lang::span::LangError::Refusal { code, .. }) if code == "non-exhaustive-match"
+    ));
+    let mut core = elaborate_spec(
+        r"
+struct Pair { a: Int, b: Int }
+fn get(p: Pair) -> Int { match (p) { Pair { a, .. } => a } }
+enum Op { Push { x: U8 }, Pop }
+fn payload(op: Op) -> U8 { match op { Op::Push { x } => x, Op::Pop => 0 } }
+fn same(p: (Int, Int)) -> Bool { match (p) { (x, x) => true, _ => false } }
+fn bad(b: Bool) -> Int { match (b) { true => 1, false => 0 } }
+test go { same((1, 2)) }
+",
+    )
+    .expect("patterns");
+    for name in ["same", "bad"] {
+        let f = core
+            .fns
+            .iter_mut()
+            .find(|f| f.name == name)
+            .expect("fixture");
+        let kayo_dsl::lang::ast::Expr::Match { arms, .. } = &mut f.body else {
+            panic!("expected match in {name}");
+        };
+        assert_eq!(arms.len(), 2);
+        arms.pop();
+    }
+    let p = Project::new("patterns");
+    p.emit(&core);
+    p.build();
+    assert_eq!(p.parity(&core), "refused:non-exhaustive-match");
+    p.probe(
+        r#"
+example : __kayo_fn_get ⟨3, 4⟩ = 3 := rfl
+example : __kayo_fn_payload (.Push 7) = 7 := rfl
+example : __kayo_fn_same (5, 5) = .ok true := rfl
+example : __kayo_fn_bad false = .refused "non-exhaustive-match" := rfl
+"#,
+    );
+}
+
+#[test]
+fn wide_numeric_boundaries() {
+    let core = elaborate_spec(
+        r"
+fn take(x: U16) -> U16 { x }
+fn narrow(n: U256) -> (U8, (U16, (U32, (U64, I64)))) {
+    let a: U8 = n;
+    let b: U32 = n;
+    let c: U64 = n;
+    let d: I64 = n;
+    (a, (take(n), (b, (c, d))))
+}
+fn mixed(n: U256, i: Int) -> (Bool, Bool) { (n == i, i != n) }
+fn shifts(n: U256, i: Int) -> (U256, U256) { (n << i, n >> i) }
+fn quotient(a: I64, b: I64) -> I64 { a / b }
+test wide {
+    let m = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+    (narrow(m), (mixed(m, 0 - 1), (shifts(m, 256), (shifts(m, 18446744073709551616), quotient(1, 0)))))
+}
+",
+    ).expect("wide integer program");
+    let p = Project::new("wide");
+    p.emit(&core);
+    p.build();
+    let result = p.parity(&core);
+    assert!(result.starts_with("finished:"), "{result}");
+    p.probe(r#"example : __kayo_fn_quotient (-9223372036854775808) (-1) = .refused "int-overflow" := rfl"#);
+}

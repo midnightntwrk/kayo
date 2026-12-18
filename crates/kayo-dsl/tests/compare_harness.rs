@@ -23,54 +23,66 @@ fn repo_root() -> PathBuf {
 fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     let flow = repo_root().join("semantics/kayo-lang/hillclimb.toml");
     let cases = load_kayo_cases(&flow).expect("load hillclimb.toml cases");
-    assert_eq!(cases.len(), 101, "expected 101 corpus programs in hillclimb.toml");
+    assert_eq!(
+        cases.len(),
+        113,
+        "expected 113 corpus programs in hillclimb.toml"
+    );
 
     let legs = [
         CompareLeg::CoreEval,
         CompareLeg::Symbolic,
         CompareLeg::Native,
         CompareLeg::Lean,
+        CompareLeg::KoreLean,
         CompareLeg::Tooling,
     ];
     let report = compare_cases(&cases, &legs);
-    assert!(
-        report.is_consistent(),
-        "differential harness found hard disagreement/error:\n{}",
-        report.render_text()
-    );
+    let lean_runs = lean_toolchain_available();
+    assert!(report.is_consistent(), "{}", report.render_text());
 
     let core = &report.summaries["core-eval"];
-    assert_eq!(core.runtime_agree, 52);
-    assert_eq!(core.runtime_total, 52);
-    assert_eq!(core.static_refusal_agree, 49);
+    assert_eq!(core.runtime_agree, 60);
+    assert_eq!(core.runtime_total, 60);
+    assert_eq!(core.static_refusal_agree, 53);
 
     let native = &report.summaries["native"];
-    assert_eq!(native.runtime_agree, 52);
-    assert_eq!(native.runtime_total, 52);
-    assert_eq!(native.static_refusal_agree, 49);
+    assert_eq!(native.runtime_agree, 60);
+    assert_eq!(native.runtime_total, 60);
+    assert_eq!(native.static_refusal_agree, 53);
     assert_eq!(native.incomplete, 0);
     assert_eq!(native.disagree, 0);
     assert_eq!(native.error, 0);
 
     let symbolic = &report.summaries["symbolic"];
-    assert_eq!(symbolic.runtime_agree, 52);
-    assert_eq!(symbolic.runtime_total, 52);
-    assert_eq!(symbolic.static_refusal_agree, 49);
+    assert_eq!(symbolic.runtime_agree, 60);
+    assert_eq!(symbolic.runtime_total, 60);
+    assert_eq!(symbolic.static_refusal_agree, 53);
     assert_eq!(symbolic.incomplete, 0);
     assert_eq!(symbolic.disagree, 0);
     assert_eq!(symbolic.error, 0);
 
     let lean = &report.summaries["lean"];
-    assert_eq!(lean.static_refusal_agree, 49);
-    assert_eq!(lean.disagree, 0);
-    assert_eq!(lean.error, 0);
+    if kayo_dsl::lang::compare::kore_lean_binary().is_none() {
+        let kore = &report.summaries["kore-lean"];
+        assert_eq!(kore.not_run, cases.len());
+        assert_eq!(kore.disagree, 0);
+    }
+    if lean_runs {
+        assert_eq!(lean.static_refusal_agree, 53);
+    } else {
+        assert_eq!(lean.not_run, cases.len());
+        assert_eq!(lean.incomplete, 0);
+    }
     assert!(!lean.blockers.contains_key("lean-stubbed-machine-step"));
     assert!(!lean.blockers.contains_key("lean-stubbed-laws"));
     assert!(!lean.blockers.contains_key("lean-no-eval-entry"));
-    if lean_toolchain_available() {
-        assert_eq!(lean.runtime_agree, 52);
-        assert_eq!(lean.runtime_total, 52);
+    if lean_runs {
+        assert_eq!(lean.runtime_agree, 60);
+        assert_eq!(lean.runtime_total, 60);
         assert_eq!(lean.incomplete, 0);
+        assert_eq!(lean.disagree, 0);
+        assert_eq!(lean.error, 0);
     }
 
     let tooling = &report.summaries["tooling"];
@@ -93,8 +105,16 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
 
     // Surface AST + Core-IR mutation kill suite runs cleanly and kills genuine semantic mutants
     let muts = run_core_ir_mutations(&cases, 8);
-    assert!(muts.total >= 100, "expected >= 100 surface+Core-IR mutants, got {}", muts.total);
-    assert!(muts.killed >= 85, "expected >= 85 killed mutants, got {}", muts.killed);
+    assert!(
+        muts.total >= 100,
+        "expected >= 100 surface+Core-IR mutants, got {}",
+        muts.total
+    );
+    assert!(
+        muts.killed >= 85,
+        "expected >= 85 killed mutants, got {}",
+        muts.killed
+    );
 
     // Differential anti-hardcoding mutant probes produce strong coverage and zero disagreements
     let diff = run_differential_mutants(&cases, &report, &legs);

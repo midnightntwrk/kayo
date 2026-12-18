@@ -1,0 +1,11 @@
+# The end the native kore.k must give the control c12976-stationary-fn-at-ruleless-sort.
+module = "C12976-STATIONARY-FN-AT-RULELESS-SORT"
+argument = '''
+The only equation for LblEval has a true premise and no competitor (kk:t12-eq-priority-owise).
+Thus LblEval{}() denotes the single value of LblValue{}().
+The only rewrite is at SortCfg, so it gives no successor at SortVal (kk:t02-step-successors).
+The value of the start is already final (kk:t06-final-configuration).
+'''
+
+[[end]]
+finals = ["LblValue{}()"]

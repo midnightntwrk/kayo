@@ -1,0 +1,1117 @@
+//! Proof modules over the executable Lean rules of a sealed machine.
+
+use super::{lean_ident, lean_type};
+use crate::lang::{
+    LangError, Span,
+    ast::{
+        BinOp, Expr, LawBody, Pat, RuleDecl, TestDecl, TypeExpr, UnOp, VariantKind, WhereClause,
+    },
+    core_eval::{EvalOutcome, Val, eval_program},
+    core_ir::{CoreMachine, CoreProgram},
+    parser::parse_program,
+};
+use std::{collections::BTreeSet, fmt::Write as _};
+
+/// Property to prove or refute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetaKind {
+    /// Ordered dispatch and the unordered union of rules.
+    Determinism,
+    /// Inductive preservation and progress to a final configuration.
+    InvariantProgress,
+    /// Local diamonds and confluence of the unordered union.
+    Confluence,
+    /// Public state and event trace equality up to disclosure.
+    NonInterference,
+}
+
+/// Predicate expressions use Kayo operators and tape names.
+#[derive(Debug, Clone, Default)]
+pub struct MetaConfig {
+    /// Inductive assertion, e.g. `balance + reserve == 10 && reserve >= 0`.
+    /// When omitted, extract a conserved sum from a step law.
+    pub invariant: Option<String>,
+    /// Final configurations. Defaults to dispatch returning no rule.
+    pub final_predicate: Option<String>,
+    /// Tapes visible to the observer, in projection order.
+    pub public_tapes: Vec<String>,
+    /// Complement of the public tapes when omitted.
+    pub secret_tapes: Vec<String>,
+    /// A public Bool tape authorizing disclosure of the secret projection.
+    pub disclosure: Option<String>,
+}
+
+fn error(detail: impl Into<String>) -> LangError {
+    LangError::Backend {
+        backend: "lean",
+        detail: detail.into(),
+    }
+}
+
+struct Rule<'a> {
+    decl: &'a RuleDecl,
+    name: String,
+    reads: BTreeSet<String>,
+    writes: BTreeSet<String>,
+}
+
+fn reads(e: &Expr, vars: &mut BTreeSet<String>, all: &BTreeSet<String>) {
+    match e {
+        Expr::Var(n, _) => {
+            vars.insert(n.clone());
+        }
+        Expr::Let { value, body, .. }
+        | Expr::Binary {
+            lhs: value,
+            rhs: body,
+            ..
+        }
+        | Expr::Tuple(value, body, _) => {
+            reads(value, vars, all);
+            reads(body, vars, all);
+        }
+        Expr::Field { base, .. }
+        | Expr::Unary { expr: base, .. }
+        | Expr::Some(base, _)
+        | Expr::Try(base, _) => reads(base, vars, all),
+        Expr::Call { args, .. }
+        | Expr::QualCall {
+            args: Some(args), ..
+        }
+        | Expr::List(args, _) => {
+            for v in args {
+                reads(v, vars, all);
+            }
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            for v in [cond, then_br, else_br] {
+                reads(v, vars, all);
+            }
+        }
+        Expr::StructLit {
+            name, base, fields, ..
+        } => {
+            // The initial frame is a copy. Only updated fields feed committed projections.
+            if let Some(b) = base
+                && !name.ends_with("__Frame")
+            {
+                reads(b, vars, all);
+            }
+            for (_, v) in fields {
+                reads(v, vars, all);
+            }
+        }
+        Expr::Int(..)
+        | Expr::Bool(..)
+        | Expr::Unit(_)
+        | Expr::Str(..)
+        | Expr::None(_)
+        | Expr::QualCall { args: None, .. } => {}
+        _ => vars.extend(all.iter().cloned()),
+    }
+}
+
+fn rules(m: &CoreMachine, callable: bool) -> Vec<Rule<'_>> {
+    let all = m.tapes.iter().map(|t| t.name.clone()).collect();
+    m.rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.input.is_none() && (callable || !r.has_input_parens))
+        .map(|(i, r)| {
+            let mut vars = BTreeSet::new();
+            let mut writes = BTreeSet::new();
+            for d in &r.diffs {
+                if let Some(e) = &d.after {
+                    writes.insert(d.tape.clone());
+                    reads(e, &mut vars, &all);
+                }
+            }
+            for c in &r.where_clauses {
+                let (WhereClause::Requires(e, _)
+                | WhereClause::Emit(e, _)
+                | WhereClause::Let(_, e, _)) = c;
+                reads(e, &mut vars, &all);
+            }
+            let mut inputs = BTreeSet::new();
+            for t in &m.tapes {
+                if vars.contains(&t.name) {
+                    inputs.insert(t.name.clone());
+                }
+            }
+            let mut bound = BTreeSet::new();
+            for d in &r.diffs {
+                match &d.pat {
+                    Pat::Wild(_) => (),
+                    Pat::Var(v, _) if bound.insert(v) && !vars.contains(v) => (),
+                    _ => {
+                        inputs.insert(d.tape.clone());
+                    }
+                }
+            }
+            if r.state_trans.is_some() {
+                writes.insert(".state".to_owned());
+                inputs.extend(all.iter().cloned());
+            }
+            Rule {
+                decl: r,
+                name: format!("{}_rule_{}_{i}", m.name, lean_ident(&r.name)),
+                reads: inputs,
+                writes,
+            }
+        })
+        .collect()
+}
+
+fn independent(a: &Rule<'_>, b: &Rule<'_>) -> bool {
+    a.writes.is_disjoint(&b.writes)
+        && a.writes.is_disjoint(&b.reads)
+        && b.writes.is_disjoint(&a.reads)
+}
+
+fn predicate(m: &CoreMachine, src: &str) -> Result<(Expr, String), LangError> {
+    let parsed = parse_program(&format!("test predicate {{ {src} }}"))?;
+    let [test] = parsed.tests.as_slice() else {
+        return Err(error("expected one predicate"));
+    };
+    let mut guards = Vec::new();
+    let (term, ty) = predicate_term(m, &test.body, &mut guards)?;
+    if ty != TypeExpr::Bool {
+        return Err(error("expected a boolean predicate"));
+    }
+    guards.push(term);
+    Ok((test.body.clone(), guards.join(" ∧ ")))
+}
+
+fn guard_range(ty: &TypeExpr, term: &str, guards: &mut Vec<String>) -> Result<(), LangError> {
+    let max = match ty {
+        TypeExpr::Int => {
+            guards.push(format!("({} ≤ {term} ∧ {term} ≤ {})", i128::MIN, i128::MAX));
+            return Ok(());
+        }
+        TypeExpr::I64 => {
+            guards.push(format!(
+                "(-9223372036854775808 ≤ {term} ∧ {term} ≤ 9223372036854775807)"
+            ));
+            return Ok(());
+        }
+        TypeExpr::U8 => "255",
+        TypeExpr::U16 => "65535",
+        TypeExpr::U32 => "4294967295",
+        TypeExpr::U64 => "18446744073709551615",
+        TypeExpr::U256 => "(Int.ofNat KAYO_U256_MAX)",
+        _ => return Err(error("expected integer arithmetic")),
+    };
+    guards.push(format!("(0 ≤ {term} ∧ {term} ≤ {max})"));
+    Ok(())
+}
+
+fn predicate_term(
+    machine: &CoreMachine,
+    expr: &Expr,
+    guards: &mut Vec<String>,
+) -> Result<(String, TypeExpr), LangError> {
+    Ok(match expr {
+        Expr::Var(name, _) => {
+            let tape = machine
+                .tapes
+                .iter()
+                .find(|tape| tape.name == *name)
+                .ok_or_else(|| error(format!("unknown tape {name}")))?;
+            let field = format!("c.tapes.{}", lean_ident(name));
+            let term = match tape.ty {
+                TypeExpr::Bool => format!("({field} = true)"),
+                TypeExpr::Int | TypeExpr::I64 => field,
+                TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
+                    format!("(Int.ofNat {field}.toNat)")
+                }
+                TypeExpr::U256 => format!("(Int.ofNat {field}.val)"),
+                _ => return Err(error("expected a scalar tape")),
+            };
+            (term, tape.ty.clone())
+        }
+        Expr::Int(n, _) => (format!("({n} : Int)"), TypeExpr::Int),
+        Expr::Bool(b, _) => (if *b { "True" } else { "False" }.to_owned(), TypeExpr::Bool),
+        Expr::Unary { op, expr, .. } => {
+            let (arg, ty) = predicate_term(machine, expr, guards)?;
+            match op {
+                UnOp::Neg => {
+                    let term = format!("(-{arg})");
+                    guard_range(&ty, &term, guards)?;
+                    (term, ty)
+                }
+                UnOp::Not if ty == TypeExpr::Bool => (format!("(¬{arg})"), ty),
+                UnOp::Not => return Err(error("expected boolean negation")),
+            }
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let (left, left_ty) = predicate_term(machine, lhs, guards)?;
+            let mut rhs_guards = Vec::new();
+            let (right, right_ty) = predicate_term(machine, rhs, &mut rhs_guards)?;
+            let symbol = match op {
+                BinOp::Eq | BinOp::Ne if left_ty == TypeExpr::Bool => "↔",
+                BinOp::Eq => "=",
+                BinOp::Ne => "≠",
+                BinOp::Lt => "<",
+                BinOp::Gt => ">",
+                BinOp::Le => "≤",
+                BinOp::Ge => "≥",
+                BinOp::Add => "+",
+                BinOp::Sub => "-",
+                BinOp::Mul => "*",
+                BinOp::And => "∧",
+                BinOp::Or => "∨",
+                BinOp::Implies => "→",
+                _ => return Err(error("unsupported predicate operator")),
+            };
+            let boolean = matches!(op, BinOp::And | BinOp::Or | BinOp::Implies);
+            if boolean && !rhs_guards.is_empty() {
+                let condition = if *op == BinOp::Or {
+                    format!("¬{left}")
+                } else {
+                    left.clone()
+                };
+                guards.push(format!("({condition} → {})", rhs_guards.join(" ∧ ")));
+            } else {
+                guards.extend(rhs_guards);
+            }
+            let term = format!("({left} {symbol} {right})");
+            if *op == BinOp::Ne && left_ty == TypeExpr::Bool {
+                return Ok((format!("(¬{term})"), TypeExpr::Bool));
+            }
+            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                let ty = if left_ty == TypeExpr::Int {
+                    right_ty
+                } else {
+                    left_ty
+                };
+                guard_range(&ty, &term, guards)?;
+                (term, ty)
+            } else {
+                (term, TypeExpr::Bool)
+            }
+        }
+        _ => return Err(error("expected a scalar predicate over machine tapes")),
+    })
+}
+
+// CoreEval selects candidate counterexamples. Only the generated kernel proof establishes a witness.
+struct Search {
+    core: CoreProgram,
+    seeds: Vec<Seed>,
+    machine: usize,
+}
+
+struct Seed {
+    init: Expr,
+    cfg: String,
+    state: usize,
+}
+
+fn literals(e: &Expr, out: &mut BTreeSet<i128>) {
+    match e {
+        Expr::Int(n, _) => {
+            out.insert(*n);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            literals(lhs, out);
+            literals(rhs, out);
+        }
+        _ => (),
+    }
+}
+
+impl Search {
+    fn new(core: &CoreProgram, m: &CoreMachine, inv: Option<&Expr>) -> Option<Self> {
+        let mut constants = BTreeSet::from([0, 1, 2]);
+        if let Some(e) = inv {
+            literals(e, &mut constants);
+        }
+        for r in &m.rules {
+            for d in &r.diffs {
+                if let Pat::Int(n, _) = d.pat {
+                    constants.insert(n);
+                }
+            }
+            for wc in &r.where_clauses {
+                if let WhereClause::Requires(e, _) = wc {
+                    literals(e, &mut constants);
+                }
+            }
+        }
+        let states = if m.states.is_empty() {
+            vec![(0, "()".to_owned())]
+        } else {
+            m.states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| matches!(s.kind, VariantKind::Unit))
+                .map(|(i, s)| (i, format!(".{}", s.name)))
+                .collect()
+        };
+        let span = Span::default();
+        let mut rows = vec![Vec::new()];
+        for t in &m.tapes {
+            let vals = match t.ty {
+                TypeExpr::Bool => vec![Expr::Bool(false, span), Expr::Bool(true, span)],
+                TypeExpr::Int
+                | TypeExpr::I64
+                | TypeExpr::U8
+                | TypeExpr::U16
+                | TypeExpr::U32
+                | TypeExpr::U64 => constants
+                    .iter()
+                    .flat_map(|&n| [n, n.saturating_add(1), n.saturating_sub(1)])
+                    .filter(|&n| n >= 0 || matches!(t.ty, TypeExpr::Int | TypeExpr::I64))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|n| Expr::Int(n, span))
+                    .collect(),
+                _ => return None,
+            };
+            rows = rows
+                .iter()
+                .flat_map(|row| {
+                    vals.iter().map(move |v| {
+                        let mut row = row.clone();
+                        row.push((t.name.clone(), v.clone()));
+                        row
+                    })
+                })
+                .take(512)
+                .collect();
+        }
+        let mut seeds = vec![];
+        for fields in rows {
+            let values = fields
+                .iter()
+                .map(|(_, v)| match v {
+                    Expr::Int(n, _) => Some(n.to_string()),
+                    Expr::Bool(b, _) => Some(b.to_string()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let init = Expr::MachineInit {
+                machine: m.name.clone(),
+                fields,
+                hook_binds: vec![],
+                span,
+            };
+            let values = values.join(", ");
+            for (state, name) in &states {
+                seeds.push(Seed {
+                    init: init.clone(),
+                    state: *state,
+                    cfg: format!("⟨⟨{values}⟩, {name}⟩"),
+                });
+            }
+        }
+        let mut core = core.clone();
+        let machine = core.machines.iter().position(|item| item.name == m.name)?;
+        for r in &mut core.machines[machine].rules {
+            r.has_input_parens = true;
+        }
+        core.tests = vec![TestDecl {
+            name: "probe".to_owned(),
+            body: Expr::Unit(span),
+            hook_binds: vec![],
+            span,
+        }];
+        Some(Self {
+            core,
+            seeds,
+            machine,
+        })
+    }
+
+    fn evaluate(&mut self, seed: usize, rs: &[&Rule<'_>]) -> EvalOutcome {
+        let span = Span::default();
+        let seed = &self.seeds[seed];
+        let mut body = seed.init.clone();
+        for r in rs {
+            body = Expr::MethodCall {
+                base: Box::new(body),
+                method: r.decl.name.clone(),
+                args: vec![],
+                span,
+            };
+        }
+        self.core.tests[0].body = Expr::Field {
+            base: Box::new(body),
+            field: "last".to_owned(),
+            span,
+        };
+        // CoreEval initializes from the first state. Witnesses quantify over all configurations.
+        if seed.state != 0 {
+            self.core.machines[self.machine].states.swap(0, seed.state);
+        }
+        let result = eval_program(&self.core);
+        if seed.state != 0 {
+            self.core.machines[self.machine].states.swap(0, seed.state);
+        }
+        result
+    }
+
+    fn ordered(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<Val> {
+        for r in rs {
+            match self.evaluate(seed, &[r]) {
+                EvalOutcome::Finished(v) => return Some(v),
+                EvalOutcome::Refused(reason) if reason == "input-rule-not-enabled" => (),
+                EvalOutcome::Refused(_) => return None,
+            }
+        }
+        None
+    }
+
+    fn run(&mut self, seed: usize, rs: &[&Rule<'_>]) -> Option<Val> {
+        if let EvalOutcome::Finished(v) = self.evaluate(seed, rs) {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    fn holds(&mut self, v: &Val, e: &Expr) -> Option<bool> {
+        let Val::Step { tapes, .. } = v else {
+            return None;
+        };
+        let span = Span::default();
+        let mut body = e.clone();
+        for (k, v) in tapes {
+            let expr = match v {
+                Val::Int(_, n) => Expr::Int(*n, span),
+                Val::Bool(b) => Expr::Bool(*b, span),
+                _ => return None,
+            };
+            body = Expr::Let {
+                pat: Pat::Var(k.clone(), span),
+                ty: self.core.machines[self.machine]
+                    .tapes
+                    .iter()
+                    .find(|t| t.name == *k)
+                    .map(|t| Box::new(t.ty.clone())),
+                value: Box::new(expr),
+                body: Box::new(body),
+                span,
+            };
+        }
+        self.core.tests[0].body = body;
+        match eval_program(&self.core) {
+            EvalOutcome::Finished(Val::Bool(b)) => Some(b),
+            EvalOutcome::Refused(code)
+                if matches!(code.as_str(), "int-overflow" | "int-underflow") =>
+            {
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn same_cfg(x: &Val, y: &Val) -> bool {
+    matches!((x, y), (
+        Val::Step { tapes: left, state: first, .. },
+        Val::Step { tapes: right, state: second, .. }
+    ) if left == right && first == second)
+}
+
+fn overlap(search: &mut Search, rs: &[Rule<'_>], conflict: bool) -> Option<(String, usize, usize)> {
+    for (i, a) in rs.iter().enumerate() {
+        for (j, b) in rs.iter().enumerate().skip(i + 1) {
+            if conflict && independent(a, b) {
+                continue;
+            }
+            for k in 0..search.seeds.len() {
+                let (Some(x), Some(y)) = (search.run(k, &[a]), search.run(k, &[b])) else {
+                    continue;
+                };
+                if same_cfg(&x, &y) {
+                    continue;
+                }
+                if conflict {
+                    let xy = search.run(k, &[a, b]);
+                    let yx = search.run(k, &[b, a]);
+                    if xy.as_ref().is_some_and(|v| same_cfg(v, &y))
+                        || yx.as_ref().is_some_and(|v| same_cfg(v, &x))
+                        || matches!((&xy,&yx),(Some(v),Some(w)) if same_cfg(v,w))
+                    {
+                        continue;
+                    }
+                }
+                return Some((search.seeds[k].cfg.clone(), i, j));
+            }
+        }
+    }
+    None
+}
+
+const REDUCE: &str =
+    "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, kayoCheckInt, KayoRes.bind";
+
+fn unordered(out: &mut String, n: &str, rs: &[Rule<'_>]) {
+    for (i, r) in rs.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "def R{i} (h : __KayoHooks) (a b : {n}Cfg) : Prop := ∃ e, {} h a = .ok (b,e)",
+            r.name
+        );
+    }
+    let _ = writeln!(
+        out,
+        "inductive UnorderedStep (h : __KayoHooks) : {n}Cfg → {n}Cfg → Prop where"
+    );
+    for i in 0..rs.len() {
+        let _ = writeln!(out, "  | r{i} {{a b}} : R{i} h a b → UnorderedStep h a b");
+    }
+}
+
+fn unique(out: &mut String, n: &str, rel: &str, proof: &str) {
+    let _ = writeln!(
+        out,
+        r"
+theorem {proof}_terminal_unique (h : __KayoHooks) {{a b c : {n}Cfg}}
+    (ab : Star ({rel} h) a b) (ac : Star ({rel} h) a c)
+    (hb : Terminal ({rel} h) b) (hc : Terminal ({rel} h) c) : b = c :=
+  ({proof} h).terminal_unique ab ac hb hc"
+    );
+}
+
+fn determinism(out: &mut String, n: &str, rs: &[Rule<'_>], search: Option<&mut Search>) {
+    let _ = writeln!(
+        out,
+        "theorem ordered (h : __KayoHooks) : Deterministic ({n}StepRel h) := {n}_deterministic h"
+    );
+    unique(out, n, &format!("{n}StepRel"), "ordered");
+    unordered(out, n, rs);
+    if let Some((seed, i, j)) = search.and_then(|s| overlap(s, rs, false)) {
+        let _ = writeln!(
+            out,
+            r"
+theorem overlap : OverlapWitness (UnorderedStep __KayoHooks.empty) := by
+  refine ⟨{seed}, _, _, .r{i} ⟨_, rfl⟩, .r{j} ⟨_, rfl⟩, ?_⟩
+  intro eq
+  simp at eq"
+        );
+        return;
+    }
+    out.push_str("\ntheorem unordered (h : __KayoHooks) : Deterministic (UnorderedStep h) := by\n  intro a b c left right\n");
+    if rs.is_empty() {
+        out.push_str("  cases left\n");
+    } else {
+        out.push_str("  cases left with\n");
+    }
+    for (i, r) in rs.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "  | r{i} p =>\n    obtain ⟨_, p⟩ := p\n    cases right with"
+        );
+        for (j, s) in rs.iter().enumerate() {
+            let _ = writeln!(out, "    | r{j} q =>\n      obtain ⟨_, q⟩ := q");
+            if i == j {
+                out.push_str("      exact (Prod.mk.inj (KayoRule.ok.inj (p.symm.trans q))).1\n");
+            } else {
+                let _ = writeln!(
+                    out,
+                    r"      simp [{}, {}, {REDUCE}] at p q
+      repeat' first | contradiction | split at p | split at q
+      all_goals grind",
+                    r.name, s.name
+                );
+            }
+        }
+    }
+    unique(out, n, "UnorderedStep", "unordered");
+}
+
+fn confluence(out: &mut String, n: &str, rs: &[Rule<'_>], search: Option<&mut Search>) {
+    unordered(out, n, rs);
+    if let Some((seed, i, j)) = search.and_then(|s| overlap(s, rs, true)) {
+        let _ = writeln!(
+            out,
+            r"
+theorem conflict : ∃ a b c, R{i} __KayoHooks.empty a b ∧ R{j} __KayoHooks.empty a c ∧
+    ¬ ∃ d, (b = d ∨ R{j} __KayoHooks.empty b d) ∧ (c = d ∨ R{i} __KayoHooks.empty c d) := by
+  refine ⟨{seed}, _, _, ⟨_, rfl⟩, ⟨_, rfl⟩, ?_⟩
+  rintro ⟨d, x, y⟩
+  simp [R{i}, R{j}, {}, {}, {REDUCE}] at x y
+  grind
+
+theorem noncommuting : ¬ Commutes (R{i} __KayoHooks.empty) (R{j} __KayoHooks.empty) := by
+  obtain ⟨_, _, _, p, q, noJoin⟩ := conflict
+  exact fun comm => noJoin (comm p q)",
+            rs[i].name, rs[j].name
+        );
+        return;
+    }
+    for (i, r) in rs.iter().enumerate() {
+        for (j, s) in rs.iter().enumerate().skip(i + 1) {
+            let _ = writeln!(
+                out,
+                r"
+theorem commute_{i}_{j} (h : __KayoHooks) : Commutes (R{i} h) (R{j} h) := by
+  rintro a b c ⟨x, p⟩ ⟨y, q⟩
+  simp [{}, {}, {REDUCE}] at p q
+  repeat' first | contradiction | split at p | split at q",
+                r.name, s.name
+            );
+            if independent(r, s) {
+                let mut join = "b".to_owned();
+                for field in &s.writes {
+                    let path = if field == ".state" {
+                        "state".to_owned()
+                    } else {
+                        format!("tapes.{}", lean_ident(field))
+                    };
+                    join = format!("{{ {join} with {path} := c.{path} }}");
+                }
+                let _ = writeln!(
+                    out,
+                    r"  all_goals
+    refine ⟨{join}, .inr ⟨y, ?_⟩, .inr ⟨x, ?_⟩⟩
+    all_goals simp [{}, {}, {REDUCE}] at * <;> grind",
+                    r.name, s.name
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    r"  all_goals
+    first
+    | grind
+    | (suffices ∃ d, {} h b = .ok (d,y) ∧ {} h c = .ok (d,x) by
+         obtain ⟨d,u,v⟩ := this
+         exact ⟨d, .inr ⟨y,u⟩, .inr ⟨x,v⟩⟩
+       simp [{}, {}, {REDUCE}] at *
+       all_goals repeat' (split at * <;> simp_all)
+       all_goals grind)",
+                    s.name, r.name, r.name, s.name
+                );
+            }
+        }
+    }
+    out.push_str("\ntheorem diamond (h : __KayoHooks) : Diamond (UnorderedStep h) := by\n  intro a b c left right\n");
+    if rs.is_empty() {
+        out.push_str("  cases left\n");
+    } else {
+        out.push_str("  cases left with\n");
+    }
+    for i in 0..rs.len() {
+        let _ = writeln!(out, "  | r{i} p =>\n    cases right with");
+        for j in 0..rs.len() {
+            let _ = writeln!(out, "    | r{j} q =>");
+            if i == j {
+                out.push_str("      obtain ⟨_, p⟩ := p\n      obtain ⟨_, q⟩ := q\n      exact ⟨_, .inl (Prod.mk.inj (KayoRule.ok.inj (p.symm.trans q))).1, .inl rfl⟩\n");
+            } else {
+                let (x, y, args) = if i < j {
+                    ("u", "v", "p q")
+                } else {
+                    ("v", "u", "q p")
+                };
+                let _ = writeln!(
+                    out,
+                    "      obtain ⟨d, {x}, {y}⟩ := commute_{}_{} h {args}\n      exact ⟨d, u.imp_right .r{j}, v.imp_right .r{i}⟩",
+                    i.min(j),
+                    i.max(j)
+                );
+            }
+        }
+    }
+    out.push_str("\ntheorem confluent (h : __KayoHooks) : Confluent (UnorderedStep h) := (diamond h).confluent\n");
+    unique(out, n, "UnorderedStep", "confluent");
+}
+
+fn ordered_simp(n: &str, rs: &[Rule<'_>]) -> String {
+    let mut names = format!("{n}_step_fn, kayoDispatch, {REDUCE}");
+    for r in rs {
+        let _ = write!(names, ", {}", r.name);
+    }
+    names
+}
+
+fn sum_terms<'a>(e: &'a Expr, state: &str, terms: &mut Vec<&'a str>) -> bool {
+    match e {
+        Expr::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => sum_terms(lhs, state, terms) && sum_terms(rhs, state, terms),
+        Expr::Field { base, field, .. }
+            if matches!(&**base,Expr::Field{base,field,..}
+            if field=="tapes" && matches!(&**base,Expr::Var(name,_) if name==state)) =>
+        {
+            terms.push(field);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn conserved_sum<'a>(e: &'a Expr, pre: &str, post: &str) -> Option<Vec<&'a str>> {
+    let Expr::Binary { op, lhs, rhs, .. } = e else {
+        return None;
+    };
+    if *op == BinOp::And {
+        return conserved_sum(lhs, pre, post).or_else(|| conserved_sum(rhs, pre, post));
+    }
+    let (mut left, mut right) = (vec![], vec![]);
+    (*op == BinOp::Eq
+        && sum_terms(lhs, pre, &mut left)
+        && sum_terms(rhs, post, &mut right)
+        && left == right)
+        .then_some(left)
+}
+
+fn supply_predicate(core: &CoreProgram, m: &CoreMachine) -> Result<(String, String), LangError> {
+    for law in &core.laws {
+        let LawBody::Steps {
+            machine,
+            s1,
+            s2,
+            body,
+            ..
+        } = &law.body
+        else {
+            continue;
+        };
+        if *machine != m.name {
+            continue;
+        }
+        let Some(terms) = conserved_sum(body, s1, s2) else {
+            continue;
+        };
+        let Some(first) = m.tapes.iter().find(|t| t.name == terms[0]) else {
+            continue;
+        };
+        let widen = match first.ty {
+            TypeExpr::Int => "",
+            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => ".toNat",
+            _ => continue,
+        };
+        if terms
+            .iter()
+            .all(|k| m.tapes.iter().any(|t| t.name == *k && t.ty == first.ty))
+        {
+            let sum = terms
+                .iter()
+                .map(|k| format!("c.tapes.{}{widen}", lean_ident(k)))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            return Ok((lean_type(&first.ty), format!("{sum} = supply{widen}")));
+        }
+    }
+    Err(error(
+        "provide --invariant or a step law equating the same sum of integer tapes before and after a step",
+    ))
+}
+
+fn invariant(
+    out: &mut String,
+    m: &CoreMachine,
+    rs: &[Rule<'_>],
+    cfg: &MetaConfig,
+    core: &CoreProgram,
+) -> Result<(), LangError> {
+    let n = &m.name;
+    let (assertion, parameter) = if let Some(src) = &cfg.invariant {
+        let (expr, inv) = predicate(m, src)?;
+        let _ = writeln!(out, "def I (c : {n}Cfg) : Prop := {inv}");
+        if let Some(mut s) = Search::new(core, m, Some(&expr)) {
+            for k in 0..s.seeds.len() {
+                let Some(a) = s.run(k, &[]) else { continue };
+                if s.holds(&a, &expr) != Some(true) {
+                    continue;
+                }
+                if let Some(b) = s.ordered(k, rs)
+                    && s.holds(&b, &expr) == Some(false)
+                {
+                    let _ = writeln!(
+                        out,
+                        r"
+theorem violation : ∃ a b, {n}StepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
+  refine ⟨{}, _, ⟨_, {n}_step_sound rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
+                        s.seeds[k].cfg
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        ("I", "")
+    } else {
+        let (ty, inv) = supply_predicate(core, m)?;
+        let _ = writeln!(
+            out,
+            "variable (supply : {ty})\ndef I (c : {n}Cfg) : Prop := {inv}"
+        );
+        ("(I supply)", "supply ")
+    };
+    let term = if let Some(src) = &cfg.final_predicate {
+        predicate(m, src)?.1
+    } else {
+        format!("{n}_step_fn h c = .propNone")
+    };
+    let simp = ordered_simp(n, rs);
+    let _ = writeln!(
+        out,
+        r"
+def Final (h : __KayoHooks) (c : {n}Cfg) : Prop := {term}
+
+theorem preserved (h : __KayoHooks) : Preserved ({n}StepRel h) {assertion} := by
+  rintro a b ⟨ev, step⟩ hi
+  have p := {n}_step_complete step
+  simp [I, {simp}] at p hi ⊢
+  repeat' split at p
+  all_goals grind
+
+theorem reachable (h : __KayoHooks) {{a b}} (ab : {n}Star h a b) (ha : {assertion} a) : {assertion} b :=
+  ab.preserved (preserved {parameter}h) ha
+
+theorem progress (h : __KayoHooks) : Progress ({n}StepRel h) {assertion} (Final h) := by
+  intro a hi
+  by_cases hf : Final h a
+  · exact .inl hf
+  right
+  suffices ∃ b ev, {n}_step_fn h a = .ok (b, ev) by
+    obtain ⟨b,ev,p⟩ := this
+    exact ⟨b,ev,{n}_step_sound p⟩
+  simp [I, Final, {simp}] at *
+  repeat' split
+  all_goals (try simp_all) <;> grind
+
+theorem final_of_terminal (h : __KayoHooks) {{a b}} (ha : {assertion} a)
+    (ab : {n}Star h a b) (hb : Terminal ({n}StepRel h) b) : Final h b :=
+  (progress {parameter}h).final_of_terminal (preserved {parameter}h) ha ab hb"
+    );
+    Ok(())
+}
+
+fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
+    let (
+        Val::Step {
+            tapes: x,
+            state: first,
+            ..
+        },
+        Val::Step {
+            tapes: y,
+            state: second,
+            ..
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    first == second
+        && cfg.public_tapes.iter().all(|k| x.get(k) == y.get(k))
+        && (cfg
+            .disclosure
+            .as_ref()
+            .is_none_or(|k| x.get(k) != Some(&Val::Bool(true)))
+            || x == y)
+}
+
+fn leak(s: &mut Search, rs: &[Rule<'_>], cfg: &MetaConfig) -> Option<(String, String)> {
+    let mut seen: Vec<(String, Val, Val)> = vec![];
+    for k in 0..s.seeds.len() {
+        let Some(a) = s.run(k, &[]) else { continue };
+        let Some(x) = s.ordered(k, rs) else {
+            continue;
+        };
+        for (j, b, y) in &seen {
+            if public_equal(&a, b, cfg)
+                && (!public_equal(&x, y, cfg)
+                    || matches!((&x, y), (Val::Step { event: left, .. }, Val::Step { event: right, .. }) if left != right))
+            {
+                return Some((s.seeds[k].cfg.clone(), j.clone()));
+            }
+        }
+        seen.push((s.seeds[k].cfg.clone(), a, x));
+    }
+    None
+}
+
+fn projection(m: &CoreMachine, cfg: &MetaConfig) -> Result<String, LangError> {
+    let mut partition = BTreeSet::new();
+    for k in cfg.public_tapes.iter().chain(&cfg.secret_tapes) {
+        if !m.tapes.iter().any(|t| t.name == *k) || !partition.insert(k) {
+            return Err(error(format!("unknown or repeated tape {k}")));
+        }
+    }
+    if cfg.public_tapes.is_empty()
+        || (!cfg.secret_tapes.is_empty() && partition.len() != m.tapes.len())
+    {
+        return Err(error(
+            "provide public tapes and an optional complete secret complement",
+        ));
+    }
+    let mut obs = "c.state".to_owned();
+    for t in &cfg.public_tapes {
+        let _ = write!(obs, ", c.tapes.{}", lean_ident(t));
+    }
+    if let Some(g) = &cfg.disclosure {
+        if !cfg.public_tapes.contains(g)
+            || !m
+                .tapes
+                .iter()
+                .any(|t| t.name == *g && t.ty == TypeExpr::Bool)
+        {
+            return Err(error("disclosure must name a public Bool tape"));
+        }
+        for t in &m.tapes {
+            if !cfg.public_tapes.contains(&t.name) {
+                let _ = write!(
+                    obs,
+                    ", (if c.tapes.{} then some c.tapes.{} else none)",
+                    lean_ident(g),
+                    lean_ident(&t.name)
+                );
+            }
+        }
+    }
+    Ok(obs)
+}
+
+fn privacy(
+    out: &mut String,
+    m: &CoreMachine,
+    rs: &[Rule<'_>],
+    cfg: &MetaConfig,
+    search: Option<&mut Search>,
+) -> Result<(), LangError> {
+    let n = &m.name;
+    let ev = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
+    let obs = projection(m, cfg)?;
+    let _ = writeln!(
+        out,
+        r"
+def Public (c : {n}Cfg) := ({obs})
+def EqPub (a b : {n}Cfg) := Public a = Public b
+abbrev Logged := {n}Cfg × List {ev}
+def Obs (a : Logged) := (Public a.1, a.2)
+def LoggedStep (h : __KayoHooks) (a b : Logged) : Prop :=
+  ∃ e, {n}Step h a.1 e b.1 ∧ b.2 = a.2 ++ e.toList"
+    );
+    if let Some((a, b)) = search.and_then(|s| leak(s, rs, cfg)) {
+        let _ = writeln!(
+            out,
+            r"
+theorem interference : ∃ a b x y e f, EqPub a b ∧ {n}Step __KayoHooks.empty a e x ∧
+    {n}Step __KayoHooks.empty b f y ∧ Obs (x,e.toList) ≠ Obs (y,f.toList) := by
+  refine ⟨{a}, {b}, _, _, _, _, rfl, {n}_step_sound rfl, {n}_step_sound rfl, ?_⟩
+  simp [Obs, Public]"
+        );
+    } else {
+        let simp = ordered_simp(n, rs);
+        let _ = writeln!(
+            out,
+            r"
+def view (r : KayoRule ({n}Cfg × Option {ev})) := match r with
+  | .ok (c,e) => some (Public c,e)
+  | _ => none
+theorem agree (h : __KayoHooks) (a b : {n}Cfg) (eq : EqPub a b) :
+    view ({n}_step_fn h a) = view ({n}_step_fn h b) := by
+  simp [EqPub, Public, view, {simp}] at *
+  all_goals grind
+theorem forward (h : __KayoHooks) {{a b x e}} (eq : EqPub a b) (p : {n}Step h a e x) :
+    ∃ y, {n}Step h b e y ∧ EqPub x y := by
+  have v := agree h a b eq
+  rw [{n}_step_complete p] at v
+  cases q : {n}_step_fn h b with
+  | ok z =>
+    obtain ⟨y,f⟩ := z
+    rw [q] at v
+    obtain ⟨he, rfl⟩ := Prod.mk.inj (Option.some.inj v)
+    exact ⟨y, {n}_step_sound q, he⟩
+  | _ => rw [q] at v; contradiction
+
+theorem one_step (h : __KayoHooks) {{a b x y e f}} (eq : EqPub a b)
+    (p : {n}Step h a e x) (q : {n}Step h b f y) : EqPub x y ∧ e = f := by
+  have v := agree h a b eq
+  rw [{n}_step_complete p, {n}_step_complete q] at v
+  exact Prod.mk.inj (Option.some.inj v)
+
+theorem liftStar {{σ ω : Type}} {{R : σ → σ → Prop}} {{obs : σ → ω}}
+    (sim : ∀ {{a b x}}, obs a = obs b → R a x → ∃ y, R b y ∧ obs x = obs y)
+    (det : Deterministic R) : NonInterferent R obs (fun a b => obs a = obs b) := by
+  intro a b x y eq p q tx ty
+  induction p generalizing b with
+  | refl =>
+    cases q with
+    | refl => exact eq
+    | step s _ =>
+      obtain ⟨_, r, _⟩ := sim eq.symm s
+      exact False.elim (tx r)
+  | step s _ ih =>
+    obtain ⟨b', t, he⟩ := sim eq s
+    cases q with
+    | refl => exact False.elim (ty t)
+    | step u rest =>
+      cases det t u
+      exact ih he rest tx
+
+theorem secure (h : __KayoHooks) : NonInterferent ({n}StepRel h) Public EqPub := by
+  apply liftStar _ ({n}_deterministic h)
+  rintro a b x eq ⟨e,p⟩
+  obtain ⟨y,q,he⟩ := forward h eq p
+  exact ⟨y,⟨e,q⟩,he⟩
+
+theorem secure_events (h : __KayoHooks) :
+    NonInterferent (LoggedStep h) Obs (fun a b => Obs a = Obs b) := by
+  apply liftStar
+  · rintro a b x eq ⟨e,p,hx⟩
+    obtain ⟨ha,hb⟩ := Prod.mk.inj eq
+    obtain ⟨y,q,he⟩ := forward h ha p
+    exact ⟨(y,b.2 ++ e.toList),⟨e,q,rfl⟩,Prod.ext he (hx.trans (by rw [hb]; rfl))⟩
+  · rintro a b c ⟨e,p,hb⟩ ⟨f,q,hc⟩
+    obtain ⟨he,rfl⟩ := {n}_step_deterministic p q
+    exact Prod.ext he (hb.trans hc.symm)
+"
+        );
+    }
+    Ok(())
+}
+
+/// Generate a Lean proof candidate importing the modular `Spec` package.
+/// Ordered properties use automatic steps. Unordered relations include all nullary rules,
+/// including callable compose steps. Counterexample search probes up to 512 scalar tape
+/// assignments per payload-free state using literals and adjacent values.
+/// Build and audit the module before relying on the result. Search is bounded,
+/// and an unsuccessful proof attempt is a Lean build error.
+///
+/// # Errors
+/// Returns an error for unknown machines, invalid predicates or invalid partitions.
+pub fn emit_meta(
+    core: &CoreProgram,
+    machine: &str,
+    kind: MetaKind,
+    cfg: &MetaConfig,
+) -> Result<String, LangError> {
+    let m = core
+        .machines
+        .iter()
+        .find(|m| m.name == machine)
+        .ok_or_else(|| error(format!("unknown machine {machine}")))?;
+    let callable = matches!(kind, MetaKind::Confluence | MetaKind::Determinism);
+    let rs = rules(m, callable);
+    if rs.is_empty() && kind != MetaKind::Determinism {
+        return Err(error("no applicable rules for this property"));
+    }
+    let mut out = format!(
+        "import KayoPrelude\nimport Spec\nopen KayoSpec\nset_option autoImplicit false\nset_option linter.unusedSimpArgs false\nset_option linter.unusedVariables false\nset_option maxHeartbeats 2000000\nnamespace {machine}Meta{kind:?}\n"
+    );
+    let search = || Search::new(core, m, None);
+    match kind {
+        MetaKind::Determinism => determinism(&mut out, machine, &rs, search().as_mut()),
+        MetaKind::InvariantProgress => invariant(&mut out, m, &rs, cfg, core)?,
+        MetaKind::Confluence => confluence(&mut out, machine, &rs, search().as_mut()),
+        MetaKind::NonInterference => privacy(&mut out, m, &rs, cfg, search().as_mut())?,
+    }
+    let _ = writeln!(out, "end {machine}Meta{kind:?}");
+    Ok(out)
+}

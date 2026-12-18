@@ -215,7 +215,7 @@ pub fn reconcile_case(
     let old_text = entry
         .commit
         .as_deref()
-        .and_then(|rev| git_show_at_rev(rev, abs_path, repo_root));
+        .and_then(|rev| case_at_rev(id, rev, abs_path, repo_root));
     let (added_lines, removed_lines, diff) = if let Some(old) = old_text {
         let old_lbl = format!(
             "{}:{}",
@@ -287,7 +287,7 @@ pub fn approve_from_commit(
     let resolved_rev = git_rev_short(rev, repo_root).unwrap_or_else(|| rev.to_owned());
     let mut seeded = 0usize;
     for (id, abs_path, _) in cases {
-        if let Some(old_src) = git_show_at_rev(&resolved_rev, abs_path, repo_root) {
+        if let Some(old_src) = case_at_rev(id, &resolved_rev, abs_path, repo_root) {
             ledger.cases.insert(
                 id.clone(),
                 ReviewEntry {
@@ -646,4 +646,16 @@ pub fn unified_diff(
         }
     }
     (added, removed, out)
+}
+
+fn case_at_rev(id: &str, rev: &str, path: &Path, root: Option<&Path>) -> Option<String> {
+    let source = git_show_at_rev(rev, path, root)?;
+    let Some(name) = id.strip_prefix("spec::") else {
+        return Some(source);
+    };
+    let program = crate::lang::parser::parse_program(&source).ok()?;
+    let test = program.tests.iter().find(|test| test.name == name)?;
+    source
+        .get(test.span.start..test.span.end)
+        .map(str::to_owned)
 }

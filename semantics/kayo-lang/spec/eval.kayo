@@ -475,7 +475,7 @@ fn eval_bin_arith(op: Str, av: KVal, bv: KVal) -> EvalFlow {
             let w = merge_widths(wa, wb);
             if op2 == "+" { wrap_res_flow(checked_int(w, a + b)) }
             else if op2 == "-" { wrap_res_flow(checked_int(w, a - b)) }
-            else if op2 == "*" { wrap_res_flow(checked_int(w, a * b)) }
+            else if op2 == "*" { wrap_res_flow(checked_mul_int(w, a, b)) }
             else if op2 == "/" { wrap_res_flow(total_div(w, a, b)) }
             else if op2 == "%" { wrap_res_flow(total_rem(w, a, b)) }
             else if op2 == "<<" { EvalFlow::Ok(KVal::Int(w, mask_width(w, a << b))) }
@@ -493,12 +493,25 @@ fn eval_bin_arith(op: Str, av: KVal, bv: KVal) -> EvalFlow {
     }
 }
 
+// `U256` operators are checked by default (`int-overflow` / `int-underflow`); `/` and `%` are total
+// (`a / 0 == 0`, `a % 0 == a`); shifts by 256 or more give 0.
 fn eval_u256_binop(op: Str, a: U256, b: U256) -> EvalFlow {
-    if op == "+" { EvalFlow::Ok(KVal::U256Val(U256::wrapping_add(a, b))) }
-    else if op == "-" { EvalFlow::Ok(KVal::U256Val(U256::wrapping_sub(a, b))) }
-    else if op == "*" { EvalFlow::Ok(KVal::U256Val(U256::wrapping_mul(a, b))) }
-    else if op == "<<" { EvalFlow::Ok(KVal::U256Val(a << U256::to_u64(b))) }
-    else if op == ">>" { EvalFlow::Ok(KVal::U256Val(a >> U256::to_u64(b))) }
+    if op == "+" { match U256::checked_add(a, b) {
+        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+        Option::None => EvalFlow::Refused("int-overflow"),
+    } }
+    else if op == "-" { match U256::checked_sub(a, b) {
+        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+        Option::None => EvalFlow::Refused("int-underflow"),
+    } }
+    else if op == "*" { match U256::checked_mul(a, b) {
+        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+        Option::None => EvalFlow::Refused("int-overflow"),
+    } }
+    else if op == "/" { EvalFlow::Ok(KVal::U256Val(a / b)) }
+    else if op == "%" { EvalFlow::Ok(KVal::U256Val(a % b)) }
+    else if op == "<<" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << U256::to_u64(b) })) }
+    else if op == ">>" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a >> U256::to_u64(b) })) }
     else if op == "&" { EvalFlow::Ok(KVal::U256Val(a & b)) }
     else if op == "^" { EvalFlow::Ok(KVal::U256Val(a ^ b)) }
     else if op == "|" { EvalFlow::Ok(KVal::U256Val(a | b)) }
@@ -507,6 +520,13 @@ fn eval_u256_binop(op: Str, a: U256, b: U256) -> EvalFlow {
     else if op == ">" { EvalFlow::Ok(KVal::Bool(a > b)) }
     else if op == ">=" { EvalFlow::Ok(KVal::Bool(a >= b)) }
     else { EvalFlow::Refused("type-mismatch-binop") }
+}
+
+fn u256_opt_val(o: Option<U256>) -> KVal {
+    match o {
+        Option::Some(u) => KVal::SomeVal(KVal::U256Val(u)),
+        Option::None => KVal::NoneVal,
+    }
 }
 
 fn wrap_res_flow(r: Result<KVal, Str>) -> EvalFlow {
@@ -532,7 +552,7 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                 Option::None => Option::None,
             },
             ("to_int", [v]) => match val_to_u256(v) {
-                Option::Some(u) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::Int, U256::to_int(u)))),
+                Option::Some(u) => Option::Some(EvalFlow::Ok(u256_to_int_val(u))),
                 Option::None => Option::None,
             },
             ("to_str", [v]) => match val_to_u256(v) {
@@ -557,6 +577,30 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
             },
             ("wrapping_mul", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
                 (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::wrapping_mul(x, y)))),
+                _ => Option::None,
+            },
+            ("checked_add", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_add(x, y)))),
+                _ => Option::None,
+            },
+            ("checked_sub", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_sub(x, y)))),
+                _ => Option::None,
+            },
+            ("checked_mul", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_mul(x, y)))),
+                _ => Option::None,
+            },
+            ("saturating_add", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::saturating_add(x, y)))),
+                _ => Option::None,
+            },
+            ("saturating_sub", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::saturating_sub(x, y)))),
+                _ => Option::None,
+            },
+            ("saturating_mul", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::saturating_mul(x, y)))),
                 _ => Option::None,
             },
             _ => Option::None,
@@ -606,7 +650,7 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                 _ => Option::None,
             },
             ("wrapping_mul", [a, b]) => match (val_to_int(a), val_to_int(b)) {
-                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::Int(w, mask_width(w, x * y)))),
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::Int(w, wrapping_mul_int(w, x, y)))),
                 _ => Option::None,
             },
             ("saturating_add", [a, b]) => match (val_to_int(a), val_to_int(b)) {
@@ -615,6 +659,10 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
             },
             ("saturating_sub", [a, b]) => match (val_to_int(a), val_to_int(b)) {
                 (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(saturating_int(w, x - y))),
+                _ => Option::None,
+            },
+            ("saturating_mul", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(saturating_mul_int(w, x, y))),
                 _ => Option::None,
             },
             ("checked_add", [a, b]) => match (val_to_int(a), val_to_int(b)) {
@@ -626,6 +674,13 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
             },
             ("checked_sub", [a, b]) => match (val_to_int(a), val_to_int(b)) {
                 (Option::Some(x), Option::Some(y)) => match checked_int(w, x - y) {
+                    Result::Ok(v) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
+                    Result::Err(_) => Option::Some(EvalFlow::Ok(KVal::NoneVal)),
+                },
+                _ => Option::None,
+            },
+            ("checked_mul", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => match checked_mul_int(w, x, y) {
                     Result::Ok(v) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
                     Result::Err(_) => Option::Some(EvalFlow::Ok(KVal::NoneVal)),
                 },
@@ -755,6 +810,11 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         ("Set", "contains", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(s, normalize_map_key(v))))),
         ("List", "len", [KVal::List(xs)]) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U64, U64::to_int(List::len(xs))))),
         ("List", "push", [KVal::List(xs), v]) => Option::Some(EvalFlow::Ok(KVal::List(List::push(xs, v)))),
+        ("List", "first", [KVal::List(xs)]) | ("List", "head", [KVal::List(xs)]) | ("List", "last", [KVal::List(xs)]) =>
+            Option::Some(EvalFlow::Ok(match List::get(if op == "last" { List::reverse(xs) } else { xs }, 0) {
+                Option::Some(v) => KVal::SomeVal(v),
+                Option::None => KVal::NoneVal,
+            })),
         ("List", "get", [KVal::List(xs), idx_v]) => match val_to_int(idx_v) {
             Option::Some(i) => Option::Some(EvalFlow::Ok(if i < 0 { KVal::NoneVal } else {
                 match List::get(xs, Int::to_u64(i)) { Option::Some(v) => KVal::SomeVal(v), Option::None => KVal::NoneVal }
@@ -1109,13 +1169,16 @@ fn eval_match_arms(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, env: Map<Str,
                 },
                 _ => EvalFlow::Refused("temporal-match-non-list"),
             },
-            Option::None => match match_pat(pat, scr, env) {
-                Option::Some(env1) => match wh {
-                    Option::None => eval_expr(rhs, w, env1),
-                    Option::Some(wb) => match eval_where_guard(wb, w, env1) {
-                        Option::Some(env2) => eval_expr(rhs, w, env2),
-                        Option::None => eval_match_arms(rest, scr, w, env),
-                    },
+            Option::None => match match_pat(pat, scr, Map::empty()) {
+                Option::Some(bound) => {
+                    let env1 = merge_str_maps(env, bound);
+                    match wh {
+                        Option::None => eval_expr(rhs, w, env1),
+                        Option::Some(wb) => match eval_where_guard(wb, w, env1) {
+                            Option::Some(env2) => eval_expr(rhs, w, env2),
+                            Option::None => eval_match_arms(rest, scr, w, env),
+                        },
+                    }
                 },
                 Option::None => eval_match_arms(rest, scr, w, env),
             },
@@ -1143,6 +1206,8 @@ fn eval_forall_list(xs: List<KVal>, var_n: Str, body: KExpr, is_forall: Bool, w:
 
 fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
     match (v, fname) {
+        (KVal::Tuple(a, _), "0") => EvalFlow::Ok(a),
+        (KVal::Tuple(_, b), "1") => EvalFlow::Ok(b),
         (KVal::List(steps), "last") => {
             let n = List::len(steps);
             if n == 0 { EvalFlow::Refused("missing-field") } else { EvalFlow::Ok(List::get_or(steps, n - 1, KVal::Unit)) }
@@ -1260,6 +1325,7 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             },
             other => other,
         },
+        KExpr::Index(a, i) => eval_expr(KExpr::Field(a, Int::to_str(i)), w, env),
         KExpr::Field(a, fname) => match eval_expr(a, w, env) {
             EvalFlow::Ok(v) => eval_field_access(v, fname),
             other => other,
@@ -1528,6 +1594,7 @@ fn eval_rule_where(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal) 
             KStmt::Requires(e) => match eval_expr(e, rw, env) {
                 EvalFlow::Ok(KVal::Bool(true)) => eval_rule_where(rest, w, env, emitted),
                 EvalFlow::Ok(KVal::Bool(false)) | EvalFlow::PropNone => WhereOutcome::Rollback,
+                EvalFlow::Ok(_) => WhereOutcome::Refused("requires-non-bool"),
                 EvalFlow::PropErr(_) => WhereOutcome::Refused("result-try-in-rule"),
                 EvalFlow::Refused(c) => WhereOutcome::Refused(c),
             },
@@ -2368,7 +2435,7 @@ fn eval_hook_binds_list(bs: List<KHookBind>, w: EvalWorld, acc: List<HookEntry>)
     }
 }
 
-fn eval_program_ast(prog: KProgram) -> Result<KVal, Str> {
+pub fn eval_program_ast(prog: KProgram) -> Result<KVal, Str> {
     match prog {
         KProgram::Program(items, tests) => {
             let w0 = build_eval_world(items, empty_eval_world())?;

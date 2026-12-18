@@ -10,10 +10,16 @@ mod soac;
 mod synth;
 mod typestate;
 
-pub use linearity::{check_fn_linearity, compute_struct_linearities, type_linearity};
+pub(crate) use linearity::{
+    check_body_linearity, check_fn_linearity, check_machine_linearity, collect_pat_binders,
+    data_linearities,
+};
+pub use linearity::{compute_struct_linearities, type_linearity};
 pub use rewrite::rewrite_test_compose_inits;
+pub(crate) use rewrite::rewrite_with_decls;
 pub use soac::desugar_expr;
 pub use synth::seal_compose;
+pub(crate) use synth::state_pat_to_pat;
 
 use crate::lang::ast::{
     ComposeStepDecl, ComposeStmt, EnumDecl, Expr, FnDecl, Linearity, Pat, RuleDecl, StructDecl,
@@ -38,12 +44,14 @@ pub struct SealedCompose {
     pub steps: Vec<ComposeStepDecl>,
     /// Optional finite `run { ... }` lifecycle body.
     pub run_body: Option<Vec<ComposeStmt>>,
+    event_dispatch: BTreeMap<String, (String, String)>,
 }
 
 /// Classification of a tape inside `compose { tapes { ... } }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TapeKind {
     Plain(TypeExpr),
+    Event(TypeExpr),
     SubMachine(String),
     MapSubMachine(TypeExpr, String),
     PoolSubMachine(String),
@@ -65,10 +73,7 @@ pub struct ComposeContext<'a> {
     pub tape_groups: &'a BTreeMap<String, Vec<CoreTape>>,
     /// Struct linearity map (`StructName -> Linearity`).
     pub struct_linearity: &'a BTreeMap<String, Linearity>,
-    /// Declared struct fields (`StructName -> (FieldName -> TypeExpr)`).
-    pub struct_fields: &'a BTreeMap<String, BTreeMap<String, TypeExpr>>,
-    /// Function return types (for linearity inference).
-    pub fn_ret_types: &'a BTreeMap<String, TypeExpr>,
+    pub(crate) decls: &'a crate::lang::usefulness::PatternDecls<'a>,
     /// Machines whose `M__Inst` / `M__State` / helper functions have been synthesized.
     pub synthesized_machines: &'a mut BTreeSet<String>,
     /// Machines whose `Pool__M` struct + helpers have been synthesized.

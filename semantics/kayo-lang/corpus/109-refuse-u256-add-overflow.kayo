@@ -1,0 +1,4 @@
+// 109 (Refusal): checked-by-default `U256` `+` refuses `int-overflow` instead of wrapping.
+const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+fn bump(x: U256) -> U256 { x + 1 }
+test refuse_u256_add_overflow { bump(U256_MAX) }

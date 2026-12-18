@@ -24,7 +24,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::LangError;
-use crate::lang::compare::CompareLeg;
+use crate::lang::compare::{CompareLeg, LegVerdict, NotRunReason};
 use crate::lang::flow::{
     find_sibling_mutations_toml, is_kayo_flow_manifest, resolve_hillclimb_manifest,
 };
@@ -180,10 +180,24 @@ pub struct ObligationSpec {
     pub rules: Vec<String>,
 }
 
+/// Which selection takes precedence over the flow manifest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LegsSource {
+    /// Use project defaults.
+    #[default]
+    Default,
+    /// Use the explicit CLI selection.
+    Cli,
+    /// Only compare corpus cases on the reference.
+    Fast,
+}
+
 /// Execution options for [`run_audit`].
 #[derive(Debug, Clone)]
 pub struct AuditOptions {
-    /// Backend legs to evaluate (for `.kayo` corpora; external drivers use their manifest legs).
+    /// Origin of the leg selection.
+    pub legs_source: LegsSource,
+    /// Backend legs to evaluate.
     pub legs: Vec<CompareLeg>,
     /// Run surface AST + Core-IR semantic mutations and differential anti-hardcoding probes.
     pub run_mutations: bool,
@@ -200,13 +214,11 @@ pub struct AuditOptions {
 impl Default for AuditOptions {
     fn default() -> Self {
         Self {
-            legs: vec![
-                CompareLeg::CoreEval,
-                CompareLeg::Native,
-                CompareLeg::Symbolic,
-                CompareLeg::Lean,
-                CompareLeg::Tooling,
-            ],
+            legs_source: LegsSource::Default,
+            legs: CompareLeg::CANONICAL
+                .into_iter()
+                .chain([CompareLeg::Tooling])
+                .collect(),
             run_mutations: true,
             mutation_cap: 8,
             run_prove: true,
@@ -337,10 +349,107 @@ pub fn format_floor_pct(tenths: u16) -> String {
     }
 }
 
+/// Execution status independent of the determination.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LegRunStatus {
+    /// Execution was attempted.
+    #[default]
+    Ran,
+    /// Execution was skipped.
+    NotRun(NotRunReason),
+}
+
+/// One canonical subject in the corpus scorecard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegHeader {
+    /// Stable leg identifier.
+    pub name: String,
+    /// Execution status.
+    pub run_status: LegRunStatus,
+    /// Matching determinations.
+    pub holds: usize,
+    /// Cases in the comparison domain.
+    pub domain: usize,
+    /// Display reason when skipped.
+    pub not_run_reason: Option<String>,
+}
+
+/// Independent determination for a single leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LegCellStatus {
+    /// Matching result.
+    Agree,
+    /// Matching parse or checker refusal.
+    StaticRefusalAgree,
+    /// Unexpected result.
+    Disagree,
+    /// Execution failed.
+    Error,
+    /// Execution stopped before a result.
+    Incomplete,
+    /// Outside the leg's domain.
+    NotApplicable,
+    /// Skipped before execution.
+    NotRun,
+}
+
+/// Projected output and evidence for one determination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegCell {
+    /// Determination.
+    pub status: LegCellStatus,
+    /// Observed projected value, when available.
+    pub output: Option<String>,
+    /// Failure or skip explanation.
+    pub detail: Option<String>,
+}
+
+impl LegCell {
+    /// Preserve individual verdicts even when another leg fails the case.
+    #[must_use]
+    pub fn from_verdict(verdict: &LegVerdict, output: Option<String>) -> Self {
+        use LegCellStatus as Status;
+        let (status, detail) = match verdict {
+            LegVerdict::Agree => (Status::Agree, None),
+            LegVerdict::StaticRefusalAgree => (Status::StaticRefusalAgree, None),
+            LegVerdict::NotApplicable => (Status::NotApplicable, None),
+            LegVerdict::NotRun { reason } => (Status::NotRun, Some(reason.to_string())),
+            LegVerdict::Incomplete { reason } => (Status::Incomplete, Some(reason.clone())),
+            LegVerdict::Error { message } => (Status::Error, Some(message.clone())),
+            LegVerdict::Disagree { expected, actual } => (
+                Status::Disagree,
+                Some(format!("expected {expected:?}, got {actual:?}")),
+            ),
+        };
+        let output = match status {
+            Status::Agree | Status::StaticRefusalAgree | Status::Disagree => output,
+            _ => None,
+        };
+        Self {
+            status,
+            output,
+            detail,
+        }
+    }
+
+    fn failed(&self) -> bool {
+        matches!(
+            self.status,
+            LegCellStatus::Disagree | LegCellStatus::Error | LegCellStatus::Incomplete
+        )
+    }
+}
+
 /// Structured per-subject check row (canonical `terminology.toml` terms: `subject`, `projection`,
 /// `domain`, and `determination` = `Holds` / `DoesNotHold` / `Inconclusive`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SubjectRow {
+    /// Backend identifier, absent for the oracle.
+    pub leg: Option<String>,
+    /// Whether the subject ran on the corpus.
+    pub run_status: LegRunStatus,
     /// Subject name (`core-eval`, `native`, `symbolic`, `lean`, `tooling`, `wasmtime`, …).
     pub name: String,
     /// Subject kind (`specification` or `implementation`).
@@ -361,7 +470,7 @@ pub struct SubjectRow {
     pub waived: usize,
     /// Cases whose determination is `Inconclusive`.
     pub inconclusive: usize,
-    /// Cases outside this subject's projection `domain` (not run; not a failure).
+    /// Cases outside this subject's projection `domain`.
     pub outside_domain: usize,
     /// Structured inconclusive blocker reasons -> count.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -500,9 +609,38 @@ pub struct ProofLeanRow {
     pub zero_sorry: bool,
 }
 
+/// Recorded evidence from a sibling Lean proof package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanProofPackageAudit {
+    /// Package directory.
+    pub path: String,
+    /// Handwritten theorems in the latest measurement.
+    pub theorems: Option<usize>,
+    /// Frozen theorem roots.
+    pub frozen_theorems: Option<usize>,
+    /// Last recorded freeze check.
+    pub freeze_check_passed: Option<bool>,
+    /// Last recorded axiom audit.
+    pub audit_passed: Option<bool>,
+    /// Reported axiom dependencies.
+    pub axioms: Vec<String>,
+    /// Last measured warm build duration.
+    pub warm_ms: Option<u64>,
+}
+
 /// Complete formal proof obligations breakdown across Z3, Lean 4, and Grammar Unambiguity.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofAuditSummary {
+    /// Required Lean version.
+    pub lean_pinned: String,
+    /// Installed Lean version.
+    pub lean_detected: Option<String>,
+    /// Lean selection and availability for the corpus.
+    pub lean_status: LegRunStatus,
+    /// Unresolved SMT obligations.
+    pub lean_pending_laws: Vec<String>,
+    /// Package measurements, independent of live checks.
+    pub lean_proof_package: Option<LeanProofPackageAudit>,
     /// Whether live `z3` binary was available.
     pub z3_available: bool,
     /// Total explicit `law` obligations checked.
@@ -589,7 +727,7 @@ pub struct CaseAuditEntry {
     /// Canonical verified result or refusal string.
     pub outcome_summary: String,
     /// Per-comparator verdicts (`comparator_name -> verdict`).
-    pub legs: BTreeMap<String, String>,
+    pub legs: BTreeMap<String, LegCell>,
     /// Whether every applicable comparator agreed with zero failures/incomplete.
     pub parity_ok: bool,
     /// Mutants killed specifically by this case.
@@ -607,6 +745,8 @@ pub struct CaseAuditEntry {
 /// Complete zero-lies audit report for any Kayo `FLOW.toml` or `.kayo` specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditReport {
+    /// Corpus execution summary in canonical order.
+    pub canonical_legs: Vec<LegHeader>,
     /// Display title (from `[audit]` in `FLOW.toml` or target path).
     pub title: String,
     /// Target flow manifest or specification path.

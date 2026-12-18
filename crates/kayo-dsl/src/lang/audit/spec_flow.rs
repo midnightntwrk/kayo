@@ -5,28 +5,29 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::finalize::finalize_audit_report;
-use super::proofs::{run_corpus_proofs, run_single_core_proof};
+use super::proofs::{collect_core_proofs, proof_package, run_single_core_proof};
 use super::review::{ReviewLedger, reconcile_case};
 use super::{
     AuditOptions, AuditReport, CaseAuditEntry, CuratedMutationRow, CuratedMutationSummary,
-    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, ObligationRow, ObligationSpec,
-    ProofAuditSummary, PropertyRelation, RuleCoverageRow, SpecCoverageReport, SubjectRow,
-    format_projection_label,
+    FlowAuditMetadata, FlowPropertyResult, FlowPropertySpec, LegCell, LegCellStatus, LegRunStatus,
+    LegsSource, ObligationRow, ObligationSpec, ProofAuditSummary, PropertyRelation,
+    RuleCoverageRow, SpecCoverageReport, SubjectRow, format_projection_label,
 };
 use crate::lang::LangError;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, CompareReport, LegVerdict, RefusalPhase, compare_cases,
-    load_kayo_cases,
+    CanonicalOutcome, CompareLeg, LegVerdict, NotRunReason, RefusalPhase, compare_core_all_tests,
+    compare_tests_with_timeout, evaluate_core_leg, judge_leg, lang_error_to_outcome,
+    load_kayo_cases, unavailable_reason,
 };
 use crate::lang::core_eval::eval_program_with_coverage;
 use crate::lang::flow::{
-    KayoFlowCaseReport, collect_flow_spec_coverage, find_sibling_mutations_toml,
-    load_mutations_toml, resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
-    run_spec_ast_mutations_against_flow,
+    KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage,
+    find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
+    run_kayo_flow, run_kayo_flow_mutations, run_spec_ast_mutations_against_flow,
 };
-use crate::lang::hillclimb::{MutationKillReport, run_core_ir_mutations};
-use crate::lang::parser::parse_program;
+use crate::lang::hillclimb::{MutationKillReport, mutate_program};
+use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
 
 #[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "runs all corpus audit passes in one clean pipeline")]
@@ -40,43 +41,25 @@ pub(super) fn run_kayo_corpus_audit(
     git_head: Option<String>,
     opts: &AuditOptions,
 ) -> Result<AuditReport, LangError> {
-    let raw_cases = load_kayo_cases(target)?;
-    let compare = compare_cases(&raw_cases, &opts.legs);
-
-    let mutations = if opts.run_mutations {
-        run_core_ir_mutations(&raw_cases, opts.mutation_cap)
+    let entry = if target.join("kayo.toml").is_file() {
+        KayoManifest::load(target)?.entry_path()
     } else {
-        MutationKillReport::default()
+        target.to_path_buf()
     };
-
-    let proofs = if opts.run_prove {
-        run_corpus_proofs(&raw_cases, &compare, flow_meta.audit.grammar_class)
-    } else {
-        ProofAuditSummary {
-            z3_available: z3_available(),
-            ..ProofAuditSummary::default()
-        }
+    let raw_cases = load_kayo_cases(&entry)?;
+    let mut no_tests = !raw_cases.is_empty();
+    let mut mutations = MutationKillReport::default();
+    let mut proofs = ProofAuditSummary {
+        z3_available: z3_available(),
+        ..ProofAuditSummary::default()
     };
+    let mut legs = opts.legs.clone();
+    if !legs.contains(&CompareLeg::CoreEval) {
+        legs.push(CompareLeg::CoreEval);
+    }
 
-    // Index per-case mutation kills & survivors
-    let mut killed_by_case: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for tag in &mutations.killed_tags {
-        if let Some((cid, rest)) = tag.split_once("::") {
-            killed_by_case
-                .entry(cid.to_owned())
-                .or_default()
-                .push(rest.to_owned());
-        }
-    }
-    let mut survived_by_case: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for tag in &mutations.survived {
-        if let Some((cid, rest)) = tag.split_once("::") {
-            survived_by_case
-                .entry(cid.to_owned())
-                .or_default()
-                .push(rest.to_owned());
-        }
-    }
+    proofs.lean_proof_package = proof_package(target, None);
+    let disabled = disabled_reason(opts.legs_source, false);
 
     // Dynamic rule/step execution coverage + observed refusal codes
     let mut rule_rows = Vec::new();
@@ -85,86 +68,184 @@ pub(super) fn run_kayo_corpus_audit(
     let mut fired_rule_names: BTreeSet<String> = BTreeSet::new();
 
     let mut case_entries = Vec::with_capacity(raw_cases.len());
-    for ((id, abs_path, src), cmp_case) in raw_cases.iter().zip(compare.cases.iter()) {
-        if let CanonicalOutcome::Refused { code, phase } = &cmp_case.reference {
-            match phase {
-                RefusalPhase::Static => static_refusals
-                    .entry(code.clone())
-                    .or_default()
-                    .push(id.clone()),
-                RefusalPhase::Runtime => runtime_refusals
-                    .entry(code.clone())
-                    .or_default()
-                    .push(id.clone()),
+    for (id, abs_path, src) in &raw_cases {
+        let loaded = crate::lang::load_program_with_imports(abs_path);
+        let killed_start = mutations.killed_tags.len();
+        let survived_start = mutations.survived.len();
+        let checked = loaded.and_then(|prog| {
+            let core = check_and_elaborate(&prog)?;
+            if opts.run_mutations && !core.tests.is_empty() {
+                mutate_program(id, &prog, &core, opts.mutation_cap, &mut mutations);
             }
-        }
-
-        // Measure dynamic rule/step hits for elaborating positive cases
-        let mut case_rule_hits = BTreeMap::new();
-        if !matches!(
-            cmp_case.reference,
-            CanonicalOutcome::Refused {
-                phase: RefusalPhase::Static,
-                ..
+            Ok(core)
+        });
+        let (mut program, outcomes) = match checked {
+            Ok(core) => {
+                no_tests &= core.tests.is_empty();
+                let outcomes = if core.tests.is_empty() {
+                    Vec::new()
+                } else if core.tests.len() > 1 {
+                    compare_core_all_tests(&core, &legs)
+                } else {
+                    vec![(
+                        id.clone(),
+                        legs.iter()
+                            .map(|&leg| (leg, evaluate_core_leg(leg, &core)))
+                            .collect(),
+                    )]
+                };
+                if opts.run_prove {
+                    let lean_ok = !outcomes.is_empty()
+                        && outcomes.iter().all(|(_, row)| {
+                            row.get(&CompareLeg::Lean).is_some_and(|v| {
+                                matches!(
+                                    judge_leg(CompareLeg::Lean, &row[&CompareLeg::CoreEval], v),
+                                    LegVerdict::Agree
+                                )
+                            })
+                        });
+                    collect_core_proofs(
+                        id,
+                        &core,
+                        lean_ok,
+                        flow_meta.audit.grammar_class,
+                        &mut proofs,
+                    );
+                }
+                (Some(core), outcomes)
             }
-        ) && let Ok(prog) = parse_program(src)
-            && let Ok(core) = check_and_elaborate(&prog)
-        {
-            let (_, hits) = eval_program_with_coverage(&core, &BTreeMap::new());
-            for m in &core.machines {
-                for r in &m.rules {
-                    // Skip internal synthesized helpers (contain `__`)
-                    if m.name.contains("__") || r.name.contains("__") {
-                        continue;
+            Err(e) => {
+                let refusal = lang_error_to_outcome(e);
+                if entry.extension().is_none_or(|ext| ext != "toml") {
+                    if let CanonicalOutcome::Refused { code, .. } = refusal {
+                        static_refusals.entry(code).or_default().push(id.clone());
                     }
-                    let fq = format!("{}::{}", m.name, r.name);
-                    let count = hits.get(&fq).copied().unwrap_or(0);
-                    if count > 0 {
-                        fired_rule_names.insert(fq.clone());
-                    }
-                    rule_rows.push(RuleCoverageRow {
-                        scope: id.clone(),
-                        rule: fq,
-                        hits: count,
-                    });
+                    continue;
+                }
+                no_tests = false;
+                let row = legs
+                    .iter()
+                    .map(|&leg| {
+                        let value = unavailable_reason(leg).map_or_else(
+                            || refusal.clone(),
+                            |reason| CanonicalOutcome::NotRun { reason },
+                        );
+                        (leg, value)
+                    })
+                    .collect();
+                (None, vec![(id.clone(), row)])
+            }
+        };
+        let prefix = format!("{id}::");
+        let tags = |entries: &[String]| {
+            entries
+                .iter()
+                .filter_map(|tag| tag.strip_prefix(&prefix).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let mut killed = tags(&mutations.killed_tags[killed_start..]);
+        let mut survived = tags(&mutations.survived[survived_start..]);
+        for (index, (name, row)) in outcomes.into_iter().enumerate() {
+            let case_id = if name == *id {
+                id.clone()
+            } else {
+                format!("{id}::{name}")
+            };
+            let id = &case_id;
+            let reference = &row[&CompareLeg::CoreEval];
+            let verdicts = opts
+                .legs
+                .iter()
+                .map(|&leg| {
+                    (
+                        leg.as_str().to_owned(),
+                        judge_leg(leg, reference, &row[&leg]),
+                    )
+                })
+                .collect();
+            if let CanonicalOutcome::Refused { code, phase } = reference {
+                match phase {
+                    RefusalPhase::Static => static_refusals
+                        .entry(code.clone())
+                        .or_default()
+                        .push(id.clone()),
+                    RefusalPhase::Runtime => runtime_refusals
+                        .entry(code.clone())
+                        .or_default()
+                        .push(id.clone()),
                 }
             }
-            case_rule_hits = hits;
-        }
 
-        let rev_info = reconcile_case(id, abs_path, src, ledger, repo_root);
-        let (group_key, group_label) = classify_case_group(id, abs_path, flow_meta);
-        let desc = extract_first_comment(src);
-        let (outcome_kind, outcome_summary) = describe_canonical_outcome(&cmp_case.reference);
-        let mut leg_map = BTreeMap::new();
-        let mut parity_ok = true;
-        for (lname, verdict) in &cmp_case.legs {
-            let (lbl, ok) = describe_leg_verdict(verdict);
-            leg_map.insert(lname.clone(), lbl);
-            if !ok {
-                parity_ok = false;
+            // Measure dynamic rule/step hits for elaborating positive cases
+            let mut case_rule_hits = BTreeMap::new();
+            if let Some(core) = &mut program {
+                if index > 0 {
+                    core.tests.swap(0, index);
+                }
+                let (_, hits) = eval_program_with_coverage(core, &BTreeMap::new());
+                for m in &core.machines {
+                    for r in &m.rules {
+                        // Skip internal synthesized helpers (contain `__`)
+                        if m.name.contains("__") || r.name.contains("__") {
+                            continue;
+                        }
+                        let fq = format!("{}::{}", m.name, r.name);
+                        let count = hits.get(&fq).copied().unwrap_or(0);
+                        if count > 0 {
+                            fired_rule_names.insert(fq.clone());
+                        }
+                        rule_rows.push(RuleCoverageRow {
+                            scope: id.clone(),
+                            rule: fq,
+                            hits: count,
+                        });
+                    }
+                }
+                case_rule_hits = hits;
             }
+
+            let rev_info = reconcile_case(id, abs_path, src, ledger, repo_root);
+            let (group_key, group_label) = classify_case_group(id, abs_path, flow_meta);
+            let desc = extract_first_comment(src);
+            let (outcome_kind, outcome_summary) = describe_canonical_outcome(reference);
+            let leg_map = leg_cells(&verdicts, &opts.legs, &disabled, |name, verdict| {
+                if name == "tooling" {
+                    return None;
+                }
+                Some(match verdict {
+                    LegVerdict::Disagree { actual, .. } => describe_canonical_outcome(actual).1,
+                    _ => outcome_summary.clone(),
+                })
+            });
+            let parity_ok = !leg_map.values().any(LegCell::failed);
+            case_entries.push(CaseAuditEntry {
+                id: id.clone(),
+                path: rel_display(abs_path, repo_root),
+                group_key,
+                group_label,
+                description: desc,
+                outcome_kind,
+                outcome_summary,
+                legs: leg_map,
+                parity_ok,
+                mutants_killed: std::mem::take(&mut killed),
+                mutants_survived: std::mem::take(&mut survived),
+                rule_hits: case_rule_hits,
+                review: rev_info,
+                source: src.clone(),
+            });
         }
-        case_entries.push(CaseAuditEntry {
-            id: id.clone(),
-            path: rel_display(abs_path, repo_root),
-            group_key,
-            group_label,
-            description: desc,
-            outcome_kind,
-            outcome_summary,
-            legs: leg_map,
-            parity_ok,
-            mutants_killed: killed_by_case.remove(id).unwrap_or_default(),
-            mutants_survived: survived_by_case.remove(id).unwrap_or_default(),
-            rule_hits: case_rule_hits,
-            review: rev_info,
-            source: src.clone(),
-        });
     }
 
     let projection_label = format_projection_label(flow_meta, "CanonicalOutput");
-    let subjects = build_compare_subject_rows(&compare, &projection_label);
+    let subjects = subject_rows(
+        &case_entries,
+        &opts.legs,
+        &disabled,
+        &projection_label,
+        None,
+        &static_refusals,
+    );
     let obligations = evaluate_obligations(
         &flow_meta.obligation,
         &case_entries,
@@ -198,6 +279,8 @@ pub(super) fn run_kayo_corpus_audit(
         flow_meta,
         opts,
         subjects,
+        no_tests,
+        case_entries.len(),
         case_entries,
         coverage,
         mutations,
@@ -207,7 +290,12 @@ pub(super) fn run_kayo_corpus_audit(
     ))
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "audits spec-driven .kayo FLOW.toml flows (spec vs corpus vs oracle)")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "audits spec-driven .kayo FLOW.toml flows (spec vs corpus vs oracle)"
+)]
 pub(super) fn run_external_driver_audit(
     target: &Path,
     ledger_path: &Path,
@@ -218,7 +306,13 @@ pub(super) fn run_external_driver_audit(
     git_head: Option<String>,
     opts: &AuditOptions,
 ) -> Result<AuditReport, LangError> {
-    let (manifest, loaded, flow_report) = run_kayo_flow(target, None, None)?;
+    let eff = match opts.legs_source {
+        LegsSource::Default => resolve_legs(&KayoFlowManifest::load(target)?.spec.legs, None)?,
+        LegsSource::Cli | LegsSource::Fast => opts.legs.clone(),
+    };
+    let disabled = disabled_reason(opts.legs_source, true);
+    let (manifest, loaded, flow_report) = run_kayo_flow(target, Some(&eff), None)?;
+    let oracle_name = format!("oracle:{}", flow_report.oracle);
     let base_core = check_and_elaborate(&loaded.base_program)?;
     let spec_label = loaded
         .entry_path
@@ -232,55 +326,53 @@ pub(super) fn run_external_driver_audit(
     let mut static_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    for (idx, fc) in flow_report.cases.iter().enumerate() {
-        let abs_path = manifest
-            .program
-            .get(idx)
-            .map_or_else(|| base_dir.join(&fc.id), |p| base_dir.join(&p.file));
+    let vectors = loaded
+        .vectors
+        .iter()
+        .flat_map(|(entry, vectors)| vectors.iter().map(move |v| (entry, v)));
+    for (fc, (entry, vector)) in flow_report.cases.iter().zip(vectors) {
+        let abs_path = base_dir.join(&entry.file);
         let src = std::fs::read_to_string(&abs_path).unwrap_or_default();
         let rev_info = reconcile_case(&fc.id, &abs_path, &src, ledger, repo_root);
         let (group_key, group_label) = classify_case_group(&fc.id, &abs_path, flow_meta);
         let parity_ok = fc.holds || fc.waived;
-        let mut leg_map = BTreeMap::new();
-        for (lname, out) in &fc.legs {
-            leg_map.insert(
-                lname.clone(),
-                if parity_ok {
-                    format!("agree ({out})")
-                } else {
-                    format!("disagree ({out})")
+        let mut leg_map = leg_cells(&fc.leg_verdicts, &eff, &disabled, |name, _| {
+            fc.legs.get(name).cloned()
+        });
+        let oracle = match (
+            &fc.oracle,
+            vector.pinned_expect.as_ref().or(entry.expect.as_ref()),
+        ) {
+            (None, _) => LegVerdict::NotApplicable,
+            (Some(actual), Some(pin)) if actual != pin => LegVerdict::Disagree {
+                expected: CanonicalOutcome::Finished { value: pin.clone() },
+                actual: CanonicalOutcome::Finished {
+                    value: actual.clone(),
                 },
-            );
-        }
-        if let Some(oracle_out) = &fc.oracle {
-            leg_map.insert(
-                format!("oracle:{}", flow_report.oracle),
-                if parity_ok {
-                    format!("agree ({oracle_out})")
-                } else {
-                    format!("disagree ({oracle_out})")
-                },
-            );
-        }
-        // Record observed refusal codes from spec/oracle outcomes so `[[obligation]]` checks work
-        let observed_out = fc
-            .legs
-            .values()
-            .next()
-            .or(fc.oracle.as_ref())
-            .map(String::as_str);
-        if let Some(code) = observed_out.and_then(|s| s.strip_prefix("refused:")) {
-            if fc.id.contains("refuse") {
-                static_refusals
-                    .entry(code.to_owned())
-                    .or_default()
-                    .push(fc.id.clone());
-            } else {
-                runtime_refusals
-                    .entry(code.to_owned())
-                    .or_default()
-                    .push(fc.id.clone());
+            },
+            _ if vector.oracle_phase == Some(RefusalPhase::Static) => {
+                LegVerdict::StaticRefusalAgree
             }
+            _ => LegVerdict::Agree,
+        };
+        leg_map.insert(
+            oracle_name.clone(),
+            LegCell::from_verdict(&oracle, fc.oracle.clone()),
+        );
+        let observed_out = fc
+            .oracle
+            .as_deref()
+            .or_else(|| fc.legs.get("core-eval").map(String::as_str));
+        if let Some(code) = observed_out.and_then(|s| s.strip_prefix("refused:")) {
+            let codes = if vector.oracle_phase == Some(RefusalPhase::Static) {
+                &mut static_refusals
+            } else {
+                &mut runtime_refusals
+            };
+            codes
+                .entry(code.to_owned())
+                .or_default()
+                .push(fc.id.clone());
         }
         let outcome_kind = if fc.waived {
             "waived".to_owned()
@@ -394,7 +486,8 @@ pub(super) fn run_external_driver_audit(
     };
 
     // Live Lean 4 verification of `[spec]`'s emitted theorems when `Lean` leg is requested
-    let lean_live_ok = if opts.legs.contains(&CompareLeg::Lean)
+    let lean_live_ok = if opts.run_prove
+        && eff.contains(&CompareLeg::Lean)
         && (!base_core.mappings.is_empty() || !base_core.machines.is_empty())
     {
         let out = crate::lang::compare::evaluate_core_leg_with_hooks(
@@ -407,7 +500,7 @@ pub(super) fn run_external_driver_audit(
         false
     };
 
-    let proofs = if opts.run_prove {
+    let mut proofs = if opts.run_prove {
         run_single_core_proof(
             &spec_label,
             &base_core,
@@ -429,20 +522,16 @@ pub(super) fn run_external_driver_audit(
         _ => "CanonicalOutput",
     };
     let projection_label = format_projection_label(flow_meta, default_proj);
-    let subjects = vec![SubjectRow {
-        name: format!("spec:{spec_label} vs oracle:{}", flow_report.oracle),
-        kind: "specification".to_owned(),
-        projection: projection_label.clone(),
-        runtime_holds: flow_report.holds,
-        runtime_domain: flow_report.total,
-        static_refusal_holds: 0,
-        static_refusal_domain: 0,
-        does_not_hold: flow_report.does_not_hold,
-        waived: flow_report.waived,
-        inconclusive: 0,
-        outside_domain: 0,
-        blockers: BTreeMap::new(),
-    }];
+    proofs.lean_proof_package = proof_package(target, manifest.spec.lean_proofs_dir.as_deref());
+    let subjects = subject_rows(
+        &case_entries,
+        &eff,
+        &disabled,
+        &projection_label,
+        Some(&oracle_name),
+        &static_refusals,
+    );
+    case_entries.extend(spec_self_tests(&base_core, &loaded, ledger, repo_root));
 
     let obligations = evaluate_obligations(
         &flow_meta.obligation,
@@ -477,6 +566,8 @@ pub(super) fn run_external_driver_audit(
         flow_meta,
         opts,
         subjects,
+        false,
+        flow_report.cases.len(),
         case_entries,
         coverage,
         mutations,
@@ -553,49 +644,179 @@ pub(super) fn evaluate_flow_properties(
     out
 }
 
-pub(super) fn build_compare_subject_rows(compare: &CompareReport, projection_label: &str) -> Vec<SubjectRow> {
-    let mut rows = Vec::with_capacity(compare.summaries.len());
-    for (name, sum) in &compare.summaries {
-        let mut static_domain = sum.static_refusal_agree;
-        for c in &compare.cases {
-            if matches!(
-                c.reference,
-                CanonicalOutcome::Refused {
-                    phase: RefusalPhase::Static,
-                    ..
-                }
-            ) && let Some(v) = c.legs.get(name)
-                && matches!(
-                    v,
-                    LegVerdict::Disagree { .. }
-                        | LegVerdict::Error { .. }
-                        | LegVerdict::Incomplete { .. }
-                )
-            {
-                static_domain += 1;
-            }
-        }
-        let kind = if name == "core-eval" {
-            "specification"
-        } else {
-            "implementation"
-        };
-        rows.push(SubjectRow {
-            name: name.clone(),
-            kind: kind.to_owned(),
-            projection: projection_label.to_owned(),
-            runtime_holds: sum.runtime_agree,
-            runtime_domain: sum.runtime_total,
-            static_refusal_holds: sum.static_refusal_agree,
-            static_refusal_domain: static_domain,
-            does_not_hold: sum.disagree + sum.error,
-            waived: 0,
-            inconclusive: sum.incomplete,
-            outside_domain: sum.not_applicable,
-            blockers: sum.blockers.clone(),
-        });
+fn disabled_reason(source: LegsSource, flow: bool) -> NotRunReason {
+    match source {
+        LegsSource::Default if flow => NotRunReason::DisabledByManifest,
+        LegsSource::Fast => NotRunReason::FastMode,
+        _ => NotRunReason::DisabledByCli,
     }
-    rows
+}
+
+fn leg_cells(
+    verdicts: &BTreeMap<String, LegVerdict>,
+    selected: &[CompareLeg],
+    disabled: &NotRunReason,
+    output: impl Fn(&str, &LegVerdict) -> Option<String>,
+) -> BTreeMap<String, LegCell> {
+    CompareLeg::CANONICAL
+        .into_iter()
+        .chain(
+            selected
+                .iter()
+                .copied()
+                .filter(|l| *l == CompareLeg::Tooling),
+        )
+        .map(|leg| {
+            let name = leg.as_str();
+            let cell = if let Some(v) = verdicts.get(name) {
+                LegCell::from_verdict(v, output(name, v))
+            } else if selected.contains(&leg) {
+                LegCell {
+                    status: LegCellStatus::Error,
+                    output: None,
+                    detail: Some("missing vector result".into()),
+                }
+            } else {
+                LegCell::from_verdict(
+                    &LegVerdict::NotRun {
+                        reason: disabled.clone(),
+                    },
+                    None,
+                )
+            };
+            (name.to_owned(), cell)
+        })
+        .collect()
+}
+
+fn subject_rows(
+    cases: &[CaseAuditEntry],
+    selected: &[CompareLeg],
+    disabled: &NotRunReason,
+    projection: &str,
+    oracle: Option<&str>,
+    static_refusals: &BTreeMap<String, Vec<String>>,
+) -> Vec<SubjectRow> {
+    let static_ids: BTreeSet<_> = static_refusals.values().flatten().collect();
+    let tooling = cases.iter().any(|c| {
+        c.legs.get("tooling").is_some_and(|v| {
+            !matches!(
+                v.status,
+                LegCellStatus::NotApplicable | LegCellStatus::NotRun
+            )
+        })
+    });
+    CompareLeg::CANONICAL
+        .into_iter()
+        .map(Some)
+        .chain(oracle.map(|_| None))
+        .chain(tooling.then_some(Some(CompareLeg::Tooling)))
+        .map(|leg| {
+            let name = leg.map(CompareLeg::as_str).or(oracle).unwrap_or_default();
+            let reason = leg.and_then(|l| {
+                if selected.contains(&l) {
+                    unavailable_reason(l)
+                } else {
+                    Some(disabled.clone())
+                }
+            });
+            let mut row = SubjectRow {
+                name: name.to_owned(),
+                leg: leg.map(|l| l.as_str().to_owned()),
+                run_status: reason.map_or(LegRunStatus::Ran, LegRunStatus::NotRun),
+                kind: match leg {
+                    None => "oracle",
+                    Some(CompareLeg::CoreEval) => "specification",
+                    _ => "implementation",
+                }
+                .to_owned(),
+                projection: projection.to_owned(),
+                ..SubjectRow::default()
+            };
+            for case in cases {
+                let cell = &case.legs[name];
+                if cell.status == LegCellStatus::NotRun {
+                    continue;
+                }
+                if cell.status == LegCellStatus::NotApplicable {
+                    row.outside_domain += 1;
+                    continue;
+                }
+                if static_ids.contains(&case.id) {
+                    row.static_refusal_domain += 1;
+                } else {
+                    row.runtime_domain += 1;
+                }
+                if case.outcome_kind == "waived" {
+                    row.waived += 1;
+                    continue;
+                }
+                match cell.status {
+                    LegCellStatus::Agree => row.runtime_holds += 1,
+                    LegCellStatus::StaticRefusalAgree => row.static_refusal_holds += 1,
+                    LegCellStatus::Disagree | LegCellStatus::Error => row.does_not_hold += 1,
+                    LegCellStatus::Incomplete => {
+                        row.inconclusive += 1;
+                        if let Some(detail) = &cell.detail {
+                            *row.blockers.entry(detail.clone()).or_default() += 1;
+                        }
+                    }
+                    LegCellStatus::NotApplicable | LegCellStatus::NotRun => {}
+                }
+            }
+            if row.runtime_domain + row.static_refusal_domain == 0
+                && matches!(row.run_status, LegRunStatus::Ran)
+            {
+                row.run_status = LegRunStatus::NotRun(NotRunReason::NoCases);
+            }
+            row
+        })
+        .collect()
+}
+
+fn spec_self_tests(
+    core: &crate::lang::core_ir::CoreProgram,
+    loaded: &LoadedFlowSpec,
+    ledger: &ReviewLedger,
+    root: Option<&Path>,
+) -> Vec<CaseAuditEntry> {
+    let results =
+        compare_tests_with_timeout(core, &CompareLeg::CANONICAL, &loaded.wasm_hooks, 30);
+    results
+        .into_iter()
+        .zip(loaded.self_test_sources())
+        .map(|((name, outcomes), (id, path, source))| {
+            let reference = &outcomes[&CompareLeg::CoreEval];
+            let (outcome_kind, outcome_summary) = describe_canonical_outcome(reference);
+            let legs: BTreeMap<_, _> = outcomes
+                .iter()
+                .map(|(&leg, out)| {
+                    let verdict = judge_leg(leg, reference, out);
+                    let output = describe_canonical_outcome(out).1;
+                    (
+                        leg.as_str().to_owned(),
+                        LegCell::from_verdict(&verdict, Some(output)),
+                    )
+                })
+                .collect();
+            CaseAuditEntry {
+                review: reconcile_case(&id, &path, &source, ledger, root),
+                id,
+                path: rel_display(&path, root),
+                group_key: "spec-self-tests".to_owned(),
+                group_label: "Specification self-tests".to_owned(),
+                description: name,
+                outcome_kind,
+                outcome_summary,
+                parity_ok: !legs.values().any(LegCell::failed),
+                legs,
+                mutants_killed: Vec::new(),
+                mutants_survived: Vec::new(),
+                rule_hits: BTreeMap::new(),
+                source,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn evaluate_obligations(
@@ -690,18 +911,8 @@ pub(super) fn describe_canonical_outcome(outcome: &CanonicalOutcome) -> (String,
         CanonicalOutcome::Incomplete { reason } => {
             ("incomplete".to_owned(), format!("incomplete: {reason}"))
         }
+        CanonicalOutcome::NotRun { reason } => ("not-run".to_owned(), reason.to_string()),
         CanonicalOutcome::NotApplicable => ("n/a".to_owned(), "n/a".to_owned()),
-    }
-}
-
-pub(super) fn describe_leg_verdict(verdict: &LegVerdict) -> (String, bool) {
-    match verdict {
-        LegVerdict::Agree => ("agree".to_owned(), true),
-        LegVerdict::StaticRefusalAgree => ("static-refusal-agree".to_owned(), true),
-        LegVerdict::NotApplicable => ("n/a".to_owned(), true),
-        LegVerdict::Incomplete { reason } => (format!("incomplete: {reason}"), false),
-        LegVerdict::Disagree { actual, .. } => (format!("disagree: {actual:?}"), false),
-        LegVerdict::Error { message } => (format!("error: {message}"), false),
     }
 }
 
@@ -712,10 +923,21 @@ pub(super) fn describe_flow_case(fc: &KayoFlowCaseReport) -> String {
     if let Some(o) = &fc.oracle {
         return format!("oracle={o}");
     }
-    fc.legs
-        .iter()
-        .next()
-        .map_or_else(|| "ok".to_owned(), |(k, v)| format!("{k}={v}"))
+    CompareLeg::CANONICAL
+        .into_iter()
+        .find_map(|leg| {
+            let name = leg.as_str();
+            fc.legs
+                .get(name)
+                .filter(|_| {
+                    matches!(
+                        fc.leg_verdicts.get(name),
+                        Some(LegVerdict::Agree | LegVerdict::StaticRefusalAgree)
+                    )
+                })
+                .map(|value| format!("{name}={value}"))
+        })
+        .unwrap_or_else(|| "No execution result".to_owned())
 }
 
 pub(super) fn extract_first_comment(src: &str) -> String {

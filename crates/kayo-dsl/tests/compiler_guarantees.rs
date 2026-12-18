@@ -4,7 +4,7 @@
 //! while verifying here that `kayo-dsl`'s own static checks, refusal coverage, and corpus
 //! mutation kill rate are genuinely tight:
 //!   1. Every `LangError::refusal("...")` code in `check.rs` and `compose.rs` has a corpus
-//!      program in `semantics/kayo-lang/FLOW.toml` that actually produces that refusal code.
+//!      program in the flow or compiler refusal corpus that actually produces that refusal code.
 //!   2. Every `compose` / typestate / linearity / `Pool` / `emits` / `refines` compiler rule has
 //!      both a passing positive witness and a minimal single-edit negative twin refusing with
 //!      the exact refusal code (proving each rule is neither vacuous nor over-rejecting).
@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use kayo_dsl::lang::check::check_and_elaborate;
+use kayo_dsl::lang::compare::load_kayo_cases;
 use kayo_dsl::lang::core_eval::{eval_program, EvalOutcome, Val};
 use kayo_dsl::lang::hillclimb::generate_surface_mutants;
 use kayo_dsl::lang::parser::parse_program;
@@ -116,30 +117,25 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
         required.len()
     );
 
-    let flow_path = repo_root().join("semantics/kayo-lang/hillclimb.toml");
-    let flow_text = std::fs::read_to_string(&flow_path).expect("read hillclimb.toml");
+    let lang = repo_root().join("semantics/kayo-lang");
     let mut covered = BTreeSet::new();
-    for line in flow_text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("file = \"")
-            && let Some(rel) = rest.strip_suffix('"')
+    for (_, _, src) in load_kayo_cases(&lang.join("hillclimb.toml")).expect("flow corpus") {
+        if let Ok(prog) = parse_program(&src)
+            && let Err(err) = check_and_elaborate(&prog)
+            && let Some(code) = err.refusal_code()
         {
-            let full = repo_root().join("semantics/kayo-lang").join(rel);
-            let src = std::fs::read_to_string(&full)
-                .unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
-            if let Ok(prog) = parse_program(&src)
-                && let Err(err) = check_and_elaborate(&prog)
-                && let Some(code) = err.refusal_code()
-            {
-                covered.insert(code.to_owned());
-            }
+            covered.insert(code.to_owned());
         }
+    }
+    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus") {
+        assert_refused(&code, &src, &code);
+        covered.insert(code);
     }
 
     let missing: Vec<&String> = required.difference(&covered).collect();
     assert!(
         missing.is_empty(),
-        "static refusal codes in check.rs/compose.rs missing from semantics/kayo-lang/FLOW.toml: {missing:?}"
+        "static refusal codes in check.rs/compose.rs missing from flow and compiler refusal corpora: {missing:?}"
     );
 }
 

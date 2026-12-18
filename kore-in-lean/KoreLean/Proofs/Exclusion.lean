@@ -13,7 +13,7 @@ theorem excluded {gs : List Formula} (listed : g ∈ gs)
     (needed : noEarlier rs f g ≠ true)
     (built : exclusions? sig rs f lhs gs = some tests)
     (pass : M.denote σ ρ tests z) :
-    ∃ test, blocker? sig lhs g = some test ∧
+    ∃ test, blocker? sig f lhs g = some test ∧
       M.carrier (lhs.predicate.subst σ) z ∧ ¬ M.denote σ ρ test z := by
   induction gs generalizing tests with
   | nil => contradiction

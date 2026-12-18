@@ -9144,3 +9144,9 @@ mode = "non_incomplete"
 mode = "baseline_agreement"
 reference = "baseline:kore"
 waiver = "ruled (ticket-value)"
+
+[policies."controls/c12975-priority-exclusion-cross-sort-var-capture"]
+mode = "non_incomplete"
+
+[policies."controls/c12976-stationary-fn-at-ruleless-sort"]
+mode = "non_incomplete"

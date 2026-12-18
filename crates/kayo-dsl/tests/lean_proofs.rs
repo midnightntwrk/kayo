@@ -97,6 +97,7 @@ fn check_lean_proof_module(
     fs::write(&proof_path, &full_lean).expect("write Proofs.lean");
 
     let output = Command::new("lean")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"))
         .arg(&proof_path)
         .output()
         .expect("invoke live lean");

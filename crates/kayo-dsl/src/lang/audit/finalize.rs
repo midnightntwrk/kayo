@@ -5,8 +5,8 @@ use super::grammar_analysis::GrammarClassRequirement;
 use super::review::CaseReviewStatus;
 use super::{
     AuditOptions, AuditReport, AxisScore, CaseAuditEntry, CuratedMutationSummary,
-    FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, ProofAuditSummary,
-    SpecCoverageReport, SubjectRow,
+    FlowAuditMetadata, FlowPropertyResult, GapItem, GapSeverity, LegCellStatus, LegHeader,
+    LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
 };
 use crate::lang::hillclimb::MutationKillReport;
 
@@ -26,41 +26,64 @@ pub(super) fn finalize_audit_report(
     flow_meta: &FlowAuditMetadata,
     opts: &AuditOptions,
     subjects: Vec<SubjectRow>,
+    no_tests: bool,
+    corpus_len: usize,
     cases: Vec<CaseAuditEntry>,
     coverage: SpecCoverageReport,
     mutations: MutationKillReport,
     curated_mutations: Option<CuratedMutationSummary>,
     properties: Vec<FlowPropertyResult>,
-    proofs: ProofAuditSummary,
+    mut proofs: ProofAuditSummary,
 ) -> AuditReport {
     let mut soundness_failures = Vec::new();
     let mut gaps = Vec::new();
     let mut axes = Vec::new();
 
     // --- Section 1: Checks & Projections ---
-    let p_holds = cases
+    let (corpus, self_tests) = cases.split_at(corpus_len);
+    let p_waived = corpus.iter().filter(|c| c.outcome_kind == "waived").count();
+    let p_inc = corpus
         .iter()
-        .filter(|c| c.parity_ok && c.outcome_kind != "waived")
+        .filter(|c| {
+            !c.parity_ok
+                && c.legs
+                    .values()
+                    .any(|l| l.status == LegCellStatus::Incomplete)
+                && !c
+                    .legs
+                    .values()
+                    .any(|l| matches!(l.status, LegCellStatus::Error | LegCellStatus::Disagree))
+        })
         .count();
-    let p_waived = cases.iter().filter(|c| c.outcome_kind == "waived").count();
-    let p_dnh = cases.iter().filter(|c| !c.parity_ok).count();
-    let p_inc: usize = subjects.iter().map(|s| s.inconclusive).sum();
+    let p_dnh = corpus.iter().filter(|c| !c.parity_ok).count() - p_inc;
+    let skipped = corpus
+        .iter()
+        .filter(|case| {
+            case.parity_ok
+                && case.outcome_kind != "waived"
+                && case.legs.iter().all(|(name, cell)| {
+                    name.starts_with("oracle:")
+                        || matches!(cell.status, LegCellStatus::NotRun | LegCellStatus::NotApplicable)
+                })
+        })
+        .count();
+    let p_holds = corpus.len() - p_dnh - p_inc - p_waived - skipped;
     axes.push(AxisScore::build(
         "checks",
         "checks",
         format!("Subject Checks (projection: {projection_label})"),
-        true,
+        skipped == 0 || p_inc > 0,
         p_holds,
         p_dnh,
         p_waived,
-        p_inc,
+        p_inc + skipped,
         "all-cases",
     ));
     if p_dnh > 0 || p_inc > 0 {
         soundness_failures.push(format!(
             "Check determination failure: {p_dnh} DoesNotHold, {p_inc} Inconclusive"
         ));
-        for c in cases.iter().filter(|c| !c.parity_ok) {
+        for c in corpus.iter().filter(|c| !c.parity_ok) {
             gaps.push(GapItem {
                 severity: GapSeverity::Soundness,
                 axis: "checks".to_owned(),
@@ -70,6 +93,91 @@ pub(super) fn finalize_audit_report(
                 action: format!("Inspect failing subject(s) on `{}`", c.path),
             });
         }
+    }
+
+    let canonical_legs = canonical_summary(&subjects, &mut axes, &mut gaps);
+    let empty = canonical_legs.iter().all(|leg| leg.domain == 0);
+    let not_run = if no_tests {
+        "NOT RUN — no tests declared"
+    } else {
+        "NOT RUN — 0 cases"
+    };
+    if empty {
+        gaps.push(GapItem {
+            severity: GapSeverity::Hygiene,
+            axis: "checks".into(),
+            id: if no_tests { "no-tests" } else { "empty-corpus" }.into(),
+            file: Some(target.clone()),
+            summary: not_run.into(),
+            action: if no_tests {
+                "Declare a `test` in the specification entry module"
+            } else {
+                "Add executable cases or enable a subject that covers this corpus"
+            }
+            .into(),
+        });
+    }
+    proofs.lean_pinned = crate::lang::compare::pinned_lean_version();
+    proofs.lean_detected = crate::lang::compare::lean_toolchain_version();
+    proofs.lean_status = canonical_legs
+        .iter()
+        .find(|leg| leg.name == "lean")
+        .map(|leg| leg.run_status.clone())
+        .unwrap_or_default();
+    proofs.lean_pending_laws = proofs
+        .laws
+        .iter()
+        .filter(|law| law.status == "unknown")
+        .map(|law| format!("{}::{}", law.case_id, law.law_name))
+        .collect();
+    if !self_tests.is_empty() {
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut incomplete = 0;
+        for case in self_tests {
+            for (name, cell) in &case.legs {
+                let severity = match cell.status {
+                    LegCellStatus::Disagree | LegCellStatus::Error => {
+                        failed += 1;
+                        soundness_failures
+                            .push(format!("Self-test `{}` failed on `{name}`", case.id));
+                        GapSeverity::Soundness
+                    }
+                    LegCellStatus::Incomplete | LegCellStatus::NotRun => {
+                        incomplete += 1;
+                        GapSeverity::Hygiene
+                    }
+                    LegCellStatus::Agree | LegCellStatus::StaticRefusalAgree => {
+                        passed += 1;
+                        continue;
+                    }
+                    LegCellStatus::NotApplicable => continue,
+                };
+                gaps.push(GapItem {
+                    axis: "spec-self-tests".into(),
+                    severity,
+                    id: format!("{}::{name}", case.id),
+                    file: Some(case.path.clone()),
+                    summary: format!(
+                        "{name} {:?} — {}",
+                        cell.status,
+                        cell.detail.as_deref().unwrap_or_default()
+                    ),
+                    action: format!("Check `{name}` on `{}`", case.id),
+                });
+            }
+        }
+        axes.push(AxisScore::build(
+            "checks",
+            "spec-self-tests",
+            "Specification self-tests by leg",
+            false,
+            passed,
+            failed,
+            0,
+            incomplete,
+            "all-cases",
+        ));
     }
 
     // --- Section 2: Coverage (Obligations Reached) ---
@@ -565,10 +673,27 @@ pub(super) fn finalize_audit_report(
         }
     }
 
+    for axis in &mut axes {
+        if axis.total == 0 || (empty && matches!(axis.key.as_str(), "checks" | "canonical-legs")) {
+            axis.floor_pct_tenths = 0;
+            axis.pct_display = not_run.into();
+            axis.status = super::AxisStatus::Warn;
+        }
+    }
     gaps.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.id.cmp(&b.id)));
 
     // Evaluate `[audit]` thresholds from `FLOW.toml`
     let mut gate_failures = soundness_failures.clone();
+    if empty {
+        gate_failures.push(
+            if no_tests {
+                "no-tests: no tests declared"
+            } else {
+                "No checks ran — 0 cases"
+            }
+            .into(),
+        );
+    }
     let th = &flow_meta.audit;
     if let Some(min_m) = th.min_mutation_kill_pct
         && let Some(ax) = axes.iter().find(|a| a.key == "mutations")
@@ -614,6 +739,7 @@ pub(super) fn finalize_audit_report(
     let gate_ok = gate_failures.is_empty();
 
     AuditReport {
+        canonical_legs,
         title,
         target,
         review_ledger_path,
@@ -634,4 +760,60 @@ pub(super) fn finalize_audit_report(
         proofs,
         cases,
     }
+}
+
+fn canonical_summary(
+    subjects: &[SubjectRow],
+    axes: &mut Vec<AxisScore>,
+    gaps: &mut Vec<GapItem>,
+) -> Vec<LegHeader> {
+    let mut failed = 0;
+    let mut skipped = 0;
+    let legs: Vec<_> = subjects
+        .iter()
+        .take(crate::lang::compare::CompareLeg::CANONICAL.len())
+        .map(|row| {
+            let not_run_reason = match &row.run_status {
+                LegRunStatus::NotRun(reason) => {
+                    skipped += 1;
+                    if !matches!(reason, crate::lang::compare::NotRunReason::NoCases) {
+                        gaps.push(GapItem {
+                            severity: GapSeverity::Hygiene,
+                            axis: "canonical-legs".into(),
+                            id: row.name.clone(),
+                            file: None,
+                            summary: format!("`{}` NOT RUN: {reason}", row.name),
+                            action: format!("Enable `{}` and verify the toolchain", row.name),
+                        });
+                    }
+                    Some(reason.to_string())
+                }
+                LegRunStatus::Ran => {
+                    if row.does_not_hold > 0 || row.inconclusive > 0 {
+                        failed += 1;
+                    }
+                    None
+                }
+            };
+            LegHeader {
+                name: row.name.clone(),
+                run_status: row.run_status.clone(),
+                holds: row.runtime_holds + row.static_refusal_holds,
+                domain: row.runtime_domain + row.static_refusal_domain,
+                not_run_reason,
+            }
+        })
+        .collect();
+    axes.push(AxisScore::build(
+        "checks",
+        "canonical-legs",
+        "Canonical Kayo Legs (5)",
+        false,
+        legs.len() - failed - skipped,
+        failed,
+        0,
+        skipped,
+        "all-cases",
+    ));
+    legs
 }

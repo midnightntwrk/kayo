@@ -926,11 +926,16 @@ def combine (results : List Expansion) : Expansion :=
   ⟨(results.flatMap Expansion.finals).eraseDups,
     (results.flatMap Expansion.successors).eraseDups⟩
 
-/-- With no rule at this sort the source is its own final, unless its
-    normal form shows that it denotes nothing. -/
+/-- An empty schedule certifies finality at this sort. Equations can still
+    reduce the source even when other sorts have rewrite rules. -/
+def rulelessFinals (ctx : Context) (s : KSort) (p : Pat) : List Pat :=
+  if p.closed && p.finalForm then
+    let qs := branches (ctx.normalize p)
+    if qs.all (fun q => q.finalForm && ctx.lawTyped s q) then qs else [p]
+  else [p]
+
 def expand (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Except End Expansion :=
-  if rules.isEmpty then
-    .ok ⟨if p.closed && p.finalForm && isBot (ctx.normalize p) then [] else [p], []⟩
+  if rules.isEmpty then .ok ⟨ctx.rulelessFinals s p, []⟩
   else if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
   else
     match ctx.stateParts s (ctx.sourceForm p) with

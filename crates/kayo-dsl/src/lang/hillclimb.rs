@@ -377,23 +377,33 @@ pub fn run_core_ir_mutations(
         let Ok(core) = check_and_elaborate(&prog) else {
             continue;
         };
-        if core.tests.is_empty() {
-            continue;
-        }
-        let baseline = eval_program(&core);
-        let mutants = generate_surface_mutants(&prog, per_spec_cap);
-        for (label, mutated) in mutants {
-            report.total += 1;
-            let got = eval_program(&mutated);
-            if got == baseline {
-                report.survived.push(format!("{id}::{label}"));
-            } else {
-                report.killed += 1;
-                report.killed_tags.push(format!("{id}::{label}"));
-            }
-        }
+        mutate_program(id, &prog, &core, per_spec_cap, &mut report);
     }
     report
+}
+
+pub(crate) fn mutate_program(
+    id: &str,
+    prog: &Program,
+    core: &CoreProgram,
+    per_spec_cap: usize,
+    report: &mut MutationKillReport,
+) {
+    if core.tests.is_empty() {
+        return;
+    }
+    let baseline = eval_program(core);
+    let mutants = generate_surface_mutants(prog, per_spec_cap);
+    for (label, mutated) in mutants {
+        report.total += 1;
+        let got = eval_program(&mutated);
+        if got == baseline {
+            report.survived.push(format!("{id}::{label}"));
+        } else {
+            report.killed += 1;
+            report.killed_tags.push(format!("{id}::{label}"));
+        }
+    }
 }
 
 fn push_surface_mut(

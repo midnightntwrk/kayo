@@ -16,7 +16,7 @@ use crate::lang::ast::{
     BinOp, Expr, FnDecl, LawBody, LawDecl, Pat, RuleDecl, TypeExpr, UnOp, WhereClause,
 };
 use crate::lang::check::rules_provably_disjoint;
-use crate::lang::core_ir::{CoreMachine, CoreProgram};
+use crate::lang::core_ir::{CoreMachine, CoreProgram, IntWidth};
 use crate::lang::span::LangError;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -253,6 +253,44 @@ struct SmtEnv {
     step_states: BTreeMap<String, String>,
     /// Known tape types for resolving `s.tapes.<name>`.
     tape_tys: BTreeMap<String, TypeExpr>,
+    hooks: BTreeMap<String, crate::lang::ast::HookFnSig>,
+}
+
+impl SmtEnv {
+    fn new(core: &CoreProgram) -> Self {
+        let mut env = Self::default();
+        for hook in &core.hooks {
+            for f in &hook.fns {
+                env.hooks
+                    .insert(format!("hook_{}_{}", hook.name, f.name), f.clone());
+            }
+        }
+        env
+    }
+
+    fn bound(&self, name: &str) -> bool {
+        self.vars.contains_key(name) || self.step_states.contains_key(name)
+    }
+
+    fn rebinds(&self, pat: &Pat) -> bool {
+        let mut rebound = false;
+        super::compose::collect_pat_binders(
+            pat,
+            None,
+            &super::usefulness::PatternDecls::default(),
+            &mut |name, _, _, _| {
+                rebound |= name.is_some_and(|n| self.bound(n));
+            },
+        );
+        rebound
+    }
+
+    fn globals(&self) -> Self {
+        Self {
+            hooks: self.hooks.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 enum Z3Outcome {
@@ -360,7 +398,7 @@ fn discharge_pure_law(
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
 ) -> Result<LawProofEntry, LangError> {
     let mut smt = init_smt_preamble(core);
-    let mut env = SmtEnv::default();
+    let mut env = SmtEnv::new(core);
 
     for p in law_params {
         let Ok(sort) = smt_sort(&p.ty) else {
@@ -372,13 +410,14 @@ fn discharge_pure_law(
         };
         let sym = format!("v_{}", p.name);
         let _ = writeln!(smt, "(declare-const {sym} {sort})");
-        if let Some((lo, hi)) = int_bounds(&p.ty) {
+        if let Some((lo, hi)) = runtime_bounds(&p.ty) {
             let _ = writeln!(smt, "(assert (and (<= {lo} {sym}) (<= {sym} {hi})))");
         }
         env.vars.insert(p.name.clone(), (sym, p.ty.clone()));
     }
 
-    let Ok(prop_smt) = encode_expr(prop_expr, &env, fns, consts, 0) else {
+    let Ok(prop_smt) = encode_expr(prop_expr, &env, fns, consts, 0).and_then(Term::proposition)
+    else {
         return Ok(LawProofEntry {
             name: law.name.clone(),
             status: LawProofStatus::Unknown,
@@ -437,7 +476,7 @@ fn discharge_steps_law(
     let mut proved_rules = 0_usize;
     for rule in &machine.rules {
         let mut smt = init_smt_preamble(core);
-        let mut env = SmtEnv::default();
+        let mut env = SmtEnv::new(core);
         declare_machine_tapes(&mut smt, &mut env, machine, true);
 
         if !encode_rule_pre_and_post(&mut smt, &mut env, machine, rule, "r_", true, fns, consts) {
@@ -451,10 +490,13 @@ fn discharge_steps_law(
             });
         }
 
+        // Rule locals shadow constants in the transition, but are out of scope in the law.
+        env.vars.clear();
         env.step_states.insert(s1.to_owned(), "pre_".to_owned());
         env.step_states.insert(s2.to_owned(), "post_".to_owned());
 
-        let Ok(prop_smt) = encode_expr(prop_expr, &env, fns, consts, 0) else {
+        let Ok(prop_smt) = encode_expr(prop_expr, &env, fns, consts, 0).and_then(Term::proposition)
+        else {
             return Ok(LawProofEntry {
                 name: law.name.clone(),
                 status: LawProofStatus::Unknown,
@@ -511,17 +553,66 @@ fn declare_machine_tapes(
         };
         let pre = format!("pre_{}", tape.name);
         let _ = writeln!(smt, "(declare-const {pre} {sort})");
-        if let Some((lo, hi)) = int_bounds(&tape.ty) {
+        if let Some((lo, hi)) = runtime_bounds(&tape.ty) {
             let _ = writeln!(smt, "(assert (and (<= {lo} {pre}) (<= {pre} {hi})))");
         }
         if with_post {
             let post = format!("post_{}", tape.name);
             let _ = writeln!(smt, "(declare-const {post} {sort})");
-            if let Some((lo, hi)) = int_bounds(&tape.ty) {
+            if let Some((lo, hi)) = runtime_bounds(&tape.ty) {
                 let _ = writeln!(smt, "(assert (and (<= {lo} {post}) (<= {post} {hi})))");
             }
         }
     }
+}
+
+fn declare_rule_inputs(
+    smt: &mut String,
+    local_env: &mut SmtEnv,
+    machine: &CoreMachine,
+    rule: &RuleDecl,
+    local_prefix: &str,
+) -> bool {
+    for (name, ty) in rule.input.iter().chain(&rule.extra_inputs) {
+        let Ok(sort) = smt_sort(ty) else { return false };
+        let sym = format!("{local_prefix}in_{name}");
+        let _ = writeln!(smt, "(declare-const {sym} {sort})");
+        if let Some((lo, hi)) = runtime_bounds(ty) {
+            let _ = writeln!(smt, "(assert (and (<= {lo} {sym}) (<= {sym} {hi})))");
+        }
+        if local_env
+            .vars
+            .insert(name.clone(), (sym, ty.clone()))
+            .is_some()
+        {
+            return false;
+        }
+    }
+    if let Some(st) = &rule.state_trans {
+        let pat = super::compose::state_pat_to_pat(&machine.name, &st.from, st.span);
+        let mut decls = super::usefulness::PatternDecls::default();
+        decls.variants.insert(&machine.name, &machine.states);
+        let mut valid = true;
+        super::compose::collect_pat_binders(&pat, None, &decls, &mut |name, _, ty, _| {
+            if let Some(name) = name {
+                if !matches!(ty, Some(TypeExpr::Int)) {
+                    valid = false;
+                    return;
+                }
+                let sym = format!("{local_prefix}state_{name}");
+                let _ = writeln!(smt, "(declare-const {sym} Int)");
+                valid &= local_env
+                    .vars
+                    .insert(name.to_owned(), (sym, TypeExpr::Int))
+                    .is_none();
+            }
+        });
+        if !valid {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// Encode a rule's pattern bindings, `where` clauses, and (optionally) post-state transitions.
@@ -538,36 +629,15 @@ fn encode_rule_pre_and_post(
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
 ) -> bool {
     let mut local_env = env.clone();
-
-    if let Some((inp_name, inp_ty)) = &rule.input {
-        let Ok(sort) = smt_sort(inp_ty) else {
-            return false;
-        };
-        let sym = format!("{local_prefix}in_{inp_name}");
-        let _ = writeln!(smt, "(declare-const {sym} {sort})");
-        if let Some((lo, hi)) = int_bounds(inp_ty) {
-            let _ = writeln!(smt, "(assert (and (<= {lo} {sym}) (<= {sym} {hi})))");
-        }
-        local_env.vars.insert(inp_name.clone(), (sym, inp_ty.clone()));
-    }
-    for (inp_name, inp_ty) in &rule.extra_inputs {
-        if let Ok(sort) = smt_sort(inp_ty) {
-            let sym = format!("{local_prefix}in_{inp_name}");
-            let _ = writeln!(smt, "(declare-const {sym} {sort})");
-            if let Some((lo, hi)) = int_bounds(inp_ty) {
-                let _ = writeln!(smt, "(assert (and (<= {lo} {sym}) (<= {sym} {hi})))");
-            }
-            local_env.vars.insert(inp_name.clone(), (sym, inp_ty.clone()));
-        }
-    }
-
-    // Bind readonly tapes directly by name so `where` clauses and RHS expressions can reference them.
     for tape in &machine.tapes {
-        if tape.readonly && smt_sort(&tape.ty).is_ok() {
-            local_env
-                .vars
-                .insert(tape.name.clone(), (format!("pre_{}", tape.name), tape.ty.clone()));
-        }
+        local_env.vars.insert(
+            tape.name.clone(),
+            (format!("pre_{}", tape.name), tape.ty.clone()),
+        );
+    }
+
+    if !declare_rule_inputs(smt, &mut local_env, machine, rule, local_prefix) {
+        return false;
     }
 
     // 1. Bind pre-state tape patterns (supporting non-linear pattern variables via equality).
@@ -577,7 +647,7 @@ fn encode_rule_pre_and_post(
             return false;
         };
         if smt_sort(&tape.ty).is_err() {
-            if matches!(diff.pat, Pat::Wild(_) | Pat::Var(_, _)) {
+            if can_omit_binding(&diff.pat, &local_env, consts) {
                 continue;
             }
             return false;
@@ -596,7 +666,9 @@ fn encode_rule_pre_and_post(
     for clause in &rule.where_clauses {
         match clause {
             WhereClause::Requires(expr, _) => {
-                let Ok(cond) = encode_expr(expr, &local_env, fns, consts, 0) else {
+                let Ok(cond) =
+                    encode_expr(expr, &local_env, fns, consts, 0).and_then(Term::proposition)
+                else {
                     return false;
                 };
                 let _ = writeln!(smt, "(assert {cond})");
@@ -604,9 +676,11 @@ fn encode_rule_pre_and_post(
             WhereClause::Let(pat, expr, _) => {
                 if !bind_let_expr_smt(
                     smt,
+                    &local_env.clone(),
                     &mut local_env,
                     pat,
                     expr,
+                    None,
                     local_prefix,
                     &mut let_idx,
                     fns,
@@ -628,10 +702,16 @@ fn encode_rule_pre_and_post(
             let pre = format!("pre_{}", tape.name);
             let post = format!("post_{}", tape.name);
             if let Some(after_expr) = mutated_tapes.get(&tape.name) {
-                let Ok(rhs_smt) = encode_expr(after_expr, &local_env, fns, consts, 0) else {
+                let Ok(rhs_smt) = encode_expr(after_expr, &local_env, fns, consts, 0)
+                    .and_then(|t| t.coerce(&tape.ty))
+                else {
                     return false;
                 };
-                let _ = writeln!(smt, "(assert (= {post} {rhs_smt}))");
+                let _ = writeln!(
+                    smt,
+                    "(assert {})\n(assert (= {post} {}))",
+                    rhs_smt.defined, rhs_smt.value
+                );
             } else {
                 let _ = writeln!(smt, "(assert (= {post} {pre}))");
             }
@@ -643,54 +723,128 @@ fn encode_rule_pre_and_post(
     true
 }
 
+fn can_omit_binding(pat: &Pat, env: &SmtEnv, consts: &BTreeMap<&str, (&Expr, &TypeExpr)>) -> bool {
+    match pat {
+        Pat::Wild(_) => true,
+        // Opaque tapes still shadow constants. A pattern that rebinds one cannot
+        // expose a scalar value: encode_expr refuses any use of the opaque type.
+        Pat::Var(n, _) => env.vars.get(n).map_or_else(
+            || !consts.contains_key(n.as_str()),
+            |(_, ty)| smt_sort(ty).is_err(),
+        ),
+        Pat::Tuple(a, b, _) => can_omit_binding(a, env, consts) && can_omit_binding(b, env, consts),
+        _ => false,
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 fn bind_let_expr_smt(
     smt: &mut String,
-    env: &mut SmtEnv,
+    scope: &SmtEnv,
+    dest: &mut SmtEnv,
     pat: &Pat,
     expr: &Expr,
+    annotation: Option<&TypeExpr>,
     local_prefix: &str,
     let_idx: &mut usize,
     fns: &BTreeMap<&str, &FnDecl>,
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
 ) -> bool {
-    match (pat, expr) {
-        (_, Expr::Let { pat: inner_pat, value, body, .. }) => {
-            // Unwrap sequential `let` bindings (e.g. lowered `compose` step bodies).
-            // Non-scalar sub-machine calls are skipped safely; if a law later references them,
-            // `encode_expr` cleanly returns `Err` -> `Unknown`.
-            let _ = bind_let_expr_smt(
-                smt,
-                env,
-                inner_pat,
-                value,
-                local_prefix,
-                let_idx,
-                fns,
-                consts,
-            );
-            bind_let_expr_smt(smt, env, pat, body, local_prefix, let_idx, fns, consts)
-        }
-        (Pat::Tuple(pa, pb, _), Expr::Tuple(ea, eb, _)) => {
-            let _ = bind_let_expr_smt(smt, env, pa, ea, local_prefix, let_idx, fns, consts);
-            let _ = bind_let_expr_smt(smt, env, pb, eb, local_prefix, let_idx, fns, consts);
-            true
-        }
-        _ => {
-            let Ok(val_smt) = encode_expr(expr, env, fns, consts, 0) else {
-                return false;
-            };
-            let ty = infer_simple_type(expr, env, fns, consts).unwrap_or(TypeExpr::Int);
-            let Ok(sort) = smt_sort(&ty) else {
-                return false;
-            };
-            let tmp = format!("{local_prefix}let_{}", *let_idx);
-            *let_idx += 1;
-            let _ = writeln!(smt, "(declare-const {tmp} {sort})");
-            let _ = writeln!(smt, "(assert (= {tmp} {val_smt}))");
-            bind_pat_smt(smt, env, pat, &tmp, &ty)
+    if dest.rebinds(pat) {
+        return false;
+    }
+    if annotation.is_none() {
+        match (pat, expr) {
+            (
+                Pat::Tuple(..),
+                Expr::Let {
+                    pat: inner,
+                    ty,
+                    value,
+                    body,
+                    ..
+                },
+            ) => {
+                let mut nested = scope.clone();
+                return bind_let_expr_smt(
+                    smt,
+                    scope,
+                    &mut nested,
+                    inner,
+                    value,
+                    ty.as_deref(),
+                    local_prefix,
+                    let_idx,
+                    fns,
+                    consts,
+                ) && bind_let_expr_smt(
+                    smt,
+                    &nested,
+                    dest,
+                    pat,
+                    body,
+                    None,
+                    local_prefix,
+                    let_idx,
+                    fns,
+                    consts,
+                );
+            }
+            (Pat::Tuple(pa, pb, _), Expr::Tuple(ea, eb, _)) => {
+                return bind_let_expr_smt(
+                    smt,
+                    scope,
+                    dest,
+                    pa,
+                    ea,
+                    None,
+                    local_prefix,
+                    let_idx,
+                    fns,
+                    consts,
+                ) && bind_let_expr_smt(
+                    smt,
+                    scope,
+                    dest,
+                    pb,
+                    eb,
+                    None,
+                    local_prefix,
+                    let_idx,
+                    fns,
+                    consts,
+                );
+            }
+            (Pat::Wild(_), _) => return true,
+            (Pat::Tuple(..), Expr::Call { .. }) | (Pat::Var(..), Expr::StructLit { .. }) => {
+                return can_omit_binding(pat, dest, consts);
+            }
+            _ => {}
         }
     }
+    let Ok(val_smt) = encode_expr(expr, scope, fns, consts, 0).and_then(|v| match annotation {
+        Some(ty) => v.coerce(ty),
+        None => Ok(v),
+    }) else {
+        return false;
+    };
+    let ty = val_smt.ty;
+    let Ok(sort) = smt_sort(&ty) else {
+        return false;
+    };
+    let tmp = format!("{local_prefix}let_{}", *let_idx);
+    *let_idx += 1;
+    let _ = writeln!(smt, "(declare-const {tmp} {sort})");
+    let _ = writeln!(
+        smt,
+        "(assert {})\n(assert (= {tmp} {}))",
+        val_smt.defined, val_smt.value
+    );
+    if let Pat::Var(name, _) = pat {
+        dest.vars.insert(name.clone(), (tmp, ty));
+        return true;
+    }
+    bind_pat_smt(smt, dest, pat, &tmp, &ty)
 }
 
 fn bind_pat_smt(
@@ -703,7 +857,10 @@ fn bind_pat_smt(
     match pat {
         Pat::Wild(_) => true,
         Pat::Var(name, _) => {
-            if let Some((existing, _)) = env.vars.get(name) {
+            if let Some((existing, previous)) = env.vars.get(name) {
+                if smt_sort(previous).is_err() {
+                    return false;
+                }
                 let _ = writeln!(smt, "(assert (= {existing} {scrutinee_smt}))");
             } else {
                 env.vars
@@ -765,7 +922,7 @@ fn check_rule_pair_disjoint_z3(
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
 ) -> Result<OverlapProofEntry, LangError> {
     let mut smt = init_smt_preamble(core);
-    let mut base_env = SmtEnv::default();
+    let mut base_env = SmtEnv::new(core);
     declare_machine_tapes(&mut smt, &mut base_env, machine, false);
 
     let mut env_a = base_env.clone();
@@ -822,13 +979,13 @@ fn prove_arithmetic_bounds_with_z3(
             continue;
         }
         let mut smt = init_smt_preamble(core);
-        let mut env = SmtEnv::default();
+        let mut env = SmtEnv::new(core);
         let mut all_smt = true;
         for p in &f.params {
             if let Ok(sort) = smt_sort(&p.ty) {
                 let sym = format!("p_{}", p.name);
                 let _ = writeln!(smt, "(declare-const {sym} {sort})");
-                if let Some((lo, hi)) = int_bounds(&p.ty) {
+                if let Some((lo, hi)) = runtime_bounds(&p.ty) {
                     let _ = writeln!(smt, "(assert (and (<= {lo} {sym}) (<= {sym} {hi})))");
                 }
                 env.vars.insert(p.name.clone(), (sym, p.ty.clone()));
@@ -841,7 +998,8 @@ fn prove_arithmetic_bounds_with_z3(
             continue;
         }
         if let Some(req) = &f.requires {
-            let Ok(req_smt) = encode_expr(req, &env, fns, consts, 0) else {
+            let Ok(req_smt) = encode_expr(req, &env, fns, consts, 0).and_then(Term::proposition)
+            else {
                 continue;
             };
             let _ = writeln!(smt, "(assert {req_smt})");
@@ -866,7 +1024,7 @@ fn prove_arithmetic_bounds_with_z3(
     for m in &core.machines {
         for r in &m.rules {
             let mut smt = init_smt_preamble(core);
-            let mut env = SmtEnv::default();
+            let mut env = SmtEnv::new(core);
             declare_machine_tapes(&mut smt, &mut env, m, false);
             if !encode_rule_pre_and_post(&mut smt, &mut env, m, r, "b_", false, fns, consts) {
                 continue;
@@ -941,11 +1099,10 @@ fn collect_checked_arith_sites(
             collect_checked_arith_sites(lhs, env, fns, consts, out);
             collect_checked_arith_sites(rhs, env, fns, consts, out);
             if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                && let Some(ty) = infer_fixed_int_type(expr, env, fns, consts)
-                && let Some((lo, hi)) = int_bounds(&ty)
-                && let Ok(expr_smt) = encode_expr(expr, env, fns, consts, 0)
+                && let Ok(term) = encode_expr(expr, env, fns, consts, 0)
+                && let Some((lo, hi)) = int_bounds(&term.ty)
             {
-                out.push((format!("{ty:?}::{op:?}"), expr_smt, lo, hi));
+                out.push((format!("{:?}::{op:?}", term.ty), term.value, lo, hi));
             }
         }
         Expr::If {
@@ -962,54 +1119,6 @@ fn collect_checked_arith_sites(
             collect_checked_arith_sites(inner, env, fns, consts, out);
         }
         _ => {}
-    }
-}
-
-fn infer_fixed_int_type(
-    expr: &Expr,
-    env: &SmtEnv,
-    fns: &BTreeMap<&str, &FnDecl>,
-    consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
-) -> Option<TypeExpr> {
-    let ty = infer_simple_type(expr, env, fns, consts)?;
-    if int_bounds(&ty).is_some() {
-        Some(ty)
-    } else {
-        None
-    }
-}
-
-fn infer_simple_type(
-    expr: &Expr,
-    env: &SmtEnv,
-    fns: &BTreeMap<&str, &FnDecl>,
-    consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
-) -> Option<TypeExpr> {
-    match expr {
-        Expr::Bool(_, _) => Some(TypeExpr::Bool),
-        Expr::BigInt(_, _) => Some(TypeExpr::U256),
-        Expr::Var(name, _) => env
-            .vars
-            .get(name)
-            .map(|(_, ty)| ty.clone())
-            .or_else(|| consts.get(name.as_str()).map(|(_, ty)| (*ty).clone())),
-        Expr::Binary { op, lhs, rhs, .. } => match op {
-            BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::And
-            | BinOp::Or
-            | BinOp::Implies => Some(TypeExpr::Bool),
-            _ => infer_fixed_int_type(lhs, env, fns, consts)
-                .or_else(|| infer_fixed_int_type(rhs, env, fns, consts))
-                .or(Some(TypeExpr::Int)),
-        },
-        Expr::Call { callee, .. } => fns.get(callee.as_str()).map(|f| f.ret_ty.clone()),
-        Expr::If { then_br, .. } => infer_simple_type(then_br, env, fns, consts),
-        _ => None,
     }
 }
 
@@ -1050,6 +1159,160 @@ fn fmt_smt_int(n: i128) -> String {
     }
 }
 
+/// Total truncating division (runtime `/`): rounds toward zero, and `l / 0 == 0`.
+/// SMT-LIB `div` is Euclidean, so negative operands are folded onto non-negative ones.
+fn smt_total_tdiv(lhs: &str, rhs: &str, depth: usize) -> String {
+    let (n, d) = (format!("tdl_{depth}"), format!("tdr_{depth}"));
+    format!(
+        "(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) 0 (ite (>= {n} 0) \
+         (ite (> {d} 0) (div {n} {d}) (- (div {n} (- {d})))) \
+         (ite (> {d} 0) (- (div (- {n}) {d})) (div (- {n}) (- {d}))))))"
+    )
+}
+
+/// Total truncating remainder (runtime `%`): takes the sign of the dividend, and `l % 0 == l`.
+fn smt_total_trem(lhs: &str, rhs: &str, depth: usize) -> String {
+    let (n, d) = (format!("trl_{depth}"), format!("trr_{depth}"));
+    let quot = smt_total_tdiv(&n, &d, depth);
+    format!("(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) {n} (- {n} (* {d} {quot}))))")
+}
+
+fn runtime_bounds(ty: &TypeExpr) -> Option<(String, String)> {
+    if *ty == TypeExpr::Int {
+        Some((fmt_smt_int(i128::MIN), fmt_smt_int(i128::MAX)))
+    } else {
+        int_bounds(ty)
+    }
+}
+
+fn mask_smt(width: IntWidth, value: &str) -> String {
+    match width {
+        IntWidth::Int => value.to_owned(),
+        IntWidth::I64 => format!(
+            "(- (mod (+ {value} 9223372036854775808) 18446744073709551616) 9223372036854775808)"
+        ),
+        IntWidth::U256 => format!("(mod {value} {U256_MOD_DEC})"),
+        w => format!(
+            "(mod {value} {})",
+            1_u128 << w.bit_width().unwrap_or_default()
+        ),
+    }
+}
+
+struct Term {
+    value: String,
+    ty: TypeExpr,
+    defined: String,
+}
+
+impl Term {
+    fn atom(value: String, ty: TypeExpr) -> Self {
+        Self {
+            value,
+            ty,
+            defined: "true".to_owned(),
+        }
+    }
+
+    fn proposition(self) -> Result<String, ()> {
+        if self.ty != TypeExpr::Bool {
+            return Err(());
+        }
+        Ok(format!("(and {} {})", self.defined, self.value))
+    }
+
+    fn width(&self) -> Result<IntWidth, ()> {
+        if smt_sort(&self.ty)? != "Int" {
+            return Err(());
+        }
+        Ok(IntWidth::from_type(&self.ty))
+    }
+
+    fn coerce(mut self, ty: &TypeExpr) -> Result<Self, ()> {
+        if self.ty != *ty {
+            if self.width()? == IntWidth::U256 && *ty == TypeExpr::Int {
+                return Err(());
+            }
+            self.ty = ty.clone();
+            self.value = mask_smt(self.width()?, &self.value);
+        }
+        Ok(self)
+    }
+
+    fn checked(mut self) -> Result<Self, ()> {
+        let (lo, hi) = runtime_bounds(&self.ty).ok_or(())?;
+        self.defined = format!("(and {} (<= {lo} {} {hi}))", self.defined, self.value);
+        Ok(self)
+    }
+
+    fn binary(self, op: BinOp, rhs: Self, depth: usize) -> Result<Self, ()> {
+        let (l, r) = (&self.value, &rhs.value);
+        let defined = match op {
+            BinOp::And | BinOp::Implies => {
+                format!("(and {} (=> {l} {}))", self.defined, rhs.defined)
+            }
+            BinOp::Or => format!("(and {} (=> (not {l}) {}))", self.defined, rhs.defined),
+            _ => format!("(and {} {})", self.defined, rhs.defined),
+        };
+        if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        ) {
+            let (lw, rw) = (self.width()?, rhs.width()?);
+            if (lw == IntWidth::U256) != (rw == IntWidth::U256) {
+                return Err(());
+            }
+            let ty = if lw == IntWidth::Int { rhs.ty } else { self.ty };
+            let value = match op {
+                BinOp::Add => format!("(+ {l} {r})"),
+                BinOp::Sub => format!("(- {l} {r})"),
+                BinOp::Mul => format!("(* {l} {r})"),
+                BinOp::Div => smt_total_tdiv(l, r, depth),
+                BinOp::Rem => {
+                    let value = mask_smt(IntWidth::from_type(&ty), &smt_total_trem(l, r, depth));
+                    return Ok(Self { value, ty, defined });
+                }
+                _ => return Err(()),
+            };
+            return Self { value, ty, defined }.checked();
+        }
+        if smt_sort(&self.ty)? != smt_sort(&rhs.ty)?
+            || (self.ty != rhs.ty && (self.ty == TypeExpr::U256 || rhs.ty == TypeExpr::U256))
+        {
+            return Err(());
+        }
+        let value = match op {
+            BinOp::Eq => format!("(= {l} {r})"),
+            BinOp::Ne => format!("(not (= {l} {r}))"),
+            BinOp::Lt => format!("(< {l} {r})"),
+            BinOp::Le => format!("(<= {l} {r})"),
+            BinOp::Gt => format!("(> {l} {r})"),
+            BinOp::Ge => format!("(>= {l} {r})"),
+            BinOp::And => format!("(and {l} {r})"),
+            BinOp::Or => format!("(or {l} {r})"),
+            BinOp::Implies => format!("(=> {l} {r})"),
+            _ => return Err(()),
+        };
+        Ok(Self {
+            value,
+            ty: TypeExpr::Bool,
+            defined,
+        })
+    }
+
+    fn bind(mut self, bindings: &[String], requirements: &[String]) -> Self {
+        if !bindings.is_empty() {
+            let vars = bindings.join(" ");
+            self.value = format!("(let ({vars}) {})", self.value);
+            self.defined = format!("(let ({vars}) {})", self.defined);
+        }
+        if !requirements.is_empty() {
+            self.defined = format!("(and {} {})", requirements.join(" "), self.defined);
+        }
+        self
+    }
+}
+
 #[expect(clippy::too_many_lines)]
 fn encode_expr(
     expr: &Expr,
@@ -1057,25 +1320,25 @@ fn encode_expr(
     fns: &BTreeMap<&str, &FnDecl>,
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
     depth: usize,
-) -> Result<String, ()> {
+) -> Result<Term, ()> {
     if depth > 12 {
         return Err(());
     }
+    let encode = |e| encode_expr(e, env, fns, consts, depth + 1);
     match expr {
-        Expr::Int(n, _) => Ok(fmt_smt_int(*n)),
-        Expr::BigInt(u, _) => Ok(u.to_dec_string()),
-        Expr::Bool(b, _) => Ok(if *b { "true" } else { "false" }.to_owned()),
+        Expr::Int(n, _) => Ok(Term::atom(fmt_smt_int(*n), TypeExpr::Int)),
+        Expr::BigInt(u, _) => Ok(Term::atom(u.to_dec_string(), TypeExpr::U256)),
+        Expr::Bool(b, _) => Ok(Term::atom(b.to_string(), TypeExpr::Bool)),
         Expr::Var(name, _) => {
-            if let Some((sym, _)) = env.vars.get(name) {
-                Ok(sym.clone())
-            } else if let Some((c_expr, _)) = consts.get(name.as_str()) {
-                encode_expr(c_expr, env, fns, consts, depth + 1)
+            if let Some((sym, ty)) = env.vars.get(name) {
+                smt_sort(ty)?;
+                Ok(Term::atom(sym.clone(), ty.clone()))
             } else {
-                Err(())
+                let (value, ty) = consts.get(name.as_str()).ok_or(())?;
+                encode_expr(value, &env.globals(), fns, consts, depth + 1)?.coerce(ty)
             }
         }
         Expr::Field { base, field, .. } => {
-            // Match `s.tapes.<tape>` for M::steps predicates!
             if let Expr::Field {
                 base: inner,
                 field: mid,
@@ -1087,121 +1350,207 @@ fn encode_expr(
                 && let Some(ty) = env.tape_tys.get(field)
                 && smt_sort(ty).is_ok()
             {
-                return Ok(format!("{prefix}{field}"));
+                return Ok(Term::atom(format!("{prefix}{field}"), ty.clone()));
             }
             Err(())
         }
         Expr::Unary { op, expr, .. } => {
-            let e = encode_expr(expr, env, fns, consts, depth + 1)?;
+            let mut term = encode(expr)?;
             match op {
-                UnOp::Not => Ok(format!("(not {e})")),
-                UnOp::Neg => Ok(format!("(- {e})")),
-            }
-        }
-        Expr::Binary { op, lhs, rhs, .. } => {
-            let l = encode_expr(lhs, env, fns, consts, depth + 1)?;
-            let r = encode_expr(rhs, env, fns, consts, depth + 1)?;
-            match op {
-                BinOp::Add => Ok(format!("(+ {l} {r})")),
-                BinOp::Sub => Ok(format!("(- {l} {r})")),
-                BinOp::Mul => Ok(format!("(* {l} {r})")),
-                BinOp::Div => Ok(format!("(ite (= {r} 0) 0 (div {l} {r}))")),
-                BinOp::Rem => Ok(format!("(ite (= {r} 0) {l} (mod {l} {r}))")),
-                BinOp::Eq => Ok(format!("(= {l} {r})")),
-                BinOp::Ne => Ok(format!("(not (= {l} {r}))")),
-                BinOp::Lt => Ok(format!("(< {l} {r})")),
-                BinOp::Le => Ok(format!("(<= {l} {r})")),
-                BinOp::Gt => Ok(format!("(> {l} {r})")),
-                BinOp::Ge => Ok(format!("(>= {l} {r})")),
-                BinOp::And => Ok(format!("(and {l} {r})")),
-                BinOp::Or => Ok(format!("(or {l} {r})")),
-                BinOp::Implies => Ok(format!("(=> {l} {r})")),
+                UnOp::Not if term.ty == TypeExpr::Bool => {
+                    term.value = format!("(not {})", term.value);
+                    Ok(term)
+                }
+                UnOp::Neg if term.width()? != IntWidth::U256 => {
+                    term.value = format!("(- {})", term.value);
+                    term.checked()
+                }
                 _ => Err(()),
             }
         }
+        Expr::Binary { op, lhs, rhs, .. } => encode(lhs)?.binary(*op, encode(rhs)?, depth),
         Expr::If {
             cond,
             then_br,
             else_br,
             ..
         } => {
-            let c = encode_expr(cond, env, fns, consts, depth + 1)?;
-            let t = encode_expr(then_br, env, fns, consts, depth + 1)?;
-            let e = encode_expr(else_br, env, fns, consts, depth + 1)?;
-            Ok(format!("(ite {c} {t} {e})"))
+            let c = encode(cond)?;
+            let t = encode(then_br)?;
+            let e = encode(else_br)?;
+            if c.ty != TypeExpr::Bool || t.ty != e.ty {
+                return Err(());
+            }
+            Ok(Term {
+                value: format!("(ite {} {} {})", c.value, t.value, e.value),
+                ty: t.ty,
+                defined: format!(
+                    "(and {} (ite {} {} {}))",
+                    c.defined, c.value, t.defined, e.defined
+                ),
+            })
         }
         Expr::Let {
             pat: Pat::Var(name, _),
-            ty: ann_ty,
+            ty,
             value,
             body,
             ..
         } => {
-            let v_smt = encode_expr(value, env, fns, consts, depth + 1)?;
-            let ty = ann_ty
-                .as_deref()
-                .cloned()
-                .or_else(|| infer_simple_type(value, env, fns, consts))
-                .unwrap_or(TypeExpr::Int);
+            if env.bound(name) {
+                return Err(());
+            }
+            let mut val = encode(value)?;
+            if let Some(ann) = ty {
+                val = val.coerce(ann)?;
+            }
             let sym = format!("lv_{name}_{depth}");
-            let mut sub_env = env.clone();
-            sub_env.vars.insert(name.clone(), (sym.clone(), ty));
-            let b_smt = encode_expr(body, &sub_env, fns, consts, depth + 1)?;
-            Ok(format!("(let (({sym} {v_smt})) {b_smt})"))
+            let mut sub = env.clone();
+            sub.vars.insert(name.clone(), (sym.clone(), val.ty));
+            let result = encode_expr(body, &sub, fns, consts, depth + 1)?;
+            Ok(result.bind(&[format!("({sym} {})", val.value)], &[val.defined]))
         }
         Expr::Call { callee, args, .. } => {
             let f = fns.get(callee.as_str()).ok_or(())?;
-            if f.params.len() != args.len() {
+            if f.params.len() != args.len() || f.decreases.is_some() {
                 return Err(());
             }
             let mut bindings = Vec::new();
-            let mut sub_env = env.clone();
+            let mut requirements = Vec::new();
+            let mut sub = env.globals();
             for (p, a) in f.params.iter().zip(args) {
-                let ea = encode_expr(a, env, fns, consts, depth + 1)?;
+                let arg = encode(a)?.coerce(&p.ty)?;
                 let sym = format!("fn_{}_{}_{depth}", callee, p.name);
-                bindings.push(format!("({sym} {ea})"));
-                sub_env.vars.insert(p.name.clone(), (sym, p.ty.clone()));
+                bindings.push(format!("({sym} {})", arg.value));
+                requirements.push(arg.defined);
+                sub.vars.insert(p.name.clone(), (sym, p.ty.clone()));
             }
-            let body_smt = encode_expr(&f.body, &sub_env, fns, consts, depth + 1)?;
-            if bindings.is_empty() {
-                Ok(body_smt)
-            } else {
-                Ok(format!("(let ({}) {body_smt})", bindings.join(" ")))
+            let mut body = encode_expr(&f.body, &sub, fns, consts, depth + 1)?.coerce(&f.ret_ty)?;
+            if let Some(req) = &f.requires {
+                let pre = encode_expr(req, &sub, fns, consts, depth + 1)?.proposition()?;
+                body.defined = format!("(and {pre} {})", body.defined);
             }
+            Ok(body.bind(&bindings, &requirements))
         }
         Expr::QualCall { ns, op, args, .. } => {
-            let arg_slice: &[Expr] = args.as_deref().unwrap_or(&[]);
-            let mod_base: Option<&str> = match ns.as_str() {
-                "U8" => Some("256"),
-                "U16" => Some("65536"),
-                "U32" => Some("4294967296"),
-                "U64" => Some("18446744073709551616"),
-                "U256" => Some(U256_MOD_DEC),
-                _ => None,
-            };
-            if let Some(m) = mod_base
-                && arg_slice.len() == 2
-            {
-                let a = encode_expr(&arg_slice[0], env, fns, consts, depth + 1)?;
-                let b = encode_expr(&arg_slice[1], env, fns, consts, depth + 1)?;
-                match op.as_str() {
-                    "wrapping_add" => return Ok(format!("(mod (+ {a} {b}) {m})")),
-                    "wrapping_sub" => return Ok(format!("(mod (- {a} {b}) {m})")),
-                    "wrapping_mul" => return Ok(format!("(mod (* {a} {b}) {m})")),
-                    _ => {}
-                }
-            }
-            let enc_args: Result<Vec<_>, _> = arg_slice
+            let args = args
+                .as_deref()
+                .unwrap_or(&[])
                 .iter()
-                .map(|a| encode_expr(a, env, fns, consts, depth + 1))
-                .collect();
-            let enc_args = enc_args?;
-            if enc_args.is_empty() {
-                Ok(format!("hook_{ns}_{op}"))
-            } else {
-                Ok(format!("(hook_{ns}_{op} {})", enc_args.join(" ")))
-            }
+                .map(encode)
+                .collect::<Result<Vec<_>, _>>()?;
+            encode_qualified(ns, op, args, env)
         }
         _ => Err(()),
+    }
+}
+
+fn encode_qualified(ns: &str, op: &str, args: Vec<Term>, env: &SmtEnv) -> Result<Term, ()> {
+    let symbol = format!("hook_{ns}_{op}");
+    if let Some(sig) = env.hooks.get(&symbol) {
+        if args.len() != sig.params.len() {
+            return Err(());
+        }
+        let mut values = Vec::new();
+        let mut requirements = vec!["true".to_owned()];
+        for (arg, p) in args.into_iter().zip(&sig.params) {
+            let arg = arg.coerce(&p.ty)?;
+            values.push(arg.value);
+            requirements.push(arg.defined);
+        }
+        let value = if values.is_empty() {
+            symbol
+        } else {
+            format!("({symbol} {})", values.join(" "))
+        };
+        let ty = sig.ret_ty.clone();
+        let value = if ty == TypeExpr::Bool {
+            value
+        } else {
+            mask_smt(IntWidth::from_type(&ty), &value)
+        };
+        return Ok(Term {
+            value,
+            ty,
+            defined: format!("(and {})", requirements.join(" ")),
+        });
+    }
+    let ty = match ns {
+        "U8" => TypeExpr::U8,
+        "U16" => TypeExpr::U16,
+        "U32" => TypeExpr::U32,
+        "U64" => TypeExpr::U64,
+        "U256" => TypeExpr::U256,
+        _ => return Err(()),
+    };
+    let [a, b] = args.as_slice() else {
+        return Err(());
+    };
+    if ty != TypeExpr::U256 && (a.width()? == IntWidth::U256 || b.width()? == IntWidth::U256) {
+        return Err(());
+    }
+    let operator = match op {
+        "wrapping_add" => "+",
+        "wrapping_sub" => "-",
+        "wrapping_mul" => "*",
+        _ => return Err(()),
+    };
+    let value = mask_smt(
+        IntWidth::from_type(&ty),
+        &format!("({operator} {} {})", a.value, b.value),
+    );
+    Ok(Term {
+        value,
+        ty,
+        defined: format!("(and {} {})", a.defined, b.defined),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LawProofStatus, prove_core_laws_with_z3, z3_available};
+    use crate::lang::elaborate_spec;
+
+    fn law_status(src: &str) -> LawProofStatus {
+        let core = elaborate_spec(src).expect("elaborate law fixture");
+        let report = prove_core_laws_with_z3(&core).expect("run z3");
+        report.laws[0].status.clone()
+    }
+
+    #[test]
+    fn remainder_is_truncating_not_euclidean() {
+        if !z3_available() {
+            return;
+        }
+        assert_eq!(
+            law_status("law rem_nonneg: forall n: Int . n % 256 >= 0;"),
+            LawProofStatus::Refuted,
+            "`-1 % 256 == -1` at runtime, so the law must be refuted"
+        );
+        assert_eq!(
+            law_status("law rem_sign: forall n: Int . (n < 0) ==> (n % 2 <= 0);"),
+            LawProofStatus::Proved
+        );
+        assert_eq!(
+            law_status("law div_trunc: forall n: Int . (n < 0 && n > 0 - 4) ==> (n / 4 == 0);"),
+            LawProofStatus::Proved
+        );
+        assert_eq!(
+            law_status(
+                "law div_rem: forall a: Int, b: Int . (b != 0) ==> ((b * (a / b)) + (a % b) == a);"
+            ),
+            LawProofStatus::Refuted,
+            "the host minimum divided by -1 overflows"
+        );
+        assert_eq!(
+            law_status(
+                "law div_rem_safe: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
+            ),
+            LawProofStatus::Proved
+        );
+        assert_eq!(
+            law_status("law total: forall a: Int . (a / 0 == 0) && (a % 0 == a);"),
+            LawProofStatus::Proved
+        );
     }
 }

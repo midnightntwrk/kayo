@@ -5,8 +5,10 @@
 
 pub mod audit_cmd;
 mod bench;
+pub mod certify_cmd;
 pub mod corpus_tools;
 pub mod daemon;
+pub mod lean_cmd;
 pub mod migrate;
 pub mod oracle;
 
@@ -518,9 +520,9 @@ pub enum DslAction {
     Audit {
         /// Path to a `FLOW.toml` manifest, corpus directory, or `.kayo` specification.
         target: PathBuf,
-        /// Comma-separated backend legs (`core-eval,symbolic,native,lean,tooling`).
-        #[arg(long, default_value = "core-eval,symbolic,native,lean,tooling")]
-        legs: String,
+        /// Comma-separated backend legs overriding the manifest (core-eval,native,symbolic,kore-lean,lean,tooling).
+        #[arg(long)]
+        legs: Option<String>,
         /// Fast inner-loop mode (`core-eval` only + static coverage + mutations + Z3).
         #[arg(long)]
         fast: bool,
@@ -773,9 +775,9 @@ pub struct HillclimbArgs {
     /// Path to a `hillclimb.toml` (or `FLOW.toml`) manifest, project directory, or `.kayo` file (default `.`).
     #[arg(default_value = ".")]
     pub target: PathBuf,
-    /// Comma-separated backend subjects (`core-eval,symbolic,native,lean,tooling`).
-    #[arg(long, default_value = "core-eval,symbolic,native,lean,tooling")]
-    pub legs: String,
+    /// Comma-separated backend subjects overriding the manifest (core-eval,native,symbolic,kore-lean,lean,tooling).
+    #[arg(long)]
+    pub legs: Option<String>,
     /// Fast inner-loop mode (`core-eval` only + static coverage + mutations + Z3).
     #[arg(long)]
     pub fast: bool,
@@ -1198,6 +1200,11 @@ pub struct MigrateCorpusArgs {
 /// Top-level Kayo subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Generate and optionally check a concrete machine trace bridge.
+    Certify(certify_cmd::CertifyArgs),
+    /// Emit, build, audit and freeze Lean proof projects.
+    #[command(subcommand)]
+    Lean(lean_cmd::LeanCommand),
     /// Hillclimb a `hillclimb.toml` (or `FLOW.toml`) specification: parity, coverage, mutations, proofs, `--next`, `--gate`, and HTML report.
     Hillclimb(Box<HillclimbArgs>),
     /// Manage content-hashed corpus sign-offs and waivers in `REVIEW.toml`.
@@ -1476,12 +1483,15 @@ fn main() -> ExitCode {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per top-level command")]
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
+        Command::Lean(cmd) => lean_cmd::run(cmd),
+        Command::Certify(args) => certify_cmd::run(args),
         Command::Hillclimb(args) => {
             let (clean, rendered) = audit_cmd::run_dsl_audit(&audit_cmd::AuditCmdParams {
                 target: &args.target,
-                legs: &args.legs,
+                legs: args.legs.as_deref(),
                 fast: args.fast,
                 next: args.next,
                 next_limit: args.next_limit,
@@ -1981,7 +1991,7 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
             port,
         } => audit_cmd::run_dsl_audit(&audit_cmd::AuditCmdParams {
             target,
-            legs,
+            legs: legs.as_deref(),
             fast: *fast,
             next: *next,
             next_limit: *next_limit,
@@ -2441,8 +2451,11 @@ fn run_dsl_run(
     let results = compare_core_all_tests_with_hooks(&core, &parsed_legs, &wasm_hooks);
     let mut clean = true;
     for (_, outcomes) in &results {
-        let baseline = outcomes.values().next();
-        for out in outcomes.values() {
+        let mut executed = outcomes
+            .values()
+            .filter(|o| !matches!(o, CanonicalOutcome::NotRun { .. }));
+        let baseline = executed.clone().next();
+        for out in &mut executed {
             if matches!(out, CanonicalOutcome::Error { .. }) {
                 clean = false;
             }

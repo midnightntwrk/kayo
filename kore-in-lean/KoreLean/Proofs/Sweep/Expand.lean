@@ -228,6 +228,20 @@ theorem part (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
       (finish_exact hw.text.sorted hη dom (fun _ => Iff.rfl) result.row result.finals
         result.targets)))
 
+theorem rulelessFinals_meaning (normalize : Normalizes ctx w s η)
+    (scope : Checked w.sig [] s p) (z : w.M.Val) :
+    w.M.unionOf η (ctx.rulelessFinals s p) z ↔ w.M.denotes η p z := by
+  unfold Context.rulelessFinals
+  split
+  next run =>
+    obtain ⟨closed, form⟩ := Bool.and_eq_true_iff.mp run
+    have same := (normalize p ⟨scope, List.isEmpty_iff.mp closed⟩ form).2
+    dsimp only
+    split
+    · exact (branches_denote _ z).trans (same z).symm
+    · simp [Model.unionOf]
+  · simp [Model.unionOf]
+
 theorem expand (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
     (ty : w.sig.sortOK [] s = true) (pieces : Local ctx w s η)
     (normalize : Normalizes ctx w s η) (empty : Prunes ctx w s η) (splits : Splits ctx w s η)
@@ -238,23 +252,15 @@ theorem expand (hw : w.Lawful) (hη : η.Sorted w.sig KSort.var)
   split at success
   next none =>
     cases success
-    split
-    next dead =>
-      simp only [Bool.and_eq_true] at dead
-      have closed : p.freeVars = [] := by
-        simpa only [Pat.closed, List.isEmpty_iff] using dead.1.1
-      have absent : ∀ z, ¬ w.M.denotes η p z := fun z hz =>
-        bot_empty dead.2 z ((normalize p ⟨scope, closed⟩ dead.1.2).2 z |>.mp hz)
-      exact ⟨fun z => ⟨fun ⟨_, h, _⟩ => False.elim (List.not_mem_nil h),
-          fun h => False.elim (absent z h.1)⟩,
-        fun y => ⟨fun ⟨_, h, _⟩ => False.elim (List.not_mem_nil h),
-          fun ⟨z, hz, _⟩ => False.elim (absent z hz)⟩⟩
-    next =>
-      apply Exact.stationary hw
+    have final : Included (w.M.denotes η p) (w.Final s) := by
       intro z _ r applies
       obtain ⟨i, hi, _⟩ := plan.complete r z applies
       rw [List.isEmpty_iff.mp none] at hi
       exact List.not_mem_nil hi
+    refine ⟨?_, (Exact.stationary hw final).image⟩
+    intro z
+    exact (rulelessFinals_meaning normalize scope z).trans
+      ⟨fun h => ⟨h, final z h⟩, And.left⟩
   next =>
     split at success
     · contradiction

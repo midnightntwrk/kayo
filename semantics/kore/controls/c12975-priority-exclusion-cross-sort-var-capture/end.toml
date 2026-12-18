@@ -1,0 +1,12 @@
+# The end the native kore.k must give the control c12975-priority-exclusion-cross-sort-var-capture.
+module = "C12975-PRIORITY-EXCLUSION-CROSS-SORT-VAR-CAPTURE"
+argument = '''
+The written disjointness sentence separates every LblWrap result from every LblValInt result.
+The priority 10 equation therefore has no instance at LblValInt{}(LblZero{}()).
+Its VarA ranges over SortVal independently of the VarA of sort SortInt in the priority 50 equation.
+By kk:t12-eq-priority-owise the latter equation applies with VarA equal to LblZero{}().
+It returns LblValInt{}(LblZero{}()), which is final because there are no rewrite rules (kk:t06-final-configuration).
+'''
+
+[[end]]
+finals = ["LblValInt{}(LblZero{}())"]

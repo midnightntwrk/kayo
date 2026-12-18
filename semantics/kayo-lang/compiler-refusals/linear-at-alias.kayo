@@ -1,0 +1,11 @@
+linear struct Ticket { id: Int }
+
+compose Tickets emits Ticket {
+    tapes { a: Ticket, b: Ticket }
+    step change() {
+        emit b;
+        let whole @ t = a;
+        a = whole;
+        b = t;
+    }
+}

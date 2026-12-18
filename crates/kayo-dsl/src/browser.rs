@@ -97,6 +97,15 @@ pub struct BrowserRunReport {
     pub results: Vec<String>,
 }
 
+fn main_module(definition: &kayo_kore::Definition) -> String {
+    definition
+        .modules
+        .iter()
+        .find(|m| m.attributes.find_by_symbol("main").is_some())
+        .or_else(|| definition.modules.last())
+        .map_or_else(String::new, |m| m.name.as_str().to_owned())
+}
+
 fn serialize_json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value)
         .unwrap_or_else(|err| format!(r#"{{"ok":false,"error":"JSON serialization failed: {err}"}}"#))
@@ -161,10 +170,7 @@ pub fn check_kayo_source_json(source: &str) -> String {
     if let Err(err) = validate_definition(&parsed_def) {
         return serialize_json(&check_error_report(err.to_string()));
     }
-    let main_module = parsed_def
-        .modules
-        .last()
-        .map_or_else(|| "KAYO-SPEC".to_owned(), |m| m.name.as_str().to_owned());
+    let main_module = main_module(&parsed_def);
     let rule_count = core.machines.iter().map(|m| m.rules.len()).sum();
 
     let report = BrowserCheckReport {
@@ -224,10 +230,7 @@ pub fn run_kayo_snippet_json_with_budget(
     if let Err(err) = validate_definition(&parsed_def) {
         return serialize_json(&run_error_report(err.to_string()));
     }
-    let main_module = parsed_def
-        .modules
-        .last()
-        .map_or_else(|| "KAYO-SPEC".to_owned(), |m| m.name.as_str().to_owned());
+    let main_module = main_module(&parsed_def);
     let kore_digest = digest_definition(&parsed_def).to_string();
     let overlaps_clean = core.overlaps.unresolved.is_empty();
 
@@ -318,6 +321,7 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&json_str).expect("valid JSON report");
         assert_eq!(parsed["ok"], true, "unexpected check failure: {json_str}");
+        assert_eq!(parsed["main_module"], "KAYO-SPEC");
         assert_eq!(parsed["overlaps_clean"], true);
         assert_eq!(parsed["type_count"], 1);
         assert_eq!(parsed["function_count"], 1);
@@ -342,6 +346,7 @@ mod tests {
         let parsed_kore: serde_json::Value =
             serde_json::from_str(&kore_json).expect("valid JSON kore run report");
         assert_eq!(parsed_kore["ok"], true, "unexpected kore run failure: {kore_json}");
+        assert_eq!(parsed_kore["main_module"], "KAYO-SPEC");
         assert_eq!(parsed_kore["stop_reason"], "Finished");
         let results = parsed_kore["results"].as_array().expect("results array");
         assert_eq!(results.len(), 1);

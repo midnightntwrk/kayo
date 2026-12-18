@@ -97,7 +97,7 @@ impl<'a> EmitCtx<'a> {
             }
             Expr::Tuple(a, b, _) => {
                 let (ea, eb) = match expected {
-                    Some(TypeExpr::Tuple(ta, tb)) => (Some(ta.as_ref()), Some(tb.as_ref())),
+                    Some(TypeExpr::Tuple(ta, tb, ..)) => (Some(ta.as_ref()), Some(tb.as_ref())),
                     _ => (None, None),
                 };
                 format!("({}, {})", self.emit_expr(a, ea), self.emit_expr(b, eb))
@@ -105,7 +105,9 @@ impl<'a> EmitCtx<'a> {
             Expr::List(es, _) => self.emit_list(es, expected),
             Expr::ListCons { head, tail, .. } => self.emit_list_cons(head, tail, expected),
             Expr::Unary { op, expr, .. } => self.emit_unary(*op, expr, expected),
-            Expr::Binary { op, lhs, rhs, .. } => self.emit_binary(*op, lhs, rhs, expected),
+            Expr::Binary { op, lhs, rhs, .. } => self
+                .emit_mixed_int(*op, lhs, rhs, expected)
+                .unwrap_or_else(|| self.emit_binary(*op, lhs, rhs, expected)),
             Expr::Field { base, field, .. } => self.emit_field(base, field),
             Expr::Try(e, _) => self.emit_try(e),
             Expr::Let { pat, ty, value, body, .. } => {
@@ -257,12 +259,11 @@ impl<'a> EmitCtx<'a> {
                 let ty = self.pick_concrete_int(lhs, rhs, expected);
                 let l = self.emit_expr(lhs, ty.as_ref());
                 let r = self.emit_expr(rhs, ty.as_ref());
-                let fname = if op == BinOp::Div {
-                    "__kayo_div"
+                if op == BinOp::Div {
+                    format!("__kayo_div({l}, {r})?")
                 } else {
-                    "__kayo_rem"
-                };
-                format!("{fname}({l}, {r})")
+                    format!("__kayo_rem({l}, {r})")
+                }
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                 let ty = self.pick_concrete_int(lhs, rhs, expected);
@@ -281,10 +282,13 @@ impl<'a> EmitCtx<'a> {
                 let l = self.emit_expr(lhs, ty.as_ref());
                 let r_ty = self.types.infer_expr(rhs, &self.locals);
                 let r_exp = match r_ty {
-                    Some(t) if is_int_type(&t) && t != TypeExpr::Int => Some(t),
+                    Some(t) if is_int_type(&t) => Some(t),
                     _ => Some(TypeExpr::U32),
                 };
-                let r = self.emit_expr(rhs, r_exp.as_ref());
+                let mut r = self.emit_expr(rhs, r_exp.as_ref());
+                if r_exp == Some(TypeExpr::Int) {
+                    r = format!("{{ let __kayo_sh: i128 = {r}; __kayo_sh }}");
+                }
                 let fname = if op == BinOp::Shl {
                     "__kayo_shl"
                 } else {
@@ -293,9 +297,23 @@ impl<'a> EmitCtx<'a> {
                 format!("{fname}({l}, {r})")
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let ty = self.pick_cmp_type(lhs, rhs);
-                let l = self.emit_expr(lhs, ty.as_ref());
-                let r = self.emit_expr(rhs, ty.as_ref());
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let Some(eq) = self.emit_u256_int_eq(lhs, rhs)
+                {
+                    return if op == BinOp::Eq {
+                        eq
+                    } else {
+                        format!("(!{eq})")
+                    };
+                }
+                let widen = self.computed_int_vs_fixed(lhs, rhs);
+                let ty = if widen { Some(TypeExpr::Int) } else { self.pick_cmp_type(lhs, rhs) };
+                let mut l = self.emit_expr(lhs, ty.as_ref());
+                let mut r = self.emit_expr(rhs, ty.as_ref());
+                if widen {
+                    l = format!("i128::from({l})");
+                    r = format!("i128::from({r})");
+                }
                 let sym = match op {
                     BinOp::Eq => "==",
                     BinOp::Ne => "!=",
@@ -350,6 +368,55 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    fn emit_mixed_int(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected: Option<&TypeExpr>,
+    ) -> Option<String> {
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            && let Some(ty) = self.mixed_width(lhs, rhs)
+        {
+            let op = match op {
+                BinOp::Add => "__kayo_add",
+                BinOp::Sub => "__kayo_sub",
+                BinOp::Mul => "__kayo_mul",
+                BinOp::Div => "__kayo_div",
+                _ => unreachable!(),
+            };
+            let l = self.emit_expr(lhs, self.types.infer_expr(lhs, &self.locals).as_ref());
+            let r = self.emit_expr(rhs, self.types.infer_expr(rhs, &self.locals).as_ref());
+            let width = rust_type(&ty);
+            let result = rust_type(
+                expected
+                    .filter(|t| is_int_type(t) && **t != TypeExpr::U256)
+                    .unwrap_or(&ty),
+            );
+            return Some(format!(
+                r#"{{ let value = {op}(({l}) as i128, ({r}) as i128)?; {width}::try_from(value).map_err(|_| if value < 0 {{ "int-underflow" }} else {{ "int-overflow" }})? as {result} }}"#
+            ));
+        }
+        None
+    }
+
+    fn mixed_width(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
+        match (
+            self.types.infer_expr(lhs, &self.locals)?,
+            self.types.infer_expr(rhs, &self.locals)?,
+        ) {
+            (TypeExpr::Int, t) | (t, TypeExpr::Int)
+                if matches!(
+                    t,
+                    TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
+                ) =>
+            {
+                Some(t)
+            }
+            _ => None,
+        }
+    }
+
     fn pick_concrete_int(
         &self,
         lhs: &Expr,
@@ -376,6 +443,38 @@ impl<'a> EmitCtx<'a> {
         None
     }
 
+    /// `U256 == Int` for a computed `Int`: a negative `Int` never equals a `U256`.
+    fn emit_u256_int_eq(&mut self, lhs: &Expr, rhs: &Expr) -> Option<String> {
+        let lt = self.types.infer_expr(lhs, &self.locals);
+        let rt = self.types.infer_expr(rhs, &self.locals);
+        let computed = |e: &Expr| !matches!(e, Expr::Int(..) | Expr::BigInt(..));
+        let (u, i) = match (lt, rt) {
+            (Some(TypeExpr::U256), Some(TypeExpr::Int)) if computed(rhs) => (lhs, rhs),
+            (Some(TypeExpr::Int), Some(TypeExpr::U256)) if computed(lhs) => (rhs, lhs),
+            _ => return None,
+        };
+        let u = self.emit_expr(u, Some(&TypeExpr::U256));
+        let i = self.emit_expr(i, Some(&TypeExpr::Int));
+        Some(format!(
+            "({{ let __kayo_i: i128 = {i}; __kayo_i >= 0 && ({u}) == KayoU256::from_i128(__kayo_i) }})"
+        ))
+    }
+
+    /// A computed `Int` compared with a fixed-width integer compares numerically in `i128`.
+    fn computed_int_vs_fixed(&self, lhs: &Expr, rhs: &Expr) -> bool {
+        let fixed = |t: &Option<TypeExpr>| {
+            matches!(
+                t,
+                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64)
+            )
+        };
+        let computed = |e: &Expr| !matches!(e, Expr::Int(..) | Expr::BigInt(..));
+        let lt = self.types.infer_expr(lhs, &self.locals);
+        let rt = self.types.infer_expr(rhs, &self.locals);
+        (lt == Some(TypeExpr::Int) && computed(lhs) && fixed(&rt))
+            || (rt == Some(TypeExpr::Int) && computed(rhs) && fixed(&lt))
+    }
+
     fn pick_cmp_type(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
         let lt = self.types.infer_expr(lhs, &self.locals);
         let rt = self.types.infer_expr(rhs, &self.locals);
@@ -389,6 +488,9 @@ impl<'a> EmitCtx<'a> {
     fn emit_field(&mut self, base: &Expr, field: &str) -> String {
         let bt = self.types.infer_expr(base, &self.locals);
         let b = self.emit_expr(base, None);
+        if matches!(field, "0" | "1") {
+            return format!("({b}).{field}.clone()");
+        }
         if matches!(bt, Some(TypeExpr::Trace(_))) {
             return match field {
                 "last" => format!("({b}).last_step()?.clone()"),
@@ -1012,6 +1114,27 @@ impl<'a> EmitCtx<'a> {
         {
             return format!("({rendered}).into_base()");
         }
+        if matches!(expected, Some(TypeExpr::Int))
+            && matches!(
+                actual_ty,
+                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64)
+            )
+        {
+            return format!("i128::from({rendered})");
+        }
+        if matches!(actual_ty, Some(TypeExpr::U256)) {
+            let narrow = match expected {
+                Some(TypeExpr::U8) => Some("u8"),
+                Some(TypeExpr::U16) => Some("u16"),
+                Some(TypeExpr::U32) => Some("u32"),
+                Some(TypeExpr::U64) => Some("u64"),
+                Some(TypeExpr::I64) => Some("i64"),
+                _ => None,
+            };
+            if let Some(rt) = narrow {
+                return format!("(({rendered}).to_u64() as {rt})");
+            }
+        }
         rendered
     }
 
@@ -1396,7 +1519,7 @@ impl<'a> EmitCtx<'a> {
             }
             Pat::Tuple(p1, p2, _) => {
                 let (t1, t2) = match ty {
-                    Some(TypeExpr::Tuple(a, b)) => (Some(a.as_ref()), Some(b.as_ref())),
+                    Some(TypeExpr::Tuple(a, b, ..)) => (Some(a.as_ref()), Some(b.as_ref())),
                     _ => (None, None),
                 };
                 self.emit_pat_check(out, &format!("({val_var}).0"), p1, t1, bound, fail_stmt);
@@ -1802,7 +1925,7 @@ pub fn default_for_type(ty: &TypeExpr) -> String {
         TypeExpr::Option(_) => "None".to_owned(),
         TypeExpr::Map(_, _) => "BTreeMap::new()".to_owned(),
         TypeExpr::Set(_) => "BTreeSet::new()".to_owned(),
-        TypeExpr::Tuple(a, b) => format!("({}, {})", default_for_type(a), default_for_type(b)),
+        TypeExpr::Tuple(a, b, ..) => format!("({}, {})", default_for_type(a), default_for_type(b)),
         _ => "Default::default()".to_owned(),
     }
 }

@@ -177,7 +177,7 @@ pub(crate) fn val_to_component_val(v: &Val, expected: Option<&TypeExpr>) -> Resu
         }
         (Val::Tuple(fst, snd), _) => {
             let (ta, tb) = match expected {
-                Some(TypeExpr::Tuple(ty_a, ty_b)) => (Some(ty_a.as_ref()), Some(ty_b.as_ref())),
+                Some(TypeExpr::Tuple(ty_a, ty_b, ..)) => (Some(ty_a.as_ref()), Some(ty_b.as_ref())),
                 _ => (None, None),
             };
             let mut items = vec![val_to_component_val(fst, ta)?];
@@ -222,7 +222,7 @@ pub(super) fn flatten_tuple_to_component(
 ) -> Result<(), String> {
     if let Val::Tuple(a, b) = v {
         let (ta, tb) = match expected {
-            Some(TypeExpr::Tuple(x, y)) => (Some(x.as_ref()), Some(y.as_ref())),
+            Some(TypeExpr::Tuple(x, y, ..)) => (Some(x.as_ref()), Some(y.as_ref())),
             _ => (None, None),
         };
         out.push(val_to_component_val(a, ta)?);
@@ -362,7 +362,7 @@ pub(super) fn unflatten_component_tuple(xs: &[ComponentVal], ty: &TypeExpr) -> R
         [single] => component_val_to_val(single, ty),
         [head, tail @ ..] => {
             let (ta, tb) = match ty {
-                TypeExpr::Tuple(a, b) => (a.as_ref(), b.as_ref()),
+                TypeExpr::Tuple(a, b, ..) => (a.as_ref(), b.as_ref()),
                 other => (other, other),
             };
             let hv = component_val_to_val(head, ta)?;

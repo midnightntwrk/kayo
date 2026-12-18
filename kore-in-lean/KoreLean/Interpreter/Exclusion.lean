@@ -1,5 +1,5 @@
 import KoreLean.Interpreter.EquationOrder
-import KoreLean.Validity
+import KoreLean.Schemas.Slots
 
 /-! Materialize a sufficient t12 guard in the object language. An earlier
     equation may choose its own witnesses. Only element variables at a
@@ -12,6 +12,46 @@ def shared (x : Var) : List Pat → List Pat → Bool
   | p :: ps, q :: qs =>
     (p == .var x && q == .var x) || shared x ps qs
   | _, _ => false
+
+/-- A transposition preserves sort and kind, including under a binder
+    that shadows a sibling variable. -/
+def exchange (x : Var) (name : String) (y : Var) : Var :=
+  { y with name := if y == x then name else if y == { x with name } then x.name else y.name }
+
+mutual
+  def exchangePat (x : Var) (name : String) : Pat → Pat
+    | .var y => .var (exchange x name y)
+    | .bind op s y p => .bind op s (exchange x name y) (exchangePat x name p)
+    | .app h ps => .app h (exchangeArgs x name ps)
+    | .un op s p => .un op s (exchangePat x name p)
+    | .test op a s p => .test op a s (exchangePat x name p)
+    | .bin op s p q => .bin op s (exchangePat x name p) (exchangePat x name q)
+    | .cmp op a s p q => .cmp op a s (exchangePat x name p) (exchangePat x name q)
+    | p => p
+
+  def exchangeArgs (x : Var) (name : String) : List Pat → List Pat
+    | [] => []
+    | p :: ps => exchangePat x name p :: exchangeArgs x name ps
+end
+
+def freshen (sibling : Lhs) (changes : List (Var × String)) : Lhs :=
+  changes.foldl (fun l (x, name) => { l with
+    premise := exchangePat x name l.premise
+    args := exchangeArgs x name l.args }) sibling
+
+/-- Reserve a namespace outside both complete sentences, including unused
+    binders and variables occurring only on a right side. -/
+def freshStem (keys : List Var) : String :=
+  let stem := "VExcl"
+  if keys.any (fun x => x.name.startsWith stem) then
+    stem ++ String.ofList (List.replicate (keys.foldl (fun n x => max n x.name.length) 0) 'X')
+  else stem
+
+def changes (stem : String) (target : List Var) (lhs sibling : Lhs) : List (Var × String) :=
+  let read := (sibling.args.flatMap Pat.freeVars ++ sibling.premise.freeVars).eraseDups
+  let clashes := read.filter fun x => !shared x lhs.args sibling.args &&
+    (target.any (·.name == x.name) || read.any (fun y => y != x && y.name == x.name))
+  clashes.zipIdx.map fun (x, i) => (x, stem ++ toString i)
 
 /-- The two predicate sorts will be equal after substitution. All other
     local sorts must be fixed independently of the sort substitution. -/
@@ -51,32 +91,32 @@ def crossed (lhs sibling : Lhs) : List (Var × Var) :=
   (aligned lhs.args sibling.args).filter fun pair =>
     sibling.premise.freeVars.contains pair.1 && !(links lhs sibling).contains pair
 
-def relayVar (i : Nat) (v u : Var) : Var :=
-  ⟨"%relay" ++ toString i ++ "%" ++ v.name ++ "%" ++ u.name, u.ty, false⟩
+def relayVar (stem : String) (i : Nat) (u : Var) : Var :=
+  ⟨stem ++ "Relay" ++ toString i, u.ty, false⟩
 
 /-- Each crossed pair goes through a fresh variable bound outside the
     sibling's locals, so neither name is captured. -/
-def relayFrom : Nat → List (Var × Var) → List (Var × Var × Var)
+def relayFrom (stem : String) : Nat → List (Var × Var) → List (Var × Var × Var)
   | _, [] => []
-  | i, (v, u) :: rest => (v, relayVar i v u, u) :: relayFrom (i + 1) rest
+  | i, (v, u) :: rest => (v, relayVar stem i u, u) :: relayFrom stem (i + 1) rest
 
 def relayFresh (lhs sibling : Lhs) (rs : List (Var × Var × Var)) : Bool :=
   decide (rs.map (·.2.1)).Nodup && rs.all fun r =>
     !sibling.premise.freeVars.contains r.2.1 &&
       !(aligned lhs.args sibling.args).any (·.2 == r.2.1)
 
-def relays (lhs sibling : Lhs) : List (Var × Var × Var) :=
-  let rs := relayFrom 0 (crossed lhs sibling)
+def relays (stem : String) (lhs sibling : Lhs) : List (Var × Var × Var) :=
+  let rs := relayFrom stem 0 (crossed lhs sibling)
   if relayFresh lhs sibling rs then rs else []
 
-def linkedBlocker? (sig : Signature) (lhs : Lhs) (g : Formula) : Option Pat := do
-  let sibling ← lhs? g.body
+def linkedBlocker? (sig : Signature) (stem : String) (params : List String)
+    (lhs sibling : Lhs) : Option Pat := do
   guard (sibling.predicate == lhs.predicate)
   guard (sibling.premise.every (independent lhs.predicate))
-  guard (sibling.premise.every (P1.nodeOK sig g.params))
+  guard (sibling.premise.every (P1.nodeOK sig params))
   guard (sibling.premise.freeVars.all fun x => !x.isSet && sig.sortOK [] x.ty)
   let t := lhs.predicate
-  let rs := relays lhs sibling
+  let rs := relays stem lhs sibling
   return close t (rs.map (·.2.1)) (linked t (rs.map fun r => (r.2.1, r.2.2))
     (close t (locals lhs sibling) (linked t (links lhs sibling)
       (linked t (rs.map fun r => (r.1, r.2.1)) sibling.premise))))
@@ -146,13 +186,13 @@ def wellBound : Pat → Bool
 
 /-- The sibling applies exactly where its argument patterns meet the left
     arguments and its premise holds, at some values of its own variables. -/
-def sharpBlocker? (sig : Signature) (lhs : Lhs) (g : Formula) : Option Pat := do
-  let sibling ← lhs? g.body
+def sharpBlocker? (sig : Signature) (params : List String)
+    (lhs sibling : Lhs) : Option Pat := do
   guard (sibling.predicate == lhs.predicate)
   guard (sibling.premise.every (independent lhs.predicate))
-  guard (sibling.premise.every (P1.nodeOK sig g.params))
+  guard (sibling.premise.every (P1.nodeOK sig params))
   guard (sibling.args.all fun q =>
-    q.every (independent lhs.predicate) && q.every (P1.nodeOK sig g.params))
+    q.every (independent lhs.predicate) && q.every (P1.nodeOK sig params))
   guard (lhs.args.all (·.every wellBound))
   let t := lhs.predicate
   let tests ← memberships sig t lhs.args sibling.args
@@ -163,10 +203,14 @@ def sharpBlocker? (sig : Signature) (lhs : Lhs) (g : Formula) : Option Pat := do
   let body := conjAll t (tests ++ [sibling.premise])
   return close t (ordered vars body) body
 
-def blocker? (sig : Signature) (lhs : Lhs) (g : Formula) : Option Pat :=
-  match sharpBlocker? sig lhs g with
+def blocker? (sig : Signature) (f : Formula) (lhs : Lhs) (g : Formula) : Option Pat := do
+  let sibling ← lhs? g.body
+  let target := Schemas.keys f.body
+  let stem := freshStem (target ++ Schemas.keys g.body)
+  let other := freshen sibling (changes stem target lhs sibling)
+  match sharpBlocker? sig g.params lhs other with
   | some test => some test
-  | none => linkedBlocker? sig lhs g
+  | none => linkedBlocker? sig stem g.params lhs other
 
 /-- Include every potentially earlier sibling, even if its equality
     cannot be indexed or it has a non-executable attribute in order. -/
@@ -176,7 +220,7 @@ def exclusions? (sig : Signature) (rs : Readings) (f : Formula) (lhs : Lhs) :
   | g :: gs =>
     let rest := exclusions? sig rs f lhs gs
     if noEarlier rs f g then rest else do
-      let test ← blocker? sig lhs g
+      let test ← blocker? sig f lhs g
       let tail ← rest
       return .bin .conj lhs.predicate (.un .neg lhs.predicate test) tail
 

@@ -1,743 +1,909 @@
 #![forbid(unsafe_code)]
-//! Machine lowering for `SymbolicLayer` (`A2`): emits genuine KORE `\rewrites{SortCfg{}}` rules
-//! (zero abstract placeholders!) PLUS executable `LblStep<M>`, `LblInput<M>R<rule>`, `LblRun<M>`,
-//! `LblResume<M>`, and `LblTraceInput<M>R<rule>` equations.
+#![expect(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "machine lowering mirrors core_eval step-by-step; bindings mirror the emitted DSL variables"
+)]
+//! Machine lowering: rule evaluators, ordered rule selection, run loops with `handle` arms,
+//! trace method calls, and the `KAYO-MACHINE` rewrite module.
+//!
+//! A configuration is a sorted tape chain plus a state value. Rule evaluators return
+//! `StepOk(tapes, state, event)`, `StepStuck()`, or `Abr(..)`. Rule left-hand sides use the full
+//! declared tape chain, so a run whose tapes were only partially initialised stays an unreduced
+//! residual instead of being reported as stuck.
 
-use crate::lang::ast::{RuleDecl, StateExpr, TypeExpr, VariantKind, WhereClause};
-use crate::lang::backend::native::expr::state_pat_to_pat;
-use crate::lang::backend::symbolic::expr::{KoreEmitCtx, KoreTryMode, join_bool_guards};
-use crate::lang::backend::symbolic::{repeat_sort, sanitize_id};
+use super::kdsl::{KSort, SymKind, Unit};
+use super::lower::{Alt, Arm, Cx, Lowerer, esc, lit_str, uv, wl};
+use super::prelude::rf;
+use crate::lang::ast::{
+    Expr, HandleArm, HookBind, Pat, RuleDecl, StateExpr, StatePat, TypeExpr, WhereClause,
+};
 use crate::lang::core_ir::CoreMachine;
-use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use crate::lang::span::Span;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Emit KORE state constructors, `\rewrites{SortCfg{}}` axioms, and executable step/run equations
-/// for machine `m`.
-pub fn emit_machine_kore(
-    out: &mut String,
-    emitted_syms: &mut BTreeSet<String>,
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-) {
-    let m_id = sanitize_id(&m.name);
+const SP: Span = Span::new(0, 0, 0, 0);
+const EV: &str = "#ev";
+const TC: &str = "#tc";
+const SC: &str = "#sc";
 
-    // 1. State typestate constructors
-    for st in &m.states {
-        let sym = format!("LblState{m_id}V{}", sanitize_id(&st.name));
-        if emitted_syms.insert(sym.clone()) {
-            let arity = match &st.kind {
-                VariantKind::Unit => 0,
-                VariantKind::Tuple(ts) => ts.len(),
-                VariantKind::Struct(fs) => fs.len(),
-            };
-            let params = repeat_sort("SortVal{}", arity);
-            let _ = writeln!(
-                out,
-                "  symbol {sym}{{}}({params}) : SortVal{{}} [constructor{{}}(), functional{{}}()]"
-            );
-        }
-    }
-
-    // 2. Configuration cell symbol: `(state, tapes, event)`
-    let cfg_sym = format!("LblCfg{m_id}");
-    if emitted_syms.insert(cfg_sym.clone()) {
-        let _ = writeln!(
-            out,
-            "  symbol {cfg_sym}{{}}(SortVal{{}}, SortVal{{}}, SortVal{{}}) : SortCfg{{}} [constructor{{}}(), functional{{}}()]"
-        );
-    }
-
-    // 3. Emit per-rule single-rule evaluators `LblRule<M>R<r>(tapes, state, [args...,] hooks) -> StepOk | StepStuck | Refused`
-    let mut auto_rule_syms = Vec::new();
-    for (idx, rule) in m.rules.iter().enumerate() {
-        let rsym = emit_single_rule_kore(out, emitted_syms, kctx, m, rule, idx);
-        if !rule.has_input_parens && rule.input.is_none() {
-            auto_rule_syms.push(rsym);
-        }
-    }
-
-    // 4. Chain automatic rules in deterministic order inside `LblStep<M>(tapes, state, hooks)`
-    let step_sym = format!("LblStep{m_id}");
-    if emitted_syms.insert(step_sym.clone()) {
-        let _ = writeln!(
-            out,
-            "  symbol {step_sym}{{}}(SortVal{{}}, SortVal{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-        );
-        let chain_expr = build_rule_chain(kctx, &auto_rule_syms, 0);
-        let _ = writeln!(
-            out,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({step_sym}{{}}(VarMT:SortVal{{}}, VarMS:SortVal{{}}, VarMH:SortVal{{}}), {chain_expr})) [priority{{}}(\"50\")]"
-        );
-    }
-
-    // 5. Emit `LblRun<M>(tapes, state, trace, fuel, hooks)` + `LblResume<M>(trace, hooks)`
-    emit_run_and_resume_kore(out, emitted_syms, kctx, m);
-
-    // 6. Emit `LblTraceInput<M>R<rule>(trace, [args...,] hooks)` for every callable rule
-    for rule in &m.rules {
-        if rule.has_input_parens || rule.input.is_some() {
-            emit_trace_input_kore(out, emitted_syms, kctx, m, rule);
-        }
+fn state_pat(m: &str, sp: &StatePat) -> Pat {
+    match sp {
+        StatePat::Unit(s) => Pat::Ctor {
+            enum_name: m.to_owned(),
+            variant: s.clone(),
+            args: Vec::new(),
+            span: SP,
+        },
+        StatePat::Tuple(s, ps) => Pat::Ctor {
+            enum_name: m.to_owned(),
+            variant: s.clone(),
+            args: ps.clone(),
+            span: SP,
+        },
+        StatePat::Struct(s, fps) => Pat::CtorStruct {
+            enum_name: m.to_owned(),
+            variant: s.clone(),
+            fields: fps.clone(),
+            span: SP,
+        },
     }
 }
 
-fn emit_single_rule_kore(
-    out: &mut String,
-    emitted_syms: &mut BTreeSet<String>,
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    idx: usize,
-) -> String {
-    let m_id = sanitize_id(&m.name);
-    let r_id = sanitize_id(&rule.name);
-    let is_callable = rule.has_input_parens || rule.input.is_some();
-    let mut input_params: Vec<(&String, &TypeExpr)> = Vec::new();
-    if let Some((pname, pty)) = &rule.input {
-        input_params.push((pname, pty));
+/// Sorted, de-duplicated tape declarations of `m`.
+fn tapes(m: &CoreMachine) -> Vec<(String, TypeExpr)> {
+    let mut t: BTreeMap<String, TypeExpr> = BTreeMap::new();
+    for tp in &m.tapes {
+        t.entry(tp.name.clone()).or_insert_with(|| tp.ty.clone());
     }
-    for (pname, pty) in &rule.extra_inputs {
-        input_params.push((pname, pty));
+    t.into_iter().collect()
+}
+
+fn chain(entries: &[(String, String)]) -> String {
+    let mut out = "FNil()".to_owned();
+    for (k, v) in entries.iter().rev() {
+        out = format!("FCons({}, {v}, {out})", lit_str(k));
     }
-    let sym = if is_callable {
-        format!("LblInput{m_id}R{r_id}")
-    } else {
-        format!("LblRule{m_id}R{r_id}I{idx}")
-    };
-    let arity = 3 + input_params.len();
-    if emitted_syms.insert(sym.clone()) {
-        let sorts = repeat_sort("SortVal{}", arity);
-        let _ = writeln!(
-            out,
-            "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]"
-        );
+    out
+}
+
+fn is_input(r: &RuleDecl) -> bool {
+    r.has_input_parens || r.input.is_some()
+}
+
+fn input_params(r: &RuleDecl) -> Vec<(String, TypeExpr)> {
+    let mut v = Vec::new();
+    if let Some((n, t)) = &r.input {
+        v.push((n.clone(), t.clone()));
     }
+    v.extend(r.extra_inputs.iter().cloned());
+    v
+}
 
-    let saved = kctx.snapshot();
-    kctx.try_mode = KoreTryMode::OptionFn;
-    let mut seen = BTreeSet::new();
-    let mut guards = Vec::new();
-
-    // Input parameter bindings
-    let input_vars: Vec<String> = input_params
-        .iter()
-        .map(|(pname, pty)| {
-            let kv = kctx.fresh_var(&format!("In{}", sanitize_id(pname)), "SortVal{}");
-            seen.insert((*pname).clone());
-            kctx.bind_var(pname, kv.clone(), (*pty).clone());
-            kv
-        })
-        .collect();
-
-    // State `From` pattern
-    let state_pat_k = if let Some(st) = &rule.state_trans {
-        let sp = state_pat_to_pat(&m.name, &st.from);
-        kctx.lower_pat(&sp, None, &mut seen, &mut guards)
-    } else {
-        kctx.fresh_var("St", "SortVal{}")
-    };
-
-    // Tape patterns (binding every tape; readonly tapes without explicit diff auto-bind by name!)
-    let mut tape_pat_args = Vec::with_capacity(m.tapes.len());
-    let mut pre_tape_vars = Vec::with_capacity(m.tapes.len());
-    for t in &m.tapes {
-        if let Some(diff) = rule.diffs.iter().find(|d| d.tape == t.name) {
-            let tp = kctx.lower_pat(&diff.pat, Some(&t.ty), &mut seen, &mut guards);
-            tape_pat_args.push(tp.clone());
-            pre_tape_vars.push((t.name.clone(), tp));
-        } else {
-            let tv = kctx.fresh_var(&format!("Tp{}", sanitize_id(&t.name)), "SortVal{}");
-            if t.readonly && !seen.contains(&t.name) {
-                seen.insert(t.name.clone());
-                kctx.bind_var(&t.name, tv.clone(), t.ty.clone());
-            }
-            tape_pat_args.push(tv.clone());
-            pre_tape_vars.push((t.name.clone(), tv));
-        }
-    }
-    let tapes_lhs = format!("LblTapes{m_id}{{}}({})", tape_pat_args.join(", "));
-
-    // Lower `where` clauses + target state + `after` tape diffs atomically
-    let body_k = lower_rule_where_and_commit(
-        kctx,
-        m,
-        rule,
-        &rule.where_clauses,
-        &pre_tape_vars,
-        &state_pat_k,
-        "LblOptNone{}()".to_owned(),
-    );
-
-    // Emit genuine `\rewrites{SortCfg{}}` axiom for unconditional automatic rules
-    if !is_callable && rule.where_clauses.is_empty() {
-        emit_unconditional_rewrite_axiom(out, kctx, m, rule, &pre_tape_vars, &tapes_lhs, &state_pat_k);
+impl Lowerer<'_> {
+    fn msym(kind: &str, m: &str) -> String {
+        format!("{kind}'{}", esc(m))
     }
 
-    let mut lhs_args = vec![tapes_lhs, state_pat_k];
-    lhs_args.extend(input_vars);
-    lhs_args.push("VarKayoHooks:SortVal{}".to_owned());
-
-    let ante = join_bool_guards(&guards);
-    let _ = writeln!(
-        out,
-        "  axiom{{R}} \\implies{{R}}({ante}, \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {body_k})) [priority{{}}(\"40\")]",
-        lhs_args.join(", ")
-    );
-    let fallback_vars: Vec<String> = (0..arity)
-        .map(|i| format!("VarFB{i}:SortVal{{}}"))
-        .collect();
-    let _ = writeln!(
-        out,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepStuck{{}}())) [owise{{}}()]",
-        fallback_vars.join(", ")
-    );
-
-    kctx.restore(saved);
-    sym
-}
-
-fn emit_unconditional_rewrite_axiom(
-    out: &mut String,
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    pre_tape_vars: &[(String, String)],
-    tapes_lhs: &str,
-    state_pat_k: &str,
-) {
-    let m_id = sanitize_id(&m.name);
-    let r_id = sanitize_id(&rule.name);
-    let cfg_sym = format!("LblCfg{m_id}");
-    let next_st_rw = lower_state_expr_kore(kctx, m, rule.state_trans.as_ref(), state_pat_k);
-    let next_tapes_rw = lower_next_tapes_kore(kctx, m, rule, pre_tape_vars);
-    let tapes_rhs_rw = format!("LblTapes{m_id}{{}}({})", next_tapes_rw.join(", "));
-    let _ = writeln!(
-        out,
-        "  axiom {{}} \\rewrites{{SortCfg{{}}}}({cfg_sym}{{}}({state_pat_k}, {tapes_lhs}, VarEvPrev:SortVal{{}}), {cfg_sym}{{}}({next_st_rw}, {tapes_rhs_rw}, LblOptNone{{}}())) [label{{}}(\"{m_id}.{r_id}\")]"
-    );
-}
-
-fn lower_next_tapes_kore(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    pre_tape_vars: &[(String, String)],
-) -> Vec<String> {
-    m.tapes
-        .iter()
-        .enumerate()
-        .map(|(idx, t)| {
-            if let Some(diff) = rule.diffs.iter().find(|d| d.tape == t.name && d.after.is_some())
-                && let Some(after) = &diff.after
-            {
-                kctx.lower_expr(after, Some(&t.ty))
-            } else {
-                pre_tape_vars[idx].1.clone()
-            }
-        })
-        .collect()
-}
-
-fn lower_rule_where_and_commit(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    clauses: &[WhereClause],
-    pre_tape_vars: &[(String, String)],
-    cur_state_k: &str,
-    emitted_k: String,
-) -> String {
-    let Some((first, rest)) = clauses.split_first() else {
-        let next_st = lower_state_expr_kore(kctx, m, rule.state_trans.as_ref(), cur_state_k);
-        let next_tapes = lower_next_tapes_kore(kctx, m, rule, pre_tape_vars);
-        return emit_strict_commit(kctx, &m.name, &next_tapes, &next_st, &emitted_k);
-    };
-
-    let cap = collect_capture_vars(kctx, pre_tape_vars, cur_state_k);
-    match first {
-        WhereClause::Requires(cond, _) => {
-            lower_where_requires(kctx, m, rule, cond, rest, pre_tape_vars, cur_state_k, emitted_k, &cap)
-        }
-        WhereClause::Let(pat, expr, _) => {
-            lower_where_let(kctx, m, rule, pat, expr, rest, pre_tape_vars, cur_state_k, emitted_k, &cap)
-        }
-        WhereClause::Emit(ev, _) => {
-            lower_where_emit(kctx, m, rule, ev, rest, pre_tape_vars, cur_state_k, &cap)
-        }
+    fn rule_sym(m: &str, idx: usize) -> String {
+        format!("R'{}'{idx}", esc(m))
     }
-}
 
-#[expect(clippy::too_many_arguments, reason = "recursive where-clause lowering context")]
-fn lower_where_requires(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    cond: &crate::lang::ast::Expr,
-    rest: &[WhereClause],
-    pre_tape_vars: &[(String, String)],
-    cur_state_k: &str,
-    emitted_k: String,
-    cap: &[String],
-) -> String {
-    let c_k = kctx.lower_expr(cond, Some(&TypeExpr::Bool));
-    let sym = kctx.fresh_sym("WReq");
-    let sorts = repeat_sort("SortVal{}", 1 + cap.len());
-    let _ = writeln!(kctx.extra_decls, "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]");
-    let next_k = lower_rule_where_and_commit(kctx, m, rule, rest, pre_tape_vars, cur_state_k, emitted_k);
-    emit_rule_refused_prop(kctx, &sym, cap);
-    let mut t_lhs = vec!["LblValBool{}(\\dv{SortBool{}}(\"true\"))".to_owned()];
-    t_lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {next_k})) [priority{{}}(\"40\")]",
-        t_lhs.join(", ")
-    );
-    let mut f_lhs = vec!["VarWF:SortVal{}".to_owned()];
-    f_lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepStuck{{}}())) [owise{{}}()]",
-        f_lhs.join(", ")
-    );
-    let mut call = vec![c_k];
-    call.extend(cap.iter().cloned());
-    format!("{sym}{{}}({})", call.join(", "))
-}
-
-#[expect(clippy::too_many_arguments, reason = "recursive where-clause lowering context")]
-fn lower_where_let(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    pat: &crate::lang::ast::Pat,
-    expr: &crate::lang::ast::Expr,
-    rest: &[WhereClause],
-    pre_tape_vars: &[(String, String)],
-    cur_state_k: &str,
-    emitted_k: String,
-    cap: &[String],
-) -> String {
-    let vt = kctx.types.infer_expr(expr, &kctx.locals);
-    let v_k = kctx.lower_expr(expr, None);
-    let sym = kctx.fresh_sym("WLet");
-    let sorts = repeat_sort("SortVal{}", 1 + cap.len());
-    let _ = writeln!(kctx.extra_decls, "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]");
-    emit_rule_refused_prop(kctx, &sym, cap);
-    let saved = kctx.snapshot();
-    let mut seen = BTreeSet::new();
-    let mut guards = Vec::new();
-    let pat_k = kctx.lower_pat(pat, vt.as_ref(), &mut seen, &mut guards);
-    if let Some(ref ty) = vt {
-        kctx.types.bind_pat_types(pat, ty, &mut kctx.locals);
-    }
-    let next_k = lower_rule_where_and_commit(kctx, m, rule, rest, pre_tape_vars, cur_state_k, emitted_k);
-    kctx.restore(saved);
-
-    let mut hit_lhs = vec![pat_k];
-    hit_lhs.extend(cap.iter().cloned());
-    let ante = join_bool_guards(&guards);
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}({ante}, \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {next_k})) [priority{{}}(\"40\")]",
-        hit_lhs.join(", ")
-    );
-    let mut miss_lhs = vec!["VarWM:SortVal{}".to_owned()];
-    miss_lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepStuck{{}}())) [owise{{}}()]",
-        miss_lhs.join(", ")
-    );
-    let mut call = vec![v_k];
-    call.extend(cap.iter().cloned());
-    format!("{sym}{{}}({})", call.join(", "))
-}
-
-#[expect(clippy::too_many_arguments, reason = "recursive where-clause lowering context")]
-fn lower_where_emit(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    ev: &crate::lang::ast::Expr,
-    rest: &[WhereClause],
-    pre_tape_vars: &[(String, String)],
-    cur_state_k: &str,
-    cap: &[String],
-) -> String {
-    let ev_k = kctx.lower_expr(ev, m.emits.as_ref());
-    let sym = kctx.fresh_sym("WEmit");
-    let sorts = repeat_sort("SortVal{}", 1 + cap.len());
-    let _ = writeln!(kctx.extra_decls, "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]");
-    emit_rule_refused_prop(kctx, &sym, cap);
-    let ev_v = kctx.fresh_var("EvV", "SortVal{}");
-    let next_k = lower_rule_where_and_commit(
-        kctx,
-        m,
-        rule,
-        rest,
-        pre_tape_vars,
-        cur_state_k,
-        format!("LblOptSome{{}}({ev_v})"),
-    );
-    let mut lhs = vec![ev_v];
-    lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {next_k})) [priority{{}}(\"40\")]",
-        lhs.join(", ")
-    );
-    let mut call = vec![ev_k];
-    call.extend(cap.iter().cloned());
-    format!("{sym}{{}}({})", call.join(", "))
-}
-
-fn emit_rule_refused_prop(kctx: &mut KoreEmitCtx<'_>, sym: &str, cap: &[String]) {
-    let mut r_lhs = vec!["LblRefused{}(VarRC:SortString{})".to_owned()];
-    r_lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblRefused{{}}(VarRC:SortString{{}}))) [priority{{}}(\"10\")]",
-        r_lhs.join(", ")
-    );
-    let mut n_lhs = vec!["LblPropNone{}()".to_owned()];
-    n_lhs.extend(cap.iter().cloned());
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepStuck{{}}())) [priority{{}}(\"11\")]",
-        n_lhs.join(", ")
-    );
-}
-
-fn emit_strict_commit(
-    kctx: &mut KoreEmitCtx<'_>,
-    machine: &str,
-    next_tapes: &[String],
-    next_st: &str,
-    emitted: &str,
-) -> String {
-    let m_id = sanitize_id(machine);
-    let sym = kctx.fresh_sym(&format!("Commit{m_id}"));
-    let n = next_tapes.len();
-    let sorts = repeat_sort("SortVal{}", n + 2);
-    let _ = writeln!(
-        kctx.extra_decls,
-        "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]"
-    );
-    // Propagate `LblRefused` or `LblPropNone` from ANY tape or state slot!
-    for slot in 0..(n + 2) {
-        let mut r_lhs: Vec<String> = (0..(n + 2))
-            .map(|i| {
-                if i == slot {
-                    "LblRefused{}(VarRC:SortString{})".to_owned()
-                } else {
-                    format!("VarC{i}:SortVal{{}}")
-                }
-            })
+    fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
+        let autos: Vec<usize> = m
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !is_input(r))
+            .map(|(i, _)| i)
             .collect();
-        let _ = writeln!(
-            kctx.extra_axioms,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblRefused{{}}(VarRC:SortString{{}}))) [priority{{}}(\"{}\")]",
-            r_lhs.join(", "),
-            10 + slot
-        );
-        "LblPropNone{}()".clone_into(&mut r_lhs[slot]);
-        let _ = writeln!(
-            kctx.extra_axioms,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepStuck{{}}())) [priority{{}}(\"{}\")]",
-            r_lhs.join(", "),
-            25 + slot
-        );
-    }
-    let ok_vars: Vec<String> = (0..(n + 2)).map(|i| format!("VarC{i}:SortVal{{}}")).collect();
-    let tape_vars = &ok_vars[0..n];
-    let st_v = &ok_vars[n];
-    let ev_v = &ok_vars[n + 1];
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblStepOk{{}}(LblTapes{m_id}{{}}({}), {st_v}, {ev_v}))) [priority{{}}(\"50\")]",
-        ok_vars.join(", "),
-        tape_vars.join(", ")
-    );
-    let mut call: Vec<String> = next_tapes.to_vec();
-    call.push(next_st.to_owned());
-    call.push(emitted.to_owned());
-    format!("{sym}{{}}({})", call.join(", "))
-}
-
-fn collect_capture_vars(
-    kctx: &KoreEmitCtx<'_>,
-    pre_tape_vars: &[(String, String)],
-    cur_state_k: &str,
-) -> Vec<String> {
-    let mut set = BTreeSet::new();
-    for term in kctx.vars.values() {
-        extract_kore_vars(term, &mut set);
-    }
-    for (_, term) in pre_tape_vars {
-        extract_kore_vars(term, &mut set);
-    }
-    extract_kore_vars(cur_state_k, &mut set);
-    set.insert("VarKayoHooks:SortVal{}".to_owned());
-    set.into_iter().collect()
-}
-
-fn extract_kore_vars(term: &str, out: &mut BTreeSet<String>) {
-    let bytes = term.as_bytes();
-    let mut i = 0usize;
-    while i + 3 < bytes.len() {
-        if &bytes[i..i + 3] == b"Var"
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric()
-                    || bytes[i] == b':'
-                    || bytes[i] == b'{'
-                    || bytes[i] == b'}')
-            {
-                i += 1;
-            }
-            let cand = &term[start..i];
-            if cand.ends_with(":SortVal{}") {
-                out.insert(cand.to_owned());
-            }
-            continue;
+        if autos.is_empty() {
+            return "StepStuck()".to_owned();
         }
-        i += 1;
+        let calls: Vec<String> = autos
+            .iter()
+            .map(|i| format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(&m.name, *i)))
+            .collect();
+        format!("{}({})", Self::msym("Pick", &m.name), calls.join(", "))
     }
-}
 
-fn lower_state_expr_kore(
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    st: Option<&crate::lang::ast::StateTrans>,
-    cur_state_k: &str,
-) -> String {
-    let Some(trans) = st else {
-        return cur_state_k.to_owned();
-    };
-    lower_state_expr_val(kctx, m, &trans.to)
-}
-
-fn lower_state_expr_val(kctx: &mut KoreEmitCtx<'_>, m: &CoreMachine, se: &StateExpr) -> String {
-    let m_id = sanitize_id(&m.name);
-    match se {
-        StateExpr::Unit(v) => format!("LblState{m_id}V{}{{}}()", sanitize_id(v)),
-        StateExpr::Tuple(v, es) => {
-            let ks: Vec<String> = es.iter().map(|e| kctx.lower_expr(e, None)).collect();
-            format!("LblState{m_id}V{}{{}}({})", sanitize_id(v), ks.join(", "))
+    /// Lower every machine (rule evaluators, pick, plain loops).
+    pub fn lower_machines(&mut self) {
+        let machines = self.core.machines.clone();
+        for m in &machines {
+            self.lower_machine(m);
         }
-        StateExpr::Struct(v, fs) => {
-            let decl_fields: Vec<String> = m
-                .states
+    }
+
+    fn lower_machine(&mut self, m: &CoreMachine) {
+        let mut nauto = 0;
+        for (i, r) in m.rules.iter().enumerate() {
+            let sym = Self::rule_sym(&m.name, i);
+            let inputs = if is_input(r) {
+                input_params(r)
+            } else {
+                Vec::new()
+            };
+            if !is_input(r) {
+                nauto += 1;
+            }
+            self.lower_rule(m, r, &sym, &inputs);
+        }
+        if nauto > 0 {
+            let pick = Self::msym("Pick", &m.name);
+            self.sym(&pick, &vec![KSort::Val; nauto]);
+            let all: Vec<String> = vec!["StepStuck()".to_owned(); nauto];
+            self.eq(&format!("{pick}({}) => StepStuck() @20", all.join(", ")));
+            for i in (0..nauto).rev() {
+                let mut l: Vec<String> = (0..nauto).map(|j| format!("x{j}")).collect();
+                for slot in l.iter_mut().take(i) {
+                    "StepStuck()".clone_into(slot);
+                }
+                self.eq(&format!(
+                    "{pick}({}) => x{i} @{}",
+                    l.join(", "),
+                    20 + (nauto - i)
+                ));
+            }
+        }
+        self.gen_loop(m, None, false, "Run");
+        self.gen_loop(m, None, true, "RunL");
+    }
+
+    fn loop_name(m: &str, tag: &str) -> String {
+        format!("{tag}'{}", esc(m))
+    }
+
+    /// Emit a run loop; returns the loop symbol name. `tag` distinguishes per-site loops.
+    fn gen_loop(
+        &mut self,
+        m: &CoreMachine,
+        arms: Option<&[HandleArm]>,
+        last: bool,
+        tag: &str,
+    ) -> String {
+        let lp = Self::loop_name(&m.name, tag);
+        let k = format!("{lp}'K");
+        let ml = lit_str(&m.name);
+        self.sym(
+            &lp,
+            &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
+        );
+        self.sym(
+            &k,
+            &[
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Int,
+            ],
+        );
+        let pick = Self::pick_call(m, "t", "s", "h", "d");
+        self.eq(&format!(
+            "{lp}(t, s, acc, h, d) => {k}({pick}, t, s, acc, h, d) @20"
+        ));
+        self.eq(&format!("{k}(Abr(x), t, s, acc, h, d) => Abr(x) @10"));
+        let next = if last {
+            format!("{lp}(t2, s2, e2, h, d)")
+        } else {
+            format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+        };
+        self.eq(&format!(
+            "{k}(StepOk(t2, s2, e2), t, s, acc, h, d) => {next} @20"
+        ));
+        let done = if last {
+            format!("VStep({ml}, t, s, acc)")
+        } else {
+            "VList(LRev(acc, LNil()))".to_owned()
+        };
+        let stuck = match arms {
+            Some(a) if !a.is_empty() => self.handle_arms(m, a, &lp, last),
+            _ => done,
+        };
+        self.eq(&format!("{k}(StepStuck(), t, s, acc, h, d) => {stuck} @20"));
+        lp
+    }
+
+    /// Handle-arm dispatcher on stuck; returns the call term over loop variables `t, s, acc, h, d`.
+    fn handle_arms(&mut self, m: &CoreMachine, arms: &[HandleArm], lp: &str, last: bool) -> String {
+        let ml = lit_str(&m.name);
+        let reserved = ["#t".to_owned(), "#s".to_owned(), "#acc".to_owned()];
+        let cx = Cx {
+            scope: reserved.to_vec(),
+            ..Cx::new(2)
+        };
+        let n = self.fresh();
+        let mut out = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
+            let sp = state_pat(&m.name, &arm.state_pat);
+            let alts = self.pats(&[&sp], &BTreeSet::new());
+            let names = Self::alt_names(&alts);
+            let acx = Cx {
+                scope: names.clone(),
+                ..Cx::new(2)
+            };
+            let arg = self.ex(&arm.arg, &acx);
+            let ha = format!("HA'{n}'{i}");
+            self.sym(
+                &ha,
+                &[
+                    KSort::Val,
+                    KSort::Val,
+                    KSort::Val,
+                    KSort::Val,
+                    KSort::Val,
+                    KSort::Int,
+                ],
+            );
+            self.eq(&format!(
+                "{ha}(Abr(Refused(c)), t, s, acc, h, d) => Abr(Refused(c)) @10"
+            ));
+            self.eq(&format!(
+                "{ha}(Abr(x), t, s, acc, h, d) => {} @11",
+                rf("handle-arg-eval-error")
+            ));
+            let inv = self.invoke_by_name(m, &arm.rule_name, &["v".to_owned()], "t", "s", "h", "d");
+            let hi = format!("HI'{n}'{i}");
+            self.sym(&hi, &[KSort::Val, KSort::Val, KSort::Val, KSort::Int]);
+            self.eq(&format!(
+                "{ha}(v, t, s, acc, h, d) => {hi}({inv}, acc, h, d) @20"
+            ));
+            self.eq(&format!("{hi}(Abr(x), acc, h, d) => Abr(x) @10"));
+            let next = if last {
+                format!("{lp}(t2, s2, e2, h, d)")
+            } else {
+                format!("{lp}(t2, s2, LCons(VStep({ml}, t2, s2, e2), acc), h, d)")
+            };
+            self.eq(&format!(
+                "{hi}(StepOk(t2, s2, e2), acc, h, d) => {next} @20"
+            ));
+            let body = format!(
+                "{ha}({arg}, {}, {}, {}, h, d)",
+                uv("#t"),
+                uv("#s"),
+                uv("#acc")
+            );
+            out.push(Arm { alts, body, names });
+        }
+        let done = if last {
+            format!("VStep({ml}, {}, {}, {})", uv("#t"), uv("#s"), uv("#acc"))
+        } else {
+            format!("VList(LRev({}, LNil()))", uv("#acc"))
+        };
+        let call = self.dispatch(
+            "Hd",
+            &[KSort::Val],
+            &["s".to_owned()],
+            &out,
+            &|_| done.clone(),
+            &reserved,
+            &cx,
+            &[],
+            None,
+        );
+        let mut map = BTreeMap::new();
+        map.insert(uv("#t"), "t".to_owned());
+        map.insert(uv("#s"), "s".to_owned());
+        map.insert(uv("#acc"), "acc".to_owned());
+        super::lower::subst(&call, &map)
+    }
+
+    /// Invoke input rule `name` of `m` with already-evaluated `args`; returns a step-flow term
+    /// where a disabled rule becomes the `input-rule-not-enabled` refusal.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "rule call threads tapes, state, args, hooks and depth"
+    )]
+    fn invoke_by_name(
+        &mut self,
+        m: &CoreMachine,
+        name: &str,
+        args: &[String],
+        t: &str,
+        s: &str,
+        h: &str,
+        d: &str,
+    ) -> String {
+        let Some((idx, rule)) = m
+            .rules
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.name == name && is_input(r))
+        else {
+            return rf("unknown-input-rule");
+        };
+        let params = input_params(rule);
+        if params.len() != args.len() {
+            return rf("input-rule-arity-mismatch");
+        }
+        let coerced: Vec<String> = params
+            .iter()
+            .zip(args)
+            .map(|((_, ty), a)| self.co(ty, a))
+            .collect();
+        let mut parts = vec![t.to_owned(), s.to_owned()];
+        parts.extend(coerced);
+        parts.push(h.to_owned());
+        parts.push(d.to_owned());
+        format!(
+            "InvK({}({}))",
+            Self::rule_sym(&m.name, idx),
+            parts.join(", ")
+        )
+    }
+
+    /// Rule evaluator `sym(T, S, inputs.., h, d)`.
+    fn lower_rule(
+        &mut self,
+        m: &CoreMachine,
+        r: &RuleDecl,
+        sym: &str,
+        inputs: &[(String, TypeExpr)],
+    ) {
+        let tps = tapes(m);
+        let input_names: Vec<String> = inputs.iter().map(|(n, _)| n.clone()).collect();
+        let mut diff_tapes: Vec<&str> = Vec::new();
+        for dff in &r.diffs {
+            if diff_tapes.contains(&dff.tape.as_str()) || !tps.iter().any(|(n, _)| *n == dff.tape) {
+                self.fail(format!(
+                    "invalid tape diff {} in {}::{}",
+                    dff.tape, m.name, r.name
+                ));
+                return;
+            }
+            diff_tapes.push(&dff.tape);
+        }
+        let mut outer: BTreeSet<String> = tps.iter().map(|(n, _)| n.clone()).collect();
+        outer.extend(input_names.iter().cloned());
+        let sp = match &r.state_trans {
+            Some(st) => state_pat(&m.name, &st.from),
+            None => Pat::Wild(SP),
+        };
+        let mut ps: Vec<&Pat> = vec![&sp];
+        for dff in &r.diffs {
+            ps.push(&dff.pat);
+        }
+        let alts = self.pats(&ps, &outer);
+        let mut arms = Vec::new();
+        for alt in alts {
+            let mut entries = Vec::new();
+            let mut map: BTreeMap<String, String> = BTreeMap::new();
+            let mut vars = alt.vars.clone();
+            let mut scope: Vec<String> = Vec::new();
+            for (tn, _) in &tps {
+                let term = if let Some(j) = r.diffs.iter().position(|d| d.tape == *tn) {
+                    let t = alt.lhs[1 + j].clone();
+                    if !input_names.contains(tn) {
+                        map.insert(uv(tn), t.clone());
+                        scope.push(tn.clone());
+                    }
+                    t
+                } else if input_names.contains(tn) {
+                    let v = format!("tv{}", self.fresh());
+                    vars.push((v.clone(), KSort::Val));
+                    v
+                } else {
+                    vars.push((uv(tn), KSort::Val));
+                    scope.push(tn.clone());
+                    uv(tn)
+                };
+                entries.push((tn.clone(), term));
+            }
+            for n in &input_names {
+                vars.push((uv(n), KSort::Val));
+                if !scope.contains(n) {
+                    scope.push(n.clone());
+                }
+            }
+            for (k, t) in &alt.binds {
+                if *t != uv(k) {
+                    map.insert(uv(k), t.clone());
+                }
+                if !scope.contains(k) {
+                    scope.push(k.clone());
+                }
+            }
+            let chain_t = chain(&entries);
+            let state_t = alt.lhs[0].clone();
+            map.insert(uv(TC), chain_t.clone());
+            map.insert(uv(SC), state_t.clone());
+            map.insert(uv(EV), "VNone()".to_owned());
+            let mut full_scope = scope.clone();
+            full_scope.extend([EV.to_owned(), TC.to_owned(), SC.to_owned()]);
+            let rcx = Cx {
+                scope: full_scope,
+                ..Cx::new(1)
+            };
+            let body = self.where_chain(m, r, 0, &rcx);
+            let body = super::lower::subst(&body, &map);
+            let eqs: Vec<(String, String)> = alt
+                .eqs
                 .iter()
-                .find(|s| s.name == *v)
-                .and_then(|sv| match &sv.kind {
-                    VariantKind::Struct(dfs) => Some(dfs.iter().map(|f| f.name.clone()).collect()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let ks: Vec<String> = decl_fields
-                .iter()
-                .map(|fname| {
-                    fs.iter()
-                        .find(|(k, _)| k == fname)
-                        .map_or_else(|| "LblValUnit{}()".to_owned(), |(_, e)| kctx.lower_expr(e, None))
-                })
+                .map(|(a, b)| (super::lower::subst(a, &map), super::lower::subst(b, &map)))
                 .collect();
-            format!("LblState{m_id}V{}{{}}({})", sanitize_id(v), ks.join(", "))
+            let mut lhs = vec![chain_t, state_t];
+            lhs.extend(input_names.iter().map(|n| uv(n)));
+            arms.push(Arm {
+                alts: vec![Alt {
+                    lhs,
+                    guards: alt.guards.clone(),
+                    binds: Vec::new(),
+                    eqs,
+                    vars,
+                }],
+                body,
+                names: Vec::new(),
+            });
         }
-        StateExpr::If {
-            cond,
-            then_st,
-            else_st,
-        } => {
-            let c_k = kctx.lower_expr(cond, Some(&TypeExpr::Bool));
-            let t_k = lower_state_expr_val(kctx, m, then_st);
-            let e_k = lower_state_expr_val(kctx, m, else_st);
-            let mut cap_set = BTreeSet::new();
-            extract_kore_vars(&t_k, &mut cap_set);
-            extract_kore_vars(&e_k, &mut cap_set);
-            let cap_vars: Vec<String> = cap_set.into_iter().collect();
-            let sym = kctx.fresh_sym("StIf");
-            let sorts = repeat_sort("SortVal{}", 1 + cap_vars.len());
-            let _ = writeln!(
-                kctx.extra_decls,
-                "  symbol {sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]"
-            );
-            let mut r_lhs = vec!["LblRefused{}(VarRC:SortString{})".to_owned()];
-            r_lhs.extend(cap_vars.iter().cloned());
-            let _ = writeln!(
-                kctx.extra_axioms,
-                "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), LblRefused{{}}(VarRC:SortString{{}}))) [priority{{}}(\"10\")]",
-                r_lhs.join(", ")
-            );
-            let mut t_lhs = vec!["LblValBool{}(\\dv{SortBool{}}(\"true\"))".to_owned()];
-            t_lhs.extend(cap_vars.iter().cloned());
-            let _ = writeln!(
-                kctx.extra_axioms,
-                "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {t_k})) [priority{{}}(\"40\")]",
-                t_lhs.join(", ")
-            );
-            let mut e_lhs = vec!["LblValBool{}(\\dv{SortBool{}}(\"false\"))".to_owned()];
-            e_lhs.extend(cap_vars.iter().cloned());
-            let _ = writeln!(
-                kctx.extra_axioms,
-                "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({sym}{{}}({}), {e_k})) [priority{{}}(\"45\")]",
-                e_lhs.join(", ")
-            );
-            let mut call = vec![c_k];
-            call.extend(cap_vars);
-            format!("{sym}{{}}({})", call.join(", "))
+        let full: Vec<(String, String)> = tps
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| (n.clone(), format!("o{i}")))
+            .collect();
+        let shape = chain(&full);
+        let mut sorts = vec![KSort::Val, KSort::Val];
+        sorts.extend(vec![KSort::Val; inputs.len()]);
+        let mut scrut = vec!["t".to_owned(), "s".to_owned()];
+        scrut.extend((0..inputs.len()).map(|i| format!("i{i}")));
+        self.force_name = Some(sym.to_owned());
+        let _ = self.dispatch(
+            "Ru",
+            &sorts,
+            &scrut,
+            &arms,
+            &|_| "StepStuck()".to_owned(),
+            &[],
+            &Cx::new(1),
+            &[],
+            Some(&shape),
+        );
+    }
+
+    /// Where clauses from index `i`, then the target state and `after` updates.
+    fn where_chain(&mut self, m: &CoreMachine, r: &RuleDecl, i: usize, cx: &Cx) -> String {
+        if i == r.where_clauses.len() {
+            return self.rule_finish(m, r, cx);
+        }
+        let caps = cx.scope.clone();
+        let tail = Self::tail_vars(&caps, cx);
+        let mut sig = vec![KSort::Val];
+        sig.extend(Self::tail_sorts(&caps, cx));
+        match &r.where_clauses[i] {
+            WhereClause::Requires(c, _) => {
+                let v = self.ex(c, cx);
+                let rest = self.where_chain(m, r, i + 1, cx);
+                let k = format!("Wr'{}", self.fresh());
+                self.sym(&k, &sig);
+                self.eq(&format!("{k}(Abr(PropNone()), {tail}) => StepStuck() @10"));
+                self.eq(&format!(
+                    "{k}(Abr(Refused(c)), {tail}) => Abr(Refused(c)) @11"
+                ));
+                self.eq(&format!("{k}(VBool(true), {tail}) => {rest} @20"));
+                self.eq(&format!("{k}(VBool(false), {tail}) => StepStuck() @20"));
+                self.eq(&format!(
+                    "{k}(v, {tail}) => {} @owise",
+                    rf("requires-non-bool")
+                ));
+                format!("{k}({v}, {tail})")
+            }
+            WhereClause::Emit(e, _) => {
+                let v = self.ex(e, cx);
+                let rest = self.where_chain(m, r, i + 1, cx);
+                let mut map = BTreeMap::new();
+                map.insert(uv(EV), "VSome(v)".to_owned());
+                let rest = super::lower::subst(&rest, &map);
+                let k = format!("We'{}", self.fresh());
+                self.sym(&k, &sig);
+                self.eq(&format!("{k}(Abr(PropNone()), {tail}) => StepStuck() @10"));
+                self.eq(&format!(
+                    "{k}(Abr(Refused(c)), {tail}) => Abr(Refused(c)) @11"
+                ));
+                self.eq(&format!(
+                    "{k}(Abr(x), {tail}) => {} @12",
+                    rf("emit-eval-error")
+                ));
+                self.eq(&format!("{k}(v, {tail}) => {rest} @20"));
+                format!("{k}({v}, {tail})")
+            }
+            WhereClause::Let(p, e, _) => {
+                let v = self.ex(e, cx);
+                let outer: BTreeSet<String> = cx.scope.iter().cloned().collect();
+                let alts = self.pats(&[p], &outer);
+                let names = Self::alt_names(&alts);
+                let ncx = cx.with(&names);
+                let rest = self.where_chain(m, r, i + 1, &ncx);
+                let pre = vec![
+                    ("Abr(PropNone())".to_owned(), "StepStuck()".to_owned()),
+                    ("Abr(Refused(c))".to_owned(), "Abr(Refused(c))".to_owned()),
+                    ("Abr(x)".to_owned(), rf("where-let-error")),
+                ];
+                self.dispatch(
+                    "Wl",
+                    &[KSort::Val],
+                    &[v],
+                    &[Arm {
+                        alts,
+                        body: rest,
+                        names,
+                    }],
+                    &|_| "StepStuck()".to_owned(),
+                    &caps,
+                    cx,
+                    &pre,
+                    None,
+                )
+            }
         }
     }
-}
 
-fn build_rule_chain(kctx: &mut KoreEmitCtx<'_>, syms: &[String], idx: usize) -> String {
-    let Some(first) = syms.get(idx) else {
-        return "LblStepStuck{}()".to_owned();
-    };
-    let call = format!("{first}{{}}(VarMT:SortVal{{}}, VarMS:SortVal{{}}, VarMH:SortVal{{}})");
-    if idx + 1 >= syms.len() {
-        return call;
-    }
-    let next_expr = build_rule_chain(kctx, syms, idx + 1);
-    let or_sym = kctx.fresh_sym("RuleOr");
-    let _ = writeln!(
-        kctx.extra_decls,
-        "  symbol {or_sym}{{}}(SortVal{{}}, SortVal{{}}, SortVal{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-    );
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({or_sym}{{}}(LblStepStuck{{}}(), VarMT:SortVal{{}}, VarMS:SortVal{{}}, VarMH:SortVal{{}}), {next_expr})) [priority{{}}(\"40\")]"
-    );
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({or_sym}{{}}(VarRes:SortVal{{}}, VarMT:SortVal{{}}, VarMS:SortVal{{}}, VarMH:SortVal{{}}), VarRes:SortVal{{}})) [owise{{}}()]"
-    );
-    format!("{or_sym}{{}}({call}, VarMT:SortVal{{}}, VarMS:SortVal{{}}, VarMH:SortVal{{}})")
-}
-
-fn emit_run_and_resume_kore(
-    out: &mut String,
-    emitted_syms: &mut BTreeSet<String>,
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-) {
-    let m_id = sanitize_id(&m.name);
-    let run_sym = format!("LblRun{m_id}");
-    let step_sym = format!("LblStep{m_id}");
-    let chk_sym = format!("LblRunChk{m_id}");
-    let res_sym = format!("LblResume{m_id}");
-
-    if emitted_syms.insert(run_sym.clone()) {
-        let _ = writeln!(
-            out,
-            "  symbol {run_sym}{{}}(SortVal{{}}, SortVal{{}}, SortVal{{}}, SortInt{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-        );
-        let _ = writeln!(
-            kctx.extra_decls,
-            "  symbol {chk_sym}{{}}(SortVal{{}}, SortVal{{}}, SortInt{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-        );
-        let _ = writeln!(
-            out,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({run_sym}{{}}(VarT:SortVal{{}}, VarS:SortVal{{}}, VarTr:SortVal{{}}, \\dv{{SortInt{{}}}}(\"0\"), VarH:SortVal{{}}), VarTr:SortVal{{}})) [priority{{}}(\"40\")]"
-        );
-        let _ = writeln!(
-            out,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({run_sym}{{}}(VarT:SortVal{{}}, VarS:SortVal{{}}, VarTr:SortVal{{}}, VarFuel:SortInt{{}}, VarH:SortVal{{}}), {chk_sym}{{}}({step_sym}{{}}(VarT:SortVal{{}}, VarS:SortVal{{}}, VarH:SortVal{{}}), VarTr:SortVal{{}}, VarFuel:SortInt{{}}, VarH:SortVal{{}}))) [priority{{}}(\"50\")]"
-        );
-        let _ = writeln!(
-            kctx.extra_axioms,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblRefused{{}}(VarC:SortString{{}}), VarTr:SortVal{{}}, VarFuel:SortInt{{}}, VarH:SortVal{{}}), LblRefused{{}}(VarC:SortString{{}}))) [priority{{}}(\"10\")]"
-        );
-        let _ = writeln!(
-            kctx.extra_axioms,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblStepStuck{{}}(), VarTr:SortVal{{}}, VarFuel:SortInt{{}}, VarH:SortVal{{}}), VarTr:SortVal{{}})) [priority{{}}(\"40\")]"
-        );
-        let _ = writeln!(
-            kctx.extra_axioms,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblStepOk{{}}(VarNT:SortVal{{}}, VarNS:SortVal{{}}, VarEv:SortVal{{}}), VarTr:SortVal{{}}, VarFuel:SortInt{{}}, VarH:SortVal{{}}), {run_sym}{{}}(VarNT:SortVal{{}}, VarNS:SortVal{{}}, LblListPush{{}}(VarTr:SortVal{{}}, LblStepVal{{}}(\\dv{{SortString{{}}}}(\"{}\"), VarNT:SortVal{{}}, VarNS:SortVal{{}}, VarEv:SortVal{{}})), LblIntSub{{}}(VarFuel:SortInt{{}}, \\dv{{SortInt{{}}}}(\"1\")), VarH:SortVal{{}}))) [priority{{}}(\"45\")]",
-            m.name
-        );
+    fn state_expr(&mut self, m: &CoreMachine, se: &StateExpr, cx: &Cx) -> String {
+        let ml = lit_str(&m.name);
+        match se {
+            StateExpr::Unit(s) => format!("VCtor({ml}, {}, LNil())", lit_str(s)),
+            StateExpr::Tuple(s, es) => {
+                let items: Vec<String> = es.iter().map(|e| self.ex(e, cx)).collect();
+                format!("WCtor({ml}, {}, {})", lit_str(s), wl(&items))
+            }
+            StateExpr::Struct(s, fields) => {
+                let sl = lit_str(s);
+                let ml2 = ml.clone();
+                self.build_fields(
+                    "SS",
+                    None,
+                    fields,
+                    None,
+                    &|c| format!("VCtorS({ml2}, {sl}, {c})"),
+                    cx,
+                )
+            }
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                let c = self.ex(cond, cx);
+                let caps = cx.scope.clone();
+                let t = self.state_expr(m, then_st, cx);
+                let e = self.state_expr(m, else_st, cx);
+                self.branch(
+                    "SIf",
+                    &c,
+                    &[
+                        ("VBool(true)".to_owned(), t),
+                        ("VBool(false)".to_owned(), e),
+                    ],
+                    &rf("if-non-bool"),
+                    &caps,
+                    cx,
+                )
+            }
+        }
     }
 
-    if emitted_syms.insert(res_sym.clone()) {
-        let _ = writeln!(
-            out,
-            "  symbol {res_sym}{{}}(SortVal{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-        );
-        let _ = writeln!(
-            out,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({res_sym}{{}}(LblRefused{{}}(VarC:SortString{{}}), VarH:SortVal{{}}), LblRefused{{}}(VarC:SortString{{}}))) [priority{{}}(\"10\")]"
-        );
-        let _ = writeln!(
-            out,
-            "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({res_sym}{{}}(VarTr:SortVal{{}}, VarH:SortVal{{}}), {run_sym}{{}}(LblStepTapes{{}}(LblListLast{{}}(VarTr:SortVal{{}})), LblStepState{{}}(LblListLast{{}}(VarTr:SortVal{{}})), VarTr:SortVal{{}}, \\dv{{SortInt{{}}}}(\"200000\"), VarH:SortVal{{}}))) [priority{{}}(\"50\")]"
-        );
+    fn rule_finish(&mut self, m: &CoreMachine, r: &RuleDecl, cx: &Cx) -> String {
+        let tps = tapes(m);
+        let st = match &r.state_trans {
+            Some(t) => self.state_expr(m, &t.to, cx),
+            None => uv(SC),
+        };
+        let mut afters: Vec<(String, String)> = Vec::new();
+        for dff in &r.diffs {
+            if let Some(a) = &dff.after {
+                let v = self.ex(a, cx);
+                let ty = tps
+                    .iter()
+                    .find(|(n, _)| *n == dff.tape)
+                    .map(|(_, t)| t.clone());
+                let v = match ty {
+                    Some(t) => self.co(&t, &v),
+                    None => v,
+                };
+                afters.push((dff.tape.clone(), v));
+            }
+        }
+        let k = format!("Rf'{}", self.fresh());
+        let n = 1 + afters.len();
+        let mut sig = vec![KSort::Val; n];
+        sig.extend([KSort::Val, KSort::Val]);
+        self.sym(&k, &sig);
+        let vars: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let mut ready = k.clone();
+        for i in 0..n {
+            if i != 0 && i % 16 == 0 {
+                let next = format!("Rf'{}", self.fresh());
+                self.sym(&next, &sig);
+                let args = vars.join(", ");
+                self.eq(&format!(
+                    "{ready}({args}, ev, tc) => {next}({args}, ev, tc) @60"
+                ));
+                ready = next;
+            }
+            let code = if i == 0 {
+                "state-eval-error"
+            } else {
+                "after-eval-error"
+            };
+            let base = 10 + 3 * (i % 16);
+            for (j, (pat, rhs)) in [
+                ("Abr(PropNone())".to_owned(), "StepStuck()".to_owned()),
+                ("Abr(Refused(c))".to_owned(), "Abr(Refused(c))".to_owned()),
+                ("Abr(x)".to_owned(), rf(code)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut l = vars.clone();
+                l[i].clone_from(&pat);
+                self.eq(&format!(
+                    "{ready}({}, ev, tc) => {rhs} @{}",
+                    l.join(", "),
+                    base + j
+                ));
+            }
+        }
+        let olds: Vec<(String, String)> = tps
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| (n.clone(), format!("o{i}")))
+            .collect();
+        let mut news = olds.clone();
+        for (j, (tape, _)) in afters.iter().enumerate() {
+            if let Some(slot) = news.iter_mut().find(|(n, _)| n == tape) {
+                slot.1 = format!("a{}", j + 1);
+            }
+        }
+        self.eq(&format!(
+            "{ready}({}, ev, {}) => StepOk({}, a0, ev) @60",
+            vars.join(", "),
+            chain(&olds),
+            chain(&news)
+        ));
+        let mut args = vec![st];
+        args.extend(afters.into_iter().map(|(_, v)| v));
+        format!("{k}({}, {}, {})", args.join(", "), uv(EV), uv(TC))
     }
-}
 
-fn emit_trace_input_kore(
-    out: &mut String,
-    emitted_syms: &mut BTreeSet<String>,
-    kctx: &mut KoreEmitCtx<'_>,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-) {
-    let m_id = sanitize_id(&m.name);
-    let r_id = sanitize_id(&rule.name);
-    let ti_sym = format!("LblTraceInput{m_id}R{r_id}");
-    let in_sym = format!("LblInput{m_id}R{r_id}");
-    let chk_sym = format!("LblTraceInputChk{m_id}R{r_id}");
-    if !emitted_syms.insert(ti_sym.clone()) {
-        return;
+    /// Hooks, mode check and tape initialisation shared by `M { .. }` and `run M { .. }`.
+    fn machine_prologue(
+        &mut self,
+        m: &CoreMachine,
+        fields: &[(String, Expr)],
+        hook_binds: &[HookBind],
+        cx: &Cx,
+        then: &dyn Fn(&str, &str) -> String,
+    ) -> String {
+        let mut ments = BTreeSet::new();
+        for (_, f) in fields {
+            ments.extend(super::lower::mentions(f));
+        }
+        let caps = Self::caps(cx, &ments, &[]);
+        let hb = self.hook_binds(hook_binds, cx, "HNil()");
+        let tps = tapes(m);
+        let mut keyed: BTreeMap<String, String> = BTreeMap::new();
+        let n = self.fresh();
+        let mi = format!("MI'{n}");
+        let mt = format!("MT'{n}");
+        let mut sig = vec![KSort::Val];
+        sig.extend(Self::tail_sorts(&caps, cx));
+        self.sym(&mi, &sig);
+        let tail = Self::tail_vars(&caps, cx);
+        let mut vals = Vec::new();
+        for (k, e) in fields {
+            let v = self.ex(e, cx);
+            let ty = tps.iter().find(|(nm, _)| nm == k).map(|(_, t)| t.clone());
+            let v = match ty {
+                Some(t) => self.co(&t, &v),
+                None => v,
+            };
+            vals.push((k.clone(), format!("IT({v})")));
+        }
+        let mut tape_sig = vec![KSort::Val; vals.len()];
+        tape_sig.extend([KSort::Val, KSort::Int]);
+        self.sym(&mt, &tape_sig);
+        let slots: Vec<String> = (0..vals.len()).map(|i| format!("a{i}")).collect();
+        let ready = self.strict_args(&mt, &tape_sig, "", &slots, ", h, d");
+        for (i, (k, _)) in vals.iter().enumerate() {
+            keyed.insert(k.clone(), slots[i].clone());
+        }
+        let entries: Vec<(String, String)> = keyed.into_iter().collect();
+        let init_state = match m.states.first() {
+            Some(v) => format!("VCtor({}, {}, LNil())", lit_str(&m.name), lit_str(&v.name)),
+            None => "VUnit()".to_owned(),
+        };
+        let body = then(&chain(&entries), &init_state);
+        let sep = if slots.is_empty() { "" } else { ", " };
+        self.eq(&format!(
+            "{ready}({}{sep}h, d) => {body} @20",
+            slots.join(", ")
+        ));
+        let mut sub = BTreeMap::new();
+        sub.insert("h".to_owned(), "h2".to_owned());
+        let field_args: Vec<String> = vals
+            .iter()
+            .map(|(_, v)| super::lower::subst(v, &sub))
+            .collect();
+        let sep2 = if field_args.is_empty() { "" } else { ", " };
+        self.eq(&format!("{mi}(Abr(x), {tail}) => Abr(x) @10"));
+        self.eq(&format!(
+            "{mi}(h2, {tail}) => {mt}({}{sep2}h2, d) @20",
+            field_args.join(", ")
+        ));
+        format!("{mi}(HAppend({hb}, h), {tail})")
     }
-    let n_in = usize::from(rule.input.is_some()) + rule.extra_inputs.len();
-    let arg_vars: Vec<String> = (0..n_in).map(|i| format!("VarA{i}:SortVal{{}}")).collect();
-    let sorts = repeat_sort("SortVal{}", 2 + n_in);
-    let _ = writeln!(
-        out,
-        "  symbol {ti_sym}{{}}({sorts}) : SortVal{{}} [function{{}}()]"
-    );
-    let _ = writeln!(
-        kctx.extra_decls,
-        "  symbol {chk_sym}{{}}(SortVal{{}}, SortVal{{}}) : SortVal{{}} [function{{}}()]"
-    );
-    let mut ref_lhs = vec!["LblRefused{}(VarC:SortString{})".to_owned()];
-    ref_lhs.extend(arg_vars.iter().cloned());
-    ref_lhs.push("VarH:SortVal{}".to_owned());
-    let _ = writeln!(
-        out,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({ti_sym}{{}}({}), LblRefused{{}}(VarC:SortString{{}}))) [priority{{}}(\"10\")]",
-        ref_lhs.join(", ")
-    );
-    let mut ok_lhs = vec!["VarTr:SortVal{}".to_owned()];
-    ok_lhs.extend(arg_vars.iter().cloned());
-    ok_lhs.push("VarH:SortVal{}".to_owned());
-    let mut in_call = vec![
-        "LblStepTapes{}(LblListLast{}(VarTr:SortVal{}))".to_owned(),
-        "LblStepState{}(LblListLast{}(VarTr:SortVal{}))".to_owned(),
-    ];
-    in_call.extend(arg_vars);
-    in_call.push("VarH:SortVal{}".to_owned());
-    let _ = writeln!(
-        out,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({ti_sym}{{}}({}), {chk_sym}{{}}({in_sym}{{}}({}), VarTr:SortVal{{}}))) [priority{{}}(\"50\")]",
-        ok_lhs.join(", "),
-        in_call.join(", ")
-    );
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblRefused{{}}(VarC:SortString{{}}), VarTr:SortVal{{}}), LblRefused{{}}(VarC:SortString{{}}))) [priority{{}}(\"10\")]"
-    );
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblStepStuck{{}}(), VarTr:SortVal{{}}), LblRefused{{}}(\\dv{{SortString{{}}}}(\"input-rule-not-enabled\")))) [priority{{}}(\"40\")]"
-    );
-    let _ = writeln!(
-        kctx.extra_axioms,
-        "  axiom{{R}} \\implies{{R}}(\\top{{R}}(), \\equals{{SortVal{{}}, R}}({chk_sym}{{}}(LblStepOk{{}}(VarNT:SortVal{{}}, VarNS:SortVal{{}}, VarEv:SortVal{{}}), VarTr:SortVal{{}}), LblListPush{{}}(VarTr:SortVal{{}}, LblStepVal{{}}(\\dv{{SortString{{}}}}(\"{}\"), VarNT:SortVal{{}}, VarNS:SortVal{{}}, VarEv:SortVal{{}})))) [priority{{}}(\"45\")]",
-        m.name
-    );
+
+    /// `M { .. }` / `run M { .. }` / `(run M { .. }).last`.
+    pub fn machine_run_expr(&mut self, e: &Expr, last: bool, cx: &Cx) -> String {
+        if cx.mode != 2 {
+            return rf("machine-run-in-world1");
+        }
+        let (machine, fields, arms, hook_binds, is_run) = match e {
+            Expr::MachineInit {
+                machine,
+                fields,
+                hook_binds,
+                ..
+            } => (machine, fields, &[][..], hook_binds, false),
+            Expr::MachineRun {
+                machine,
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => (machine, fields, &handle_arms[..], hook_binds, true),
+            _ => return "Unsupported(\"machine-expr\")".to_owned(),
+        };
+        let Some(m) = self
+            .core
+            .machines
+            .iter()
+            .find(|m| m.name == *machine)
+            .cloned()
+        else {
+            return rf("unknown-machine");
+        };
+        let ml = lit_str(&m.name);
+        if !is_run {
+            return self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+                format!("VList(LCons(VStep({ml}, {t}, {s}, VNone()), LNil()))")
+            });
+        }
+        let lp = if arms.is_empty() {
+            Self::loop_name(&m.name, if last { "RunL" } else { "Run" })
+        } else {
+            let tag = format!("{}{}", if last { "RunL" } else { "Run" }, self.fresh());
+            self.gen_loop(&m, Some(arms), last, &tag)
+        };
+        self.machine_prologue(&m, fields, hook_binds, cx, &|t, s| {
+            if last {
+                format!("{lp}({t}, {s}, VNone(), h, d)")
+            } else {
+                format!("{lp}({t}, {s}, LCons(VStep({ml}, {t}, {s}, VNone()), LNil()), h, d)")
+            }
+        })
+    }
+
+    /// `trace.rule(args)` / `trace.resume()`.
+    pub fn method_call_expr(&mut self, e: &Expr, cx: &Cx) -> String {
+        let Expr::MethodCall {
+            base, method, args, ..
+        } = e
+        else {
+            return "Unsupported(\"method-call\")".to_owned();
+        };
+        if cx.mode != 2 {
+            return rf("machine-run-in-world1");
+        }
+        let b = self.ex(base, cx);
+        let items: Vec<String> = args.iter().map(|a| self.ex(a, cx)).collect();
+        let n = self.fresh();
+        let mc = format!("MC'{n}");
+        let mk = format!("MCK'{n}");
+        let mi = format!("MCI'{n}");
+        let na = items.len();
+        let avars: Vec<String> = (0..na).map(|i| format!("a{i}")).collect();
+        let mut sig = vec![KSort::Val];
+        sig.extend(vec![KSort::Val; na]);
+        sig.extend([KSort::Val, KSort::Int]);
+        self.sym(&mc, &sig);
+        let mut ksig = vec![KSort::Val, KSort::Val];
+        ksig.extend(vec![KSort::Val; na]);
+        ksig.extend([KSort::Val, KSort::Int]);
+        self.sym(&mk, &ksig);
+        self.sym(&mi, &[KSort::Val, KSort::Str, KSort::Val]);
+        let asep = if na == 0 {
+            String::new()
+        } else {
+            format!("{}, ", avars.join(", "))
+        };
+        let mut l0 = vec!["b".to_owned()];
+        l0.extend(avars.iter().cloned());
+        let ready = self.strict_args(&mc, &sig, "", &l0, ", h, d");
+        self.eq(&format!(
+            "{ready}(VList(LCons(x, r)), {asep}h, d) => {mk}(LLast(LCons(x, r)), LCons(x, r), {asep}h, d) @20"
+        ));
+        self.eq(&format!(
+            "{ready}({}, h, d) => {} @owise",
+            l0.join(", "),
+            rf("invalid-trace-method")
+        ));
+        let machines = self.core.machines.clone();
+        for m in &machines {
+            let ml = lit_str(&m.name);
+            let lhs = format!("{mk}(VStep({ml}, t, s, e), c, {asep}h, d)");
+            if method == "resume" && na == 0 {
+                let lp = Self::loop_name(&m.name, "Run");
+                self.eq(&format!("{lhs} => {lp}(t, s, LRev(c, LNil()), h, d) @20"));
+            } else {
+                let inv = self.invoke_by_name(m, method, &avars, "t", "s", "h", "d");
+                self.eq(&format!("{lhs} => {mi}({inv}, {ml}, c) @20"));
+            }
+        }
+        self.eq(&format!(
+            "{mk}(VStep(mn, t, s, e), c, {asep}h, d) => {} @30",
+            rf("unknown-machine")
+        ));
+        self.eq(&format!(
+            "{mk}(v, c, {asep}h, d) => {} @owise",
+            rf("invalid-trace-method")
+        ));
+        self.eq(&format!("{mi}(Abr(x), mv, c) => Abr(x) @10"));
+        self.eq(&format!(
+            "{mi}(StepOk(t2, s2, e2), mn, c) => VList(LApp(c, LCons(VStep(mn, t2, s2, e2), LNil()))) @20"
+        ));
+        let mut parts = vec![b];
+        parts.extend(items);
+        parts.push("h".to_owned());
+        parts.push("d".to_owned());
+        format!("{mc}({})", parts.join(", "))
+    }
+
+    /// `KAYO-MACHINE` unit: `MCfg(machine, tapes, state, hooks)` with one ordered `\rewrites`
+    /// per machine taking one rule-selection step.
+    #[must_use]
+    pub fn machine_unit(&self) -> Unit {
+        let mut u = Unit::importing(&self.u);
+        let mut decl = |n: &str, p: &[KSort], r: KSort, k: SymKind| {
+            let _ = u.declare(n, p, r, k);
+        };
+        decl(
+            "MCfg",
+            &[KSort::Str, KSort::Val, KSort::Val, KSort::Val],
+            KSort::Cfg,
+            SymKind::Ctor,
+        );
+        decl(
+            "MHalt",
+            &[KSort::Str, KSort::Val, KSort::Val, KSort::Val],
+            KSort::Cfg,
+            SymKind::Ctor,
+        );
+        decl("MErr", &[KSort::Val], KSort::Cfg, SymKind::Ctor);
+        for m in &self.core.machines {
+            let _ = u.declare(
+                &Self::msym("MStep", &m.name),
+                &[KSort::Val, KSort::Str, KSort::Val, KSort::Val, KSort::Val],
+                KSort::Cfg,
+                SymKind::Func { total: false },
+            );
+        }
+        for (i, m) in self.core.machines.iter().enumerate() {
+            let ms = Self::msym("MStep", &m.name);
+            let ml = lit_str(&m.name);
+            let pick = Self::pick_call(m, "t", "s", "h", "0");
+            let _ = u.equation(&format!(
+                "{ms}(StepOk(t2, s2, e2), mn, t, s, h) => MCfg(mn, t2, s2, h) @20"
+            ));
+            let _ = u.equation(&format!(
+                "{ms}(StepStuck(), mn, t, s, h) => MHalt(mn, t, s, h) @20"
+            ));
+            let _ = u.equation(&format!("{ms}(Abr(x), mn, t, s, h) => MErr(Abr(x)) @20"));
+            let _ = u.rewrite(
+                &format!("MCfg({ml}, t, s, h) ~> {ms}({pick}, {ml}, t, s, h)"),
+                u32::try_from(50 + i).unwrap_or(50),
+            );
+        }
+        u
+    }
 }

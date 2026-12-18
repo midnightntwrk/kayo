@@ -252,7 +252,7 @@ fn collect_wit_direct_named(
         TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => {
             collect_wit_direct_named(t, structs, enums, out);
         }
-        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b) => {
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             collect_wit_direct_named(a, structs, enums, out);
             collect_wit_direct_named(b, structs, enums, out);
         }
@@ -359,7 +359,7 @@ fn type_uses_u256(ty: &TypeExpr) -> bool {
         | TypeExpr::Pool(t) => {
             type_uses_u256(t)
         }
-        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b) => {
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             type_uses_u256(a) || type_uses_u256(b)
         }
         TypeExpr::Named(_, args) => args.iter().any(type_uses_u256),
@@ -385,10 +385,10 @@ fn wit_type(ty: &TypeExpr) -> String {
             format!("list<{}>", wit_type(t))
         }
         TypeExpr::Map(k, v) => format!("list<tuple<{}, {}>>", wit_type(k), wit_type(v)),
-        TypeExpr::Tuple(a, b) => {
+        TypeExpr::Tuple(a, b, ..) => {
             let mut elems = vec![wit_type(a)];
             let mut cur = b.as_ref();
-            while let TypeExpr::Tuple(x, y) = cur {
+            while let TypeExpr::Tuple(x, y, ..) = cur {
                 elems.push(wit_type(x));
                 cur = y.as_ref();
             }

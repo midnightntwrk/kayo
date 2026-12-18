@@ -1,0 +1,5 @@
+// 102 (Refusal): a non-exhaustive `match` nested in a call argument must be refused statically.
+enum Color { Red, Green, Blue }
+fn id8(x: U8) -> U8 { x }
+fn code(c: Color) -> U8 { id8(match c { Color::Red => 1, Color::Green => 2 }) }
+test refuse_match_in_call_arg { code(Color::Red) }

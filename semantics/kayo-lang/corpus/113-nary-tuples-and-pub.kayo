@@ -1,0 +1,20 @@
+// 113: N-ary tuples `(U8, Bool, Str)` construct and destructure, and `pub` marks top-level declarations.
+pub enum Shape { Dot, Line(U8) }
+pub struct Tag { id: U8, on: Bool }
+pub fn triple(t: Tag, s: Shape) -> (U8, Bool, Str) {
+    match s {
+        Shape::Dot => (t.id, t.on, "dot"),
+        Shape::Line(n) => (t.id + n, !t.on, "line"),
+    }
+}
+fn swap3(t: (U8, Bool, Str)) -> (Str, U8, Bool) {
+    let (a, b, c) = t;
+    (c, a, b)
+}
+fn pick(t: (U8, Bool, Str)) -> U8 {
+    match t { (n, true, _) => n, (_, false, "line") => 1, (_, false, _) => 0 }
+}
+test nary_tuples_and_pub {
+    let t = triple(new Tag { id: 3, on: true }, Shape::Line(4));
+    (t, (swap3(t), (pick(t), pick(triple(new Tag { id: 9, on: true }, Shape::Dot)))))
+}

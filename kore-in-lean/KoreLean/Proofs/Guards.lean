@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Requirement
 import KoreLean.Interpreter.Normalize
 
 /-! Set operations used by the priority loop. The interpretation of top
@@ -87,10 +88,12 @@ theorem conjoin_iff (ha : SortedAt sig M σ ρ s a) (hb : SortedAt sig M σ ρ s
       split
       next h =>
         refine ⟨fun h₁ => ⟨h₁, ?_⟩, And.left⟩
-        rw [Bool.or_eq_true, beq_iff_eq] at h
-        cases h with
-        | inl top => exact top_full hb top (ha.inside z h₁)
-        | inr eq => exact eq ▸ h₁
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+        rcases h with (top | eq) | ⟨hit, bound⟩
+        · exact top_full hb top (ha.inside z h₁)
+        · exact eq ▸ h₁
+        · rw [← Plain.alpha_denote_of_every (fun _ _ _ _ ok => eq_of_beq ok) bound hit]
+          exact h₁
       next => exact Iff.rfl
 
 theorem disjoin_iff (ha : SortedAt sig M σ ρ s a) (hb : SortedAt sig M σ ρ s b)

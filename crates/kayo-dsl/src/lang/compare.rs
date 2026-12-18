@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Differential comparison harness and `kayo-adapter/1`-compatible leg runners for `kayo-lang`.
 //!
-//! Every backend leg (`core-eval`, `symbolic`, `native`, `lean`, `tooling`) is evaluated against a
+//! Every backend leg (`core-eval`, `symbolic`, `native`, `lean`, `tooling`, `kore-lean`) is evaluated against a
 //! single canonical `kayo-val/1` outcome representation, with explicit anti-shortcut structural gates
 //! and separation between shared frontend static refusals and backend runtime execution so stubs
 //! never masquerade as passing tests.
@@ -9,7 +9,8 @@
 use crate::lang::ast::{TestDecl, TypeExpr};
 use crate::lang::backend::lean::{LeanBackend, emit_batch_lean_spec};
 use crate::lang::backend::native::{NativeBackend, emit_batch_native_lib};
-use crate::lang::backend::symbolic::SymbolicBackend;
+use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
+use crate::lang::backend::symbolic::{KoreProfile, SymbolicBackend, emit_validated_kore};
 use crate::lang::backend::tooling::ToolingBackend;
 use crate::lang::backend::Backend as _;
 use crate::lang::check::check_and_elaborate;
@@ -39,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const KORE_LEAN_TIMEOUT_SECS: u64 = 180;
 
 /// Protocol tag for `kayo-adapter/1` compatibility.
 pub const KAYO_ADAPTER_PROTOCOL: &str = "kayo-adapter/1";
@@ -57,11 +59,28 @@ pub enum CompareLeg {
     Lean,
     /// `A5`: `ToolingLayer` `TextMate` / Tree-sitter / `unparse` validation.
     Tooling,
+    /// `A6`: strict-expression `KAYO-SPEC` executed by the kernel-checked `kore-lean` interpreter.
+    KoreLean,
 }
 
 impl CompareLeg {
+    /// Execution order shared by every audit.
+    pub const CANONICAL: [Self; 5] = [
+        Self::CoreEval,
+        Self::Native,
+        Self::Symbolic,
+        Self::KoreLean,
+        Self::Lean,
+    ];
+
     /// All standard backend comparison legs (excluding the reference `CoreEval`).
-    pub const ALL_BACKENDS: [Self; 4] = [Self::Symbolic, Self::Native, Self::Lean, Self::Tooling];
+    pub const ALL_BACKENDS: [Self; 5] = [
+        Self::Symbolic,
+        Self::Native,
+        Self::Lean,
+        Self::Tooling,
+        Self::KoreLean,
+    ];
 
     /// Stable kebab-case identifier for CLI and JSON output.
     #[must_use]
@@ -72,6 +91,7 @@ impl CompareLeg {
             Self::Native => "native",
             Self::Lean => "lean",
             Self::Tooling => "tooling",
+            Self::KoreLean => "kore-lean",
         }
     }
 
@@ -83,12 +103,13 @@ impl CompareLeg {
     pub fn parse_name(s: &str) -> Result<Self, String> {
         match s.trim() {
             "core-eval" | "core_eval" | "a1" => Ok(Self::CoreEval),
-            "symbolic" | "kore" | "a2" => Ok(Self::Symbolic),
+            "symbolic" | "a2" => Ok(Self::Symbolic),
             "native" | "rust" | "a3" => Ok(Self::Native),
             "lean" | "lean4" | "a4" => Ok(Self::Lean),
             "tooling" | "a5" => Ok(Self::Tooling),
+            "kore-lean" | "korelean" | "kore_lean" | "a6" => Ok(Self::KoreLean),
             other => Err(format!(
-                "unknown compare leg `{other}` (expected core-eval, symbolic, native, lean, tooling)"
+                "unknown compare leg `{other}` (expected core-eval, symbolic, native, lean, tooling, kore-lean)"
             )),
         }
     }
@@ -102,6 +123,38 @@ pub enum RefusalPhase {
     Static,
     /// Rejected dynamically during execution (e.g., `int-underflow`, `assertion-failed`).
     Runtime,
+}
+
+/// Why a requested comparison has no execution evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum NotRunReason {
+    /// No cases were available for execution.
+    #[error("0 cases")]
+    NoCases,
+    /// Omitted from the flow configuration.
+    #[error("disabled by manifest [spec].legs")]
+    DisabledByManifest,
+    /// Omitted from the explicit leg list.
+    #[error("disabled by --legs")]
+    DisabledByCli,
+    /// Only the reference was requested.
+    #[error("disabled by --fast")]
+    FastMode,
+    /// Required executable could not be found.
+    #[error("toolchain missing ({tool})")]
+    ToolchainMissing {
+        /// Executable name.
+        tool: String,
+    },
+    /// Detected toolchain does not match the repository pin.
+    #[error("toolchain mismatch (expected {want}, detected {got})")]
+    ToolchainMismatch {
+        /// Pinned version.
+        want: String,
+        /// Detected version.
+        got: String,
+    },
 }
 
 /// Canonical `kayo-val/1` outcome shared across every leg.
@@ -132,6 +185,11 @@ pub enum CanonicalOutcome {
     },
     /// Leg is not applicable to this program (e.g., `tooling` on a spec with no `grammar`).
     NotApplicable,
+    /// No execution was attempted.
+    NotRun {
+        /// Reason for skipping execution.
+        reason: NotRunReason,
+    },
 }
 
 /// Verdict for a single `(program, leg)` pair compared against the `core-eval` reference.
@@ -161,6 +219,11 @@ pub enum LegVerdict {
     },
     /// Leg does not apply to this program.
     NotApplicable,
+    /// No execution was attempted.
+    NotRun {
+        /// Reason for skipping execution.
+        reason: NotRunReason,
+    },
 }
 
 /// Per-case comparison result across all requested legs.
@@ -193,6 +256,8 @@ pub struct LegSummary {
     pub error: usize,
     /// Not-applicable cases (e.g., `tooling` without `grammar`).
     pub not_applicable: usize,
+    /// Cases skipped before execution.
+    pub not_run: usize,
     /// Breakdown of `Incomplete` counts by reason (highest-leverage hill-climb targets!).
     pub blockers: BTreeMap<String, usize>,
 }
@@ -227,11 +292,12 @@ impl CompareReport {
         for (leg, sum) in &self.summaries {
             let _ = writeln!(
                 out,
-                "  {leg:<10} runtime: {:>2}/{:<2} | static-refusal: {:>2} | incomplete: {:>2} | disagree: {} | error: {}",
+                "  {leg:<10} runtime: {:>2}/{:<2} | static-refusal: {:>2} | incomplete: {:>2} | not run: {} | disagree: {} | error: {}",
                 sum.runtime_agree,
                 sum.runtime_total,
                 sum.static_refusal_agree,
                 sum.incomplete,
+                sum.not_run,
                 sum.disagree,
                 sum.error
             );
@@ -330,12 +396,19 @@ fn canonicalize_fields(fields: &BTreeMap<String, Val>) -> String {
 /// Evaluate a `.kayo` source string on a single [`CompareLeg`].
 #[must_use]
 pub fn evaluate_leg(leg: CompareLeg, source: &str) -> CanonicalOutcome {
+    if let Some(reason) = unavailable_reason(leg) {
+        return CanonicalOutcome::NotRun { reason };
+    }
     match leg {
         CompareLeg::CoreEval => eval_leg_core(source),
         CompareLeg::Symbolic => eval_leg_symbolic(source),
         CompareLeg::Native => eval_leg_native(source),
         CompareLeg::Lean => eval_leg_lean(source),
         CompareLeg::Tooling => eval_leg_tooling(source),
+        CompareLeg::KoreLean => match elaborate_or_refusal(source) {
+            Ok(core) => eval_core_kore_lean(&core),
+            Err(outcome) => outcome,
+        },
     }
 }
 
@@ -344,7 +417,7 @@ fn elaborate_or_refusal(source: &str) -> Result<CoreProgram, CanonicalOutcome> {
     check_and_elaborate(&program).map_err(lang_error_to_outcome)
 }
 
-fn lang_error_to_outcome(err: LangError) -> CanonicalOutcome {
+pub(crate) fn lang_error_to_outcome(err: LangError) -> CanonicalOutcome {
     match err {
         LangError::Refusal { code, .. } => CanonicalOutcome::Refused {
             code: code.to_owned(),
@@ -370,12 +443,16 @@ pub fn evaluate_core_leg_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
+    if let Some(reason) = unavailable_reason(leg) {
+        return CanonicalOutcome::NotRun { reason };
+    }
     match leg {
         CompareLeg::CoreEval => eval_core_program_with_hooks(core, wasm_hooks),
         CompareLeg::Symbolic => eval_core_symbolic_with_hooks(core, wasm_hooks),
         CompareLeg::Native => eval_core_native_with_hooks(core, wasm_hooks),
         CompareLeg::Lean => eval_core_lean(core),
         CompareLeg::Tooling => eval_core_tooling(core),
+        CompareLeg::KoreLean => eval_core_kore_lean(core),
     }
 }
 
@@ -398,13 +475,26 @@ pub fn evaluate_core_leg_batch_with_hooks(
     tests: &[&TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<CanonicalOutcome> {
+    evaluate_batch(leg, base_core, tests, wasm_hooks, KORE_LEAN_TIMEOUT_SECS)
+}
+
+fn evaluate_batch(
+    leg: CompareLeg,
+    base_core: &CoreProgram,
+    tests: &[&TestDecl],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    kore_timeout_secs: u64,
+) -> Vec<CanonicalOutcome> {
     if tests.is_empty() {
         return Vec::new();
     }
-    if tests.len() == 1 {
+    if tests.len() == 1 && leg != CompareLeg::KoreLean {
         let mut single = base_core.clone();
         single.tests = vec![tests[0].clone()];
         return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
+    }
+    if let Some(reason) = unavailable_reason(leg) {
+        return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
     }
     match leg {
         CompareLeg::CoreEval => eval_tests_batch_with_wasm_hooks(base_core, tests, wasm_hooks)
@@ -421,6 +511,9 @@ pub fn evaluate_core_leg_batch_with_hooks(
             .collect(),
         CompareLeg::Native => eval_core_native_batch_with_hooks(base_core, tests, wasm_hooks),
         CompareLeg::Lean => eval_core_lean_batch(base_core, tests),
+        CompareLeg::KoreLean => {
+            eval_core_kore_lean_batch(base_core, tests, kore_lean_timeout(kore_timeout_secs))
+        }
         CompareLeg::Symbolic | CompareLeg::Tooling => tests
             .iter()
             .map(|t| {
@@ -440,12 +533,21 @@ pub fn compare_core_all_tests_with_hooks(
     legs: &[CompareLeg],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
+    compare_tests_with_timeout(core, legs, wasm_hooks, KORE_LEAN_TIMEOUT_SECS)
+}
+
+pub(crate) fn compare_tests_with_timeout(
+    core: &CoreProgram,
+    legs: &[CompareLeg],
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+    kore_timeout_secs: u64,
+) -> Vec<(String, BTreeMap<CompareLeg, CanonicalOutcome>)> {
     let test_refs: Vec<&TestDecl> = core.tests.iter().collect();
     let mut per_leg: BTreeMap<CompareLeg, Vec<CanonicalOutcome>> = BTreeMap::new();
     for &leg in legs {
         per_leg.insert(
             leg,
-            evaluate_core_leg_batch_with_hooks(leg, core, &test_refs, wasm_hooks),
+            evaluate_batch(leg, core, &test_refs, wasm_hooks, kore_timeout_secs),
         );
     }
     let mut reports = Vec::with_capacity(core.tests.len());
@@ -541,14 +643,6 @@ fn eval_core_symbolic_with_hooks(
         };
     }
 
-    // Anti-shortcut Gate 2: reject abstract placeholder variables in machine rules
-    if kore_file.contents.contains("VarTNext") || kore_file.contents.contains("VarEvNext") {
-        return CanonicalOutcome::Incomplete {
-            reason: "symbolic-abstract-machine-rules".to_owned(),
-        };
-    }
-
-    // Anti-shortcut Gate 3: must declare a real executable `LblTestMain{}()` entry symbol
     if !kore_file.contents.contains("LblTestMain{}") {
         return CanonicalOutcome::Incomplete {
             reason: "symbolic-no-test-entry".to_owned(),
@@ -569,7 +663,8 @@ fn eval_core_symbolic_with_hooks(
 
     let budget = ExecutionBudget::default()
         .with_max_steps(20_000)
-        .with_max_polls(500_000);
+        .with_max_polls(500_000)
+        .with_wall_deadline(std::time::Duration::from_secs(30));
     let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
     let ext_registry = if wasm_hooks.is_empty() {
         None
@@ -599,238 +694,261 @@ fn eval_core_symbolic_with_hooks(
             };
         }
     };
-    let Some(final_pat) = res.states.first() else {
+    if res.stop_reason != kayo_symbolic::StopReason::Finished {
         return CanonicalOutcome::Incomplete {
-            reason: "symbolic-no-final-state".to_owned(),
+            reason: format!("symbolic-{:?}", res.stop_reason),
         };
+    }
+    let final_pat = match res.states.as_slice() {
+        [one] => one,
+        [] => {
+            return CanonicalOutcome::Incomplete {
+                reason: "symbolic-no-final-state".to_owned(),
+            };
+        }
+        many => {
+            return CanonicalOutcome::Error {
+                message: format!("symbolic-multiple-finals:{}", many.len()),
+            };
+        }
     };
-    decode_kore_outcome(final_pat, core)
+    decoded_outcome("symbolic", final_pat)
 }
 
-fn decode_kore_outcome(pat: &Pattern, core: &CoreProgram) -> CanonicalOutcome {
-    let text = pat.to_kore_string();
-    if text == "LblTestMain{}()" {
-        return CanonicalOutcome::Incomplete {
-            reason: "symbolic-unreduced-test-entry".to_owned(),
-        };
-    }
-    if let Some(code) = extract_kore_dv_app(&text, "LblRefused") {
-        return CanonicalOutcome::Refused {
+/// Map a strictly decoded final term to a canonical outcome (`leg` prefixes diagnostics).
+fn decoded_outcome(leg: &str, pat: &Pattern) -> CanonicalOutcome {
+    match decode_final(pat) {
+        Decoded::Value(v) => CanonicalOutcome::Finished {
+            value: canonicalize_val(&v),
+        },
+        Decoded::Refused(code) => CanonicalOutcome::Refused {
             code,
             phase: RefusalPhase::Runtime,
-        };
-    }
-    match decode_kore_val(pat, core) {
-        Some(val) => CanonicalOutcome::Finished { value: val },
-        None => CanonicalOutcome::Incomplete {
-            reason: format!("symbolic-unrecognized-kore-result:{text}"),
+        },
+        Decoded::Residual(head) => CanonicalOutcome::Error {
+            message: format!("{leg}-unreduced-residual:{head}"),
+        },
+        Decoded::Malformed(why) => CanonicalOutcome::Error {
+            message: format!("{leg}-malformed-final:{why}"),
         },
     }
 }
 
-fn extract_kore_dv_app(text: &str, sym: &str) -> Option<String> {
-    let prefix = format!("{sym}{{}}(\\dv{{SortString{{}}}}(\"");
-    let rest = text.strip_prefix(&prefix)?;
-    let code = rest.strip_suffix("\"))")?;
-    Some(code.to_owned())
+/// Reading choices passed to every `kore-lean` run (the strict profile never needs others).
+pub const KORE_LEAN_READINGS: [&str; 3] = [
+    "functional-attribute-meaning=functional-axiom",
+    "constructor-attribute-meaning=no-confusion",
+    "base2string-letter-case=lowercase",
+];
+
+/// Reachability budget passed to `kore-lean --budget=`.
+pub const KORE_LEAN_BUDGET: u64 = 100_000;
+
+/// Resolve the `kore-lean` binary: `$KAYO_KORE_LEAN`, else `<repo>/kore-in-lean/.lake/build/bin/kore-lean`.
+#[must_use]
+pub fn resolve_kore_lean_binary() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("KAYO_KORE_LEAN") {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kore-in-lean/.lake/build/bin/kore-lean");
+    p.is_file().then_some(p)
 }
 
-fn decode_kore_val(pat: &Pattern, core: &CoreProgram) -> Option<String> {
-    let Pattern::Application { symbol, args, .. } = pat else {
-        return None;
+/// Locate the strict KORE interpreter.
+#[must_use]
+pub fn kore_lean_binary() -> Option<PathBuf> {
+    resolve_kore_lean_binary()
+}
+
+fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
+    let secs = std::env::var("KAYO_KORE_LEAN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(default_secs);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Run `kore-lean <def> KAYO-SPEC <start> --verify --json` and map its answer.
+#[expect(clippy::too_many_lines, reason = "one place maps every kore-lean exit code and JSON key")]
+fn run_kore_lean(
+    bin: &Path,
+    def_path: &Path,
+    start: &str,
+    dir: &Path,
+    timeout: std::time::Duration,
+) -> CanonicalOutcome {
+    let start_path = dir.join(format!("start-{}.kore", TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+    if let Err(e) = fs::write(&start_path, start) {
+        return CanonicalOutcome::Error {
+            message: format!("kore-lean-io:{e}"),
+        };
+    }
+    let mut cmd = Command::new(bin);
+    cmd.arg(def_path)
+        .arg("KAYO-SPEC")
+        .arg(&start_path)
+        .arg("--verify")
+        .arg("--json")
+        .arg(format!("--budget={KORE_LEAN_BUDGET}"))
+        .args(KORE_LEAN_READINGS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return CanonicalOutcome::NotRun {
+                reason: missing_tool("kore-lean"),
+            };
+        }
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("kore-lean-spawn:{e}"),
+            };
+        }
     };
-    let sname = symbol.as_str();
-    match (sname, args.as_ref()) {
-        ("LblValUnit", []) => Some("unit".to_owned()),
-        ("LblValInt", [Pattern::DomainValue { value, .. }]) => Some(format!("int({value})")),
-        ("LblValBool", [Pattern::DomainValue { value, .. }]) => Some(format!("bool({value})")),
-        ("LblValStr", [Pattern::DomainValue { value, .. }]) => Some(format!("str({value:?})")),
-        ("LblOptNone", []) => Some("none".to_owned()),
-        ("LblOptSome", [inner]) => Some(format!("some({})", decode_kore_val(inner, core)?)),
-        ("LblResOk", [inner]) => Some(format!("ok({})", decode_kore_val(inner, core)?)),
-        ("LblResErr", [inner]) => Some(format!("err({})", decode_kore_val(inner, core)?)),
-        ("LblTuple", [a, b]) => Some(format!(
-            "tuple({}, {})",
-            decode_kore_val(a, core)?,
-            decode_kore_val(b, core)?
-        )),
-        ("LblListNil", []) => Some("list([])".to_owned()),
-        ("LblListCons", [_, _]) => decode_kore_list(pat, core),
-        ("LblMapEmpty", []) => Some("map({})".to_owned()),
-        ("LblMapEntry", [_, _, _]) => decode_kore_map(pat, core),
-        ("LblSetEmpty", []) => Some("set({})".to_owned()),
-        ("LblSetElem", [_, _]) => decode_kore_set(pat, core),
-        ("LblBytes", [inner]) => decode_kore_bytes(inner),
-        _ => decode_kore_adt(sname, args.as_ref(), core),
-    }
-}
-
-fn decode_kore_bytes(pat: &Pattern) -> Option<String> {
-    let mut items = Vec::new();
-    let mut cur = pat;
-    while let Pattern::Application {
-        symbol: s,
-        args: as_,
-        ..
-    } = cur
-    {
-        if s.as_str() == "LblListNil" && as_.is_empty() {
-            return Some(format!("bytes([{}])", items.join(", ")));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_t = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut o) = stdout {
+            let _ = std::io::Read::read_to_string(&mut o, &mut buf);
         }
-        if s.as_str() == "LblListCons" && as_.len() == 2 {
-            if let Pattern::Application {
-                symbol: bs,
-                args: bargs,
-                ..
-            } = &as_[0]
-                && bs.as_str() == "LblValInt"
-                && let [Pattern::DomainValue { value, .. }] = bargs.as_ref()
-            {
-                items.push(value.clone());
-                cur = &as_[1];
-                continue;
+        buf
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut o) = stderr {
+            let _ = std::io::Read::read_to_string(&mut o, &mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
             }
-            return None;
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => break None,
         }
-        return None;
-    }
-    None
-}
-
-fn decode_kore_list(pat: &Pattern, core: &CoreProgram) -> Option<String> {
-    let mut items = Vec::new();
-    let mut cur = pat;
-    while let Pattern::Application {
-        symbol: s,
-        args: as_,
-        ..
-    } = cur
-    {
-        if s.as_str() == "LblListNil" && as_.is_empty() {
-            return Some(format!("list([{}])", items.join(", ")));
-        }
-        if s.as_str() == "LblListCons" && as_.len() == 2 {
-            items.push(decode_kore_val(&as_[0], core)?);
-            cur = &as_[1];
-        } else {
-            return None;
-        }
-    }
-    None
-}
-
-fn decode_kore_map(pat: &Pattern, core: &CoreProgram) -> Option<String> {
-    let mut entries = Vec::new();
-    let mut cur = pat;
-    while let Pattern::Application {
-        symbol: s,
-        args: as_,
-        ..
-    } = cur
-    {
-        if s.as_str() == "LblMapEmpty" && as_.is_empty() {
-            return Some(format!("map({{{}}})", entries.join(", ")));
-        }
-        if s.as_str() == "LblMapEntry" && as_.len() == 3 {
-            let k = decode_kore_val(&as_[0], core)?;
-            let v = decode_kore_val(&as_[1], core)?;
-            entries.push(format!("{k} => {v}"));
-            cur = &as_[2];
-        } else {
-            return None;
-        }
-    }
-    None
-}
-
-fn decode_kore_set(pat: &Pattern, core: &CoreProgram) -> Option<String> {
-    let mut elems = Vec::new();
-    let mut cur = pat;
-    while let Pattern::Application {
-        symbol: s,
-        args: as_,
-        ..
-    } = cur
-    {
-        if s.as_str() == "LblSetEmpty" && as_.is_empty() {
-            return Some(format!("set({{{}}})", elems.join(", ")));
-        }
-        if s.as_str() == "LblSetElem" && as_.len() == 2 {
-            elems.push(decode_kore_val(&as_[0], core)?);
-            cur = &as_[1];
-        } else {
-            return None;
-        }
-    }
-    None
-}
-
-fn decode_kore_adt(sym: &str, args: &[Pattern], core: &CoreProgram) -> Option<String> {
-    use crate::lang::ast::VariantKind;
-    use crate::lang::backend::symbolic::sanitize_id;
-
-    // Structs
-    for s in &core.structs {
-        if sym == format!("LblStruct{}", sanitize_id(&s.name)) && args.len() == s.fields.len() {
-            let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
-            for (f, a) in s.fields.iter().zip(args) {
-                pairs.push((f.name.clone(), decode_kore_val(a, core)?));
-            }
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
-            let rendered: Vec<String> = pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
-            return Some(format!("struct({}{{{}}})", s.name, rendered.join(", ")));
-        }
-    }
-    // Machine tapes (`Tapes`)
-    for m in &core.machines {
-        if sym == format!("LblTapes{}", sanitize_id(&m.name)) && args.len() == m.tapes.len() {
-            let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
-            for (t, a) in m.tapes.iter().zip(args) {
-                pairs.push((t.name.clone(), decode_kore_val(a, core)?));
-            }
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
-            let rendered: Vec<String> = pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
-            return Some(format!("struct(Tapes{{{}}})", rendered.join(", ")));
-        }
-    }
-    // Enum tuple/unit/struct variants
-    for e in &core.enums {
-        for v in &e.variants {
-            let e_id = sanitize_id(&e.name);
-            let v_id = sanitize_id(&v.name);
-            match &v.kind {
-                VariantKind::Unit if sym == format!("LblEnum{e_id}V{v_id}") && args.is_empty() => {
-                    return Some(format!("ctor({}::{})", e.name, v.name));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    let _ = fs::remove_file(&start_path);
+    let Some(status) = status else {
+        return CanonicalOutcome::Incomplete {
+            reason: "kore-lean-timeout".to_owned(),
+        };
+    };
+    let code = status.code().unwrap_or(-1);
+    let json: Option<serde_json::Value> = serde_json::from_str(stdout.trim()).ok();
+    match (code, json) {
+        (0, Some(serde_json::Value::Object(obj))) => {
+            if let Some(serde_json::Value::Array(finals)) = obj.get("finals") {
+                if finals.len() != 1 {
+                    return CanonicalOutcome::Error {
+                        message: format!("kore-lean-final-count:{}", finals.len()),
+                    };
                 }
-                VariantKind::Tuple(ts)
-                    if sym == format!("LblEnum{e_id}V{v_id}") && args.len() == ts.len() =>
-                {
-                    let ds: Option<Vec<String>> =
-                        args.iter().map(|a| decode_kore_val(a, core)).collect();
-                    return Some(format!("ctor({}::{}({}))", e.name, v.name, ds?.join(", ")));
-                }
-                VariantKind::Struct(fs)
-                    if sym == format!("LblEnumS{e_id}V{v_id}") && args.len() == fs.len() =>
-                {
-                    let mut pairs: Vec<(String, String)> = Vec::with_capacity(args.len());
-                    for (f, a) in fs.iter().zip(args) {
-                        pairs.push((f.name.clone(), decode_kore_val(a, core)?));
-                    }
-                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                    let rendered: Vec<String> =
-                        pairs.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
-                    return Some(format!(
-                        "ctor_struct({}::{}{{{}}})",
-                        e.name,
-                        v.name,
-                        rendered.join(", ")
-                    ));
-                }
-                _ => {}
+                let Some(one) = finals[0].as_str() else {
+                    return CanonicalOutcome::Error {
+                        message: "kore-lean-non-string-final".to_owned(),
+                    };
+                };
+                return match parse_pattern(one) {
+                    Ok(p) => decoded_outcome("kore-lean", &p),
+                    Err(e) => CanonicalOutcome::Error {
+                        message: format!("kore-lean-unparsable-final:{e}"),
+                    },
+                };
+            }
+            let key = obj.keys().next().cloned().unwrap_or_default();
+            let detail = obj.get(&key).map(ToString::to_string).unwrap_or_default();
+            if matches!(key.as_str(), "refused" | "nomodel" | "undetermined" | "unwritable") {
+                return CanonicalOutcome::Error {
+                    message: format!("kore-lean-{key}:{detail}"),
+                };
+            }
+            CanonicalOutcome::Incomplete {
+                reason: format!("kore-lean-{key}:{detail}"),
             }
         }
+        (3, json) => CanonicalOutcome::Incomplete {
+            reason: format!(
+                "kore-lean-budget:{}",
+                json.map(|j| j.to_string()).unwrap_or_default()
+            ),
+        },
+        (4, _) => CanonicalOutcome::Error {
+            message: "kore-lean-replay-failed".to_owned(),
+        },
+        (c, _) => CanonicalOutcome::Error {
+            message: format!(
+                "kore-lean-exit-{c}:{}",
+                stderr.lines().next().unwrap_or_default()
+            ),
+        },
     }
-    None
+}
+
+fn kore_lean_session(core: &CoreProgram) -> Result<(PathBuf, PathBuf, PathBuf), CanonicalOutcome> {
+    let Some(bin) = resolve_kore_lean_binary() else {
+        return Err(CanonicalOutcome::NotRun {
+            reason: missing_tool("kore-lean"),
+        });
+    };
+    let kore = emit_validated_kore(core, KoreProfile::StrictExpression).map_err(|e| {
+        CanonicalOutcome::Error {
+            message: format!("kore-lean-emit:{e}"),
+        }
+    })?;
+    let dir = std::env::temp_dir().join(format!(
+        "kayo-kore-lean-{}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).map_err(|e| CanonicalOutcome::Error {
+        message: format!("kore-lean-io:{e}"),
+    })?;
+    let def = dir.join("definition.kore");
+    fs::write(&def, kore).map_err(|e| CanonicalOutcome::Error {
+        message: format!("kore-lean-io:{e}"),
+    })?;
+    Ok((bin, def, dir))
+}
+
+fn eval_core_kore_lean(core: &CoreProgram) -> CanonicalOutcome {
+    let (bin, def, dir) = match kore_lean_session(core) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS));
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+fn eval_core_kore_lean_batch(
+    base_core: &CoreProgram,
+    tests: &[&TestDecl],
+    timeout: std::time::Duration,
+) -> Vec<CanonicalOutcome> {
+    let mut core = base_core.clone();
+    core.tests = tests.iter().map(|t| (*t).clone()).collect();
+    let (bin, def, dir) = match kore_lean_session(&core) {
+        Ok(s) => s,
+        Err(o) => return vec![o; tests.len()],
+    };
+    let out = (0..tests.len())
+        .map(|i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout))
+        .collect();
+    let _ = fs::remove_dir_all(&dir);
+    out
 }
 
 fn eval_leg_native(source: &str) -> CanonicalOutcome {
@@ -945,8 +1063,8 @@ fn compile_and_exec_native(
         .arg(&lib_path)
         .output();
     let Ok(lib_out) = build_lib else {
-        return CanonicalOutcome::Incomplete {
-            reason: "rustc-unavailable".to_owned(),
+        return CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
         };
     };
     if !lib_out.status.success() {
@@ -975,8 +1093,8 @@ fn compile_and_exec_native(
         .arg(&driver_path)
         .output();
     let Ok(bin_out) = build_bin else {
-        return CanonicalOutcome::Incomplete {
-            reason: "rustc-unavailable".to_owned(),
+        return CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
         };
     };
     if !bin_out.status.success() {
@@ -1133,8 +1251,8 @@ fn compile_native_batch_binary(
         .arg(&rlib_path)
         .arg(&lib_path)
         .output()
-        .map_err(|_| CanonicalOutcome::Incomplete {
-            reason: "rustc-unavailable".to_owned(),
+        .map_err(|_| CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
         })?;
     if !lib_out.status.success() {
         return Err(CanonicalOutcome::Error {
@@ -1164,8 +1282,8 @@ fn compile_native_batch_binary(
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&driver_path)
         .output()
-        .map_err(|_| CanonicalOutcome::Incomplete {
-            reason: "rustc-unavailable".to_owned(),
+        .map_err(|_| CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
         })?;
     if !bin_out.status.success() {
         return Err(CanonicalOutcome::Error {
@@ -1361,14 +1479,6 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             ];
         }
     };
-    if !lean_toolchain_available() {
-        return vec![
-            CanonicalOutcome::Incomplete {
-                reason: "lean-toolchain-unavailable".to_owned(),
-            };
-            count
-        ];
-    }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-batch-{}-{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -1390,12 +1500,12 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             count
         ];
     }
-    let run = Command::new("lean").arg("--run").arg(&file_path).output();
+    let run = lean_command().arg("--run").arg(&file_path).output();
     let _ = fs::remove_dir_all(&dir);
     let Ok(out) = run else {
         return vec![
-            CanonicalOutcome::Incomplete {
-                reason: "lean-exec-failed".to_owned(),
+            CanonicalOutcome::NotRun {
+                reason: missing_tool("lean"),
             };
             count
         ];
@@ -1808,36 +1918,94 @@ pub fn parse_canonical_line(line: &str) -> CanonicalOutcome {
     }
 }
 
-/// Resolve the direct `lean` binary once per process (preferring `elan which lean` to bypass
-/// `elan`'s per-invocation update check proxy, falling back to `lean` on `PATH`).
-fn resolve_lean_binary() -> Option<&'static Path> {
-    static LEAN_BIN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    LEAN_BIN
-        .get_or_init(|| {
-            if let Ok(out) = Command::new("elan").args(["which", "lean"]).output()
-                && out.status.success()
-            {
-                let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-            if Command::new("lean")
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                return Some(PathBuf::from("lean"));
-            }
-            None
-        })
-        .as_deref()
+fn lean_command() -> Command {
+    let mut command = Command::new("lean");
+    command.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"));
+    command
 }
 
-/// Return `true` if a working `lean` binary is available on `PATH`.
+/// Repository Lean toolchain identifier.
+#[must_use]
+pub fn pinned_lean_toolchain() -> String {
+    ["kore-in-lean", "lean/kayo-prelude"]
+        .into_iter()
+        .filter_map(|dir| {
+            fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(dir)
+                    .join("lean-toolchain"),
+            )
+            .ok()
+        })
+        .map(|s| s.trim().to_owned())
+        .find(|s| !s.is_empty())
+        .unwrap_or_else(|| "leanprover/lean4:v4.37.0".to_owned())
+}
+
+pub(crate) fn pinned_lean_version() -> String {
+    pinned_lean_toolchain()
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Version of the same Lean executable used to run the emitted specification.
+#[must_use]
+pub fn lean_toolchain_version() -> Option<String> {
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let out = lean_command().arg("--version").output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let version = text
+                .split_once("version ")?
+                .1
+                .split([',', ' ', ')'])
+                .next()?;
+            Some(format!("v{}", version.trim_start_matches('v')))
+        })
+        .clone()
+}
+
+fn missing_tool(tool: &str) -> NotRunReason {
+    NotRunReason::ToolchainMissing {
+        tool: tool.to_owned(),
+    }
+}
+
+pub(crate) fn unavailable_reason(leg: CompareLeg) -> Option<NotRunReason> {
+    if leg == CompareLeg::Native {
+        static RUSTC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let found = RUSTC.get_or_init(|| {
+            Command::new("rustc")
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        });
+        return (!found).then(|| missing_tool("rustc"));
+    }
+    if leg == CompareLeg::KoreLean && kore_lean_binary().is_none() {
+        return Some(missing_tool("kore-lean"));
+    }
+    if !matches!(leg, CompareLeg::Lean | CompareLeg::KoreLean) {
+        return None;
+    }
+    let Some(got) = lean_toolchain_version() else {
+        return Some(missing_tool("lean"));
+    };
+    let want = pinned_lean_version();
+    (want != got).then_some(NotRunReason::ToolchainMismatch { want, got })
+}
+
+/// Whether the detected Lean version matches the repository pin.
 #[must_use]
 pub fn lean_toolchain_available() -> bool {
-    resolve_lean_binary().is_some()
+    unavailable_reason(CompareLeg::Lean).is_none()
 }
 
 fn eval_leg_lean(source: &str) -> CanonicalOutcome {
@@ -1896,11 +2064,6 @@ fn eval_core_lean(core: &CoreProgram) -> CanonicalOutcome {
         };
     }
 
-    if !lean_toolchain_available() {
-        return CanonicalOutcome::Incomplete {
-            reason: "lean-toolchain-unavailable".to_owned(),
-        };
-    }
     run_lean_spec_and_parse(&spec_lean.contents)
 }
 
@@ -1928,14 +2091,9 @@ fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let Some(lean_bin) = resolve_lean_binary() else {
-        return CanonicalOutcome::Incomplete {
-            reason: "lean-toolchain-unavailable".to_owned(),
-        };
-    };
-    let Ok(out) = Command::new(lean_bin).arg("--run").arg(&lean_path).output() else {
-        return CanonicalOutcome::Incomplete {
-            reason: "lean-toolchain-unavailable".to_owned(),
+    let Ok(out) = lean_command().arg("--run").arg(&lean_path).output() else {
+        return CanonicalOutcome::NotRun {
+            reason: missing_tool("lean"),
         };
     };
     if !out.status.success() {
@@ -2043,6 +2201,11 @@ pub fn judge_leg(
     reference: &CanonicalOutcome,
     actual: &CanonicalOutcome,
 ) -> LegVerdict {
+    if let CanonicalOutcome::NotRun { reason } = actual {
+        return LegVerdict::NotRun {
+            reason: reason.clone(),
+        };
+    }
     if matches!(actual, CanonicalOutcome::NotApplicable) {
         return LegVerdict::NotApplicable;
     }
@@ -2162,6 +2325,7 @@ fn record_verdict(sum: &mut LegSummary, verdict: &LegVerdict, is_runtime_case: b
             }
             sum.error += 1;
         }
+        LegVerdict::NotRun { .. } => sum.not_run += 1,
         LegVerdict::NotApplicable => {
             sum.not_applicable += 1;
         }
@@ -2341,6 +2505,14 @@ pub fn handle_adapter_request(leg: CompareLeg, req: &AdapterFrameRequest) -> Ada
                 message: None,
             }
         }
+        CanonicalOutcome::NotRun { reason } => AdapterFrameResponse {
+            protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+            id: req.id,
+            status: "incomplete".to_owned(),
+            value: None,
+            output_digest: None,
+            message: Some(format!("NOT RUN: {reason}")),
+        },
         CanonicalOutcome::Incomplete { reason } => AdapterFrameResponse {
             protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
             id: req.id,

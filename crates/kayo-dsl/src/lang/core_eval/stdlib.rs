@@ -456,6 +456,23 @@ pub(super) fn checked_int(w: IntWidth, n: i128) -> EvalFlow {
     EvalFlow::Ok(Val::Int(w, n))
 }
 
+/// Checked width result of a host `i128` operation; the operand signs determine the direction on host overflow.
+fn checked_host_int(w: IntWidth, n: Option<i128>, below_min: bool) -> EvalFlow {
+    n.map_or_else(
+        || {
+            EvalFlow::Refused(
+                (if below_min {
+                    "int-underflow"
+                } else {
+                    "int-overflow"
+                })
+                .to_owned(),
+            )
+        },
+        |n| checked_int(w, n),
+    )
+}
+
 pub(super) fn checked_opt_int(w: IntWidth, n: Option<i128>) -> Val {
     let Some(val) = n else {
         return Val::None;
@@ -495,7 +512,7 @@ pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
         (TypeExpr::Option(inner), Val::Some(v)) => Val::Some(Box::new(coerce_type(inner, *v))),
         (TypeExpr::Result(ok_t, _), Val::Ok(v)) => Val::Ok(Box::new(coerce_type(ok_t, *v))),
         (TypeExpr::Result(_, err_t), Val::Err(v)) => Val::Err(Box::new(coerce_type(err_t, *v))),
-        (TypeExpr::Tuple(a, b), Val::Tuple(v1, v2)) => {
+        (TypeExpr::Tuple(a, b, ..), Val::Tuple(v1, v2)) => {
             Val::Tuple(Box::new(coerce_type(a, *v1)), Box::new(coerce_type(b, *v2)))
         }
         (TypeExpr::List(inner), Val::List(vs)) => {
@@ -510,20 +527,29 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
         return apply_u256_binop(op, &v1, &v2);
     }
     match (op, v1, v2) {
-        (BinOp::Add, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a + b),
-        (BinOp::Sub, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a - b),
-        (BinOp::Mul, Val::Int(w1, a), Val::Int(w2, b)) => checked_int(unify_width(w1, w2), a * b),
+        (BinOp::Add, Val::Int(w1, a), Val::Int(w2, b)) => {
+            checked_host_int(unify_width(w1, w2), a.checked_add(b), b < 0)
+        }
+        (BinOp::Sub, Val::Int(w1, a), Val::Int(w2, b)) => {
+            checked_host_int(unify_width(w1, w2), a.checked_sub(b), b > 0)
+        }
+        (BinOp::Mul, Val::Int(w1, a), Val::Int(w2, b)) => {
+            checked_host_int(unify_width(w1, w2), a.checked_mul(b), (a < 0) != (b < 0))
+        }
         (BinOp::Div, Val::Int(w1, a), Val::Int(w2, b)) => {
             let w = unify_width(w1, w2);
-            let res = if b == 0 { 0 } else { mask_width(w, a / b) };
-            EvalFlow::Ok(Val::Int(w, res))
+            if b == 0 {
+                EvalFlow::Ok(Val::Int(w, 0))
+            } else {
+                checked_host_int(w, a.checked_div(b), false)
+            }
         }
         (BinOp::Rem, Val::Int(w1, a), Val::Int(w2, b)) => {
             let w = unify_width(w1, w2);
             let res = if b == 0 {
                 mask_width(w, a)
             } else {
-                mask_width(w, a % b)
+                mask_width(w, a.checked_rem(b).unwrap_or(0))
             };
             EvalFlow::Ok(Val::Int(w, res))
         }

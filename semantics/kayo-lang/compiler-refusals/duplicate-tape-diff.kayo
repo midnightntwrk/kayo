@@ -1,0 +1,4 @@
+machine Counter {
+    tapes { x: U8 }
+    rule reset { x: _ => 0, x: _ => 1 }
+}

@@ -6,6 +6,7 @@
 
 [spec]
 entry = "spec/kayo.toml"
+lean_proofs_dir = "../../lean/kayo-lang-proofs"
 driver = "source"
 eval = "eval_kayo_source"
 legs = ["core-eval"]
@@ -448,6 +449,70 @@ file = "corpus/100-str-and-u256-stdlib.kayo"
 id = "101-multi-nonterminal-grammar"
 file = "corpus/101-multi-nonterminal-grammar.kayo"
 
+# --- Part VI: Match Exhaustiveness (Maranget usefulness) ---
+
+[[program]]
+id = "102-refuse-match-in-call-arg"
+file = "corpus/102-refuse-match-in-call-arg.kayo"
+expect = "refused:non-exhaustive-match"
+
+[[program]]
+id = "103-refuse-nested-ctor-literal-match"
+file = "corpus/103-refuse-nested-ctor-literal-match.kayo"
+expect = "refused:non-exhaustive-match"
+
+[[program]]
+id = "104-refuse-tuple-option-bool-match"
+file = "corpus/104-refuse-tuple-option-bool-match.kayo"
+expect = "refused:non-exhaustive-match"
+
+[[program]]
+id = "105-refuse-nonlinear-only-match"
+file = "corpus/105-refuse-nonlinear-only-match.kayo"
+expect = "refused:non-exhaustive-match"
+
+[[program]]
+id = "106-match-exhaustive-structural"
+file = "corpus/106-match-exhaustive-structural.kayo"
+expect = "ok:tuple(tuple(int(0), int(9)), tuple(tuple(int(2), int(5)), tuple(tuple(int(5), int(8)), bool(false))))"
+
+[[program]]
+id = "107-match-var-shadow-binds"
+file = "corpus/107-match-var-shadow-binds.kayo"
+expect = "ok:int(2)"
+
+# --- Part VII: U256 and Int width arithmetic parity ---
+
+[[program]]
+id = "108-u256-checked-saturating-div"
+file = "corpus/108-u256-checked-saturating-div.kayo"
+expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
+
+[[program]]
+id = "109-refuse-u256-add-overflow"
+file = "corpus/109-refuse-u256-add-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "110-u256-narrow-eq-shift"
+file = "corpus/110-u256-narrow-eq-shift.kayo"
+expect = "ok:tuple(int(44), tuple(bool(false), int(0)))"
+
+[[program]]
+id = "111-refuse-i64-div-overflow"
+file = "corpus/111-refuse-i64-div-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "112-refuse-u64-mul-overflow"
+file = "corpus/112-refuse-u64-mul-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "113-nary-tuples-and-pub"
+file = "corpus/113-nary-tuples-and-pub.kayo"
+expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple(str(\"line\"), tuple(int(7), bool(false))), tuple(int(1), int(9))))"
+
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
@@ -479,6 +544,20 @@ cases = [
   "83-refuse-transitive-linear-drop",
 ]
 
+[[property]]
+name = "match-refusals-equivalent"
+description = "Every non-exhaustive `match` shape (enum, call argument, nested payload, tuple x Option x Bool, non-linear) refuses with the same static code"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["48-refuse-non-exhaustive-match", "102-refuse-match-in-call-arg", "103-refuse-nested-ctor-literal-match", "104-refuse-tuple-option-bool-match", "105-refuse-nonlinear-only-match"]
+
+[[property]]
+name = "int-overflow-refusals-equivalent"
+description = "Checked-by-default overflow on U64, I64, U256 `+`, `I64::MIN / -1` and host-range `U64` `*` refuses with one code"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["61-refuse-u64-overflow", "62-refuse-i64-overflow", "109-refuse-u256-add-overflow", "111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]
+
 [[group]]
 key = "compose-and-soacs"
 label = "Compose, Pool, Linear & SOACs"
@@ -487,6 +566,21 @@ prefixes = [
   "74-", "75-", "76-", "77-", "78-", "79-", "80-", "81-", "82-", "83-",
   "84-", "85-", "86-", "87-", "88-", "89-", "90-", "91-", "92-", "93-",
 ]
+
+[[group]]
+key = "match-exhaustiveness"
+label = "Match Exhaustiveness"
+prefixes = ["102-", "103-", "104-", "105-", "106-", "107-"]
+
+[[group]]
+key = "u256-int-parity"
+label = "U256 & Int Width Parity"
+prefixes = ["108-", "109-", "110-", "111-", "112-"]
+
+[[group]]
+key = "visibility-and-tuples"
+label = "`pub` Visibility & N-ary Tuples"
+prefixes = ["113-"]
 
 [[group]]
 key = "refusals"
@@ -595,6 +689,40 @@ category = "Grammar & Tooling"
 description = "Positive multi-nonterminal `grammar` with `..Tokens;`, typed EBNF `?`/`,*`, sub-nonterminal precedence, and `LR(1)` unambiguity"
 cases = ["101-multi-nonterminal-grammar"]
 rules = ["fn::check_grammar_syms_known"]
+
+[[obligation]]
+id = "check:match-usefulness"
+category = "Static Checks"
+description = "Maranget usefulness: nested/tuple/Option/Bool/list/struct/non-linear exhaustiveness"
+cases = ["102-refuse-match-in-call-arg", "103-refuse-nested-ctor-literal-match", "104-refuse-tuple-option-bool-match", "105-refuse-nonlinear-only-match", "106-match-exhaustive-structural"]
+rules = ["fn::match_useful", "fn::specialize_rows", "fn::default_rows", "fn::sig_complete", "fn::row_is_guarded"]
+
+[[obligation]]
+id = "core:u256-checked-saturating-total"
+category = "Core Semantics"
+description = "U256 checked-by-default operators, checked_/saturating_ ops, total `/` `%`, narrowing, shifts, signed equality"
+cases = ["108-u256-checked-saturating-div", "110-u256-narrow-eq-shift"]
+rules = ["fn::eval_u256_binop", "fn::u256_opt_val", "fn::narrow_u256"]
+
+[[obligation]]
+id = "core:int-host-overflow-checked"
+category = "Core Semantics"
+description = "`I64::MIN / -1` and `U64` products beyond the host range refuse `int-overflow` instead of wrapping"
+cases = ["111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]
+rules = ["fn::total_div", "fn::tdiv_int"]
+
+[[obligation]]
+id = "check:pub-decls-and-nary-tuples"
+category = "Static Checks"
+description = "`pub` on const/struct/enum/fn/machine/compose/mapping/grammar parses and is erased before checking; N-ary tuples construct and destructure"
+cases = ["113-nary-tuples-and-pub"]
+rules = ["fn::strip_pub"]
+
+[[obligation]]
+id = "core:match-var-binds-fresh"
+category = "Core Semantics"
+description = "`match` variable patterns bind fresh names; only a name repeated within one pattern is an equality check"
+cases = ["107-match-var-shadow-binds"]
 
 # All 34 static refusal obligations (100% check.rs + compose.rs coverage)
 

@@ -1,0 +1,243 @@
+//! Pinned Lean builds and proof auditing.
+
+use crate::{CliError, compile_project_or_path};
+use kayo_dsl::lang::backend::lean::{LeanBackend, MetaConfig, MetaKind, TOOLCHAIN, emit_meta};
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+/// Machine property and proof package options.
+#[derive(Debug, clap::Args)]
+pub struct MetaArgs {
+    /// Source file or kayo.toml project.
+    file: PathBuf,
+    /// Sealed machine or compose name.
+    #[arg(long)]
+    machine: String,
+    /// One of determinism, invariant, confluence, noninterference.
+    #[arg(long, value_parser = parse_kind)]
+    kind: MetaKind,
+    /// Pinned Lake package directory.
+    #[arg(long)]
+    out: PathBuf,
+    /// Comma-separated public tapes.
+    #[arg(long, value_delimiter = ',')]
+    public: Vec<String>,
+    /// Optional complement of the public tapes.
+    #[arg(long, value_delimiter = ',')]
+    secret: Vec<String>,
+    /// Public Bool tape authorizing disclosure.
+    #[arg(long)]
+    disclosure: Option<String>,
+    /// Kayo predicate over tape names. Defaults to a conserved sum from a step law.
+    #[arg(long)]
+    invariant: Option<String>,
+    /// Kayo predicate for final states.
+    #[arg(long = "final")]
+    final_predicate: Option<String>,
+    /// Check the generated module with Lean.
+    #[arg(long)]
+    build: bool,
+    /// Build and check transitive axioms.
+    #[arg(long)]
+    audit: bool,
+}
+
+fn parse_kind(s: &str) -> Result<MetaKind, String> {
+    match s {
+        "determinism" => Ok(MetaKind::Determinism),
+        "invariant" => Ok(MetaKind::InvariantProgress),
+        "confluence" => Ok(MetaKind::Confluence),
+        "noninterference" => Ok(MetaKind::NonInterference),
+        _ => Err("expected determinism, invariant, confluence or noninterference".to_owned()),
+    }
+}
+
+fn meta(args: &MetaArgs) -> Result<bool, CliError> {
+    let core = compile_project_or_path(&args.file)?.core;
+    let cfg = MetaConfig {
+        public_tapes: args.public.clone(),
+        secret_tapes: args.secret.clone(),
+        disclosure: args.disclosure.clone(),
+        invariant: args.invariant.clone(),
+        final_predicate: args.final_predicate.clone(),
+    };
+    let proof = emit_meta(&core, &args.machine, args.kind, &cfg)?;
+    let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
+    LeanBackend::write_modular_project(&core, &args.out, &prelude)?;
+    let path = args
+        .out
+        .join(format!("{}Meta{:?}.lean", args.machine, args.kind));
+    fs::write(&path, proof)?;
+    println!("Wrote {}", path.display());
+    if args.audit {
+        run(&LeanCommand::Audit {
+            dir: args.out.clone(),
+        })
+    } else if args.build {
+        run(&LeanCommand::Build {
+            dir: args.out.clone(),
+            heartbeats: false,
+        })
+    } else {
+        Ok(true)
+    }
+}
+
+/// Operations on a generated Lake package.
+#[derive(Debug, clap::Subcommand)]
+pub enum LeanCommand {
+    /// Generate a determinism, invariant, confluence or noninterference proof or counterexample.
+    Meta(Box<MetaArgs>),
+    /// Generate a Lake package, preserving unchanged files.
+    Emit {
+        /// Source file or kayo.toml project.
+        file: PathBuf,
+        /// Directory to create or update.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Build the project with its pinned toolchain.
+    Build {
+        /// Lake project directory.
+        dir: PathBuf,
+        /// Report Lean heartbeats for generated modules.
+        #[arg(long)]
+        heartbeats: bool,
+    },
+    /// Check every project declaration and scan sources for forbidden tokens.
+    #[command(long_flag = "audit-axioms")]
+    Audit {
+        /// Lake project directory.
+        dir: PathBuf,
+    },
+    /// Record theorem statements and their definition dependencies.
+    #[command(long_flag = "freeze-record")]
+    FreezeRecord {
+        /// Lake project directory.
+        dir: PathBuf,
+        /// Fingerprint file to write.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify theorem statements and their definition dependencies.
+    #[command(long_flag = "freeze-check")]
+    FreezeCheck {
+        /// Lake project directory.
+        dir: PathBuf,
+        /// Previously recorded fingerprint file.
+        #[arg(long)]
+        freeze: PathBuf,
+    },
+}
+
+fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), CliError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == ".lake" || name == "lakefile.lean" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            collect_modules(&path, &format!("{prefix}{name}."), out)?;
+        } else if let Some(stem) = name.strip_suffix(".lean") {
+            let module = format!("{prefix}{stem}");
+            if module.split('.').any(|s| {
+                s.is_empty()
+                    || !s
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
+            }) {
+                return Err(CliError::InvalidArgument(format!(
+                    "unsupported Lean module path {}",
+                    path.display()
+                )));
+            }
+            out.push(module);
+        }
+    }
+    Ok(())
+}
+
+fn audit(dir: &Path, cmd: &LeanCommand, modules: &[String]) -> Result<bool, CliError> {
+    let mut audit = Command::new("lake");
+    audit
+        .current_dir(dir)
+        .args(["env", "lean", "--stdin"])
+        .stdin(Stdio::piped())
+        .env("KAYO_AUDIT_MODULES", modules.join(","))
+        .env_remove("KAYO_FREEZE_FILE")
+        .env_remove("KAYO_FREEZE_MODE");
+    match cmd {
+        LeanCommand::FreezeRecord { out, .. } => {
+            audit
+                .env("KAYO_FREEZE_MODE", "record")
+                .env("KAYO_FREEZE_FILE", std::path::absolute(out)?);
+        }
+        LeanCommand::FreezeCheck { freeze, .. } => {
+            audit.env("KAYO_FREEZE_FILE", std::path::absolute(freeze)?);
+        }
+        _ => {}
+    }
+    let mut child = audit.spawn()?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or_else(|| CliError::InvalidArgument("missing Lean input pipe".to_owned()))?;
+    for module in modules {
+        writeln!(input, "import «{}»", module.replace('.', "».«"))?;
+    }
+    input.write_all(include_bytes!("Audit.lean"))?;
+    drop(input);
+    Ok(child.wait()?.success())
+}
+
+pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
+    let dir = match cmd {
+        LeanCommand::Meta(args) => return meta(args),
+        LeanCommand::Emit { file, out } => {
+            let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
+            let core = compile_project_or_path(file)?.core;
+            let count = LeanBackend::write_modular_project(&core, out, &prelude)?;
+            println!("Wrote {count} changed files in {}", out.display());
+            return Ok(true);
+        }
+        LeanCommand::Build { dir, .. }
+        | LeanCommand::Audit { dir }
+        | LeanCommand::FreezeRecord { dir, .. }
+        | LeanCommand::FreezeCheck { dir, .. } => dir,
+    };
+    if fs::read_to_string(dir.join("lean-toolchain"))?.trim() != TOOLCHAIN {
+        return Err(CliError::InvalidArgument(format!("expected {TOOLCHAIN}")));
+    }
+    let mut modules = vec![];
+    collect_modules(dir, "", &mut modules)?;
+    modules.sort();
+    let start = Instant::now();
+    let mut build = Command::new("lake");
+    build
+        .current_dir(dir)
+        .arg("-R")
+        .arg(format!("-Ksources={}", modules.join(",")));
+    if matches!(
+        cmd,
+        LeanCommand::Build {
+            heartbeats: true,
+            ..
+        }
+    ) {
+        build.arg("-Kheartbeats=true").env("KAYO_HEARTBEATS", "1");
+    }
+    let ok = build.arg("build").status()?.success();
+    println!("Lake build took {:.3}s", start.elapsed().as_secs_f64());
+    if !ok || matches!(cmd, LeanCommand::Build { .. }) {
+        return Ok(ok);
+    }
+    audit(dir, cmd, &modules)
+}

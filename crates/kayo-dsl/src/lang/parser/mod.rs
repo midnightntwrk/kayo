@@ -196,14 +196,42 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Program, LangError> {
         let mut items = Vec::new();
         let mut tests = Vec::new();
+        let mut pub_decls = std::collections::BTreeSet::new();
         while *self.peek_kind() != TokenKind::Eof {
             if *self.peek_kind() == TokenKind::KwTest {
                 tests.push(self.parse_test_decl()?);
             } else {
-                items.push(self.parse_top_item()?);
+                let pub_sp = self.span();
+                let is_pub = self.eat(&TokenKind::KwPub);
+                let item = self.parse_top_item()?;
+                if is_pub {
+                    if let Some(key) = super::decl_key(&item)
+                        && !matches!(
+                            item,
+                            TopItem::ExternHook(_)
+                                | TopItem::Law(_)
+                                | TopItem::TapesGroup { .. }
+                                | TopItem::TokensGroup { .. }
+                        )
+                    {
+                        pub_decls.insert(key);
+                    } else {
+                        return Err(LangError::parse(
+                            pub_sp,
+                            "`pub` is only valid on const, struct, enum, fn, query, machine, compose, mapping, or grammar declarations",
+                        ));
+                    }
+                }
+                items.push(item);
             }
         }
-        Ok(Program { items, tests })
+        Ok(Program {
+            items,
+            tests,
+            modules: Vec::new(),
+            decl_modules: super::DeclModules::default(),
+            pub_decls,
+        })
     }
 
     fn parse_top_item(&mut self) -> Result<TopItem, LangError> {
@@ -246,8 +274,8 @@ impl Parser {
             }
             self.expect(&TokenKind::RParen, "`)`")?;
             let mut acc = elems.pop().expect("tuple has at least 2 elements");
-            while let Some(prev) = elems.pop() {
-                acc = TypeExpr::Tuple(Box::new(prev), Box::new(acc));
+            for (i, prev) in elems.into_iter().rev().enumerate() {
+                acc = TypeExpr::Tuple(Box::new(prev), Box::new(acc), i != 0);
             }
             return Ok(acc);
         }

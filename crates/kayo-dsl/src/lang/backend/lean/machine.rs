@@ -2,13 +2,13 @@
 //! Machine configurations, lenses, computable rules, inductive `Step`, constructive zero-`sorry`
 //! `step_sound` proofs, trace runners, and refinement projections for `LeanLayer` (`A4`).
 
+use super::TypeCtx;
 use crate::lang::ast::{RuleDecl, TypeExpr, VariantKind, WhereClause};
 use crate::lang::backend::lean::expr::{
     LeanEmitCtx, LeanMonad, bind_state_pat_types, emit_state_expr_lean, state_pat_to_pat,
 };
 use crate::lang::backend::lean::{emit_lean_variant, lean_ident, lean_type};
-use crate::lang::backend::native::types::TypeCtx;
-use crate::lang::check::{state_expr_name, state_pat_name};
+
 use crate::lang::core_ir::{CoreMachine, CoreProgram, CoreTape};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,9 +21,65 @@ pub(super) fn emit_lean_machine(
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,
 ) {
     emit_machine_types(out, m, tape_groups);
+    if core
+        .structs
+        .iter()
+        .any(|s| s.name == format!("{}__Inst", m.name))
+    {
+        emit_instance_bridge(out, m);
+    }
     emit_machine_rules(out, core, types, m);
     emit_machine_step_and_proof(out, m);
     emit_machine_runtime(out, core, m);
+}
+
+fn emit_instance_bridge(out: &mut String, m: &CoreMachine) {
+    let n = &m.name;
+    let mut cfg_state = "()".to_owned();
+    let mut inst_fields = vec![];
+    let mut proof = "rfl".to_owned();
+    if !m.states.is_empty() {
+        let mut arms = String::new();
+        for v in &m.states {
+            let count = match &v.kind {
+                VariantKind::Unit => 0,
+                VariantKind::Tuple(ts) => ts.len(),
+                VariantKind::Struct(fs) => fs.len(),
+            };
+            let mut pat = format!(".{}", v.name);
+            for i in 0..count {
+                let _ = write!(pat, " x{i}");
+            }
+            let _ = write!(arms, " | {pat} => {pat}");
+        }
+        cfg_state = format!("(match i.__state with{arms})");
+        inst_fields.push(format!("(match c.state with{arms})"));
+        proof = format!(
+            "by rcases i with ⟨s{}⟩; cases s <;> rfl",
+            ", _".repeat(m.tapes.len())
+        );
+    }
+    let mut tapes = vec![];
+    for t in &m.tapes {
+        let f = lean_ident(&t.name);
+        tapes.push(format!("i.{f}"));
+        inst_fields.push(format!("c.tapes.{f}"));
+    }
+    let _ = writeln!(
+        out,
+        r"
+def {n}__Inst.toCfg (i : {n}__Inst) : {n}Cfg := ⟨⟨{}⟩, {cfg_state}⟩
+def {n}Cfg.toInst (c : {n}Cfg) : {n}__Inst := ⟨{}⟩
+
+@[simp] theorem {n}Cfg.toCfg_toInst (c : {n}Cfg) : c.toInst.toCfg = c := by
+  rcases c with ⟨_, s⟩
+  cases s <;> rfl
+
+@[simp] theorem {n}__Inst.toInst_toCfg (i : {n}__Inst) : i.toCfg.toInst = i := {proof}
+",
+        tapes.join(", "),
+        inst_fields.join(", ")
+    );
 }
 
 fn emit_machine_types(
@@ -35,7 +91,12 @@ fn emit_machine_types(
     let _ = writeln!(out, "structure {mn}Tapes where");
     for t in &m.tapes {
         let ro_note = if t.readonly { " -- readonly" } else { "" };
-        let _ = writeln!(out, "  {} : {}{ro_note}", lean_ident(&t.name), lean_type(&t.ty));
+        let _ = writeln!(
+            out,
+            "  {} : {}{ro_note}",
+            lean_ident(&t.name),
+            lean_type(&t.ty)
+        );
     }
     out.push_str("  deriving Repr, BEq\n\n");
 
@@ -44,7 +105,13 @@ fn emit_machine_types(
     sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
     let canon_parts: Vec<String> = sorted_tapes
         .iter()
-        .map(|t| format!("s!\"{}: {{KayoCanon.kCanon x.{}}}\"", t.name, lean_ident(&t.name)))
+        .map(|t| {
+            format!(
+                "s!\"{}: {{KayoCanon.kCanon x.{}}}\"",
+                t.name,
+                lean_ident(&t.name)
+            )
+        })
         .collect();
     let _ = writeln!(out, "instance : KayoCanon {mn}Tapes where");
     let _ = writeln!(
@@ -55,7 +122,11 @@ fn emit_machine_types(
 
     // `Has<Group>` lens instances
     for (gname, gtapes) in tape_groups {
-        if !gtapes.is_empty() && gtapes.iter().all(|gt| m.tapes.iter().any(|mt| mt.name == gt.name)) {
+        if !gtapes.is_empty()
+            && gtapes
+                .iter()
+                .all(|gt| m.tapes.iter().any(|mt| mt.name == gt.name))
+        {
             let _ = writeln!(out, "instance : Has{gname} {mn}Tapes where");
             let get_fields: Vec<String> = gtapes
                 .iter()
@@ -81,7 +152,10 @@ fn emit_machine_types(
         emit_state_canon(out, m);
     }
 
-    let ev_ty = m.emits.as_ref().map_or_else(|| "Unit".to_owned(), lean_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
     let _ = writeln!(out, "structure {mn}Cfg where");
     let _ = writeln!(out, "  tapes : {mn}Tapes");
     let _ = writeln!(out, "  state : {mn}State");
@@ -111,7 +185,8 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
             }
             VariantKind::Tuple(ts) => {
                 let vs: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
-                let parts: Vec<String> = vs.iter().map(|v| format!("KayoCanon.kCanon {v}")).collect();
+                let parts: Vec<String> =
+                    vs.iter().map(|v| format!("KayoCanon.kCanon {v}")).collect();
                 let _ = writeln!(
                     out,
                     "    | .{} {} => s!\"ctor({mn}::{}({{String.intercalate \", \" [{}]}}))\"",
@@ -149,7 +224,10 @@ fn emit_state_canon(out: &mut String, m: &CoreMachine) {
 
 fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: &CoreMachine) {
     let mn = &m.name;
-    let ev_ty = m.emits.as_ref().map_or_else(|| "Unit".to_owned(), lean_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
     for (idx, r) in m.rules.iter().enumerate() {
         let mut input_params = String::new();
         if let Some((arg, ty)) = &r.input {
@@ -161,17 +239,10 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
         let rn = rule_fn_name(r, idx);
         let _ = writeln!(
             out,
-            "def {mn}_rule_{rn} (__kayo_hooks : __KayoHooks) (__kayo_cfg : {mn}Cfg){input_params} : KayoOpt ({mn}Cfg × Option {ev_ty}) :="
+            "def {mn}_rule_{rn} (__kayo_hooks : __KayoHooks) (__kayo_cfg : {mn}Cfg){input_params} : KayoRule ({mn}Cfg × Option {ev_ty}) :="
         );
         let body = emit_rule_body(core, types, m, r);
         let _ = writeln!(out, "  {body}\n");
-
-        if !r.has_input_parens && r.input.is_none() {
-            let _ = writeln!(
-                out,
-                "def {mn}_rule_{rn}_pure (c : {mn}Cfg) : Option ({mn}Cfg) :=\n  match {mn}_rule_{rn} __KayoHooks.empty c with\n  | .ok (c', _) => Option.some c'\n  | _ => Option.none\n"
-            );
-        }
     }
 }
 
@@ -235,12 +306,7 @@ fn emit_rule_chain_lr(
 ) -> String {
     if let Some(st) = &r.state_trans {
         let pat = state_pat_to_pat(&m.name, &st.from);
-        let mut inner_bound = bound.clone();
-        // Reserve bindings inside `pat` first by computing `rest` after binding `pat`
         let st_v = ectx.fresh("rst");
-        let after_state = emit_diffs_chain_lr(ectx, m, r, &r.diffs, &mut inner_bound, "Option.none");
-        let _ = after_state;
-        // Clean two-pass: bind `pat`, then emit diffs, then emit `where` + commit!
         return emit_pat_then(ectx, &st_v, &pat, None, bound, |ec, b| {
             emit_diffs_chain_lr(ec, m, r, &r.diffs, b, "Option.none")
         })
@@ -264,7 +330,7 @@ where
     let mut after_bound = bound.clone();
     collect_pat_vars(pat, &mut after_bound);
     let ok_k = cont(ectx, &mut after_bound);
-    ectx.emit_pat_cps(val_var, pat, ty, bound, &ok_k, "KayoOpt.propNone")
+    ectx.emit_pat_cps(val_var, pat, ty, bound, &ok_k, "KayoRule.propNone")
 }
 
 fn emit_diffs_chain_lr(
@@ -278,7 +344,11 @@ fn emit_diffs_chain_lr(
     let Some((first, rest)) = diffs.split_first() else {
         return emit_where_chain_lr(ectx, m, r, &r.where_clauses, bound, ev_var);
     };
-    let t_ty = m.tapes.iter().find(|t| t.name == first.tape).map(|t| t.ty.clone());
+    let t_ty = m
+        .tapes
+        .iter()
+        .find(|t| t.name == first.tape)
+        .map(|t| t.ty.clone());
     let tv = format!("__kayo_cfg.tapes.{}", lean_ident(&first.tape));
     emit_pat_then(ectx, &tv, &first.pat, t_ty.as_ref(), bound, |ec, b| {
         emit_diffs_chain_lr(ec, m, r, rest, b, ev_var)
@@ -301,7 +371,7 @@ fn emit_where_chain_lr(
             let vc = ectx.fresh("wr");
             let ec = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
             let next = emit_where_chain_lr(ectx, m, r, rest, bound, ev_var);
-            format!("(do let {vc} ← {ec}; if {vc} then {next} else KayoOpt.propNone)")
+            format!("(do let {vc} ← {ec}; if {vc} then {next} else KayoRule.propNone)")
         }
         WhereClause::Let(pat, expr, _) => {
             let vt = ectx.types.infer_expr(expr, &ectx.locals);
@@ -318,13 +388,19 @@ fn emit_where_chain_lr(
         WhereClause::Emit(ev, _) => {
             let ev_v = ectx.fresh("wev");
             let ee = ectx.emit_expr(ev, m.emits.as_ref());
-            let next = emit_where_chain_lr(ectx, m, r, rest, bound, &format!("(Option.some {ev_v})"));
+            let next =
+                emit_where_chain_lr(ectx, m, r, rest, bound, &format!("(Option.some {ev_v})"));
             format!("(do let {ev_v} ← {ee}; {next})")
         }
     }
 }
 
-fn build_rule_commit(ectx: &mut LeanEmitCtx<'_>, m: &CoreMachine, r: &RuleDecl, ev_expr: &str) -> String {
+fn build_rule_commit(
+    ectx: &mut LeanEmitCtx<'_>,
+    m: &CoreMachine,
+    r: &RuleDecl,
+    ev_expr: &str,
+) -> String {
     let mut lets = Vec::new();
     let st_var = if let Some(st) = &r.state_trans {
         let sv = ectx.fresh("nst");
@@ -336,7 +412,11 @@ fn build_rule_commit(ectx: &mut LeanEmitCtx<'_>, m: &CoreMachine, r: &RuleDecl, 
     };
     let mut updates = Vec::new();
     for t in &m.tapes {
-        if let Some(diff) = r.diffs.iter().find(|d| d.tape == t.name && d.after.is_some())
+        if !t.readonly
+            && let Some(diff) = r
+                .diffs
+                .iter()
+                .find(|d| d.tape == t.name && d.after.is_some())
             && let Some(after) = &diff.after
         {
             let tv = ectx.fresh("nt");
@@ -412,86 +492,101 @@ fn collect_pat_vars(pat: &crate::lang::ast::Pat, out: &mut BTreeSet<String>) {
     }
 }
 
+// Each constructor requires a successful rule and evidence that all
+// preceding automatic rules skipped. The proofs peel or reconstruct one
+// dispatch per skip. A refusal or timeout never enables the next rule.
 fn emit_machine_step_and_proof(out: &mut String, m: &CoreMachine) {
-    let mn = &m.name;
-    let auto_rules: Vec<(usize, &RuleDecl)> = m
+    let n = &m.name;
+    let ev = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
+    let rules = m
         .rules
         .iter()
         .enumerate()
         .filter(|(_, r)| !r.has_input_parens && r.input.is_none())
-        .collect();
-
-    let _ = writeln!(out, "inductive {mn}Step : {mn}Cfg → {mn}Cfg → Prop where");
-    for (idx, r) in &auto_rules {
-        let rn = rule_fn_name(r, *idx);
-        let mode_note = r.state_trans.as_ref().map_or_else(String::new, |st| {
-            format!(" -- {} -> {}", state_pat_name(&st.from), state_expr_name(&st.to))
-        });
+        .map(|(i, r)| rule_fn_name(r, i))
+        .collect::<Vec<_>>();
+    let _ = writeln!(
+        out,
+        "inductive {n}Step (hooks : __KayoHooks) : {n}Cfg → Option {ev} → {n}Cfg → Prop where"
+    );
+    let mut prior = String::new();
+    let mut chain = "KayoRule.propNone".to_owned();
+    let mut sound = String::new();
+    let mut complete = String::new();
+    let mut args = String::new();
+    let mut proof = String::new();
+    for rn in rules.iter().rev() {
+        chain = format!("(kayoDispatch ({n}_rule_{rn} hooks c) (fun _ => {chain}))");
+    }
+    for (i, rn) in rules.iter().enumerate() {
+        let call = format!("{n}_rule_{rn} hooks c");
         let _ = writeln!(
             out,
-            "  | rule_{rn} (c c' : {mn}Cfg) (h : {mn}_rule_{rn}_pure c = Option.some c') : {mn}Step c c'{mode_note}"
+            "  | rule_{rn} {{c c' : {n}Cfg}} {{ev : Option {ev}}}{prior} (hit : {call} = .ok (c', ev)) : {n}Step hooks c ev c'"
         );
-    }
-    if auto_rules.is_empty() {
-        let _ = writeln!(out, "  | halt (c : {mn}Cfg) : {mn}Step c c");
-    }
-    out.push('\n');
-
-    let _ = writeln!(out, "def {mn}Step? (c : {mn}Cfg) : Option ({mn}Cfg) :=");
-    if auto_rules.is_empty() {
-        out.push_str("  Option.none\n\n");
-    } else {
-        let mut chain = "Option.none".to_owned();
-        for (idx, r) in auto_rules.iter().rev() {
-            let rn = rule_fn_name(r, *idx);
-            chain = format!(
-                "(match {mn}_rule_{rn}_pure c with | Option.some c' => Option.some c' | Option.none => {chain})"
-            );
-        }
-        let _ = writeln!(out, "  {chain}\n");
+        let _ = writeln!(
+            sound,
+            "  rcases kayoDispatch_ok.mp h with hit | ⟨skip{i}, h⟩\n  · exact .rule_{rn}{args} hit"
+        );
+        let _ = writeln!(
+            complete,
+            "  | rule_{rn}{args} hit => exact {proof}(kayoDispatch_ok.mpr (.inl hit)){}",
+            "⟩))".repeat(i)
+        );
+        let _ = write!(prior, " (skip{i} : {call} = .propNone)");
+        let _ = write!(args, " skip{i}");
+        let _ = write!(proof, "(kayoDispatch_ok.mpr (.inr ⟨skip{i}, ");
     }
 
     let _ = writeln!(
         out,
-        "theorem {}_step_sound (c c' : {mn}Cfg) (h : {mn}Step? c = Option.some c') : {mn}Step c c' := by",
-        lean_ident(mn)
-    );
-    if auto_rules.is_empty() {
-        let _ = writeln!(out, "  simp [{mn}Step?] at h\n");
-    } else {
-        let _ = writeln!(out, "  unfold {mn}Step? at h");
-        emit_step_sound_branches(out, mn, &auto_rules, 2);
-        out.push('\n');
-    }
-}
+        r"
+def {n}_step_fn (hooks : __KayoHooks) (c : {n}Cfg) : KayoRule ({n}Cfg × Option {ev}) :=
+  {chain}
 
-fn emit_step_sound_branches(
-    out: &mut String,
-    mn: &str,
-    rules: &[(usize, &RuleDecl)],
-    indent: usize,
-) {
-    let pad = " ".repeat(indent);
-    let Some(((idx, first), rest)) = rules.split_first() else {
-        let _ = writeln!(out, "{pad}cases h");
-        return;
-    };
-    let rn = rule_fn_name(first, *idx);
-    let _ = writeln!(out, "{pad}cases h_{rn} : {mn}_rule_{rn}_pure c with");
-    let _ = writeln!(out, "{pad}| some c1 =>");
-    let _ = writeln!(out, "{pad}  rw [h_{rn}] at h");
-    let _ = writeln!(out, "{pad}  injection h with heq");
-    let _ = writeln!(out, "{pad}  subst heq");
-    let _ = writeln!(out, "{pad}  exact {mn}Step.rule_{rn} c c1 h_{rn}");
-    let _ = writeln!(out, "{pad}| none =>");
-    let _ = writeln!(out, "{pad}  rw [h_{rn}] at h");
-    let _ = writeln!(out, "{pad}  dsimp at h");
-    emit_step_sound_branches(out, mn, rest, indent + 2);
+section
+variable {{hooks : __KayoHooks}} {{c c' c₁ c₂ : {n}Cfg}} {{ev ev₁ ev₂ : Option {ev}}}
+
+theorem {n}_step_sound (h : {n}_step_fn hooks c = .ok (c', ev)) : {n}Step hooks c ev c' := by
+  unfold {n}_step_fn at h
+{sound}  cases h
+
+theorem {n}_step_complete (h : {n}Step hooks c ev c') : {n}_step_fn hooks c = .ok (c', ev) := by
+  unfold {n}_step_fn
+  {cases}
+{complete}
+theorem {n}_step_deterministic (a : {n}Step hooks c ev₁ c₁) (b : {n}Step hooks c ev₂ c₂) :
+    c₁ = c₂ ∧ ev₁ = ev₂ :=
+  Prod.mk.inj (KayoRule.ok.inj (({n}_step_complete a).symm.trans ({n}_step_complete b)))
+
+def {n}StepRel (hooks : __KayoHooks) (c c' : {n}Cfg) : Prop := ∃ ev, {n}Step hooks c ev c'
+
+theorem {n}_deterministic (hooks : __KayoHooks) : Deterministic ({n}StepRel hooks) := by
+  rintro a b d ⟨_, h⟩ ⟨_, k⟩
+  exact ({n}_step_deterministic h k).1
+
+abbrev {n}Star (hooks : __KayoHooks) := Star ({n}StepRel hooks)
+abbrev {n}Preserved (hooks : __KayoHooks) := Preserved ({n}StepRel hooks)
+abbrev {n}Progress (hooks : __KayoHooks) := Progress ({n}StepRel hooks)
+end
+",
+        cases = if rules.is_empty() {
+            "cases h"
+        } else {
+            "cases h with"
+        }
+    );
 }
 
 fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
     let mn = &m.name;
-    let ev_ty = m.emits.as_ref().map_or_else(|| "Unit".to_owned(), lean_type);
+    let ev_ty = m
+        .emits
+        .as_ref()
+        .map_or_else(|| "Unit".to_owned(), lean_type);
     let init_st = m
         .states
         .first()
@@ -501,24 +596,10 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
         "def {mn}_init_trace (tapes : {mn}Tapes) : List {mn}StepRec :=\n  [{{ tapes := tapes, state := {init_st}, event := Option.none }}]\n"
     );
 
-    let auto_rules: Vec<(usize, &RuleDecl)> = m
-        .rules
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| !r.has_input_parens && r.input.is_none())
-        .collect();
     let _ = writeln!(
         out,
-        "def {mn}_step_exec (__kayo_hooks : __KayoHooks) (c : {mn}Cfg) : KayoRes (Option ({mn}Cfg × Option {ev_ty})) :="
+        "def {mn}_step_exec (hooks : __KayoHooks) (c : {mn}Cfg) : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_step_fn hooks c with\n  | .ok r => .ok (some r)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok none\n"
     );
-    let mut chain = "KayoRes.ok Option.none".to_owned();
-    for (idx, r) in auto_rules.iter().rev() {
-        let rn = rule_fn_name(r, *idx);
-        chain = format!(
-            "(match {mn}_rule_{rn} __kayo_hooks c with | .ok res => .ok (Option.some res) | .refused code => .refused code | .propNone => {chain})"
-        );
-    }
-    let _ = writeln!(out, "  {chain}\n");
 
     // Callable / input rules (0, 1, or N args)
     for (idx, r) in m.rules.iter().enumerate() {
@@ -541,26 +622,26 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
         }
         let _ = writeln!(
             out,
-            "def {mn}_input_step_{rmethod} (__kayo_hooks : __KayoHooks) (c : {mn}Cfg){param_sigs} : KayoRes (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_rule_{rn} __kayo_hooks c{param_args} with\n  | .ok res => .ok (Option.some res)\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
+            "def {mn}_input_step_{rmethod} (__kayo_hooks : __KayoHooks) (c : {mn}Cfg){param_sigs} : Outcome (Option ({mn}Cfg × Option {ev_ty})) :=\n  match {mn}_rule_{rn} __kayo_hooks c{param_args} with\n  | .ok res => .ok (Option.some res)\n  | .timeout => .timeout\n  | .refused code => .refused code\n  | .propNone => .ok Option.none\n"
         );
         let _ = writeln!(
             out,
-            "def {mn}_input_{rmethod} (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec){param_sigs} : KayoRes (List {mn}StepRec) := do\n  let last ← kayoListLast tr\n  let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n  match (← {mn}_input_step_{rmethod} __kayo_hooks cur{param_args}) with\n  | Option.some (nxt, ev) => pure (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}])\n  | Option.none => .refused \"input-rule-not-enabled\"\n"
+            "def {mn}_input_{rmethod} (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec){param_sigs} : Outcome (List {mn}StepRec) := do\n  let last ← KayoLift.kLift (kayoListLast tr)\n  let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n  match (← {mn}_input_step_{rmethod} __kayo_hooks cur{param_args}) with\n  | Option.some (nxt, ev) => pure (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}])\n  | Option.none => .refused \"input-rule-not-enabled\"\n"
         );
     }
 
     // Multi-step loop + handler + resume
     let _ = writeln!(
         out,
-        "def {mn}_run_loop (__kayo_hooks : __KayoHooks) : Nat → List {mn}StepRec → ({mn}Cfg → KayoRes (Option ({mn}Cfg × Option {ev_ty}))) → KayoRes (List {mn}StepRec)\n  | 0, tr, _ => .ok tr\n  | n + 1, tr, handler => do\n    let last ← kayoListLast tr\n    let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n    match (← {mn}_step_exec __kayo_hooks cur) with\n    | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n    | Option.none =>\n      match (← handler cur) with\n      | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n      | Option.none => .ok tr\n"
+        "def {mn}_run_loop (__kayo_hooks : __KayoHooks) : Nat → List {mn}StepRec → ({mn}Cfg → Outcome (Option ({mn}Cfg × Option {ev_ty}))) → Outcome (List {mn}StepRec)\n  | 0, tr, _ => .ok tr\n  | n + 1, tr, handler => do\n    let last ← KayoLift.kLift (kayoListLast tr)\n    let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n    match (← {mn}_step_exec __kayo_hooks cur) with\n    | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n    | Option.none =>\n      match (← handler cur) with\n      | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n      | Option.none => .ok tr\n"
     );
     let _ = writeln!(
         out,
-        "def {mn}_run_with (__kayo_hooks : __KayoHooks) (tapes : {mn}Tapes) (handler : {mn}Cfg → KayoRes (Option ({mn}Cfg × Option {ev_ty}))) : KayoRes (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 ({mn}_init_trace tapes) handler\n"
+        "def {mn}_run_with (__kayo_hooks : __KayoHooks) (tapes : {mn}Tapes) (handler : {mn}Cfg → Outcome (Option ({mn}Cfg × Option {ev_ty}))) : Outcome (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 ({mn}_init_trace tapes) handler\n"
     );
     let _ = writeln!(
         out,
-        "def {mn}_resume (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec) : KayoRes (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)\n"
+        "def {mn}_resume (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec) : Outcome (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)\n"
     );
 
     if let Some((base_name, _)) = &m.refines
@@ -571,10 +652,10 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
             .iter()
             .map(|t| format!("{} := s.tapes.{}", lean_ident(&t.name), lean_ident(&t.name)))
             .collect();
-        let base_st = base_m
-            .states
-            .first()
-            .map_or_else(|| "()".to_owned(), |s| format!("{base_name}State.{}", s.name));
+        let base_st = base_m.states.first().map_or_else(
+            || "()".to_owned(),
+            |s| format!("{base_name}State.{}", s.name),
+        );
         let ev_proj = if m.emits == base_m.emits {
             "s.event"
         } else {

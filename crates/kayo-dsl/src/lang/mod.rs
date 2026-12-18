@@ -2,6 +2,7 @@
 //! Standalone `kayo-lang` compiler: parser, static checker, sealed Core-IR, reference evaluator,
 //! and sibling `SymbolicLayer` / `NativeLayer` / `LeanLayer` / `ToolingLayer` backends.
 
+pub mod analyze;
 pub mod ast;
 pub mod audit;
 pub mod backend;
@@ -19,8 +20,9 @@ pub mod prove;
 pub mod span;
 pub mod token;
 pub mod u256;
+pub mod usefulness;
 
-use ast::{Program, TopItem};
+use ast::{DeclKey, DeclModules, DeclNamespace as Ns, ModuleInfo, Program, TopItem};
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;
 use backend::symbolic::SymbolicBackend;
@@ -126,23 +128,111 @@ pub fn load_program_with_overrides(
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<Program, LangError> {
     let mut visited = BTreeSet::new();
+    let mut visiting = BTreeSet::new();
     let mut merged_items = Vec::new();
+    let mut modules = Vec::new();
+    let mut decl_modules = DeclModules::default();
+    let mut pub_decls = BTreeSet::new();
+    let mut mod_pub_decls: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
     let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
     let src = read_kayo_with_overrides(entry, overrides)?;
     let root = parse_program(&src)?;
-    if let Ok(canon) = std::fs::canonicalize(entry) {
-        visited.insert(canon);
-    }
-    collect_imports(&root, base_dir, &mut visited, &mut merged_items, overrides)?;
+    let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
+    visiting.insert(root_canon.clone());
+    let root_imports = collect_imports(
+        &root,
+        base_dir,
+        &mut visiting,
+        &mut visited,
+        &mut merged_items,
+        &mut modules,
+        &mut decl_modules,
+        &mut pub_decls,
+        &mut mod_pub_decls,
+        overrides,
+    )?;
+    visiting.remove(&root_canon);
+    visited.insert(root_canon);
+    let root_id = entry
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main")
+        .to_owned();
+    let root_rel = entry
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main.kayo")
+        .to_owned();
+    pub_decls.extend(root.pub_decls);
     for item in root.items {
         if !matches!(item, TopItem::Import { .. }) {
+            if let Some(name) = decl_key(&item) {
+                decl_modules.insert(name, root_id.clone());
+            }
             merged_items.push(item);
         }
     }
+    modules.push(ModuleInfo {
+        id: root_id,
+        rel_path: root_rel,
+        imports: root_imports,
+    });
     Ok(Program {
         items: merged_items,
         tests: root.tests,
+        modules,
+        decl_modules,
+        pub_decls,
     })
+}
+
+fn private_items(program: &Program) -> std::collections::BTreeMap<DeclKey, &str> {
+    let explicit: BTreeSet<_> = program
+        .pub_decls
+        .iter()
+        .filter_map(|(ns, name)| program.decl_modules.get(*ns, name))
+        .collect();
+    let mut private = std::collections::BTreeMap::new();
+    for key in program.items.iter().filter_map(decl_key) {
+        let (ns, name) = &key;
+        let Some(owner) = program.decl_modules.get(*ns, name) else {
+            continue;
+        };
+        if !explicit.contains(owner) || program.pub_decls.contains(&key) {
+            continue;
+        }
+        let suffixes: &[&str] = match ns {
+            Ns::Grammar => &["_parse", "_parse_str", "_lex", "_highlight"],
+            Ns::Mapping => &["_encode", "_decode"],
+            _ => &[],
+        };
+        for suffix in suffixes {
+            private.insert((Ns::Fn, format!("{name}{suffix}")), owner.as_str());
+        }
+        private.insert(key, owner.as_str());
+    }
+    private
+}
+
+fn decl_key(item: &TopItem) -> Option<DeclKey> {
+    let (ns, name) = match item {
+        TopItem::Import { .. } => return None,
+        TopItem::Const { name, .. } => (Ns::Const, name),
+        TopItem::TapesGroup { name, .. } => (Ns::Tapes, name),
+        TopItem::TokensGroup { name, .. } => (Ns::Tokens, name),
+        TopItem::Struct(s) => (Ns::Type, &s.name),
+        TopItem::Enum(e) => (Ns::Type, &e.name),
+        TopItem::Fn(f) => (Ns::Fn, &f.name),
+        TopItem::ExternHook(h) => (Ns::Hook, &h.name),
+        TopItem::Law(l) => (Ns::Law, &l.name),
+        TopItem::Mapping(m) => (Ns::Mapping, &m.name),
+        TopItem::Grammar(g) => (Ns::Grammar, &g.name),
+        TopItem::Machine(m) => (Ns::Machine, &m.name),
+        TopItem::Compose(c) => (Ns::Machine, &c.name),
+        TopItem::Query(q) => (Ns::Query, &q.name),
+    };
+    Some((ns, name.clone()))
 }
 
 fn read_kayo_with_overrides(
@@ -168,35 +258,95 @@ fn read_kayo_with_overrides(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive module loader tracks DAG traversal and provenance tables"
+)]
 fn collect_imports(
     program: &Program,
     base_dir: &Path,
+    visiting: &mut BTreeSet<std::path::PathBuf>,
     visited: &mut BTreeSet<std::path::PathBuf>,
     out_items: &mut Vec<TopItem>,
+    out_modules: &mut Vec<ModuleInfo>,
+    decl_modules: &mut DeclModules,
+    pub_decls: &mut BTreeSet<DeclKey>,
+    mod_pub_decls: &mut std::collections::BTreeMap<String, BTreeSet<String>>,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
-) -> Result<(), LangError> {
+) -> Result<Vec<String>, LangError> {
+    let mut direct_imports = Vec::new();
     for item in &program.items {
-        if let TopItem::Import { module, .. } = item {
+        if let TopItem::Import { module, names, span } = item {
+            if !direct_imports.contains(module) {
+                direct_imports.push(module.clone());
+            }
             let mod_path = base_dir.join(format!("{module}.kayo"));
             let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
-            if !visited.insert(canon) {
-                continue;
+            if visiting.contains(&canon) {
+                return Err(LangError::refusal(
+                    "import-cycle",
+                    *span,
+                    format!("circular module import involving `{module}`"),
+                ));
             }
-            let src = read_kayo_with_overrides(&mod_path, overrides)?;
-            let sub = parse_program(&src)?;
-            let sub_dir = mod_path.parent().unwrap_or(base_dir);
-            collect_imports(&sub, sub_dir, visited, out_items, overrides)?;
-            // World-2 isolation: `sub.tests` are intentionally ignored on import, while all
-            // World-1 items (including module-private helpers and diamond-shared decls) are
-            // merged once per canonical file.
-            for sub_item in sub.items {
-                if !matches!(sub_item, TopItem::Import { .. }) {
-                    out_items.push(sub_item);
+            if !visited.contains(&canon) {
+                visiting.insert(canon.clone());
+                let src = read_kayo_with_overrides(&mod_path, overrides)?;
+                let sub = parse_program(&src)?;
+                let sub_dir = mod_path.parent().unwrap_or(base_dir);
+                let sub_imports = collect_imports(
+                    &sub,
+                    sub_dir,
+                    visiting,
+                    visited,
+                    out_items,
+                    out_modules,
+                    decl_modules,
+                    pub_decls,
+                    mod_pub_decls,
+                    overrides,
+                )?;
+                visiting.remove(&canon);
+                visited.insert(canon);
+                pub_decls.extend(sub.pub_decls.iter().cloned());
+                mod_pub_decls.insert(
+                    module.clone(),
+                    sub.pub_decls.into_iter().map(|(_, n)| n).collect(),
+                );
+                // World-2 isolation: `sub.tests` are intentionally ignored on import, while all
+                // World-1 items (including module-private helpers and diamond-shared decls) are
+                // merged once per canonical file.
+                for sub_item in sub.items {
+                    if !matches!(sub_item, TopItem::Import { .. }) {
+                        if let Some(name) = decl_key(&sub_item) {
+                            decl_modules.insert(name, module.clone());
+                        }
+                        out_items.push(sub_item);
+                    }
+                }
+                out_modules.push(ModuleInfo {
+                    id: module.clone(),
+                    rel_path: format!("{module}.kayo"),
+                    imports: sub_imports,
+                });
+            }
+            // Enforce `pub` visibility when the target module explicitly uses `pub`.
+            if let Some(target_pubs) = mod_pub_decls.get(module)
+                && !target_pubs.is_empty()
+            {
+                for req in names {
+                    if !target_pubs.contains(req) {
+                        return Err(LangError::refusal(
+                            "private-import",
+                            *span,
+                            format!("item `{req}` is private in module `{module}`"),
+                        ));
+                    }
                 }
             }
         }
     }
-    Ok(())
+    Ok(direct_imports)
 }
 
 /// Summary report produced by [`emit_spec_path_to_dir`] for `kayo-cli`.

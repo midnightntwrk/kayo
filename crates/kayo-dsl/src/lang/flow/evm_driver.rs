@@ -216,6 +216,8 @@ pub fn prepare_evm_json_vectors(
         kayo_test_src: s,
         test_name: tname,
         oracle_outcome: Some("pass".to_owned()),
+        oracle_phase: None,
+        pinned_expect: None,
         projection: VectorProjection::EvmCheck,
     }])
 }
@@ -272,6 +274,7 @@ pub fn project_evm_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
         CanonicalOutcome::Error { message } => format!("error:{message}"),
         CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+        CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
     }
 }

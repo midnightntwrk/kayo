@@ -1,0 +1,465 @@
+//! Kernel-checked composition and generated proofs in pinned Lake projects.
+use kayo_dsl::lang::{
+    backend::lean::{LeanBackend, MetaConfig, MetaKind, TOOLCHAIN, emit_meta},
+    compile_project_or_path,
+    core_eval::{EvalOutcome, eval_program},
+    elaborate_spec,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::OnceLock,
+};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn checked(out: &Output) -> String {
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && !log.contains("warning:") && !log.contains("error:"),
+        "{log}"
+    );
+    log
+}
+
+fn cli() -> &'static Path {
+    static CLI: OnceLock<PathBuf> = OnceLock::new();
+    CLI.get_or_init(|| {
+        let build = Command::new(env!("CARGO"))
+            .current_dir(root())
+            .args(["build", "-p", "kayo-cli", "--message-format=json"])
+            .output()
+            .expect("build CLI");
+        checked(&build)
+            .lines()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .find_map(|v| {
+                (v["target"]["name"] == "kayo")
+                    .then(|| v["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .expect("CLI executable")
+    })
+}
+
+struct Package(PathBuf);
+impl Drop for Package {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Package {
+    fn new(id: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("kayo-meta-{}-{id}", std::process::id()));
+        fs::create_dir(&dir).expect("fresh directory");
+        Self(dir)
+    }
+    fn audit(&self) {
+        assert_eq!(
+            fs::read_to_string(self.0.join("lean-toolchain"))
+                .expect("pin")
+                .trim(),
+            TOOLCHAIN
+        );
+        let log = checked(
+            &Command::new(cli())
+                .args(["lean", "audit"])
+                .arg(&self.0)
+                .output()
+                .expect("audit"),
+        );
+        eprintln!("{}\n{log}", self.0.display());
+        assert!(log.contains("Checked ") && log.contains("0 forbidden tokens"));
+    }
+    fn fixture(&self, source: &str) -> PathBuf {
+        let file = self.0.join("fixture.kayo");
+        fs::write(&file, source).expect("spec");
+        file
+    }
+    fn generate(&self, file: &Path, machine: &str, kind: &str, args: &[&str], expected: &str) {
+        checked(
+            &Command::new(cli())
+                .args(["lean", "meta"])
+                .arg(file)
+                .args(["--machine", machine, "--kind", kind, "--out"])
+                .arg(&self.0)
+                .args(args)
+                .output()
+                .expect("generate proof"),
+        );
+        let proof = fs::read_dir(&self.0)
+            .expect("package")
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{machine}Meta"))
+                    && fs::read_to_string(e.path()).is_ok_and(|s| s.contains(expected))
+            })
+            .expect("expected theorem")
+            .path();
+        let src = fs::read_to_string(proof).expect("proof");
+        assert_eq!(
+            src.lines()
+                .filter(|l| l.contains("import "))
+                .collect::<Vec<_>>(),
+            ["import KayoPrelude", "import Spec"]
+        );
+        assert!(!src.contains("KoreLean") && !src.contains("partial def"));
+    }
+}
+
+const LEDGER: &str = r"
+machine Clock {
+    tapes { ticks: Int, }
+    rule tick { ticks: t => t + 1, }
+}
+machine Treasury {
+    tapes { balance: Int, issued: Int, }
+    rule credit { balance: b => b + 1, issued: i => i + 1, }
+}
+machine Worker {
+    tapes { quota: Int, }
+    states { Ready, Busy }
+    rule start: Ready -> Busy { quota: q => q, }
+}
+compose LedgerCoord {
+    tapes { clock: Clock, treasury: Treasury, workers: Pool<Worker>, }
+    step tick_clock() { clock.tick(); }
+    step credit_treasury() { treasury.credit(); }
+    step spawn_worker() { Pool::spawn(workers, Worker::init({ quota: 1 })); }
+}
+";
+
+const PROOF: &str = r"
+import KayoPrelude
+import Spec
+open KayoSpec
+namespace LedgerProof
+def Funded (c : TreasuryCfg) : Prop := 0 ≤ c.tapes.balance ∧ c.tapes.balance = c.tapes.issued
+
+theorem funded (h : __KayoHooks) : Preserved (TreasuryStepRel h) Funded := by
+  rintro a b ⟨ev, step⟩ hi
+  cases step with
+  | rule_credit_0 hit =>
+    simp [Treasury_rule_credit_0, Bind.bind, Pure.pure, Funded, KayoLift.kLift, KayoInt.kAdd, kayoCheckInt] at *
+    grind
+
+def Valid (p : Pool__Worker) : Prop :=
+  ∀ k w, p.items.get k = some w → k < p.next_id ∧ 0 < w.toCfg.tapes.quota ∧ w.toCfg.state = .Ready
+
+def Good (c : LedgerCoordCfg) : Prop :=
+  Funded c.tapes.treasury.toCfg ∧ Valid c.tapes.workers
+
+def tick (a : LedgerCoordCfg) : LedgerCoordCfg :=
+  { a with tapes.clock.ticks := a.tapes.clock.ticks + 1 }
+def credit (a : LedgerCoordCfg) : LedgerCoordCfg :=
+  { a with tapes.treasury.balance := a.tapes.treasury.balance + 1,
+           tapes.treasury.issued := a.tapes.treasury.issued + 1 }
+
+theorem tick_rule (h : __KayoHooks) {a b : LedgerCoordCfg} {ev}
+    (hit : LedgerCoord_rule_tick_clock_0 h a = .ok (b, ev)) : b = tick a ∧ ev = none := by
+  simp [LedgerCoord_rule_tick_clock_0, __kayo_checked_Clock__call_tick, Bind.bind, Pure.pure,
+    KayoLift.kLift, KayoRes.bind, KayoInt.kAdd, kayoCheckInt, tick] at *
+  repeat' (split at * <;> simp_all)
+  all_goals grind
+
+theorem credit_rule (h : __KayoHooks) {a b : LedgerCoordCfg} {ev}
+    (hit : LedgerCoord_rule_credit_treasury_1 h a = .ok (b, ev)) :
+    b = credit a ∧ ev = none ∧
+    Treasury_rule_credit_0 h a.tapes.treasury.toCfg = .ok (b.tapes.treasury.toCfg, none) := by
+  simp [LedgerCoord_rule_credit_treasury_1, __kayo_checked_Treasury__call_credit, Treasury_rule_credit_0,
+    Bind.bind, Pure.pure, KayoLift.kLift, KayoRes.bind, KayoInt.kAdd, kayoCheckInt, credit,
+    Treasury__Inst.toCfg] at *
+  repeat' (split at * <;> simp_all)
+  all_goals grind
+
+theorem commute : tick ∘ credit = credit ∘ tick := rfl
+
+inductive Action (h : __KayoHooks) : LedgerCoordCfg → LedgerCoordCfg → Prop where
+  | t {a b ev} : LedgerCoord_rule_tick_clock_0 h a = .ok (b, ev) → Action h a b
+  | c {a b ev} : LedgerCoord_rule_credit_treasury_1 h a = .ok (b, ev) → Action h a b
+  | s {a b ev} : LedgerCoord_rule_spawn_worker_2 h a = .ok (b, ev) → Action h a b
+
+theorem good (h : __KayoHooks) : Preserved (Action h) Good := by
+  rintro a b step ⟨money,pool⟩
+  cases step with
+  | t hit =>
+    obtain ⟨rfl, rfl⟩ := tick_rule h hit
+    exact ⟨money,pool⟩
+  | c hit =>
+    obtain ⟨rfl, rfl, paid⟩ := credit_rule h hit
+    exact ⟨funded h ⟨none, .rule_credit_0 paid⟩ money,pool⟩
+  | s hit =>
+    simp [LedgerCoord_rule_spawn_worker_2, __kayo_fn_Pool__Worker__spawn,
+      Bind.bind, Pure.pure, KayoLift.kLift, KayoRes.bind, KayoInt.kAdd] at hit
+    by_cases tooBig : 18446744073709551615 < a.tapes.workers.next_id.toNat + 1
+    · simp [tooBig] at hit
+    simp [tooBig] at hit
+    obtain ⟨rfl, rfl⟩ := hit
+    refine ⟨money, ?_⟩
+    intro k w lookup
+    dsimp at lookup ⊢
+    by_cases same : a.tapes.workers.next_id = k
+    · subst k
+      rw [KayoMap.get_insert_self] at lookup
+      cases lookup
+      exact ⟨by simp only [UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_one] at *; omega, by decide, rfl⟩
+    rw [KayoMap.get_insert_ne _ _ _ _ same] at lookup
+    obtain ⟨lt, rest⟩ := pool k w lookup
+    exact ⟨by simp only [UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_one] at *; omega, rest⟩
+
+theorem reachable (h : __KayoHooks) {a b} (run : Star (Action h) a b)
+    (initial : Good a) : Good b := run.preserved (good h) initial
+end LedgerProof
+";
+
+#[test]
+fn ledger_composition() {
+    let p = Package::new("ledger");
+    let core = elaborate_spec(LEDGER).expect("ledger");
+    let frame = core
+        .structs
+        .iter()
+        .find(|s| s.name == "LedgerCoord__Frame")
+        .expect("named frame");
+    assert_eq!(
+        frame
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["clock", "treasury", "workers"]
+    );
+    let ledger = core
+        .machines
+        .iter()
+        .find(|m| m.name == "LedgerCoord")
+        .expect("compose");
+    for (r, t) in ledger.rules.iter().zip(&ledger.tapes) {
+        assert_eq!(
+            r.diffs
+                .iter()
+                .filter(|d| d.after.is_some())
+                .map(|d| &d.tape)
+                .collect::<Vec<_>>(),
+            [&t.name]
+        );
+    }
+    fs::write(p.0.join("LedgerProof.lean"), PROOF).expect("proof");
+    p.generate(
+        &p.fixture(LEDGER),
+        "LedgerCoord",
+        "confluence",
+        &[],
+        "theorem commute_1_2",
+    );
+    p.audit();
+}
+
+fn corpus(name: &str) -> PathBuf {
+    root().join("semantics/kayo-lang/corpus").join(name)
+}
+
+#[test]
+fn corpus_determinism_and_refusal() {
+    for (file, machine) in [
+        ("13-atomic-where-rollback.kayo", "Guarded"),
+        ("38-machine-states-typestate.kayo", "Sm83Coroutine"),
+    ] {
+        let p = Package::new(machine);
+        p.generate(
+            &corpus(file),
+            machine,
+            "determinism",
+            &[],
+            "theorem unordered_terminal_unique",
+        );
+        p.audit();
+    }
+    let p = Package::new("states");
+    let file = p.fixture(
+        r"
+machine Staged {
+    tapes { flag: Bool, }
+    states { Ready, Busy }
+    rule start: Ready -> Busy { flag: false => true, }
+    rule skip: Ready -> Busy { flag: true => false, }
+    rule reset: Busy -> Ready { flag: _ => false, }
+}",
+    );
+    p.generate(
+        &file,
+        "Staged",
+        "determinism",
+        &[],
+        "theorem unordered_terminal_unique",
+    );
+    p.audit();
+    let bad = compile_project_or_path(&corpus("29-refuse-decreases-violation.kayo"))
+        .expect("recursion")
+        .core;
+    assert_eq!(
+        eval_program(&bad),
+        EvalOutcome::Refused("decreases-not-decreasing".to_owned())
+    );
+    assert!(
+        emit_meta(
+            &bad,
+            "bad_rec",
+            MetaKind::Determinism,
+            &MetaConfig::default()
+        )
+        .is_err()
+    );
+    let p = Package::new("refusal");
+    LeanBackend::write_modular_project(&bad, &p.0, &root().join("lean/kayo-prelude"))
+        .expect("package");
+    p.audit();
+}
+
+#[test]
+fn disjoint_spends_and_conflicting_updates() {
+    let p = Package::new("utxo");
+    let file = p.fixture(
+        r"
+machine StarUTXO {
+    tapes { slotA: Int, slotB: Int, paidA: Int, paidB: Int, }
+    rule spend_a { slotA: x => 0, paidA: a => a + x, } where { requires x > 0; }
+    rule spend_b { slotB: y => 0, paidB: b => b + y, } where { requires y > 0; }
+}",
+    );
+    p.generate(
+        &file,
+        "StarUTXO",
+        "confluence",
+        &[],
+        "theorem confluent_terminal_unique",
+    );
+    p.audit();
+    let p = Package::new("conflict");
+    let file = p.fixture(
+        r"
+machine Conflict {
+    tapes { slot: Int, }
+    states { Initial, Open }
+    rule deposit: Open -> Open { slot: x => x + 1, }
+    rule double: Open -> Open { slot: x => x * 2, }
+}",
+    );
+    p.generate(&file, "Conflict", "determinism", &[], "theorem overlap");
+    p.generate(&file, "Conflict", "confluence", &[], "theorem noncommuting");
+    p.audit();
+    let p = Package::new("read-dependency");
+    let file = p.fixture(
+        r"
+machine ReadConflict {
+    tapes { left: Int, right: Int, }
+    rule add { left: x => x + 1, }
+    rule use { left: x, right: y => z, } where { let z = x + y; }
+}",
+    );
+    p.generate(
+        &file,
+        "ReadConflict",
+        "confluence",
+        &[],
+        "theorem noncommuting",
+    );
+    p.audit();
+}
+
+#[test]
+fn conservation_and_progress() {
+    let p = Package::new("auto");
+    p.generate(
+        &corpus("17-law-steps-invariant-term.kayo"),
+        "TokenBank",
+        "invariant",
+        &[],
+        "c.tapes.alice.toNat + c.tapes.bob.toNat = supply.toNat",
+    );
+    p.audit();
+    let bank = r"
+machine Bank {
+    tapes { balance: Int, reserve: Int, }
+    rule pay { balance: b => b + 1, reserve: r => r - 1, } where { requires r > 0; }
+}";
+    for (name, src, expected) in [
+        ("bank", bank.to_owned(), "theorem final_of_terminal"),
+        ("inflation", bank.replace("r - 1", "r"), "theorem violation"),
+    ] {
+        let p = Package::new(name);
+        p.generate(
+            &p.fixture(&src),
+            "Bank",
+            "invariant",
+            &[
+                "--invariant",
+                "balance + reserve == 10 && reserve >= 0 && balance >= 0",
+                "--final",
+                "reserve == 0",
+            ],
+            expected,
+        );
+        p.audit();
+    }
+}
+
+#[test]
+fn disclosure_and_public_event_leaks() {
+    let compact = r"
+machine Compact emits Int {
+    tapes { witness: Int, nullifier: Int, reveal: Bool, spent: Bool, }
+    rule spend {
+        witness: w, nullifier: n => if r { w } else { n + 1 },
+        reveal: r, spent: false => true,
+    } where { emit n; }
+}";
+    for (name, src, expected) in [
+        ("compact", compact.to_owned(), "theorem secure_events"),
+        (
+            "tape",
+            compact.replace("if r { w } else { n + 1 }", "w"),
+            "theorem interference",
+        ),
+        (
+            "event",
+            compact.replace("emit n", "emit w"),
+            "theorem interference",
+        ),
+    ] {
+        let p = Package::new(name);
+        p.generate(
+            &p.fixture(&src),
+            "Compact",
+            "noninterference",
+            &[
+                "--public",
+                "nullifier,reveal,spent",
+                "--secret",
+                "witness",
+                "--disclosure",
+                "reveal",
+            ],
+            expected,
+        );
+        p.audit();
+    }
+    let core = elaborate_spec(compact).expect("compact");
+    for key in ["witness", "missing"] {
+        let cfg = MetaConfig {
+            public_tapes: vec!["reveal".into()],
+            disclosure: Some(key.into()),
+            ..MetaConfig::default()
+        };
+        assert!(emit_meta(&core, "Compact", MetaKind::NonInterference, &cfg).is_err());
+    }
+}

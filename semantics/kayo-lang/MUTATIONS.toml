@@ -1,6 +1,6 @@
 # Semantic misunderstandings of the self-hosted `kayo-lang` specification (`spec/*.kayo`).
 # Every `[[mutation]]` injects a concrete bug into `kayo-lang`'s own specification and is
-# checked against the 97-program corpus in `FLOW.toml` (every misunderstanding must be killed!).
+# checked against the corpus in `hillclimb.toml` (every misunderstanding must be killed).
 
 [[mutation]]
 id = "u8-no-wrap"
@@ -31,16 +31,16 @@ id = "div-by-zero-returns-lhs"
 misunderstanding = "total division by zero returns dividend instead of 0"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if b == 0 {\n        Result::Ok(KVal::Int(w, 0))"
-  replace = "if b == 0 {\n        Result::Ok(KVal::Int(w, a))"
+  find = "fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a / b } }"
+  replace = "fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a / b } }"
 
 [[mutation]]
 id = "rem-by-zero-returns-zero"
 misunderstanding = "total remainder by zero returns 0 instead of dividend"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if b == 0 {\n        Result::Ok(KVal::Int(w, mask_width(w, a)))"
-  replace = "if b == 0 {\n        Result::Ok(KVal::Int(w, 0))"
+  find = "fn trem_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a % b } }"
+  replace = "fn trem_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a % b } }"
 
 [[mutation]]
 id = "nonlinear-pat-unchecked"
@@ -175,8 +175,8 @@ id = "query-in-where-allowed"
 misunderstanding = "World-2 downstream `query` is allowed inside a World-1 rule's `where` block"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if in_rule && Set::contains(env.queries, f) {"
-  replace = "if false && in_rule && Set::contains(env.queries, f) {"
+  find = "if in_world1 && Set::contains(env.queries, f) {"
+  replace = "if false && in_world1 && Set::contains(env.queries, f) {"
 
 [[mutation]]
 id = "undeclared-hook-allowed"
@@ -224,11 +224,51 @@ misunderstanding = "listing a missing constructor in `precedence { ... }` is sil
 
 [[mutation]]
 id = "non-exhaustive-match-allowed"
-misunderstanding = "non-exhaustive `match` over a declared enum is silently accepted"
+misunderstanding = "a non-exhaustive `match` is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(vs) => if !all_variants_covered(vs, covered) {\n                    Result::Err(\"non-exhaustive-match\")"
-  replace = "Option::Some(vs) => if false && !all_variants_covered(vs, covered) {\n                    Result::Err(\"non-exhaustive-match\")"
+  find = "if !exhaustive { Result::Err(\"non-exhaustive-match\") }"
+  replace = "if false && !exhaustive { Result::Err(\"non-exhaustive-match\") }"
+
+[[mutation]]
+id = "match-ctor-args-ignored"
+misunderstanding = "a constructor pattern covers its variant regardless of payload sub-patterns"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::Some(args) => Option::Some(List::concat(pad_wilds(args, ar), rest)),"
+  replace = "Option::Some(_) => Option::Some(List::concat(wilds(ar), rest)),"
+
+[[mutation]]
+id = "match-sig-always-complete"
+misunderstanding = "any set of head constructors is treated as a complete signature"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "fn sig_complete(heads: List<Str>, env: CheckEnv) -> Bool {"
+  replace = "fn sig_complete(heads: List<Str>, env: CheckEnv) -> Bool { true }\nfn sig_complete_unused(heads: List<Str>, env: CheckEnv) -> Bool {"
+
+[[mutation]]
+id = "match-guarded-row-covers"
+misunderstanding = "non-linear / guarded rows count toward exhaustiveness"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "fn row_is_guarded(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool {"
+  replace = "fn row_is_guarded(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool { false }\nfn row_is_guarded_unused(binders: List<Str>, opaque: Bool, wh: Option<KBlock>) -> Bool {"
+
+[[mutation]]
+id = "match-in-call-arg-unchecked"
+misunderstanding = "`match` inside call arguments is not statically checked"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "                Result::Err(\"query-in-where\")\n            } else {\n                check_exprs_static(expr_list_vec(args), env, in_world1, in_rule, has_emits, allowed_hooks)"
+  replace = "                Result::Err(\"query-in-where\")\n            } else {\n                Result::Ok(())"
+
+[[mutation]]
+id = "match-var-equality-with-scope"
+misunderstanding = "a `match` variable pattern compares against an in-scope binding instead of binding fresh"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::None => match match_pat(pat, scr, Map::empty()) {"
+  replace = "Option::None => match match_pat(pat, scr, env) {"
 
 [[mutation]]
 id = "non-exhaustive-mapping-allowed"
@@ -381,3 +421,83 @@ misunderstanding = "`U256::from_hex` always returns `Option::None`"
   file = "eval.kayo"
   find = "(\"from_hex\", [KVal::Str(s)]) => Option::Some(EvalFlow::Ok(match U256::from_hex(s) {"
   replace = "(\"from_hex\", [KVal::Str(s)]) => Option::Some(EvalFlow::Ok(match Option::None {"
+
+[[mutation]]
+id = "u256-add-wraps"
+misunderstanding = "`U256` `+` wraps instead of refusing `int-overflow`"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if op == \"+\" { match U256::checked_add(a, b) {"
+  replace = "if op == \"+\" { match Option::Some(U256::wrapping_add(a, b)) {"
+
+[[mutation]]
+id = "u256-div-missing"
+misunderstanding = "`U256` `/` is unsupported"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "else if op == \"/\" { EvalFlow::Ok(KVal::U256Val(a / b)) }"
+  replace = ""
+
+[[mutation]]
+id = "u256-saturating-sub-wraps"
+misunderstanding = "`U256::saturating_sub` wraps below zero"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "(Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::saturating_sub(x, y)))),"
+  replace = "(Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::wrapping_sub(x, y)))),"
+
+[[mutation]]
+id = "u256-neg-int-eq-wraps"
+misunderstanding = "`U256 == -1` compares against 2^256-1"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "(KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && x == U256::from_int(y),"
+  replace = "(KVal::U256Val(x), KVal::Int(_, y)) => x == U256::from_int(y),"
+
+[[mutation]]
+id = "i64-div-overflow-wraps"
+misunderstanding = "`I64::MIN / -1` wraps instead of refusing"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "        checked_int(w, tdiv_int(a, b))"
+  replace = "        Result::Ok(KVal::Int(w, mask_width(w, tdiv_int(a, b))))"
+
+[[mutation]]
+id = "u256-shift-count-truncated"
+misunderstanding = "a `U256` shift count of 2^64 or more is truncated to its low 64 bits"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << U256::to_u64(b) })) }"
+  replace = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(a << U256::to_u64(b))) }"
+
+[[mutation]]
+id = "u256-narrowing-ignored"
+misunderstanding = "a `U256` value passed where `U8` is expected keeps its full width"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "        (KType::U8, KVal::U256Val(u)) => narrow_u256(KWidth::U8, u),"
+  replace = "        (KType::U8, KVal::U256Val(u)) => KVal::U256Val(u),"
+
+[[mutation]]
+id = "u64-wrapping-mul-host-overflow"
+misunderstanding = "`U64::wrapping_mul` multiplies on the 128-bit host `Int` and refuses instead of keeping the low 64 bits"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some(EvalFlow::Ok(KVal::Int(w, wrapping_mul_int(w, x, y))))"
+  replace = "Option::Some(EvalFlow::Ok(KVal::Int(w, mask_width(w, x * y))))"
+
+[[mutation]]
+id = "u64-checked-mul-host-overflow"
+misunderstanding = "`U64::checked_mul` multiplies on the 128-bit host `Int` and refuses instead of returning `None`"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "if host_mul_overflows(a, b) {\n        if (a < 0) != (b < 0) { Result::Err(\"int-underflow\") } else { Result::Err(\"int-overflow\") }\n    } else { checked_int(w, a * b) }"
+  replace = "checked_int(w, a * b)"
+
+[[mutation]]
+id = "pub-decl-dropped"
+misunderstanding = "a `pub` declaration is dropped from the program instead of being treated as an ordinary declaration"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "[KTopItem::Pub(d), rest @ ..] => List::concat([d], strip_pub(rest)),"
+  replace = "[KTopItem::Pub(d), rest @ ..] => strip_pub(rest),"

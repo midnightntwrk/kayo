@@ -4,11 +4,21 @@
 //! constructively type-check (lenses, exact codec roundtrip theorems, machine `step_sound` proofs,
 //! `law` propositions) AND execute to exact canonical parity under `lean --run`.
 
+pub mod certify;
+pub mod meta;
+pub use certify::certify;
+pub use meta::{MetaConfig, MetaKind, emit_meta};
+mod data;
+mod direct;
 mod expr;
+mod functions;
 mod grammar;
 mod machine;
 mod prelude;
+mod project;
+pub use project::TOOLCHAIN;
 
+use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
     EnumDecl, FnDecl, LawBody, LawDecl, MappingDecl, Pat, QueryDecl, StructDecl, TypeExpr,
     VariantDecl, VariantKind,
@@ -16,11 +26,11 @@ use crate::lang::ast::{
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad, lean_int_lit};
 use crate::lang::backend::lean::grammar::emit_lean_grammar;
 use crate::lang::backend::lean::machine::emit_lean_machine;
-use crate::lang::backend::lean::prelude::emit_lean_prelude;
-use crate::lang::backend::native::types::TypeCtx;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::{CoreConst, CoreMachine, CoreProgram};
 use crate::lang::span::LangError;
+use functions::{TypeCtx, emit_lean_fns_topo};
+use project::Project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -61,46 +71,45 @@ impl Backend for LeanBackend {
 }
 
 fn emit_lean_spec_world1(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
-    emit_lean_prelude(out, &core.semantic_digest);
+    prelude::standalone(out);
+    let mut project = Project::default();
+    emit_world(&mut project, core, types);
+    out.push_str(&project.shared);
+}
 
-    // 1. Structs & Enums in topological dependency order (preserving `decl-order-invariance`!)
+fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) {
+    let out = &mut project.shared;
+    if !types.timeout.is_empty() {
+        out.push_str(include_str!("Fuel.lean"));
+    }
     emit_data_decls_topo(out, core);
-
-    // 2. Composable tape-group lenses (`Has<Group>`)
+    if !core.machines.is_empty() {
+        out.push_str(include_str!("Rule.lean"));
+    }
     emit_lean_tape_groups(out, core);
-
-    // 3. Hook record structures + unified `__KayoHooks` table
     emit_lean_hooks(out, core);
-
-    // 4. Constants in dependency order
     emit_lean_consts(out, core, types);
-
-    // 5. Constructive unit-enum mapping roundtrip proofs
     for m in &core.mappings {
-        emit_lean_mapping_roundtrip(out, m);
+        emit_lean_mapping_roundtrip(project.source(Ns::Mapping, &m.name), m);
     }
-
-    // 6. Grammars (Pratt parser + highlighter) before `fn`/`machine`
     for g in &core.grammars {
-        emit_lean_grammar(out, g);
+        emit_lean_grammar(project.source(Ns::Grammar, &g.name), g);
     }
-
-    // 7. Functions in topological call order
-    emit_lean_fns_topo(out, core, types);
-
-    // 8. Machines in base-before-refined order
+    emit_lean_fns_topo(project, core, types);
     for m in topo_sort_machines(&core.machines) {
-        emit_lean_machine(out, core, types, m, &core.tape_groups);
+        emit_lean_machine(
+            project.source(Ns::Machine, &m.name),
+            core,
+            types,
+            m,
+            &core.tape_groups,
+        );
     }
-
-    // 9. Queries
     for q in &core.queries {
-        emit_lean_query(out, core, types, q);
+        emit_lean_query(project.source(Ns::Query, &q.name), core, types, q);
     }
-
-    // 10. Laws (computable `__kayo_law_*` + real `def law_* : Prop`)
     for law in &core.laws {
-        emit_lean_law(out, core, types, law);
+        emit_lean_law(project.source(Ns::Law, &law.name), core, types, law);
     }
 }
 
@@ -133,7 +142,7 @@ pub fn emit_batch_lean_spec(
         let body_e = ectx.emit_expr(&test.body, None);
         let _ = writeln!(
             out,
-            "def __kayo_vec_{idx} : String :=\n  let res : KayoRes _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatRes res\n"
+            "def __kayo_vec_{idx} : String :=\n  let res : Outcome _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatOutcome res\n"
         );
     }
     out.push_str("end KayoSpec\n\ndef main : IO Unit := do\n");
@@ -195,7 +204,6 @@ fn build_data_dep_graph<'a>(
         let edges: Vec<&'a str> = deps
             .into_iter()
             .filter_map(|d| items.keys().find(|&&k| k == d).copied())
-            .filter(|&k| k != name)
             .collect();
         adj.insert(name, edges);
     }
@@ -277,143 +285,14 @@ fn emit_data_decls_topo(out: &mut String, core: &CoreProgram) {
     }
     let adj = build_data_dep_graph(&items);
     for mut scc in tarjan_scc(items.keys().copied(), &adj) {
-        if scc.len() == 1 {
-            match items[scc[0]] {
-                DataItem::Struct(s) => emit_lean_struct(out, s),
-                DataItem::Enum(e) => emit_lean_enum(out, e),
-            }
-        } else {
-            scc.sort_unstable();
-            emit_lean_mutual_data_scc(out, &scc, &items);
-        }
-    }
-}
-
-fn emit_lean_mutual_data_scc(
-    out: &mut String,
-    scc: &[&str],
-    items: &BTreeMap<&str, DataItem<'_>>,
-) {
-    out.push_str("mutual\n");
-    for &name in scc {
-        match items[name] {
-            DataItem::Struct(s) => {
-                let tps = lean_type_params(&s.type_params);
-                let _ = writeln!(out, "structure {}{tps} where", s.name);
-                for f in &s.fields {
-                    let _ = writeln!(out, "  {} : {}", lean_ident(&f.name), lean_type(&f.ty));
-                }
-                out.push('\n');
-            }
-            DataItem::Enum(e) => {
-                let tps = lean_type_params(&e.type_params);
-                let _ = writeln!(out, "inductive {}{tps} where", e.name);
-                for v in &e.variants {
-                    emit_lean_variant(out, v, &e.name, &e.type_params);
-                }
-                out.push('\n');
-            }
-        }
-    }
-    out.push_str("end\n\n");
-    let _ = writeln!(out, "deriving instance Repr, BEq for {}\n", scc.join(", "));
-
-    out.push_str("mutual\n");
-    for &name in scc {
-        match items[name] {
-            DataItem::Struct(s) => emit_lean_struct_canon_def(out, s, scc),
-            DataItem::Enum(e) => emit_lean_enum_canon_def(out, e, scc),
-        }
-    }
-    out.push_str("end\n\n");
-    for &name in scc {
-        let (tps, nm) = match items[name] {
-            DataItem::Struct(s) => (&s.type_params, &s.name),
-            DataItem::Enum(e) => (&e.type_params, &e.name),
-        };
-        let inst_binders = lean_canon_binders(tps);
-        let app = lean_type_app(nm, tps);
-        let _ = writeln!(
+        scc.sort_unstable();
+        data::emit(
             out,
-            "instance{inst_binders} : KayoCanon {app} where\n  kCanon := __kayo_canon_{nm}\n"
+            &scc,
+            &items,
+            scc.len() > 1 || adj[scc[0]].contains(&scc[0]),
         );
     }
-}
-
-fn emit_lean_struct_canon_def(out: &mut String, s: &StructDecl, scc: &[&str]) {
-    let mut sorted = s.fields.clone();
-    sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let canon_parts: Vec<String> = sorted
-        .iter()
-        .map(|f| format!("s!\"{}: {{KayoCanon.kCanon __kayo_x.{}}}\"", f.name, lean_ident(&f.name)))
-        .collect();
-    let inst_binders = lean_canon_binders(&s.type_params);
-    let app = lean_type_app(&s.name, &s.type_params);
-    let _ = writeln!(out, "partial def __kayo_canon_{}{inst_binders} (__kayo_x : {app}) : String :=", s.name);
-    for &peer in scc {
-        let _ = writeln!(out, "  let _ : KayoCanon {peer} := ⟨__kayo_canon_{peer}⟩");
-    }
-    let _ = writeln!(
-        out,
-        "  s!\"struct({}\\{{{{String.intercalate \", \" [{}]}}}})\"\n",
-        s.name,
-        canon_parts.join(", ")
-    );
-}
-
-fn emit_lean_enum_canon_def(out: &mut String, e: &EnumDecl, scc: &[&str]) {
-    let inst_binders = lean_canon_binders(&e.type_params);
-    let app = lean_type_app(&e.name, &e.type_params);
-    let _ = writeln!(out, "partial def __kayo_canon_{}{inst_binders} (__kayo_x : {app}) : String :=", e.name);
-    for &peer in scc {
-        let _ = writeln!(out, "  let _ : KayoCanon {peer} := ⟨__kayo_canon_{peer}⟩");
-    }
-    out.push_str("  match __kayo_x with\n");
-    for v in &e.variants {
-        match &v.kind {
-            VariantKind::Unit => {
-                let _ = writeln!(out, "  | .{0} => \"ctor({1}::{0})\"", v.name, e.name);
-            }
-            VariantKind::Tuple(ts) => {
-                let vs: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
-                let parts: Vec<String> = (0..ts.len())
-                    .map(|i| format!("KayoCanon.kCanon v{i}"))
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "  | .{} {} => s!\"ctor({}::{}({{String.intercalate \", \" [{}]}}))\"",
-                    v.name,
-                    vs.join(" "),
-                    e.name,
-                    v.name,
-                    parts.join(", ")
-                );
-            }
-            VariantKind::Struct(fs) => {
-                let vs: Vec<String> = (0..fs.len()).map(|i| format!("v{i}")).collect();
-                let mut pairs: Vec<(&str, String)> = fs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| (f.name.as_str(), format!("KayoCanon.kCanon v{i}")))
-                    .collect();
-                pairs.sort_by(|a, b| a.0.cmp(b.0));
-                let parts: Vec<String> = pairs
-                    .iter()
-                    .map(|(k, c)| format!("s!\"{k}: {{{c}}}\""))
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "  | .{} {} => s!\"ctor_struct({}::{}\\{{{{String.intercalate \", \" [{}]}}}})\"",
-                    v.name,
-                    vs.join(" "),
-                    e.name,
-                    v.name,
-                    parts.join(", ")
-                );
-            }
-        }
-    }
-    out.push('\n');
 }
 
 fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
@@ -427,98 +306,12 @@ fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {
         TypeExpr::Option(t) | TypeExpr::List(t) | TypeExpr::Set(t) | TypeExpr::Trace(t) => {
             collect_named_types(t, out);
         }
-        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b) => {
+        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             collect_named_types(a, out);
             collect_named_types(b, out);
         }
         _ => {}
     }
-}
-
-fn emit_lean_struct(out: &mut String, s: &StructDecl) {
-    let tps = lean_type_params(&s.type_params);
-    let _ = writeln!(out, "structure {}{tps} where", s.name);
-    for f in &s.fields {
-        let _ = writeln!(out, "  {} : {}", lean_ident(&f.name), lean_type(&f.ty));
-    }
-    out.push_str("  deriving Repr, BEq\n\n");
-
-    let mut sorted = s.fields.clone();
-    sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let canon_parts: Vec<String> = sorted
-        .iter()
-        .map(|f| format!("s!\"{}: {{KayoCanon.kCanon x.{}}}\"", f.name, lean_ident(&f.name)))
-        .collect();
-    let inst_binders = lean_canon_binders(&s.type_params);
-    let app = lean_type_app(&s.name, &s.type_params);
-    let _ = writeln!(out, "instance{inst_binders} : KayoCanon {app} where");
-    let _ = writeln!(
-        out,
-        "  kCanon x := s!\"struct({}\\{{{{String.intercalate \", \" [{}]}}}})\"\n",
-        s.name,
-        canon_parts.join(", ")
-    );
-}
-
-fn emit_lean_enum(out: &mut String, e: &EnumDecl) {
-    let tps = lean_type_params(&e.type_params);
-    let _ = writeln!(out, "inductive {}{tps} where", e.name);
-    for v in &e.variants {
-        emit_lean_variant(out, v, &e.name, &e.type_params);
-    }
-    out.push_str("  deriving Repr, BEq\n\n");
-
-    let inst_binders = lean_canon_binders(&e.type_params);
-    let app = lean_type_app(&e.name, &e.type_params);
-    let helper = format!("__kayo_canon_{}", e.name);
-    let _ = writeln!(out, "partial def {helper}{inst_binders} (__kayo_x : {app}) : String :=");
-    let _ = writeln!(out, "  let _ : KayoCanon {app} := ⟨{helper}⟩");
-    out.push_str("  match __kayo_x with\n");
-    for v in &e.variants {
-        match &v.kind {
-            VariantKind::Unit => {
-                let _ = writeln!(out, "  | .{0} => \"ctor({1}::{0})\"", v.name, e.name);
-            }
-            VariantKind::Tuple(ts) => {
-                let vs: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
-                let parts: Vec<String> = (0..ts.len())
-                    .map(|i| format!("KayoCanon.kCanon v{i}"))
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "  | .{} {} => s!\"ctor({}::{}({{String.intercalate \", \" [{}]}}))\"",
-                    v.name,
-                    vs.join(" "),
-                    e.name,
-                    v.name,
-                    parts.join(", ")
-                );
-            }
-            VariantKind::Struct(fs) => {
-                let vs: Vec<String> = (0..fs.len()).map(|i| format!("v{i}")).collect();
-                let mut pairs: Vec<(&str, String)> = fs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, f)| (f.name.as_str(), format!("KayoCanon.kCanon v{i}")))
-                    .collect();
-                pairs.sort_by(|a, b| a.0.cmp(b.0));
-                let parts: Vec<String> = pairs
-                    .iter()
-                    .map(|(k, c)| format!("s!\"{k}: {{{c}}}\""))
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "  | .{} {} => s!\"ctor_struct({}::{}\\{{{{String.intercalate \", \" [{}]}}}})\"",
-                    v.name,
-                    vs.join(" "),
-                    e.name,
-                    v.name,
-                    parts.join(", ")
-                );
-            }
-        }
-    }
-    let _ = writeln!(out, "\ninstance{inst_binders} : KayoCanon {app} where\n  kCanon := {helper}\n");
 }
 
 fn lean_tape_group_type(ty: &TypeExpr, core: &CoreProgram) -> String {
@@ -535,7 +328,7 @@ fn lean_tape_group_type(ty: &TypeExpr, core: &CoreProgram) -> String {
         ),
         TypeExpr::Option(t) => format!("(Option {})", lean_tape_group_type(t, core)),
         TypeExpr::List(t) => format!("(List {})", lean_tape_group_type(t, core)),
-        TypeExpr::Tuple(a, b) => format!(
+        TypeExpr::Tuple(a, b, ..) => format!(
             "({} × {})",
             lean_tape_group_type(a, core),
             lean_tape_group_type(b, core)
@@ -649,7 +442,8 @@ fn lean_hook_key_expr(arity: usize) -> String {
 fn emit_lean_consts(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
     let mut sorted: Vec<&CoreConst> = Vec::with_capacity(core.consts.len());
     let mut visited = BTreeSet::new();
-    let by_name: BTreeMap<&str, &CoreConst> = core.consts.iter().map(|c| (c.name.as_str(), c)).collect();
+    let by_name: BTreeMap<&str, &CoreConst> =
+        core.consts.iter().map(|c| (c.name.as_str(), c)).collect();
     for c in &core.consts {
         visit_const_topo(c.name.as_str(), &by_name, &mut visited, &mut sorted);
     }
@@ -703,8 +497,18 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
     let _ = writeln!(out, "def {}_decode (raw : {src}) : Option {dst} :=", m.name);
     out.push_str("  match raw with\n");
     for arm in &m.arms {
-        if let (Pat::Int(n, _), Pat::Ctor { enum_name, variant, .. }) = (&arm.lhs, &arm.rhs) {
-            let _ = writeln!(out, "  | {} => Option.some {enum_name}.{variant}", lean_int_lit(*n, Some(&m.src_ty)));
+        if let (
+            Pat::Int(n, _),
+            Pat::Ctor {
+                enum_name, variant, ..
+            },
+        ) = (&arm.lhs, &arm.rhs)
+        {
+            let _ = writeln!(
+                out,
+                "  | {} => Option.some {enum_name}.{variant}",
+                lean_int_lit(*n, Some(&m.src_ty))
+            );
         }
     }
     out.push_str("  | _ => Option.none\n\n");
@@ -712,8 +516,18 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
     let _ = writeln!(out, "def {}_encode (val : {dst}) : {src} :=", m.name);
     out.push_str("  match val with\n");
     for arm in &m.arms {
-        if let (Pat::Int(n, _), Pat::Ctor { enum_name, variant, .. }) = (&arm.lhs, &arm.rhs) {
-            let _ = writeln!(out, "  | {enum_name}.{variant} => {}", lean_int_lit(*n, Some(&m.src_ty)));
+        if let (
+            Pat::Int(n, _),
+            Pat::Ctor {
+                enum_name, variant, ..
+            },
+        ) = (&arm.lhs, &arm.rhs)
+        {
+            let _ = writeln!(
+                out,
+                "  | {enum_name}.{variant} => {}",
+                lean_int_lit(*n, Some(&m.src_ty))
+            );
         }
     }
     out.push('\n');
@@ -722,106 +536,6 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
         out,
         "theorem {}_roundtrip (x : {dst}) : {}_decode ({}_encode x) = Option.some x := by\n  cases x <;> rfl\n",
         m.name, m.name, m.name
-    );
-}
-
-fn emit_lean_fns_topo(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
-    let by_name: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for f in &core.fns {
-        let mut callees = BTreeSet::new();
-        collect_expr_callees(&f.body, &mut callees);
-        let edges: Vec<&str> = callees
-            .into_iter()
-            .filter_map(|c| by_name.keys().find(|&&k| k == c).copied())
-            .filter(|&k| k != f.name.as_str())
-            .collect();
-        adj.insert(f.name.as_str(), edges);
-    }
-
-    for scc in tarjan_scc(core.fns.iter().map(|f| f.name.as_str()), &adj) {
-        if scc.len() > 1 {
-            out.push_str("mutual\n");
-            for name in scc {
-                if let Some(&f) = by_name.get(name) {
-                    emit_lean_fn(out, core, types, f, true);
-                }
-            }
-            out.push_str("end\n\n");
-        } else if let Some(&name) = scc.first()
-            && let Some(&f) = by_name.get(name)
-        {
-            emit_lean_fn(out, core, types, f, false);
-        }
-    }
-}
-
-fn emit_lean_fn(
-    out: &mut String,
-    core: &CoreProgram,
-    types: &TypeCtx,
-    f: &FnDecl,
-    force_partial: bool,
-) {
-    let monad = match &f.ret_ty {
-        TypeExpr::Option(_) => LeanMonad::Opt,
-        TypeExpr::Result(_, _) => LeanMonad::Err,
-        _ => LeanMonad::Res,
-    };
-    let mut ectx = LeanEmitCtx::new(core, types, monad);
-    for p in &f.params {
-        ectx.locals.insert(p.name.clone(), p.ty.clone());
-    }
-    let tps = lean_fn_type_params(&f.type_params);
-    let mut params = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
-    for p in &f.params {
-        params.push(format!("({} : {})", lean_ident(&p.name), lean_type(&p.ty)));
-    }
-    let mut preamble = Vec::new();
-    if let Some(dec) = &f.decreases {
-        params.push("(__kayo_prev_dec : Option Int)".to_owned());
-        let d_expr = ectx.emit_expr(dec, None);
-        preamble.push(format!(
-            "let __kayo_cur_raw ← {d_expr}; let __kayo_cur_dec : Int := KayoMeasure.kMeasure __kayo_cur_raw; let _ : Unit ← (match __kayo_prev_dec with | Option.some __prev => if decide (__kayo_cur_dec < 0) || decide (__kayo_cur_dec >= __prev) then KayoLift.kRefuse \"decreases-not-decreasing\" else pure () | Option.none => pure ())"
-        ));
-        ectx.self_decreases = Some((f.name.clone(), "__kayo_cur_dec".to_owned()));
-    }
-    if let Some(req) = &f.requires {
-        let r_expr = ectx.emit_expr(req, Some(&TypeExpr::Bool));
-        preamble.push(format!(
-            "let __kayo_req ← {r_expr}; let _ : Unit ← (if !__kayo_req then KayoLift.kRefuse \"fn-requires-failed\" else pure ())"
-        ));
-    }
-    let body = ectx.emit_expr(&f.body, Some(&f.ret_ty));
-    let full_monadic = if preamble.is_empty() {
-        body
-    } else {
-        format!("(do {}; {body})", preamble.join("; "))
-    };
-    let ret_ty = lean_type(&f.ret_ty);
-    let wrapped = match monad {
-        LeanMonad::Res => full_monadic,
-        LeanMonad::Opt => format!("(kayoFinishOpt ({full_monadic} : KayoOpt {ret_ty}))"),
-        LeanMonad::Err => {
-            let err_ty = match &f.ret_ty {
-                TypeExpr::Result(_, e) => lean_type(e),
-                _ => "Unit".to_owned(),
-            };
-            format!("(kayoFinishErr ({full_monadic} : KayoErr {err_ty} {ret_ty}))")
-        }
-    };
-    let mut callees = BTreeSet::new();
-    collect_expr_callees(&f.body, &mut callees);
-    let def_kw = if !force_partial && !f.is_partial && !callees.contains(f.name.as_str()) {
-        "def"
-    } else {
-        "partial def"
-    };
-    let _ = writeln!(
-        out,
-        "{def_kw} __kayo_fn_{}{tps} {} : KayoRes {ret_ty} :=\n  {wrapped}\n",
-        lean_ident(&f.name),
-        params.join(" ")
     );
 }
 
@@ -835,7 +549,7 @@ fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &Qu
     let body = ectx.emit_expr(&q.body, Some(&q.ret_ty));
     let _ = writeln!(
         out,
-        "def __kayo_query_{} {} : KayoRes {} :=\n  {body}\n",
+        "def __kayo_query_{} {} : Outcome {} :=\n  {body}\n",
         lean_ident(&q.name),
         params.join(" "),
         lean_type(&q.ret_ty)
@@ -848,8 +562,14 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
     match &law.body {
         LawBody::Expr(e) => {
             let b = ectx.emit_expr(e, Some(&TypeExpr::Bool));
-            let _ = writeln!(out, "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) : KayoRes Bool :=\n  {b}\n");
-            let _ = writeln!(out, "def law_{lname} : Prop :=\n  __kayo_law_{lname} __KayoHooks.empty = KayoRes.ok true\n");
+            let _ = writeln!(
+                out,
+                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) : Outcome Bool :=\n  {b}\n"
+            );
+            let _ = writeln!(
+                out,
+                "def law_{lname} : Prop :=\n  __kayo_law_{lname} __KayoHooks.empty = Outcome.ok true\n"
+            );
         }
         LawBody::ForallVal { params, body } => {
             let mut ps = vec!["(__kayo_hooks : __KayoHooks)".to_owned()];
@@ -864,15 +584,25 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
                 arg_names.push(pn);
             }
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
-            let _ = writeln!(out, "def __kayo_law_{lname} {} : KayoRes Bool :=\n  {b}\n", ps.join(" "));
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ {}, __kayo_law_{lname} __KayoHooks.empty {} = KayoRes.ok true\n",
+                "def __kayo_law_{lname} {} : Outcome Bool :=\n  {b}\n",
+                ps.join(" ")
+            );
+            let _ = writeln!(
+                out,
+                "def law_{lname} : Prop :=\n  ∀ {}, __kayo_law_{lname} __KayoHooks.empty {} = Outcome.ok true\n",
                 prop_ps.join(" "),
                 arg_names.join(" ")
             );
         }
-        LawBody::Steps { s1, s2, machine, body, .. } => {
+        LawBody::Steps {
+            s1,
+            s2,
+            machine,
+            body,
+            ..
+        } => {
             let st_ty = TypeExpr::Named(format!("{machine}__Step"), Vec::new());
             ectx.locals.insert(s1.clone(), st_ty.clone());
             ectx.locals.insert(s2.clone(), st_ty);
@@ -881,19 +611,27 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             let rs2 = lean_ident(s2);
             let _ = writeln!(
                 out,
-                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) (tr : List {machine}StepRec) : KayoRes Bool :=\n  let rec go : List {machine}StepRec → KayoRes Bool\n    | {rs1} :: {rs2} :: rest => do\n      let ok ← {b}\n      if ok then go ({rs2} :: rest) else pure false\n    | _ => pure true\n  go tr\n"
+                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) (tr : List {machine}StepRec) : Outcome Bool :=\n  let rec go : List {machine}StepRec → Outcome Bool\n    | {rs1} :: {rs2} :: rest => do\n      let ok ← {b}\n      if ok then go ({rs2} :: rest) else pure false\n    | _ => pure true\n  go tr\n"
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (c1 c2 : {machine}Cfg), {machine}Step c1 c2 → __kayo_law_{lname} __KayoHooks.empty [{{ tapes := c1.tapes, state := c1.state, event := Option.none }}, {{ tapes := c2.tapes, state := c2.state, event := Option.none }}] = KayoRes.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (c1 c2 : {machine}Cfg) (ev), {machine}Step hooks c1 ev c2 → __kayo_law_{lname} hooks [{{ tapes := c1.tapes, state := c1.state, event := Option.none }}, {{ tapes := c2.tapes, state := c2.state, event := ev }}] = Outcome.ok true\n"
             );
         }
-        LawBody::Runs { first, mid, last, machine, body, .. } => {
+        LawBody::Runs {
+            first,
+            mid,
+            last,
+            machine,
+            body,
+            ..
+        } => {
             let st_ty = TypeExpr::Named(format!("{machine}__Step"), Vec::new());
             ectx.locals.insert(first.clone(), st_ty.clone());
             ectx.locals.insert(last.clone(), st_ty.clone());
             if let Some(mvar) = mid {
-                ectx.locals.insert(mvar.clone(), TypeExpr::List(Box::new(st_ty)));
+                ectx.locals
+                    .insert(mvar.clone(), TypeExpr::List(Box::new(st_ty)));
             }
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
             let rf = lean_ident(first);
@@ -903,11 +641,11 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             });
             let _ = writeln!(
                 out,
-                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) (tr : List {machine}StepRec) : KayoRes Bool :=\n  match tr with\n  | [] => pure true\n  | [_] => pure true\n  | _ => do\n    let {rf} ← kayoListFirst tr\n    let {rl} ← kayoListLast tr\n    {mid_bind}{b}\n"
+                "def __kayo_law_{lname} (__kayo_hooks : __KayoHooks) (tr : List {machine}StepRec) : Outcome Bool :=\n  match tr with\n  | [] => pure true\n  | [_] => pure true\n  | _ => do\n    let {rf} ← KayoLift.kLift (kayoListFirst tr)\n    let {rl} ← KayoLift.kLift (kayoListLast tr)\n    {mid_bind}{b}\n"
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (tr : List {machine}StepRec), __kayo_law_{lname} __KayoHooks.empty tr = KayoRes.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (tr : List {machine}StepRec), __kayo_law_{lname} __KayoHooks.empty tr = Outcome.ok true\n"
             );
         }
     }
@@ -923,12 +661,13 @@ fn emit_lean_test_main(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
     let body_e = ectx.emit_expr(&test.body, None);
     let _ = writeln!(
         out,
-        "def __kayo_test_main : String :=\n  let res : KayoRes _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatRes res\n"
+        "def __kayo_test_main : String :=\n  let res : Outcome _ := do\n    let __kayo_hooks := __KayoHooks.empty\n    let __kayo_hooks ← {hooks_e}\n    {body_e}\n  kayoFormatOutcome res\n"
     );
 }
 
 fn topo_sort_machines(machines: &[CoreMachine]) -> Vec<&CoreMachine> {
-    let by_name: BTreeMap<&str, &CoreMachine> = machines.iter().map(|m| (m.name.as_str(), m)).collect();
+    let by_name: BTreeMap<&str, &CoreMachine> =
+        machines.iter().map(|m| (m.name.as_str(), m)).collect();
     let mut visited = BTreeSet::new();
     let mut out = Vec::with_capacity(machines.len());
     for m in machines {
@@ -962,10 +701,19 @@ fn collect_expr_vars(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) 
         Expr::Var(x, _) => {
             out.insert(x.clone());
         }
-        Expr::Unary { expr: e, .. } | Expr::Some(e, _) | Expr::Ok(e, _) | Expr::Err(e, _) | Expr::Try(e, _) | Expr::Field { base: e, .. } => {
+        Expr::Unary { expr: e, .. }
+        | Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Try(e, _)
+        | Expr::Field { base: e, .. } => {
             collect_expr_vars(e, out);
         }
-        Expr::Binary { lhs: a, rhs: b, .. } | Expr::Tuple(a, b, _) | Expr::ListCons { head: a, tail: b, .. } => {
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Tuple(a, b, _)
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        } => {
             collect_expr_vars(a, out);
             collect_expr_vars(b, out);
         }
@@ -974,7 +722,12 @@ fn collect_expr_vars(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) 
                 collect_expr_vars(e, out);
             }
         }
-        Expr::If { cond, then_br, else_br, .. } => {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
             collect_expr_vars(cond, out);
             collect_expr_vars(then_br, out);
             collect_expr_vars(else_br, out);
@@ -983,8 +736,50 @@ fn collect_expr_vars(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) 
     }
 }
 
+fn collect_stmt_callees(stmts: &[crate::lang::ast::ComposeStmt], out: &mut BTreeSet<String>) {
+    use crate::lang::ast::ComposeStmt;
+    for stmt in stmts {
+        match stmt {
+            ComposeStmt::Let { value, .. }
+            | ComposeStmt::Assign { value, .. }
+            | ComposeStmt::Emit { expr: value, .. }
+            | ComposeStmt::Discard { expr: value, .. }
+            | ComposeStmt::Expr { expr: value, .. } => collect_expr_callees(value, out),
+            ComposeStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_expr_callees(cond, out);
+                collect_stmt_callees(then_body, out);
+                collect_stmt_callees(else_body, out);
+            }
+            ComposeStmt::While { cond, body, .. }
+            | ComposeStmt::For {
+                iter: cond, body, ..
+            } => {
+                collect_expr_callees(cond, out);
+                collect_stmt_callees(body, out);
+            }
+            ComposeStmt::Match {
+                scrutinee, arms, ..
+            } => {
+                collect_expr_callees(scrutinee, out);
+                for (_, body) in arms {
+                    collect_stmt_callees(body, out);
+                }
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive expression dependency traversal"
+)]
 fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) {
-    use crate::lang::ast::Expr;
+    use crate::lang::ast::{Expr, QueryClause};
     match expr {
         Expr::Call { callee, args, .. } => {
             out.insert(callee.clone());
@@ -992,7 +787,10 @@ fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String
                 collect_expr_callees(a, out);
             }
         }
-        Expr::QualCall { args: Some(args), .. } | Expr::List(args, _) => {
+        Expr::QualCall {
+            args: Some(args), ..
+        }
+        | Expr::List(args, _) => {
             for a in args {
                 collect_expr_callees(a, out);
             }
@@ -1001,22 +799,35 @@ fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String
         | Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
+        | Expr::Discard(e, _)
+        | Expr::Lambda { body: e, .. }
         | Expr::Try(e, _)
         | Expr::Field { base: e, .. }
         | Expr::IsPat { expr: e, .. } => collect_expr_callees(e, out),
         Expr::Binary { lhs: a, rhs: b, .. }
         | Expr::Tuple(a, b, _)
-        | Expr::ListCons { head: a, tail: b, .. }
-        | Expr::Let { value: a, body: b, .. } => {
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        }
+        | Expr::Let {
+            value: a, body: b, ..
+        } => {
             collect_expr_callees(a, out);
             collect_expr_callees(b, out);
         }
-        Expr::If { cond, then_br, else_br, .. } => {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
             collect_expr_callees(cond, out);
             collect_expr_callees(then_br, out);
             collect_expr_callees(else_br, out);
         }
-        Expr::Match { scrutinee, arms, .. } => {
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
             collect_expr_callees(scrutinee, out);
             for (_, a) in arms {
                 collect_expr_callees(a, out);
@@ -1041,13 +852,70 @@ fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String
                 collect_expr_callees(e, out);
             }
         }
-        Expr::ListFold { list, init, body, .. } => {
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
             collect_expr_callees(list, out);
             collect_expr_callees(init, out);
             collect_expr_callees(body, out);
         }
         Expr::Forall { pred, .. } | Expr::Exists { pred, .. } => collect_expr_callees(pred, out),
-        _ => {}
+        Expr::MachineInit {
+            fields, hook_binds, ..
+        }
+        | Expr::MachineRun {
+            fields, hook_binds, ..
+        } => {
+            for (_, value) in fields {
+                collect_expr_callees(value, out);
+            }
+            for bind in hook_binds {
+                for e in bind.args.iter().chain(std::iter::once(&bind.result)) {
+                    collect_expr_callees(e, out);
+                }
+            }
+            if let Expr::MachineRun { handle_arms, .. } = expr {
+                for arm in handle_arms {
+                    collect_expr_callees(&arm.arg, out);
+                }
+            }
+        }
+        Expr::MethodCall { base, args, .. } | Expr::MethodHandle { base, args, .. } => {
+            collect_expr_callees(base, out);
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+            if let Expr::MethodHandle { arms, .. } = expr {
+                for arm in arms {
+                    collect_stmt_callees(&arm.body, out);
+                }
+            }
+        }
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            for e in [trace, then_br, else_br] {
+                collect_expr_callees(e, out);
+            }
+            for clause in clauses {
+                let (QueryClause::Let(_, e, _)
+                | QueryClause::Requires(e, _)
+                | QueryClause::RequiresForall { pred: e, .. }) = clause;
+                collect_expr_callees(e, out);
+            }
+        }
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::None(_)
+        | Expr::QualCall { args: None, .. } => {}
     }
 }
 
@@ -1143,7 +1011,7 @@ pub(super) fn lean_type(ty: &TypeExpr) -> String {
         },
         TypeExpr::Set(t) => format!("(KayoSet {})", lean_type(t)),
         TypeExpr::Map(k, v) => format!("(KayoMap {} {})", lean_type(k), lean_type(v)),
-        TypeExpr::Tuple(a, b) => format!("({} × {})", lean_type(a), lean_type(b)),
+        TypeExpr::Tuple(a, b, ..) => format!("({} × {})", lean_type(a), lean_type(b)),
         TypeExpr::Named(n, args) => {
             if let Some(m) = n.strip_suffix("__Step") {
                 return format!("{m}StepRec");
@@ -1168,9 +1036,9 @@ pub(super) fn lean_ident(raw: &str) -> String {
         | "return" | "for" | "try" | "catch" | "finally" | "unless" | "repeat" | "while"
         | "break" | "continue" | "import" | "export" | "section" | "variable" | "universe"
         | "deriving" | "macro" | "macro_rules" | "syntax" | "notation" | "set_option"
-        | "private" | "protected" | "noncomputable" | "local" | "scoped" | "meta"
-        | "attribute" | "mut" | "nomatch" | "nofun" | "rec" | "cond" | "elab" | "elab_rules"
-        | "simproc" | "unif_hint" => {
+        | "private" | "protected" | "noncomputable" | "local" | "scoped" | "meta" | "attribute"
+        | "mut" | "nomatch" | "nofun" | "rec" | "cond" | "elab" | "elab_rules" | "simproc"
+        | "unif_hint" => {
             format!("«{raw}»")
         }
         _ => raw.to_owned(),

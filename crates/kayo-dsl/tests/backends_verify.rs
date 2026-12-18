@@ -2,7 +2,8 @@
 //! End-to-end verification of all 4 sibling backends (`A2` `SymbolicLayer`, `A3` `NativeLayer`,
 //! `A4` `LeanLayer`, `A5` `ToolingLayer`) across the entire valid `kayo-lang` corpus!
 
-use kayo_dsl::lang::core_eval::{EvalOutcome, Val};
+use kayo_dsl::lang::compare::canonicalize_val;
+use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::compile_spec;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -238,11 +239,13 @@ fn a5_tooling_generates_textmate_treesitter_and_unparse_for_kayo_itself() {
         .expect("unparse table");
     assert!(unp.contents.contains("KExpr::Mul"));
 
-    // Self-hosted `spec/kayo.toml` smoke test evaluates cleanly via `core_eval`!
     let outcome = eval_program(&core);
-    assert!(
-        matches!(outcome, EvalOutcome::Finished(Val::Ok(_))),
-        "expected Finished(Ok(_)) from self-hosted spec/kayo.toml, got {outcome:?}"
+    let EvalOutcome::Finished(val) = &outcome else {
+        panic!("expected Finished(_) from self-hosted spec/kayo.toml, got {outcome:?}");
+    };
+    assert_eq!(
+        canonicalize_val(val),
+        "tuple(ok(str(\"int(42)\")), tuple(err(str(\"non-exhaustive-match\")), ok(str(\"some(int(3))\"))))"
     );
 }
 
@@ -417,7 +420,12 @@ test typed_let_and_result_unification {
     );
     for leg in ["core-eval", "native", "symbolic", "lean"] {
         let s = &report.summaries[leg];
-        assert_eq!(s.runtime_agree, 1, "leg {leg} did not agree");
+        if leg == "lean" && !kayo_dsl::lang::compare::lean_toolchain_available() {
+            assert_eq!(s.not_run, 1);
+            assert_eq!(s.incomplete, 0);
+        } else {
+            assert_eq!(s.runtime_agree, 1, "leg {leg} did not agree");
+        }
         assert_eq!(s.disagree, 0);
         assert_eq!(s.error, 0);
     }

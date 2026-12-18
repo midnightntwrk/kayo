@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 //! Lowering effectful sub-machine / pool calls, `handle` blocks, and pure expressions inside `compose`.
 
-use super::lower::{build_tuple_pat, current_tapes_tuple, lower_stmt_slice};
+use super::lower::{bind_frame, declare_frame, frame, frame_loop, lower_stmt_slice, wrap_bindings};
 use super::rewrite::subst_cur_vars;
 use super::synth::{ensure_machine_synthesized, state_pat_to_pat};
 use super::{ComposeContext, TapeKind};
-use crate::lang::ast::{ComposeHandleArm, Expr, FnDecl, Param, Pat, TypeExpr};
+use crate::lang::ast::{ComposeHandleArm, Expr, Pat, TypeExpr};
 use crate::lang::span::{LangError, Span};
 use std::collections::BTreeMap;
 
@@ -13,7 +13,11 @@ type EffectfulLowerResult = Result<(BTreeMap<String, String>, Vec<(Pat, Expr)>, 
 
 /// Lower an expression that may update one or more sub-machine tapes (such as `sub.rule(args)`,
 /// `sub.mcycle() handle { ... }`, `Map::map_step(coll, ...)`, or `Pool::map_step(coll, ...)`).
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "lowers sub-machine calls, handle blocks, and map_step")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "lowers sub-machine calls, handle blocks, and map_step"
+)]
 pub(super) fn lower_effectful_expr(
     compose_name: &str,
     expr: &Expr,
@@ -161,8 +165,10 @@ pub(super) fn lower_effectful_expr(
         inner_tk.insert(elem_var.clone(), TapeKind::SubMachine(mname.clone()));
         let mut inner_cur = cur.clone();
         inner_cur.insert(elem_var.clone(), elem_var.clone());
+        let scope = ctx.fresh("element");
+        declare_frame(&scope, std::slice::from_ref(&elem_var), &inner_tk, ctx);
         let (after_el_cur, el_binds, el_out) = lower_effectful_expr(
-            compose_name,
+            &scope,
             body,
             std::slice::from_ref(&elem_var),
             &inner_tk,
@@ -179,7 +185,7 @@ pub(super) fn lower_effectful_expr(
         let acc_out = ctx.fresh("ms_out");
         let entry_var = ctx.fresh("ms_kv");
 
-        let mut step_body = Expr::Tuple(
+        let step_body = Expr::Tuple(
             Box::new(Expr::QualCall {
                 ns: "Map".to_owned(),
                 op: "insert".to_owned(),
@@ -195,25 +201,13 @@ pub(super) fn lower_effectful_expr(
                 op: "push".to_owned(),
                 args: Some(vec![
                     Expr::Var(acc_out.clone(), sp),
-                    Expr::Tuple(
-                        Box::new(Expr::Var(k_var.clone(), sp)),
-                        Box::new(el_out),
-                        sp,
-                    ),
+                    Expr::Tuple(Box::new(Expr::Var(k_var.clone(), sp)), Box::new(el_out), sp),
                 ]),
                 span: sp,
             }),
             sp,
         );
-        for (bp, bv) in el_binds.into_iter().rev() {
-            step_body = Expr::Let {
-                pat: bp,
-                ty: None,
-                value: Box::new(bv),
-                body: Box::new(step_body),
-                span: sp,
-            };
-        }
+        let step_body = wrap_bindings(el_binds, step_body, sp);
         let fold_step = Expr::Let {
             pat: Pat::Tuple(
                 Box::new(Pat::Var(acc_m, sp)),
@@ -301,16 +295,8 @@ pub(super) fn lower_effectful_expr(
             let (ac, ab, av) =
                 lower_effectful_expr(compose_name, body, tape_names, tape_kinds, cur, ctx)?;
             let upd_sv = ac.get(sv).cloned().unwrap_or_else(|| cur_sv.clone());
-            let mut arm_e = Expr::Tuple(Box::new(Expr::Var(upd_sv, sp)), Box::new(av), sp);
-            for (bp, bv) in ab.into_iter().rev() {
-                arm_e = Expr::Let {
-                    pat: bp,
-                    ty: None,
-                    value: Box::new(bv),
-                    body: Box::new(arm_e),
-                    span: sp,
-                };
-            }
+            let arm_e = Expr::Tuple(Box::new(Expr::Var(upd_sv, sp)), Box::new(av), sp);
+            let arm_e = wrap_bindings(ab, arm_e, sp);
             lowered_arms.push((rew_pat, arm_e));
         }
         let next_sv = ctx.fresh(sv);
@@ -371,23 +357,15 @@ pub(super) fn lower_effectful_expr(
         for (pat, body) in arms {
             let (ac, ab, av) =
                 lower_effectful_expr(compose_name, body, tape_names, tape_kinds, &c_scrut, ctx)?;
-            let mut arm_e = Expr::Tuple(
-                Box::new(current_tapes_tuple(tape_names, &ac, sp)),
+            let arm_e = Expr::Tuple(
+                Box::new(frame(compose_name, tape_names, &ac, sp)),
                 Box::new(av),
                 sp,
             );
-            for (bp, bv) in ab.into_iter().rev() {
-                arm_e = Expr::Let {
-                    pat: bp,
-                    ty: None,
-                    value: Box::new(bv),
-                    body: Box::new(arm_e),
-                    span: sp,
-                };
-            }
+            let arm_e = wrap_bindings(ab, arm_e, sp);
             lowered_arms.push((pat.clone(), arm_e));
         }
-        let fresh_names: Vec<String> = tape_names.iter().map(|t| ctx.fresh(t)).collect();
+        let mut rebound = BTreeMap::new();
         let out_v = ctx.fresh("em_out");
         let m_expr = Expr::Match {
             scrutinee: Box::new(scrut_v),
@@ -396,16 +374,14 @@ pub(super) fn lower_effectful_expr(
         };
         binds.push((
             Pat::Tuple(
-                Box::new(build_tuple_pat(&fresh_names, sp)),
+                Box::new(bind_frame(compose_name, tape_names, &mut rebound, sp, ctx)),
                 Box::new(Pat::Var(out_v.clone(), sp)),
                 sp,
             ),
             m_expr,
         ));
         let mut next_cur = c_scrut;
-        for (t, fv) in tape_names.iter().zip(fresh_names) {
-            next_cur.insert(t.clone(), fv);
-        }
+        next_cur.extend(rebound);
         return Ok((next_cur, binds, Expr::Var(out_v, sp)));
     }
 
@@ -421,37 +397,21 @@ pub(super) fn lower_effectful_expr(
             lower_effectful_expr(compose_name, cond, tape_names, tape_kinds, cur, ctx)?;
         let (tc, tb, tv) =
             lower_effectful_expr(compose_name, then_br, tape_names, tape_kinds, &c_cond, ctx)?;
-        let mut then_e = Expr::Tuple(
-            Box::new(current_tapes_tuple(tape_names, &tc, sp)),
+        let then_e = Expr::Tuple(
+            Box::new(frame(compose_name, tape_names, &tc, sp)),
             Box::new(tv),
             sp,
         );
-        for (bp, bv) in tb.into_iter().rev() {
-            then_e = Expr::Let {
-                pat: bp,
-                ty: None,
-                value: Box::new(bv),
-                body: Box::new(then_e),
-                span: sp,
-            };
-        }
+        let then_e = wrap_bindings(tb, then_e, sp);
         let (ec, eb, ev) =
             lower_effectful_expr(compose_name, else_br, tape_names, tape_kinds, &c_cond, ctx)?;
-        let mut else_e = Expr::Tuple(
-            Box::new(current_tapes_tuple(tape_names, &ec, sp)),
+        let else_e = Expr::Tuple(
+            Box::new(frame(compose_name, tape_names, &ec, sp)),
             Box::new(ev),
             sp,
         );
-        for (bp, bv) in eb.into_iter().rev() {
-            else_e = Expr::Let {
-                pat: bp,
-                ty: None,
-                value: Box::new(bv),
-                body: Box::new(else_e),
-                span: sp,
-            };
-        }
-        let fresh_names: Vec<String> = tape_names.iter().map(|t| ctx.fresh(t)).collect();
+        let else_e = wrap_bindings(eb, else_e, sp);
+        let mut rebound = BTreeMap::new();
         let out_v = ctx.fresh("ei_out");
         let if_expr = Expr::If {
             cond: Box::new(cond_v),
@@ -461,16 +421,14 @@ pub(super) fn lower_effectful_expr(
         };
         binds.push((
             Pat::Tuple(
-                Box::new(build_tuple_pat(&fresh_names, sp)),
+                Box::new(bind_frame(compose_name, tape_names, &mut rebound, sp, ctx)),
                 Box::new(Pat::Var(out_v.clone(), sp)),
                 sp,
             ),
             if_expr,
         ));
         let mut next_cur = c_cond;
-        for (t, fv) in tape_names.iter().zip(fresh_names) {
-            next_cur.insert(t.clone(), fv);
-        }
+        next_cur.extend(rebound);
         return Ok((next_cur, binds, Expr::Var(out_v, sp)));
     }
 
@@ -479,7 +437,12 @@ pub(super) fn lower_effectful_expr(
     Ok((cur.clone(), Vec::new(), low))
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::large_stack_frames, reason = "lowers lexical handle { StatePat => ... } into Stage-0 recursive helper")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "lowers lexical handle { StatePat => ... } into Stage-0 recursive helper"
+)]
 pub(super) fn lower_method_handle(
     compose_name: &str,
     sv: &str,
@@ -531,7 +494,10 @@ pub(super) fn lower_method_handle(
             sp,
         )];
         for a in args {
-            call_args.push(subst_cur_vars(&lower_compose_expr(a, tape_kinds, ctx), &next_cur));
+            call_args.push(subst_cur_vars(
+                &lower_compose_expr(a, tape_kinds, ctx),
+                &next_cur,
+            ));
         }
         let next_sv = ctx.fresh(sv);
         let ret_v = ctx.fresh("mh_ret");
@@ -554,33 +520,14 @@ pub(super) fn lower_method_handle(
     if is_loop {
         // Synthesize a `partial fn` loop that runs `M__step_once` + matching `handle` arms until stuck!
         let helper_name = format!("{compose_name}__handle_{}", ctx.fresh("run"));
-        let mut fn_params = Vec::new();
-        let mut param_tys = Vec::new();
-        for t in tape_names {
-            let ty = tape_kind_lowered_ty(tape_kinds.get(t));
-            param_tys.push(ty.clone());
-            fn_params.push(Param {
-                name: t.clone(),
-                ty,
-                span: sp,
-            });
-        }
-        let tuple_ret_ty = build_tuple_type(&param_tys);
-        let loop_cur: BTreeMap<String, String> = tape_names
-            .iter()
-            .map(|t| (t.clone(), t.clone()))
-            .collect();
-        let recurse_finish = |cm: &BTreeMap<String, String>, _ctx: &mut ComposeContext<'_>| {
-            let call_args: Vec<Expr> = tape_names
-                .iter()
-                .map(|t| Expr::Var(cm.get(t).cloned().unwrap_or_else(|| t.clone()), sp))
-                .collect();
-            Expr::Call {
+        let loop_cur: BTreeMap<String, String> =
+            tape_names.iter().map(|t| (t.clone(), t.clone())).collect();
+        let mut recurse_finish =
+            |cm: &BTreeMap<String, String>, _ctx: &mut ComposeContext<'_>| Expr::Call {
                 callee: helper_name.clone(),
-                args: call_args,
+                args: vec![frame(compose_name, tape_names, cm, sp)],
                 span: sp,
-            }
-        };
+            };
         let mut handle_match_arms = Vec::new();
         for arm in arms {
             let pat = state_pat_to_pat(&st_enum, &arm.state_pat, sp);
@@ -590,23 +537,18 @@ pub(super) fn lower_method_handle(
                 tape_names,
                 tape_kinds,
                 &loop_cur,
-                &recurse_finish,
+                &mut recurse_finish,
                 ctx,
             )?;
             handle_match_arms.push((pat, arm_body));
         }
-        handle_match_arms.push((Pat::Wild(sp), current_tapes_tuple(tape_names, &loop_cur, sp)));
+        handle_match_arms.push((
+            Pat::Wild(sp),
+            frame(compose_name, tape_names, &loop_cur, sp),
+        ));
         let step_next_var = ctx.fresh("hstep");
-        let rec_after_step_args: Vec<Expr> = tape_names
-            .iter()
-            .map(|t| {
-                if t == sv {
-                    Expr::Var(step_next_var.clone(), sp)
-                } else {
-                    Expr::Var(t.clone(), sp)
-                }
-            })
-            .collect();
+        let mut stepped = loop_cur.clone();
+        stepped.insert(sv.to_owned(), step_next_var.clone());
         let helper_body = Expr::Match {
             scrutinee: Box::new(Expr::Call {
                 callee: format!("{mname}__step_once"),
@@ -618,7 +560,7 @@ pub(super) fn lower_method_handle(
                     Pat::Some(Box::new(Pat::Var(step_next_var, sp)), sp),
                     Expr::Call {
                         callee: helper_name.clone(),
-                        args: rec_after_step_args,
+                        args: vec![frame(compose_name, tape_names, &stepped, sp)],
                         span: sp,
                     },
                 ),
@@ -637,33 +579,24 @@ pub(super) fn lower_method_handle(
             ],
             span: sp,
         };
-        ctx.fns.push(FnDecl {
-            name: helper_name.clone(),
-            type_params: Vec::new(),
-            is_partial: true,
-            decreases: None,
-            requires: None,
-            params: fn_params,
-            ret_ty: tuple_ret_ty,
-            body: helper_body,
-            span: sp,
-        });
-        let call_args: Vec<Expr> = tape_names
-            .iter()
-            .map(|t| Expr::Var(next_cur.get(t).cloned().unwrap_or_else(|| t.clone()), sp))
-            .collect();
-        let after_vars: Vec<String> = tape_names.iter().map(|t| ctx.fresh(t)).collect();
+        ctx.fns.push(frame_loop(
+            compose_name,
+            tape_names,
+            helper_name.clone(),
+            helper_body,
+            sp,
+        ));
+        let arg = frame(compose_name, tape_names, &next_cur, sp);
+        let mut rebound = BTreeMap::new();
         binds.push((
-            build_tuple_pat(&after_vars, sp),
+            bind_frame(compose_name, tape_names, &mut rebound, sp, ctx),
             Expr::Call {
                 callee: helper_name,
-                args: call_args,
+                args: vec![arg],
                 span: sp,
             },
         ));
-        for (t, v) in tape_names.iter().zip(after_vars) {
-            next_cur.insert(t.clone(), v);
-        }
+        next_cur.extend(rebound);
         return Ok((
             next_cur,
             binds,
@@ -672,8 +605,8 @@ pub(super) fn lower_method_handle(
     }
 
     // Single-shot `handle` after `step` or named rule (`cpu.mcycle() handle { WaitingMem { addr } => cpu.recv_mem(bus.read(addr)) }`):
-    let branch_finish = |cm: &BTreeMap<String, String>, _ctx: &mut ComposeContext<'_>| {
-        current_tapes_tuple(tape_names, cm, sp)
+    let mut branch_finish = |cm: &BTreeMap<String, String>, _ctx: &mut ComposeContext<'_>| {
+        frame(compose_name, tape_names, cm, sp)
     };
     let mut handle_match_arms = Vec::new();
     for arm in arms {
@@ -684,16 +617,19 @@ pub(super) fn lower_method_handle(
             tape_names,
             tape_kinds,
             &next_cur,
-            &branch_finish,
+            &mut branch_finish,
             ctx,
         )?;
         handle_match_arms.push((pat, arm_body));
     }
-    handle_match_arms.push((Pat::Wild(sp), current_tapes_tuple(tape_names, &next_cur, sp)));
+    handle_match_arms.push((
+        Pat::Wild(sp),
+        frame(compose_name, tape_names, &next_cur, sp),
+    ));
     let cur_sv = next_cur.get(sv).cloned().unwrap_or_else(|| sv.to_owned());
-    let after_vars: Vec<String> = tape_names.iter().map(|t| ctx.fresh(t)).collect();
+    let mut rebound = BTreeMap::new();
     binds.push((
-        build_tuple_pat(&after_vars, sp),
+        bind_frame(compose_name, tape_names, &mut rebound, sp, ctx),
         Expr::Match {
             scrutinee: Box::new(Expr::Field {
                 base: Box::new(Expr::Var(cur_sv, sp)),
@@ -704,9 +640,7 @@ pub(super) fn lower_method_handle(
             span: sp,
         },
     ));
-    for (t, v) in tape_names.iter().zip(after_vars) {
-        next_cur.insert(t.clone(), v);
-    }
+    next_cur.extend(rebound);
     let out_expr = ret_var_opt.map_or_else(|| Expr::Unit(sp), |v| Expr::Var(v, sp));
     Ok((next_cur, binds, out_expr))
 }
@@ -714,6 +648,7 @@ pub(super) fn lower_method_handle(
 pub(super) fn tape_kind_lowered_ty(kind: Option<&TapeKind>) -> TypeExpr {
     match kind {
         Some(TapeKind::Plain(ty)) => ty.clone(),
+        Some(TapeKind::Event(ty)) => TypeExpr::Option(Box::new(ty.clone())),
         Some(TapeKind::SubMachine(m)) => TypeExpr::Named(format!("{m}__Inst"), Vec::new()),
         Some(TapeKind::MapSubMachine(k, m)) => TypeExpr::Map(
             Box::new(k.clone()),
@@ -722,17 +657,6 @@ pub(super) fn tape_kind_lowered_ty(kind: Option<&TapeKind>) -> TypeExpr {
         Some(TapeKind::PoolSubMachine(m)) => TypeExpr::Named(format!("Pool__{m}"), Vec::new()),
         None => TypeExpr::Unit,
     }
-}
-
-pub(super) fn build_tuple_type(tys: &[TypeExpr]) -> TypeExpr {
-    if tys.is_empty() {
-        return TypeExpr::Unit;
-    }
-    let mut acc = tys[tys.len() - 1].clone();
-    for t in tys[..tys.len() - 1].iter().rev() {
-        acc = TypeExpr::Tuple(Box::new(t.clone()), Box::new(acc));
-    }
-    acc
 }
 
 pub(super) fn rewrite_state_match_pat(pat: &Pat, mname: &str, st_enum: &str) -> Pat {
@@ -765,7 +689,10 @@ pub(super) fn rewrite_state_match_pat(pat: &Pat, mname: &str, st_enum: &str) -> 
 
 /// Lower pure sub-expressions inside `compose` (rewriting `M::init({ ... })`, `sub is M::State`,
 /// and `Pool::empty()` into Stage-0 `StructLit` / `IsPat` expressions).
-#[expect(clippy::too_many_lines, reason = "recursive expression lowering inside compose")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "recursive expression lowering inside compose"
+)]
 pub(super) fn lower_compose_expr(
     expr: &Expr,
     tape_kinds: &BTreeMap<String, TapeKind>,
@@ -806,7 +733,9 @@ pub(super) fn lower_compose_expr(
             }
             expr.clone()
         }
-        Expr::IsPat { expr: inner, pat, .. } => {
+        Expr::IsPat {
+            expr: inner, pat, ..
+        } => {
             if let Expr::Var(v, _) = inner.as_ref()
                 && let Some(TapeKind::SubMachine(mname)) = tape_kinds.get(v)
             {
@@ -868,7 +797,11 @@ pub(super) fn lower_compose_expr(
             span: sp,
         },
         Expr::Let {
-            pat, ty, value, body, ..
+            pat,
+            ty,
+            value,
+            body,
+            ..
         } => Expr::Let {
             pat: pat.clone(),
             ty: ty.clone(),

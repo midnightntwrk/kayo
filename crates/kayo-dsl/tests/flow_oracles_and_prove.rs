@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 //! Integration tests for `.kayo` `FLOW.toml` external oracle adapters, mutation killing,
 //! live Z3 verification (`law`, `M::steps`, rule guard disjointness, checked-arithmetic bounds),
-//! and KORE `[simplification]` axiom emission.
+//! and isolation of unproved laws from KORE simplification.
 
-use kayo_dsl::lang::compare::CompareLeg;
+use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_leg};
 use kayo_dsl::lang::flow::{
     KayoFlowMutationInput, is_kayo_flow_manifest, run_kayo_flow, run_kayo_flow_mutations,
 };
@@ -129,6 +129,7 @@ fn my_max(a: Int, b: Int) -> Int {
 }
 
 law abs_nonneg: forall x: Int. my_abs(x) >= 0;
+law abs_in_range: forall x: Int. x >= -170141183460469231731687303715884105727 ==> my_abs(x) >= 0;
 law max_ge_lhs: forall a: Int, b: Int. my_max(a, b) >= a;
 law u8_wrap_comm: forall a: U8, b: U8. U8::wrapping_add(a, b) == U8::wrapping_add(b, a);
 law false_claim: forall x: Int. x + 1 == x + 2;
@@ -136,18 +137,16 @@ law false_claim: forall x: Int. x + 1 == x + 2;
     let core = elaborate_spec(src).expect("elaborate");
     let report = prove_core_laws_with_z3(&core).expect("prove with z3");
 
-    assert_eq!(report.total, 4, "{}", report.render_text());
+    assert_eq!(report.total, 5, "{}", report.render_text());
     assert_eq!(report.proved, 3, "{}", report.render_text());
-    assert_eq!(report.refuted, 1, "{}", report.render_text());
+    assert_eq!(report.refuted, 2, "{}", report.render_text());
     assert_eq!(report.unknown, 0, "{}", report.render_text());
 
-    let refuted = report
-        .laws
-        .iter()
-        .find(|l| l.name == "false_claim")
-        .expect("false_claim entry");
-    assert_eq!(refuted.status, LawProofStatus::Refuted);
-    assert!(refuted.detail.is_some());
+    for name in ["abs_nonneg", "false_claim"] {
+        let law = report.laws.iter().find(|l| l.name == name).expect(name);
+        assert_eq!(law.status, LawProofStatus::Refuted);
+        assert!(law.detail.is_some());
+    }
 }
 
 #[test]
@@ -157,16 +156,31 @@ fn z3_prove_machine_steps_inductive_laws_overlaps_and_bounds() {
         return;
     }
 
-    // 1. Corpus 17: valid M::steps conservation & strict gas progress -> Proved!
     let valid_src = fs::read_to_string(
         repo_root().join("semantics/kayo-lang/corpus/17-law-steps-invariant-term.kayo"),
     )
     .expect("read corpus 17");
+    let valid_src = valid_src
+        + r"
+fn total(a: Int, b: Int) -> Int { a + b }
+law wide_conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        total(s1.tapes.alice, s1.tapes.bob) == total(s2.tapes.alice, s2.tapes.bob)
+        && s2.tapes.gas < s1.tapes.gas;
+";
     let valid_core = elaborate_spec(&valid_src).expect("elaborate corpus 17");
     let valid_report = prove_core_laws_with_z3(&valid_core).expect("prove corpus 17");
-    assert!(valid_report.is_clean(), "{}", valid_report.render_text());
+    assert_eq!(valid_report.refuted, 1, "{}", valid_report.render_text());
+    assert_eq!(valid_report.laws[0].name, "conservation_and_progress");
+    assert_eq!(valid_report.laws[0].status, LawProofStatus::Refuted);
+    assert_eq!(valid_report.laws[1].status, LawProofStatus::Proved);
     assert_eq!(valid_report.proved, 1, "{}", valid_report.render_text());
-    assert_eq!(valid_report.bounds_safe, 2, "{}", valid_report.render_text());
+    assert_eq!(
+        valid_report.bounds_safe,
+        2,
+        "{}",
+        valid_report.render_text()
+    );
     assert_eq!(
         valid_report.bounds_warnings.len(),
         1,
@@ -174,7 +188,6 @@ fn z3_prove_machine_steps_inductive_laws_overlaps_and_bounds() {
         valid_report.render_text()
     );
 
-    // 2. Corpus 30: buggy inflating bank violates M::steps conservation -> Refuted!
     let buggy_src = fs::read_to_string(
         repo_root().join("semantics/kayo-lang/corpus/30-refuse-law-violated.kayo"),
     )
@@ -191,8 +204,13 @@ fn z3_prove_machine_steps_inductive_laws_overlaps_and_bounds() {
         "{}",
         buggy_report.render_text()
     );
+}
 
-    // 3. Z3 guard disjointness + overlap witness + checked-arithmetic function bounds!
+#[test]
+fn z3_guard_disjointness_overlap_and_function_bounds() {
+    if !z3_available() {
+        return;
+    }
     let guard_src = r"
 fn safe_sub(a: U8, b: U8) -> U8 requires a >= b {
     a - b
@@ -224,7 +242,11 @@ machine OverlappingGuards {
         .iter()
         .filter(|o| o.machine == "DisjointGuards")
         .collect();
-    assert!(!disjoint_entries.is_empty(), "{}", guard_report.render_text());
+    assert!(
+        !disjoint_entries.is_empty(),
+        "{}",
+        guard_report.render_text()
+    );
     for entry in &disjoint_entries {
         assert_eq!(
             entry.status,
@@ -264,20 +286,18 @@ machine OverlappingGuards {
 }
 
 #[test]
-fn symbolic_backend_emits_terminating_kore_simplification_axioms_for_laws() {
+fn symbolic_backend_evaluates_laws_without_assuming_them() {
     let src = r"
 fn enc(x: Int) -> Int { x + 7 }
 fn dec(x: Int) -> Int { x - 7 }
 fn add2(a: Int, b: Int) -> Int { a + b }
 
-// Orientable size-decreasing law -> emitted as KORE [simplification] axiom!
 law dec_enc_id: forall x: Int. dec(enc(x)) == x;
 
-// Commutative (non-size-decreasing) law -> NOT oriented as looping [simplification] rule!
 law add2_comm: forall a: Int, b: Int. add2(a, b) == add2(b, a);
 
 test smoke {
-    dec(enc(42))
+    (dec_enc_id(42), add2_comm(2, 3))
 }
 ";
     let compiled = compile_spec(src).expect("compile spec");
@@ -292,25 +312,20 @@ test smoke {
         })
         .expect("emitted kore file");
 
-    assert!(
-        kore_file
-            .contents
-            .contains(r#"[simplification{}(), label{}("kayo-law-dec_enc_id")]"#),
-        "expected [simplification] axiom for dec_enc_id:\n{}",
-        kore_file.contents
-    );
-    assert!(
-        !kore_file.contents.contains("kayo-law-add2_comm"),
-        "commutative law must not emit a looping [simplification] rule"
+    assert!(!kore_file.contents.contains("simplification{}()"));
+    assert_eq!(
+        evaluate_leg(CompareLeg::Symbolic, src),
+        CanonicalOutcome::Finished {
+            value: "tuple(bool(true), bool(true))".into()
+        }
     );
 
-    // Validate the emitted KORE parses and typechecks cleanly under Reference-K 7.1.337 rules!
     let def = parse_definition(&kore_file.contents).expect("parse emitted KORE");
     validate_definition(&def).expect("validate emitted KORE");
 }
 
 #[test]
-fn z3_proves_corpus_47_disjoint_guards_and_inductive_law() {
+fn z3_distinguishes_corpus_47_disjoint_guards_from_sum_overflow() {
     if !z3_available() {
         eprintln!("skipping z3_proves_corpus_47: `z3` binary not on PATH");
         return;
@@ -319,11 +334,21 @@ fn z3_proves_corpus_47_disjoint_guards_and_inductive_law() {
         repo_root().join("semantics/kayo-lang/corpus/47-z3-disjoint-guards-and-law.kayo"),
     )
     .expect("read corpus 47");
+    let src = src
+        + r"
+fn total(x: Int, y: Int) -> Int { x + y }
+law wide_sum_conserved:
+    forall [s1, s2] in DisjointStepper::steps.
+        total(s1.tapes.x, s1.tapes.y) == total(s2.tapes.x, s2.tapes.y)
+        && s2.tapes.fuel < s1.tapes.fuel;
+";
     let core = elaborate_spec(&src).expect("elaborate corpus 47");
     let report = prove_core_laws_with_z3(&core).expect("prove corpus 47 with Z3");
-    assert_eq!(report.laws.len(), 1, "{}", report.render_text());
+    assert_eq!(report.laws.len(), 2, "{}", report.render_text());
+    assert_eq!(report.laws[0].name, "sum_conserved");
+    assert_eq!(report.laws[0].status, LawProofStatus::Refuted);
     assert_eq!(
-        report.laws[0].status,
+        report.laws[1].status,
         LawProofStatus::Proved,
         "{}",
         report.render_text()

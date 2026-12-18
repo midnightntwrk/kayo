@@ -17,7 +17,8 @@ pub mod wasm_driver;
 use crate::lang::ast::Program;
 use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
-    CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks, evaluate_core_leg_with_hooks,
+    CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
+    evaluate_core_leg_with_hooks, judge_leg,
 };
 use crate::lang::core_eval::{eval_program, eval_program_with_full_coverage};
 use crate::lang::core_ir::CoreProgram;
@@ -53,6 +54,9 @@ pub struct KayoFlowSpecSection {
     /// Default spec legs to evaluate (`["core-eval"]` when omitted).
     #[serde(default = "default_legs")]
     pub legs: Vec<String>,
+    /// Proof package relative to the flow manifest.
+    #[serde(default)]
+    pub lean_proofs_dir: Option<PathBuf>,
     /// Optional external driver command when `driver = "command"`.
     #[serde(default)]
     pub driver_cmd: Vec<String>,
@@ -192,6 +196,10 @@ pub struct PreparedVector {
     pub test_name: String,
     /// Expected outcome from the reference oracle (`Some(canonical_str)` when oracle ran).
     pub oracle_outcome: Option<String>,
+    /// Actual refusal phase reported by the oracle, if available.
+    pub oracle_phase: Option<RefusalPhase>,
+    /// Explicit `expect` pin from the manifest, graded independently of the oracle.
+    pub pinned_expect: Option<String>,
     /// Optional normalization function tag for projecting `CanonicalOutcome` to oracle space.
     pub projection: VectorProjection,
 }
@@ -223,6 +231,9 @@ pub struct KayoFlowCaseReport {
     /// Reference oracle result (if configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oracle: Option<String>,
+    /// Independent determinations in the projected domain.
+    #[serde(default)]
+    pub leg_verdicts: BTreeMap<String, LegVerdict>,
     /// Per-leg projected outcomes.
     pub legs: BTreeMap<String, String>,
     /// Diagnostic detail on failure.
@@ -387,12 +398,38 @@ pub struct LoadedFlowSpec {
     pub flow_dir: PathBuf,
     /// Resolved `[spec] entry` path.
     pub entry_path: PathBuf,
-    /// Base World-1 AST (`Program` with `tests` stripped/ready for vector test injection).
+    /// Base AST, including the entry module’s self-tests.
     pub base_program: Program,
     /// Loaded live Wasm Component hooks from `kayo.toml` `[hooks.*]`.
     pub wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
     /// Prepared vectors from `FLOW.toml`.
     pub vectors: Vec<(KayoFlowProgramEntry, Vec<PreparedVector>)>,
+}
+
+impl LoadedFlowSpec {
+    /// Source fragments shared by the audit cards and the review ledger.
+    #[must_use]
+    pub fn self_test_sources(&self) -> Vec<(String, PathBuf, String)> {
+        let entry = &self.entry_path;
+        let path = if entry.is_dir() || entry.ends_with("kayo.toml") {
+            KayoManifest::load(entry).map_or_else(|_| entry.join("main.kayo"), |m| m.entry_path())
+        } else {
+            entry.clone()
+        };
+        let src = fs::read_to_string(&path).unwrap_or_default();
+        self.base_program
+            .tests
+            .iter()
+            .map(|test| {
+                let text = src.get(test.span.start..test.span.end).unwrap_or(&src);
+                (
+                    format!("spec::{}", test.name),
+                    path.clone(),
+                    text.to_owned(),
+                )
+            })
+            .collect()
+    }
 }
 
 /// Load the spec, hooks, and prepared vectors (including live oracle outputs) for `manifest_path`.
@@ -541,6 +578,7 @@ pub fn run_kayo_flow(
                 holds: is_waived,
                 waived: is_waived,
                 oracle: v.oracle_outcome.clone(),
+                leg_verdicts: BTreeMap::new(),
                 legs: BTreeMap::new(),
                 detail: Some(format!("vector elaboration error: {err_msg}")),
                 wall_ms: 0,
@@ -758,7 +796,7 @@ fn eval_single_mutation(
     }
 }
 
-fn resolve_legs(
+pub(crate) fn resolve_legs(
     manifest_legs: &[String],
     override_legs: Option<&[CompareLeg]>,
 ) -> Result<Vec<CompareLeg>, LangError> {
@@ -800,6 +838,7 @@ fn eval_single_vector(
                 holds: waived,
                 waived,
                 oracle: vec.oracle_outcome.clone(),
+                leg_verdicts: BTreeMap::new(),
                 legs: BTreeMap::new(),
                 detail: Some(format!("vector elaboration error: {err}")),
                 wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -807,47 +846,18 @@ fn eval_single_vector(
         }
     };
 
-    let mut leg_results = BTreeMap::new();
-    let mut first_val: Option<String> = None;
-    let mut disagreement: Option<String> = None;
-
-    for &leg in legs {
-        let raw_out = evaluate_core_leg_with_hooks(leg, &core, wasm_hooks);
-        let projected = project_outcome(&raw_out, vec.projection);
-        if matches!(raw_out, CanonicalOutcome::Error { .. }) && disagreement.is_none() {
-            disagreement = Some(format!("leg `{}` errored: {projected}", leg.as_str()));
-        }
-        if let Some(ref base) = first_val {
-            if base != &projected && disagreement.is_none() {
-                disagreement = Some(format!(
-                    "leg `{}` disagreed: got `{projected}` vs `{base}`",
-                    leg.as_str()
-                ));
-            }
-        } else {
-            first_val = Some(projected.clone());
-        }
-        leg_results.insert(leg.as_str().to_owned(), projected);
-    }
-
-    let expected = vec.oracle_outcome.as_deref().or(explicit_expect);
-    if let (Some(exp), Some(got)) = (expected, first_val.as_deref())
-        && got != exp
-        && disagreement.is_none()
-    {
-        disagreement = Some(format!("oracle/expect `{exp}` != spec `{got}`"));
-    }
-
-    let holds = waived || disagreement.is_none();
-    KayoFlowCaseReport {
-        id: vec.id.clone(),
-        holds,
-        waived,
-        oracle: expected.map(str::to_owned),
-        legs: leg_results,
-        detail: disagreement,
-        wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-    }
+    let outputs = legs
+        .iter()
+        .map(|&leg| {
+            (
+                leg,
+                vec![evaluate_core_leg_with_hooks(leg, &core, wasm_hooks)],
+            )
+        })
+        .collect();
+    let mut report = grade_vector_leg_outcomes(vec, explicit_expect, waived, legs, &outputs, 0);
+    report.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    report
 }
 
 fn resolve_vector_test(
@@ -873,7 +883,9 @@ fn resolve_vector_test(
     }
 }
 
-fn grade_vector_leg_outcomes(
+/// Grade one vector from a batch against its pin, oracle, or reference output.
+#[must_use]
+pub fn grade_vector_leg_outcomes(
     vec: &PreparedVector,
     explicit_expect: Option<&str>,
     waived: bool,
@@ -881,50 +893,64 @@ fn grade_vector_leg_outcomes(
     per_leg_outputs: &BTreeMap<CompareLeg, Vec<CanonicalOutcome>>,
     pos: usize,
 ) -> KayoFlowCaseReport {
-    let mut leg_results = BTreeMap::new();
-    let mut first_val: Option<String> = None;
-    let mut disagreement: Option<String> = None;
-
-    for &leg in legs {
-        let raw_out = per_leg_outputs
-            .get(&leg)
-            .and_then(|v| v.get(pos))
-            .cloned()
-            .unwrap_or_else(|| CanonicalOutcome::Error {
-                message: format!("leg `{}` missing batch outcome", leg.as_str()),
-            });
-        let projected = project_outcome(&raw_out, vec.projection);
-        if matches!(raw_out, CanonicalOutcome::Error { .. }) && disagreement.is_none() {
-            disagreement = Some(format!("leg `{}` errored: {projected}", leg.as_str()));
-        }
-        if let Some(ref base) = first_val {
-            if base != &projected && disagreement.is_none() {
-                disagreement = Some(format!(
-                    "leg `{}` disagreed: got `{projected}` vs `{base}`",
-                    leg.as_str()
-                ));
-            }
-        } else {
-            first_val = Some(projected.clone());
-        }
-        leg_results.insert(leg.as_str().to_owned(), projected);
-    }
-
     let expected = vec.oracle_outcome.as_deref().or(explicit_expect);
-    if let (Some(exp), Some(got)) = (expected, first_val.as_deref())
-        && got != exp
-        && disagreement.is_none()
-    {
-        disagreement = Some(format!("oracle/expect `{exp}` != spec `{got}`"));
+    let pin = vec.pinned_expect.as_deref().or(explicit_expect);
+    let mut disagreement = match (pin, expected) {
+        (Some(pin), Some(oracle)) if pin != oracle => {
+            Some(format!("pinned expect `{pin}` != oracle `{oracle}`"))
+        }
+        _ => None,
+    };
+    let mut leg_results = BTreeMap::new();
+    let mut leg_verdicts = BTreeMap::new();
+    let mut reference = pin.or(expected).map(str::to_owned);
+    let mut ordered = legs.to_vec();
+    ordered.sort_by_key(|leg| (*leg != CompareLeg::CoreEval, *leg == CompareLeg::Tooling));
+    for leg in ordered {
+        let name = leg.as_str();
+        let Some(raw) = per_leg_outputs.get(&leg).and_then(|v| v.get(pos)) else {
+            let message = format!("leg `{name}` missing batch outcome");
+            disagreement.get_or_insert_with(|| message.clone());
+            leg_verdicts.insert(name.to_owned(), LegVerdict::Error { message });
+            continue;
+        };
+        let projected = project_outcome(raw, vec.projection);
+        let verdict = match raw {
+            CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. } => {
+                let base = reference.get_or_insert_with(|| projected.clone());
+                if leg != CompareLeg::Tooling && *base != projected {
+                    LegVerdict::Disagree {
+                        expected: CanonicalOutcome::Finished {
+                            value: base.clone(),
+                        },
+                        actual: CanonicalOutcome::Finished {
+                            value: projected.clone(),
+                        },
+                    }
+                } else if vec.oracle_phase == Some(RefusalPhase::Static) {
+                    LegVerdict::StaticRefusalAgree
+                } else {
+                    LegVerdict::Agree
+                }
+            }
+            _ => judge_leg(leg, raw, raw),
+        };
+        if matches!(
+            verdict,
+            LegVerdict::Disagree { .. } | LegVerdict::Error { .. } | LegVerdict::Incomplete { .. }
+        ) {
+            disagreement.get_or_insert_with(|| format!("leg `{name}`: {verdict:?}"));
+        }
+        leg_results.insert(name.to_owned(), projected);
+        leg_verdicts.insert(name.to_owned(), verdict);
     }
-
-    let holds = waived || disagreement.is_none();
     KayoFlowCaseReport {
         id: vec.id.clone(),
-        holds,
+        holds: waived || disagreement.is_none(),
         waived,
         oracle: expected.map(str::to_owned),
         legs: leg_results,
+        leg_verdicts,
         detail: disagreement,
         wall_ms: 0,
     }
@@ -957,6 +983,7 @@ fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
             CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
             CanonicalOutcome::Error { message } => format!("error:{message}"),
             CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
             CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         },
         VectorProjection::WasmResult => wasm_driver::project_wasm_outcome(out),
@@ -971,6 +998,7 @@ fn project_source_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::Refused { code, .. } => format!("refused:{code}"),
         CanonicalOutcome::Error { message } => format!("error:{message}"),
         CanonicalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+        CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         CanonicalOutcome::Finished { value } => {
             if let Some(inner) = unwrap_ctor_str(value, "Ok")
@@ -1049,24 +1077,40 @@ fn escape_kayo_str_lit(s: &str) -> String {
     out
 }
 
-fn eval_kayo_dsl_oracle(src: &str) -> String {
+fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
     let prog = match parse_program(src) {
         Ok(p) => p,
-        Err(LangError::Refusal { code, .. }) => return format!("refused:{code}"),
-        Err(err) => return format!("refused:parse-error:{err}"),
+        Err(LangError::Refusal { code, .. }) => {
+            return (format!("refused:{code}"), Some(RefusalPhase::Static));
+        }
+        Err(err) => {
+            return (
+                format!("refused:parse-error:{err}"),
+                Some(RefusalPhase::Static),
+            );
+        }
     };
     let core = match check_and_elaborate(&prog) {
         Ok(c) => c,
-        Err(LangError::Refusal { code, .. }) => return format!("refused:{code}"),
-        Err(err) => return format!("refused:check-error:{err}"),
+        Err(LangError::Refusal { code, .. }) => {
+            return (format!("refused:{code}"), Some(RefusalPhase::Static));
+        }
+        Err(err) => {
+            return (
+                format!("refused:check-error:{err}"),
+                Some(RefusalPhase::Static),
+            );
+        }
     };
     match eval_program(&core) {
-        crate::lang::core_eval::EvalOutcome::Finished(v) => {
-            format!("ok:{}", crate::lang::compare::canonicalize_val(&v))
-        }
-        crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
-            format!("refused:{refusal_code}")
-        }
+        crate::lang::core_eval::EvalOutcome::Finished(v) => (
+            format!("ok:{}", crate::lang::compare::canonicalize_val(&v)),
+            None,
+        ),
+        crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => (
+            format!("refused:{refusal_code}"),
+            Some(RefusalPhase::Runtime),
+        ),
     }
 }
 
@@ -1086,6 +1130,8 @@ fn prepare_vectors_for_entry(
                 kayo_test_src: String::new(),
                 test_name,
                 oracle_outcome: entry.expect.clone(),
+                oracle_phase: None,
+                pinned_expect: entry.expect.clone(),
                 projection: VectorProjection::Raw,
             }]
         }
@@ -1096,16 +1142,19 @@ fn prepare_vectors_for_entry(
             })?;
             let fn_name = eval_fn.unwrap_or("eval_source");
             let escaped = escape_kayo_str_lit(&raw_src);
-            let oracle_outcome = if oracle.kind == "kayo-dsl" {
-                Some(eval_kayo_dsl_oracle(&raw_src))
+            let (oracle_outcome, oracle_phase) = if oracle.kind == "kayo-dsl" {
+                let (value, phase) = eval_kayo_dsl_oracle(&raw_src);
+                (Some(value), phase)
             } else {
-                entry.expect.clone()
+                (entry.expect.clone(), None)
             };
             vec![PreparedVector {
                 id: entry.id.clone(),
                 kayo_test_src: format!("test __vec {{ {fn_name}({escaped}) }}"),
                 test_name: "__vec".to_owned(),
                 oracle_outcome,
+                oracle_phase,
+                pinned_expect: entry.expect.clone(),
                 projection: VectorProjection::SourceOutcome,
             }]
         }
@@ -1128,6 +1177,14 @@ fn prepare_vectors_for_entry(
         }
     };
 
+    if let Some(pin) = &entry.expect {
+        for v in &mut vecs {
+            if v.pinned_expect.is_none() {
+                v.pinned_expect = Some(pin.clone());
+            }
+        }
+    }
+
     // Optional external JSONL command oracle override (`--oracle <cmd>` or `[oracle] kind = "command"`).
     let cmd_argv: Option<&[String]> = oracle_cmd_override.or_else(|| {
         if oracle.kind == "command" && !oracle.cmd.is_empty() {
@@ -1141,6 +1198,7 @@ fn prepare_vectors_for_entry(
         for v in &mut vecs {
             let oracle_out = invoke_external_jsonl_oracle(argv, &v.id, vec_path, &raw_input)?;
             v.oracle_outcome = Some(oracle_out);
+            v.oracle_phase = None;
         }
     }
     Ok(vecs)
@@ -1415,4 +1473,74 @@ pub fn run_spec_ast_mutations_against_flow(
         }
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BTreeMap, CanonicalOutcome, CompareLeg, PreparedVector, VectorProjection,
+        grade_vector_leg_outcomes,
+    };
+
+    fn graded(oracle: &str, pin: Option<&str>, spec_value: &str) -> super::KayoFlowCaseReport {
+        let vec = PreparedVector {
+            id: "pin".to_owned(),
+            kayo_test_src: String::new(),
+            test_name: "t".to_owned(),
+            oracle_outcome: Some(oracle.to_owned()),
+            oracle_phase: None,
+            pinned_expect: pin.map(str::to_owned),
+            projection: VectorProjection::Raw,
+        };
+        let mut outs = BTreeMap::new();
+        outs.insert(
+            CompareLeg::CoreEval,
+            vec![CanonicalOutcome::Finished {
+                value: spec_value.to_owned(),
+            }],
+        );
+        grade_vector_leg_outcomes(&vec, pin, false, &[CompareLeg::CoreEval], &outs, 0)
+    }
+
+    #[test]
+    fn pinned_expect_is_graded_even_when_oracle_and_spec_agree() {
+        let wrong = graded("finished:int(1)", Some("finished:int(2)"), "int(1)");
+        assert!(!wrong.holds, "oracle and spec agree on a value that differs from the `expect` pin");
+        assert!(wrong.detail.as_deref().is_some_and(|d| d.contains("pinned expect")));
+
+        assert!(graded("finished:int(2)", Some("finished:int(2)"), "int(2)").holds);
+        assert!(graded("finished:int(1)", None, "int(1)").holds);
+        assert!(!graded("finished:int(1)", None, "int(3)").holds);
+
+        // External drivers (evm/wasm/mir) may leave `vec.pinned_expect = None` while `entry.expect`
+        // supplies `explicit_expect`; grading must still reject a contradictory manifest pin (P0-04).
+        let ext_vec = PreparedVector {
+            id: "evm-pin".to_owned(),
+            kayo_test_src: String::new(),
+            test_name: "t".to_owned(),
+            oracle_outcome: Some("finished:int(1)".to_owned()),
+            oracle_phase: None,
+            pinned_expect: None,
+            projection: VectorProjection::Raw,
+        };
+        let mut ext_outs = BTreeMap::new();
+        ext_outs.insert(
+            CompareLeg::CoreEval,
+            vec![CanonicalOutcome::Finished {
+                value: "int(1)".to_owned(),
+            }],
+        );
+        let ext_rep = grade_vector_leg_outcomes(
+            &ext_vec,
+            Some("finished:int(2)"),
+            false,
+            &[CompareLeg::CoreEval],
+            &ext_outs,
+            0,
+        );
+        assert!(
+            !ext_rep.holds,
+            "external driver vector must still honor explicit manifest expect pin"
+        );
+    }
 }

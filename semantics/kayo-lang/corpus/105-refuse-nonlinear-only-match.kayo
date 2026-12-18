@@ -1,0 +1,3 @@
+// 105 (Refusal): a non-linear `(x, x)` acts as an equality guard and never makes a `match` exhaustive.
+fn same(p: (U8, U8)) -> Bool { match p { (x, x) => true } }
+test refuse_nonlinear_only_match { same((4, 4)) }

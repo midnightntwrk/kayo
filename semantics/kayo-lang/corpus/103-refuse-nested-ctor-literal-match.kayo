@@ -1,0 +1,4 @@
+// 103 (Refusal): a constructor payload pattern `Op::Push(0)` does not cover variant `Push`.
+enum Op { Push(U8), Pop }
+fn cost(o: Op) -> U8 { match o { Op::Push(0) => 1, Op::Pop => 2 } }
+test refuse_nested_ctor_literal_match { cost(Op::Pop) }

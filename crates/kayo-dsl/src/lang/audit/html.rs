@@ -15,8 +15,10 @@ use std::fmt::Write as _;
 
 use crate::lang::audit::review::CaseReviewStatus;
 use crate::lang::audit::{
-    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, PropertyRelation, SubjectRow,
+    AuditReport, AxisScore, AxisStatus, CaseAuditEntry, LegCellStatus, LegRunStatus,
+    PropertyRelation, SubjectRow,
 };
+use crate::lang::compare::CompareLeg;
 
 /// Render a self-contained, table-first zero-lies HTML audit report.
 #[must_use]
@@ -93,8 +95,38 @@ pub fn render_audit_html(report: &AuditReport, serve_mode: bool) -> String {
         esc(head_badge),
         esc(&report.review_ledger_path)
     );
-    let _ = writeln!(out, " &middot; <span class=\"mode-txt\">{mode_lbl}</span></div>");
-    out.push_str("    </div>\n    <div class=\"hdr-status\">\n");
+    let _ = writeln!(
+        out,
+        " &middot; <span class=\"mode-txt\">{mode_lbl}</span></div>"
+    );
+    out.push_str("<div class=\"leg-badges\">");
+    for (leg, row) in report.canonical_legs.iter().zip(&report.subjects) {
+        let name = esc(&leg.name);
+        match &leg.run_status {
+            LegRunStatus::NotRun(reason) => {
+                let _ = write!(
+                    out,
+                    "<span class=\"tag leg-notrun\">{name}: NOT RUN ({})</span>",
+                    esc(&reason.to_string())
+                );
+            }
+            LegRunStatus::Ran => {
+                let class = if row.does_not_hold > 0 || row.inconclusive > 0 {
+                    "leg-fail"
+                } else if row.waived > 0 || leg.domain == 0 {
+                    "c-warn"
+                } else {
+                    "leg-ok"
+                };
+                let _ = write!(
+                    out,
+                    "<span class=\"tag {class}\">{name} {}/{}</span>",
+                    leg.holds, leg.domain
+                );
+            }
+        }
+    }
+    out.push_str("</div></div>\n    <div class=\"hdr-status\">\n");
     let _ = writeln!(
         out,
         "      <span class=\"tag {}\">soundness: {}</span>",
@@ -138,9 +170,13 @@ pub fn render_audit_html(report: &AuditReport, serve_mode: bool) -> String {
     );
     let _ = writeln!(
         out,
-        "  <button class=\"tab\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} laws · {} lean · {} grammars</span></button>",
+        "  <button class=\"tab\" data-panel=\"proofs\">Formal Proofs <span class=\"cnt\">{} Z3 laws · Lean {} · {} grammars</span></button>",
         report.proofs.laws_total,
-        report.proofs.lean_theorems.len(),
+        if report.proofs.lean_status == LegRunStatus::Ran {
+            "ran"
+        } else {
+            "NOT RUN"
+        },
         report.proofs.grammars.len()
     );
     let _ = writeln!(
@@ -373,6 +409,8 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
         } else {
             let lbl = match ax.key.as_str() {
                 "mutations" | "curated-mutations" => "survived",
+                "canonical-legs" => "NOT RUN",
+                "spec-self-tests" => "incomplete or not run",
                 "rule-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
                 "z3-laws" | "z3-overlaps" => "inconclusive",
@@ -428,6 +466,12 @@ fn help_icon(text: &str) -> String {
 
 fn axis_help(key: &str) -> &'static str {
     match key {
+        "canonical-legs" => {
+            "Shows how many of the five canonical legs ran and agreed on the corpus. Skipped legs leave a coverage gap."
+        }
+        "spec-self-tests" => {
+            "Runs every test declared by the specification on all five legs independently of the corpus selection."
+        }
         "checks" => "Runs every corpus case across the reference specification and each implementation subject under the flow's projection (e.g. `result (end)` or `WasmResult`). Every subject in domain must produce the exact same projected result (`Holds`).",
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs` or `distinct_outputs` across a named group of cases under a projection).",
         "rule-obligations" => "Counts how many `machine` `rule`s, `compose` `step`s, and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
@@ -446,6 +490,15 @@ fn axis_help(key: &str) -> &'static str {
 }
 
 fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
+    if let LegRunStatus::NotRun(reason) = &subj.run_status {
+        let _ = writeln!(
+            out,
+            "      <tr class=\"sub-row\" data-jump=\"all-cases\"><td class=\"indent\"><code>{}</code></td><td class=\"num mono\">—</td><td class=\"num mono c-warn\">NOT RUN</td><td></td><td><span class=\"c-warn\">NOT RUN — {}</span></td></tr>",
+            esc(&subj.name),
+            esc(&reason.to_string())
+        );
+        return;
+    }
     let holds = subj.runtime_holds + subj.static_refusal_holds;
     let domain = subj.runtime_domain + subj.static_refusal_domain;
     let mut notes = Vec::new();
@@ -475,9 +528,11 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
         notes.push(format!("<span class=\"c-fail\">blocker:{}:{}</span>", esc(b), cnt));
     }
 
-    let rate = crate::lang::audit::format_floor_pct(
-        crate::lang::audit::compute_floor_pct_tenths(holds, domain),
-    );
+    let rate = if domain == 0 {
+        "—".to_owned()
+    } else {
+        super::format_floor_pct(super::compute_floor_pct_tenths(holds, domain))
+    };
     let cls = if subj.does_not_hold > 0 || subj.inconclusive > 0 {
         "c-fail"
     } else if subj.waived > 0 {
@@ -608,17 +663,34 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     );
 
     // Concise factual footer: outcome · comparators · mutations · path
-    let leg_summary: Vec<String> = c
+    let canonical = CompareLeg::CANONICAL.map(CompareLeg::as_str);
+    let others = c
         .legs
-        .iter()
-        .filter(|(_, v)| v.as_str() != "n/a")
-        .map(|(k, v)| {
-            let ok = v == "agree" || v == "static-refusal-agree" || v.starts_with("agree (");
-            if ok {
-                format!("<span class=\"mono sm\">{}</span>", esc(k))
-            } else {
-                format!("<span class=\"mono sm c-fail\">{}: {}</span>", esc(k), esc(v))
-            }
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !canonical.contains(name));
+    let leg_summary: Vec<String> = canonical
+        .into_iter()
+        .chain(others)
+        .map(|name| {
+            let cell = &c.legs[name];
+            let (class, label) = match cell.status {
+                LegCellStatus::Agree => ("leg-ok", "agree"),
+                LegCellStatus::StaticRefusalAgree => ("leg-ok", "static refusal"),
+                LegCellStatus::NotApplicable => ("muted", "n/a"),
+                LegCellStatus::NotRun => ("leg-notrun", "NOT RUN"),
+                LegCellStatus::Error => ("leg-fail", "error"),
+                LegCellStatus::Disagree => ("leg-fail", "disagree"),
+                LegCellStatus::Incomplete => ("c-warn", "incomplete"),
+            };
+            let detail = cell
+                .detail
+                .as_deref()
+                .map_or_else(String::new, |d| format!(" — {}", esc(d)));
+            format!(
+                "<span class=\"tag {class}\">{}: {label}{detail}</span>",
+                esc(name)
+            )
         })
         .collect();
 
@@ -1137,6 +1209,7 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     let show_case = report.mode == "kayo-corpus";
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
 
+    out.push_str("<div class=\"prover-grid\"><section class=\"prover z3\">\n");
     // 1. Z3 Laws
     let _ = writeln!(
         out,
@@ -1281,8 +1354,6 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
-    render_lean_proofs_table(out, report);
-    render_grammar_proofs_table(out, report);
 
     // 5. Z3 Arithmetic Bounds
     let _ = writeln!(
@@ -1327,11 +1398,68 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             &tbl,
         );
     }
+    out.push_str("</section><section class=\"prover lean\">\n");
+    let proofs = &report.proofs;
+    let _ = writeln!(
+        out,
+        "<h2>Lean {} Formal Proofs</h2><p>Pinned to <code>{}</code> (kore-in-lean/lean-toolchain) · Detected <code>{}</code></p>",
+        esc(proofs.lean_pinned.trim_start_matches('v')),
+        esc(&proofs.lean_pinned),
+        esc(proofs.lean_detected.as_deref().unwrap_or("NOT FOUND"))
+    );
+    render_lean_proofs_table(out, report);
+    out.push_str("<h2>Pending Lean obligations</h2>");
+    if proofs.lean_pending_laws.is_empty() {
+        out.push_str("<p class=\"muted\">No unresolved Z3 laws reported.</p>");
+    } else {
+        out.push_str("<ul>");
+        for law in &proofs.lean_pending_laws {
+            let _ = write!(out, "<li><code>{}</code></li>", esc(law));
+        }
+        out.push_str("</ul>");
+    }
+    if let Some(pkg) = &proofs.lean_proof_package {
+        let status = |ok: Option<bool>| match ok {
+            Some(true) => "passed",
+            Some(false) => "failed",
+            None => "unreported",
+        };
+        let count = |n: Option<usize>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
+        let warm = pkg
+            .warm_ms
+            .map_or_else(|| "—".to_owned(), |n| format!("{n} ms"));
+        let _ = writeln!(
+            out,
+            "<h2>Proof package</h2><p><code>{}</code></p><p class=\"muted\">Recorded measurements from BENCHMARK.toml and freeze.txt</p><table class=\"data-tbl\"><tbody>",
+            esc(&pkg.path)
+        );
+        for (label, value) in [
+            ("Theorems", count(pkg.theorems)),
+            ("Frozen theorems", count(pkg.frozen_theorems)),
+            ("Freeze check", status(pkg.freeze_check_passed).to_owned()),
+            ("Axiom audit", status(pkg.audit_passed).to_owned()),
+            ("Reported axioms", pkg.axioms.join(", ")),
+            ("Warm build", warm),
+        ] {
+            let _ = write!(out, "<tr><th>{label}</th><td>{}</td></tr>", esc(&value));
+        }
+        out.push_str("</tbody></table>");
+    }
+    out.push_str("</section></div>\n");
+    render_grammar_proofs_table(out, report);
     out.push_str("</section>\n");
 }
 
 fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
+    if let LegRunStatus::NotRun(reason) = &report.proofs.lean_status {
+        let _ = writeln!(
+            out,
+            "<div class=\"warn-box\"><div class=\"warn-hdr\">NOT RUN — {}</div></div>",
+            esc(&reason.to_string())
+        );
+    }
     if report.proofs.lean_theorems.is_empty() {
+        out.push_str("<p class=\"muted\">No mapping or machine obligations reported.</p>");
         return;
     }
     let show_case = report.mode == "kayo-corpus";
@@ -1679,6 +1807,13 @@ h2 { margin: 22px 0 10px; font-size: 15px; font-weight: 650; }
 h3 { margin: 14px 0 8px; font-size: 13.5px; font-weight: 600; }
 .meta-line { color: var(--muted); font-size: 12px; }
 .mode-txt { color: var(--text); }
+.prover-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.prover { min-width: 0; overflow-x: auto; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .prover-grid { grid-template-columns: minmax(0, 1fr); } }
+.leg-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.tag.leg-ok { color: var(--ok); }
+.tag.leg-fail { color: var(--fail); }
+.tag.leg-notrun { color: var(--warn); border-color: rgba(224,168,56,0.42); }
 .hdr-status { display: flex; gap: 8px; align-items: center; }
 .tag { font-family: ui-monospace, monospace; font-size: 11.5px; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface2); }
 .tag.ok { color: var(--ok); border-color: rgba(70,195,123,0.35); }

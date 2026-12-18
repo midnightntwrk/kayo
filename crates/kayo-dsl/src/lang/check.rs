@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Single-pass static validator and elaborator from surface [`Program`] to sealed [`CoreProgram`].
 
+use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
     AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, GrammarDeclBlock, GrammarItemDecl,
     GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat,
@@ -8,13 +9,12 @@ use crate::lang::ast::{
     WhereClause,
 };
 use crate::lang::compose::{
-    ComposeContext, SealedCompose, check_fn_linearity, compute_struct_linearities, desugar_expr,
-    rewrite_test_compose_inits, seal_compose,
+    ComposeContext, SealedCompose, check_fn_linearity, data_linearities, desugar_expr,
+    rewrite_with_decls, seal_compose,
 };
 use crate::lang::core_ir::{
-    CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTerm, CoreProgram, CoreTape,
-    CoreTokenSpec,
-    IntWidth, OverlapSummary,
+    CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram,
+    CoreTape, CoreTokenSpec, IntWidth, OverlapSummary,
 };
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,19 +71,16 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             _ => None,
         })
         .collect();
-    let struct_linearity = compute_struct_linearities(&declared_structs);
-    let struct_fields: BTreeMap<String, BTreeMap<String, TypeExpr>> = declared_structs
-        .iter()
-        .map(|s| {
-            (
-                s.name.clone(),
-                s.fields
-                    .iter()
-                    .map(|f| (f.name.clone(), f.ty.clone()))
-                    .collect(),
-            )
-        })
-        .collect();
+    let decls = super::usefulness::PatternDecls::new(program);
+    let struct_linearity = data_linearities(&declared_structs, &decls);
+    let check_law_resources = |law: &LawDecl| match &law.body {
+        LawBody::ForallVal { params, body } => {
+            check_fn_linearity(params, body, &struct_linearity, &decls)
+        }
+        LawBody::Expr(body) | LawBody::Steps { body, .. } | LawBody::Runs { body, .. } => {
+            check_fn_linearity(&[], body, &struct_linearity, &decls)
+        }
+    };
 
     let mut structs: Vec<StructDecl> = Vec::new();
     let mut enums: Vec<EnumDecl> = Vec::new();
@@ -102,13 +99,29 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     let mut queries = Vec::new();
     let mut tape_groups: BTreeMap<String, Vec<CoreTape>> = BTreeMap::new();
     let mut token_groups: BTreeMap<String, Vec<CoreTokenSpec>> = BTreeMap::new();
+    let mut decl_modules = program.decl_modules.clone();
 
     for item in &program.items {
         match item {
             TopItem::Import { .. } => {}
             TopItem::Struct(s) => structs.push(s.clone()),
-            TopItem::Enum(e) => enums.push(e.clone()),
-            TopItem::ExternHook(h) => hooks.push(h.clone()),
+            TopItem::Enum(e) => {
+                let mut seen = BTreeSet::new();
+                for variant in &e.variants {
+                    if !seen.insert(&variant.name) {
+                        return Err(LangError::refusal(
+                            "duplicate-enum-variant",
+                            variant.span,
+                            format!("duplicate variant `{}` in enum `{}`", variant.name, e.name),
+                        ));
+                    }
+                }
+                enums.push(e.clone());
+            }
+            TopItem::ExternHook(h) => {
+                h.laws.iter().try_for_each(check_law_resources)?;
+                hooks.push(h.clone());
+            }
             TopItem::Const {
                 name,
                 ty,
@@ -116,6 +129,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 span,
             } => {
                 check_world1_expr(value, &pre.query_names, &pre.decl_hooks, None, *span)?;
+                check_fn_linearity(&[], value, &struct_linearity, &decls)?;
                 consts.push(CoreConst {
                     name: name.clone(),
                     ty: ty.clone(),
@@ -127,14 +141,12 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 if let Some(req) = &f.requires {
                     check_world1_expr(req, &pre.query_names, &pre.decl_hooks, None, f.span)?;
                 }
-                check_match_exhaustiveness(&f.body, &pre.enum_variants)?;
-                check_fn_linearity(
+                super::compose::check_body_linearity(
                     &f.params,
+                    f.decreases.iter().chain(&f.requires),
                     &f.body,
                     &struct_linearity,
-                    &struct_fields,
-                    &pre.fn_ret_types,
-                    &machine_map,
+                    &decls,
                 )?;
                 let mut f_clean = f.as_ref().clone();
                 f_clean.body = desugar_expr(&f_clean.body, &mut fresh_counter);
@@ -152,6 +164,10 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             TopItem::Mapping(m) => {
                 validate_mapping(m, &pre.enum_variants)?;
                 let (dec_fn, enc_fn) = synthesize_mapping_fns(m);
+                if let Some(owner) = decl_modules.get(Ns::Mapping, &m.name).cloned() {
+                    decl_modules.insert((Ns::Fn, dec_fn.name.clone()), owner.clone());
+                    decl_modules.insert((Ns::Fn, enc_fn.name.clone()), owner);
+                }
                 fns.push(dec_fn);
                 fns.push(enc_fn);
                 mappings.push(m.clone());
@@ -159,11 +175,16 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             TopItem::Grammar(g) => grammars.push(seal_grammar(g, &token_groups)?),
             TopItem::Machine(m) => {
                 let mut sealed = seal_machine(m, &tape_groups, &machine_map, &pre)?;
+                super::compose::check_machine_linearity(&sealed, &struct_linearity, &decls)?;
                 desugar_machine_rules(&mut sealed, &mut fresh_counter);
                 machine_map.insert(sealed.name.clone(), sealed.clone());
                 machines.push(sealed);
             }
             TopItem::Compose(c) => {
+                let owner = decl_modules.get(Ns::Machine, &c.name).cloned();
+                let prev_structs = structs.len();
+                let prev_enums = enums.len();
+                let prev_fns = fns.len();
                 let mut ctx = ComposeContext {
                     structs: &mut structs,
                     enums: &mut enums,
@@ -172,13 +193,23 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                     composes: &composes,
                     tape_groups: &tape_groups,
                     struct_linearity: &struct_linearity,
-                    struct_fields: &struct_fields,
-                    fn_ret_types: &pre.fn_ret_types,
+                    decls: &decls,
                     synthesized_machines: &mut synthesized_machines,
                     synthesized_pools: &mut synthesized_pools,
                     fresh_counter: &mut fresh_counter,
                 };
                 let (mut sealed, sealed_compose) = seal_compose(c, &mut ctx)?;
+                if let Some(owner) = owner {
+                    for s in &structs[prev_structs..] {
+                        decl_modules.insert((Ns::Type, s.name.clone()), owner.clone());
+                    }
+                    for e in &enums[prev_enums..] {
+                        decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
+                    }
+                    for f in &fns[prev_fns..] {
+                        decl_modules.insert((Ns::Fn, f.name.clone()), owner.clone());
+                    }
+                }
                 desugar_machine_rules(&mut sealed, &mut fresh_counter);
                 machine_map.insert(sealed.name.clone(), sealed.clone());
                 composes.insert(sealed_compose.name.clone(), sealed_compose);
@@ -186,33 +217,53 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             }
             TopItem::Law(l) => {
                 validate_law(l, &machine_map)?;
+                check_law_resources(l)?;
                 laws.push(desugar_law(l, &mut fresh_counter));
             }
             TopItem::Query(q) => {
-                check_match_exhaustiveness(&q.body, &pre.enum_variants)?;
+                check_fn_linearity(&q.params, &q.body, &struct_linearity, &decls)?;
                 let mut q_clean = q.clone();
-                q_clean.body = desugar_expr(&q_clean.body, &mut fresh_counter);
+                let rewritten =
+                    rewrite_with_decls(&q_clean.body, &machine_map, &composes, &decls, &q.params);
+                q_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
                 queries.push(q_clean);
             }
         }
     }
 
+    crate::lang::usefulness::check_program_matches(
+        program,
+        &crate::lang::usefulness::enum_sigs(&enums, &machines),
+    )?;
+
     let mut tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
-        check_match_exhaustiveness(&t.body, &pre.enum_variants)?;
-        check_fn_linearity(
-            &[],
-            &t.body,
-            &struct_linearity,
-            &struct_fields,
-            &pre.fn_ret_types,
-            &machine_map,
-        )?;
+        check_fn_linearity(&[], &t.body, &struct_linearity, &decls)?;
         let mut t_clean = t.clone();
-        let rewritten = rewrite_test_compose_inits(&t_clean.body, &machine_map, &composes);
+        let rewritten = rewrite_with_decls(&t_clean.body, &machine_map, &composes, &decls, &[]);
         t_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
         tests.push(t_clean);
     }
+
+    let modules = if program.modules.is_empty() {
+        vec![CoreModule {
+            id: "main".to_owned(),
+            rel_path: "main.kayo".to_owned(),
+            imports: Vec::new(),
+            digest: String::new(),
+        }]
+    } else {
+        program
+            .modules
+            .iter()
+            .map(|m| CoreModule {
+                id: m.id.clone(),
+                rel_path: m.rel_path.clone(),
+                imports: m.imports.clone(),
+                digest: String::new(),
+            })
+            .collect()
+    };
 
     let overlaps = analyze_machine_overlaps(&machines);
     let mut core = CoreProgram {
@@ -230,8 +281,14 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
         tests,
         tape_groups,
         overlaps,
+        modules,
+        decl_modules,
+        pub_decls: program.pub_decls.clone(),
+        fn_effects: BTreeMap::new(),
+        fn_recursion: BTreeMap::new(),
     };
     core.semantic_digest = core.compute_world1_digest();
+    crate::lang::analyze::analyze_core_program(&mut core);
     Ok(core)
 }
 
@@ -954,7 +1011,15 @@ fn validate_sealed_rule(
         (None, true) => {}
     }
 
+    let mut diff_tapes = BTreeSet::new();
     for diff in &rule.diffs {
+        if !diff_tapes.insert(&diff.tape) {
+            return Err(LangError::refusal(
+                "duplicate-tape-diff",
+                diff.span,
+                format!("duplicate diff for tape {}", diff.tape),
+            ));
+        }
         let Some(tinfo) = tape_map.get(&diff.tape) else {
             return Err(LangError::refusal(
                 "unknown-tape",
@@ -1156,8 +1221,7 @@ fn check_rule_expr(
     pre: &PrePass,
 ) -> Result<(), LangError> {
     check_world1_expr(e, &pre.query_names, &pre.decl_hooks, Some(allowed_hooks), sp)?;
-    check_no_result_try_in_rule(e, &pre.fn_ret_types)?;
-    check_match_exhaustiveness(e, &pre.enum_variants)
+    check_no_result_try_in_rule(e, &pre.fn_ret_types)
 }
 
 fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result<(), LangError> {
@@ -1355,113 +1419,6 @@ fn check_no_result_try_in_rule(
             Ok(())
         }
         _ => Ok(()),
-    }
-}
-
-fn check_match_exhaustiveness(
-    expr: &Expr,
-    enum_variants: &BTreeMap<String, BTreeSet<String>>,
-) -> Result<(), LangError> {
-    match expr {
-        Expr::Match {
-            scrutinee,
-            arms,
-            span,
-        } => {
-            check_match_exhaustiveness(scrutinee, enum_variants)?;
-            for (_, b) in arms {
-                check_match_exhaustiveness(b, enum_variants)?;
-            }
-            // If every arm targets a known enum `E` and there is no wildcard/var arm, verify all
-            // variants of `E` are covered!
-            let mut target_enum: Option<&str> = None;
-            let mut has_wild = false;
-            let mut mixed = false;
-            for (p, _) in arms {
-                if pat_is_catchall(p) {
-                    has_wild = true;
-                    break;
-                }
-                if let Some(en) = pat_top_enum(p) {
-                    if let Some(prev) = target_enum {
-                        if prev != en {
-                            mixed = true;
-                        }
-                    } else {
-                        target_enum = Some(en);
-                    }
-                } else {
-                    mixed = true;
-                }
-            }
-            if !has_wild
-                && !mixed
-                && let Some(ename) = target_enum
-                && let Some(all_vs) = enum_variants.get(ename)
-            {
-                let mut covered = BTreeSet::new();
-                for (p, _) in arms {
-                    collect_pat_enum_variants(p, ename, &mut covered, &mut has_wild);
-                }
-                if !has_wild && covered.len() < all_vs.len() {
-                    let missing: Vec<&str> =
-                        all_vs.difference(&covered).map(String::as_str).collect();
-                    return Err(LangError::refusal(
-                        "non-exhaustive-match",
-                        *span,
-                        format!(
-                            "non-exhaustive `match` on enum `{ename}`: missing variant(s) {}",
-                            missing.join(", ")
-                        ),
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Expr::Let { value, body, .. } => {
-            check_match_exhaustiveness(value, enum_variants)?;
-            check_match_exhaustiveness(body, enum_variants)
-        }
-        Expr::If { cond, then_br, else_br, .. } => {
-            check_match_exhaustiveness(cond, enum_variants)?;
-            check_match_exhaustiveness(then_br, enum_variants)?;
-            check_match_exhaustiveness(else_br, enum_variants)
-        }
-        Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } => {
-            check_match_exhaustiveness(a, enum_variants)?;
-            check_match_exhaustiveness(b, enum_variants)
-        }
-        Expr::ListFold { list, init, body, .. } => {
-            check_match_exhaustiveness(list, enum_variants)?;
-            check_match_exhaustiveness(init, enum_variants)?;
-            check_match_exhaustiveness(body, enum_variants)
-        }
-        Expr::Assert { cond, rest, .. } => {
-            check_match_exhaustiveness(cond, enum_variants)?;
-            if let Some(r) = rest {
-                check_match_exhaustiveness(r, enum_variants)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn pat_is_catchall(pat: &Pat) -> bool {
-    match pat {
-        Pat::Wild(_) | Pat::Var(_, _) => true,
-        Pat::At(_, p, _) => pat_is_catchall(p),
-        Pat::Or(a, b, _) => pat_is_catchall(a) || pat_is_catchall(b),
-        _ => false,
-    }
-}
-
-fn pat_top_enum(pat: &Pat) -> Option<&str> {
-    match pat {
-        Pat::Ctor { enum_name, .. } | Pat::CtorStruct { enum_name, .. } => Some(enum_name.as_str()),
-        Pat::At(_, p, _) => pat_top_enum(p),
-        Pat::Or(a, _, _) => pat_top_enum(a),
-        _ => None,
     }
 }
 

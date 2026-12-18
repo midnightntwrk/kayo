@@ -1,0 +1,3 @@
+// 104 (Refusal): an `Option` x `Bool` tuple match must cover `(Option::Some(_), false)`.
+fn pick(o: Option<U8>, b: Bool) -> U8 { match (o, b) { (Option::Some(x), true) => x, (Option::None, _) => 0 } }
+test refuse_tuple_option_bool_match { pick(Option::Some(7), true) }

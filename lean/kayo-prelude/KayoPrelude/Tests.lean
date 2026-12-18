@@ -1,0 +1,116 @@
+import KayoPrelude.Collections
+import KayoPrelude.Machine
+
+namespace KayoSpec.Tests
+
+set_option maxRecDepth 8192
+
+example : LawfulBEq KayoU256 := inferInstance
+example : (Outcome.timeout >>= fun n : Nat => .ok (n + 1)) = .timeout := rfl
+example : (Outcome.refused "x" >>= fun n : Nat => .ok (n + 1)) = .refused "x" := rfl
+example : kayoFinishOpt (kayoUnwrapOpt none) = .ok (none : Option Nat) := rfl
+example : kayoFinishErr (kayoUnwrapErr (.error 1)) = .ok (.error 1 : Except Nat Bool) := rfl
+
+example : FuelMono (runFuel (fun _ n => Outcome.ok (n + 1 : Nat))) :=
+  runFuel_mono_of_step_mono _ (fun _ _ _ _ _ => rfl)
+
+example (a b : UInt8) (h : a.toNat + b.toNat ≤ 255) :
+    KayoInt.kAdd a b = .ok (UInt8.ofNat (a.toNat + b.toNat)) := (u8_kAdd_ok_iff a b).mpr h
+
+example : KayoInt.kBitAnd (-1 : Int) 1 = 1 := rfl
+example : KayoInt.kBitOr (-4 : Int) 1 = -3 := rfl
+example : KayoInt.kBitXor (-1 : Int) 1 = -2 := rfl
+example : KayoInt.kShl (1 : UInt8) 8 = 0 := rfl
+example : KayoInt.kShr (65535 : UInt16) 16 = 0 := rfl
+example : KayoInt.kShl (1 : UInt32) 32 = 0 := rfl
+example : KayoInt.kShr (1 : UInt64) 64 = 0 := rfl
+example : KayoInt.kShl (1 : UInt8) 128 = 1 := rfl
+example : kayoI64CheckedAdd 9223372036854775807 1 = none := rfl
+example : kayoI64SaturatingAdd 9223372036854775807 1 = 9223372036854775807 := rfl
+example : kayoI64CheckedSub (-9223372036854775808) 1 = none := rfl
+example : kayoI64SaturatingSub (-9223372036854775808) 1 = -9223372036854775808 := rfl
+example : kayoI64CheckedMul (-9223372036854775808) (-1) = none := rfl
+example : kayoI64SaturatingMul (-9223372036854775808) (-1) = 9223372036854775807 := rfl
+example : KayoInt.kAdd (255 : UInt8) 1 = .refused "int-overflow" := rfl
+example : KayoInt.kSub (0 : UInt64) 1 = .refused "int-underflow" := rfl
+example : kayoCheckI64 (-9223372036854775808) = .ok (-9223372036854775808) :=
+  (kayoCheckI64_ok_iff _).mpr (by decide)
+example : kayoI64Neg (-9223372036854775808) = .refused "int-overflow" := rfl
+example : kayoWrapAddU256 ⟨KAYO_U256_MAX⟩ 1 = 0 := rfl
+example : kayoSatMulU256 ⟨KAYO_U256_MAX⟩ 2 = ⟨KAYO_U256_MAX⟩ := rfl
+example : kayoCheckedMul (16 : UInt8) 16 = none := rfl
+example : KayoInt.kRem (-7 : Int) 3 = -1 ∧ Int.emod (-7) 3 = 2 := by decide
+
+example (m : KayoMap KayoU256 Bool) (k : KayoU256) :
+    ((m.insert k true).insert k false).get k = some false := KayoMap.get_insert_self _ _ _
+
+example (m : KayoMap UInt8 Bool) : (m.insert 1 true).get 2 = m.get 2 :=
+  KayoMap.get_insert_ne _ _ _ _ (by decide)
+
+example {σ : Type} {R : σ → σ → Prop} {a b c : σ} (h : Diamond R)
+    (ab : StepsN R 2 a b) (ac : Star R a c) (hb : Terminal R b) (hc : Terminal R c) : b = c :=
+  h.confluent.terminal_unique ab.star ac hb hc
+
+example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
+    (.refused "halt" : KayoRes (Option Nat)) := rfl
+
+/-- info: "timeout" -/
+#guard_msgs in
+#reduce kayoFormatOutcome (.timeout : Outcome Nat)
+
+/-- info: some 42 -/
+#guard_msgs in
+#reduce (KayoMap.empty.insert (1 : UInt8) 42).get 1
+
+/-- info: KayoRes.ok (some 2) -/
+#guard_msgs in
+#reduce kayoTemporalScan [0, 1, 2, 3] (fun a m b =>
+  if a == 1 && b == 3 then .ok m.head? else .ok none)
+
+/-- info: some (Int.negSucc 99) -/
+#guard_msgs in
+#reduce kayoParseIntTok "-1_00"
+
+/-- info: true -/
+#guard_msgs in
+#reduce KayoCanon.kCanon ((KayoMap.empty.insert (10 : UInt8) true).insert 2 false) ==
+  "map({int(2) => bool(false), int(10) => bool(true)})"
+
+/-- info: true -/
+#guard_msgs in
+#reduce KayoCanon.kCanon ((KayoSet.empty.insert (2 : UInt8)).insert 10) ==
+  "set({int(10), int(2)})"
+
+/-- info: true -/
+#guard_msgs in
+#reduce KayoCanon.kCanon ((KayoMap.empty.insert (2 : Nat) true).insert 10 false) ==
+  "map({int(10) => bool(false), int(2) => bool(true)})"
+
+/-- info: true -/
+#guard_msgs in
+#reduce KayoCanon.kCanon (KayoBytes.fromList [0, 127, 255]) == "bytes([0, 127, 255])"
+
+/-- info: true -/
+#guard_msgs in
+#reduce kayoFormatRes (.ok (some (true, [(-7 : Int)]))) ==
+  "finished:some(tuple(bool(true), list([int(-7)])))"
+
+/-- info: true -/
+#guard_msgs in
+#reduce KayoCanon.kCanon (.error "a\n\t\r\\\"界" : Except String Unit) ==
+  "err(str(\"a\\n\\t\\r\\\\\\\"界\"))"
+
+/-- info: true -/
+#guard_msgs in
+#reduce (KayoU256.fromHex "0xF_f").map KayoU256.toHex ==
+  some "00000000000000000000000000000000000000000000000000000000000000ff"
+
+/-- info: true -/
+#guard_msgs in
+#reduce (KayoBytes.fromU256Be 255).toU256Be == 255
+
+/-- info: true -/
+#guard_msgs in
+#reduce kayoStrSlice "北a" 0 3 == "北" && kayoStrSlice "北a" 1 3 == ""
+
+end KayoSpec.Tests

@@ -980,6 +980,8 @@ pub fn prepare_mir_vectors(
         kayo_test_src: s,
         test_name: tname,
         oracle_outcome,
+        oracle_phase: None,
+        pinned_expect: None,
         projection: VectorProjection::MirResult,
     }])
 }

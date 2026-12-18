@@ -2,12 +2,11 @@
 //! Static checking of `compose` bodies: encapsulation, finite-state typestate dataflow, and
 //! sub-machine / pool linearity.
 
-use super::linearity::{
-    LinCtx, LinEntry, LinEnv, check_expr_lin, reconcile_branch_envs, type_linearity,
-};
+use super::linearity::{LinCtx, LinEnv, check_expr_lin, reconcile_branch_envs};
 use super::{ComposeContext, TapeKind, rule_is_guarded};
 use crate::lang::ast::{ComposeStmt, Expr, Linearity, Param, Pat, StateExpr, TypeExpr};
 use crate::lang::check::state_pat_name;
+use crate::lang::core_ir::CoreTape;
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,9 +42,20 @@ pub(super) fn initial_submachine_states(
     state_env
 }
 
+fn bind_local(
+    env: &mut LinEnv,
+    pat: &Pat,
+    ty: Option<&TypeExpr>,
+    lin: Linearity,
+    ctx: &ComposeContext<'_>,
+) -> Result<(), LangError> {
+    env.bind_pat_typed(pat, ty, lin, ctx.struct_linearity, ctx.decls)
+}
+
 pub(super) fn check_compose_body(
     stmts: &[ComposeStmt],
     params: &[Param],
+    raw_tapes: &[CoreTape],
     tape_kinds: &BTreeMap<String, TapeKind>,
     entry_states: &BTreeMap<String, BTreeSet<String>>,
     has_emits: bool,
@@ -53,22 +63,46 @@ pub(super) fn check_compose_body(
 ) -> Result<BTreeMap<String, BTreeSet<String>>, LangError> {
     let mut state_env = entry_states.clone();
     let mut lin_env = LinEnv::default();
-    for p in params {
-        let lin = type_linearity(&p.ty, ctx.struct_linearity);
-        lin_env.var_types.insert(p.name.clone(), p.ty.clone());
-        if lin != Linearity::Copyable {
-            lin_env.vars.insert(
-                p.name.clone(),
-                LinEntry {
-                    lin,
-                    consumed: false,
-                    span: p.span,
-                },
-            );
+    for tape in raw_tapes {
+        if tape.readonly {
+            lin_env.readonly.insert(tape.name.clone());
         }
+        lin_env.bind_pat_typed(
+            &Pat::Var(tape.name.clone(), Span::default()),
+            Some(&tape.ty),
+            Linearity::Copyable,
+            ctx.struct_linearity,
+            ctx.decls,
+        )?;
+    }
+    for p in params {
+        if tape_kinds.contains_key(&p.name) {
+            return Err(LangError::refusal(
+                "shadowed-tape",
+                p.span,
+                format!("parameter shadows tape `{}`", p.name),
+            ));
+        }
+        lin_env.bind_pat_typed(
+            &Pat::Var(p.name.clone(), p.span),
+            Some(&p.ty),
+            Linearity::Copyable,
+            ctx.struct_linearity,
+            ctx.decls,
+        )?;
     }
     let mut var_kinds = tape_kinds.clone();
-    check_stmts(stmts, &mut state_env, &mut lin_env, &mut var_kinds, has_emits, ctx)?;
+    check_stmts(
+        stmts,
+        &mut state_env,
+        &mut lin_env,
+        &mut var_kinds,
+        has_emits,
+        ctx,
+    )?;
+    for tape in raw_tapes {
+        lin_env.consume_var(&tape.name, Span::default())?;
+    }
     lin_env.ensure_all_consumed_since(&BTreeSet::new(), Span::default())?;
     Ok(state_env)
 }
@@ -85,45 +119,33 @@ pub(super) fn check_stmts(
     for stmt in stmts {
         let lctx = LinCtx {
             struct_lin: ctx.struct_linearity,
-            struct_fields: ctx.struct_fields,
-            fn_ret_types: ctx.fn_ret_types,
-            machines: ctx.machines,
+            decls: ctx.decls,
             submachine_vars: var_kinds,
         };
         match stmt {
-            ComposeStmt::Let { pat, value, .. } => {
+            ComposeStmt::Let {
+                pat,
+                value,
+                ty,
+                span,
+            } => {
+                lin_env.check_binding(pat, *span)?;
                 check_compose_expr(value, state_env, var_kinds, ctx)?;
                 let (vlin, vty) = check_expr_lin(value, lin_env, lctx)?;
-                if vty.is_some() {
-                    lin_env.bind_pat_typed(pat, vty.as_ref(), ctx.struct_linearity, ctx.struct_fields);
-                } else {
-                    lin_env.bind_pat(pat, None, vlin);
-                }
+                let vty = ty.clone().or(vty);
+                bind_local(lin_env, pat, vty.as_ref(), vlin, ctx)?;
             }
-            ComposeStmt::Assign { target, value, .. } => {
-                if matches!(var_kinds.get(target), Some(TapeKind::SubMachine(_))) {
-                    return Err(LangError::refusal(
-                        "private-submachine-tape",
-                        value.span(),
-                        format!("cannot directly overwrite sub-machine tape `{target}`"),
-                    ));
-                }
-                check_compose_expr(value, state_env, var_kinds, ctx)?;
-                let _ = check_expr_lin(value, lin_env, lctx)?;
+            ComposeStmt::Assign {
+                target,
+                value,
+                span,
+            } => {
+                check_assignment(target, value, *span, state_env, lin_env, lctx, ctx)?;
             }
-            ComposeStmt::Discard { expr, span } => {
-                check_compose_expr(expr, state_env, var_kinds, ctx)?;
-                let (lin, _) = check_expr_lin(expr, lin_env, lctx)?;
-                if lin == Linearity::Linear {
-                    return Err(LangError::refusal(
-                        "linear-cannot-discard",
-                        *span,
-                        "cannot `discard(...)` a `linear` value; it must be consumed exactly once",
-                    ));
-                }
-            }
-            ComposeStmt::Emit { expr, span } => {
-                if !has_emits {
+            ComposeStmt::Discard { expr, span }
+            | ComposeStmt::Emit { expr, span }
+            | ComposeStmt::Expr { expr, span } => {
+                if matches!(stmt, ComposeStmt::Emit { .. }) && !has_emits {
                     return Err(LangError::refusal(
                         "emit-without-event-tape",
                         *span,
@@ -131,11 +153,30 @@ pub(super) fn check_stmts(
                     ));
                 }
                 check_compose_expr(expr, state_env, var_kinds, ctx)?;
-                let _ = check_expr_lin(expr, lin_env, lctx)?;
-            }
-            ComposeStmt::Expr { expr, .. } => {
-                check_compose_expr(expr, state_env, var_kinds, ctx)?;
-                let _ = check_expr_lin(expr, lin_env, lctx)?;
+                let (lin, result) = check_expr_lin(expr, lin_env, lctx)?;
+                match stmt {
+                    ComposeStmt::Discard { .. } if lin == Linearity::Linear => {
+                        return Err(LangError::refusal(
+                            "linear-cannot-discard",
+                            *span,
+                            "cannot `discard(...)` a `linear` value; it must be consumed exactly once",
+                        ));
+                    }
+                    ComposeStmt::Expr { .. }
+                        if lin != Linearity::Copyable && result != Some(TypeExpr::Unit) =>
+                    {
+                        return Err(LangError::refusal(
+                            if lin == Linearity::Linear {
+                                "linear-unconsumed"
+                            } else {
+                                "affine-unconsumed"
+                            },
+                            *span,
+                            "unused resource in expression statement",
+                        ));
+                    }
+                    _ => {}
+                }
             }
             ComposeStmt::If {
                 cond,
@@ -168,10 +209,13 @@ pub(super) fn check_stmts(
                 let mut st_body = state_env.clone();
                 narrow_state_by_cond(cond, &mut st_body, true);
                 let mut lin_body = lin_env.clone();
+                check_expr_lin(cond, &mut lin_body, lctx)?;
+                lin_env.check_loop(&lin_body, *span)?;
                 let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
                 let mut vk_body = var_kinds.clone();
                 check_stmts(body, &mut st_body, &mut lin_body, &mut vk_body, has_emits, ctx)?;
                 lin_body.ensure_all_consumed_since(&outer_keys, *span)?;
+                lin_env.check_loop(&lin_body, *span)?;
                 narrow_state_by_cond(cond, state_env, false);
             }
             ComposeStmt::Match {
@@ -199,6 +243,7 @@ pub(super) fn check_stmts(
                 let mut arm_lin_envs = Vec::with_capacity(arms.len());
                 let mut arm_st_envs = Vec::with_capacity(arms.len());
                 for (pat, body) in arms {
+                    lin_env.check_binding(pat, *span)?;
                     let mut a_st = state_env.clone();
                     let mut a_lin = lin_env.clone();
                     let mut a_vk = var_kinds.clone();
@@ -207,6 +252,9 @@ pub(super) fn check_stmts(
                             && let Pat::Var(elem_var, _) = inner.as_ref()
                         {
                             a_vk.insert(elem_var.clone(), TapeKind::SubMachine(mname.clone()));
+                            a_lin
+                                .var_types
+                                .insert(elem_var.clone(), TypeExpr::Named(mname.clone(), vec![]));
                             if let Some(m) = ctx.machines.get(mname)
                                 && !m.states.is_empty()
                             {
@@ -218,15 +266,8 @@ pub(super) fn check_stmts(
                         }
                     } else if let Some(sv) = &sub_var_name {
                         narrow_state_by_pat(sv, pat, &mut a_st);
-                    } else if sty.is_some() {
-                        a_lin.bind_pat_typed(
-                            pat,
-                            sty.as_ref(),
-                            ctx.struct_linearity,
-                            ctx.struct_fields,
-                        );
                     } else {
-                        a_lin.bind_pat(pat, None, slin);
+                        bind_local(&mut a_lin, pat, sty.as_ref(), slin, ctx)?;
                     }
                     check_stmts(body, &mut a_st, &mut a_lin, &mut a_vk, has_emits, ctx)?;
                     a_lin.ensure_all_consumed_since(&outer_keys, *span)?;
@@ -247,24 +288,60 @@ pub(super) fn check_stmts(
                 let (ilin, ity) = check_expr_lin(iter, lin_env, lctx)?;
                 let elem_ty = match ity {
                     Some(TypeExpr::List(t)) => Some(*t),
-                    Some(TypeExpr::Map(k, v)) => Some(TypeExpr::Tuple(k, v)),
+                    Some(TypeExpr::Map(k, v)) => Some(TypeExpr::pair(k, v)),
                     _ => None,
                 };
                 let mut f_st = state_env.clone();
+                lin_env.check_binding(pat, *span)?;
                 let mut f_lin = lin_env.clone();
                 let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
                 let mut f_vk = var_kinds.clone();
-                if let Some(et) = &elem_ty {
-                    f_lin.bind_pat_typed(pat, Some(et), ctx.struct_linearity, ctx.struct_fields);
-                } else {
-                    f_lin.bind_pat(pat, None, ilin);
-                }
+                bind_local(&mut f_lin, pat, elem_ty.as_ref(), ilin, ctx)?;
                 check_stmts(body, &mut f_st, &mut f_lin, &mut f_vk, has_emits, ctx)?;
                 f_lin.ensure_all_consumed_since(&outer_keys, *span)?;
+                lin_env.check_loop(&f_lin, *span)?;
             }
         }
     }
     Ok(())
+}
+
+fn check_assignment(
+    target: &str,
+    value: &Expr,
+    span: Span,
+    state_env: &mut BTreeMap<String, BTreeSet<String>>,
+    lin_env: &mut LinEnv,
+    lctx: LinCtx<'_>,
+    ctx: &ComposeContext<'_>,
+) -> Result<(), LangError> {
+    if !lctx.submachine_vars.contains_key(target) {
+        return Err(LangError::refusal(
+            "unknown-tape",
+            span,
+            format!("unknown tape `{target}`"),
+        ));
+    }
+    if matches!(
+        lctx.submachine_vars.get(target),
+        Some(TapeKind::SubMachine(_))
+    ) {
+        return Err(LangError::refusal(
+            "private-submachine-tape",
+            value.span(),
+            format!("cannot directly overwrite sub-machine tape `{target}`"),
+        ));
+    }
+    check_compose_expr(value, state_env, lctx.submachine_vars, ctx)?;
+    let (lin, _) = check_expr_lin(value, lin_env, lctx)?;
+    if lin != Linearity::Copyable && !lin_env.vars.contains_key(target) {
+        return Err(LangError::refusal(
+            "linear-unconsumed",
+            span,
+            "cannot store a resource on a copyable tape",
+        ));
+    }
+    lin_env.restore_tape(target, span)
 }
 
 pub(super) fn extract_map_get_mut_machine(
@@ -401,7 +478,15 @@ pub(super) fn check_compose_expr(
                     let mut s = BTreeSet::new();
                     s.insert(state_pat_name(&arm.state_pat).to_owned());
                     arm_st.insert(v.clone(), s);
-                    let mut dummy_lin = LinEnv::default();
+                    let mut dummy_lin = LinEnv {
+                        var_types: var_kinds
+                            .iter()
+                            .map(|(n, k)| {
+                                (n.clone(), super::lower_expr::tape_kind_lowered_ty(Some(k)))
+                            })
+                            .collect(),
+                        ..LinEnv::default()
+                    };
                     let mut vk = var_kinds.clone();
                     check_stmts(&arm.body, &mut arm_st, &mut dummy_lin, &mut vk, false, ctx)?;
                 }

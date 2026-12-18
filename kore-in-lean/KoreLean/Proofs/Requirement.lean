@@ -167,6 +167,20 @@ private theorem alpha_denote (valid : Valid a) (hit : alpha (· == ·) a b = tru
     M.denote σ ρ a = M.denote σ ρ b :=
   alpha_eq a b valid (fun _ _ eq => by rw [eq_of_beq eq]) hit
 
+theorem alpha_denote_of_every {check : Pat → Bool}
+    (kind : ∀ op s x p, check (.bind op s x p) = true → x.isSet = op.fixed)
+    (ok : a.every check = true) (hit : alpha (· == ·) a b = true) :
+    M.denote σ ρ a = M.denote σ ρ b := by
+  refine alpha_denote ?_ hit
+  have tree := (every_iff (f := check) (fun _ => Iff.rfl) a).mp ok
+  unfold Everywhere at tree
+  clear hit ok
+  generalize ([] : List Var) = env at tree
+  induction tree with
+  | @node _ p root _ ih =>
+    apply Valid.node _ ih
+    cases p <;> first | trivial | exact kind _ _ _ _ root
+
 private theorem unique_mem {ps : List Pat} {p : Pat} (hp : p ∈ unique ps) : p ∈ ps := by
   cases ps with
   | nil => contradiction

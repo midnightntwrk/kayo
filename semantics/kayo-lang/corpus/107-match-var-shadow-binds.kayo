@@ -1,0 +1,3 @@
+// 107: a `match` variable binds a fresh name even when it shadows an in-scope local.
+fn shadow(a: U8, b: U8) -> U8 { match b { a => a } }
+test match_var_shadow_binds { shadow(1, 2) }

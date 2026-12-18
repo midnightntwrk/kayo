@@ -8,7 +8,7 @@ import helpers::{format_val};
 
 // --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Total Div/Rem ---
 
-fn width_from_type(ty: KType) -> KWidth {
+pub fn width_from_type(ty: KType) -> KWidth {
     match ty {
         KType::U8 => KWidth::U8,
         KType::U16 => KWidth::U16,
@@ -50,24 +50,30 @@ fn width_mod(w: KWidth) -> Int {
     }
 }
 
-fn mask_width(w: KWidth, n: Int) -> Int {
+// Pure `Int` helpers (no `match`) so Z3 laws in `main.kayo` can reason about them directly.
+pub fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { ((n % m) + m) % m } }
+
+pub fn clamp_int(n: Int, lo: Int, hi: Int) -> Int { if n < lo { lo } else if n > hi { hi } else { n } }
+
+pub fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a / b } }
+
+pub fn trem_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a % b } }
+
+pub fn mask_width(w: KWidth, n: Int) -> Int {
     match w {
         KWidth::Int => n,
         KWidth::I64 => {
-            let m = 18446744073709551616;
-            let r = ((n % m) + m) % m;
-            if r > 9223372036854775807 { r - m } else { r }
+            let r = euclid_mod(n, 18446744073709551616);
+            if r > 9223372036854775807 { r - 18446744073709551616 } else { r }
         },
-        _ => {
-            let m = width_mod(w);
-            if m == 0 { n } else { ((n % m) + m) % m }
-        },
+        _ => euclid_mod(n, width_mod(w)),
     }
 }
 
-fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
+pub fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
     match w {
         KWidth::Int => Result::Ok(KVal::Int(KWidth::Int, n)),
+        KWidth::U256 => if n >= 0 { Result::Ok(KVal::U256Val(U256::from_int(n))) } else { Result::Err("int-underflow") },
         KWidth::I64 => {
             let mn = width_min(KWidth::I64);
             let mx = width_max(KWidth::I64);
@@ -83,31 +89,68 @@ fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
     }
 }
 
-fn saturating_int(w: KWidth, n: Int) -> KVal {
+fn host_mul_overflows(a: Int, b: Int) -> Bool {
+    let mx = 170141183460469231731687303715884105727;
+    let mn = 0 - mx - 1;
+    if a == 0 || b == 0 { false }
+    else if a > 0 {
+        if b > 0 { a > mx / b }
+        else if b == -1 { false }
+        else { a > mn / b }
+    } else if b > 0 {
+        if b == 1 { false } else { a < mn / b }
+    } else if a == mn || b == mn { true }
+    else { (0 - a) > mx / (0 - b) }
+}
+
+pub fn checked_mul_int(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+    if host_mul_overflows(a, b) {
+        if (a < 0) != (b < 0) { Result::Err("int-underflow") } else { Result::Err("int-overflow") }
+    } else { checked_int(w, a * b) }
+}
+
+// Low 64 bits of a product past the host range, via `U256`.
+pub fn wrapping_mul_int(w: KWidth, a: Int, b: Int) -> Int {
+    if host_mul_overflows(a, b) {
+        let ua = U256::from_int(euclid_mod(a, 18446744073709551616));
+        let ub = U256::from_int(euclid_mod(b, 18446744073709551616));
+        mask_width(w, U64::to_int(U256::to_u64(U256::wrapping_mul(ua, ub))))
+    } else {
+        mask_width(w, a * b)
+    }
+}
+
+pub fn saturating_mul_int(w: KWidth, a: Int, b: Int) -> KVal {
+    if host_mul_overflows(a, b) {
+        saturating_int(w, if (a < 0) != (b < 0) { width_min(w) } else { width_max(w) })
+    } else {
+        saturating_int(w, a * b)
+    }
+}
+
+pub fn saturating_int(w: KWidth, n: Int) -> KVal {
     match w {
         KWidth::Int => KVal::Int(KWidth::Int, n),
-        _ => {
-            let mn = width_min(w);
-            let mx = width_max(w);
-            let clamped = if n < mn { mn } else if n > mx { mx } else { n };
-            KVal::Int(w, clamped)
-        },
+        KWidth::U256 => KVal::U256Val(U256::from_int(clamp_int(n, 0, n))),
+        _ => KVal::Int(w, clamp_int(n, width_min(w), width_max(w))),
     }
 }
 
-fn total_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+// Total division: a zero divisor gives 0; otherwise the truncated quotient is width-checked.
+pub fn total_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
-        Result::Ok(KVal::Int(w, 0))
+        Result::Ok(KVal::Int(w, tdiv_int(a, b)))
     } else {
-        checked_int(w, a / b)
+        checked_int(w, tdiv_int(a, b))
     }
 }
 
-fn total_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+// Total remainder: a zero divisor gives the dividend; otherwise the truncated remainder.
+pub fn total_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
-        Result::Ok(KVal::Int(w, mask_width(w, a)))
+        Result::Ok(KVal::Int(w, mask_width(w, trem_int(a, b))))
     } else {
-        checked_int(w, a % b)
+        checked_int(w, trem_int(a, b))
     }
 }
 
@@ -115,14 +158,14 @@ fn pow2_int(k: Int) -> Int {
     if k <= 0 { 1 } else { 2 * pow2_int(k - 1) }
 }
 
-fn merge_widths(a: KWidth, b: KWidth) -> KWidth {
+pub fn merge_widths(a: KWidth, b: KWidth) -> KWidth {
     match (a, b) {
         (KWidth::Int, x) => x,
         (x, _) => x,
     }
 }
 
-fn coerce_val_type(ty: KType, v: KVal) -> KVal {
+pub fn coerce_val_type(ty: KType, v: KVal) -> KVal {
     match (ty, v) {
         (KType::U8, KVal::Int(_, n)) => KVal::Int(KWidth::U8, mask_width(KWidth::U8, n)),
         (KType::U16, KVal::Int(_, n)) => KVal::Int(KWidth::U16, mask_width(KWidth::U16, n)),
@@ -131,6 +174,12 @@ fn coerce_val_type(ty: KType, v: KVal) -> KVal {
         (KType::I64, KVal::Int(_, n)) => KVal::Int(KWidth::I64, mask_width(KWidth::I64, n)),
         (KType::U256, KVal::Int(_, n)) => KVal::U256Val(U256::from_int(n)),
         (KType::Int, KVal::Int(_, n)) => KVal::Int(KWidth::Int, n),
+        (KType::U8, KVal::U256Val(u)) => narrow_u256(KWidth::U8, u),
+        (KType::U16, KVal::U256Val(u)) => narrow_u256(KWidth::U16, u),
+        (KType::U32, KVal::U256Val(u)) => narrow_u256(KWidth::U32, u),
+        (KType::U64, KVal::U256Val(u)) => narrow_u256(KWidth::U64, u),
+        (KType::I64, KVal::U256Val(u)) => narrow_u256(KWidth::I64, u),
+        (KType::Int, KVal::U256Val(u)) => u256_to_int_val(u),
         (KType::Generic("Option", ts), KVal::SomeVal(inner)) => match type_list_vec(ts) {
             [it] => KVal::SomeVal(coerce_val_type(it, inner)),
             _ => KVal::SomeVal(inner),
@@ -152,6 +201,20 @@ fn coerce_val_type(ty: KType, v: KVal) -> KVal {
     }
 }
 
+// Narrowing keeps the low 64 bits, then masks to the target width.
+fn narrow_u256(w: KWidth, u: U256) -> KVal {
+    KVal::Int(w, mask_width(w, U64::to_int(U256::to_u64(u))))
+}
+
+// `U256` to `Int` only when the value fits the host `Int` range; otherwise it stays `U256`.
+pub fn u256_to_int_val(u: U256) -> KVal {
+    if u <= U256::from_int(170141183460469231731687303715884105727) {
+        KVal::Int(KWidth::Int, U256::to_int(u))
+    } else {
+        KVal::U256Val(u)
+    }
+}
+
 fn vec_to_type_list(ts: List<KType>) -> KTypeList {
     match ts {
         [] => KTypeList::Nil,
@@ -160,7 +223,7 @@ fn vec_to_type_list(ts: List<KType>) -> KTypeList {
     }
 }
 
-fn val_to_int(v: KVal) -> Option<Int> {
+pub fn val_to_int(v: KVal) -> Option<Int> {
     match v {
         KVal::Int(_, n) => Option::Some(n),
         KVal::U256Val(u) => Option::Some(U256::to_int(u)),
@@ -168,7 +231,7 @@ fn val_to_int(v: KVal) -> Option<Int> {
     }
 }
 
-fn val_to_u256(v: KVal) -> Option<U256> {
+pub fn val_to_u256(v: KVal) -> Option<U256> {
     match v {
         KVal::U256Val(u) => Option::Some(u),
         KVal::Int(_, n) => Option::Some(U256::from_int(n)),
@@ -176,14 +239,14 @@ fn val_to_u256(v: KVal) -> Option<U256> {
     }
 }
 
-fn vals_eq(a: KVal, b: KVal) -> Bool {
+pub fn vals_eq(a: KVal, b: KVal) -> Bool {
     match (a, b) {
         (KVal::Unit, KVal::Unit) => true,
         (KVal::Bool(x), KVal::Bool(y)) => x == y,
         (KVal::Int(_, x), KVal::Int(_, y)) => x == y,
         (KVal::U256Val(x), KVal::U256Val(y)) => x == y,
-        (KVal::U256Val(x), KVal::Int(_, y)) => x == U256::from_int(y),
-        (KVal::Int(_, x), KVal::U256Val(y)) => U256::from_int(x) == y,
+        (KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && x == U256::from_int(y),
+        (KVal::Int(_, x), KVal::U256Val(y)) => x >= 0 && U256::from_int(x) == y,
         (KVal::Str(x), KVal::Str(y)) => x == y,
         (KVal::Bytes(x), KVal::Bytes(y)) => x == y,
         (KVal::NoneVal, KVal::NoneVal) => true,
@@ -199,7 +262,7 @@ fn vals_eq(a: KVal, b: KVal) -> Bool {
     }
 }
 
-fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
+pub fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
     match (xs, ys) {
         ([], []) => true,
         ([a, ra @ ..], [b, rb @ ..]) => vals_eq(a, b) && val_lists_eq(ra, rb),
@@ -219,7 +282,7 @@ fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bool {
 
 // --- Pattern Matching (non-linear, or, `@`, tuple, multi-head list, struct, ctor, `bits!`) ---
 
-fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match pat {
         KPat::Wild => Option::Some(env),
         KPat::Var(x) => match Map::get(env, x) {
@@ -328,7 +391,7 @@ fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map
     }
 }
 
-fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match (ps, vs) {
         ([], []) => Option::Some(env),
         ([p, pr @ ..], [v, vr @ ..]) => {
@@ -355,7 +418,7 @@ fn match_list_pat_elems(es: List<KListPatElem>, vs: List<KVal>, env: Map<Str, KV
     }
 }
 
-fn match_field_pats(fps: List<KFieldPat>, fs: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub fn match_field_pats(fps: List<KFieldPat>, fs: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match fps {
         [] => Option::Some(env),
         [fp, rest @ ..] => {
@@ -481,7 +544,7 @@ fn pack_bit_fields(bs: List<KBitField>, env: Map<Str, KVal>, acc: Int) -> Option
     }
 }
 
-fn eval_mapping_decode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
+pub fn eval_mapping_decode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
     match arms {
         [] => KVal::NoneVal,
         [KMappingArm::Arm(lhs, rhs), rest @ ..] => match match_pat(lhs, input, Map::empty()) {
@@ -494,7 +557,7 @@ fn eval_mapping_decode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal 
     }
 }
 
-fn eval_mapping_encode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
+pub fn eval_mapping_encode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal {
     match arms {
         [] => KVal::NoneVal,
         [KMappingArm::Arm(lhs, rhs), rest @ ..] => match match_pat(rhs, input, Map::empty()) {
@@ -509,7 +572,7 @@ fn eval_mapping_encode(arms: List<KMappingArm>, input: KVal, w: KWidth) -> KVal 
 
 // --- Inline Object-Language Grammar Interpreter (`*_parse`, `*_highlight`) for Corpus #10 ---
 
-struct ObjTokSpec {
+pub struct ObjTokSpec {
     name: Str,
     ty: Option<KType>,
     pat: Str,
@@ -524,7 +587,7 @@ struct ObjGrammarRule {
     rhs: KGrammarRhs,
 }
 
-struct ObjGrammar {
+pub struct ObjGrammar {
     toks: List<ObjTokSpec>,
     rls: List<ObjGrammarRule>,
 }
@@ -559,7 +622,7 @@ fn default_tok_scope(ty: Option<KType>, pat: Str, is_skip: Bool) -> Str {
     }
 }
 
-fn token_decl_to_obj(td: KTokenDecl) -> ObjTokSpec {
+pub fn token_decl_to_obj(td: KTokenDecl) -> ObjTokSpec {
     match td {
         KTokenDecl::Token(attrs, name, ty, raw_pat) => {
             let pat = Str::unescape_lit(raw_pat);
@@ -657,7 +720,7 @@ fn insert_obj_rule_desc(xs: List<ObjGrammarRule>, r: ObjGrammarRule) -> List<Obj
     }
 }
 
-fn seal_obj_grammar(ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
+pub fn seal_obj_grammar(ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
     let (toks, raw_rls, pmap) = extract_obj_grammar_items(ds, tok_groups, [], [], Map::empty());
     let sorted = sort_obj_rules(raw_rls, pmap, []);
     new ObjGrammar { toks: toks, rls: sorted }
@@ -772,7 +835,7 @@ fn find_obj_tok_spec(toks: List<ObjTokSpec>, name: Str) -> Option<ObjTokSpec> {
     }
 }
 
-fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
+pub fn obj_parse_tokens(g: ObjGrammar, toks: List<Str>) -> Option<KVal> {
     if List::len(toks) == 0 {
         Option::None
     } else {
@@ -960,6 +1023,6 @@ fn obj_classify_by_specs(specs: List<ObjTokSpec>, g: ObjGrammar, tok: Str) -> St
     }
 }
 
-fn obj_highlight_tokens(g: ObjGrammar, toks: List<Str>) -> KVal {
+pub fn obj_highlight_tokens(g: ObjGrammar, toks: List<Str>) -> KVal {
     KVal::List(toks |> List::map(|t| KVal::Tuple(KVal::Str(t), KVal::Str(obj_classify_tok(g, t)))))
 }
