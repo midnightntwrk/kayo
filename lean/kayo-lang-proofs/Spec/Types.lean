@@ -1310,17 +1310,18 @@ structure CheckEnv where
   queries : (KayoSet String)
   fns_ret : (KayoMap String KType)
   fn_args : (KayoMap String (List KType))
+  generic_fns : (KayoMap String ((List String) × (List KType)))
   declared_machines : (KayoSet String)
   machine_items : (KayoMap String (List KMachineItem))
   machines : (KayoMap String CheckedMachine)
 def __kayo_canon_CheckEnv (x : CheckEnv) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a18)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fn_args: " ++ (KayoCanon.kCanon a17)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a19)), ("machines: " ++ (KayoCanon.kCanon a20)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a19)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fn_args: " ++ (KayoCanon.kCanon a17)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("generic_fns: " ++ (KayoCanon.kCanon a18)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a20)), ("machines: " ++ (KayoCanon.kCanon a21)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
 instance : KayoCanon CheckEnv := ⟨__kayo_canon_CheckEnv⟩
 instance : Repr CheckEnv where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_CheckEnv (x y : CheckEnv) : Bool :=
   match x, y with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19) && (a20 == b20)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19) && (a20 == b20) && (a21 == b21)
 instance : BEq CheckEnv := ⟨__kayo_eq_CheckEnv⟩
 inductive KWidth where
   | U8 : KWidth
@@ -1818,19 +1819,34 @@ def __kayo_eq_KAttr (x y : KAttr) : Bool :=
   | .Decreases a0, .Decreases b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KAttr := ⟨__kayo_eq_KAttr⟩
+inductive KOptTypeParams where
+  | None : KOptTypeParams
+  | Some : KIdList → KOptTypeParams
+def __kayo_canon_KOptTypeParams (x : KOptTypeParams) : String :=
+  match x with
+  | .None => "ctor(KOptTypeParams::None" ++ String.intercalate ", " [] ++ ")"
+  | .Some a0 => "ctor(KOptTypeParams::Some(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KOptTypeParams := ⟨__kayo_canon_KOptTypeParams⟩
+instance : Repr KOptTypeParams where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KOptTypeParams (x y : KOptTypeParams) : Bool :=
+  match x, y with
+  | .None, .None => true
+  | .Some a0, .Some b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KOptTypeParams := ⟨__kayo_eq_KOptTypeParams⟩
 inductive KFnDecl where
-  | Fn : (List KAttr) → String → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
-  | PartialFn : (List KAttr) → String → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
+  | Fn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
+  | PartialFn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
 def __kayo_canon_KFnDecl (x : KFnDecl) : String :=
   match x with
-  | .Fn a0 a1 a2 a3 a4 a5 => "ctor(KFnDecl::Fn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5)] ++ "))"
-  | .PartialFn a0 a1 a2 a3 a4 a5 => "ctor(KFnDecl::PartialFn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5)] ++ "))"
+  | .Fn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::Fn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
+  | .PartialFn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::PartialFn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
 instance : KayoCanon KFnDecl := ⟨__kayo_canon_KFnDecl⟩
 instance : Repr KFnDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_KFnDecl (x y : KFnDecl) : Bool :=
   match x, y with
-  | .Fn a0 a1 a2 a3 a4 a5, .Fn b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
-  | .PartialFn a0 a1 a2 a3 a4 a5, .PartialFn b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
+  | .Fn a0 a1 a2 a3 a4 a5 a6, .Fn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
+  | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
   | _, _ => false
 instance : BEq KFnDecl := ⟨__kayo_eq_KFnDecl⟩
 inductive KQualCtor where
@@ -2066,21 +2082,6 @@ def __kayo_eq_KMappingArmList (x y : KMappingArmList) : Bool :=
 termination_by structural x
 end
 instance : BEq KMappingArmList := ⟨__kayo_eq_KMappingArmList⟩
-inductive KOptTypeParams where
-  | None : KOptTypeParams
-  | Some : KIdList → KOptTypeParams
-def __kayo_canon_KOptTypeParams (x : KOptTypeParams) : String :=
-  match x with
-  | .None => "ctor(KOptTypeParams::None" ++ String.intercalate ", " [] ++ ")"
-  | .Some a0 => "ctor(KOptTypeParams::Some(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon KOptTypeParams := ⟨__kayo_canon_KOptTypeParams⟩
-instance : Repr KOptTypeParams where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KOptTypeParams (x y : KOptTypeParams) : Bool :=
-  match x, y with
-  | .None, .None => true
-  | .Some a0, .Some b0 => (a0 == b0)
-  | _, _ => false
-instance : BEq KOptTypeParams := ⟨__kayo_eq_KOptTypeParams⟩
 inductive KTestDecl where
   | Test : String → (Option KHookBindList) → KBlock → KTestDecl
 def __kayo_canon_KTestDecl (x : KTestDecl) : String :=

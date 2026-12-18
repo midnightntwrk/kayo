@@ -89,11 +89,21 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     if !types.timeout.is_empty() {
         out.push_str(include_str!("Fuel.lean"));
     }
-    emit_data_decls_topo(out, core);
+    let deferred = emit_data_decls_topo(out, core);
+    let early_types = !deferred.is_empty();
     if !core.machines.is_empty() {
         out.push_str(include_str!("Rule.lean"));
     }
     emit_lean_tape_groups(out, core);
+    if early_types {
+        for m in topo_sort_machines(&core.machines) {
+            machine::emit_machine_types(out, m, &core.tape_groups);
+        }
+        let items = data_items(core);
+        for (scc, recursive) in deferred {
+            data::emit(out, &scc, &items, recursive);
+        }
+    }
     emit_lean_hooks(out, core);
     emit_lean_consts(out, core, types);
     for m in &core.mappings {
@@ -109,7 +119,7 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
             core,
             types,
             m,
-            &core.tape_groups,
+            early_types,
         );
     }
     let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
@@ -185,6 +195,7 @@ enum DataItem<'a> {
 
 fn build_data_dep_graph<'a>(
     items: &BTreeMap<&'a str, DataItem<'a>>,
+    machines: &BTreeSet<&'a str>,
 ) -> BTreeMap<&'a str, Vec<&'a str>> {
     let mut adj: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     for (&name, item) in items {
@@ -215,7 +226,13 @@ fn build_data_dep_graph<'a>(
         }
         let edges: Vec<&'a str> = deps
             .into_iter()
-            .filter_map(|d| items.keys().find(|&&k| k == d).copied())
+            .filter_map(|d| {
+                items
+                    .keys()
+                    .chain(machines.iter())
+                    .find(|&&k| k == d)
+                    .copied()
+            })
             .collect();
         adj.insert(name, edges);
     }
@@ -298,18 +315,29 @@ fn data_items(core: &CoreProgram) -> BTreeMap<&str, DataItem<'_>> {
     items
 }
 
-fn emit_data_decls_topo(out: &mut String, core: &CoreProgram) {
+fn emit_data_decls_topo<'a>(out: &mut String, core: &'a CoreProgram) -> Vec<(Vec<&'a str>, bool)> {
+    let mut deferred = Vec::new();
+    let mut late: BTreeSet<_> = core.machines.iter().map(|m| m.name.as_str()).collect();
     let items = data_items(core);
-    let adj = build_data_dep_graph(&items);
+    let deps = build_data_dep_graph(&items, &late);
+    let mut adj = deps.clone();
+    for edges in adj.values_mut() {
+        edges.retain(|e| items.contains_key(e));
+    }
     for mut scc in tarjan_scc(items.keys().copied(), &adj) {
         scc.sort_unstable();
-        data::emit(
-            out,
-            &scc,
-            &items,
-            scc.len() > 1 || adj[scc[0]].contains(&scc[0]),
-        );
+        let recursive = scc.len() > 1 || adj[scc[0]].contains(&scc[0]);
+        if scc
+            .iter()
+            .any(|name| deps[name].iter().any(|dep| late.contains(dep)))
+        {
+            late.extend(scc.iter().copied());
+            deferred.push((scc, recursive));
+        } else {
+            data::emit(out, &scc, &items, recursive);
+        }
     }
+    deferred
 }
 
 fn collect_named_types(ty: &TypeExpr, out: &mut BTreeSet<String>) {

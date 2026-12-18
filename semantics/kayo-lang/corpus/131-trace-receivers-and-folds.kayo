@@ -1,0 +1,48 @@
+machine Events emits Int {
+    tapes { x: U64 }
+    rule send(flag: Bool) { x: v => v + 1 }
+}
+struct R { trace: Trace<Events> }
+enum E { A(Trace<Events>), B { trace: Trace<Events> } }
+query make() -> R { new R { trace: Events::init({ x: 0 }) } }
+query many() -> List<E> { [E::A(make().trace)] }
+
+test receivers {
+    let init = Events::init({ x: 0 });
+    [
+        { let (a, k) = (init, 1); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = init; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = if true { init } else { init }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = { let t = init; t }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = match Option::Some(init) { Option::Some(t) => t, Option::None => init }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let pair = (init, 1); let (a, k) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let pair = (init, 1); let a = pair.0; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let rec = new R { trace: init }; let R { trace: a } = rec; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let rec = new R { trace: init }; let { trace: a } = rec; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let pair = (new R { trace: init }, 1); let ({trace: a}, _) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let pair = if true { (init, 1) } else { (init, 2) }; let (a, _) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let rec = match (init, 1) { (tr, _) => new R { trace: tr } }; let a = rec.trace; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = { let pair = (init, 1); pair.0 }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [a] = [init]; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [a, ..] = List::concat([], [init]); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let xs = [init]; let a = xs.first; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = [init].last; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Option::Some(a) = List::get([init], 0); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Option::Some(a) = List::first([init]); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Option::Some(a) = List::last([init]); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = List::get_or([init], 0, init); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let E::A(a) = E::A(init); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = match E::A(init) { E::A(t) => t, E::B { trace } => trace }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = match (if true { E::B { trace: init } } else { E::A(init) }) { E::A(t) | E::B { trace: t } => t }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Option::Some(a) = if true { Option::Some(init) } else { Option::None }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Result::Err(a) = if false { Result::Ok(1) } else { Result::Err(init) }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let r = make(); let a = r.trace; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let {trace: a} = make(); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [E::A(a)] = many(); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let a = match many() { [E::A(t)] => t, _ => init }; let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let Option::Some(a)=List::fold([init],Option::None,|acc,t|Option::Some(t)); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [a]=List::fold([init],[],|acc,t|List::concat(acc,[t])); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [a]=List::map([init],|t|t); let b = a.send(false); (b.last.event, b.last.tapes.x) },
+        { let [a]=List::filter_map([init],|t|Option::Some(t)); let b = a.send(false); (b.last.event, b.last.tapes.x) }
+    ]
+}

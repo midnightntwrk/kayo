@@ -1,0 +1,190 @@
+enum PyTok {
+    Def,
+    Pass,
+    Colon,
+    Newline,
+    Indent,
+    Dedent,
+    Ident(Str),
+}
+
+enum PyStmt {
+    Pass,
+    Def(Str, List<PyStmt>),
+}
+
+enum PyProg {
+    Prog(List<PyStmt>),
+}
+
+fn byte_or(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+fn count_spaces(s: Str, i: U64) -> U64 {
+    if i < Str::len(s) && byte_or(s, i) == 32 {
+        count_spaces(s, i + 1)
+    } else {
+        i
+    }
+}
+
+fn is_ident_start(b: Int) -> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+fn is_ident_cont(b: Int) -> Bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn scan_ident_end(s: Str, i: U64) -> U64 {
+    if i < Str::len(s) && is_ident_cont(byte_or(s, i)) {
+        scan_ident_end(s, i + 1)
+    } else {
+        i
+    }
+}
+
+fn peek_top(xs: List<U64>) -> U64 {
+    let n = List::len(xs);
+    if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
+}
+
+fn pop_top(xs: List<U64>) -> List<U64> {
+    let n = List::len(xs);
+    if n <= 1 { xs } else { List::take(xs, n - 1) }
+}
+
+fn classify_word(w: Str) -> PyTok {
+    if w == "def" {
+        PyTok::Def
+    } else if w == "pass" {
+        PyTok::Pass
+    } else {
+        PyTok::Ident(w)
+    }
+}
+
+machine PyIndentScanner {
+    tapes { src: Str, pos: U64, indents: List<U64>, at_bol: Bool, tokens: List<PyTok> }
+
+    states { Scanning, terminal Eof }
+
+    rule bol_indent: Scanning -> Scanning {
+        src: s,
+        pos: p => next_i,
+        indents: st => List::push(st, next_i - p),
+        at_bol: true => false,
+        tokens: ts => List::push(ts, PyTok::Indent),
+    } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p > peek_top(st);
+    }
+
+    rule bol_dedent: Scanning -> Scanning {
+        src: s,
+        pos: p,
+        indents: st => pop_top(st),
+        at_bol: true,
+        tokens: ts => List::push(ts, PyTok::Dedent),
+    } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p < peek_top(st);
+    }
+
+    rule bol_same: Scanning -> Scanning {
+        src: s,
+        pos: p => next_i,
+        indents: st,
+        at_bol: true => false,
+    } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p == peek_top(st);
+    }
+
+    rule bol_blank: Scanning -> Scanning {
+        src: s,
+        pos: p => next_i + 1,
+        at_bol: true,
+    } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) == 10;
+    }
+
+    rule skip_space: Scanning -> Scanning {
+        src: s,
+        pos: p => p + 1,
+        at_bol: false,
+    } where {
+        requires p < Str::len(s) && byte_or(s, p) == 32;
+    }
+
+    rule newline: Scanning -> Scanning {
+        src: s,
+        pos: p => p + 1,
+        at_bol: false => true,
+        tokens: ts => List::push(ts, PyTok::Newline),
+    } where {
+        requires p < Str::len(s) && byte_or(s, p) == 10;
+    }
+
+    rule colon: Scanning -> Scanning {
+        src: s,
+        pos: p => p + 1,
+        at_bol: false,
+        tokens: ts => List::push(ts, PyTok::Colon),
+    } where {
+        requires p < Str::len(s) && byte_or(s, p) == 58;
+    }
+
+    rule word: Scanning -> Scanning {
+        src: s,
+        pos: p => end_i,
+        at_bol: false,
+        tokens: ts => List::push(ts, classify_word(Str::slice(s, p, end_i))),
+    } where {
+        requires p < Str::len(s) && is_ident_start(byte_or(s, p));
+        let end_i = scan_ident_end(s, p + 1);
+    }
+
+    rule eof_dedent: Scanning -> Scanning {
+        src: s,
+        pos: p,
+        indents: st => pop_top(st),
+        tokens: ts => List::push(ts, PyTok::Dedent),
+    } where {
+        requires p >= Str::len(s) && List::len(st) > 1;
+    }
+
+    rule eof_done: Scanning -> Eof {
+        src: s,
+        pos: p,
+        indents: st,
+    } where {
+        requires p >= Str::len(s) && List::len(st) <= 1;
+    }
+}
+
+grammar PyGrammar : PyIndentScanner <-> PyProg {
+    PyProg {
+        stmts:PyStmt+ <-> PyProg::Prog(stmts);
+    }
+    PyStmt {
+        PyTok::Pass PyTok::Newline <-> PyStmt::Pass;
+        PyTok::Def PyTok::Ident(name) PyTok::Colon PyTok::Newline PyTok::Indent body:PyStmt+ PyTok::Dedent <-> PyStmt::Def(name, body);
+    }
+}
+
+test py_nested_blocks {
+    let prog = "def outer:\n  def inner:\n    pass\n  pass\npass\n";
+    let bad_indent = "def broken:\npass\n";
+    let bad_char = "pass\n@@@\n";
+    (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad_indent), PyGrammar_parse_str(bad_char))
+}

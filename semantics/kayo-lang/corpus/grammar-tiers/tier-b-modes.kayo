@@ -1,0 +1,38 @@
+enum MT { Word(Str), Quoted(Str) }
+enum MDoc { Doc(List<MT>) }
+fn byte_at_or(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) { Option::Some(b) => U8::to_int(b), Option::None => 0 }
+}
+machine ModeScanner {
+    tapes { src: Str, pos: U64, buf: Str, tokens: List<MT> }
+    states { InCode, InString, terminal Eof }
+    rule code_ws: InCode -> InCode { src: s, pos: p => p + 1 } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 32;
+    }
+    rule open_str: InCode -> InString { src: s, pos: p => p + 1, buf: _ => "" } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 34;
+    }
+    rule code_ch: InCode -> InCode {
+        src: s, pos: p => p + 1, tokens: ts => List::push(ts, MT::Word(Str::slice(s, p, p + 1)))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) != 32 && byte_at_or(s, p) != 34;
+    }
+    rule close_str: InString -> InCode {
+        src: s, pos: p => p + 1, buf: b => "", tokens: ts => List::push(ts, MT::Quoted(b))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 34;
+    }
+    rule str_ch: InString -> InString {
+        src: s, pos: p => p + 1, buf: b => Str::concat(b, Str::slice(s, p, p + 1))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) != 34;
+    }
+    rule eof: InCode -> Eof { src: s, pos: p } where { requires p >= Str::len(s); }
+}
+grammar ModeG : ModeScanner <-> MDoc {
+    MDoc { xs:MT+ <-> MDoc::Doc(xs); }
+    MT { MT::Word(w) <-> MT::Word(w); MT::Quoted(q) <-> MT::Quoted(q); }
+}
+test multimode {
+    (ModeG_parse_str("a \"hi\" b"), ModeG_parse_str("a \"unterminated"))
+}

@@ -70,8 +70,8 @@ pub enum KParam {
 }
 
 pub enum KFnDecl {
-    Fn(List<KAttr>, Str, KParamList, KType, Option<KExpr>, KBlock),
-    PartialFn(List<KAttr>, Str, KParamList, KType, Option<KExpr>, KBlock),
+    Fn(List<KAttr>, Str, KOptTypeParams, KParamList, KType, Option<KExpr>, KBlock),
+    PartialFn(List<KAttr>, Str, KOptTypeParams, KParamList, KType, Option<KExpr>, KBlock),
 }
 
 pub enum KTapeDecl {

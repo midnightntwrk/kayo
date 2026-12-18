@@ -1,0 +1,1 @@
+import lib::{visible}; test t { SECRET }

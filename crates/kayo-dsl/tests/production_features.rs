@@ -7,7 +7,7 @@
 use kayo_dsl::lang::build_spec_component_bytes;
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, compare_core_all_tests, evaluate_core_leg_with_hooks,
-    evaluate_leg, lean_toolchain_available,
+    lean_toolchain_available,
 };
 use kayo_dsl::lang::project::load_project;
 use kayo_hooks::{ComponentVal, GuestPoolConfig, WasmComponentDispatcher};
@@ -20,111 +20,6 @@ fn active_legs() -> Vec<CompareLeg> {
         legs.push(CompareLeg::Lean);
     }
     legs
-}
-
-fn assert_all_legs_agree(name: &str, src: &str, expected: &str) {
-    for leg in active_legs() {
-        let out = evaluate_leg(leg, src);
-        assert_eq!(
-            out,
-            CanonicalOutcome::Finished {
-                value: expected.to_owned(),
-            },
-            "[{name}] leg `{leg:?}` disagreed"
-        );
-    }
-}
-
-#[test]
-fn u256_bytes_lists_maps_casts_and_multiarg_hooks_agree_across_all_legs() {
-    // 1. 256-bit U256 literals, wrapping arithmetic, shifts, and big-endian Bytes roundtrip
-    let u256_spec = r"
-        const KECCAK_EMPTY: U256 = 0xc5d2_4601_86f7_233c_927e_7db2_dcc7_03c0_e500_b653_ca82_273b_7bfa_d804_5d85_a470;
-        const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-
-        fn test_u256() -> (U256, U64) {
-            let wrapped = U256::wrapping_add(U256_MAX, 5);
-            let subbed = U256::wrapping_sub(0, 1);
-            let shifted = (U256::from_u64(1) << 255) >> 255;
-            let raw = Bytes::from_u256_be(KECCAK_EMPTY);
-            let rt = Bytes::to_u256_be(raw);
-            let ok = if rt == KECCAK_EMPTY && subbed == U256_MAX {
-                U256::wrapping_add(wrapped, shifted)
-            } else if shifted == 0 {
-                0
-            } else {
-                99
-            };
-            (ok, Bytes::len(raw))
-        }
-
-        test u256_and_bytes { test_u256() }
-    ";
-    assert_all_legs_agree("u256_and_bytes", u256_spec, "tuple(int(5), int(32))");
-
-    // 2. Bytes slicing, zeros, concat, get_or, and List get/set/take/drop/reverse + multi-head patterns
-    let coll_spec = r"
-        fn sum_three(xs: List<U64>) -> (U64, List<U64>, Bytes) {
-            match xs {
-                [a, b, c, rest @ ..] => {
-                    let s = a + b + c;
-                    let ys = List::reverse(List::set([s, rest @ ..], 0, s + 1));
-                    let buf = Bytes::from_u8(0xaa) ++ Bytes::zeros(2) ++ Bytes::from_u8(0xbb);
-                    let sl = Bytes::slice(buf, 1, 3);
-                    let tail_b = U8::to_u64(Bytes::get_or(sl, 2, 0));
-                    (s + tail_b, List::take(List::drop(ys, 0), 2), sl)
-                },
-                _ => (0, [], Bytes::empty()),
-            }
-        }
-
-        test lists_and_bytes { sum_three([10, 20, 30, 7]) }
-    ";
-    assert_all_legs_agree(
-        "lists_and_bytes",
-        coll_spec,
-        "tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187])))",
-    );
-
-    // 3. Map::get_or, Map::remove, field shorthand, and multi-arg effect
-    let hook_spec = r"
-        struct Pair { x: U32, y: U32 }
-
-        effect Math {
-            fn fma(a: U32, b: U32, c: U32) -> U32;
-        }
-
-        machine Calc [Math] {
-            tapes {
-                mem: Map<U32, U32>,
-                done: Bool,
-                res: Pair,
-            }
-            rule run {
-                mem: m => Map::remove(m, 1),
-                done: false => true,
-                res: _ => new Pair { x, y },
-            } where {
-                let x = Map::get_or(m, 1, 0);
-                let z = Map::get_or(m, 99, 4);
-                let y = Math::fma(x, 3, z);
-            }
-        }
-
-        test multi_arg_hook with { Math::fma(2, 3, 4) => 10 } {
-            let tr = Calc::run({
-                mem: Map::insert(Map::empty(), 1, 2),
-                done: false,
-                res: new Pair { x: 0, y: 0 },
-            });
-            (tr.last.tapes.res, Map::get_or(tr.last.tapes.mem, 1, 77))
-        }
-    ";
-    assert_all_legs_agree(
-        "multi_arg_hook",
-        hook_spec,
-        "tuple(struct(Pair{x: int(2), y: int(10)}), int(77))",
-    );
 }
 
 #[test]
@@ -405,4 +300,3 @@ fn external_mir_spec_verifies_across_all_legs() {
         )),
     );
 }
-

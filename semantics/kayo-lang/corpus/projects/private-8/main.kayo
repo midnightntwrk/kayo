@@ -1,0 +1,1 @@
+import lib::{visible}; fn f() -> Int { hidden() }

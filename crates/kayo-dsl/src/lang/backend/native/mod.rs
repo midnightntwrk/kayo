@@ -782,6 +782,8 @@ pub type KayoExtHookFn = fn(&str, &str, &[String]) -> Option<String>;
 pub struct KayoExtHookSlot(pub Option<KayoExtHookFn>);
 impl PartialEq for KayoExtHookSlot { fn eq(&self, _: &Self) -> bool { true } }
 impl Eq for KayoExtHookSlot {}
+impl Ord for KayoExtHookSlot { fn cmp(&self, _: &Self) -> core::cmp::Ordering { core::cmp::Ordering::Equal } }
+impl PartialOrd for KayoExtHookSlot { fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(other)) } }
 
 pub trait KayoHookWire: Sized {
     fn to_wire(&self) -> String;
@@ -1018,7 +1020,7 @@ fn emit_hook(out: &mut String, h: &HookDecl, core: &CoreProgram) {
     out.push_str("}\n");
 
     // Concrete hook lookup table for `with { Hook::op(args...) => res }` execution!
-    out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq)]\n");
+    out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {}HookTable {{", h.name);
     out.push_str("    pub __ext_dispatch: KayoExtHookSlot,\n");
     for f in &h.fns {
@@ -1285,7 +1287,7 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
 }
 
 fn emit_global_hooks_struct(out: &mut String, hooks: &[HookDecl]) {
-    out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq)]\n");
+    out.push_str("#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]\n");
     out.push_str("pub struct __KayoHooks {\n");
     for h in hooks {
         let _ = writeln!(

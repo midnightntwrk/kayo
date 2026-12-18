@@ -54,7 +54,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     files.sort();
-    let lang = corpus_dir.parent().unwrap();
+    let lang = corpus_dir.parent().expect("language directory");
     let declared = kayo_dsl::lang::flow::source_corpus_files(lang).expect("source corpus");
     assert_eq!(
         files,

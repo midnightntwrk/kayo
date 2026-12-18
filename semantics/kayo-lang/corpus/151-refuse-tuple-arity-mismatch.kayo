@@ -1,0 +1,1 @@
+fn f(t: (Int, Int, Int)) -> Int { match t { (a, b) => a } }

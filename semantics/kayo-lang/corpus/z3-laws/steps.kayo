@@ -1,0 +1,70 @@
+// 17: 1-step machine `law` over `M::steps` verifying both a safety invariant and termination.
+machine TokenBank {
+    tapes {
+        alice: U64,
+        bob: U64,
+        gas: U64,
+    }
+
+    rule transfer_one {
+        alice: a => a - 1,
+        bob: b => b + 1,
+        gas: g => g - 2,
+    } where {
+        requires a > 0;
+        requires g >= 2;
+    }
+}
+
+// One uniform `law` over `TokenBank::steps` checks supply conservation AND strict gas decrease:
+law conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        (s1.tapes.alice + s1.tapes.bob == s2.tapes.alice + s2.tapes.bob)
+        && (s2.tapes.gas < s1.tapes.gas);
+
+
+fn total17(a: Int, b: Int) -> Int { a + b }
+law wide_conservation_and_progress:
+    forall [s1, s2] in TokenBank::steps.
+        total17(U64::to_int(s1.tapes.alice), U64::to_int(s1.tapes.bob)) == total17(U64::to_int(s2.tapes.alice), U64::to_int(s2.tapes.bob))
+        && s2.tapes.gas < s1.tapes.gas;
+
+// 47: Machine with Z3-provably disjoint rule guards + inductive `M::steps` supply conservation law.
+machine DisjointStepper {
+    tapes {
+        x: U64,
+        y: U64,
+        fuel: U64,
+    }
+
+    rule transfer_left {
+        x: a => a - 1,
+        y: b => b + 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        requires a > b;
+    }
+
+    rule transfer_right {
+        x: a => a + 1,
+        y: b => b - 1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        requires a < b;
+    }
+}
+
+law sum_conserved:
+    forall [s1, s2] in DisjointStepper::steps.
+        s1.tapes.x + s1.tapes.y == s2.tapes.x + s2.tapes.y && s2.tapes.fuel < s1.tapes.fuel;
+
+
+fn total47(x: Int, y: Int) -> Int { x + y }
+law wide_sum_conserved:
+    forall [s1, s2] in DisjointStepper::steps.
+        total47(U64::to_int(s1.tapes.x), U64::to_int(s1.tapes.y)) == total47(U64::to_int(s2.tapes.x), U64::to_int(s2.tapes.y))
+        && s2.tapes.fuel < s1.tapes.fuel;
+
+test witness { (total17(1, 2), total47(3, 4)) }

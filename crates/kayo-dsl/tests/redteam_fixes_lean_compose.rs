@@ -64,24 +64,6 @@ fn linear_tapes() {
 }
 
 #[test]
-fn affine_tapes() {
-    let spec = |body: &str| {
-        format!(
-            "affine struct Pass {{ id: Int, }}
-        machine Passes {{ tapes {{ a: Pass, b: Pass, }} {body} }}"
-        )
-    };
-    for body in [
-        "rule change(p: Pass) { a: _ => p, b: _ => p, }",
-        "rule change(p: Pass) { a: a => a, b: b => b, }",
-    ] {
-        assert!(elaborate_spec(&spec(body)).is_err(), "{body}");
-    }
-    elaborate_spec(&spec("rule change(p: Pass) { a: a => p, b: b => b, } where { discard(a); }"))
-        .expect("replace");
-}
-
-#[test]
 fn checked_predicates() {
     let core =
         elaborate_spec("machine Byte { tapes { x: U8, } rule stay { x: v => v, } }").expect("byte");
@@ -155,61 +137,6 @@ fn check_meta(core: &kayo_dsl::lang::core_ir::CoreProgram, meta: &str, examples:
 }
 
 #[test]
-fn signed_bits_and_shifts() {
-    check(
-        "fn bits(x: I64, u: U8) -> (I64, U8) { (x & 1, u << 8) } test bitops { bits(-1, 1) }",
-        "tuple(int(1), int(0))",
-        ARITH,
-    );
-}
-
-#[test]
-fn wrapping_int_operands() {
-    check(
-        "fn wrap(a: Int, b: Int) -> U64 { U64::wrapping_add(Int::to_u64(a), Int::to_u64(b)) }
-         test t { (wrap(18446744073709551615, 1), wrap(-2, 1)) }",
-        "tuple(int(0), int(18446744073709551615))",
-        ARITH,
-    );
-}
-
-#[test]
-fn checked_i64() {
-    check(
-        "test limits { (I64::checked_add(9223372036854775807, 1), I64::saturating_add(9223372036854775807, 1)) }",
-        "tuple(none, int(9223372036854775807))",
-        ARITH,
-    );
-}
-
-#[test]
-fn resource_joins() {
-    let spec = |body: &str| {
-        format!(
-            "linear struct Ticket {{ id: Int, }}
-        machine Store {{ tapes {{ a: Ticket, b: Ticket, }} {body} }}"
-        )
-    };
-    for body in [
-        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { new Ticket { id: 1 } }; }",
-        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = match (flag) { true => t, false => new Ticket { id: 1 } }; }",
-        "rule change(flag: Bool) { a: a => a, b: b => b, } where { let a = b; }",
-    ] {
-        let err = elaborate_spec(&spec(body)).expect_err(body);
-        assert!(
-            err.refusal_code().is_some_and(|s| s.starts_with("linear-")),
-            "{body}: {err}"
-        );
-    }
-    for body in [
-        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { t }; }",
-        "rule change(flag: Bool) { a: a => a2, b: b => b2, } where { let (a2, b2) = match (flag) { true => (b, a), false => (a, b) }; }",
-    ] {
-        elaborate_spec(&spec(body)).unwrap_or_else(|err| panic!("{body}: {err}"));
-    }
-}
-
-#[test]
 fn sub_and_mul_i64() {
     check(
         "test limits {
@@ -232,33 +159,6 @@ fn unknown_width_operation_is_refused() {
             "{leg:?}: {result:?}"
         );
     }
-}
-
-#[test]
-fn round2_at_alias() {
-    for kind in ["linear", "affine"] {
-        let src = format!(
-            "{kind} struct Ticket {{ id: Int }}
-            machine Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
-            rule change() {{ a: cur_a => whole, b: cur_b => t }} where {{ emit cur_b; let whole @ t = cur_a; }} }}"
-        );
-        let err = elaborate_spec(&src).expect_err(kind);
-        assert_eq!(err.refusal_code(), Some("linear-at-alias"), "{err}");
-    }
-}
-
-#[test]
-fn round2_tuple_receiver() {
-    check(
-        "machine Events emits Int {
-        tapes { x: U64 }
-        rule send(flag: Bool) { x: v => v + 1 }
-    }
-    test t { let (a, k) = (Events::init({x: 0}), 1);
-        let b = a.send(false); (b.last.event, b.last.tapes.x) }",
-        "tuple(none, int(1))",
-        FOUR,
-    );
 }
 
 #[test]
@@ -326,32 +226,6 @@ fn round3_nested_resource_aliases() {
 }
 
 #[test]
-fn round3_aggregate_receivers() {
-    for prefix in [
-        "let pair = (init, 1); let (a, k) = pair;",
-        "let pair = (init, 1); let a = pair.0;",
-        "let rec = new R { trace: init }; let R { trace: a } = rec;",
-        "let rec = new R { trace: init }; let { trace: a } = rec;",
-        "let pair = (new R { trace: init }, 1); let ({trace: a}, _) = pair;",
-        "let pair = if true { (init, 1) } else { (init, 2) }; let (a, _) = pair;",
-        "let rec = match (init, 1) { (tr, _) => new R { trace: tr } }; let a = rec.trace;",
-        "let a = { let pair = (init, 1); pair.0 };",
-    ] {
-        let prefix = prefix.replace("init", "Events::init({x: 0})");
-        check(
-            &format!(
-                "machine Events emits Int {{ tapes {{ x: U64 }}
-            rule send(flag: Bool) {{ x: v => v + 1 }} }}
-            struct R {{ trace: Trace<Events> }}
-            test t {{ {prefix} let b = a.send(false); (b.last.event, b.last.tapes.x) }}"
-            ),
-            "tuple(none, int(1))",
-            EXEC,
-        );
-    }
-}
-
-#[test]
 fn round3_directional_arithmetic() {
     for (width, expr, y, code) in [
         ("I64", "x - y", "-1", "int-overflow"),
@@ -400,40 +274,5 @@ fn round3_directional_arithmetic() {
             }
             assert_eq!(evaluate_leg(leg, &src), expected, "{leg:?} {src}");
         }
-    }
-}
-
-#[test]
-fn round4_trace_sources() {
-    for prefix in [
-        "let [a] = [init];",
-        "let [a, ..] = List::concat([], [init]);",
-        "let xs = [init]; let a = xs.first;",
-        "let a = [init].last;",
-        "let Option::Some(a) = List::get([init], 0);",
-        "let Option::Some(a) = List::first([init]);",
-        "let Option::Some(a) = List::last([init]);",
-        "let a = List::get_or([init], 0, init);",
-        "let E::A(a) = E::A(init);",
-        "let a = match E::A(init) { E::A(t) => t, E::B { trace } => trace };",
-        "let a = match (if true { E::B { trace: init } } else { E::A(init) }) { E::A(t) | E::B { trace: t } => t };",
-        "let Option::Some(a) = if true { Option::Some(init) } else { Option::None };",
-        "let Result::Err(a) = if false { Result::Ok(1) } else { Result::Err(init) };",
-        "let r = make(); let a = r.trace;",
-        "let {trace: a} = make();",
-        "let [E::A(a)] = many();",
-        "let a = match many() { [E::A(t)] => t, _ => init };",
-    ] {
-        let prefix = prefix.replace("init", "Events::init({x: 0})");
-        let src = format!(
-            "machine Events emits Int {{ tapes {{ x: U64 }}
-            rule send(flag: Bool) {{ x: v => v + 1 }} }}
-            struct R {{ trace: Trace<Events> }}
-            enum E {{ A(Trace<Events>), B {{trace: Trace<Events>}} }}
-            query make() -> R {{ new R {{ trace: Events::init({{x: 0}}) }} }}
-            query many() -> List<E> {{ [E::A(make().trace)] }}
-            test t {{ {prefix} let b = a.send(false); (b.last.event, b.last.tapes.x) }}"
-        );
-        check(&src, "tuple(none, int(1))", EXEC);
     }
 }

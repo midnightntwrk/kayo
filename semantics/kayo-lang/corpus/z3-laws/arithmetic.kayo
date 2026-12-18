@@ -1,0 +1,15 @@
+fn my_abs(x: Int) -> Int {
+    if x < 0 { 0 - x } else { x }
+}
+
+fn my_max(a: Int, b: Int) -> Int {
+    if a >= b { a } else { b }
+}
+
+law abs_nonneg: forall x: Int. my_abs(x) >= 0;
+law abs_in_range: forall x: Int. x >= -170141183460469231731687303715884105727 ==> my_abs(x) >= 0;
+law max_ge_lhs: forall a: Int, b: Int. my_max(a, b) >= a;
+law u8_wrap_comm: forall a: U8, b: U8. U8::wrapping_add(a, b) == U8::wrapping_add(b, a);
+law false_claim: forall x: Int. x + 1 == x + 2;
+
+test witness { (my_abs(-2), my_max(3, 4), false_claim(1)) }

@@ -85,43 +85,6 @@ fn false_identity_cannot_rewrite_calls() {
     }
 }
 
-#[test]
-fn duplicate_record_pattern() {
-    both_check(
-        "struct S { b: Bool } fn f(s: S) -> Int { match s { S { b: _, b: true } => 1 } }",
-        Some("duplicate-pattern-field"),
-    );
-}
-
-#[test]
-fn duplicate_variant_pattern() {
-    both_check(
-        "enum E { A { b: Bool } } fn f(e: E) -> Int { match e { E::A { b, b: true } => 1 } }",
-        Some("duplicate-pattern-field"),
-    );
-}
-
-#[test]
-fn nested_or_binders() {
-    both_check(
-        "test t { match (true, false) { (x | _, x) => 1 } }",
-        Some("or-pat-binder-mismatch"),
-    );
-}
-
-#[test]
-fn mixed_record_heads() {
-    both_check(
-        "struct S { b: Bool } fn f(s: S) -> Int { match s { S { b: true } => 1, { b: false } => 2 } }",
-        None,
-    );
-}
-
-#[test]
-fn duplicate_enum_variant() {
-    both_check("enum E { A, A(Bool) }", Some("duplicate-enum-variant"));
-}
-
 fn refuted(src: &str) {
     if z3_available() {
         let report = prove_core_laws_with_z3(&elaborate_spec(src).expect("elaborate fixture"))
@@ -184,56 +147,6 @@ fn addition_is_total_beyond_host_range() {
     }
 }
 
-fn wide_call(kind: &str) {
-    let params = (0..12)
-        .map(|i| format!("x{i}: Int"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let src = format!(
-        "fn inc(x: U8) -> U8 {{ x + 1 }} {kind} wide({params}) -> Int {{ 42 }} test t {{ wide(1,2,3,4,5,6,7,8,9,10,11,U8::to_int(inc(255))) }}"
-    );
-    both_run(
-        &src,
-        &CanonicalOutcome::Refused {
-            phase: RefusalPhase::Runtime,
-            code: "int-overflow".into(),
-        },
-    );
-}
-
-#[test]
-fn wide_fn() {
-    wide_call("fn");
-}
-#[test]
-fn wide_query() {
-    wide_call("query");
-}
-
-#[test]
-fn wide_machine_call() {
-    let params = (0..12)
-        .map(|i| format!("x{i}: Int"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let src = format!(
-        "fn inc(x: U8) -> U8 {{ x + 1 }} machine M {{ tapes {{ x: U8 }} rule wide({params}) {{ x: _ => 42, }} }} test t {{ M::init({{ x: 1 }}).wide(1,2,3,4,5,6,7,8,9,10,11,U8::to_int(inc(255))).last.tapes.x }}"
-    );
-    both_run(
-        &src,
-        &CanonicalOutcome::Refused {
-            phase: RefusalPhase::Runtime,
-            code: "int-overflow".into(),
-        },
-    );
-}
-
-#[test]
-fn round2_duplicate_diff() {
-    let src = "machine M { tapes { x: U8 } rule r { x: _ => 1, x: _ => 2, } }";
-    both_check(src, Some("duplicate-tape-diff"));
-}
-
 #[test]
 fn invalid_sealed_diff() {
     let mut core = elaborate_spec("machine M { tapes { x: U8 } rule r { x: _ => 1, } }")
@@ -263,39 +176,6 @@ fn check_modules(lib: &str, main: &str, expected: Option<&str>) {
         .collect();
     let kayo = self_check("check_kayo_modules", Val::List(modules));
     assert_eq!((rust, kayo.as_deref()), (expected, expected), "{main}");
-}
-
-#[test]
-fn private_references() {
-    let lib = "pub fn visible() -> Int { hidden() } fn hidden() -> Int { 2 } const SECRET: Int = 3; struct S { b: Bool } enum E { A }";
-    check_modules(lib, "import lib::{visible}; test t { visible() }", None);
-    for body in ["hidden()", "SECRET", "new S { b: true }", "E::A"] {
-        check_modules(
-            lib,
-            &format!("import lib::{{visible}}; test t {{ {body} }}"),
-            Some("private-import"),
-        );
-    }
-    check_modules(
-        lib,
-        "import lib::{visible}; fn f(s: S) -> Int { 1 }",
-        Some("private-import"),
-    );
-    check_modules(
-        lib,
-        "import lib::{visible}; fn f(SECRET: Int) -> Int { SECRET }",
-        None,
-    );
-    check_modules(
-        lib,
-        "import lib::{visible}; fn f() -> Int { hidden() }",
-        Some("private-import"),
-    );
-    check_modules(
-        "fn visible() -> Int { hidden() } fn hidden() -> Int { 2 }",
-        "import lib::{visible}; test t { hidden() }",
-        None,
-    );
 }
 
 #[test]
@@ -385,43 +265,6 @@ fn round2_step_law_scopes() {
 }
 
 #[test]
-fn round2_constructor_shapes() {
-    for (variant, pat, code) in [
-        ("A(Bool)", "E::A", "ctor-arity-mismatch"),
-        ("A(Bool)", "E::A(x, y)", "ctor-arity-mismatch"),
-        ("A(Bool)", "E::A { x }", "invalid-ctor-pattern"),
-        ("A { x: Bool }", "E::A(x)", "invalid-ctor-pattern"),
-        ("A { x: Bool }", "E::A { nope: _ }", "unknown-struct-field"),
-    ] {
-        both_check(
-            &format!("enum E {{ {variant} }} fn f(e: E) -> Int {{ match e {{ {pat} => 1 }} }}"),
-            Some(code),
-        );
-    }
-    both_check(
-        "enum E { A(Bool) } test t { match E::A(true) { E::A => 1 } }",
-        Some("ctor-arity-mismatch"),
-    );
-}
-
-#[test]
-fn round2_record_shapes() {
-    for (pat, code) in [
-        ("S { nope: _ }", "unknown-struct-field"),
-        ("{ nope: _ }", "unknown-struct-field"),
-        ("Unknown { x }", "unknown-struct-pattern"),
-        ("Other { x }", "unknown-struct-pattern"),
-    ] {
-        both_check(
-            &format!(
-                "struct S {{ x: Bool }} struct Other {{ x: Bool }} fn f(s: S) -> Int {{ match s {{ {pat} => 1 }} }}"
-            ),
-            Some(code),
-        );
-    }
-}
-
-#[test]
 fn round2_private_machines() {
     check_modules(
         "pub fn visible() -> Int { 1 } machine Hidden { tapes { x: Int } rule r { x: _ => 1 } }",
@@ -469,89 +312,6 @@ fn round3_mutable_tape_precedes_constant() {
         );
         let rep = prove_core_laws_with_z3(&elaborate_spec(&src).expect("machine")).expect("prove");
         assert_eq!(rep.laws[0].status, LawProofStatus::Refuted, "{src}");
-    }
-}
-
-#[test]
-fn round3_recursive_pattern_shapes() {
-    both_check(
-        "fn f(t: (Int, (Int, Int))) -> Int { match t { (a, (b, c)) => a } }",
-        None,
-    );
-    both_check(
-        "fn f(t: (Int, Int, Int)) -> Int { match t { (a, b) => a } }",
-        Some("tuple-arity-mismatch"),
-    );
-    for (expr, pat, code) in [
-        (
-            "if true { Option::None } else { Option::Some(make()) }",
-            "Option::Some(R { x })",
-            "unknown-struct-pattern",
-        ),
-        ("1", "Option::Some(x)", "invalid-ctor-pattern"),
-        ("1", "[x]", "invalid-ctor-pattern"),
-        ("(1, 2)", "(a, b, c)", "tuple-arity-mismatch"),
-        ("(1, 2, 3)", "(a, b)", "tuple-arity-mismatch"),
-        ("(1, (2, 3))", "(a, b, c)", "tuple-arity-mismatch"),
-        ("(1, 2, 3)", "(a, (b, c))", "tuple-arity-mismatch"),
-        ("1", "(a, b)", "tuple-arity-mismatch"),
-        (
-            "(new S { x: true }, 1)",
-            "(R { x }, _)",
-            "unknown-struct-pattern",
-        ),
-        (
-            "(new S { x: true }, 1)",
-            "({ nope: _ }, _)",
-            "unknown-struct-field",
-        ),
-        (
-            "Option::Some(new S { x: true })",
-            "Option::Some(R { x })",
-            "unknown-struct-pattern",
-        ),
-        (
-            "Result::Ok(make())",
-            "Result::Ok(R { x })",
-            "unknown-struct-pattern",
-        ),
-        (
-            "Result::Err(make())",
-            "Result::Err(R { x })",
-            "unknown-struct-pattern",
-        ),
-        ("E::A(make())", "E::A(R { x })", "unknown-struct-pattern"),
-        (
-            "new B { child: make() }",
-            "B { child: R { x } }",
-            "unknown-struct-pattern",
-        ),
-        ("[make()]", "[R { x }, ..]", "unknown-struct-pattern"),
-        ("(make(), 1).0", "R { x }", "unknown-struct-pattern"),
-        (
-            "{ let (s, _) = (make(), 1); s }",
-            "R { x }",
-            "unknown-struct-pattern",
-        ),
-        (
-            "if true { make() } else { make() }",
-            "R { x }",
-            "unknown-struct-pattern",
-        ),
-        (
-            "match E::A(make()) { E::A(s) => s }",
-            "R { x }",
-            "unknown-struct-pattern",
-        ),
-        (
-            "(new B { child: make() }).child",
-            "R { x }",
-            "unknown-struct-pattern",
-        ),
-    ] {
-        both_check(&format!("struct S {{ x: Bool }} struct R {{ x: Bool }} struct B {{ child: S }} enum E {{ A(S) }}
-            fn make() -> S {{ new S {{ x: true }} }}
-            test t {{ match ({expr}) {{ {pat} => 1, _ => 0 }} }}"), Some(code));
     }
 }
 
@@ -707,63 +467,6 @@ fn round4_resource_bindings() {
             None,
         );
     }
-}
-
-#[test]
-fn round4_scrutinee_types() {
-    both_check(
-        "test t { match 1 { true => 1, false => 0 } }",
-        Some("invalid-ctor-pattern"),
-    );
-    for (expr, pat) in [
-        ("true", "1"),
-        ("1", r#""s""#),
-        (r#""s""#, "false"),
-        ("(1,2)", "true"),
-        ("U8::wrapping_add(1, 2)", "true"),
-        ("[1]", "false"),
-        ("Option::Some(1)", "true"),
-        ("Result::Err(1)", "true"),
-        ("1 == 1", "0"),
-        ("Option::None", "Result::Ok(_)"),
-        ("List::get([true], 0)", "Option::Some(1)"),
-    ] {
-        both_check(
-            &format!("test t {{ match ({expr}) {{ {pat} => 1, _ => 0 }} }}"),
-            Some("invalid-ctor-pattern"),
-        );
-    }
-    for (expr, pat) in [
-        ("List::get([(1, 2)], 0)", "Option::Some((a, b, c))"),
-        ("List::get_or([(1, 2)], 0, (3,4))", "(a, b, c)"),
-        ("List::concat([(1, 2)], [])", "[(a, b, c)]"),
-        ("List::concat([], [(1, 2)])", "[(a, b, c)]"),
-        ("List::map([1], |n| (n,n))", "[(a, b, c)]"),
-        (
-            "Map::get(Map::insert(Map::empty(), 1, (1, 2)), 1)",
-            "Option::Some((a, b, c))",
-        ),
-    ] {
-        both_check(
-            &format!("test t {{ match ({expr}) {{ {pat} => 1, _ => 0 }} }}"),
-            Some("tuple-arity-mismatch"),
-        );
-    }
-    let decls = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) }";
-    for (expr, pat) in [
-        ("List::get([new S {x: 1}], 0)", "Option::Some(R { x })"),
-        ("G::A(new S {x: 1})", "G::A(R { x })"),
-        ("G::A([new S {x: 1}])", "G::A([R { x }])"),
-    ] {
-        both_check(
-            &format!("{decls} test t {{ match ({expr}) {{ {pat} => 1, _ => 0 }} }}"),
-            Some("unknown-struct-pattern"),
-        );
-    }
-    both_check(
-        &format!("{decls} fn f(g: G<S>) -> Int {{ match g {{ G::A(R {{ x }}) => x }} }}"),
-        Some("unknown-struct-pattern"),
-    );
 }
 
 #[test]
@@ -1024,144 +727,6 @@ fn round5_callbacks() {
 }
 
 #[test]
-fn round5_declarations() {
-    for kind in ["linear", "affine"] {
-        for body in [
-            "query dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }",
-            "fn dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }",
-            "const bad: (Ticket, Ticket) = { let t = new Ticket {id:1}; (t,t) };",
-            "test w { let t = new Ticket {id:1}; (t,t) }",
-            "law bad: forall t: Ticket. t == t;",
-            "machine M { tapes {x:Int} rule dup(t:Ticket) -> (Ticket,Ticket) {x:_ => 1} where {(t,t)} }",
-        ] {
-            both_check(
-                &format!("{kind} struct Ticket {{id: Int}} {body}"),
-                Some("linear-already-consumed"),
-            );
-        }
-    }
-}
-
-#[test]
-fn round5_patterns() {
-    for subject in [
-        "List::unresolved([1])",
-        "List::get_or([],0,List::unresolved([1]))",
-    ] {
-        both_check(
-            &format!("test t {{ match ({subject}) {{true=>1,false=>0}} }}"),
-            Some("non-exhaustive-match"),
-        );
-    }
-    both_check(
-        "test t { match List::get([],0) { Option::Some(true)=>1,Option::Some(false)=>2,Option::None=>0 } }",
-        Some("non-exhaustive-match"),
-    );
-    both_check(
-        "test t { match List::get([],0) { Option::Some(_)=>1,Option::None=>0 } }",
-        None,
-    );
-    both_check(
-        "test t { match List::fold([1],Option::None,|acc,t|Option::Some((t,t))) { Option::Some((a,b,c))=>1,Option::None=>0 } }",
-        Some("tuple-arity-mismatch"),
-    );
-    both_check(
-        "test t { match List::fold([1],Option::None,|acc,t|Option::Some(t)) { Option::Some(true)=>1,Option::Some(false)=>2,Option::None=>0 } }",
-        Some("invalid-ctor-pattern"),
-    );
-    for (expr, pat, code) in [
-        (
-            "List::fold([1], Option::None, |acc,t| Option::Some((t,t)))",
-            "Option::Some((a,b,c))",
-            "tuple-arity-mismatch",
-        ),
-        (
-            "List::get(List::fold([1], [], |acc,t| List::push(acc,(t,t))),0)",
-            "Option::Some((a,b,c))",
-            "tuple-arity-mismatch",
-        ),
-        (
-            "List::fold([1], Option::None, |acc,t| Option::Some(t))",
-            "Option::Some(true)",
-            "invalid-ctor-pattern",
-        ),
-        (
-            "List::fold([new S {x:1}], Option::None, |acc,t| Option::Some(t))",
-            "Option::Some(R {x})",
-            "unknown-struct-pattern",
-        ),
-        (
-            "List::get([true,1],0)",
-            "Option::Some(true)",
-            "invalid-ctor-pattern",
-        ),
-        (
-            "List::get([1,true,false],0)",
-            "Option::Some(false)",
-            "invalid-ctor-pattern",
-        ),
-        (
-            "Option::and_then(Option::Some(1),|x| Option::Some((x,x)))",
-            "Option::Some((a,b,c))",
-            "tuple-arity-mismatch",
-        ),
-        (
-            "Result::map(Result::Ok(1),|x| (x,x))",
-            "Result::Ok((a,b,c))",
-            "tuple-arity-mismatch",
-        ),
-        (
-            "List::flat_map([1], |x| [(x,x)])",
-            "[(a,b,c)]",
-            "tuple-arity-mismatch",
-        ),
-        (
-            "List::filter_map([1], |x| Option::Some((x,x)))",
-            "[(a,b,c)]",
-            "tuple-arity-mismatch",
-        ),
-    ] {
-        both_check(
-            &format!(
-                "struct S {{x:Int}} struct R {{x:Int}} test t {{ match ({expr}) {{ {pat} => 1, _ => 0 }} }}"
-            ),
-            Some(code),
-        );
-    }
-    for e in [
-        "if false { true } else { 1 }",
-        "match true { true => 1, false => false }",
-        "List::get_or([true,1],1,false)",
-    ] {
-        both_check(
-            &format!("test t {{ match ({e}) {{ true => 1, false => 0 }} }}"),
-            Some("invalid-ctor-pattern"),
-        );
-        both_check(&format!("test t {{ match ({e}) {{ _ => 0 }} }}"), None);
-    }
-}
-
-#[test]
-fn round5_trace_and_numeric_folds() {
-    for prefix in [
-        "let Option::Some(a)=List::fold([init],Option::None,|acc,t|Option::Some(t));",
-        "let [a]=List::fold([init],[],|acc,t|List::concat(acc,[t]));",
-        "let [a]=List::map([init],|t|t);",
-        "let [a]=List::filter_map([init],|t|Option::Some(t));",
-    ] {
-        let prefix = prefix.replace("init", "Events::init({x:0})");
-        round5_run(
-            &format!(
-                "machine Events emits Int {{ tapes {{ x: U64 }}
-            rule send(flag: Bool) {{ x: v => v + 1 }} }}
-            test t {{ {prefix} let b = a.send(false); (b.last.event,b.last.tapes.x) }}"
-            ),
-            "tuple(none, int(1))",
-        );
-    }
-}
-
-#[test]
 fn round5_private_namespaces() {
     for (name, decl, call) in [
         ("make", "query make() -> Int {11}", "make()"),
@@ -1258,20 +823,6 @@ fn all_evaluators(src: &str, expected: Result<&str, &str>) {
 }
 
 #[test]
-fn lexical_let_all_evaluators() {
-    all_evaluators("test t { let x = 2; let x = 1; x }", Ok("int(1)"));
-    all_evaluators("test t { let x = 2; let (x, x) = (1, 1); x }", Ok("int(1)"));
-    all_evaluators(
-        "test t { let (x, x) = (1, 2); x }",
-        Err("let-pattern-mismatch"),
-    );
-    all_evaluators(
-        "test t { let Option::Some(x) = Option::None; 1 }",
-        Err("let-pattern-mismatch"),
-    );
-}
-
-#[test]
 fn payload_width_all_evaluators() {
     let machine = "machine M {
         tapes { x: Int }
@@ -1341,24 +892,6 @@ fn typed_table_tracks_callback_width_and_shadowed_tuple() {
 }
 
 #[test]
-fn concrete_branch_types() {
-    for src in [
-        "fn f() -> Int { if true { 1 } else { false } }",
-        "fn f() -> Bool { match true { true => true, false => 1 } }",
-        "fn f() -> List<Int> { [1, false] }",
-        "test t { let n: Bool = 1; n }",
-    ] {
-        both_check(src, Some("type-mismatch"));
-    }
-    assert_eq!(
-        refusal(elaborate_spec(
-            "test t { match (if 1 { true } else { false }) { _ => 0 } }"
-        )),
-        Some("type-mismatch")
-    );
-}
-
-#[test]
 fn visibility_of_groups_and_effects() {
     for (decl, use_site) in [
         ("tapes Private { x: Int }", "tapes Nested { ..Private }"),
@@ -1379,20 +912,6 @@ fn visibility_of_groups_and_effects() {
             );
         }
     }
-}
-
-#[test]
-fn rule_binding_precedence_across_evaluators() {
-    all_evaluators(
-        "const x: Int = 7; machine M { tapes { x: Int } rule keep() { x: _ => x } }
-         test t { M::init({x: 3}).keep().last.tapes.x }",
-        Ok("int(3)"),
-    );
-    all_evaluators(
-        "machine M { tapes { x: Int } rule write(v: Int) { x: v => v } }
-         test t { M::init({x: 3}).write(7).last.tapes.x }",
-        Ok("int(7)"),
-    );
 }
 
 #[test]
@@ -1487,41 +1006,6 @@ fn audit_r2_wide_negative() {
     );
 }
 
-#[test]
-fn audit_r2_numeric_keys() {
-    both_check(
-        "test t { let ten: U8 = 10; let big: Int = 266;
-         let m = Map::insert(Map::empty(), ten, 1);
-         (Map::contains(m, big), Map::get_or(Map::remove(m, big), ten, 0)) }",
-        Some("type-mismatch"),
-    );
-    both_check(
-        "test t { let ten: U8 = 10; let big: Int = 266;
-         let m = Map::insert(Map::empty(), ten, 1);
-         Map::entries(Map::insert(m, big, 2)) }",
-        Some("type-mismatch"),
-    );
-    both_check(
-        "test t {
-        let ten: U8 = 10; let two: Int = 2; let wide: U256 = 2;
-        let m = Map::insert(Map::empty(), ten, 1);
-        let n = Map::insert(m, two, 2);
-        let a = Map::insert(Map::empty(), wide, 3);
-        let b = Map::insert(a, two, 4);
-        (Map::entries(n), Map::entries(b))
-    }",
-        Some("type-mismatch"),
-    );
-}
-
-#[test]
-fn audit_r2_source_width() {
-    both_check(
-        "test t { (U8::to_int(258), I64::to_int(18446744073709551615)) }",
-        Some("type-mismatch"),
-    );
-}
-
 const GENERIC_U8: &str = "
     fn ident<T>(v: T) -> T { v }
     machine M {
@@ -1578,18 +1062,6 @@ fn audit_r3_comparison_bounds() {
     }
 }
 
-const LARGE_PATTERN: &str = "test t {
-    match 170141183460469231731687303715884105728 {
-        170141183460469231731687303715884105728 => true,
-        _ => false
-    }
-}";
-
-#[test]
-fn audit_r3_decimal_pattern() {
-    all_evaluators(LARGE_PATTERN, Ok("bool(true)"));
-}
-
 fn numeric_maps(width: &str) -> String {
     format!(
         "test t {{ let x: {width} = 2;
@@ -1638,31 +1110,6 @@ fn audit_r3_lean_rechecks_world2_order() {
         LeanBackend.emit(&core).expect_err("cycle").refusal_code(),
         Some("world2-cycle")
     );
-}
-
-#[test]
-fn audit_r3_conversion_sources() {
-    for (namespace, source, operations) in [
-        ("U8", "U8", "to_u32 to_u64 to_int to_u256"),
-        ("U16", "U16", "to_u64 to_int"),
-        ("U32", "U32", "to_u64 to_u8 to_int"),
-        ("U64", "U64", "to_u32 to_u8 to_i64 to_int to_u256"),
-        ("I64", "I64", "to_u64 to_int"),
-        ("U256", "U256", "to_u64 to_u8 to_int"),
-        ("Int", "Int", "to_u64 to_u256"),
-        ("U256", "Int", "from_int"),
-        ("U256", "U64", "from_u64"),
-    ] {
-        let other = if source == "U256" { "U8" } else { "U256" };
-        for op in operations.split_whitespace() {
-            for (ty, error) in [(source, None), (other, Some("type-mismatch"))] {
-                both_check(
-                    &format!("test t {{ let x: {ty} = 1; {namespace}::{op}(x) }}"),
-                    error,
-                );
-            }
-        }
-    }
 }
 
 #[test]
@@ -1743,5 +1190,29 @@ fn map_projections_keep_fixed_width_arithmetic() {
          Map::get_or(m, x, 0) + 1 }",
     ] {
         all_evaluators(src, Err("int-overflow"));
+    }
+}
+
+#[test]
+fn refusal_matrix_agrees_with_self_hosted_checker() {
+    #[derive(serde::Deserialize)]
+    struct Matrix {
+        case: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        source: String,
+        expect: String,
+    }
+    let matrix: Matrix = toml::from_str(include_str!(
+        "../../../semantics/kayo-lang/corpus/refusal-matrix.toml"
+    ))
+    .expect("refusal matrix");
+    assert!(!matrix.case.is_empty());
+    for case in matrix.case {
+        both_check(
+            &case.source,
+            (case.expect != "ok").then_some(case.expect.as_str()),
+        );
     }
 }

@@ -1,0 +1,1 @@
+enum E { A { x: Bool } } fn f(e: E) -> Int { match e { E::A { nope: _ } => 1 } }

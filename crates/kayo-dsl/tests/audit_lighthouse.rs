@@ -392,6 +392,32 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
+    // Keep the diagnostic and proven-safe counts that distinguish a real witness
+    // from a missing proof or an unrelated counterexample.
+    for (id, evidence) in [
+        (
+            "17-law-steps-invariant-term",
+            "bounds (2 safe, 1 possible-overflow)",
+        ),
+        (
+            "30-refuse-law-violated",
+            "BuggyBank::inflate_transfer counterexample",
+        ),
+        ("z3-arithmetic", "counterexample:"),
+        ("z3-guards", "bounds (6 safe, 1 possible-overflow)"),
+    ] {
+        let case = report
+            .cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("proof case");
+        let proof = case.legs["object:z3"]
+            .output
+            .as_deref()
+            .expect("proof report");
+        assert!(proof.contains(evidence), "{id}: {proof}");
+    }
+
     // Structured per-subject check row + active hillclimb.toml projection
     assert!(report.projection_label.contains("static-check (check)"));
     assert!(
@@ -438,7 +464,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     );
     assert_eq!(gram_cov.status, AxisStatus::Pass);
 
-    // Declared [[obligation]] entries read directly from `semantics/kayo-lang/FLOW.toml` (all 47 reached!)
+    // Every declared hillclimb obligation must be reached.
     let decl_ob = report
         .axes
         .iter()
@@ -448,7 +474,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(decl_ob.status, AxisStatus::Pass);
     assert!(decl_ob.total >= 51);
 
-    // Live curated Spec Misunderstandings (`MUTATIONS.toml`) executed against the self-hosted spec (47/47 killed!)
+    // Every curated misunderstanding must be killed by the self-hosted spec.
     let curated = report
         .axes
         .iter()
@@ -1139,7 +1165,7 @@ fn round3_unmanifested_directory() {
 #[test]
 fn round4_zero_test_static_refusals() {
     for path in [
-        "semantics/kayo-lang/compiler-refusals/duplicate-enum-variant.kayo",
+        "semantics/kayo-lang/compiler-refusals/linear-shadowing.kayo",
         "semantics/kayo-lang/compiler-refusals",
     ] {
         let report = audit_fixture(path);
@@ -1158,7 +1184,7 @@ fn round4_zero_test_static_refusals() {
             report
                 .coverage
                 .static_refusal_codes
-                .contains_key("duplicate-enum-variant")
+                .contains_key("linear-shadowing")
         );
     }
 }
@@ -1282,50 +1308,8 @@ expect = "ok:3"
     let _ = fs::remove_dir_all(&tmp);
 }
 
-const GENERICS_GRAMMAR: &str = r#"
-tokens GenLex {
-    #[skip] Ws    = "[ \t\r\n]+",
-            Num   : Int = "[0-9]+",
-            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
-}
-
-enum GProg {
-    Pair(GTy, GExpr),
-}
-
-enum GTy {
-    Base(Str),
-    App(Str, List<GTy>),
-}
-
-enum GExpr {
-    Lit(Int),
-    Shr(GExpr, GExpr),
-}
-
-grammar GenLang : GenLex <-> GProg {
-    GProg {
-        t:GTy "=" e:GExpr <-> GProg::Pair(t, e);
-    }
-
-    GTy {
-        Ident(n) <-> GTy::Base(n);
-        Ident(n) "<" args:{GTy ","}+ ">" <-> GTy::App(n, args);
-    }
-
-    GExpr {
-        Num(n) <-> GExpr::Lit(n);
-        a ">>" b <-> GExpr::Shr(a, b);
-        precedence {
-            left GExpr::Shr;
-        }
-    }
-}
-
-test parse_nested_generics_and_shift {
-    GenLang_parse_str("Map<Int, List<List<U8>>> = 16 >> 2")
-}
-"#;
+const GENERICS_GRAMMAR: &str =
+    include_str!("../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a.kayo");
 
 #[test]
 fn contextual_splits_consume_every_residual_closer() {
@@ -1353,6 +1337,49 @@ fn contextual_splits_consume_every_residual_closer() {
 }
 
 #[test]
+fn grammar_tiers_and_lossless_cst() {
+    use kayo_dsl::lang::{
+        eval_spec,
+        core_eval::{Val, EvalOutcome},
+    };
+    // Same-level multi-operator left-associative Pratt parsing (`10 + 3 - 2 == Sub(Add(10, 3), 2)`)
+    let pratt = r#"
+        tokens Lex { Num : Int = "[0-9]+", }
+        enum E { Lit(Int), Add(E, E), Sub(E, E) }
+        grammar G : Lex <-> E {
+            Num(n) <-> E::Lit(n);
+            a "+" b <-> E::Add(a, b);
+            a "-" b <-> E::Sub(a, b);
+            precedence { left E::Add, E::Sub; }
+        }
+        test t { G_parse(["10", "+", "3", "-", "2"]) }
+    "#;
+    let res = eval_spec(pratt).expect("pratt eval");
+    assert_eq!(
+        res,
+        EvalOutcome::Finished(Val::Some(Box::new(Val::Ctor(
+            "E".into(),
+            "Sub".into(),
+            vec![
+                Val::Ctor(
+                    "E".into(),
+                    "Add".into(),
+                    vec![
+                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(10.into())]),
+                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(3.into())]),
+                    ],
+                ),
+                Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(2.into())]),
+            ],
+        ))))
+    );
+
+    tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash();
+    t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native();
+    t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits();
+    t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip();
+}
+
 fn tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash() {
     use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
 
@@ -1425,55 +1452,11 @@ test t { 0 }
     );
 }
 
-#[test]
 fn t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native() {
     use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
     use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
 
-    let src = r#"
-tokens CalcLex {
-    #[skip] Ws  = "[ \t\r\n]+",
-            Num : Int = "[0-9]+",
-}
-
-enum CExpr {
-    Lit(Int),
-    Sub(CExpr, CExpr),
-    Mul(CExpr, CExpr),
-    Add(CExpr, CExpr),
-}
-
-grammar CalcG : CalcLex <-> CExpr {
-    CExpr {
-        "(" e ")" <-> e;
-        Num(n) <-> CExpr::Lit(n);
-        a "*" b <-> CExpr::Mul(a, b);
-        a "+" b <-> CExpr::Add(a, b);
-        a "-" b <-> CExpr::Sub(a, b);
-        precedence {
-            left CExpr::Mul;
-            left CExpr::Add, CExpr::Sub;
-        }
-    }
-}
-
-test cst_and_unparse_laws {
-    let raw = "  // leading comment\n  (1 + 2) * (10 - (3 - 2))  /* trailing */\n";
-    let cst_opt = CalcG_parse_cst(raw);
-    match cst_opt {
-        Option::Some(cst) => {
-            let lossless = CalcG_unparse_cst(cst) == raw;
-            let unparsed = CalcG_unparse(cst.ast);
-            let reparsed = CalcG_parse_str(unparsed);
-            let ast_rt = reparsed == Option::Some(cst.ast);
-            let root_line = cst.span.line;
-            let root_col = cst.span.col;
-            (lossless, ast_rt, root_line, root_col, unparsed)
-        },
-        Option::None => (false, false, 0, 0, ""),
-    }
-}
-"#;
+    let src = include_str!("../../../semantics/kayo-lang/corpus/grammar-tiers/t08-cst.kayo");
     // 1. CoreEval == NativeLayer 100% parity on `G_parse_cst`, `G_unparse_cst`, `G_unparse`, `cst.span`!
     let cmp = compare_cases(
         &[("t08".to_owned(), PathBuf::from("t08.kayo"), src.to_owned())],
@@ -1516,8 +1499,6 @@ test cst_and_unparse_laws {
     );
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "end-to-end Tier B Python INDENT/DEDENT scanner + LR(1) grammar test")]
 fn t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
     use kayo_dsl::lang::audit::grammar_analysis::{
         GrammarClass, GrammarClassRequirement, analyze_grammar,
@@ -1528,198 +1509,7 @@ fn t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
 
     // 1. Valid Tier B World-1 scanner machine (`tokens: List<Tok>` + `terminal Eof`, zero `emits`!)
     //    driving a strictly LR(1) grammar, plus fail-closed rejection on unrecognized chars (`@@@`).
-    let src = r#"
-enum PyTok {
-    Def,
-    Pass,
-    Colon,
-    Newline,
-    Indent,
-    Dedent,
-    Ident(Str),
-}
-
-enum PyStmt {
-    Pass,
-    Def(Str, List<PyStmt>),
-}
-
-enum PyProg {
-    Prog(List<PyStmt>),
-}
-
-fn byte_or(s: Str, i: U64) -> Int {
-    match Str::byte_at(s, i) {
-        Option::Some(b) => U8::to_int(b),
-        Option::None => 0,
-    }
-}
-
-fn count_spaces(s: Str, i: U64) -> U64 {
-    if i < Str::len(s) && byte_or(s, i) == 32 {
-        count_spaces(s, i + 1)
-    } else {
-        i
-    }
-}
-
-fn is_ident_start(b: Int) -> Bool {
-    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
-}
-
-fn is_ident_cont(b: Int) -> Bool {
-    is_ident_start(b) || (b >= 48 && b <= 57)
-}
-
-fn scan_ident_end(s: Str, i: U64) -> U64 {
-    if i < Str::len(s) && is_ident_cont(byte_or(s, i)) {
-        scan_ident_end(s, i + 1)
-    } else {
-        i
-    }
-}
-
-fn peek_top(xs: List<U64>) -> U64 {
-    let n = List::len(xs);
-    if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
-}
-
-fn pop_top(xs: List<U64>) -> List<U64> {
-    let n = List::len(xs);
-    if n <= 1 { xs } else { List::take(xs, n - 1) }
-}
-
-fn classify_word(w: Str) -> PyTok {
-    if w == "def" {
-        PyTok::Def
-    } else if w == "pass" {
-        PyTok::Pass
-    } else {
-        PyTok::Ident(w)
-    }
-}
-
-machine PyIndentScanner {
-    tapes { src: Str, pos: U64, indents: List<U64>, at_bol: Bool, tokens: List<PyTok> }
-
-    states { Scanning, terminal Eof }
-
-    rule bol_indent: Scanning -> Scanning {
-        src: s,
-        pos: p => next_i,
-        indents: st => List::push(st, next_i - p),
-        at_bol: true => false,
-        tokens: ts => List::push(ts, PyTok::Indent),
-    } where {
-        requires p < Str::len(s);
-        let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p > peek_top(st);
-    }
-
-    rule bol_dedent: Scanning -> Scanning {
-        src: s,
-        pos: p,
-        indents: st => pop_top(st),
-        at_bol: true,
-        tokens: ts => List::push(ts, PyTok::Dedent),
-    } where {
-        requires p < Str::len(s);
-        let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p < peek_top(st);
-    }
-
-    rule bol_same: Scanning -> Scanning {
-        src: s,
-        pos: p => next_i,
-        indents: st,
-        at_bol: true => false,
-    } where {
-        requires p < Str::len(s);
-        let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p == peek_top(st);
-    }
-
-    rule bol_blank: Scanning -> Scanning {
-        src: s,
-        pos: p => next_i + 1,
-        at_bol: true,
-    } where {
-        requires p < Str::len(s);
-        let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && byte_or(s, next_i) == 10;
-    }
-
-    rule skip_space: Scanning -> Scanning {
-        src: s,
-        pos: p => p + 1,
-        at_bol: false,
-    } where {
-        requires p < Str::len(s) && byte_or(s, p) == 32;
-    }
-
-    rule newline: Scanning -> Scanning {
-        src: s,
-        pos: p => p + 1,
-        at_bol: false => true,
-        tokens: ts => List::push(ts, PyTok::Newline),
-    } where {
-        requires p < Str::len(s) && byte_or(s, p) == 10;
-    }
-
-    rule colon: Scanning -> Scanning {
-        src: s,
-        pos: p => p + 1,
-        at_bol: false,
-        tokens: ts => List::push(ts, PyTok::Colon),
-    } where {
-        requires p < Str::len(s) && byte_or(s, p) == 58;
-    }
-
-    rule word: Scanning -> Scanning {
-        src: s,
-        pos: p => end_i,
-        at_bol: false,
-        tokens: ts => List::push(ts, classify_word(Str::slice(s, p, end_i))),
-    } where {
-        requires p < Str::len(s) && is_ident_start(byte_or(s, p));
-        let end_i = scan_ident_end(s, p + 1);
-    }
-
-    rule eof_dedent: Scanning -> Scanning {
-        src: s,
-        pos: p,
-        indents: st => pop_top(st),
-        tokens: ts => List::push(ts, PyTok::Dedent),
-    } where {
-        requires p >= Str::len(s) && List::len(st) > 1;
-    }
-
-    rule eof_done: Scanning -> Eof {
-        src: s,
-        pos: p,
-        indents: st,
-    } where {
-        requires p >= Str::len(s) && List::len(st) <= 1;
-    }
-}
-
-grammar PyGrammar : PyIndentScanner <-> PyProg {
-    PyProg {
-        stmts:PyStmt+ <-> PyProg::Prog(stmts);
-    }
-    PyStmt {
-        PyTok::Pass PyTok::Newline <-> PyStmt::Pass;
-        PyTok::Def PyTok::Ident(name) PyTok::Colon PyTok::Newline PyTok::Indent body:PyStmt+ PyTok::Dedent <-> PyStmt::Def(name, body);
-    }
-}
-
-test py_nested_blocks {
-    let prog = "def outer:\n  def inner:\n    pass\n  pass\npass\n";
-    let bad_indent = "def broken:\npass\n";
-    let bad_char = "pass\n@@@\n";
-    (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad_indent), PyGrammar_parse_str(bad_char))
-}
-"#;
+    let src = include_str!("../../../semantics/kayo-lang/corpus/grammar-tiers/tier-b.kayo");
     for (element, valid) in [("PyTok", true), ("Str", false)] {
         let source = format!(
             r#"{src} test typed {{ let ts: List<{element}> = PyGrammar_lex("pass"); ts }}"#
@@ -1796,46 +1586,8 @@ test t { 0 }
     );
 
     // 3. Multi-mode scanner (`InCode` <-> `InString`) works natively with ZERO extra plumbing!
-    let multimode_src = r#"
-enum MT { Word(Str), Quoted(Str) }
-enum MDoc { Doc(List<MT>) }
-fn byte_at_or(s: Str, i: U64) -> Int {
-    match Str::byte_at(s, i) { Option::Some(b) => U8::to_int(b), Option::None => 0 }
-}
-machine ModeScanner {
-    tapes { src: Str, pos: U64, buf: Str, tokens: List<MT> }
-    states { InCode, InString, terminal Eof }
-    rule code_ws: InCode -> InCode { src: s, pos: p => p + 1 } where {
-        requires p < Str::len(s) && byte_at_or(s, p) == 32;
-    }
-    rule open_str: InCode -> InString { src: s, pos: p => p + 1, buf: _ => "" } where {
-        requires p < Str::len(s) && byte_at_or(s, p) == 34;
-    }
-    rule code_ch: InCode -> InCode {
-        src: s, pos: p => p + 1, tokens: ts => List::push(ts, MT::Word(Str::slice(s, p, p + 1)))
-    } where {
-        requires p < Str::len(s) && byte_at_or(s, p) != 32 && byte_at_or(s, p) != 34;
-    }
-    rule close_str: InString -> InCode {
-        src: s, pos: p => p + 1, buf: b => "", tokens: ts => List::push(ts, MT::Quoted(b))
-    } where {
-        requires p < Str::len(s) && byte_at_or(s, p) == 34;
-    }
-    rule str_ch: InString -> InString {
-        src: s, pos: p => p + 1, buf: b => Str::concat(b, Str::slice(s, p, p + 1))
-    } where {
-        requires p < Str::len(s) && byte_at_or(s, p) != 34;
-    }
-    rule eof: InCode -> Eof { src: s, pos: p } where { requires p >= Str::len(s); }
-}
-grammar ModeG : ModeScanner <-> MDoc {
-    MDoc { xs:MT+ <-> MDoc::Doc(xs); }
-    MT { MT::Word(w) <-> MT::Word(w); MT::Quoted(q) <-> MT::Quoted(q); }
-}
-test multimode {
-    (ModeG_parse_str("a \"hi\" b"), ModeG_parse_str("a \"unterminated"))
-}
-"#;
+    let multimode_src =
+        include_str!("../../../semantics/kayo-lang/corpus/grammar-tiers/tier-b-modes.kayo");
     let mm_core = check_and_elaborate(&parse_program(multimode_src).expect("parse multimode"))
         .expect("elaborate multimode scanner");
     let EvalOutcome::Finished(Val::Tuple(mm_ok, mm_bad)) = eval_program(&mm_core) else {
@@ -1849,8 +1601,6 @@ test multimode {
     assert_eq!(*mm_bad, Val::None, "unterminated string stuck in InString must fail closed");
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "end-to-end Tier C XML, Rust raw strings, and TLV Bytes test")]
 fn t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
     use kayo_dsl::lang::audit::grammar_analysis::{
         GrammarClass, GrammarClassRequirement, analyze_grammar,
@@ -1859,90 +1609,7 @@ fn t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
     use kayo_dsl::lang::core_eval::eval_program;
     use kayo_dsl::lang::parser::parse_program;
 
-    let src = r###"
-tokens XmlLex {
-    #[skip] Ws = "[ \t\r\n]+",
-            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
-}
-
-enum XmlNode {
-    Elem(Str, List<XmlNode>),
-    Text(Str),
-}
-
-grammar XmlGrammar : XmlLex <-> XmlNode {
-    XmlNode {
-        "<" open:Ident ">" kids:XmlNode* "</" close:Ident ">" <-> XmlNode::Elem(open, kids)
-            where { requires close == open; };
-        t:Ident <-> XmlNode::Text(t);
-    }
-}
-
-tokens RawLex {
-    Hash : Str = "#",
-    AnyChar : Str = ".",
-}
-
-enum RawStr {
-    Lit(Str),
-}
-
-grammar RawStrGrammar : RawLex <-> RawStr {
-    RawStr {
-        "r" hs:Hash* "\"" body:RawBody(List::len(hs)) <-> RawStr::Lit(body);
-    }
-    RawBody(n: U64) -> Str {
-        "\"" end_hs:Hash* <-> Str::empty()
-            where { requires List::len(end_hs) == n; };
-        c:AnyChar rest:RawBody(n) <-> Str::concat(c, rest);
-    }
-}
-
-enum TlvTag {
-    Ping,
-    Data,
-}
-
-mapping tlv_tag : U8 <-> TlvTag {
-    0x01 <-> TlvTag::Ping,
-    0x02 <-> TlvTag::Data,
-}
-
-enum TlvFrame {
-    Frame(TlvTag, Bytes),
-}
-
-grammar TlvWire : Bytes <-> TlvFrame {
-    TlvFrame {
-        tag:tlv_tag len:Bytes::u16_be payload:Bytes::take(len) <-> TlvFrame::Frame(tag, payload);
-    }
-}
-
-test tier_c_all_three {
-    // 1. XML matching tags + mismatched rejection + bidirectional unparse roundtrip
-    let xml_ok = XmlGrammar_parse_str("<a><b>hello</b></a>");
-    let xml_bad = XmlGrammar_parse_str("<a></b>");
-    let xml_rt = match xml_ok {
-        Option::Some(node) => XmlGrammar_parse_str(XmlGrammar_unparse(node)) == Option::Some(node),
-        Option::None => false,
-    };
-
-    // 2. Rust raw string r##"a "b"# c"## via parameterized RawBody(n)
-    let raw_ok = RawStrGrammar_parse_str("r##\"a \"b\"# c\"##");
-    let raw_bad = RawStrGrammar_parse_str("r##\"unclosed\"#");
-
-    // 3. TLV binary wire framing with mapping + u16_be + Bytes::take(len) + unparse_bytes roundtrip
-    let wire = Bytes::from_list([0x02, 0x00, 0x03, 0x41, 0x42, 0x43]);
-    let tlv_ok = TlvWire_parse_bytes(wire);
-    let tlv_bad = TlvWire_parse_bytes(Bytes::from_list([0x02, 0x00, 0x05, 0x41]));
-    let tlv_rt = match tlv_ok {
-        Option::Some(frame) => TlvWire_unparse_bytes(frame) == wire,
-        Option::None => false,
-    };
-
-    (xml_rt, xml_bad == Option::None, raw_ok, raw_bad == Option::None, tlv_rt, tlv_bad == Option::None)
-}
-"###;
+    let src = include_str!("../../../semantics/kayo-lang/corpus/grammar-tiers/tier-c.kayo");
     let prog = parse_program(src).expect("parse Tier C program");
     let core = check_and_elaborate(&prog).expect("elaborate Tier C program");
     assert_eq!(core.grammars.len(), 3);

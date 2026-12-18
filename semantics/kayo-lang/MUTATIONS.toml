@@ -215,8 +215,8 @@ misunderstanding = "`?` on `Result` is silently permitted inside a machine rule 
   replace = "if false && in_rule && is_res {\n                Result::Err(\"result-try-in-rule\")"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::Refused(\"result-try-in-rule\") } else { EvalFlow::PropErr(e) },"
-  replace = "EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::PropNone } else { EvalFlow::PropErr(e) },"
+  find = "\n            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::Refused(\"result-try-in-rule\") } else { EvalFlow::PropErr(e) },"
+  replace = "\n            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::PropNone } else { EvalFlow::PropErr(e) },"
 
 [[mutation]]
 id = "unknown-tokens-group-accepted"
@@ -351,8 +351,8 @@ id = "wrong-submachine-state-allowed"
 misunderstanding = "`compose` ignores sub-machine finite-state typestate checks"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {"
-  replace = "if true || (List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st)) {"
+  find = "\n                                        if List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st) {"
+  replace = "\n                                        if true || (List::len(cur_sts) == 1 && list_contains_str(cur_sts, req_st)) {"
 
 [[mutation]]
 id = "linear-cannot-discard-allowed"
@@ -535,5 +535,5 @@ id = "effect-handler-mismatch-allowed"
 misunderstanding = "binding an effect handler machine missing a required effect operation is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::None => Result::Err(\"effect-handler-mismatch\"),"
-  replace = "Option::None => check_effect_ops_match(rest, hm),"
+  find = "\n            Option::None => Result::Err(\"effect-handler-mismatch\"),"
+  replace = "\n            Option::None => check_effect_ops_match(rest, hm),"

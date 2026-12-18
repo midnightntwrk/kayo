@@ -1,0 +1,19 @@
+fn pick(x: U8, pair: (U8, U8)) -> U8 {
+    match pair { (x, x) => x, _ => x }
+}
+
+linear struct Ticket { id: Int }
+machine Tickets {
+    tapes { a: Ticket, b: Ticket }
+    rule swap() { a: a => b, b: b => t } where {
+        let [t] = List::fold([a], [], |acc, t| List::concat(acc, [t]));
+    }
+}
+
+test pattern_bindings {
+    let tr = Tickets::init({ a: new Ticket { id: 1 }, b: new Ticket { id: 2 } }).swap();
+    let small: U8 = 255;
+    let pair: (U8, U8) = (small, 1);
+    let (a, b) = pair;
+    (tr.last.tapes.a.id, tr.last.tapes.b.id, pick(1, (2, 2)), pick(3, (4, 5)), U8::wrapping_add(a, b))
+}

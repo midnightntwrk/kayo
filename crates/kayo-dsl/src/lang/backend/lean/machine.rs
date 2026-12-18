@@ -18,9 +18,11 @@ pub(super) fn emit_lean_machine(
     core: &CoreProgram,
     types: &TypeCtx,
     m: &CoreMachine,
-    tape_groups: &BTreeMap<String, Vec<CoreTape>>,
+    types_emitted: bool,
 ) {
-    emit_machine_types(out, m, tape_groups);
+    if !types_emitted {
+        emit_machine_types(out, m, &core.tape_groups);
+    }
     if core
         .structs
         .iter()
@@ -82,7 +84,7 @@ def {n}Cfg.toInst (c : {n}Cfg) : {n}__Inst := ⟨{}⟩
     );
 }
 
-fn emit_machine_types(
+pub(super) fn emit_machine_types(
     out: &mut String,
     m: &CoreMachine,
     tape_groups: &BTreeMap<String, Vec<CoreTape>>,

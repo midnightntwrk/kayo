@@ -1,0 +1,1 @@
+test t { let Option::Some(x) = Option::None; 1 }

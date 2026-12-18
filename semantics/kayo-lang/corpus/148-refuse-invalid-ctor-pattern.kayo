@@ -1,0 +1,1 @@
+enum E { A(Bool) } fn f(e: E) -> Int { match e { E::A { x } => 1 } }

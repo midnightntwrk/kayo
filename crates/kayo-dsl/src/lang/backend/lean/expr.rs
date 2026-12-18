@@ -2063,7 +2063,7 @@ impl<'a> LeanEmitCtx<'a> {
             let ea = self.emit_expr(&arm.arg, arg_ty.as_ref());
             self.locals = saved_locals;
             let invoke = format!(
-                "(do let {av} ← {ea}; {machine}_input_step_{} {hvar} {cfg_v} {av})",
+                "(do let {av} ← {ea}; let stepResult ← {machine}_input_step_{} {hvar} {cfg_v} {av}; match stepResult with | some pair => pure (some pair) | none => .refused \"input-rule-not-enabled\")",
                 lean_ident(&arm.rule_name)
             );
             let mut bound = BTreeSet::new();

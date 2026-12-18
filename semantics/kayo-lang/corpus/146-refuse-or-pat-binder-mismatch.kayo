@@ -1,0 +1,1 @@
+test t { match (true, false) { (x | _, x) => 1 } }

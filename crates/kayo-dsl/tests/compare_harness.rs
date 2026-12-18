@@ -46,27 +46,16 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     let lean_runs = lean_toolchain_available();
     assert!(report.is_consistent(), "{}", report.render_text());
 
-    let core = &report.summaries["core-eval"];
-    assert_eq!(core.runtime_agree, runtime);
-    assert_eq!(core.runtime_total, runtime);
-    assert_eq!(core.static_refusal_agree, refused);
-
-    let native = &report.summaries["native"];
-    assert_eq!(native.runtime_agree, runtime);
-    assert_eq!(native.runtime_total, runtime);
-    assert_eq!(native.static_refusal_agree, refused);
-    assert_eq!(native.incomplete, 0);
-    assert_eq!(native.disagree, 0);
-    assert_eq!(native.error, 0);
-
-    let symbolic = &report.summaries["symbolic"];
-    assert_eq!(symbolic.runtime_agree, runtime);
-    assert_eq!(symbolic.runtime_total, runtime);
-    assert_eq!(symbolic.static_refusal_agree, refused);
-    assert_eq!(symbolic.incomplete, 0);
-    assert_eq!(symbolic.disagree, 0);
-    assert_eq!(symbolic.error, 0);
-
+    for name in ["core-eval", "native", "symbolic"] {
+        let counts = &report.summaries[name];
+        assert_eq!(counts.runtime_agree, runtime);
+        assert_eq!(counts.runtime_total, runtime);
+        assert_eq!(counts.static_refusal_agree, refused);
+        assert_eq!(
+            (counts.incomplete, counts.disagree, counts.error),
+            (0, 0, 0)
+        );
+    }
     let lean = &report.summaries["lean"];
     if kayo_dsl::lang::compare::kore_lean_binary().is_none() {
         let kore = &report.summaries["kore-lean"];
@@ -219,4 +208,35 @@ fn kayo_adapter_protocol_handles_ok_incomplete_and_bad_protocol() {
     bad.protocol = "kayo-adapter/99".to_owned();
     let err_resp = handle_adapter_request(CompareLeg::CoreEval, &bad);
     assert_eq!(err_resp.status, "error");
+}
+
+#[test]
+fn k_in_kayo_exact_output() {
+    use kayo_dsl::lang::core_eval::{Val, EvalOutcome};
+    fn tok_pair(a: &str, b: &str) -> Val {
+        Val::Tuple(Box::new(Val::Str(a.into())), Box::new(Val::Str(b.into())))
+    }
+    let src = include_str!("../../../semantics/k-in-kayo/k-in-kayo.kayo");
+    let EvalOutcome::Finished(vk) = kayo_dsl::lang::eval_spec(src).expect("bootstrap") else {
+        panic!("bootstrap refused")
+    };
+    assert_eq!(
+        vk,
+        Val::Tuple(
+            Box::new(Val::List(vec![Val::Str(
+                "axiom{} \\rewrites{SortInt{}}(Lbl'_Plus_'{}(X:SortInt{}, \\dv{SortInt{}}(\"0\")), X:SortInt{})".into()
+            )])),
+            Box::new(Val::Tuple(
+                Box::new(Val::Ctor("KAst".into(), "Lit".into(), vec![Val::Z(7.into())])),
+                Box::new(Val::List(vec![
+                    tok_pair("rule", "keyword"),
+                    tok_pair("X", "ident"),
+                    tok_pair("+", "operator"),
+                    tok_pair("0", "number"),
+                    tok_pair("=>", "operator"),
+                    tok_pair("X", "ident"),
+                ])),
+            )),
+        )
+    );
 }

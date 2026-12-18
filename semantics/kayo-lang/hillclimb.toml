@@ -753,6 +753,212 @@ id = "128-exact-integers"
 file = "corpus/128-exact-integers.kayo"
 expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
 
+[[program]]
+id = "129-widths-bytes-wide-calls"
+file = "corpus/129-widths-bytes-wide-calls.kayo"
+expect = "ok:tuple(tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187]))), tuple(tuple(int(1), int(0)), tuple(int(0), tuple(int(18446744073709551615), tuple(tuple(none, int(9223372036854775807)), tuple(int(13), tuple(int(170141183460469231731687303715884105728), int(170141183460469231731687303715884105728))))))))"
+
+[[program]]
+id = "130-patterns-resources-guard-shadow"
+file = "corpus/130-patterns-resources-guard-shadow.kayo"
+expect = "ok:tuple(int(2), tuple(int(1), tuple(int(2), tuple(int(3), int(0)))))"
+
+[[program]]
+id = "131-trace-receivers-and-folds"
+file = "corpus/131-trace-receivers-and-folds.kayo"
+expected_bounds = ["Events::send:U64::Add"]
+expect = "ok:list([tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1)), tuple(none, int(1))])"
+
+[[program]]
+id = "132-lexical-let-and-conversions"
+file = "corpus/132-lexical-let-and-conversions.kayo"
+expect = "ok:tuple(int(5), tuple(int(1), tuple(int(1), tuple(bool(true), tuple(tuple(int(3), int(7)), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), tuple(int(1), int(1))))))))))))))))))))))))))))"
+
+[[program]]
+id = "133-refuse-wide-fn-overflow"
+file = "corpus/133-refuse-wide-fn-overflow.kayo"
+expected_bounds = ["fn inc:U8::Add"]
+expect = "refused:int-overflow"
+
+[[program]]
+id = "134-refuse-wide-query-overflow"
+file = "corpus/134-refuse-wide-query-overflow.kayo"
+expected_bounds = ["fn inc:U8::Add"]
+expect = "refused:int-overflow"
+
+[[program]]
+id = "135-refuse-wide-machine-call-overflow"
+file = "corpus/135-refuse-wide-machine-call-overflow.kayo"
+expected_bounds = ["fn inc:U8::Add"]
+expect = "refused:int-overflow"
+
+[[program]]
+id = "136-refuse-handle-wrong-state"
+file = "corpus/136-refuse-handle-wrong-state.kayo"
+expect = "refused:input-rule-not-enabled"
+
+[[program]]
+id = "137-refuse-let-pattern-mismatch"
+file = "corpus/137-refuse-let-pattern-mismatch.kayo"
+expect = "refused:let-pattern-mismatch"
+
+[[program]]
+id = "138-refuse-let-pattern-mismatch"
+file = "corpus/138-refuse-let-pattern-mismatch.kayo"
+expect = "refused:let-pattern-mismatch"
+
+[[program]]
+id = "139-refuse-state-payload-overflow"
+file = "corpus/139-refuse-state-payload-overflow.kayo"
+expected_bounds = ["M::set:U8::Add"]
+expect = "refused:int-overflow"
+
+[[program]]
+id = "140-refuse-duplicate-enum-variant"
+file = "corpus/140-refuse-duplicate-enum-variant.kayo"
+expect = "refused:duplicate-enum-variant"
+
+[[program]]
+id = "141-refuse-duplicate-tape-diff"
+file = "corpus/141-refuse-duplicate-tape-diff.kayo"
+expect = "refused:duplicate-tape-diff"
+
+[[program]]
+id = "142-refuse-linear-at-alias"
+file = "corpus/142-refuse-linear-at-alias.kayo"
+expect = "refused:linear-at-alias"
+
+[[program]]
+id = "143-refuse-shadowed-tape"
+file = "corpus/143-refuse-shadowed-tape.kayo"
+expect = "refused:shadowed-tape"
+
+[[program]]
+id = "144-refuse-type-mismatch"
+file = "corpus/144-refuse-type-mismatch.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "145-refuse-duplicate-pattern-field"
+file = "corpus/145-refuse-duplicate-pattern-field.kayo"
+expect = "refused:duplicate-pattern-field"
+
+[[program]]
+id = "146-refuse-or-pat-binder-mismatch"
+file = "corpus/146-refuse-or-pat-binder-mismatch.kayo"
+expect = "refused:or-pat-binder-mismatch"
+
+[[program]]
+id = "147-refuse-ctor-arity-mismatch"
+file = "corpus/147-refuse-ctor-arity-mismatch.kayo"
+expect = "refused:ctor-arity-mismatch"
+
+[[program]]
+id = "148-refuse-invalid-ctor-pattern"
+file = "corpus/148-refuse-invalid-ctor-pattern.kayo"
+expect = "refused:invalid-ctor-pattern"
+
+[[program]]
+id = "149-refuse-unknown-struct-field"
+file = "corpus/149-refuse-unknown-struct-field.kayo"
+expect = "refused:unknown-struct-field"
+
+[[program]]
+id = "150-refuse-unknown-struct-pattern"
+file = "corpus/150-refuse-unknown-struct-pattern.kayo"
+expect = "refused:unknown-struct-pattern"
+
+[[program]]
+id = "151-refuse-tuple-arity-mismatch"
+file = "corpus/151-refuse-tuple-arity-mismatch.kayo"
+expect = "refused:tuple-arity-mismatch"
+
+[[program]]
+id = "z3-arithmetic"
+file = "corpus/z3-laws/arithmetic.kayo"
+expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }
+expect = "ok:tuple(int(2), tuple(int(4), bool(false)))"
+
+[[program]]
+id = "z3-guards"
+file = "corpus/z3-laws/guards.kayo"
+expected_overlaps = { "DisjointGuards::low:mid" = "disjoint", "DisjointGuards::low:high" = "disjoint", "DisjointGuards::mid:high" = "disjoint", "OverlappingGuards::a:b" = "overlapping" }
+expected_bounds = ["fn unsafe_add:U8::Add"]
+expect = "ok:tuple(int(1), int(2))"
+
+[[program]]
+id = "z3-steps"
+file = "corpus/z3-laws/steps.kayo"
+expected_laws = { "conservation_and_progress" = "refuted", "wide_conservation_and_progress" = "proved", "sum_conserved" = "refuted", "wide_sum_conserved" = "proved" }
+expected_overlaps = { "DisjointStepper::transfer_left:transfer_right" = "disjoint" }
+expected_bounds = ["TokenBank::transfer_one:U64::Add"]
+expect = "ok:tuple(int(3), int(7))"
+
+[[program]]
+id = "z3-uf"
+file = "corpus/z3-laws/uf.kayo"
+expected_overlaps = { "UfDisjointScanner::bol_indent:bol_dedent" = "disjoint", "UfDisjointScanner::bol_indent:bol_blank" = "disjoint", "UfDisjointScanner::bol_dedent:bol_blank" = "disjoint", "UfDisjointScanner::colon:word" = "disjoint", "UfDisjointScanner::colon:eof_done" = "disjoint", "UfDisjointScanner::word:eof_done" = "disjoint", "UfNonDisjoint::r1:r2" = "unknown", "ExactOverlap::a:b" = "overlapping" }
+expect = "ok:int(0)"
+
+[[program]]
+id = "private-1"
+files = ["corpus/projects/private-1/lib.kayo", "corpus/projects/private-1/main.kayo"]
+entry = "main.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "private-2"
+files = ["corpus/projects/private-2/lib.kayo", "corpus/projects/private-2/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-3"
+files = ["corpus/projects/private-3/lib.kayo", "corpus/projects/private-3/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-4"
+files = ["corpus/projects/private-4/lib.kayo", "corpus/projects/private-4/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-5"
+files = ["corpus/projects/private-5/lib.kayo", "corpus/projects/private-5/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-6"
+files = ["corpus/projects/private-6/lib.kayo", "corpus/projects/private-6/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-7"
+files = ["corpus/projects/private-7/lib.kayo", "corpus/projects/private-7/main.kayo"]
+entry = "main.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "private-8"
+files = ["corpus/projects/private-8/lib.kayo", "corpus/projects/private-8/main.kayo"]
+entry = "main.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "private-9"
+files = ["corpus/projects/private-9/lib.kayo", "corpus/projects/private-9/main.kayo"]
+entry = "main.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "diamond-import"
+project = "corpus/projects/diamond-import"
+expect = "ok:ok"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -797,6 +1003,33 @@ description = "Checked-by-default overflow on U64, I64, U256 `+`, `I64::MIN / -1
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["61-refuse-u64-overflow", "62-refuse-i64-overflow", "109-refuse-u256-add-overflow", "111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]
+
+[[property]]
+name = "private-import-refusals"
+projection = "modules-check"
+relation = "equivalent_outputs"
+cases = ["private-2","private-3","private-4","private-5","private-6","private-8"]
+
+[[property]]
+name = "runtime-faults-pass-check"
+projection = "static-check"
+relation = "equivalent_outputs"
+cases = ["133-refuse-wide-fn-overflow", "137-refuse-let-pattern-mismatch", "139-refuse-state-payload-overflow"]
+
+[[group]]
+key = "modules"
+label = "Import visibility"
+prefixes = ["private-", "diamond-"]
+
+[[group]]
+key = "z3"
+label = "Object proofs"
+prefixes = ["z3-"]
+
+[[group]]
+key = "regressions"
+label = "Integer, pattern and trace regressions"
+prefixes = ["129-", "130-", "131-", "132-", "133-", "134-", "135-", "136-", "137-", "138-", "139-", "140-", "141-", "142-", "143-", "144-", "145-", "146-", "147-", "148-", "149-", "150-", "151-"]
 
 [[group]]
 key = "compose-and-soacs"
@@ -1170,3 +1403,78 @@ refusals = ["unknown-effect"]
 id = "refusal:effect-handler-mismatch"
 category = "Static Refusals"
 refusals = ["effect-handler-mismatch"]
+
+[[obligation]]
+id = "refusal:duplicate-enum-variant"
+category = "Static Refusals"
+refusals = ["duplicate-enum-variant"]
+
+[[obligation]]
+id = "refusal:duplicate-tape-diff"
+category = "Static Refusals"
+refusals = ["duplicate-tape-diff"]
+
+[[obligation]]
+id = "refusal:linear-at-alias"
+category = "Static Refusals"
+refusals = ["linear-at-alias"]
+
+[[obligation]]
+id = "refusal:shadowed-tape"
+category = "Static Refusals"
+refusals = ["shadowed-tape"]
+
+[[obligation]]
+id = "refusal:type-mismatch"
+category = "Static Refusals"
+refusals = ["type-mismatch"]
+
+[[obligation]]
+id = "refusal:duplicate-pattern-field"
+category = "Static Refusals"
+refusals = ["duplicate-pattern-field"]
+
+[[obligation]]
+id = "refusal:or-pat-binder-mismatch"
+category = "Static Refusals"
+refusals = ["or-pat-binder-mismatch"]
+
+[[obligation]]
+id = "refusal:ctor-arity-mismatch"
+category = "Static Refusals"
+refusals = ["ctor-arity-mismatch"]
+
+[[obligation]]
+id = "refusal:invalid-ctor-pattern"
+category = "Static Refusals"
+refusals = ["invalid-ctor-pattern"]
+
+[[obligation]]
+id = "refusal:unknown-struct-field"
+category = "Static Refusals"
+refusals = ["unknown-struct-field"]
+
+[[obligation]]
+id = "refusal:unknown-struct-pattern"
+category = "Static Refusals"
+refusals = ["unknown-struct-pattern"]
+
+[[obligation]]
+id = "refusal:tuple-arity-mismatch"
+category = "Static Refusals"
+refusals = ["tuple-arity-mismatch"]
+
+[[obligation]]
+id = "regression:modules"
+category = "Differential regression"
+cases = ["private-1", "private-2", "private-3", "private-4", "private-5", "private-6", "private-7", "private-8", "private-9", "diamond-import"]
+
+[[obligation]]
+id = "regression:z3"
+category = "Differential regression"
+cases = ["z3-arithmetic", "z3-guards", "z3-steps", "z3-uf"]
+
+[[obligation]]
+id = "regression:runtime"
+category = "Differential regression"
+cases = ["130-patterns-resources-guard-shadow", "131-trace-receivers-and-folds", "132-lexical-let-and-conversions", "133-refuse-wide-fn-overflow", "134-refuse-wide-query-overflow", "135-refuse-wide-machine-call-overflow", "136-refuse-handle-wrong-state", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "139-refuse-state-payload-overflow", "129-widths-bytes-wide-calls"]

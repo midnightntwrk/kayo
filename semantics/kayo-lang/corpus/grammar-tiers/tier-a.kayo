@@ -1,0 +1,42 @@
+tokens GenLex {
+    #[skip] Ws    = "[ \t\r\n]+",
+            Num   : Int = "[0-9]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum GProg {
+    Pair(GTy, GExpr),
+}
+
+enum GTy {
+    Base(Str),
+    App(Str, List<GTy>),
+}
+
+enum GExpr {
+    Lit(Int),
+    Shr(GExpr, GExpr),
+}
+
+grammar GenLang : GenLex <-> GProg {
+    GProg {
+        t:GTy "=" e:GExpr <-> GProg::Pair(t, e);
+    }
+
+    GTy {
+        Ident(n) <-> GTy::Base(n);
+        Ident(n) "<" args:{GTy ","}+ ">" <-> GTy::App(n, args);
+    }
+
+    GExpr {
+        Num(n) <-> GExpr::Lit(n);
+        a ">>" b <-> GExpr::Shr(a, b);
+        precedence {
+            left GExpr::Shr;
+        }
+    }
+}
+
+test parse_nested_generics_and_shift {
+    GenLang_parse_str("Map<Int, List<List<U8>>> = 16 >> 2")
+}

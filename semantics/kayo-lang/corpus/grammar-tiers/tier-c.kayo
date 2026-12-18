@@ -1,0 +1,82 @@
+tokens XmlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum XmlNode {
+    Elem(Str, List<XmlNode>),
+    Text(Str),
+}
+
+grammar XmlGrammar : XmlLex <-> XmlNode {
+    XmlNode {
+        "<" open:Ident ">" kids:XmlNode* "</" close:Ident ">" <-> XmlNode::Elem(open, kids)
+            where { requires close == open; };
+        t:Ident <-> XmlNode::Text(t);
+    }
+}
+
+tokens RawLex {
+    Hash : Str = "#",
+    AnyChar : Str = ".",
+}
+
+enum RawStr {
+    Lit(Str),
+}
+
+grammar RawStrGrammar : RawLex <-> RawStr {
+    RawStr {
+        "r" hs:Hash* "\"" body:RawBody(List::len(hs)) <-> RawStr::Lit(body);
+    }
+    RawBody(n: U64) -> Str {
+        "\"" end_hs:Hash* <-> Str::empty()
+            where { requires List::len(end_hs) == n; };
+        c:AnyChar rest:RawBody(n) <-> Str::concat(c, rest);
+    }
+}
+
+enum TlvTag {
+    Ping,
+    Data,
+}
+
+mapping tlv_tag : U8 <-> TlvTag {
+    0x01 <-> TlvTag::Ping,
+    0x02 <-> TlvTag::Data,
+}
+
+enum TlvFrame {
+    Frame(TlvTag, Bytes),
+}
+
+grammar TlvWire : Bytes <-> TlvFrame {
+    TlvFrame {
+        tag:tlv_tag len:Bytes::u16_be payload:Bytes::take(len) <-> TlvFrame::Frame(tag, payload);
+    }
+}
+
+test tier_c_all_three {
+    // 1. XML matching tags + mismatched rejection + bidirectional unparse roundtrip
+    let xml_ok = XmlGrammar_parse_str("<a><b>hello</b></a>");
+    let xml_bad = XmlGrammar_parse_str("<a></b>");
+    let xml_rt = match xml_ok {
+        Option::Some(node) => XmlGrammar_parse_str(XmlGrammar_unparse(node)) == Option::Some(node),
+        Option::None => false,
+    };
+
+    // 2. Rust raw string r##"a "b"# c"## via parameterized RawBody(n)
+    let raw_ok = RawStrGrammar_parse_str("r##\"a \"b\"# c\"##");
+    let raw_bad = RawStrGrammar_parse_str("r##\"unclosed\"#");
+
+    // 3. TLV binary wire framing with mapping + u16_be + Bytes::take(len) + unparse_bytes roundtrip
+    let wire = Bytes::from_list([0x02, 0x00, 0x03, 0x41, 0x42, 0x43]);
+    let tlv_ok = TlvWire_parse_bytes(wire);
+    let tlv_bad = TlvWire_parse_bytes(Bytes::from_list([0x02, 0x00, 0x05, 0x41]));
+    let tlv_rt = match tlv_ok {
+        Option::Some(frame) => TlvWire_unparse_bytes(frame) == wire,
+        Option::None => false,
+    };
+
+    (xml_rt, xml_bad == Option::None, raw_ok, raw_bad == Option::None, tlv_rt, tlv_bad == Option::None)
+}

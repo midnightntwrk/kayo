@@ -1,0 +1,1503 @@
+[[case]]
+expect = "ok"
+source = "affine struct Pass { id: Int, }\n        machine Passes { tapes { a: Pass, b: Pass, } rule change(p: Pass) { a: a => p, b: b => b, } where { discard(a); } }"
+
+[[case]]
+expect = "ok"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { let [t] = List::concat([a], []); let a2 = b; let b2 = t; } }"
+
+[[case]]
+expect = "ok"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) }\n            machine Tickets { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => b, b: b => t } where { let E::A(t) = E::A(a); } }\n            test t { let tr = Tickets::init({a: new Ticket {id: 1}, b: new Ticket {id: 2}}).change();\n                (tr.last.tapes.a.id, tr.last.tapes.b.id) }"
+
+[[case]]
+expect = "ok"
+source = "fn bits(x: I64, u: U8) -> (I64, U8) { (x & 1, u << 8) } test bitops { bits(-1, 1) }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => List::fold([1], 0, |acc, t| f())} }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => f()} }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => if true { f() } else { 0 }} }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => match true { true => f(), false => 0 }} }"
+
+[[case]]
+expect = "ok"
+source = "fn f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => y } where { let y = f();} }"
+
+[[case]]
+expect = "ok"
+source = "fn f(t: (Int, (Int, Int))) -> Int { match t { (a, (b, c)) => a } }"
+
+[[case]]
+expect = "ok"
+source = "fn f(x: U8) -> U8 { x + 1 }"
+
+[[case]]
+expect = "ok"
+source = "fn wrap(a: Int, b: Int) -> U64 { U64::wrapping_add(Int::to_u64(a), Int::to_u64(b)) }\n         test t { (wrap(18446744073709551615, 1), wrap(-2, 1)) }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { let [t] = List::concat([a], []); let a2 = b; let b2 = t; } }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) }\n            machine Tickets { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => b, b: b => t } where { let E::A(t) = E::A(a); } }\n            test t { let tr = Tickets::init({a: new Ticket {id: 1}, b: new Ticket {id: 2}}).change();\n                (tr.last.tapes.a.id, tr.last.tapes.b.id) }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: Int, }\n        machine Store { tapes { a: Ticket, b: Ticket, } rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { t }; } }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: Int, }\n        machine Store { tapes { a: Ticket, b: Ticket, } rule change(flag: Bool) { a: a => a2, b: b => b2, } where { let (a2, b2) = match (flag) { true => (b, a), false => (a, b) }; } }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => b, b: b => a, } }"
+
+[[case]]
+expect = "ok"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => b, b: b => a, } } test swap { let tr = Tickets::init({a: new Ticket { id: 1 }, b: new Ticket { id: 2 }}).duplicate(); (tr.last.tapes.a.id, tr.last.tapes.b.id) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int {\n        tapes { x: U64 }\n        rule send(flag: Bool) { x: v => v + 1 }\n    }\n    test t { let (a, k) = (Events::init({x: 0}), 1);\n        let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let E::A(a) = E::A(Events::init({x: 0})); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let Option::Some(a) = List::first([Events::init({x: 0})]); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let Option::Some(a) = List::get([Events::init({x: 0})], 0); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let Option::Some(a) = List::last([Events::init({x: 0})]); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let Option::Some(a) = if true { Option::Some(Events::init({x: 0})) } else { Option::None }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let Result::Err(a) = if false { Result::Ok(1) } else { Result::Err(Events::init({x: 0})) }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let [E::A(a)] = many(); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let [a, ..] = List::concat([], [Events::init({x: 0})]); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let [a] = [Events::init({x: 0})]; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let a = List::get_or([Events::init({x: 0})], 0, Events::init({x: 0})); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let a = [Events::init({x: 0})].last; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let a = match (if true { E::B { trace: Events::init({x: 0}) } } else { E::A(Events::init({x: 0})) }) { E::A(t) | E::B { trace: t } => t }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let a = match E::A(Events::init({x: 0})) { E::A(t) => t, E::B { trace } => trace }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let a = match many() { [E::A(t)] => t, _ => Events::init({x: 0}) }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let r = make(); let a = r.trace; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let xs = [Events::init({x: 0})]; let a = xs.first; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            enum E { A(Trace<Events>), B {trace: Trace<Events>} }\n            query make() -> R { new R { trace: Events::init({x: 0}) } }\n            query many() -> List<E> { [E::A(make().trace)] }\n            test t { let {trace: a} = make(); let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let a = { let pair = (Events::init({x: 0}), 1); pair.0 }; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let pair = (Events::init({x: 0}), 1); let (a, k) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let pair = (Events::init({x: 0}), 1); let a = pair.0; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let pair = (new R { trace: Events::init({x: 0}) }, 1); let ({trace: a}, _) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let pair = if true { (Events::init({x: 0}), 1) } else { (Events::init({x: 0}), 2) }; let (a, _) = pair; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let rec = match (Events::init({x: 0}), 1) { (tr, _) => new R { trace: tr } }; let a = rec.trace; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let rec = new R { trace: Events::init({x: 0}) }; let R { trace: a } = rec; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "machine Events emits Int { tapes { x: U64 }\n            rule send(flag: Bool) { x: v => v + 1 } }\n            struct R { trace: Trace<Events> }\n            test t { let rec = new R { trace: Events::init({x: 0}) }; let { trace: a } = rec; let b = a.send(false); (b.last.event, b.last.tapes.x) }"
+
+[[case]]
+expect = "ok"
+source = "struct S { b: Bool } fn f(s: S) -> Int { match s { S { b: true } => 1, { b: false } => 2 } }"
+
+[[case]]
+expect = "ok"
+source = "test limits {\n        let min: I64 = 0 - 9223372036854775807 - 1;\n        ((I64::checked_sub(min, 1), I64::saturating_sub(min, 1)),\n        (I64::checked_mul(min, -1), I64::saturating_mul(min, -1)))\n    }"
+
+[[case]]
+expect = "ok"
+source = "test limits { (I64::checked_add(9223372036854775807, 1), I64::saturating_add(9223372036854775807, 1)) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: I64 = 1; I64::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: I64 = 1; I64::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: Int = 1; Int::to_u256(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: Int = 1; Int::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: Int = 1; U256::from_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U16 = 1; U16::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U16 = 1; U16::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U256 = 1; U256::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U256 = 1; U256::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U256 = 1; U256::to_u8(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U32 = 1; U32::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U32 = 1; U32::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U32 = 1; U32::to_u8(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U256::from_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U64::to_i64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U64::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U64::to_u256(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U64::to_u32(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U64 = 1; U64::to_u8(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U8 = 1 << 8; x }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U8 = 1; U8::to_int(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U8 = 1; U8::to_u256(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U8 = 1; U8::to_u32(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { let x: U8 = 1; U8::to_u64(x) }"
+
+[[case]]
+expect = "ok"
+source = "test t { match (List::get_or([true,1],1,false)) { _ => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "test t { match (if false { true } else { 1 }) { _ => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "test t { match (match true { true => 1, false => false }) { _ => 0 } }"
+
+[[case]]
+expect = "ok"
+source = "test t { match List::get([],0) { Option::Some(_)=>1,Option::None=>0 } }"
+
+[[case]]
+expect = "affine-unconsumed"
+source = "affine struct Pass { id: Int, }\n        machine Passes { tapes { a: Pass, b: Pass, } rule change(p: Pass) { a: a => a, b: b => b, } }"
+
+[[case]]
+expect = "affine-unconsumed"
+source = "affine struct Ticket {id:Int} fn f(a:Ticket) -> Int { List::fold([a],0,|acc,t| acc) }"
+
+[[case]]
+expect = "affine-unconsumed"
+source = "affine struct Ticket {id:Int} fn f(a:Ticket) -> List<Ticket> { List::fold([a],[],|acc,t| [t]) }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "enum E { A(Bool) } fn f(e: E) -> Int { match e { E::A => 1 } }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "enum E { A(Bool) } fn f(e: E) -> Int { match e { E::A(x, y) => 1 } }"
+
+[[case]]
+expect = "ctor-arity-mismatch"
+source = "enum E { A(Bool) } test t { match E::A(true) { E::A => 1 } }"
+
+[[case]]
+expect = "duplicate-enum-variant"
+source = "enum E { A, A(Bool) }"
+
+[[case]]
+expect = "duplicate-pattern-field"
+source = "enum E { A { b: Bool } } fn f(e: E) -> Int { match e { E::A { b, b: true } => 1 } }"
+
+[[case]]
+expect = "duplicate-pattern-field"
+source = "struct S { b: Bool } fn f(s: S) -> Int { match s { S { b: _, b: true } => 1 } }"
+
+[[case]]
+expect = "duplicate-tape-diff"
+source = "machine M { tapes { x: U8 } rule r { x: _ => 1, x: _ => 2, } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "enum E { A { x: Bool } } fn f(e: E) -> Int { match e { E::A(x) => 1 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "enum E { A(Bool) } fn f(e: E) -> Int { match e { E::A { x } => 1 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (1) { Option::Some(x) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (1) { [x] => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::fold([1], Option::None, |acc,t| Option::Some(t))) { Option::Some(true) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::get([1,true,false],0)) { Option::Some(false) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::get([true,1],0)) { Option::Some(true) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (\"s\") { false => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match ((1,2)) { true => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (1 == 1) { 0 => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (1) { \"s\" => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (List::get([true], 0)) { Option::Some(1) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (List::get_or([true,1],1,false)) { true => 1, false => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (Option::None) { Result::Ok(_) => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (Option::Some(1)) { true => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (Result::Err(1)) { true => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (U8::wrapping_add(1, 2)) { true => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match ([1]) { false => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (if false { true } else { 1 }) { true => 1, false => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (match true { true => 1, false => false }) { true => 1, false => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match (true) { 1 => 1, _ => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match 1 { true => 1, false => 0 } }"
+
+[[case]]
+expect = "invalid-ctor-pattern"
+source = "test t { match List::fold([1],Option::None,|acc,t|Option::Some(t)) { Option::Some(true)=>1,Option::Some(false)=>2,Option::None=>0 } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Pass { id: Int, }\n        machine Passes { tapes { a: Pass, b: Pass, } rule change(p: Pass) { a: _ => p, b: _ => p, } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [t] = List::concat([a], []); let a2 = t; let b2 = t; } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { let [(a2, b2)] = List::map([a], |v| (v, v)); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} const bad: (Ticket, Ticket) = { let t = new Ticket {id:1}; (t,t) };"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} fn dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} law bad: forall t: Ticket. t == t;"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} machine M { tapes {x:Int} rule dup(t:Ticket) -> (Ticket,Ticket) {x:_ => 1} where {(t,t)} }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} query dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id: Int} test w { let t = new Ticket {id:1}; (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let ([x],[y]) = List::fold([a], ([],[]), |acc,t| ([t],[t])); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let Option::Some((x,y)) = List::fold([a], Option::None, |acc,t| Option::Some((t,t))); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| List::concat(acc,[t,t])); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| List::push(List::push(acc,t),t)); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| [t,t]); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::all([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::any([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter_map([a], |t| Option::Some((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::find([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::flat_map([a], |t| [t,t]) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([1],[],|acc,t| List::push(acc,a)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([1],[a],|acc,t| List::concat(acc,acc)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([a],[],|acc,t| List::concat(List::concat(acc,acc),[t])) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::map([1], |i| a.id) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::map([a], |t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::sort_by([a], |t,u| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Map::map_step(Map::insert(Map::empty(), 1, a), |k,t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Option::and_then(Option::Some(a), |t| Option::Some((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Option::map(Option::Some(a), |t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Result::and_then(Result::Ok(a), |t| Result::Ok((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "affine struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Result::map(Result::Ok(a), |t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [t] = List::concat([a], []); let a2 = t; let b2 = t; } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { let [(a2, b2)] = List::map([a], |v| (v, v)); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => a, b: _ => a, } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => a, b: b => tmp, } where { let tmp = a; } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} const bad: (Ticket, Ticket) = { let t = new Ticket {id:1}; (t,t) };"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} fn dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} law bad: forall t: Ticket. t == t;"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} machine M { tapes {x:Int} rule dup(t:Ticket) -> (Ticket,Ticket) {x:_ => 1} where {(t,t)} }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} query dup(t: Ticket) -> (Ticket, Ticket) { (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id: Int} test w { let t = new Ticket {id:1}; (t,t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let ([x],[y]) = List::fold([a], ([],[]), |acc,t| ([t],[t])); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let Option::Some((x,y)) = List::fold([a], Option::None, |acc,t| Option::Some((t,t))); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| List::concat(acc,[t,t])); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| List::push(List::push(acc,t),t)); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} machine Tickets emits Ticket {\n                tapes { a: Ticket, b: Ticket } rule change() { a: a => x, b: b => y } where { emit b;\n                let [x,y] = List::fold([a], [], |acc,t| [t,t]); } }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::all([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::any([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::filter_map([a], |t| Option::Some((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::find([a], |t| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::flat_map([a], |t| [t,t]) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([1],[],|acc,t| List::push(acc,a)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([1],[a],|acc,t| List::concat(acc,acc)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::fold([a],[],|acc,t| List::concat(List::concat(acc,acc),[t])) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::map([1], |i| a.id) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::map([a], |t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; List::sort_by([a], |t,u| t == t) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Map::map_step(Map::insert(Map::empty(), 1, a), |k,t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Option::and_then(Option::Some(a), |t| Option::Some((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Option::map(Option::Some(a), |t| (t,t)) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Result::and_then(Result::Ok(a), |t| Result::Ok((t,t))) }"
+
+[[case]]
+expect = "linear-already-consumed"
+source = "linear struct Ticket {id:Int} test t { let a = new Ticket {id:1}; Result::map(Result::Ok(a), |t| (t,t)) }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct T { id: Int } test t { let [a @ b] = List::concat([new T {id: 1}], []); (a,b) }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (E::A(a)) { E::A(whole @ t) | E::A(whole @ t) => (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (List::concat([a], [])) { [whole @ t] => (whole, t), _ => (new Ticket { id: 0 }, new Ticket { id: 0 }) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (List::get([a], 0)) { Option::Some(whole @ t) => (whole, t), Option::None => (new Ticket { id: 0 }, new Ticket { id: 0 }) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (whole @ t, _) = (a, 1); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Boxed { item: whole @ t } = new Boxed { item: a }; let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let E::A(whole @ t) = E::A(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::first([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::get([a], 0); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::last([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = Map::get(Map::insert(Map::empty(), 1, a), 1); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Result::Ok(whole @ t) = Result::Ok(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::concat([], [a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::concat([a], []); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::map([a], |v| v); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::push([], a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::reverse([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let whole @ t = List::unresolved([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let whole @ t = pass(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let { item: whole @ t } = new Boxed { item: a }; let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: cur_a => whole, b: cur_b => t } where { emit cur_b; let whole @ t = cur_a; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let (E::A(whole @ t), _) = (E::A(a), 1); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Boxed { item: whole @ t } = new Boxed { item: a }; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let E::A(t) | E::A(whole @ t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let E::A(whole @ t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let F::B { item: whole @ t } = F::B { item: a }; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let G::A(Option::Some(whole @ t)) = G::A(Option::Some(a)); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let G::A(whole @ t) = G::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Option::Some(whole @ t) = Option::Some(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Result::Err(whole @ t) = Result::Err(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Result::Ok(whole @ t) = Result::Ok(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let [whole @ t] = [a]; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let whole @ E::A(t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match ((E::A(a), 1)) { (E::A(whole @ t), _) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { E::A(t) | E::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { E::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { whole @ E::A(t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (F::B { item: a }) { F::B { item: whole @ t } => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (G::A(Option::Some(a))) { G::A(Option::Some(whole @ t)) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (G::A(a)) { G::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Option::Some(a)) { Option::Some(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Result::Err(a)) { Result::Err(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Result::Ok(a)) { Result::Ok(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match ([a]) { [whole @ t] => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (new Boxed { item: a }) { Boxed { item: whole @ t } => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "affine struct Ticket {id:Int} fn f(a:Ticket) -> List<Ticket> { List::fold([a],[],|acc,t| {let w @ x = t; [w,x]}) }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct T { id: Int } test t { let [a @ b] = List::concat([new T {id: 1}], []); (a,b) }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (E::A(a)) { E::A(whole @ t) | E::A(whole @ t) => (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (List::concat([a], [])) { [whole @ t] => (whole, t), _ => (new Ticket { id: 0 }, new Ticket { id: 0 }) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (a2, b2) = match (List::get([a], 0)) { Option::Some(whole @ t) => (whole, t), Option::None => (new Ticket { id: 0 }, new Ticket { id: 0 }) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let (whole @ t, _) = (a, 1); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Boxed { item: whole @ t } = new Boxed { item: a }; let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let E::A(whole @ t) = E::A(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::first([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::get([a], 0); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = List::last([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Option::Some(whole @ t) = Map::get(Map::insert(Map::empty(), 1, a), 1); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let Result::Ok(whole @ t) = Result::Ok(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::concat([], [a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::concat([a], []); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::map([a], |v| v); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::push([], a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let [whole @ t] = List::reverse([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let whole @ t = List::unresolved([a]); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let whole @ t = pass(a); let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            enum E { A(Ticket) } struct Boxed { item: Ticket }\n            fn pass(x: Ticket) -> Ticket { x }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: a => a2, b: b => b2 } where { emit b; let { item: whole @ t } = new Boxed { item: a }; let a2 = whole; let b2 = t; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int }\n            machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n            rule change() { a: cur_a => whole, b: cur_b => t } where { emit cur_b; let whole @ t = cur_a; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let (E::A(whole @ t), _) = (E::A(a), 1); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Boxed { item: whole @ t } = new Boxed { item: a }; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let E::A(t) | E::A(whole @ t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let E::A(whole @ t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let F::B { item: whole @ t } = F::B { item: a }; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let G::A(Option::Some(whole @ t)) = G::A(Option::Some(a)); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let G::A(whole @ t) = G::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Option::Some(whole @ t) = Option::Some(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Result::Err(whole @ t) = Result::Err(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let Result::Ok(whole @ t) = Result::Ok(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let [whole @ t] = [a]; (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { let whole @ E::A(t) = E::A(a); (whole, t) }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match ((E::A(a), 1)) { (E::A(whole @ t), _) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { E::A(t) | E::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { E::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (E::A(a)) { whole @ E::A(t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (F::B { item: a }) { F::B { item: whole @ t } => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (G::A(Option::Some(a))) { G::A(Option::Some(whole @ t)) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (G::A(a)) { G::A(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Option::Some(a)) { Option::Some(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Result::Err(a)) { Result::Err(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (Result::Ok(a)) { Result::Ok(whole @ t) => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match ([a]) { [whole @ t] => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket { id: Int } enum E { A(Ticket) } enum F { B { item: Ticket } } enum G<T> { A(T) } struct Boxed<T> { item: T }\n                    machine Tickets emits Ticket { tapes { a: Ticket, b: Ticket }\n                    rule change() { a: a => w2, b: b => t2 } where { emit b; let (w2, t2) = { match (new Boxed { item: a }) { Boxed { item: whole @ t } => (whole, t) } }; } }"
+
+[[case]]
+expect = "linear-at-alias"
+source = "linear struct Ticket {id:Int} fn f(a:Ticket) -> List<Ticket> { List::fold([a],[],|acc,t| {let w @ x = t; [w,x]}) }"
+
+[[case]]
+expect = "linear-cannot-discard"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => a, b: b => b, } where { discard(a); } }"
+
+[[case]]
+expect = "linear-shadowing"
+source = "linear struct Ticket { id: Int, }\n        machine Store { tapes { a: Ticket, b: Ticket, } rule change(flag: Bool) { a: a => a, b: b => b, } where { let a = b; } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket { id: Int, }\n        machine Store { tapes { a: Ticket, b: Ticket, } rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { new Ticket { id: 1 } }; } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket { id: Int, }\n        machine Store { tapes { a: Ticket, b: Ticket, } rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = match (flag) { true => t, false => new Ticket { id: 1 } }; } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule duplicate() { a: a => a2, b: b => b, } where { let a2 = if true { a } else { new Ticket { id: 0 } }; } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket { id: U64, }\n        machine Tickets { tapes { a: Ticket, b: Ticket, } rule overwrite() { a: a => a, b: _ => new Ticket { id: 0 }, } }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket {id:Int} fn f(a:Ticket) -> Int { List::fold([a],0,|acc,t| acc) }"
+
+[[case]]
+expect = "linear-unconsumed"
+source = "linear struct Ticket {id:Int} fn f(a:Ticket) -> List<Ticket> { List::fold([a],[],|acc,t| [t]) }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "test t { match (List::get_or([],0,List::unresolved([1]))) {true=>1,false=>0} }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "test t { match (List::unresolved([1])) {true=>1,false=>0} }"
+
+[[case]]
+expect = "non-exhaustive-match"
+source = "test t { match List::get([],0) { Option::Some(true)=>1,Option::Some(false)=>2,Option::None=>0 } }"
+
+[[case]]
+expect = "or-pat-binder-mismatch"
+source = "test t { match (true, false) { (x | _, x) => 1 } }"
+
+[[case]]
+expect = "query-in-where"
+source = "fn f() -> Bool { base(1) } law base: forall x: Int. false;"
+
+[[case]]
+expect = "query-in-where"
+source = "query f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => List::fold([1], 0, |acc, t| f())} }"
+
+[[case]]
+expect = "query-in-where"
+source = "query f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => f()} }"
+
+[[case]]
+expect = "query-in-where"
+source = "query f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => if true { f() } else { 0 }} }"
+
+[[case]]
+expect = "query-in-where"
+source = "query f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => match true { true => f(), false => 0 }} }"
+
+[[case]]
+expect = "query-in-where"
+source = "query f() -> Int {3} machine C {tapes {x:Int} rule go() {x: _ => y } where { let y = f();} }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "fn f(t: (Int, Int, Int)) -> Int { match t { (a, b) => a } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((1, (2, 3))) { (a, b, c) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((1, 2)) { (a, b, c) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((1, 2, 3)) { (a, (b, c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((1, 2, 3)) { (a, b) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (1) { (a, b) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::filter_map([1], |x| Option::Some((x,x)))) { [(a,b,c)] => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::flat_map([1], |x| [(x,x)])) { [(a,b,c)] => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::fold([1], Option::None, |acc,t| Option::Some((t,t)))) { Option::Some((a,b,c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::get(List::fold([1], [], |acc,t| List::push(acc,(t,t))),0)) { Option::Some((a,b,c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (Option::and_then(Option::Some(1),|x| Option::Some((x,x)))) { Option::Some((a,b,c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "struct S {x:Int} struct R {x:Int} test t { match (Result::map(Result::Ok(1),|x| (x,x))) { Result::Ok((a,b,c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (List::concat([(1, 2)], [])) { [(a, b, c)] => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (List::concat([], [(1, 2)])) { [(a, b, c)] => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (List::get([(1, 2)], 0)) { Option::Some((a, b, c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (List::get_or([(1, 2)], 0, (3,4))) { (a, b, c) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (List::map([1], |n| (n,n))) { [(a, b, c)] => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match (Map::get(Map::insert(Map::empty(), 1, (1, 2)), 1)) { Option::Some((a, b, c)) => 1, _ => 0 } }"
+
+[[case]]
+expect = "tuple-arity-mismatch"
+source = "test t { match List::fold([1],Option::None,|acc,t|Option::Some((t,t))) { Option::Some((a,b,c))=>1,Option::None=>0 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Bool { match true { true => true, false => 1 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Int { if true { 1 } else { false } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> List<Int> { [1, false] }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> List<U8> { [256] }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> Set<U8> { Set::insert(Set::empty(), 256) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> U8 { 256 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> U8 { if true { 256 } else { 0 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f() -> U8 { let x = 256; x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(i: Int) -> Bool { let s: Set<U8> = Set::empty(); Set::contains(s, i) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(i: Int) -> U8 { List::get_or([1], i, 0) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(i: U64) -> Bool { let m: Map<U8, Bool> = Map::empty(); Map::contains(m, i) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(i: U64) -> Bytes { Bytes::from_u8(i) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(n: Int) -> Int { n & 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(n: Int) -> Int { n << 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(n: Int) -> Int { n >> 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(n: Int) -> Int { n ^ 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(n: Int) -> Int { n | 1 }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(x: U64, y: I64) -> Bool { x == y }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(x: U8) -> Bool { match x { 256 => true, _ => false } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn f(x: U8) -> U8 { x + (256 + 1) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g(m: Map<U64, Bool>) -> Bool { true } fn f(m: Map<U8, Bool>) -> Bool { g(m) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g(x: Int) -> Int { x } fn f(x: U8) -> Int { g(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "law bound: forall x: I64. x < 9223372036854775808; test t { bound(0) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "law bound: forall x: U8. x < 256; test t { bound(0) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t {\n        let ten: U8 = 10; let two: Int = 2; let wide: U256 = 2;\n        let m = Map::insert(Map::empty(), ten, 1);\n        let n = Map::insert(m, two, 2);\n        let a = Map::insert(Map::empty(), wide, 3);\n        let b = Map::insert(a, two, 4);\n        (Map::entries(n), Map::entries(b))\n    }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { (U8::to_int(258), I64::to_int(18446744073709551615)) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let n: Bool = 1; n }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let ten: U8 = 10; let big: Int = 266;\n         let m = Map::insert(Map::empty(), ten, 1);\n         (Map::contains(m, big), Map::get_or(Map::remove(m, big), ten, 0)) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let ten: U8 = 10; let big: Int = 266;\n         let m = Map::insert(Map::empty(), ten, 1);\n         Map::entries(Map::insert(m, big, 2)) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; I64::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; I64::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; Int::to_u256(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; Int::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U16::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U16::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U256::from_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U256::from_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U32::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U32::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U32::to_u8(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U64::to_i64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U64::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U64::to_u256(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U64::to_u32(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U64::to_u8(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U8::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U8::to_u256(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U8::to_u32(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U256 = 1; U8::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U8 = 1; U256::to_int(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U8 = 1; U256::to_u64(x) }"
+
+[[case]]
+expect = "type-mismatch"
+source = "test t { let x: U8 = 1; U256::to_u8(x) }"
+
+[[case]]
+expect = "unknown-struct-field"
+source = "enum E { A { x: Bool } } fn f(e: E) -> Int { match e { E::A { nope: _ } => 1 } }"
+
+[[case]]
+expect = "unknown-struct-field"
+source = "struct S { x: Bool } struct Other { x: Bool } fn f(s: S) -> Int { match s { S { nope: _ } => 1 } }"
+
+[[case]]
+expect = "unknown-struct-field"
+source = "struct S { x: Bool } struct Other { x: Bool } fn f(s: S) -> Int { match s { { nope: _ } => 1 } }"
+
+[[case]]
+expect = "unknown-struct-field"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((new S { x: true }, 1)) { ({ nope: _ }, _) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct Other { x: Bool } fn f(s: S) -> Int { match s { Other { x } => 1 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct Other { x: Bool } fn f(s: S) -> Int { match s { Unknown { x } => 1 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((make(), 1).0) { R { x } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((new B { child: make() }).child) { R { x } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ((new S { x: true }, 1)) { (R { x }, _) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (E::A(make())) { E::A(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (Option::Some(new S { x: true })) { Option::Some(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (Result::Err(make())) { Result::Err(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (Result::Ok(make())) { Result::Ok(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ([make()]) { [R { x }, ..] => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (if true { Option::None } else { Option::Some(make()) }) { Option::Some(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (if true { make() } else { make() }) { R { x } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (match E::A(make()) { E::A(s) => s }) { R { x } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match (new B { child: make() }) { B { child: R { x } } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Bool } struct R { x: Bool } struct B { child: S } enum E { A(S) }\n            fn make() -> S { new S { x: true } }\n            test t { match ({ let (s, _) = (make(), 1); s }) { R { x } => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) } fn f(g: G<S>) -> Int { match g { G::A(R { x }) => x } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) } test t { match (G::A([new S {x: 1}])) { G::A([R { x }]) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) } test t { match (G::A(new S {x: 1})) { G::A(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) } test t { match (List::get([new S {x: 1}], 0)) { Option::Some(R { x }) => 1, _ => 0 } }"
+
+[[case]]
+expect = "unknown-struct-pattern"
+source = "struct S {x:Int} struct R {x:Int} test t { match (List::fold([new S {x:1}], Option::None, |acc,t| Option::Some(t))) { Option::Some(R {x}) => 1, _ => 0 } }"

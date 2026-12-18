@@ -101,8 +101,8 @@ grammar KayoLang : KayoLex <-> KProgram {
 
     // 3. Functions
     KFnDecl {
-        attrs:KAttr* "fn" Ident(n) "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::Fn(attrs, n, ps, ret, req, body);
-        attrs:KAttr* "partial" "fn" Ident(n) "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::PartialFn(attrs, n, ps, ret, req, body);
+        attrs:KAttr* "fn" Ident(n) tps:KOptTypeParams "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::Fn(attrs, n, tps, ps, ret, req, body);
+        attrs:KAttr* "partial" "fn" Ident(n) tps:KOptTypeParams "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::PartialFn(attrs, n, tps, ps, ret, req, body);
     }
 
     KOptRequires -> KExpr {

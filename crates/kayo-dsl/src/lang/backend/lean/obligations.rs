@@ -333,7 +333,7 @@ fn shrinker(name: &str, item: &DataItem<'_>, generated: &BTreeSet<&str>) -> Stri
 
 fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
     let items = data_items(core);
-    let adj = build_data_dep_graph(&items);
+    let adj = build_data_dep_graph(&items, &BTreeSet::new());
     let groups = tarjan_scc(items.keys().copied(), &adj);
     for group in groups.iter().rev() {
         if group.iter().any(|n| needed.contains(*n)) {

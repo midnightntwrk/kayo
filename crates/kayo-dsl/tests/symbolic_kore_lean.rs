@@ -215,19 +215,6 @@ fn small_strict_definition_replays_without_padding() {
     }
 }
 
-#[test]
-fn shadowed_match_guard_preserves_outer_binding_on_fallthrough() {
-    assert_parity(
-        "match-shadow-fallthrough",
-        r"
-fn pick(x: U8, pair: (U8, U8)) -> U8 {
-    match pair { (x, x) => x, _ => x }
-}
-test shadow { (pick(1, (2, 2)), pick(3, (4, 5))) }
-",
-    );
-}
-
 const ARITH: &str = r#"
 tokens CommonLex {
     #[skip]  Ws    = "[ \t\r\n]+",
@@ -428,18 +415,6 @@ fn machine_handle_matches_core_eval() {
         "{COROUTINE}\ntest handled {{\n    let t = Sm83Coroutine::run({{ ops: [Op::ReadJoy(Reg::B), Op::IncA, Op::IncA, Op::ReadJoy(Reg::A), Op::Halt], a: 250, b: 0 }}) handle {{\n        WaitingJoypad {{ dst_reg }} => recv_joypad(if (dst_reg == Reg::A) {{ 7 }} else {{ 255 }}),\n    }};\n    (t.last.state is Sm83Coroutine::Halted, ((t.last.tapes.a, t.last.tapes.b), List::len(t)))\n}}\n"
     );
     assert_parity("machine-handle", &src);
-}
-
-#[test]
-fn machine_handle_refusal_matches_core_eval() {
-    let src = format!(
-        "{COROUTINE}\ntest handled_refusal {{\n    let t = Sm83Coroutine::run({{ ops: [Op::ReadJoy(Reg::A), Op::Halt], a: 0, b: 0 }}) handle {{\n        WaitingJoypad {{ dst_reg }} => recv_joypad(1),\n        Halted => recv_joypad(3),\n    }};\n    t.last.tapes.a\n}}\n"
-    );
-    let reference = assert_parity("machine-handle-refusal", &src);
-    assert!(
-        matches!(reference, CanonicalOutcome::Refused { .. }),
-        "expected a runtime refusal, got {reference:?}"
-    );
 }
 
 #[test]

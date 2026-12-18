@@ -1,0 +1,28 @@
+fn f(x: Int) -> Int { let x = 5; x }
+const x: Int = 7;
+machine Bindings {
+    tapes { x: Int }
+    rule keep() { x: _ => x }
+    rule write(v: Int) { x: v => v }
+}
+test lexical {
+    let y = 2;
+    let y = 1;
+    let z = 2;
+    let (z, z) = (1, 1);
+    let dec = match 170141183460469231731687303715884105728 {
+        170141183460469231731687303715884105728 => true,
+        _ => false
+    };
+    let init = Bindings::init({ x: 3 });
+    let writes = (init.keep().last.tapes.x, init.write(7).last.tapes.x);
+    let casts = (
+        U8::to_u32(1), U8::to_u64(1), U8::to_int(1), U8::to_u256(1),
+        U16::to_u64(1), U16::to_int(1), U32::to_u64(1), U32::to_u8(1),
+        U32::to_int(1), U64::to_u32(1), U64::to_u8(1), U64::to_i64(1),
+        U64::to_int(1), U64::to_u256(1), I64::to_u64(1), I64::to_int(1),
+        U256::to_u64(1), U256::to_u8(1), U256::to_int(1), Int::to_u64(1),
+        Int::to_u256(1), U256::from_int(1), U256::from_u64(1)
+    );
+    (f(9), y, z, dec, writes, casts)
+}

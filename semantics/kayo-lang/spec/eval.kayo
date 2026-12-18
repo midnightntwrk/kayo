@@ -234,7 +234,7 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                 },
                 KTopItem::Fn(fd) => {
                     let (attrs, n, pl, ret, req, body) = match fd {
-                        KFnDecl::Fn(a, nm, p, r, rq, b) | KFnDecl::PartialFn(a, nm, p, r, rq, b) => (a, nm, p, r, rq, b),
+                        KFnDecl::Fn(a, nm, _, p, r, rq, b) | KFnDecl::PartialFn(a, nm, _, p, r, rq, b) => (a, nm, p, r, rq, b),
                     };
                     let sf = new SealedFn {
                         name: n,
@@ -894,6 +894,13 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
             Option::None => Option::None,
         },
         ("Str", "unescape_lit", [KVal::Str(s)]) => Option::Some(EvalFlow::Ok(KVal::Str(Str::unescape_lit(s)))),
+        ("Bytes", "get_or", [KVal::Bytes(bs), idx, fallback]) => match (val_to_int(idx), val_to_int(fallback)) {
+            (Option::Some(i), Option::Some(d)) => {
+                let b = Bytes::get_or(bs, Int::to_u64(i), U64::to_u8(Int::to_u64(d)));
+                Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U8, U8::to_int(b))))
+            },
+            _ => Option::None,
+        },
         ("Bytes", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Bytes(Bytes::empty()))),
         ("Bytes", "from_u8", [v]) => match val_to_int(v) {
             Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Bytes(Bytes::from_u8(U64::to_u8(Int::to_u64(n)))))),
@@ -1867,7 +1874,10 @@ fn try_run_handle_arms(
                 Option::Some(henv) => match rhs {
                     KExpr::Call(rname, args_l) => match eval_expr_list(expr_list_vec(args_l), w, henv) {
                         Result::Ok(args) => match find_sealed_rule(sm.rls, rname) {
-                            Option::Some(r) => try_fire_rule(sm, r, args, cur_step, w),
+                            Option::Some(r) => match try_fire_rule(sm, r, args, cur_step, w) {
+                                RuleFireResult::NotEnabled => RuleFireResult::Refused("input-rule-not-enabled"),
+                                result => result,
+                            },
                             Option::None => RuleFireResult::Refused("input-rule-not-enabled"),
                         },
                         Result::Err(EvalFlow::Refused(c)) => RuleFireResult::Refused(c),

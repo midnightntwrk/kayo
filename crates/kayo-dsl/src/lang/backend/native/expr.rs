@@ -1279,7 +1279,7 @@ impl<'a> EmitCtx<'a> {
             self.locals = saved;
             let _ = write!(
                 arms_code,
-                "'{lbl}: {{ {pat_code} return __kayo_input_{machine}_{}(__tapes, __cur_st, {arg_e}, __hooks); }} ",
+                "'{lbl}: {{ {pat_code} return __kayo_input_{machine}_{}(__tapes, __cur_st, {arg_e}, __hooks)?.map(Some).ok_or(\"input-rule-not-enabled\"); }} ",
                 rust_ident(&arm.rule_name)
             );
         }

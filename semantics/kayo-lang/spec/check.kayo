@@ -46,6 +46,7 @@ struct CheckEnv {
     queries: Set<Str>,
     fns_ret: Map<Str, KType>,
     fn_args: Map<Str, List<KType>>,
+    generic_fns: Map<Str, (List<Str>, List<KType>)>,
     declared_machines: Set<Str>,
     machine_items: Map<Str, List<KMachineItem>>,
     machines: Map<Str, CheckedMachine>,
@@ -71,6 +72,7 @@ fn empty_check_env() -> CheckEnv {
         queries: Set::empty(),
         fns_ret: Map::empty(),
         fn_args: Map::empty(),
+        generic_fns: Map::empty(),
         declared_machines: Set::empty(),
         machine_items: Map::empty(),
         machines: Map::empty(),
@@ -170,9 +172,16 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     fn_args: Map::insert(env.fn_args, n, numeric_params(param_list_vec(ps))),
                 },
                 KTopItem::Fn(fd) => match fd {
-                    KFnDecl::Fn(_, n, ps, ret, _, _) | KFnDecl::PartialFn(_, n, ps, ret, _, _) =>
+                    KFnDecl::Fn(_, n, tps, ps, ret, _, _) | KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) =>
                         new CheckEnv { ..env, fns_ret: Map::insert(env.fns_ret, n, ret),
-                            fn_args: Map::insert(env.fn_args, n, numeric_params(param_list_vec(ps))) },
+                            fn_args: Map::insert(env.fn_args, n, numeric_params(param_list_vec(ps))),
+                            generic_fns: match tps {
+                                KOptTypeParams::None => env.generic_fns,
+                                KOptTypeParams::Some(ids) => {
+                                    let types = param_list_vec(ps) |> List::map(|param| match param { KParam::Param(_, ty) => ty });
+                                    Map::insert(env.generic_fns, n, (id_list_vec(ids), types))
+                                },
+                            } },
                 },
                 _ => env,
             };
@@ -2404,7 +2413,15 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
             Option::Some(infer_record(s, ds, fs, env, var_tys, cur_tapes))
         },
         KExpr::QualPath(s, _) => Option::Some(constructed_type(s, Map::empty(), env)),
-        KExpr::Call(f, _) => Map::get(env.fns_ret, f),
+        KExpr::Call(f, args) => match (Map::get(env.fns_ret, f), Map::get(env.generic_fns, f)) {
+            (Option::Some(ret), Option::Some((names, formals))) => {
+                let actuals = expr_list_vec(args) |> List::map(|a| component_type(infer_simple_expr_type(a, env, var_tys, cur_tapes)));
+                let inferred = unify_types(formals, actuals, Map::empty());
+                let subst = names |> List::fold(Map::empty(), |m, n| Map::insert(m, n, Map::get_or(inferred, n, KType::Named(""))));
+                Option::Some(substitute_type(ret, subst))
+            },
+            (other, _) => other,
+        },
         KExpr::MethodCall(base, mname, _) => {
             match infer_simple_expr_type(base, env, var_tys, cur_tapes) {
                 Option::Some(KType::Generic("Trace", ts)) => Option::Some(KType::Generic("Trace", ts)),
@@ -2948,6 +2965,8 @@ fn check_block_res_inner(
                     };
                     let r1 = consume_expr_moves(val, res, var_tys, env)?;
                     let (r2, vt2) = bind_pat_resources(pat, inferred, env, r1, var_tys, move_kind(res, r1))?;
+                    let shadow = check_pattern(pat, env)? |> List::fold(false, |found, name| found || Map::contains(res, name));
+                    let _ = if shadow { Result::Err("linear-shadowing") } else { Result::Ok(()) }?;
                     check_block_res_inner(rest, env, r2, vt2, cur_tapes)
                 },
                 KStmt::Discard(KExpr::Var(x)) => {
@@ -3008,7 +3027,7 @@ fn check_attrs_static(attrs: List<KAttr>, env: CheckEnv) -> Result<Unit, Str> {
 
 fn check_fn_decl(fd: KFnDecl, env: CheckEnv) -> Result<Unit, Str> {
     let (attrs, ps, ret_ty, req, body) = match fd {
-        KFnDecl::Fn(a, _, pl, rt, rq, b) | KFnDecl::PartialFn(a, _, pl, rt, rq, b) => (a, param_list_vec(pl), rt, rq, b),
+        KFnDecl::Fn(a, _, _, pl, rt, rq, b) | KFnDecl::PartialFn(a, _, _, pl, rt, rq, b) => (a, param_list_vec(pl), rt, rq, b),
     };
     let _ = visible_types([ret_ty], env)?;
     let scope = param_scope(ps, env)?;
@@ -3420,13 +3439,13 @@ fn check_machine_rules(
                     let _ = if has_dup_str(names, Set::empty()) { Result::Err("duplicate-tape-diff") } else { Result::Ok(()) }?;
                     let scope = diff_scope(diffs, state_env)?;
                     let _ = check_rule_diffs(diffs, tps, scope, has_emits, allowed_hooks)?;
+                    let _ = if has_resources(env) {
+                        check_rule_resources(machine_name, ps_vec, trans_opt, diffs, opt_wh, tps, env)
+                    } else { Result::Ok(()) }?;
                     let _ = match opt_wh {
                         Option::Some(wb) => check_block_static(wb, scope, true, true, has_emits, allowed_hooks),
                         Option::None => Result::Ok(()),
                     }?;
-                    let _ = if has_resources(env) {
-                        check_rule_resources(machine_name, ps_vec, trans_opt, diffs, opt_wh, tps, env)
-                    } else { Result::Ok(()) }?;
                     let param_tys = ps_vec |> List::map(|p| match p { KParam::Param(_, t) => t });
                     let cr = new CheckedRule {
                         has_params: opt_ps != Option::None,
@@ -4355,7 +4374,7 @@ fn top_item_name(it: KTopItem) -> Option<Str> {
         KTopItem::Const(n, _, _) => Option::Some(n),
         KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) => Option::Some(n),
         KTopItem::Enum(n, _, _) => Option::Some(n),
-        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => Option::Some(n),
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _)) => Option::Some(n),
         KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => Option::Some(n),
         KTopItem::Mapping(n, _, _, _) => Option::Some(n),
         KTopItem::Grammar(n, _, _, _) => Option::Some(n),
@@ -4409,7 +4428,7 @@ fn private_keys(it: KTopItem) -> List<Str> {
     match it {
         KTopItem::Const(n, _, _) => ["const:" ++ n],
         KTopItem::Struct(n, _, _) | KTopItem::LinearStruct(n, _, _) | KTopItem::AffineStruct(n, _, _) | KTopItem::Enum(n, _, _) => ["type:" ++ n],
-        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => ["fn:" ++ n],
+        KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _)) => ["fn:" ++ n],
         KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => ["machine:" ++ n],
         KTopItem::Mapping(n, _, _, _) => ["mapping:" ++ n, "fn:" ++ n ++ "_encode", "fn:" ++ n ++ "_decode"],
         KTopItem::Grammar(n, _, _, _) => ["grammar:" ++ n, "fn:" ++ n ++ "_parse", "fn:" ++ n ++ "_parse_str", "fn:" ++ n ++ "_parse_bytes", "fn:" ++ n ++ "_parse_cst",

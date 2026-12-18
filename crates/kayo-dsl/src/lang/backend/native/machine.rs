@@ -21,7 +21,7 @@ pub fn emit_machine_native(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
 
 fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
-    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Tapes {{");
     for t in &m.tapes {
         let _ = writeln!(out, "    pub {}: {},", rust_ident(&t.name), rust_type(&t.ty));
@@ -44,7 +44,7 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     out.push_str("    }\n}\n\n");
 
     if !m.states.is_empty() {
-        out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+        out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
         let _ = writeln!(out, "pub enum {mn}State {{");
         for s in &m.states {
             emit_state_variant(out, s);
@@ -126,11 +126,8 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine) {
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m
-        .emits
-        .as_ref()
-        .map_or_else(|| "()".to_owned(), rust_type);
-    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Step {{");
     let _ = writeln!(out, "    pub tapes: {mn}Tapes,");
     let _ = writeln!(out, "    pub state: {st_ty},");
@@ -428,7 +425,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         .as_ref()
         .map_or_else(|| "()".to_owned(), rust_type);
 
-    out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
+    out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Trace {{");
     let _ = writeln!(out, "    pub steps: Vec<{mn}Step>,");
     out.push_str("    pub hooks: __KayoHooks,\n");

@@ -1,0 +1,22 @@
+fn safe_sub(a: U8, b: U8) -> U8 requires a >= b {
+    a - b
+}
+
+fn unsafe_add(a: U8, b: U8) -> U8 {
+    a + b
+}
+
+machine DisjointGuards {
+    tapes { x: U64 }
+    rule low  { x: n => n + 1 } where { requires n < 10; }
+    rule mid  { x: n => n + 2 } where { requires n >= 10 && n < 20; }
+    rule high { x: n => n - 1 } where { requires n >= 20; }
+}
+
+machine OverlappingGuards {
+    tapes { x: U64 }
+    rule a { x: n => n + 1 } where { requires n <= 10; }
+    rule b { x: n => n - 1 } where { requires n >= 10; }
+}
+
+test witness { (safe_sub(2, 1), unsafe_add(1, 1)) }

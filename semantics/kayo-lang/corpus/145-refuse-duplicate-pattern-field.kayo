@@ -1,0 +1,1 @@
+struct S { b: Bool } fn f(s: S) -> Int { match s { S { b: _, b: true } => 1 } }
