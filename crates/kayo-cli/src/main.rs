@@ -5,6 +5,7 @@
 
 pub mod audit_cmd;
 mod bench;
+pub mod cache_adapter;
 pub mod certify_cmd;
 pub mod corpus_tools;
 pub mod daemon;
@@ -31,8 +32,8 @@ use kayo_check::{
     ActiveKeySource, AnswerLane, BatchRunner, CasStore, CaseEvaluator, CaseId, CheckDefinition,
     CheckError, CompiledFlowSpec, CorpusManifest, CoverageModel, DEFAULT_PER_WORKER_MIB,
     DEFAULT_RESERVE_RAM_GIB, DelegationPolicy, DirectEvaluator, DiscoveredCase, EvaluatorId,
-    FlowConfig, FlowGateOptions, FlowGateReport, FnMutationPatcher, HintsFile, JudgePolicy,
-    Lockfile, MutantPatchDecision, MutationCampaign, MutationCampaignConfig,
+    FlowConfig, FlowGateOptions, FlowGateReport, FnMutationPatcher, GcOptions, HintsFile,
+    JudgePolicy, Lockfile, MutantPatchDecision, MutationCampaign, MutationCampaignConfig,
     MutationCampaignReport, MutationCatalog, MutationCatalogStats, MutationGateOptions,
     MutationGateReport, MutationParseReport, MutationResolutionReport, MutationSpec,
     ProjectionKind, RuleKind, RuleMetadata, SnapshotEvaluator, SnapshotOracle, SpecId,
@@ -1088,9 +1089,12 @@ pub struct GcArgs {
     /// Active JSON digest-list files whose digests must be retained (repeatable).
     #[arg(long = "active-digest-list")]
     pub active_digest_lists: Vec<PathBuf>,
-    /// Compute and report reclaimable entries without deleting blobs or modifying the index.
+    /// Compute and report reclaimable entries without deleting blobs or modifying the store.
     #[arg(long)]
     pub dry_run: bool,
+    /// Explicitly allow sweeping when no active roots, ref tables, or GC roots exist.
+    #[arg(long)]
+    pub all: bool,
 }
 
 /// Command-line arguments for `kayo render`.
@@ -5066,7 +5070,14 @@ fn run_gc(args: &GcArgs, json_output: bool) -> Result<String, CliError> {
     for digest_list in &args.active_digest_lists {
         sources.push(ActiveKeySource::DigestListFile(digest_list.clone()));
     }
-    let report = store.gc_with_options(&sources, args.dry_run)?;
+    let report = store.gc_with_config(
+        &sources,
+        GcOptions {
+            dry_run: args.dry_run,
+            allow_empty_roots: args.all,
+            ..GcOptions::default()
+        },
+    )?;
 
     if json_output {
         let mut out = report.summary_json()?;
@@ -5769,16 +5780,31 @@ mod tests {
         let _ = cas
             .put_blob(ArtifactKind::ProjectionValue, b"unreferenced")
             .expect("put blob");
+        let refused = run_gc(
+            &GcArgs {
+                cache_dir: cas_dir.clone(),
+                active_lockfiles: Vec::new(),
+                active_digest_lists: Vec::new(),
+                dry_run: true,
+                all: false,
+            },
+            true,
+        );
+        assert!(
+            refused.is_err(),
+            "gc must refuse an empty root set unless --all is passed"
+        );
         let gc_out = run_gc(
             &GcArgs {
                 cache_dir: cas_dir.clone(),
                 active_lockfiles: Vec::new(),
                 active_digest_lists: Vec::new(),
                 dry_run: true,
+                all: true,
             },
             true,
         )
-        .expect("gc dry-run succeeds");
+        .expect("gc dry-run with --all succeeds");
         assert!(gc_out.contains("\"swept_entries\": 1"));
 
         let manifest_path = dir.path().join("FLOW.toml");

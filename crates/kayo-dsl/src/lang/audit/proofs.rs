@@ -270,7 +270,7 @@ pub(super) fn proof_package(
         .unwrap_or_default();
     let frozen = std::fs::read_to_string(dir.join("freeze.txt"))
         .ok()
-        .filter(|s| s.starts_with("kayo-freeze/v2\n"))
+        .filter(|s| s.starts_with("kayo-freeze/v3\n") || s.starts_with("kayo-freeze/v2\n"))
         .map(|s| s.lines().skip(3).filter(|l| !l.is_empty()).count());
     Some(super::LeanProofPackageAudit {
         path: configured.unwrap_or(&dir).display().to_string(),

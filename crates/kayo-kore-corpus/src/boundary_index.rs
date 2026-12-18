@@ -12,7 +12,7 @@ use std::io::ErrorKind;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use kayo_check::cas::{ArtifactKind, CasStore, atomic_write, parse_digest_hex};
+use kayo_check::cas::{ArtifactKind, CasStore, atomic_write};
 use kayo_check::CheckError;
 use kayo_kore::{
     AttributeEdit, AttributeTarget, Attributes, ContentDigest, Definition, Pattern, Sentence,
@@ -1479,26 +1479,13 @@ fn compute_boundary_cache_key(
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 
-fn boundary_pointer_path(store: &CasStore, cache_key: &ContentDigest) -> PathBuf {
-    let hex = cache_key.to_string();
-    store
-        .root()
-        .join(BOUNDARY_CACHE_DIR)
-        .join(&hex[..2])
-        .join(format!("{hex}.digest"))
-}
-
 fn lookup_cached_outcome(
     store: &CasStore,
     cache_key: &ContentDigest,
 ) -> Result<Option<CachedBoundaryOutcome>, CheckError> {
-    let pointer_path = boundary_pointer_path(store, cache_key);
-    let raw_hex = match fs::read_to_string(&pointer_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(CheckError::Io(err)),
+    let Some(blob_digest) = store.get_ref(BOUNDARY_CACHE_DIR, cache_key)? else {
+        return Ok(None);
     };
-    let blob_digest = parse_digest_hex(raw_hex.trim())?;
     store.get_typed::<CachedBoundaryOutcome>(ArtifactKind::ProjectionValue, &blob_digest)
 }
 
@@ -1507,6 +1494,7 @@ fn persist_cached_outcomes(
     loaded: &[LoadedTarget],
     computed: &[(usize, CachedBoundaryOutcome)],
 ) -> Result<(), CheckError> {
+    let _lease = store.acquire_lease("boundary-cache")?;
     let mut batch: Vec<(ArtifactKind, Vec<u8>)> = Vec::with_capacity(computed.len());
     for (_, outcome) in computed {
         let bytes = postcard::to_allocvec(outcome)
@@ -1514,11 +1502,12 @@ fn persist_cached_outcomes(
         batch.push((ArtifactKind::ProjectionValue, bytes));
     }
     let digests = store.put_blobs_batch(&batch)?;
-    for ((idx, _), blob_digest) in computed.iter().zip(digests) {
-        let pointer_path = boundary_pointer_path(store, &loaded[*idx].cache_key);
-        atomic_write(&pointer_path, blob_digest.to_string().as_bytes())?;
-    }
-    Ok(())
+    let refs: Vec<(ContentDigest, ContentDigest)> = computed
+        .iter()
+        .zip(digests)
+        .map(|((idx, _), blob_digest)| (loaded[*idx].cache_key, blob_digest))
+        .collect();
+    store.put_refs_batch(BOUNDARY_CACHE_DIR, &refs)
 }
 
 // =============================================================================

@@ -14,7 +14,7 @@ use crate::lang::ast::{
 };
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTerm, IntWidth};
 use crate::lang::grammar_lr::{
-    CfgAction, LrAction, format_rule_label, match_token_prefix, skip_grammar_trivia,
+    CfgAction, LrAction, format_rule_label, match_token_prefix, try_skip_grammar_trivia_for_grammar,
 };
 
 // =============================================================================
@@ -236,7 +236,7 @@ pub(super) fn parse_ddg_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option
     };
     let (val, end_pos) = ctx.parse_nt(start_nt, &[], 0)?;
     let final_pos = if ctx.skip_trivia {
-        skip_grammar_trivia(src, end_pos)
+        try_skip_grammar_trivia_for_grammar(g, src, end_pos).ok()?
     } else {
         end_pos
     };
@@ -266,10 +266,12 @@ pub(super) fn parse_ddg_bytes(g: &CoreGrammar, bytes: &[u8], w: &World<'_>) -> O
 }
 
 impl<'a> DdgCtx<'a, '_> {
-    fn advance_trivia(&self, pos: usize) -> usize {
+    fn advance_trivia(&self, pos: usize) -> Option<usize> {
         match self.input {
-            DdgInput::Str(s) if self.skip_trivia => skip_grammar_trivia(s, pos),
-            _ => pos,
+            DdgInput::Str(s) if self.skip_trivia => {
+                try_skip_grammar_trivia_for_grammar(self.g, s, pos).ok()
+            }
+            _ => Some(pos),
         }
     }
 
@@ -339,7 +341,7 @@ impl<'a> DdgCtx<'a, '_> {
 
         match &rule.items[idx] {
             GrammarItem::Lit(lit) => {
-                let p = self.advance_trivia(pos);
+                let p = self.advance_trivia(pos)?;
                 match self.input {
                     DdgInput::Str(s) => {
                         if s[p..].starts_with(lit.as_str()) {
@@ -457,7 +459,7 @@ impl<'a> DdgCtx<'a, '_> {
                             cur_pos = np0;
                             states.push((cur_vals.clone(), cur_pos));
                             loop {
-                                let sp = self.advance_trivia(cur_pos);
+                                let sp = self.advance_trivia(cur_pos)?;
                                 let after_sep = match self.input {
                                     DdgInput::Str(s) if s[sp..].starts_with(sep.as_str()) => {
                                         sp + sep.len()
@@ -523,7 +525,7 @@ impl<'a> DdgCtx<'a, '_> {
         let DdgInput::Str(src) = self.input else {
             return None;
         };
-        let p = self.advance_trivia(pos);
+        let p = self.advance_trivia(pos)?;
         let spec = self.g.tokens.iter().find(|t| t.name == tok_name)?;
         let len = match_token_prefix(spec, &src[p..])?;
         let slice = &src[p..p + len];

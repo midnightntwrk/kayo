@@ -1,7 +1,9 @@
 //! Bundle schema version, compile-time build fingerprint, and `manifest.json` metadata.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use blake3::Hasher;
 use kayo_hooks::HookId;
@@ -25,9 +27,11 @@ pub const PROVENANCE_FILE_NAME: &str = "provenance.prov.zst";
 /// Canonical filename for optional standard textual KORE output.
 pub const STANDARD_KORE_FILE_NAME: &str = "definition.kore";
 
-const BUILD_FINGERPRINT_DOMAIN: &[u8] = b"kayo-bundle:v1:build-fingerprint";
+const BUILD_FINGERPRINT_DOMAIN: &[u8] = b"kayo-bundle:v2:build-fingerprint";
 
-/// Compile-time toolchain and binary fingerprint embedded without runtime `/proc/self/exe` hashing.
+static CURRENT_COMPILER_EXE_DIGEST: OnceLock<Option<String>> = OnceLock::new();
+
+/// Compile-time toolchain and compiler binary fingerprint embedded in bundle manifests.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BuildFingerprint {
     /// Workspace package version.
@@ -40,10 +44,13 @@ pub struct BuildFingerprint {
     pub target_os: String,
     /// Optional compile-time Git revision supplied via `KAYO_GIT_REV`.
     pub git_rev: Option<String>,
+    /// Optional hex-encoded `BLAKE3` digest of the compiler binary that emitted this bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiler_exe_digest: Option<String>,
 }
 
 impl BuildFingerprint {
-    /// Returns the compile-time build fingerprint for the current binary.
+    /// Returns the build and compiler binary fingerprint for the current process.
     #[must_use]
     pub fn current() -> Self {
         Self {
@@ -52,10 +59,11 @@ impl BuildFingerprint {
             target_arch: std::env::consts::ARCH.to_owned(),
             target_os: std::env::consts::OS.to_owned(),
             git_rev: option_env!("KAYO_GIT_REV").map(str::to_owned),
+            compiler_exe_digest: current_compiler_exe_digest(),
         }
     }
 
-    /// Computes a deterministic domain-separated BLAKE3 digest over these compile-time fields.
+    /// Computes a deterministic domain-separated BLAKE3 digest over all fingerprint fields.
     #[must_use]
     pub fn fingerprint_digest(&self) -> ContentDigest {
         let mut hasher = Hasher::new();
@@ -64,15 +72,8 @@ impl BuildFingerprint {
         hasher.update(&self.schema_version.to_le_bytes());
         hash_field(&mut hasher, self.target_arch.as_bytes());
         hash_field(&mut hasher, self.target_os.as_bytes());
-        match &self.git_rev {
-            Some(rev) => {
-                hasher.update(&[1]);
-                hash_field(&mut hasher, rev.as_bytes());
-            }
-            None => {
-                hasher.update(&[0]);
-            }
-        }
+        hash_optional_field(&mut hasher, self.git_rev.as_deref());
+        hash_optional_field(&mut hasher, self.compiler_exe_digest.as_deref());
         ContentDigest::from_bytes(*hasher.finalize().as_bytes())
     }
 }
@@ -147,4 +148,43 @@ fn hash_field(hasher: &mut Hasher, bytes: &[u8]) {
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     hasher.update(&len.to_le_bytes());
     hasher.update(bytes);
+}
+
+fn hash_optional_field(hasher: &mut Hasher, value: Option<&str>) {
+    match value {
+        Some(text) => {
+            hasher.update(&[1]);
+            hash_field(hasher, text.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn current_compiler_exe_digest() -> Option<String> {
+    CURRENT_COMPILER_EXE_DIGEST
+        .get_or_init(|| {
+            let path = std::env::current_exe().ok()?;
+            let mut file = File::open(path).ok()?;
+            let mut hasher = Hasher::new();
+            let mut buf = vec![0_u8; 64 * 1024];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        hasher.update(&buf[..n]);
+                    }
+                    Err(_) => return None,
+                }
+            }
+            Some(hasher.finalize().to_hex().to_string())
+        })
+        .clone()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn current_compiler_exe_digest() -> Option<String> {
+    CURRENT_COMPILER_EXE_DIGEST.get_or_init(|| None).clone()
 }

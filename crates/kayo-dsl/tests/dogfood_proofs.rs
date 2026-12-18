@@ -139,7 +139,7 @@ fn benchmark_covers_frozen_proofs() {
     let frozen = fs::read_to_string(package.join("freeze.txt")).expect("read theorem freeze");
     assert!(frozen.len() < 32_000, "freeze is {} bytes", frozen.len());
     let mut lines = frozen.lines();
-    assert_eq!(lines.next(), Some("kayo-freeze/v2"));
+    assert_eq!(lines.next(), Some("kayo-freeze/v3"));
     assert!(lines.next().expect("freeze roots").starts_with("roots "));
     let check_digest = |digest: &str| {
         assert_eq!(digest.len(), 64);

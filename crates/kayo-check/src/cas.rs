@@ -1,10 +1,12 @@
 //! Unified pure-Rust binary content-addressed store (CAS) with cross-process file locking,
-//! `BLAKE3` integrity verification, and locked fail-closed mark-and-sweep garbage collection.
+//! `BLAKE3` integrity verification, named ref tables, concurrent leases, and locked fail-closed
+//! mark-and-sweep garbage collection.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,8 +17,11 @@ use serde::{Deserialize, Serialize};
 use crate::lockfile::Lockfile;
 use crate::model::{ArtifactStore, CaseId, CheckError, EvaluatorId, RunArtifact};
 
-/// Current binary schema version for `index.bin.zst`.
-pub const CAS_INDEX_SCHEMA_VERSION: u32 = 1;
+/// Default envelope schema version for [`CasStore::put_blob`] and [`CasStore::put_typed`].
+pub const CAS_BLOB_SCHEMA_VERSION: u16 = 1;
+
+/// Current binary schema version for verified ref-table and GC-root entries.
+pub const CAS_REF_SCHEMA_VERSION: u16 = 1;
 
 /// Machine-readable schema identifier for [`GcReport`].
 pub const GC_REPORT_SCHEMA: &str = "kayo-cas-gc";
@@ -24,44 +29,198 @@ pub const GC_REPORT_SCHEMA: &str = "kayo-cas-gc";
 /// Machine-readable schema version for [`GcReport`].
 pub const GC_REPORT_SCHEMA_VERSION: u32 = 1;
 
-const INDEX_FILE_NAME: &str = "index.bin.zst";
+const BLOB_DIGEST_DOMAIN: &[u8] = b"kayo-cas-blob-v2\0";
+const RUN_ARTIFACT_KEY_DOMAIN: &[u8] = b"kayo-cas-run-artifact-key-v1\0";
 const LOCK_FILE_NAME: &str = "cas.lock";
 const BLOBS_DIR_NAME: &str = "blobs";
+const REFS_DIR_NAME: &str = "refs";
+const RUN_ARTIFACTS_DIR_NAME: &str = "run-artifacts";
+const GC_ROOTS_DIR_NAME: &str = "gcroots";
+const LEASES_DIR_NAME: &str = "leases";
 const ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
 static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CURRENT_EXE_DIGEST: OnceLock<String> = OnceLock::new();
 
 /// Raw artifact kinds stored inside the unified content-addressed store.
+///
+/// Domain tags are strictly append-only; existing tags (`1..=4`) are never renumbered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArtifactKind {
-    /// Reference to a compiled bundle manifest and digest.
+    /// Reference to a compiled bundle manifest and digest (tag `1`).
     CompiledBundleRef,
-    /// Raw execution artifact from an evaluator on a case.
+    /// Raw execution artifact from an evaluator on a case (tag `2`).
     RunArtifact,
-    /// Dense rule-hit coverage snapshot.
+    /// Dense rule-hit coverage snapshot (tag `3`).
     CoverageSnapshot,
-    /// Cached projected value for an evaluator and case.
+    /// Cached projected value for an evaluator and case (tag `4`).
     ProjectionValue,
+    /// Content-addressed execution outcome record (tag `5`).
+    OutcomeRecord,
+    /// Dependency set for selective invalidation (tag `6`).
+    DepSet,
+    /// Per-case coverage witness (tag `7`).
+    CaseCoverage,
+    /// Cached external oracle outcome (tag `8`).
+    OracleOutcome,
+    /// Prepared corpus or test vector (tag `9`).
+    PreparedVector,
+    /// Witness proving a mutant kill (tag `10`).
+    MutantKillWitness,
+    /// Z3 counterexample / refutation witness (tag `11`).
+    Z3Refutation,
+    /// Z3 proof / unsat certificate (tag `12`).
+    Z3Proof,
+    /// Lean proof verification receipt (tag `13`).
+    LeanReceipt,
+    /// Cached compiler/IR transformation result (tag `14`).
+    TransformResult,
+    /// Serialized LALR(1) grammar parse table (tag `15`).
+    LalrTable,
+    /// Elaborated core IR artifact (tag `16`).
+    ElaboratedCore,
 }
 
 impl ArtifactKind {
-    const fn domain_tag(self) -> u8 {
+    /// Every [`ArtifactKind`] variant in canonical tag order.
+    pub const ALL: [Self; 16] = [
+        Self::CompiledBundleRef,
+        Self::RunArtifact,
+        Self::CoverageSnapshot,
+        Self::ProjectionValue,
+        Self::OutcomeRecord,
+        Self::DepSet,
+        Self::CaseCoverage,
+        Self::OracleOutcome,
+        Self::PreparedVector,
+        Self::MutantKillWitness,
+        Self::Z3Refutation,
+        Self::Z3Proof,
+        Self::LeanReceipt,
+        Self::TransformResult,
+        Self::LalrTable,
+        Self::ElaboratedCore,
+    ];
+
+    /// Returns the stable, append-only domain separation byte for this artifact kind.
+    #[must_use]
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn domain_tag(self) -> u8 {
         match self {
             Self::CompiledBundleRef => 1,
             Self::RunArtifact => 2,
             Self::CoverageSnapshot => 3,
             Self::ProjectionValue => 4,
+            Self::OutcomeRecord => 5,
+            Self::DepSet => 6,
+            Self::CaseCoverage => 7,
+            Self::OracleOutcome => 8,
+            Self::PreparedVector => 9,
+            Self::MutantKillWitness => 10,
+            Self::Z3Refutation => 11,
+            Self::Z3Proof => 12,
+            Self::LeanReceipt => 13,
+            Self::TransformResult => 14,
+            Self::LalrTable => 15,
+            Self::ElaboratedCore => 16,
+        }
+    }
+
+    /// Resolves an [`ArtifactKind`] from its append-only domain tag.
+    #[must_use]
+    pub const fn from_domain_tag(tag: u8) -> Option<Self> {
+        match tag {
+            1 => Some(Self::CompiledBundleRef),
+            2 => Some(Self::RunArtifact),
+            3 => Some(Self::CoverageSnapshot),
+            4 => Some(Self::ProjectionValue),
+            5 => Some(Self::OutcomeRecord),
+            6 => Some(Self::DepSet),
+            7 => Some(Self::CaseCoverage),
+            8 => Some(Self::OracleOutcome),
+            9 => Some(Self::PreparedVector),
+            10 => Some(Self::MutantKillWitness),
+            11 => Some(Self::Z3Refutation),
+            12 => Some(Self::Z3Proof),
+            13 => Some(Self::LeanReceipt),
+            14 => Some(Self::TransformResult),
+            15 => Some(Self::LalrTable),
+            16 => Some(Self::ElaboratedCore),
+            _ => None,
         }
     }
 }
 
-/// Computes the domain-separated `BLAKE3` content digest for an artifact kind and payload.
+const _: () = {
+    let mut seen = [false; 256];
+    let mut i = 0;
+    while i < ArtifactKind::ALL.len() {
+        let tag = ArtifactKind::ALL[i].domain_tag();
+        assert!(tag != 0, "ArtifactKind domain tags must be non-zero");
+        assert!(
+            !seen[tag as usize],
+            "ArtifactKind domain tags must be unique"
+        );
+        seen[tag as usize] = true;
+        i += 1;
+    }
+};
+
+/// Returns the cached hex-encoded `BLAKE3` digest of the currently executing binary.
+///
+/// Used to fold engine binary identity into execution cache keys so binary rebuilds
+/// automatically invalidate stale entries.
 #[must_use]
-pub fn compute_blob_digest(kind: ArtifactKind, payload: &[u8]) -> ContentDigest {
+pub fn current_exe_digest() -> &'static str {
+    CURRENT_EXE_DIGEST.get_or_init(|| {
+        let Ok(path) = std::env::current_exe() else {
+            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+        };
+        let Ok(mut file) = File::open(path) else {
+            return format!("pkg-{}", env!("CARGO_PKG_VERSION"));
+        };
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0_u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                }
+                Err(_) => return format!("pkg-{}", env!("CARGO_PKG_VERSION")),
+            }
+        }
+        hasher.finalize().to_hex().to_string()
+    })
+}
+
+/// Computes the domain-separated `BLAKE3` content digest for an artifact kind, schema,
+/// outgoing blob references, and payload.
+#[must_use]
+pub fn compute_blob_digest_with_refs(
+    kind: ArtifactKind,
+    schema: u16,
+    refs: &[ContentDigest],
+    payload: &[u8],
+) -> ContentDigest {
     let mut hasher = blake3::Hasher::new();
+    hasher.update(BLOB_DIGEST_DOMAIN);
     hasher.update(&[kind.domain_tag()]);
+    hasher.update(&schema.to_le_bytes());
+    let ref_count = u64::try_from(refs.len()).unwrap_or(u64::MAX);
+    hasher.update(&ref_count.to_le_bytes());
+    for target in refs {
+        hasher.update(target.as_bytes());
+    }
     hasher.update(payload);
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// Computes the domain-separated `BLAKE3` content digest for an artifact kind and payload
+/// using the default schema version and no outgoing references.
+#[must_use]
+pub fn compute_blob_digest(kind: ArtifactKind, payload: &[u8]) -> ContentDigest {
+    compute_blob_digest_with_refs(kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)
 }
 
 /// Parses a 64-character hexadecimal string into a [`ContentDigest`].
@@ -168,41 +327,79 @@ impl Drop for FileLockGuard {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct CasIndexEntry {
-    kind: ArtifactKind,
-    compressed_size: u64,
-    uncompressed_size: u64,
-    created_unix_secs: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct CasIndexPayload {
-    schema_version: u32,
-    entries: BTreeMap<ContentDigest, CasIndexEntry>,
-    run_artifacts: BTreeMap<(EvaluatorId, CaseId), ContentDigest>,
-}
-
-impl Default for CasIndexPayload {
-    fn default() -> Self {
-        Self {
-            schema_version: CAS_INDEX_SCHEMA_VERSION,
-            entries: BTreeMap::new(),
-            run_artifacts: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct SignedIndexEnvelope {
-    checksum: ContentDigest,
-    payload_bytes: Vec<u8>,
+/// Verified blob envelope decoded from [`CasStore::get_blob_envelope`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredBlob {
+    /// Artifact kind domain tag.
+    pub kind: ArtifactKind,
+    /// Payload schema version.
+    pub schema: u16,
+    /// Outgoing content digests traced transitively during GC.
+    pub refs: Vec<ContentDigest>,
+    /// Raw uncompressed payload bytes.
+    pub payload: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct BlobEnvelope {
     kind: ArtifactKind,
+    schema: u16,
+    refs: Vec<ContentDigest>,
     payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SignedRecordEnvelope {
+    checksum: ContentDigest,
+    payload_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct RefPayload {
+    schema_version: u16,
+    namespace: String,
+    key: ContentDigest,
+    target: ContentDigest,
+    updated_unix_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct GcRootPayload {
+    schema_version: u16,
+    name: String,
+    target: ContentDigest,
+    updated_unix_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LeaseRecord {
+    pid: u32,
+    created_unix_secs: u64,
+    owner: String,
+}
+
+/// RAII lease protecting concurrently written CAS blobs from garbage collection.
+///
+/// While this guard is alive, GC retains any blob whose modification timestamp is at or
+/// after the oldest live lease creation timestamp.
+#[must_use = "dropping a CasLease immediately releases GC protection"]
+#[derive(Debug)]
+pub struct CasLease {
+    path: PathBuf,
+}
+
+impl CasLease {
+    /// Returns the filesystem path of this lease marker file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for CasLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Source of active artifact keys that must be retained during garbage collection.
@@ -221,7 +418,39 @@ pub enum ActiveKeySource {
     Lockfile(PathBuf),
 }
 
-/// Report returned by [`CasStore::gc`] and [`CasStore::gc_with_options`].
+/// Configuration controlling [`CasStore::gc_with_config`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "explicit orthogonal GC safety switches"
+)]
+pub struct GcOptions {
+    /// Report reclaimable entries without deleting any files.
+    pub dry_run: bool,
+    /// Permit sweeping when the combined root set is empty (defaults to `false`, fail-closed).
+    pub allow_empty_roots: bool,
+    /// Automatically include all live named ref tables under `refs/` as GC roots.
+    pub include_ref_tables: bool,
+    /// Automatically include all registered pins under `gcroots/` as GC roots.
+    pub include_gc_roots: bool,
+    /// Protect blobs written at or after the oldest live process lease under `leases/`.
+    pub respect_leases: bool,
+}
+
+impl Default for GcOptions {
+    fn default() -> Self {
+        Self {
+            dry_run: false,
+            allow_empty_roots: false,
+            include_ref_tables: true,
+            include_gc_roots: true,
+            respect_leases: true,
+        }
+    }
+}
+
+/// Report returned by [`CasStore::gc`], [`CasStore::gc_with_options`], and
+/// [`CasStore::gc_with_config`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
     /// Machine-readable schema identifier.
@@ -230,9 +459,9 @@ pub struct GcReport {
     pub schema_version: u32,
     /// Whether GC ran in dry-run mode without deleting files.
     pub dry_run: bool,
-    /// Total indexed blobs before GC.
+    /// Total stored blobs before GC.
     pub total_before: u64,
-    /// Total indexed blobs retained after GC.
+    /// Total stored blobs retained after GC.
     pub kept_entries: u64,
     /// Total unreachable blobs swept (or eligible in dry-run mode).
     pub swept_entries: u64,
@@ -255,8 +484,9 @@ impl GcReport {
     }
 }
 
-/// Unified binary content-addressed store backed by a single verified `index.bin.zst`
-/// catalog and sharded `blobs/<2-hex>/<64-hex>.zst` payloads.
+/// Unified binary content-addressed store backed by self-verifying sharded
+/// `blobs/<2-hex>/<64-hex>.zst` payloads, locked named ref tables (`refs/`),
+/// GC root pins (`gcroots/`), and concurrent writer leases (`leases/`).
 #[derive(Clone, Debug)]
 pub struct CasStore {
     root: PathBuf,
@@ -279,12 +509,6 @@ impl CasStore {
         &self.root
     }
 
-    /// Returns the path of the binary index catalog (`index.bin.zst`).
-    #[must_use]
-    pub fn index_path(&self) -> PathBuf {
-        self.root.join(INDEX_FILE_NAME)
-    }
-
     /// Returns the path of the cross-process lock file (`cas.lock`).
     #[must_use]
     pub fn lock_path(&self) -> PathBuf {
@@ -302,61 +526,147 @@ impl CasStore {
             .join(format!("{hex}.zst"))
     }
 
-    /// Atomically stores a raw blob of `kind` and returns its domain-separated `BLAKE3` digest.
+    /// Returns the sharded filesystem path (`refs/<namespace>/<2-hex>/<64-hex>.ref`) for a ref.
     ///
     /// # Errors
-    /// Returns an error if locking, compression, index verification, or disk persistence fails.
+    /// Returns [`CheckError::StoreIntegrity`] if `namespace` is not a valid safe identifier.
+    pub fn ref_path(&self, namespace: &str, key: &ContentDigest) -> Result<PathBuf, CheckError> {
+        validate_safe_name("ref namespace", namespace)?;
+        let hex = key.to_string();
+        let shard = &hex[..2];
+        Ok(self
+            .root
+            .join(REFS_DIR_NAME)
+            .join(namespace)
+            .join(shard)
+            .join(format!("{hex}.ref")))
+    }
+
+    fn run_artifact_ref_path(&self, key: &ContentDigest) -> PathBuf {
+        let hex = key.to_string();
+        let shard = &hex[..2];
+        self.root
+            .join(RUN_ARTIFACTS_DIR_NAME)
+            .join(shard)
+            .join(format!("{hex}.ref"))
+    }
+
+    fn gc_root_path(&self, name: &str) -> Result<PathBuf, CheckError> {
+        validate_safe_name("gc root name", name)?;
+        Ok(self
+            .root
+            .join(GC_ROOTS_DIR_NAME)
+            .join(format!("{name}.root")))
+    }
+
+    /// Acquires an RAII [`CasLease`] protecting concurrently written blobs from GC.
+    ///
+    /// # Errors
+    /// Returns an error if the lease marker file cannot be persisted.
+    pub fn acquire_lease(&self, owner: &str) -> Result<CasLease, CheckError> {
+        let pid = std::process::id();
+        let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let created_unix_secs = unix_now_secs();
+        let path = self
+            .root
+            .join(LEASES_DIR_NAME)
+            .join(format!("{created_unix_secs}-{pid}-{seq}.lease"));
+        let record = LeaseRecord {
+            pid,
+            created_unix_secs,
+            owner: owner.to_owned(),
+        };
+        let bytes = encode_signed_record(&record)?;
+        self.with_shared_lock(|| atomic_write(&path, &bytes))?;
+        Ok(CasLease { path })
+    }
+
+    /// Atomically stores a raw blob of `kind` with default schema and no outgoing references.
+    ///
+    /// Runs in O(1) without reading or rewriting any global index.
+    ///
+    /// # Errors
+    /// Returns an error if locking, compression, or disk persistence fails.
     pub fn put_blob(
         &self,
         kind: ArtifactKind,
         payload: &[u8],
     ) -> Result<ContentDigest, CheckError> {
-        self.with_exclusive_lock(|| {
-            let mut index = self.read_index_unlocked()?;
-            let digest = self.write_blob_and_index_unlocked(&mut index, kind, payload)?;
-            self.write_index_unlocked(&index)?;
-            Ok(digest)
-        })
+        self.put_blob_with_refs(kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)
     }
 
-    /// Atomically stores a batch of `(kind, payload)` blobs under a single exclusive lock
-    /// and a single catalog write, returning their digests in input order.
+    /// Atomically stores a raw blob with explicit `schema` version and outgoing `refs`
+    /// traced transitively by garbage collection.
     ///
     /// # Errors
-    /// Returns an error if locking, compression, index verification, or disk persistence fails.
+    /// Returns an error if locking, compression, or disk persistence fails.
+    pub fn put_blob_with_refs(
+        &self,
+        kind: ArtifactKind,
+        schema: u16,
+        refs: &[ContentDigest],
+        payload: &[u8],
+    ) -> Result<ContentDigest, CheckError> {
+        self.with_shared_lock(|| self.write_blob_unlocked(kind, schema, refs, payload))
+    }
+
+    /// Atomically stores a batch of `(kind, payload)` blobs under a single shared lock,
+    /// returning their digests in input order.
+    ///
+    /// # Errors
+    /// Returns an error if locking, compression, or disk persistence fails.
     pub fn put_blobs_batch(
         &self,
         items: &[(ArtifactKind, Vec<u8>)],
     ) -> Result<Vec<ContentDigest>, CheckError> {
-        self.with_exclusive_lock(|| {
-            let mut index = self.read_index_unlocked()?;
+        self.with_shared_lock(|| {
             let mut digests = Vec::with_capacity(items.len());
             for (kind, payload) in items {
-                let digest = self.write_blob_and_index_unlocked(&mut index, *kind, payload)?;
+                let digest =
+                    self.write_blob_unlocked(*kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)?;
                 digests.push(digest);
             }
-            self.write_index_unlocked(&index)?;
             Ok(digests)
+        })
+    }
+
+    /// Reads and verifies a full blob envelope directly from `blobs/<shard>/<digest>.zst`
+    /// in O(1) without reading any global index.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::StoreIntegrity`] if the blob fails decompression, decoding,
+    /// or `BLAKE3` checksum verification.
+    pub fn get_blob_envelope(
+        &self,
+        digest: &ContentDigest,
+    ) -> Result<Option<StoredBlob>, CheckError> {
+        self.with_shared_lock(|| {
+            let Some(envelope) = self.read_and_verify_blob_optional_unlocked(digest)? else {
+                return Ok(None);
+            };
+            Ok(Some(StoredBlob {
+                kind: envelope.kind,
+                schema: envelope.schema,
+                refs: envelope.refs,
+                payload: envelope.payload,
+            }))
         })
     }
 
     /// Reads and verifies a blob by `digest`, returning its [`ArtifactKind`] and raw payload.
     ///
+    /// Runs in O(1) directly against the self-verifying blob file.
+    ///
     /// # Errors
-    /// Returns [`CheckError::StoreIntegrity`] if the index or blob fails decompression, decoding,
-    /// kind validation, or `BLAKE3` checksum verification.
+    /// Returns [`CheckError::StoreIntegrity`] if the blob fails decompression, decoding,
+    /// or `BLAKE3` checksum verification.
     pub fn get_blob(
         &self,
         digest: &ContentDigest,
     ) -> Result<Option<(ArtifactKind, Vec<u8>)>, CheckError> {
-        self.with_shared_lock(|| {
-            let index = self.read_index_unlocked()?;
-            let Some(entry) = index.entries.get(digest) else {
-                return Ok(None);
-            };
-            let envelope = self.read_and_verify_blob_unlocked(digest, entry.kind)?;
-            Ok(Some((envelope.kind, envelope.payload)))
-        })
+        Ok(self
+            .get_blob_envelope(digest)?
+            .map(|blob| (blob.kind, blob.payload)))
     }
 
     /// Serializes `value` with `postcard`, compresses, and stores it under `kind`.
@@ -368,9 +678,23 @@ impl CasStore {
         kind: ArtifactKind,
         value: &T,
     ) -> Result<ContentDigest, CheckError> {
+        self.put_typed_with_refs(kind, CAS_BLOB_SCHEMA_VERSION, &[], value)
+    }
+
+    /// Serializes `value` with `postcard` and stores it with explicit `schema` and outgoing `refs`.
+    ///
+    /// # Errors
+    /// Returns an error if serialization, compression, locking, or disk I/O fails.
+    pub fn put_typed_with_refs<T: Serialize>(
+        &self,
+        kind: ArtifactKind,
+        schema: u16,
+        refs: &[ContentDigest],
+        value: &T,
+    ) -> Result<ContentDigest, CheckError> {
         let bytes = postcard::to_allocvec(value)
             .map_err(|err| CheckError::Serialization(format!("postcard encode: {err}")))?;
-        self.put_blob(kind, &bytes)
+        self.put_blob_with_refs(kind, schema, refs, &bytes)
     }
 
     /// Fetches, verifies, and deserializes a typed artifact stored under `expected_kind`.
@@ -396,68 +720,247 @@ impl CasStore {
         Ok(Some(decoded))
     }
 
-    /// Returns the total number of entries currently tracked in `index.bin.zst`.
+    /// Stores a verified pointer in named ref table `namespace` mapping `key -> target`.
+    ///
+    /// Named ref tables are locked against concurrent GC and treated as live roots by default.
     ///
     /// # Errors
-    /// Returns an error if locking or index verification fails.
-    pub fn entry_count(&self) -> Result<usize, CheckError> {
-        self.with_shared_lock(|| Ok(self.read_index_unlocked()?.entries.len()))
+    /// Returns an error if `namespace` is invalid, serialization fails, or disk I/O fails.
+    pub fn put_ref(
+        &self,
+        namespace: &str,
+        key: &ContentDigest,
+        target: ContentDigest,
+    ) -> Result<(), CheckError> {
+        let path = self.ref_path(namespace, key)?;
+        let record = RefPayload {
+            schema_version: CAS_REF_SCHEMA_VERSION,
+            namespace: namespace.to_owned(),
+            key: *key,
+            target,
+            updated_unix_secs: unix_now_secs(),
+        };
+        let bytes = encode_signed_record(&record)?;
+        self.with_shared_lock(|| atomic_write(&path, &bytes))
     }
 
-    /// Executes locked, fail-closed mark-and-sweep garbage collection over `active_sources`.
-    ///
-    /// If any source in `active_sources` is unreadable or malformed, GC aborts immediately
-    /// without deleting any blobs or modifying `index.bin.zst`.
+    /// Stores a batch of `(key, target)` entries in named ref table `namespace` under one lock.
     ///
     /// # Errors
-    /// Returns [`CheckError::GcAborted`] if any active-key source fails to load or parse,
-    /// [`CheckError::StoreIntegrity`] if the catalog is corrupted, or [`CheckError::Io`] on I/O failure.
+    /// Returns an error if `namespace` is invalid, serialization fails, or disk I/O fails.
+    pub fn put_refs_batch(
+        &self,
+        namespace: &str,
+        entries: &[(ContentDigest, ContentDigest)],
+    ) -> Result<(), CheckError> {
+        validate_safe_name("ref namespace", namespace)?;
+        let now = unix_now_secs();
+        self.with_shared_lock(|| {
+            for &(key, target) in entries {
+                let path = self.ref_path(namespace, &key)?;
+                let record = RefPayload {
+                    schema_version: CAS_REF_SCHEMA_VERSION,
+                    namespace: namespace.to_owned(),
+                    key,
+                    target,
+                    updated_unix_secs: now,
+                };
+                let bytes = encode_signed_record(&record)?;
+                atomic_write(&path, &bytes)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Reads and verifies a pointer from named ref table `namespace`.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::StoreIntegrity`] if the ref file is corrupted or mismatched.
+    pub fn get_ref(
+        &self,
+        namespace: &str,
+        key: &ContentDigest,
+    ) -> Result<Option<ContentDigest>, CheckError> {
+        let path = self.ref_path(namespace, key)?;
+        self.with_shared_lock(|| {
+            let Some(record) = read_signed_record_optional::<RefPayload>(&path, "ref entry")?
+            else {
+                return Ok(None);
+            };
+            validate_ref_payload(&record, namespace, Some(key))?;
+            Ok(Some(record.target))
+        })
+    }
+
+    /// Deletes a ref entry from named ref table `namespace`, returning whether it existed.
+    ///
+    /// # Errors
+    /// Returns an error if `namespace` is invalid or removal fails.
+    pub fn delete_ref(&self, namespace: &str, key: &ContentDigest) -> Result<bool, CheckError> {
+        let path = self.ref_path(namespace, key)?;
+        self.with_shared_lock(|| match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(CheckError::Io(err)),
+        })
+    }
+
+    /// Lists all verified `(key -> target)` pointers in named ref table `namespace`.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::StoreIntegrity`] if any ref file in `namespace` is corrupted.
+    pub fn list_refs(
+        &self,
+        namespace: &str,
+    ) -> Result<BTreeMap<ContentDigest, ContentDigest>, CheckError> {
+        validate_safe_name("ref namespace", namespace)?;
+        self.with_shared_lock(|| {
+            let mut out = BTreeMap::new();
+            let ns_dir = self.root.join(REFS_DIR_NAME).join(namespace);
+            for path in collect_files_with_extension(&ns_dir, "ref")? {
+                let record: RefPayload = read_signed_record(&path, "ref entry")?;
+                validate_ref_payload(&record, namespace, None)?;
+                out.insert(record.key, record.target);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Registers a named persistent GC root pin under `gcroots/<name>.root`.
+    ///
+    /// # Errors
+    /// Returns an error if `name` is invalid or persistence fails.
+    pub fn register_gc_root(&self, name: &str, target: ContentDigest) -> Result<(), CheckError> {
+        let path = self.gc_root_path(name)?;
+        let record = GcRootPayload {
+            schema_version: CAS_REF_SCHEMA_VERSION,
+            name: name.to_owned(),
+            target,
+            updated_unix_secs: unix_now_secs(),
+        };
+        let bytes = encode_signed_record(&record)?;
+        self.with_shared_lock(|| atomic_write(&path, &bytes))
+    }
+
+    /// Removes a previously registered GC root pin, returning whether it existed.
+    ///
+    /// # Errors
+    /// Returns an error if `name` is invalid or removal fails.
+    pub fn unregister_gc_root(&self, name: &str) -> Result<bool, CheckError> {
+        let path = self.gc_root_path(name)?;
+        self.with_shared_lock(|| match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(CheckError::Io(err)),
+        })
+    }
+
+    /// Returns the total number of stored blobs currently present under `blobs/`.
+    ///
+    /// # Errors
+    /// Returns an error if locking or directory traversal fails.
+    pub fn entry_count(&self) -> Result<usize, CheckError> {
+        self.with_shared_lock(|| Ok(self.scan_blobs_unlocked()?.len()))
+    }
+
+    /// Executes locked, fail-closed mark-and-sweep garbage collection over `active_sources`
+    /// with default [`GcOptions`].
+    ///
+    /// Refuses to sweep when the combined root set is empty.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::GcAborted`] if any active-key source fails to load or parse or if
+    /// the combined root set is empty, [`CheckError::StoreIntegrity`] if any visited blob or
+    /// ref is corrupted, or [`CheckError::Io`] on I/O failure.
     pub fn gc(&self, active_sources: &[ActiveKeySource]) -> Result<GcReport, CheckError> {
         self.gc_with_options(active_sources, false)
     }
 
-    /// Executes locked, fail-closed mark-and-sweep garbage collection with optional `dry_run`.
+    /// Executes locked, fail-closed mark-and-sweep garbage collection with optional `dry_run`
+    /// and default safety options (`allow_empty_roots: false`, `include_ref_tables: true`,
+    /// `include_gc_roots: true`, `respect_leases: true`).
     ///
     /// # Errors
-    /// Returns [`CheckError::GcAborted`] if any active-key source fails to load or parse,
-    /// [`CheckError::StoreIntegrity`] if the catalog is corrupted, or [`CheckError::Io`] on I/O failure.
+    /// Returns [`CheckError::GcAborted`] if any active-key source fails to load or parse or if
+    /// the combined root set is empty, [`CheckError::StoreIntegrity`] on store corruption, or
+    /// [`CheckError::Io`] on I/O failure.
     pub fn gc_with_options(
         &self,
         active_sources: &[ActiveKeySource],
         dry_run: bool,
     ) -> Result<GcReport, CheckError> {
+        self.gc_with_config(
+            active_sources,
+            GcOptions {
+                dry_run,
+                ..GcOptions::default()
+            },
+        )
+    }
+
+    /// Executes locked, fail-closed mark-and-sweep garbage collection with full [`GcOptions`].
+    ///
+    /// Traces [`BlobEnvelope::refs`] transitively from all discovered roots, retains blobs
+    /// protected by active leases, and refuses to sweep an empty root set unless
+    /// `options.allow_empty_roots` is explicitly enabled.
+    ///
+    /// # Errors
+    /// Returns [`CheckError::GcAborted`] if any active-key source fails to load or parse or if
+    /// the combined root set is empty without `allow_empty_roots`, [`CheckError::StoreIntegrity`]
+    /// on corruption, or [`CheckError::Io`] on I/O failure.
+    pub fn gc_with_config(
+        &self,
+        active_sources: &[ActiveKeySource],
+        options: GcOptions,
+    ) -> Result<GcReport, CheckError> {
         let started = Instant::now();
         self.with_exclusive_lock(|| {
-            let mut index = self.read_index_unlocked()?;
-            let active_digests = collect_active_digests(&index, active_sources)?;
+            let mut roots = self.collect_active_digests_unlocked(active_sources)?;
+            if options.include_gc_roots {
+                roots.extend(self.collect_gc_root_targets_unlocked()?);
+            }
+            if options.include_ref_tables {
+                roots.extend(self.collect_all_ref_targets_unlocked()?);
+            }
 
-            let total_before = u64::try_from(index.entries.len()).unwrap_or(u64::MAX);
+            if roots.is_empty() && !options.allow_empty_roots {
+                return Err(CheckError::GcAborted(
+                    "refusing to run CAS GC with an empty root set; supply active roots or pass --all / allow_empty_roots".to_owned(),
+                ));
+            }
+
+            let oldest_live_lease_secs = if options.respect_leases {
+                self.scan_live_leases_unlocked(options.dry_run)?
+            } else {
+                None
+            };
+
+            let reachable = self.expand_transitive_refs_unlocked(&roots)?;
+            let blobs = self.scan_blobs_unlocked()?;
+            let total_before = u64::try_from(blobs.len()).unwrap_or(u64::MAX);
+
             let mut swept_digests = Vec::new();
             let mut swept_bytes = 0_u64;
             let mut kept_entries = 0_u64;
             let mut kept_bytes = 0_u64;
 
-            for (digest, entry) in &index.entries {
-                if active_digests.contains(digest) {
+            for blob in &blobs {
+                let lease_protected = oldest_live_lease_secs.is_some_and(|lease_ts| {
+                    blob.mtime_unix_secs >= lease_ts.saturating_sub(1)
+                });
+                if reachable.contains(&blob.digest) || lease_protected {
                     kept_entries += 1;
-                    kept_bytes = kept_bytes.saturating_add(entry.compressed_size);
+                    kept_bytes = kept_bytes.saturating_add(blob.compressed_size);
                 } else {
-                    swept_digests.push(*digest);
-                    swept_bytes = swept_bytes.saturating_add(entry.compressed_size);
+                    swept_digests.push(blob.digest);
+                    swept_bytes = swept_bytes.saturating_add(blob.compressed_size);
                 }
             }
 
             let swept_entries = u64::try_from(swept_digests.len()).unwrap_or(u64::MAX);
 
-            if !dry_run && !swept_digests.is_empty() {
-                for digest in &swept_digests {
-                    index.entries.remove(digest);
-                }
-                index
-                    .run_artifacts
-                    .retain(|_, digest| active_digests.contains(digest));
-                self.write_index_unlocked(&index)?;
-
+            if !options.dry_run && !swept_digests.is_empty() {
+                let swept_set: BTreeSet<ContentDigest> = swept_digests.iter().copied().collect();
                 for digest in &swept_digests {
                     let path = self.blob_path(digest);
                     match fs::remove_file(&path) {
@@ -466,14 +969,14 @@ impl CasStore {
                         Err(err) => return Err(CheckError::Io(err)),
                     }
                 }
+                self.prune_dangling_run_artifact_refs_unlocked(&swept_set)?;
             }
 
-            let elapsed_micros =
-                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let elapsed_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
             Ok(GcReport {
                 schema: GC_REPORT_SCHEMA.to_owned(),
                 schema_version: GC_REPORT_SCHEMA_VERSION,
-                dry_run,
+                dry_run: options.dry_run,
                 total_before,
                 kept_entries,
                 swept_entries,
@@ -504,54 +1007,40 @@ impl CasStore {
         result
     }
 
-    fn write_blob_and_index_unlocked(
+    fn write_blob_unlocked(
         &self,
-        index: &mut CasIndexPayload,
         kind: ArtifactKind,
+        schema: u16,
+        refs: &[ContentDigest],
         payload: &[u8],
     ) -> Result<ContentDigest, CheckError> {
-        let digest = compute_blob_digest(kind, payload);
+        let digest = compute_blob_digest_with_refs(kind, schema, refs, payload);
         let blob_path = self.blob_path(&digest);
+        if blob_path.exists() {
+            return Ok(digest);
+        }
 
-        let compressed_size = if let Some(existing) = index.entries.get(&digest)
-            && blob_path.exists()
-        {
-            existing.compressed_size
-        } else {
-            let envelope = BlobEnvelope {
-                kind,
-                payload: payload.to_vec(),
-            };
-            let encoded = postcard::to_allocvec(&envelope)
-                .map_err(|err| CheckError::Serialization(format!("blob postcard encode: {err}")))?;
-            let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
-            let size = u64::try_from(compressed.len()).unwrap_or(u64::MAX);
-            atomic_write(&blob_path, &compressed)?;
-            size
-        };
-
-        index.entries.entry(digest).or_insert_with(|| CasIndexEntry {
+        let envelope = BlobEnvelope {
             kind,
-            compressed_size,
-            uncompressed_size: u64::try_from(payload.len()).unwrap_or(u64::MAX),
-            created_unix_secs: unix_now_secs(),
-        });
+            schema,
+            refs: refs.to_vec(),
+            payload: payload.to_vec(),
+        };
+        let encoded = postcard::to_allocvec(&envelope)
+            .map_err(|err| CheckError::Serialization(format!("blob postcard encode: {err}")))?;
+        let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
+        atomic_write(&blob_path, &compressed)?;
         Ok(digest)
     }
 
-    fn read_and_verify_blob_unlocked(
+    fn read_and_verify_blob_optional_unlocked(
         &self,
         digest: &ContentDigest,
-        expected_kind: ArtifactKind,
-    ) -> Result<BlobEnvelope, CheckError> {
+    ) -> Result<Option<BlobEnvelope>, CheckError> {
         let blob_path = self.blob_path(digest);
         let compressed = match fs::read(&blob_path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Err(CheckError::StoreIntegrity(format!(
-                    "missing blob file for indexed digest {digest}"
-                )));
-            }
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(CheckError::Io(err)),
         };
 
@@ -561,70 +1050,197 @@ impl CasStore {
             ))
         })?;
         let envelope: BlobEnvelope = postcard::from_bytes(&decoded_bytes).map_err(|err| {
-            CheckError::StoreIntegrity(format!(
-                "postcard decode failed for blob {digest}: {err}"
-            ))
+            CheckError::StoreIntegrity(format!("postcard decode failed for blob {digest}: {err}"))
         })?;
-        let actual_digest = compute_blob_digest(envelope.kind, &envelope.payload);
+        let actual_digest = compute_blob_digest_with_refs(
+            envelope.kind,
+            envelope.schema,
+            &envelope.refs,
+            &envelope.payload,
+        );
         if actual_digest != *digest {
             return Err(CheckError::StoreIntegrity(format!(
                 "blob checksum mismatch: expected {digest}, computed {actual_digest}"
             )));
         }
-        if envelope.kind != expected_kind {
-            return Err(CheckError::StoreIntegrity(format!(
-                "blob kind mismatch for {digest}: index recorded {expected_kind:?}, blob holds {:?}",
-                envelope.kind
-            )));
-        }
-        Ok(envelope)
+        Ok(Some(envelope))
     }
 
-    fn read_index_unlocked(&self) -> Result<CasIndexPayload, CheckError> {
-        let path = self.index_path();
-        let compressed = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CasIndexPayload::default()),
-            Err(err) => return Err(CheckError::Io(err)),
-        };
-        let decoded_bytes = zstd::decode_all(compressed.as_slice()).map_err(|err| {
-            CheckError::StoreIntegrity(format!("corrupt index zstd stream: {err}"))
-        })?;
-        let envelope: SignedIndexEnvelope = postcard::from_bytes(&decoded_bytes).map_err(|err| {
-            CheckError::StoreIntegrity(format!("corrupt index envelope: {err}"))
-        })?;
-        let computed = ContentDigest::from_bytes(*blake3::hash(&envelope.payload_bytes).as_bytes());
-        if computed != envelope.checksum {
-            return Err(CheckError::StoreIntegrity(format!(
-                "index checksum mismatch: expected {}, computed {computed}",
-                envelope.checksum
-            )));
+    fn expand_transitive_refs_unlocked(
+        &self,
+        roots: &BTreeSet<ContentDigest>,
+    ) -> Result<BTreeSet<ContentDigest>, CheckError> {
+        let mut reachable = roots.clone();
+        let mut worklist: Vec<ContentDigest> = roots.iter().copied().collect();
+        while let Some(digest) = worklist.pop() {
+            let Some(envelope) = self.read_and_verify_blob_optional_unlocked(&digest)? else {
+                continue;
+            };
+            for child in envelope.refs {
+                if reachable.insert(child) {
+                    worklist.push(child);
+                }
+            }
         }
-        let payload: CasIndexPayload =
-            postcard::from_bytes(&envelope.payload_bytes).map_err(|err| {
-                CheckError::StoreIntegrity(format!("corrupt index payload: {err}"))
-            })?;
-        if payload.schema_version != CAS_INDEX_SCHEMA_VERSION {
-            return Err(CheckError::StoreIntegrity(format!(
-                "unsupported CAS index schema version {} (expected {CAS_INDEX_SCHEMA_VERSION})",
-                payload.schema_version
-            )));
-        }
-        Ok(payload)
+        Ok(reachable)
     }
 
-    fn write_index_unlocked(&self, index: &CasIndexPayload) -> Result<(), CheckError> {
-        let payload_bytes = postcard::to_allocvec(index)
-            .map_err(|err| CheckError::Serialization(format!("index payload encode: {err}")))?;
-        let checksum = ContentDigest::from_bytes(*blake3::hash(&payload_bytes).as_bytes());
-        let envelope = SignedIndexEnvelope {
-            checksum,
-            payload_bytes,
-        };
-        let encoded = postcard::to_allocvec(&envelope)
-            .map_err(|err| CheckError::Serialization(format!("index envelope encode: {err}")))?;
-        let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
-        atomic_write(&self.index_path(), &compressed)
+    fn scan_blobs_unlocked(&self) -> Result<Vec<DiskBlobEntry>, CheckError> {
+        let blobs_dir = self.root.join(BLOBS_DIR_NAME);
+        let paths = collect_files_with_extension(&blobs_dir, "zst")?;
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
+                continue;
+            };
+            let digest = parse_digest_hex(stem)?;
+            let meta = fs::metadata(&path)?;
+            let mtime_unix_secs = meta
+                .modified()
+                .ok()
+                .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |dur| dur.as_secs());
+            out.push(DiskBlobEntry {
+                digest,
+                compressed_size: meta.len(),
+                mtime_unix_secs,
+            });
+        }
+        Ok(out)
+    }
+
+    fn collect_gc_root_targets_unlocked(&self) -> Result<BTreeSet<ContentDigest>, CheckError> {
+        let mut out = BTreeSet::new();
+        let roots_dir = self.root.join(GC_ROOTS_DIR_NAME);
+        for path in collect_files_with_extension(&roots_dir, "root")? {
+            let record: GcRootPayload = read_signed_record(&path, "gc root")?;
+            if record.schema_version != CAS_REF_SCHEMA_VERSION {
+                return Err(CheckError::StoreIntegrity(format!(
+                    "unsupported gc root schema version {} in `{}`",
+                    record.schema_version,
+                    path.display()
+                )));
+            }
+            out.insert(record.target);
+        }
+        Ok(out)
+    }
+
+    fn collect_all_ref_targets_unlocked(&self) -> Result<BTreeSet<ContentDigest>, CheckError> {
+        let mut out = BTreeSet::new();
+        let refs_dir = self.root.join(REFS_DIR_NAME);
+        for path in collect_files_with_extension(&refs_dir, "ref")? {
+            let record: RefPayload = read_signed_record(&path, "ref entry")?;
+            if record.schema_version != CAS_REF_SCHEMA_VERSION {
+                return Err(CheckError::StoreIntegrity(format!(
+                    "unsupported ref schema version {} in `{}`",
+                    record.schema_version,
+                    path.display()
+                )));
+            }
+            out.insert(record.target);
+        }
+        Ok(out)
+    }
+
+    fn scan_live_leases_unlocked(&self, dry_run: bool) -> Result<Option<u64>, CheckError> {
+        let leases_dir = self.root.join(LEASES_DIR_NAME);
+        let mut oldest: Option<u64> = None;
+        for path in collect_files_with_extension(&leases_dir, "lease")? {
+            let record: LeaseRecord = read_signed_record(&path, "lease record")?;
+            if is_process_alive(record.pid) {
+                oldest = Some(match oldest {
+                    Some(prev) => prev.min(record.created_unix_secs),
+                    None => record.created_unix_secs,
+                });
+            } else if !dry_run {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        Ok(oldest)
+    }
+
+    fn prune_dangling_run_artifact_refs_unlocked(
+        &self,
+        swept: &BTreeSet<ContentDigest>,
+    ) -> Result<(), CheckError> {
+        let dir = self.root.join(RUN_ARTIFACTS_DIR_NAME);
+        for path in collect_files_with_extension(&dir, "ref")? {
+            let record: RefPayload = read_signed_record(&path, "run-artifact ref")?;
+            if swept.contains(&record.target) {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(CheckError::Io(err)),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_active_digests_unlocked(
+        &self,
+        active_sources: &[ActiveKeySource],
+    ) -> Result<BTreeSet<ContentDigest>, CheckError> {
+        let mut active = BTreeSet::new();
+        for source in active_sources {
+            match source {
+                ActiveKeySource::Digests(digests) => {
+                    active.extend(digests.iter().copied());
+                }
+                ActiveKeySource::RunKeys(keys) => {
+                    for (evaluator, case) in keys {
+                        let ref_key = run_artifact_ref_key(evaluator, case);
+                        let path = self.run_artifact_ref_path(&ref_key);
+                        if let Some(record) =
+                            read_signed_record_optional::<RefPayload>(&path, "run-artifact ref")?
+                        {
+                            validate_ref_payload(&record, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?;
+                            active.insert(record.target);
+                        }
+                    }
+                }
+                ActiveKeySource::DigestListFile(path) => {
+                    let raw = fs::read_to_string(path).map_err(|err| {
+                        CheckError::GcAborted(format!(
+                            "unreadable active digest list `{}`: {err}",
+                            path.display()
+                        ))
+                    })?;
+                    let list: Vec<String> = serde_json::from_str(&raw).map_err(|err| {
+                        CheckError::GcAborted(format!(
+                            "malformed active digest list `{}`: {err}",
+                            path.display()
+                        ))
+                    })?;
+                    for hex in &list {
+                        let digest = parse_digest_hex(hex).map_err(|err| {
+                            CheckError::GcAborted(format!(
+                                "invalid digest in `{}`: {err}",
+                                path.display()
+                            ))
+                        })?;
+                        active.insert(digest);
+                    }
+                }
+                ActiveKeySource::Lockfile(path) => {
+                    let lock = Lockfile::load(path).map_err(|err| {
+                        CheckError::GcAborted(format!(
+                            "unreadable or malformed lockfile `{}`: {err}",
+                            path.display()
+                        ))
+                    })?;
+                    let digests = lock.referenced_digests().map_err(|err| {
+                        CheckError::GcAborted(format!(
+                            "invalid digest in lockfile `{}`: {err}",
+                            path.display()
+                        ))
+                    })?;
+                    active.extend(digests);
+                }
+            }
+        }
+        Ok(active)
     }
 }
 
@@ -634,28 +1250,33 @@ impl ArtifactStore for CasStore {
         evaluator: &EvaluatorId,
         case: &CaseId,
     ) -> Result<Option<RunArtifact>, CheckError> {
+        let ref_key = run_artifact_ref_key(evaluator, case);
+        let path = self.run_artifact_ref_path(&ref_key);
         self.with_shared_lock(|| {
-            let index = self.read_index_unlocked()?;
-            let key = (evaluator.clone(), case.clone());
-            let Some(digest) = index.run_artifacts.get(&key) else {
+            let Some(record) =
+                read_signed_record_optional::<RefPayload>(&path, "run-artifact ref")?
+            else {
                 return Ok(None);
             };
-            let Some(entry) = index.entries.get(digest) else {
+            validate_ref_payload(&record, RUN_ARTIFACTS_DIR_NAME, Some(&ref_key))?;
+            let Some(envelope) = self.read_and_verify_blob_optional_unlocked(&record.target)?
+            else {
                 return Err(CheckError::StoreIntegrity(format!(
-                    "dangling run artifact pointer for ({evaluator}, {case}) -> {digest}"
+                    "dangling run artifact pointer for ({evaluator}, {case}) -> {}",
+                    record.target
                 )));
             };
-            let envelope = self.read_and_verify_blob_unlocked(digest, entry.kind)?;
             if envelope.kind != ArtifactKind::RunArtifact {
                 return Err(CheckError::StoreIntegrity(format!(
-                    "expected RunArtifact blob for {digest}, found {:?}",
-                    envelope.kind
+                    "expected RunArtifact blob for {}, found {:?}",
+                    record.target, envelope.kind
                 )));
             }
             let artifact: RunArtifact =
                 postcard::from_bytes(&envelope.payload).map_err(|err| {
                     CheckError::StoreIntegrity(format!(
-                        "corrupt RunArtifact payload for {digest}: {err}"
+                        "corrupt RunArtifact payload for {}: {err}",
+                        record.target
                     ))
                 })?;
             Ok(Some(artifact))
@@ -665,79 +1286,184 @@ impl ArtifactStore for CasStore {
     fn put(&self, artifact: &RunArtifact) -> Result<(), CheckError> {
         let payload = postcard::to_allocvec(artifact)
             .map_err(|err| CheckError::Serialization(format!("RunArtifact encode: {err}")))?;
-        self.with_exclusive_lock(|| {
-            let mut index = self.read_index_unlocked()?;
-            let digest = self.write_blob_and_index_unlocked(
-                &mut index,
+        let ref_key = run_artifact_ref_key(&artifact.evaluator, &artifact.case);
+        let path = self.run_artifact_ref_path(&ref_key);
+        self.with_shared_lock(|| {
+            let digest = self.write_blob_unlocked(
                 ArtifactKind::RunArtifact,
+                CAS_BLOB_SCHEMA_VERSION,
+                &[],
                 &payload,
             )?;
-            index
-                .run_artifacts
-                .insert((artifact.evaluator.clone(), artifact.case.clone()), digest);
-            self.write_index_unlocked(&index)
+            let record = RefPayload {
+                schema_version: CAS_REF_SCHEMA_VERSION,
+                namespace: RUN_ARTIFACTS_DIR_NAME.to_owned(),
+                key: ref_key,
+                target: digest,
+                updated_unix_secs: unix_now_secs(),
+            };
+            let bytes = encode_signed_record(&record)?;
+            atomic_write(&path, &bytes)
         })
     }
 }
 
-fn collect_active_digests(
-    index: &CasIndexPayload,
-    active_sources: &[ActiveKeySource],
-) -> Result<BTreeSet<ContentDigest>, CheckError> {
-    let mut active = BTreeSet::new();
-    for source in active_sources {
-        match source {
-            ActiveKeySource::Digests(digests) => {
-                active.extend(digests.iter().copied());
+#[derive(Clone, Copy, Debug)]
+struct DiskBlobEntry {
+    digest: ContentDigest,
+    compressed_size: u64,
+    mtime_unix_secs: u64,
+}
+
+fn run_artifact_ref_key(evaluator: &EvaluatorId, case: &CaseId) -> ContentDigest {
+    let eval_str = evaluator.to_string();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(RUN_ARTIFACT_KEY_DOMAIN);
+    let eval_len = u64::try_from(eval_str.len()).unwrap_or(u64::MAX);
+    hasher.update(&eval_len.to_le_bytes());
+    hasher.update(eval_str.as_bytes());
+    let case_len = u64::try_from(case.0.len()).unwrap_or(u64::MAX);
+    hasher.update(&case_len.to_le_bytes());
+    hasher.update(case.0.as_bytes());
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+fn validate_safe_name(label: &str, name: &str) -> Result<(), CheckError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(CheckError::StoreIntegrity(format!(
+            "invalid {label} `{name}`: expected 1..=64 ASCII [A-Za-z0-9_-] characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_ref_payload(
+    record: &RefPayload,
+    expected_namespace: &str,
+    expected_key: Option<&ContentDigest>,
+) -> Result<(), CheckError> {
+    if record.schema_version != CAS_REF_SCHEMA_VERSION {
+        return Err(CheckError::StoreIntegrity(format!(
+            "unsupported ref schema version {} (expected {CAS_REF_SCHEMA_VERSION})",
+            record.schema_version
+        )));
+    }
+    if record.namespace != expected_namespace {
+        return Err(CheckError::StoreIntegrity(format!(
+            "ref namespace mismatch: expected `{expected_namespace}`, found `{}`",
+            record.namespace
+        )));
+    }
+    if let Some(expected) = expected_key
+        && record.key != *expected
+    {
+        return Err(CheckError::StoreIntegrity(format!(
+            "ref key mismatch: expected {expected}, found {}",
+            record.key
+        )));
+    }
+    Ok(())
+}
+
+fn encode_signed_record<T: Serialize>(value: &T) -> Result<Vec<u8>, CheckError> {
+    let payload_bytes = postcard::to_allocvec(value)
+        .map_err(|err| CheckError::Serialization(format!("signed record payload encode: {err}")))?;
+    let checksum = ContentDigest::from_bytes(*blake3::hash(&payload_bytes).as_bytes());
+    let envelope = SignedRecordEnvelope {
+        checksum,
+        payload_bytes,
+    };
+    postcard::to_allocvec(&envelope)
+        .map_err(|err| CheckError::Serialization(format!("signed record envelope encode: {err}")))
+}
+
+fn read_signed_record_optional<T: DeserializeOwned>(
+    path: &Path,
+    label: &str,
+) -> Result<Option<T>, CheckError> {
+    let raw = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CheckError::Io(err)),
+    };
+    decode_signed_record(&raw, path, label).map(Some)
+}
+
+fn read_signed_record<T: DeserializeOwned>(path: &Path, label: &str) -> Result<T, CheckError> {
+    let raw = fs::read(path)?;
+    decode_signed_record(&raw, path, label)
+}
+
+fn decode_signed_record<T: DeserializeOwned>(
+    raw: &[u8],
+    path: &Path,
+    label: &str,
+) -> Result<T, CheckError> {
+    let envelope: SignedRecordEnvelope = postcard::from_bytes(raw).map_err(|err| {
+        CheckError::StoreIntegrity(format!("corrupt {label} envelope `{}`: {err}", path.display()))
+    })?;
+    let computed = ContentDigest::from_bytes(*blake3::hash(&envelope.payload_bytes).as_bytes());
+    if computed != envelope.checksum {
+        return Err(CheckError::StoreIntegrity(format!(
+            "{label} checksum mismatch in `{}`: expected {}, computed {computed}",
+            path.display(),
+            envelope.checksum
+        )));
+    }
+    postcard::from_bytes(&envelope.payload_bytes).map_err(|err| {
+        CheckError::StoreIntegrity(format!("corrupt {label} payload `{}`: {err}", path.display()))
+    })
+}
+
+fn collect_files_with_extension(root: &Path, extension: &str) -> Result<Vec<PathBuf>, CheckError> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(CheckError::Io(err)),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let file_name = entry.file_name();
+            if file_name
+                .to_str()
+                .is_some_and(|name| name.starts_with('.'))
+            {
+                continue;
             }
-            ActiveKeySource::RunKeys(keys) => {
-                for key in keys {
-                    if let Some(digest) = index.run_artifacts.get(key) {
-                        active.insert(*digest);
-                    }
-                }
-            }
-            ActiveKeySource::DigestListFile(path) => {
-                let raw = fs::read_to_string(path).map_err(|err| {
-                    CheckError::GcAborted(format!(
-                        "unreadable active digest list `{}`: {err}",
-                        path.display()
-                    ))
-                })?;
-                let list: Vec<String> = serde_json::from_str(&raw).map_err(|err| {
-                    CheckError::GcAborted(format!(
-                        "malformed active digest list `{}`: {err}",
-                        path.display()
-                    ))
-                })?;
-                for hex in &list {
-                    let digest = parse_digest_hex(hex).map_err(|err| {
-                        CheckError::GcAborted(format!(
-                            "invalid digest in `{}`: {err}",
-                            path.display()
-                        ))
-                    })?;
-                    active.insert(digest);
-                }
-            }
-            ActiveKeySource::Lockfile(path) => {
-                let lock = Lockfile::load(path).map_err(|err| {
-                    CheckError::GcAborted(format!(
-                        "unreadable or malformed lockfile `{}`: {err}",
-                        path.display()
-                    ))
-                })?;
-                let digests = lock.referenced_digests().map_err(|err| {
-                    CheckError::GcAborted(format!(
-                        "invalid digest in lockfile `{}`: {err}",
-                        path.display()
-                    ))
-                })?;
-                active.extend(digests);
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|ext| ext == extension)
+            {
+                out.push(path);
             }
         }
     }
-    Ok(active)
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(target_os = "linux")]
+fn is_process_alive(pid: u32) -> bool {
+    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_process_alive(pid: u32) -> bool {
+    pid != 0
 }
 
 fn unix_now_secs() -> u64 {
@@ -754,7 +1480,7 @@ mod tests {
     use kayo_kore::ContentDigest;
     use tempfile::tempdir;
 
-    use super::{ActiveKeySource, ArtifactKind, CasStore};
+    use super::{ActiveKeySource, ArtifactKind, CasStore, GcOptions, compute_blob_digest};
     use crate::model::{ArtifactStore, CaseId, CheckError, EvaluatorId, RunArtifact, SpecId};
 
     #[test]
@@ -790,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_flip_corruption_in_blob_or_index_is_caught_as_store_integrity() {
+    fn byte_flip_corruption_in_blob_or_ref_is_caught_as_store_integrity() {
         let dir = tempdir().expect("create tempdir");
         let store = CasStore::open(dir.path().join("cas")).expect("open cas");
 
@@ -813,18 +1539,22 @@ mod tests {
             "expected StoreIntegrity, got {err:?}"
         );
 
-        let index_path = store.index_path();
-        let mut index_bytes = fs::read(&index_path).expect("read index");
-        let last = index_bytes.len() - 1;
-        index_bytes[last] ^= 0x01;
-        fs::write(&index_path, &index_bytes).expect("corrupt index");
+        let key = compute_blob_digest(ArtifactKind::OutcomeRecord, b"ref-key");
+        store
+            .put_ref("flow-gate", &key, digest)
+            .expect("put ref entry");
+        let ref_path = store.ref_path("flow-gate", &key).expect("ref path");
+        let mut ref_bytes = fs::read(&ref_path).expect("read ref");
+        let last = ref_bytes.len() - 1;
+        ref_bytes[last] ^= 0x01;
+        fs::write(&ref_path, &ref_bytes).expect("corrupt ref");
 
-        let idx_err = store
-            .entry_count()
-            .expect_err("corrupt index must fail loudly");
+        let ref_err = store
+            .get_ref("flow-gate", &key)
+            .expect_err("corrupt ref must fail loudly");
         assert!(
-            matches!(idx_err, CheckError::StoreIntegrity(_)),
-            "expected StoreIntegrity on corrupt index, got {idx_err:?}"
+            matches!(ref_err, CheckError::StoreIntegrity(_)),
+            "expected StoreIntegrity on corrupt ref, got {ref_err:?}"
         );
     }
 
@@ -860,6 +1590,98 @@ mod tests {
             .expect_err("GC must fail closed on malformed lockfile");
         assert!(matches!(lock_err, CheckError::GcAborted(_)));
         assert_eq!(store.entry_count().expect("entry count intact"), 2);
+    }
+
+    #[test]
+    fn gc_refuses_empty_root_set_unless_explicitly_allowed() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        let d1 = store
+            .put_blob(ArtifactKind::ProjectionValue, b"unpinned-blob")
+            .expect("put blob");
+
+        let err = store
+            .gc(&[])
+            .expect_err("GC must refuse empty root set by default");
+        assert!(matches!(err, CheckError::GcAborted(_)));
+        assert!(store.get_blob(&d1).expect("blob survives").is_some());
+
+        let report = store
+            .gc_with_config(
+                &[],
+                GcOptions {
+                    allow_empty_roots: true,
+                    ..GcOptions::default()
+                },
+            )
+            .expect("GC with allow_empty_roots sweeps unpinned blobs");
+        assert_eq!(report.swept_entries, 1);
+        assert!(store.get_blob(&d1).expect("blob swept").is_none());
+    }
+
+    #[test]
+    fn gc_traces_transitive_refs_named_ref_tables_and_leases() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        let leaf = store
+            .put_blob(ArtifactKind::CaseCoverage, b"leaf-coverage")
+            .expect("put leaf");
+        let parent = store
+            .put_blob_with_refs(ArtifactKind::OutcomeRecord, 1, &[leaf], b"parent-outcome")
+            .expect("put parent");
+        let orphan = store
+            .put_blob(ArtifactKind::ProjectionValue, b"orphan-blob")
+            .expect("put orphan");
+
+        let ref_key = compute_blob_digest(ArtifactKind::OutcomeRecord, b"live-cache-key");
+        store
+            .put_ref("flow-gate", &ref_key, parent)
+            .expect("put ref");
+
+        let report = store
+            .gc(&[])
+            .expect("GC succeeds with non-empty named ref table");
+        assert_eq!(report.kept_entries, 2);
+        assert_eq!(report.swept_entries, 1);
+        assert!(store.get_blob(&parent).expect("parent kept").is_some());
+        assert!(
+            store
+                .get_blob(&leaf)
+                .expect("transitive leaf kept")
+                .is_some()
+        );
+        assert!(store.get_blob(&orphan).expect("orphan swept").is_none());
+
+        let lease = store.acquire_lease("active-writer").expect("acquire lease");
+        let leased_blob = store
+            .put_blob(ArtifactKind::TransformResult, b"in-flight-write")
+            .expect("put in-flight blob");
+        let report_with_lease = store
+            .gc(&[])
+            .expect("GC preserves blobs newer than active lease");
+        assert_eq!(report_with_lease.kept_entries, 3);
+        assert_eq!(report_with_lease.swept_entries, 0);
+        assert!(
+            store
+                .get_blob(&leased_blob)
+                .expect("leased blob survives GC")
+                .is_some()
+        );
+        drop(lease);
+
+        let report_after_drop = store
+            .gc(&[])
+            .expect("GC sweeps unreferenced blob after lease drop");
+        assert_eq!(report_after_drop.kept_entries, 2);
+        assert_eq!(report_after_drop.swept_entries, 1);
+        assert!(
+            store
+                .get_blob(&leased_blob)
+                .expect("unpinned blob swept after lease drop")
+                .is_none()
+        );
     }
 
     #[test]
@@ -900,7 +1722,10 @@ mod tests {
 
         for digest in &active {
             assert!(
-                store.get_blob(digest).expect("active blob readable").is_some(),
+                store
+                    .get_blob(digest)
+                    .expect("active blob readable")
+                    .is_some(),
                 "active digest {digest} should survive GC"
             );
         }
@@ -911,5 +1736,15 @@ mod tests {
             );
             assert!(!store.blob_path(digest).exists());
         }
+    }
+
+    #[test]
+    fn artifact_kind_domain_tags_roundtrip() {
+        for kind in ArtifactKind::ALL {
+            let tag = kind.domain_tag();
+            assert_eq!(ArtifactKind::from_domain_tag(tag), Some(kind));
+        }
+        assert_eq!(ArtifactKind::from_domain_tag(0), None);
+        assert_eq!(ArtifactKind::from_domain_tag(255), None);
     }
 }

@@ -85,31 +85,129 @@ private def dependencies (c : ConstantInfo) : NameSet :=
       c.getUsedConstantsAsSet
   | _ => c.getUsedConstantsAsSet
 
-def fingerprint (roots : Array Name) : CoreM String := do
+private def sortedDeps (c : ConstantInfo) : Array Name :=
+  (dependencies c).toArray.qsort Name.lt
+
+private def computeClosureHashes (roots : Array Name) : CoreM (Std.HashMap Name String) := do
   let env ← getEnv
-  let mut pending := roots.qsort Name.lt
-  let mut seen := NameSet.ofList pending.toList
-  let header := s!"roots {String.join (pending.toList.map nameKey)}"
-  let mut keys := #[header]
-  let mut lines := #[]
+  let sortedRoots := roots.qsort Name.lt
   let bound := env.header.moduleData.foldl (fun n d => n + d.constNames.size) 0
+  let mut nodes : Array Name := #[]
+  let mut idxOf : Std.HashMap Name Nat := {}
+  for r in sortedRoots do
+    unless idxOf.contains r do
+      idxOf := idxOf.insert r nodes.size
+      nodes := nodes.push r
+  let mut declKeys : Array String := #[]
+  let mut adj : Array (Array Nat) := #[]
   for i in [:bound] do
-    if h : i < pending.size then
-      let n := pending[i]
+    if h : i < nodes.size then
+      let n := nodes[i]
       let some c := env.find? n | throwError "missing dependency {n}"
-      let key := declarationKey c
-      keys := keys.push key
-      if i < roots.size then
-        lines := lines.push s!"{n} {sha256 key.toUTF8}"
-      for dep in dependencies c do
-        unless seen.contains dep do
-          seen := seen.insert dep
-          pending := pending.push dep
+      declKeys := declKeys.push (declarationKey c)
+      let mut outs : Array Nat := #[]
+      for dep in sortedDeps c do
+        let depIdx ← match idxOf[dep]? with
+          | some j => pure j
+          | none =>
+            let j := nodes.size
+            idxOf := idxOf.insert dep j
+            nodes := nodes.push dep
+            pure j
+        outs := outs.push depIdx
+      adj := adj.push outs
     else break
-  unless pending.size + 1 == keys.size do throwError "incomplete dependency closure"
-  let closure := String.intercalate "\n" keys.toList ++ "\n"
-  return s!"kayo-freeze/v2\n{header}\nsha256 {sha256 closure.toUTF8}\n" ++
-    String.intercalate "\n" lines.toList ++ "\n"
+  let nCount := nodes.size
+  unless declKeys.size == nCount do throwError "incomplete dependency closure"
+  let mut revAdj : Array (Array Nat) := Array.replicate nCount #[]
+  let mut edgeCount : Nat := 0
+  for u in [:nCount] do
+    let outs := adj[u]!
+    edgeCount := edgeCount + outs.size
+    for v in outs do
+      revAdj := revAdj.modify v (·.push u)
+  -- Kosaraju pass 1: iterative DFS finish order on `adj`.
+  let mut visited : Array Bool := Array.replicate nCount false
+  let mut order : Array Nat := #[]
+  let dfsLimit := edgeCount + 2 * nCount + 2
+  for s in [:nCount] do
+    if !visited[s]! then
+      let mut stack : Array (Nat × Bool) := #[(s, false)]
+      for _ in [:dfsLimit] do
+        if let some (u, expanded) := stack.back? then
+          stack := stack.pop
+          if expanded then
+            order := order.push u
+          else if !visited[u]! then
+            visited := visited.set! u true
+            stack := stack.push (u, true)
+            for v in adj[u]! do
+              if !visited[v]! then
+                stack := stack.push (v, false)
+        else break
+  -- Kosaraju pass 2: iterative BFS on `revAdj` in reverse finish order.
+  -- Components are emitted in topological order (`u -> v` implies `compOf[u] <= compOf[v]`).
+  let mut compOf : Array Nat := Array.replicate nCount nCount
+  let mut comps : Array (Array Nat) := #[]
+  let mut compRep : Array Name := #[]
+  for k in [:order.size] do
+    let s := order[order.size - 1 - k]!
+    if compOf[s]! == nCount then
+      let cid := comps.size
+      compOf := compOf.set! s cid
+      let mut members : Array Nat := #[s]
+      for i in [:nCount] do
+        if h : i < members.size then
+          let u := members[i]
+          for v in revAdj[u]! do
+            if compOf[v]! == nCount then
+              compOf := compOf.set! v cid
+              members := members.push v
+        else break
+      let sortedMembers := members.qsort (fun a b => Name.lt nodes[a]! nodes[b]!)
+      comps := comps.push sortedMembers
+      compRep := compRep.push nodes[sortedMembers[0]!]!
+  -- Compute Merkle-DAG closure hash per SCC in reverse topological order (children before parents).
+  let numComps := comps.size
+  let mut sccHash : Array String := Array.replicate numComps ""
+  for k in [:numComps] do
+    let cid := numComps - 1 - k
+    let members := comps[cid]!
+    let mut parts : Array String := #[]
+    let mut childSet : Std.HashSet Nat := {}
+    for u in members do
+      parts := parts.push declKeys[u]!
+      for v in adj[u]! do
+        let c2 := compOf[v]!
+        if c2 != cid then
+          childSet := childSet.insert c2
+    let sortedChildren := childSet.toArray.qsort (fun a b => Name.lt compRep[a]! compRep[b]!)
+    for c2 in sortedChildren do
+      parts := parts.push s!"dep {nameKey compRep[c2]!} {sccHash[c2]!}"
+    let payload := String.intercalate "\n" parts.toList ++ "\n"
+    sccHash := sccHash.set! cid (sha256 payload.toUTF8)
+  let mut out : Std.HashMap Name String := {}
+  for r in sortedRoots do
+    let some u := idxOf[r]? | throwError "missing root {r}"
+    out := out.insert r sccHash[compOf[u]!]!
+  return out
+
+def rootFingerprint (root : Name) : CoreM String := do
+  let hashes ← computeClosureHashes #[root]
+  let some h := hashes[root]? | throwError "missing root {root}"
+  return h
+
+def fingerprint (roots : Array Name) : CoreM String := do
+  let sorted := roots.qsort Name.lt
+  let header := s!"roots {String.join (sorted.toList.map nameKey)}"
+  let hashes ← computeClosureHashes sorted
+  let mut lines := #[]
+  for r in sorted do
+    let some closureSha := hashes[r]? | throwError "missing root {r}"
+    lines := lines.push s!"{r} {closureSha}"
+  let body := String.intercalate "\n" lines.toList ++ "\n"
+  let summary := s!"{header}\n{body}"
+  return s!"kayo-freeze/v3\n{header}\nsha256 {sha256 summary.toUTF8}\n{body}"
 
 def exportedTheorems (names : Array Name) : CoreM (Array Name) := do
   let env ← getEnv

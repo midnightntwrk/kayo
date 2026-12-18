@@ -473,3 +473,81 @@ example : __kayo_fn_quotient (-7) 3 = .ok (-3) := rfl
 "#,
     );
 }
+
+#[test]
+fn per_root_freeze_isolates_unrelated_theorems() {
+    let p = Project::new("per_root_freeze");
+    let helper_a = p.0.join("helper_a.kayo");
+    let helper_b = p.0.join("helper_b.kayo");
+    let main = p.0.join("main.kayo");
+    fs::write(
+        &main,
+        "import helper_a::{use_a};\nimport helper_b::{use_b};\nfn entry_a(n: Int) -> Int { use_a(n) }\nfn entry_b(n: Int) -> Int { use_b(n) }\ntest t { entry_a(1) + entry_b(2) }\n",
+    )
+    .expect("main");
+    fs::write(
+        &helper_b,
+        "fn hidden_b(n: Int) -> Int { n + 10 }\npub fn use_b(n: Int) -> Int { hidden_b(n) }\n",
+    )
+    .expect("helper_b");
+    let emit_a = |delta: i64| {
+        fs::write(
+            &helper_a,
+            format!(
+                "fn hidden_a(n: Int) -> Int {{ n + {delta} }}\npub fn use_a(n: Int) -> Int {{ hidden_a(n) }}\n"
+            ),
+        )
+        .expect("helper_a");
+        p.emit(&compile_project_or_path(&main).expect("compile").core);
+    };
+    emit_a(1);
+    let proof = p.0.join("Proof.lean");
+    fs::write(
+        &proof,
+        "module\npublic import Spec\nopen KayoSpec\npublic theorem thm_a (n : Int) : __kayo_fn_entry_a n = __kayo_fn_use_a n := by rfl\npublic theorem thm_b (n : Int) : __kayo_fn_entry_b n = __kayo_fn_use_b n := by rfl\n",
+    )
+    .expect("proof");
+
+    let parse_roots = |path: &Path| -> std::collections::BTreeMap<String, String> {
+        let text = fs::read_to_string(path).expect("read freeze");
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("kayo-freeze/v3"));
+        assert!(lines.next().is_some_and(|l| l.starts_with("roots ")));
+        assert!(lines.next().is_some_and(|l| l.starts_with("sha256 ")));
+        lines
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (name, sha) = l.split_once(' ').expect("root line");
+                (name.to_owned(), sha.to_owned())
+            })
+            .collect()
+    };
+
+    success(&p.command("freeze-record", &["--out", "freeze1.txt"]));
+    let before = parse_roots(&p.0.join("freeze1.txt"));
+
+    emit_a(2);
+    let drifted = p.command("freeze-check", &["--freeze", "freeze1.txt"]);
+    let drift_log = log(&drifted);
+    assert!(
+        !drifted.status.success()
+            && drift_log.contains("statement or definition drift")
+            && drift_log.contains("thm_a")
+            && !drift_log.contains("thm_b"),
+        "{drift_log}"
+    );
+
+    success(&p.command("freeze-record", &["--out", "freeze2.txt"]));
+    let after = parse_roots(&p.0.join("freeze2.txt"));
+
+    assert_ne!(
+        before.get("thm_a"),
+        after.get("thm_a"),
+        "editing hidden_a must invalidate thm_a's closure hash"
+    );
+    assert_eq!(
+        before.get("thm_b"),
+        after.get("thm_b"),
+        "editing hidden_a must NOT invalidate unrelated thm_b's closure hash"
+    );
+}

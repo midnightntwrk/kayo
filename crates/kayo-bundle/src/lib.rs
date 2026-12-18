@@ -223,11 +223,22 @@ mod tests {
         assert_eq!(first.schema_version, BUNDLE_SCHEMA_VERSION);
         assert_eq!(first.target_arch, std::env::consts::ARCH);
         assert_eq!(first.target_os, std::env::consts::OS);
+        assert!(
+            first.compiler_exe_digest.is_some(),
+            "native build fingerprint must capture compiler binary digest"
+        );
         assert_eq!(first.fingerprint_digest(), second.fingerprint_digest());
 
         let mut modified = first.clone();
         modified.git_rev = Some("0123456789abcdef".to_owned());
         assert_ne!(first.fingerprint_digest(), modified.fingerprint_digest());
+
+        let mut modified_exe = first.clone();
+        modified_exe.compiler_exe_digest = Some("deadbeef".to_owned());
+        assert_ne!(
+            first.fingerprint_digest(),
+            modified_exe.fingerprint_digest()
+        );
 
         NullTelemetrySink.record(TelemetryEvent {
             stage: "compile".to_owned(),

@@ -16,7 +16,7 @@ use crate::lang::core_eval::Val;
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, IntWidth};
 use crate::lang::grammar_lr::{
     CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
-    skip_grammar_trivia,
+    try_skip_grammar_trivia_for_grammar,
 };
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
@@ -226,14 +226,14 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                 let children: Vec<(Val, usize, usize)> = val_stack.drain(start_idx..).collect();
                 state_stack.truncate(state_stack.len() - pop_n);
 
-                let (span_start, span_end) = if let (Some((_, s, _)), Some((_, _, e))) =
-                    (children.first(), children.last())
-                {
-                    (*s, *e)
-                } else {
-                    let p = skip_grammar_trivia(src, byte_pos);
-                    (p, p)
-                };
+                let (span_start, span_end) =
+                    if let (Some((_, s, _)), Some((_, _, e))) = (children.first(), children.last())
+                    {
+                        (*s, *e)
+                    } else {
+                        let p = try_skip_grammar_trivia_for_grammar(g, src, byte_pos).ok()?;
+                        (p, p)
+                    };
 
                 let reduced = match &prod.action {
                     CfgAction::Accept => {
