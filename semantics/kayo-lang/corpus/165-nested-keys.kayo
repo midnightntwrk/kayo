@@ -1,0 +1,10 @@
+test nested {
+    let x: U8 = 2;
+    let a = Map::insert(Map::empty(), 2, Option::Some([2]));
+    let b = Map::insert(Map::empty(), x, Option::Some([x]));
+    let c = Set::insert(Set::empty(), 2);
+    let d = Set::insert(Set::empty(), x);
+    let m = Map::insert(Map::empty(), (a, c), 3);
+    let n = Map::insert(Map::empty(), (b, d), 3);
+    (Map::get(m, (b, d)), Map::get(n, (a, c)))
+}

@@ -1,0 +1,2 @@
+law bound: forall x: U8. { let y = 0 - 1; x < y };
+test t { bound(1) }

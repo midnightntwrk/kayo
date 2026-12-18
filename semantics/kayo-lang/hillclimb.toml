@@ -914,6 +914,41 @@ file = "corpus/159-ordered-prefix-keys.kayo"
 expect = "ok:tuple(set({bytes([1]), bytes([1, 2]), bytes([2])}), set({list([int(1)]), list([int(1), int(2)]), list([int(2)])}))"
 
 [[program]]
+id = "160-composite-keys"
+file = "corpus/160-composite-keys.kayo"
+expect = "ok:tuple(set({list([int(2)])}), tuple(set({tuple(int(2), bool(true))}), tuple(set({some(int(2))}), tuple(some(int(3)), some(int(3))))))"
+
+[[program]]
+id = "161-refuse-let-overflow"
+file = "corpus/161-refuse-let-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "162-refuse-let-underflow"
+file = "corpus/162-refuse-let-underflow.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "163-refuse-branch-overflow"
+file = "corpus/163-refuse-branch-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "164-refuse-law-underflow"
+file = "corpus/164-refuse-law-underflow.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "165-nested-keys"
+file = "corpus/165-nested-keys.kayo"
+expect = "ok:tuple(some(int(3)), some(int(3)))"
+
+[[program]]
+id = "166-let-scope"
+file = "corpus/166-let-scope.kayo"
+expect = "ok:int(3)"
+
+[[program]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }

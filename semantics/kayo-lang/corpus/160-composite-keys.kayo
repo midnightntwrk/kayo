@@ -1,0 +1,9 @@
+test keys {
+    let x: U8 = 2;
+    let lists = Set::insert(Set::insert(Set::empty(), [2]), [x]);
+    let pairs = Set::insert(Set::insert(Set::empty(), (x, true)), (2, true));
+    let opts = Set::insert(Set::insert(Set::empty(), Option::Some(2)), Option::Some(x));
+    let m = Map::insert(Map::empty(), [2], 3);
+    let n = Map::insert(Map::empty(), [x], 3);
+    (lists, pairs, opts, Map::get(m, [x]), Map::get(n, [2]))
+}

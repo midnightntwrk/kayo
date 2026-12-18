@@ -1,0 +1,6 @@
+fn f(x: U8) -> U8 {
+    let y = 255 + 1;
+    let y = 2;
+    if y < x { x } else { 0 }
+}
+test t { f(3) }

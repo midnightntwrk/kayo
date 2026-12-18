@@ -762,42 +762,66 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     }
 }
 
+fn key_parts(xs: List<KVal>, ys: List<KVal>) -> List<KVal> {
+    match (xs, ys) {
+        ([x, xr @ ..], [y, yr @ ..]) => List::concat([key_like(x, y)], key_parts(xr, yr)),
+        _ => xs,
+    }
+}
+
+fn key_fields(xs: Map<Str, KVal>, ys: Map<Str, KVal>) -> Map<Str, KVal> {
+    Map::entries(xs) |> List::fold(Map::empty(), |acc, p|
+        Map::insert(acc, p.0, key_like(p.1, Map::get_or(ys, p.0, p.1))))
+}
+
 fn key_like(k: KVal, sample: KVal) -> KVal {
     match (k, sample) {
-        (KVal::Int(_, n), KVal::Int(w, _)) => KVal::Int(w, n),
-        (KVal::Int(_, n), KVal::U256Val(_)) => KVal::U256Val(U256::from_int(n)),
-        (KVal::U256Val(u), KVal::Int(_, _)) => u256_to_int_val(u),
+        (KVal::Int(KWidth::Int, n), KVal::Int(w, _)) => KVal::Int(w, n),
+        (KVal::Int(KWidth::Int, n), KVal::U256Val(_)) => KVal::U256Val(U256::from_int(n)),
+        (KVal::SomeVal(x), KVal::SomeVal(y)) => KVal::SomeVal(key_like(x, y)),
+        (KVal::OkVal(x), KVal::OkVal(y)) => KVal::OkVal(key_like(x, y)),
+        (KVal::ErrVal(x), KVal::ErrVal(y)) => KVal::ErrVal(key_like(x, y)),
+        (KVal::Tuple(a, b), KVal::Tuple(c, d)) => KVal::Tuple(key_like(a, c), key_like(b, d)),
+        (KVal::NTuple(xs), KVal::NTuple(ys)) => KVal::NTuple(key_parts(xs, ys)),
+        (KVal::List(xs), KVal::List(ys)) =>
+            KVal::List(xs |> List::map(|x| ys |> List::fold(x, |v, y| key_like(v, y)))),
+        (KVal::Struct(n, xs), KVal::Struct(_, ys)) => KVal::Struct(n, key_fields(xs, ys)),
+        (KVal::Ctor(n, v, xs), KVal::Ctor(_, u, ys)) =>
+            if v == u { KVal::Ctor(n, v, key_parts(xs, ys)) } else { k },
+        (KVal::CtorStruct(n, v, xs), KVal::CtorStruct(_, u, ys)) =>
+            if v == u { KVal::CtorStruct(n, v, key_fields(xs, ys)) } else { k },
+        (KVal::Map(xs), KVal::Map(ys)) => {
+            let samples = Map::entries(ys);
+            KVal::Map(Map::entries(xs) |> List::fold(Map::empty(), |acc, p|
+                Map::insert(acc, samples |> List::fold(p.0, |x, q| key_like(x, q.0)),
+                    samples |> List::fold(p.1, |x, q| key_like(x, q.1)))))
+        },
+        (KVal::Set(xs), KVal::Set(ys)) => {
+            let samples = Map::entries(ys);
+            KVal::Set(Map::entries(xs) |> List::fold(Map::empty(), |acc, p|
+                Map::insert(acc, samples |> List::fold(p.0, |x, q| key_like(x, q.0)), true)))
+        },
         _ => k,
     }
 }
 
 fn collection_key<V>(m: Map<KVal, V>, k: KVal) -> KVal {
-    match Map::entries(m) {
-        [(first, _), ..] => key_like(k, first),
-        _ => k,
+    if Map::contains(m, k) { k } else {
+        Map::entries(m) |> List::fold(k, |found, p|
+            if key_like(k, p.0) == key_like(p.0, k) { p.0 } else { found })
     }
 }
 
-// When the first concrete width arrives, refine earlier literals too.
-// Callbacks and Map::entries must observe that width on every key.
+// Refine earlier literals too, so callbacks observe the concrete widths.
+// An empty list or a different variant may supply only part of a key's type.
 fn collection_insert<V>(m: Map<KVal, V>, k: KVal, value: V) -> Map<KVal, V> {
     let entries = Map::entries(m);
-    match entries {
-        [] => Map::insert(m, k, value),
-        [(first, _), ..] => {
-            let refine = match (first, k) {
-                (KVal::Int(KWidth::Int, _), KVal::Int(w, _)) => w != KWidth::Int,
-                (KVal::Int(KWidth::Int, _), KVal::U256Val(_)) => true,
-                _ => false,
-            };
-            if refine {
-                let refined = entries |> List::fold(Map::empty(), |acc, pair| Map::insert(acc, key_like(pair.0, k), pair.1));
-                Map::insert(refined, k, value)
-            } else {
-                Map::insert(m, key_like(k, first), value)
-            }
-        },
-    }
+    let key = entries |> List::fold(k, |x, p| key_like(x, p.0));
+    let refined = entries |> List::fold(m, |acc, p| {
+        let x = key_like(p.0, key);
+        if x == p.0 { acc } else { Map::insert(Map::remove(acc, p.0), x, p.1) }
+    });
+    Map::insert(refined, key, value)
 }
 
 fn bytes_from_list(xs: List<KVal>, acc: List<U8>) -> EvalFlow {
@@ -1206,7 +1230,7 @@ fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<
                 EvalFlow::Ok(KVal::Bool(true)) => eval_where_guard(rest, w, env),
                 _ => Option::None,
             },
-            KStmt::Let(pat, _, val_e) => match eval_expr(val_e, w, env) {
+            KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), w, env) {
                 EvalFlow::Ok(v) => match match_lexical(pat, v, env) {
                     Option::Some(env2) => eval_where_guard(rest, w, env2),
                     Option::None => Option::None,
@@ -1503,7 +1527,7 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             Option::Some(KVal::List(xs)) => eval_forall_list(xs, x, body, false, w, env),
             _ => EvalFlow::Refused("fold-non-list"),
         },
-        KExpr::Let(pat, opt_ty, val_e, body) => match eval_expr(resolve_literals(val_e, opt_ty), w, env) {
+        KExpr::Let(pat, opt_ty, val_e, body) => match eval_expr(resolve_binding(pat, opt_ty, val_e, body, env), w, env) {
             EvalFlow::Ok(v) => {
                 let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
                 match match_lexical(pat, cv, env) {
@@ -1536,7 +1560,7 @@ fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             other => other,
         },
         KBlock::StmtSeq(s, rest) => match s {
-            KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_literals(val_e, opt_ty), w, env) {
+            KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), w, env) {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
                     match match_lexical(pat, cv, env) {
@@ -1725,7 +1749,7 @@ fn eval_rule_where(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal) 
                 EvalFlow::PropErr(_) => WhereOutcome::Refused("result-try-in-rule"),
                 EvalFlow::Refused(c) => WhereOutcome::Refused(c),
             },
-            KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_literals(val_e, opt_ty), rw, env) {
+            KStmt::Let(pat, opt_ty, val_e) => match eval_expr(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), rw, env) {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
                     match match_lexical(pat, cv, env) {
@@ -2282,7 +2306,7 @@ fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, 
         },
         KExpr::Block(b) => eval_block_eff(b, w, env, effs),
         KExpr::Let(pat, opt_ty, val_e, body) => {
-            let (vr, effs1) = eval_expr_eff(val_e, w, env, effs);
+            let (vr, effs1) = eval_expr_eff(resolve_binding(pat, opt_ty, val_e, body, env), w, env, effs);
             match vr {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
@@ -2414,7 +2438,7 @@ fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, K
         },
         KBlock::StmtSeq(s, rest) => match s {
             KStmt::Let(pat, opt_ty, val_e) => {
-                let (r1, effs1) = eval_expr_eff(val_e, w, env, effs);
+                let (r1, effs1) = eval_expr_eff(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), w, env, effs);
                 match r1 {
                     EvalFlow::Ok(v) => {
                         let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
@@ -2480,7 +2504,7 @@ fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KV
                 }
             },
             KStmt::Let(pat, opt_ty, val_e) => {
-                let (r, effs1) = eval_expr_eff(val_e, rw, env, effs);
+                let (r, effs1) = eval_expr_eff(resolve_binding(pat, opt_ty, val_e, KExpr::Block(rest), env), rw, env, effs);
                 match r {
                     EvalFlow::Ok(v) => {
                         let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };

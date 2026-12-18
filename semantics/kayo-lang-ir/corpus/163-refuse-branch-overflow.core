@@ -1,0 +1,3 @@
+core1
+fn f false [] [(0 U8)] Bool _ _ (Bool let (bind 1) Unknown (U8 if (Bool true) (U8 binary Add U8 (U8 num 255) (U8 num 1)) (U8 num 0)) (Bool let (bind 2) Unknown (U8 var 1) (Bool binary Gt Comparison (U8 var 2) (U8 var 0))))
+test t (Bool call f (U8 num 1))

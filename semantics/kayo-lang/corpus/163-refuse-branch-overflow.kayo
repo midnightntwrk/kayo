@@ -1,0 +1,6 @@
+fn f(x: U8) -> Bool {
+    let y = if true { 255 + 1 } else { 0 };
+    let z = y;
+    z > x
+}
+test t { f(1) }

@@ -233,6 +233,36 @@ file = "corpus/156-numeric-keys.core"
 expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true), set({int(2)}))))"
 
 [[program]]
+id = "160-composite-keys"
+file = "corpus/160-composite-keys.core"
+expect = "ok:tuple(set({list([int(2)])}), tuple(set({tuple(int(2), bool(true))}), tuple(set({some(int(2))}), tuple(some(int(3)), some(int(3))))))"
+
+[[program]]
+id = "161-refuse-let-overflow"
+file = "corpus/161-refuse-let-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "162-refuse-let-underflow"
+file = "corpus/162-refuse-let-underflow.core"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "163-refuse-branch-overflow"
+file = "corpus/163-refuse-branch-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "165-nested-keys"
+file = "corpus/165-nested-keys.core"
+expect = "ok:tuple(some(int(3)), some(int(3)))"
+
+[[program]]
+id = "166-let-scope"
+file = "corpus/166-let-scope.core"
+expect = "ok:int(3)"
+
+[[program]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.core"
 expect = "refused:decreases-negative"

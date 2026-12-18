@@ -2346,6 +2346,27 @@ def __kayo_eq_WhereOutcome (x y : WhereOutcome) : Bool :=
   | .Refused a0, .Refused b0 => (a0 == b0)
   | _, _ => false
 instance : BEq WhereOutcome := ⟨__kayo_eq_WhereOutcome⟩
+inductive WidthHint where
+  | Unknown : WidthHint
+  | Binding : WidthHint
+  | Fixed : KType → WidthHint
+  | Required : KType → WidthHint
+def __kayo_canon_WidthHint (x : WidthHint) : String :=
+  match x with
+  | .Unknown => "ctor(WidthHint::Unknown" ++ String.intercalate ", " [] ++ ")"
+  | .Binding => "ctor(WidthHint::Binding" ++ String.intercalate ", " [] ++ ")"
+  | .Fixed a0 => "ctor(WidthHint::Fixed(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Required a0 => "ctor(WidthHint::Required(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon WidthHint := ⟨__kayo_canon_WidthHint⟩
+instance : Repr WidthHint where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_WidthHint (x y : WidthHint) : Bool :=
+  match x, y with
+  | .Unknown, .Unknown => true
+  | .Binding, .Binding => true
+  | .Fixed a0, .Fixed b0 => (a0 == b0)
+  | .Required a0, .Required b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq WidthHint := ⟨__kayo_eq_WidthHint⟩
 structure __KayoHooks where
   __dummy : Unit := ()
   deriving Repr
