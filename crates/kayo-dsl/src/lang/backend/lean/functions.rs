@@ -16,6 +16,7 @@ use std::{
 pub(super) struct TypeCtx {
     pub mathematical: bool,
     math_pure: BTreeSet<String>,
+    // Share the sealed expression types and lowered representations with Native.
     base: Types,
     pub enums: crate::lang::usefulness::EnumSigs,
     coerced: BTreeSet<String>,

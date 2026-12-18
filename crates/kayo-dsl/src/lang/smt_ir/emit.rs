@@ -175,6 +175,12 @@ impl Encoder {
                     SmtDivOp::Rem => mask_smt(*w, &smt_total_trem(&lhs, &rhs, 0)),
                 }
             }
+            E::Coerce(W::U256, W::Int, a) => {
+                let x = self.expr(a, path);
+                format!(
+                    "(- (mod (+ {x} 170141183460469231731687303715884105728) 340282366920938463463374607431768211456) 170141183460469231731687303715884105728)"
+                )
+            }
             E::Coerce(_, dst, a) => mask_smt(*dst, &self.expr(a, path)),
             E::Ite(c, a, b) => {
                 let c = self.expr(c, path);

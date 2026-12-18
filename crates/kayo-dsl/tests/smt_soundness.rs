@@ -154,3 +154,67 @@ fn stale_plan_cannot_prove_a_changed_law() {
     core.semantic_digest = core.compute_world1_digest();
     assert!(prove_core_laws_with_z3(&core).is_err());
 }
+
+#[test]
+fn duplicate_declarations_never_reach_proof_generation() {
+    for source in [
+        "const x: Int = 1; const y: Int = x; const x: Int = 2; law bad: y == 2; test witness { bad() }",
+        "law dup: false; law dup: true;",
+        "fn f() -> Int { 1 } fn f() -> Int { 2 }",
+        "query q() -> Bool { true } query q() -> Bool { false }",
+        "machine M { tapes { x:Int } } machine M { tapes { y:Int } }",
+        "struct T { x:Int } enum T { A }",
+        "effect E { fn read() -> Int; } effect E { fn write() -> Int; }",
+        "tapes T { x:Int } tapes T { y:Int }",
+        r#"tokens T { X = "x", } tokens T { Y = "y", }"#,
+        "enum T { A } mapping m : U8 <-> T { 0 <-> T::A, } mapping m : U8 <-> T { 1 <-> T::A, }",
+        "enum T { A } mapping m : U8 <-> T { 0 <-> T::A, } fn m_decode() -> Int { 1 }",
+        r#"enum T { A } grammar G : Str <-> T { "x" <-> T::A; } grammar G : Str <-> T { "y" <-> T::A; }"#,
+    ] {
+        let error = elaborate_spec(source).expect_err("duplicate accepted");
+        assert_eq!(
+            error.refusal_code(),
+            Some("duplicate-declaration"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn host_int_domain_at_law_and_step_boundaries() {
+    let source = "
+        law bad: forall x: Int. x <= 170141183460469231731687303715884105727;
+        machine M { tapes { x: Int } rule put(n: Int) { x: _ => n } }
+        law step: forall [s,t] in M::steps. t.tapes.x <= 170141183460469231731687303715884105727;
+        test quantifier { bad(170141183460469231731687303715884105728) }
+        test parameter { step(M::init({x: 0}).put(170141183460469231731687303715884105728)) }
+        test narrowed { M::init({x: 0}).put(170141183460469231731687303715884105728).last.tapes.x == (0 - 170141183460469231731687303715884105727 - 1) }
+    ";
+    let core = elaborate_spec(source).expect("typed laws");
+    let tests = core.tests.iter().collect::<Vec<_>>();
+    let results = eval_tests_batch_with_wasm_hooks(&core, &tests, &BTreeMap::new());
+    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(true)); 3]);
+    if z3_available() {
+        let report = prove_core_laws_with_z3(&core).expect("Z3");
+        assert_eq!(report.proved, 2);
+    }
+}
+
+#[test]
+fn explicit_and_implicit_signed_narrowing_have_the_same_counterexample() {
+    let source = "
+        fn narrow(x: U256) -> Int { x }
+        law conversion: forall x: U256. narrow(x) == U256::to_int(x);
+        law nonnegative: forall x: U256. narrow(x) >= 0;
+        test witness { nonnegative(170141183460469231731687303715884105728) }
+    ";
+    let core = elaborate_spec(source).expect("typed conversion");
+    let tests = core.tests.iter().collect::<Vec<_>>();
+    let results = eval_tests_batch_with_wasm_hooks(&core, &tests, &BTreeMap::new());
+    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(false))]);
+    if z3_available() {
+        let report = prove_core_laws_with_z3(&core).expect("Z3");
+        assert_eq!(report.laws[0].status, LawProofStatus::Proved);
+        assert_eq!(report.laws[1].status, LawProofStatus::Refuted);
+    }
+}

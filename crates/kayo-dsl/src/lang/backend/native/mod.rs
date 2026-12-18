@@ -237,15 +237,15 @@ fn emit_wit_hook_bridge_arm(
 }
 
 fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
-    emit_prelude(out, &core.semantic_digest);
+    emit_prelude(out, &core.semantic_digest, !core.consts.is_empty());
 
     for c in &core.consts {
         let mut ectx = EmitCtx::new(ctx, TryMode::None);
         let val = ectx.emit_expr(&c.value, Some(&c.ty));
         let _ = writeln!(
             out,
-            "pub const {}: {} = {val};",
-            rust_ident(&c.name),
+            "pub const __kayo_const_{}: {} = {val};",
+            c.name,
             rust_type(&c.ty)
         );
     }
@@ -300,6 +300,7 @@ fn emit_lib_rs(core: &CoreProgram) -> String {
     let mut out = String::with_capacity(8192);
     emit_lib_rs_world1(&mut out, core, &ctx);
     emit_test_main(&mut out, core, &ctx);
+    export_constants(&mut out, core);
     out
 }
 
@@ -322,12 +323,31 @@ pub fn emit_batch_native_lib(core: &CoreProgram, tests: &[&crate::lang::ast::Tes
     }
     out.push_str("        _ => Err(\"batch-index-oob\"),\n    };\n");
     out.push_str("    match res {\n        Ok(s) => s,\n        Err(code) => format!(\"refused:{code}\"),\n    }\n}\n");
+    export_constants(&mut out, core);
     out
 }
 
-fn emit_prelude(out: &mut String, digest: &str) {
+fn export_constants(out: &mut String, core: &CoreProgram) {
+    if core.consts.is_empty() {
+        return;
+    }
+    out.push_str("}\npub use __kayo_program::*;\n");
+    for c in &core.consts {
+        let _ = writeln!(
+            out,
+            "pub use __kayo_program::__kayo_const_{} as {};",
+            c.name,
+            rust_ident(&c.name)
+        );
+    }
+}
+
+fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
     out.push_str("#![no_std]\n");
-    out.push_str("#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, clippy::all)]\n");
+    out.push_str("#![allow(dead_code, unused_variables, unused_imports, unused_mut, unused_parens, unreachable_code, non_snake_case, non_camel_case_types, irrefutable_let_patterns, non_upper_case_globals, unused_comparisons, clippy::all)]\n");
+    if scoped {
+        out.push_str("mod __kayo_program {\n");
+    }
     out.push_str("extern crate alloc;\n\n");
     out.push_str("use alloc::boxed::Box;\n");
     out.push_str("use alloc::collections::{BTreeMap, BTreeSet};\n");

@@ -338,17 +338,27 @@ impl Lowerer<'_> {
             }
             diff_tapes.push(&dff.tape);
         }
-        let mut outer: BTreeSet<String> = tps.iter().map(|(n, _)| n.clone()).collect();
-        outer.extend(input_names.iter().cloned());
         let sp = match &r.state_trans {
             Some(st) => state_pat(&m.name, &st.from),
             None => Pat::Wild(SP),
         };
-        let mut ps: Vec<&Pat> = vec![&sp];
-        for dff in &r.diffs {
-            ps.push(&dff.pat);
+        let ps: Vec<_> = r.diffs.iter().map(|diff| &diff.pat).collect();
+        let states = self.pats(&[&sp], &BTreeSet::new());
+        let tapes = self.pats(&ps, &BTreeSet::new());
+        let mut alts = Vec::new();
+        for tape in tapes {
+            for state in &states {
+                let mut state = state.clone();
+                state.lhs.extend(tape.lhs.clone());
+                state.vars.extend(tape.vars.clone());
+                state.eqs.extend(tape.eqs.clone());
+                state.guards.extend(tape.guards.clone());
+                let mut bindings = tape.binds.clone();
+                bindings.append(&mut state.binds);
+                state.binds = bindings;
+                alts.push(state);
+            }
         }
-        let alts = self.pats(&ps, &outer);
         let mut arms = Vec::new();
         for alt in alts {
             let mut entries = Vec::new();
@@ -381,6 +391,9 @@ impl Lowerer<'_> {
                 }
             }
             for (k, t) in &alt.binds {
+                if input_names.contains(k) {
+                    continue;
+                }
                 if *t != uv(k) {
                     map.insert(uv(k), t.clone());
                 }

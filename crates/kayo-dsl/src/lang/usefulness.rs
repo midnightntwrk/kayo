@@ -77,6 +77,23 @@ pub fn analyze_match(arms: &[(Pat, Expr)], enums: &EnumSigs) -> MatchCoverage {
 /// Analyse a list of arm patterns (shared by `match` expressions and `compose` `match` statements).
 #[must_use]
 pub fn analyze_pats(pats: &[&Pat], enums: &EnumSigs) -> MatchCoverage {
+    analyze_typed_pats(pats, enums, None)
+}
+
+pub(crate) fn analyze_typed_pats(
+    pats: &[&Pat],
+    enums: &EnumSigs,
+    subject: Option<&super::typed_ir::Ty>,
+) -> MatchCoverage {
+    use super::typed_ir::Ty;
+    let domain = match subject {
+        Some(Ty::Bool) => Some(Family::Bool),
+        Some(Ty::List(_) | Ty::Trace(_)) => Some(Family::List),
+        Some(Ty::Option(_)) => Some(Family::Option),
+        Some(Ty::Result(..)) => Some(Family::Result),
+        Some(Ty::Enum(n, _)) => Some(Family::Enum(n.clone())),
+        _ => None,
+    };
     let mut rows: Vec<Row> = Vec::new();
     let mut redundant_arms = Vec::new();
     let mut guarded_arms = Vec::new();
@@ -103,7 +120,7 @@ pub fn analyze_pats(pats: &[&Pat], enums: &EnumSigs) -> MatchCoverage {
             guarded_arms.push(i);
         }
     }
-    let missing = match_useful(&rows, &[MPat::Wild], enums);
+    let missing = match_in_domain(&rows, &[MPat::Wild], enums, domain.as_ref());
     let exhaustive = missing.is_none();
     let witness = missing.and_then(|w| w.first().map(format_mpat));
     let needs_fallback = !exhaustive || !guarded_arms.is_empty();
@@ -265,7 +282,9 @@ pub(crate) fn collect_binders(
         Pat::Or(a, b, _) => {
             *opaque = true;
             collect_binders(a, out, opaque, visible)?;
-            collect_binders(b, &mut Vec::new(), opaque, visible)?;
+            // Resolve uses from either arm so the pattern checker can
+            // diagnose mismatched bindings and resource aliases at their source.
+            collect_binders(b, out, opaque, visible)?;
         }
         Pat::Bits(bfs, _) => {
             *opaque = true;
@@ -442,7 +461,7 @@ fn heads(rows: &[Row]) -> Vec<Head> {
 }
 
 /// A set of column heads is complete when every constructor of its type occurs among them.
-fn sig_complete(hs: &[Head], enums: &EnumSigs) -> bool {
+fn sig_complete(hs: &[Head], enums: &EnumSigs, domain: Option<&Family>) -> bool {
     let Some(first) = hs.first() else {
         return false;
     };
@@ -460,7 +479,7 @@ fn sig_complete(hs: &[Head], enums: &EnumSigs) -> bool {
         return false;
     }
     let fams: Vec<Family> = names.iter().map(|c| family(c, enums)).collect();
-    let fam = fams[0].clone();
+    let fam = domain.unwrap_or(&fams[0]).clone();
     if fams.iter().any(|f| *f != fam) {
         return false;
     }
@@ -588,6 +607,15 @@ fn missing_head(hs: &[Head], enums: &EnumSigs) -> MPat {
 /// Maranget's usefulness: `Some(witness)` when some value matches `q` but no unguarded row of `rows`.
 #[must_use]
 fn match_useful(rows: &[Row], q: &[MPat], enums: &EnumSigs) -> Option<Vec<MPat>> {
+    match_in_domain(rows, q, enums, None)
+}
+
+fn match_in_domain(
+    rows: &[Row],
+    q: &[MPat],
+    enums: &EnumSigs,
+    domain: Option<&Family>,
+) -> Option<Vec<MPat>> {
     let Some((q0, qs)) = q.split_first() else {
         return if rows.iter().any(|r| !r.guarded) {
             None
@@ -620,7 +648,7 @@ fn match_useful(rows: &[Row], q: &[MPat], enums: &EnumSigs) -> Option<Vec<MPat>>
         }
         MPat::Wild => {
             let hs = heads(rows);
-            if sig_complete(&hs, enums) {
+            if sig_complete(&hs, enums, domain) {
                 for head in head_order(&hs, enums) {
                     let (arity, names) = match &head {
                         Head::Ctor(c) => (ctor_arity(c, rows), Vec::new()),

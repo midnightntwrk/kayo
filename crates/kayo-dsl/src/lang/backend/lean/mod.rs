@@ -106,8 +106,24 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) {
             &core.tape_groups,
         );
     }
-    for q in &core.queries {
-        emit_lean_query(project.source(Ns::Query, &q.name), core, types, q);
+    let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
+    let mut deps = BTreeMap::new();
+    for (&name, q) in &queries {
+        let mut calls = BTreeSet::new();
+        collect_expr_callees(&q.body, &mut calls);
+        deps.insert(
+            name,
+            calls
+                .iter()
+                .filter_map(|n| queries.get_key_value(n.as_str()).map(|(&key, _)| key))
+                .collect(),
+        );
+    }
+    for name in tarjan_scc(queries.keys().copied(), &deps)
+        .into_iter()
+        .flatten()
+    {
+        emit_lean_query(project.source(Ns::Query, name), core, types, queries[name]);
     }
     for law in &core.laws {
         emit_lean_law(project.source(Ns::Law, &law.name), core, types, law);

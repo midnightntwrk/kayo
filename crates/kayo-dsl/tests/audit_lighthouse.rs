@@ -1318,16 +1318,20 @@ test parse_nested_generics_and_shift {
     );
     assert!(proof.proved_unambiguous && proof.meets_requirement);
 
+    let mut legs = vec![CompareLeg::CoreEval, CompareLeg::Native];
+    legs.push(CompareLeg::Symbolic);
+    legs.extend(lean_toolchain_available().then_some(CompareLeg::Lean));
+    legs.extend(kore_lean_binary().map(|_| CompareLeg::KoreLean));
     let cmp = compare_cases(
         &[("gen".to_owned(), PathBuf::from("gen.kayo"), src.to_owned())],
-        &[CompareLeg::CoreEval, CompareLeg::Native],
+        &legs,
     );
     assert!(
         cmp.cases[0]
             .legs
             .values()
             .all(|v| matches!(v, LegVerdict::Agree)),
-        "CoreEval and NativeLayer must agree on nested `>>>` + `>>`: {:?}",
+        "All available execution legs must agree on nested `>>>` + `>>`: {:?}",
         cmp.cases[0]
     );
     let out_s = format!("{:?}", cmp.cases[0].reference);

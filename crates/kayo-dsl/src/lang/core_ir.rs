@@ -311,6 +311,8 @@ pub enum RecursionClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreProgram {
     #[serde(skip)]
+    pub(crate) types: std::sync::Arc<super::typed_ir::CodegenTypes>,
+    #[serde(skip)]
     pub(crate) smt: super::smt_ir::Plan,
     /// World-1 BLAKE3 hex semantic digest (excludes World-2 queries and tests!).
     pub semantic_digest: String,

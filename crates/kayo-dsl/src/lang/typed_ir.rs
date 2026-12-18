@@ -4,7 +4,7 @@
 use super::ast::{Expr, Pat, Program, TypeExpr};
 use super::core_ir::IntWidth;
 use super::resolve::{Declarations, NameTable};
-use super::usefulness::{EnumSigs, analyze_pats};
+use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
 use std::collections::BTreeMap;
 
@@ -157,10 +157,73 @@ impl Ty {
     }
 }
 
+/// Closed source types for expressions that survive desugaring. A source span
+/// alone is ambiguous across modules. Rewritten nodes and conflicting copies
+/// have no entry and require the target representation of the lowered IR.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CodegenTypes(BTreeMap<[u8; 32], Option<TypeExpr>>);
+
+impl CodegenTypes {
+    fn key(e: &Expr) -> Option<[u8; 32]> {
+        if matches!(
+            e,
+            Expr::Int(..)
+                | Expr::BigInt(..)
+                | Expr::Str(..)
+                | Expr::Bool(..)
+                | Expr::Unit(..)
+                | Expr::Var(..)
+        ) {
+            return None;
+        }
+        Some(*blake3::hash(&serde_json::to_vec(e).ok()?).as_bytes())
+    }
+
+    pub(crate) fn insert(&mut self, e: &Expr, ty: Ty) {
+        fn represented(t: &mut Ty) -> bool {
+            if matches!(
+                t,
+                Ty::Var(_)
+                    | Ty::Discarded
+                    | Ty::Machine(_)
+                    | Ty::Step(_)
+                    | Ty::Tapes(_)
+                    | Ty::Update(..)
+                    | Ty::Fn(..)
+                    | Ty::Pool(_)
+            ) {
+                return false;
+            }
+            let mut valid = true;
+            t.children(&mut |c| valid &= represented(c));
+            valid
+        }
+        let Some(key) = Self::key(e) else {
+            return;
+        };
+        let mut ty = ty;
+        let verified = represented(&mut ty).then(|| ty.surface());
+        self.0
+            .entry(key)
+            .and_modify(|previous| {
+                if *previous != verified {
+                    *previous = None;
+                }
+            })
+            .or_insert(verified);
+    }
+
+    pub(crate) fn get(&self, e: &Expr) -> Option<&TypeExpr> {
+        self.0.get(&Self::key(e)?)?.as_ref()
+    }
+}
+
 /// Node identity is scoped to the borrowed program. Spans can coincide across modules
 /// and for distinct nodes produced by the parser.
 #[derive(Default)]
 pub struct TypeTable {
+    pub(crate) codegen: std::sync::Arc<CodegenTypes>,
+    pub(crate) callbacks: BTreeMap<usize, Ty>,
     pub(crate) expressions: BTreeMap<usize, Ty>,
     pub(crate) patterns: BTreeMap<usize, Ty>,
     pub(crate) bindings: BTreeMap<(usize, String), Ty>,
@@ -199,7 +262,7 @@ pub struct TypedProgram<'a> {
     pub names: NameTable<'a>,
     pub(crate) resources: BTreeMap<String, super::ast::Linearity>,
     pub(crate) decls: Declarations<'a>,
-    pub(crate) matches: Vec<(Span, Vec<&'a Pat>)>,
+    pub(crate) matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
 }
 impl TypedProgram<'_> {
     /// Expression, pattern and binding types.
@@ -208,8 +271,8 @@ impl TypedProgram<'_> {
         &self.decls.types
     }
     pub(crate) fn check_coverage(&self, enums: &EnumSigs) -> Result<(), LangError> {
-        for (span, pats) in &self.matches {
-            let cov = analyze_pats(pats, enums);
+        for (span, subject, pats) in &self.matches {
+            let cov = analyze_typed_pats(pats, enums, self.types().expr(subject));
             if !cov.exhaustive {
                 return Err(LangError::refusal(
                     "non-exhaustive-match",

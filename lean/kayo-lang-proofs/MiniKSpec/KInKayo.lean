@@ -119,13 +119,26 @@ def choose (s : Nat) (t : String) : Option (Nat × Value) := do
       if let some v := read t then return (a, v)
   none
 
+-- A maximal punctuation token can close several nested types. Prefer the
+-- whole token (including shifts), then the longest prefix the LR state accepts.
+def lookahead (s : Nat) (ts : List String) : Option (Nat × Value × List String) := do
+  match ts with
+  | [] => return (cell s 0, .literal "", [])
+  | t :: rest =>
+    if let some (a, v) := choose s t then return (a, v, ts)
+    let cs := t.toList
+    for n in (List.range cs.length).reverse do
+      if n > 0 then
+        let pre := String.ofList (cs.take n)
+        if let some (a, v) := choose s pre then
+          return (a, v, pre :: String.ofList (cs.drop n) :: rest)
+    none
+
 def parseLoop : Nat → List Nat → List Value → List String → Option Value
   | 0, _, _, _ => none
   | n+1, states, vs, ts => do
     let s ← states.head?
-    let (a,v) ← match ts with
-      | [] => some (cell s 0, Value.literal "")
-      | t :: _ => choose s t
+    let (a, v, ts) ← lookahead s ts
     if a == 0 || a == 2 then none
     else if a == 1 then vs.head?
     else if a % 2 == 0 then parseLoop n ((a / 2 - 2) :: states) (v :: vs) ts.tail
@@ -185,10 +198,10 @@ instance : KayoCanon MiniKCompilerStepRec where
   kCanon s := s!"step(MiniKCompiler, {KayoCanon.kCanon s.tapes}, {KayoCanon.kCanon s.state}, {KayoCanon.kCanon s.event})"
 
 def MiniKCompiler_rule_compile_rule_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniKCompilerCfg) : KayoRule (MiniKCompilerCfg × Option KEvent) :=
-  (match __kayo_cfg.tapes.src_rules with | __k_lh_14 :: __k_lt_15 => (let toks := __k_lh_14; (let rest := __k_lt_15; (let prs := __kayo_cfg.tapes.parsed_rules; (let ks := __kayo_cfg.tapes.kore_out; (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_MiniK_parse toks)); KayoRule.unwrap __k_tr_1); (let parsed := __k_wl_0; (do let __k_wev_3 ← (do let __k_cf_4 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (KEvent.Compiled __k_cf_4)); (do let __k_nt_6 ← (pure rest); let __k_nt_7 ← (do let __k_l_8 ← (pure ks); let __k_e_9 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (__k_l_8 ++ [__k_e_9])); let __k_nt_11 ← (do let __k_l_12 ← (pure prs); let __k_e_13 ← (pure parsed); pure (__k_l_12 ++ [__k_e_13])); pure ({ tapes := { __kayo_cfg.tapes with src_rules := __k_nt_6, kore_out := __k_nt_7, parsed_rules := __k_nt_11 }, state := __kayo_cfg.state }, (Option.some __k_wev_3)))))))))) | [] => KayoRule.propNone)
+  (let src_rules := __kayo_cfg.tapes.src_rules; let kore_out := __kayo_cfg.tapes.kore_out; let parsed_rules := __kayo_cfg.tapes.parsed_rules; let term := __kayo_cfg.tapes.term; let rewritten := __kayo_cfg.tapes.rewritten; (match __kayo_cfg.tapes.src_rules with | __k_lh_14 :: __k_lt_15 => (let toks := __k_lh_14; (let rest := __k_lt_15; (let prs := __kayo_cfg.tapes.parsed_rules; (let ks := __kayo_cfg.tapes.kore_out; (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_MiniK_parse toks)); KayoRule.unwrap __k_tr_1); (let parsed := __k_wl_0; (do let __k_wev_3 ← (do let __k_cf_4 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (KEvent.Compiled __k_cf_4)); (do let __k_nt_6 ← (pure rest); let __k_nt_7 ← (do let __k_l_8 ← (pure ks); let __k_e_9 ← (pure (__kayo_fn_emit_kore_term parsed)); pure (__k_l_8 ++ [__k_e_9])); let __k_nt_11 ← (do let __k_l_12 ← (pure prs); let __k_e_13 ← (pure parsed); pure (__k_l_12 ++ [__k_e_13])); pure ({ tapes := { __kayo_cfg.tapes with src_rules := __k_nt_6, kore_out := __k_nt_7, parsed_rules := __k_nt_11 }, state := __kayo_cfg.state }, (Option.some __k_wev_3)))))))))) | [] => KayoRule.propNone))
 
 def MiniKCompiler_rule_apply_k_rule_1 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniKCompilerCfg) : KayoRule (MiniKCompilerCfg × Option KEvent) :=
-  (match __kayo_cfg.tapes.src_rules with | [] => (match __kayo_cfg.tapes.parsed_rules with | __k_lh_9 :: __k_lt_10 => (match __k_lh_9 with | KAst.Rule __k_cv_11 __k_cv_12 => (let lhs := __k_cv_11; (let rhs := __k_cv_12; (let t := __kayo_cfg.tapes.term; (if __kayo_cfg.tapes.rewritten == false then (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_match_and_subst lhs t rhs)); KayoRule.unwrap __k_tr_1); (let next_t := __k_wl_0; (do let __k_wev_5 ← (do let __k_cf_6 ← (pure next_t); pure (KEvent.Rewrote __k_cf_6)); (do let __k_nt_7 ← (pure next_t); let __k_nt_8 ← (pure true); pure ({ tapes := { __kayo_cfg.tapes with term := __k_nt_7, rewritten := __k_nt_8 }, state := __kayo_cfg.state }, (Option.some __k_wev_5)))))) else KayoRule.propNone)))) | _ => KayoRule.propNone) | [] => KayoRule.propNone) | _ => KayoRule.propNone)
+  (let src_rules := __kayo_cfg.tapes.src_rules; let kore_out := __kayo_cfg.tapes.kore_out; let parsed_rules := __kayo_cfg.tapes.parsed_rules; let term := __kayo_cfg.tapes.term; let rewritten := __kayo_cfg.tapes.rewritten; (match __kayo_cfg.tapes.src_rules with | [] => (match __kayo_cfg.tapes.parsed_rules with | __k_lh_9 :: __k_lt_10 => (match __k_lh_9 with | KAst.Rule __k_cv_11 __k_cv_12 => (let lhs := __k_cv_11; (let rhs := __k_cv_12; (let t := __kayo_cfg.tapes.term; (if __kayo_cfg.tapes.rewritten == false then (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_match_and_subst lhs t rhs)); KayoRule.unwrap __k_tr_1); (let next_t := __k_wl_0; (do let __k_wev_5 ← (do let __k_cf_6 ← (pure next_t); pure (KEvent.Rewrote __k_cf_6)); (do let __k_nt_7 ← (pure next_t); let __k_nt_8 ← (pure true); pure ({ tapes := { __kayo_cfg.tapes with term := __k_nt_7, rewritten := __k_nt_8 }, state := __kayo_cfg.state }, (Option.some __k_wev_5)))))) else KayoRule.propNone)))) | _ => KayoRule.propNone) | [] => KayoRule.propNone) | _ => KayoRule.propNone))
 
 inductive MiniKCompilerStep (hooks : __KayoHooks) : MiniKCompilerCfg → Option KEvent → MiniKCompilerCfg → Prop where
   | rule_compile_rule_0 {c c' : MiniKCompilerCfg} {ev : Option KEvent} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c ev c'

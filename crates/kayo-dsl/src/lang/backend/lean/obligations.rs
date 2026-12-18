@@ -475,7 +475,6 @@ pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(),
     }
     let mut world = core.clone();
     world.tests.clear();
-    world.queries.clear();
     let mut package = LeanBackend::emit_with_instances(
         &world,
         &root.join("kayo-prelude"),

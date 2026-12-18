@@ -215,13 +215,9 @@ fn narrow_u256(w: KWidth, u: U256) -> KVal {
     KVal::Int(w, mask_width(w, U64::to_int(U256::to_u64(u))))
 }
 
-// `U256` to `Int` only when the value fits the host `Int` range; otherwise it stays `U256`.
+// Interpret the low 128 bits as a signed host Int at every U256 conversion.
 pub fn u256_to_int_val(u: U256) -> KVal {
-    if u <= U256::from_int(170141183460469231731687303715884105727) {
-        KVal::Int(KWidth::Int, U256::to_int(u))
-    } else {
-        KVal::U256Val(u)
-    }
+    KVal::Int(KWidth::Int, U256::to_int(u))
 }
 
 fn vec_to_type_list(ts: List<KType>) -> KTypeList {

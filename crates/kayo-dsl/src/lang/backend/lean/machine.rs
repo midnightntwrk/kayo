@@ -231,10 +231,10 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
     for (idx, r) in m.rules.iter().enumerate() {
         let mut input_params = String::new();
         if let Some((arg, ty)) = &r.input {
-            let _ = write!(input_params, " ({} : {})", lean_ident(arg), lean_type(ty));
+            let _ = write!(input_params, " (__kayo_arg_{arg} : {})", lean_type(ty));
         }
         for (arg, ty) in &r.extra_inputs {
-            let _ = write!(input_params, " ({} : {})", lean_ident(arg), lean_type(ty));
+            let _ = write!(input_params, " (__kayo_arg_{arg} : {})", lean_type(ty));
         }
         let rn = rule_fn_name(r, idx);
         let _ = writeln!(
@@ -248,71 +248,50 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
 
 fn emit_rule_body(core: &CoreProgram, types: &TypeCtx, m: &CoreMachine, r: &RuleDecl) -> String {
     let mut ectx = LeanEmitCtx::new(core, types, LeanMonad::Opt);
-    let mut bound = BTreeSet::new();
-    if let Some((pname, pty)) = &r.input {
-        ectx.locals.insert(pname.clone(), pty.clone());
-        bound.insert(pname.clone());
-    }
-    for (pname, pty) in &r.extra_inputs {
-        ectx.locals.insert(pname.clone(), pty.clone());
-        bound.insert(pname.clone());
-    }
-    // Bind readonly tapes not explicitly patterned in `r.diffs`
-    let mut ro_lets = Vec::new();
+    let mut lets = Vec::new();
     for t in &m.tapes {
-        if t.readonly && !r.diffs.iter().any(|d| d.tape == t.name) {
-            let rt = lean_ident(&t.name);
-            ro_lets.push(format!("let {rt} := __kayo_cfg.tapes.{rt}"));
-            ectx.locals.insert(t.name.clone(), t.ty.clone());
-            bound.insert(t.name.clone());
-        }
-    }
-    // Pre-register pattern types before lowering `where` and `after`
-    if let Some(st) = &r.state_trans {
-        bind_state_pat_types(&st.from, m, types, &mut ectx.locals);
+        let rt = lean_ident(&t.name);
+        lets.push(format!("let {rt} := __kayo_cfg.tapes.{rt}"));
+        ectx.locals.insert(t.name.clone(), t.ty.clone());
     }
     for d in &r.diffs {
         if let Some(t) = m.tapes.iter().find(|t| t.name == d.tape) {
             types.bind_pat_types(&d.pat, &t.ty, &mut ectx.locals);
         }
     }
-
-    // Emit left-to-right so non-linear variables across state + diffs + where bind in exact source order!
-    let mut bound_lr = BTreeSet::new();
-    if let Some((pname, _)) = &r.input {
-        bound_lr.insert(pname.clone());
+    if let Some(st) = &r.state_trans {
+        bind_state_pat_types(&st.from, m, types, &mut ectx.locals);
     }
-    for (pname, _) in &r.extra_inputs {
-        bound_lr.insert(pname.clone());
+    for (n, t) in r.input.iter().chain(&r.extra_inputs) {
+        ectx.locals.insert(n.clone(), t.clone());
     }
-    for t in &m.tapes {
-        if t.readonly && !r.diffs.iter().any(|d| d.tape == t.name) {
-            bound_lr.insert(t.name.clone());
-        }
-    }
-    let wrapped = emit_rule_chain_lr(&mut ectx, m, r, &mut bound_lr);
-    if ro_lets.is_empty() {
-        wrapped
+    let body = emit_diffs_chain_lr(
+        &mut ectx,
+        m,
+        r,
+        &r.diffs,
+        &mut BTreeSet::new(),
+        "Option.none",
+    );
+    if lets.is_empty() {
+        body
     } else {
-        format!("(let __r_ro := (); {}; {wrapped})", ro_lets.join("; "))
+        format!("({}; {body})", lets.join("; "))
     }
 }
 
-fn emit_rule_chain_lr(
+fn emit_rule_params(
     ectx: &mut LeanEmitCtx<'_>,
     m: &CoreMachine,
     r: &RuleDecl,
-    bound: &mut BTreeSet<String>,
+    ev_var: &str,
 ) -> String {
-    if let Some(st) = &r.state_trans {
-        let pat = state_pat_to_pat(&m.name, &st.from);
-        let st_v = ectx.fresh("rst");
-        return emit_pat_then(ectx, &st_v, &pat, None, bound, |ec, b| {
-            emit_diffs_chain_lr(ec, m, r, &r.diffs, b, "Option.none")
-        })
-        .replace(&st_v, "__kayo_cfg.state");
+    let mut body = emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var);
+    for (n, _) in r.input.iter().chain(&r.extra_inputs) {
+        let id = lean_ident(n);
+        body = format!("(let {id} := __kayo_arg_{n}; {body})");
     }
-    emit_diffs_chain_lr(ectx, m, r, &r.diffs, bound, "Option.none")
+    body
 }
 
 fn emit_pat_then<F>(
@@ -342,7 +321,18 @@ fn emit_diffs_chain_lr(
     ev_var: &str,
 ) -> String {
     let Some((first, rest)) = diffs.split_first() else {
-        return emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var);
+        if let Some(st) = &r.state_trans {
+            let pat = state_pat_to_pat(&m.name, &st.from);
+            return emit_pat_then(
+                ectx,
+                "__kayo_cfg.state",
+                &pat,
+                None,
+                &mut BTreeSet::new(),
+                |ec, _| emit_rule_params(ec, m, r, ev_var),
+            );
+        }
+        return emit_rule_params(ectx, m, r, ev_var);
     };
     let t_ty = m
         .tapes

@@ -661,9 +661,14 @@ fn eval_core_symbolic_with_hooks(
         };
     }
 
+    // Source drivers put an entire program in the test argument. Parsing it
+    // costs simplifier polls proportional to its size, even for a single step.
+    let input_bytes = core.tests.first().map_or(0, |test| {
+        test.span.end.saturating_sub(test.span.start).min(16_384) as u64
+    });
     let budget = ExecutionBudget::default()
         .with_max_steps(20_000)
-        .with_max_polls(500_000)
+        .with_max_polls(500_000 + 2048 * input_bytes)
         .with_wall_deadline(std::time::Duration::from_secs(30));
     let mut rt_cfg = RuntimeConfig::new().with_budget(budget);
     let ext_registry = if wasm_hooks.is_empty() {
@@ -945,9 +950,28 @@ fn eval_core_kore_lean_batch(
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
     };
-    let out = (0..tests.len())
-        .map(|i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout))
-        .collect();
+    // Independent invocations share only the immutable definition. Keep the
+    // default serial for memory-constrained hosts. Join in source order so
+    // scheduling never changes the association between a vector and its result.
+    let jobs = std::env::var("KAYO_KORE_LEAN_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let run = |i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout);
+    let mut out = Vec::with_capacity(tests.len());
+    for start in (0..tests.len()).step_by(jobs) {
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (start..(start + jobs).min(tests.len()))
+                .map(|i| scope.spawn(move || run(i)))
+                .collect();
+            for worker in workers {
+                out.push(worker.join().unwrap_or_else(|_| CanonicalOutcome::Error {
+                    message: "kore-lean worker panicked".into(),
+                }));
+            }
+        });
+    }
     let _ = fs::remove_dir_all(&dir);
     out
 }

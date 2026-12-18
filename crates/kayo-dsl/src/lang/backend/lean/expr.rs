@@ -36,6 +36,10 @@ pub(super) struct LeanEmitCtx<'a> {
     pub next_id: usize,
 }
 
+fn signed_int(v: &str) -> String {
+    format!("(((Int.ofNat {v}.val + 2^127) % 2^128) - 2^127)")
+}
+
 impl<'a> LeanEmitCtx<'a> {
     pub fn new(core: &'a CoreProgram, types: &'a TypeCtx, monad: LeanMonad) -> Self {
         Self {
@@ -78,6 +82,7 @@ impl<'a> LeanEmitCtx<'a> {
             let wide = self.emit_typed(expr, Some(&actual));
             let narrow = match target {
                 TypeExpr::I64 => format!("kayoU64ToI64 (UInt64.ofNat {v}.val)"),
+                TypeExpr::Int if actual == TypeExpr::U256 => signed_int(&v),
                 TypeExpr::Int => format!("Int.ofNat (KayoInt.kToNat {v})"),
                 _ => format!("{}.ofNat {v}.val", lean_type(target)),
             };
@@ -376,23 +381,49 @@ impl<'a> LeanEmitCtx<'a> {
                 )
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let ty = self.pick_cmp_type(lhs, rhs);
-                let vl = self.fresh("l");
-                let vr = self.fresh("r");
-                let el = self.emit_expr(lhs, ty.as_ref());
-                let er = self.emit_expr(rhs, ty.as_ref());
-                let cmp = match op {
-                    BinOp::Eq => format!("({vl} == {vr})"),
-                    BinOp::Ne => format!("({vl} != {vr})"),
-                    BinOp::Lt => format!("(decide ({vl} < {vr}))"),
-                    BinOp::Le => format!("(decide ({vl} <= {vr}))"),
-                    BinOp::Gt => format!("(decide ({vl} > {vr}))"),
-                    BinOp::Ge => format!("(decide ({vl} >= {vr}))"),
-                    _ => unreachable!(),
-                };
-                format!("(do let {vl} ← {el}; let {vr} ← {er}; pure {cmp})")
+                self.emit_comparison(op, lhs, rhs)
             }
         }
+    }
+
+    fn emit_comparison(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr) -> String {
+        let ty = self.pick_cmp_type(lhs, rhs);
+        let vl = self.fresh("l");
+        let vr = self.fresh("r");
+        let mixed_wide = ty == Some(TypeExpr::Int)
+            && [lhs, rhs]
+                .iter()
+                .any(|x| self.types.infer_expr(x, &self.locals) == Some(TypeExpr::U256));
+        self.needs_coercion |= mixed_wide;
+        let mut operand = |e: &Expr, var: String| {
+            if mixed_wide {
+                if self.types.infer_expr(e, &self.locals) == Some(TypeExpr::U256) {
+                    return (
+                        self.emit_expr(e, Some(&TypeExpr::U256)),
+                        format!("(Int.ofNat {var}.val)"),
+                    );
+                }
+                if !matches!(op, BinOp::Eq | BinOp::Ne) {
+                    return (
+                        self.emit_expr(e, ty.as_ref()),
+                        format!("({var} % (2^256 : Int))"),
+                    );
+                }
+            }
+            (self.emit_expr(e, ty.as_ref()), var)
+        };
+        let (el, left) = operand(lhs, vl.clone());
+        let (er, right) = operand(rhs, vr.clone());
+        let cmp = match op {
+            BinOp::Eq => format!("({left} == {right})"),
+            BinOp::Ne => format!("({left} != {right})"),
+            BinOp::Lt => format!("(decide ({left} < {right}))"),
+            BinOp::Le => format!("(decide ({left} <= {right}))"),
+            BinOp::Gt => format!("(decide ({left} > {right}))"),
+            BinOp::Ge => format!("(decide ({left} >= {right}))"),
+            _ => unreachable!(),
+        };
+        format!("(do let {vl} ← {el}; let {vr} ← {er}; pure {cmp})")
     }
 
     fn emit_shift(
@@ -560,11 +591,17 @@ impl<'a> LeanEmitCtx<'a> {
             let inferred = self.types.infer_expr(value, &self.locals)?;
             let default_literal = match value {
                 Expr::ListFold { init, .. } => matches!(init.as_ref(), Expr::Int(..)),
-                Expr::QualCall { ns, op, args: Some(args), .. }
-                    if matches!(ns.as_str(), "Map" | "List") && op == "get_or" =>
-                {
+                Expr::QualCall {
+                    ns,
+                    op,
+                    args: Some(args),
+                    ..
+                } if matches!(ns.as_str(), "Map" | "List") && op == "get_or" => {
                     matches!(args.last(), Some(Expr::Int(..)))
-                        && args.first().and_then(|e| self.types.infer_expr(e, &self.locals)).is_none()
+                        && args
+                            .first()
+                            .and_then(|e| self.types.infer_expr(e, &self.locals))
+                            .is_none()
                 }
                 _ => false,
             };
@@ -853,9 +890,9 @@ impl<'a> LeanEmitCtx<'a> {
         });
         let mut assigns = Vec::with_capacity(fields.len());
         for (k, e) in fields {
-            let fty = ftypes.as_ref().and_then(|m| m.get(k)).filter(|ty| {
-                !matches!(ty, TypeExpr::Named(n, _) if tparams.iter().any(|tp| tp == n))
-            });
+            let fty = ftypes.as_ref().and_then(|m| m.get(k)).filter(
+                |ty| !matches!(ty, TypeExpr::Named(n, _) if tparams.iter().any(|tp| tp == n)),
+            );
             let fv = self.fresh("sf");
             let ef = self.emit_expr(e, fty);
             lets.push(format!("let {fv} ← {ef}"));
@@ -957,7 +994,7 @@ impl<'a> LeanEmitCtx<'a> {
                 ("U256", "from_int") => format!("(kayoIntToU256 {v0})"),
                 ("U256", "to_u8") => format!("(UInt8.ofNat {v0}.val)"),
                 ("U256", "to_u64") => format!("(UInt64.ofNat {v0}.val)"),
-                ("U256", "to_int") => format!("(Int.ofNat {v0}.val)"),
+                ("U256", "to_int") => signed_int(&v0),
                 ("U256", "to_str") => format!("(KayoU256.toStr {v0})"),
                 ("U256", "to_hex") => format!("(KayoU256.toHex {v0})"),
                 ("U256", "from_hex") => format!("(KayoU256.fromHex {v0})"),
@@ -2722,7 +2759,10 @@ pub(super) fn bind_state_pat_types(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "lowers unit, tuple, struct, if, and match target state expressions to Lean 4")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "lowers unit, tuple, struct, if, and match target state expressions to Lean 4"
+)]
 pub(super) fn emit_state_expr_lean(
     ectx: &mut LeanEmitCtx<'_>,
     m: &crate::lang::core_ir::CoreMachine,

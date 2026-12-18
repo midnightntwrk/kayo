@@ -805,6 +805,45 @@ impl Lowerer<'_> {
         }
     }
 
+    fn lr_split_tokens(
+        &mut self,
+        g: &CoreGrammar,
+        table: &crate::lang::grammar_lr::LrTable,
+        look: &str,
+        lr: &str,
+    ) {
+        // Once classification of a whole compound token fails, retry its
+        // longest accepted punctuation prefix, keeping the suffix as lookahead.
+        for token in sym_lits(g) {
+            let prefixes: Vec<_> = token
+                .char_indices()
+                .rev()
+                .filter(|(i, _)| *i > 0)
+                .filter_map(|(i, _)| {
+                    let (head, tail) = token.split_at(i);
+                    Some((
+                        table.cfg.lit_to_term.get(head)?,
+                        lit_str(head),
+                        lit_str(tail),
+                    ))
+                })
+                .collect();
+            if prefixes.is_empty() {
+                continue;
+            }
+            for (state, acts) in table.actions.iter().enumerate() {
+                if let Some((_, head, tail)) =
+                    prefixes.iter().find(|(tid, ..)| acts.contains_key(*tid))
+                {
+                    self.eq(&format!(
+                        "{look}(VNone(), LCons(VInt(w, {state}), st), vs, LCons(VStr({full}), ts)) => {lr}(LCons(VInt(w, {state}), st), vs, LCons(VStr({head}), LCons(VStr({tail}), ts))) @20",
+                        full = lit_str(&token)
+                    ));
+                }
+            }
+        }
+    }
+
     /// Table-driven `parse_tokens_lr` over `cached_lalr1_table`.
     #[expect(
         clippy::too_many_lines,
@@ -855,6 +894,7 @@ impl Lowerer<'_> {
         self.eq(&format!(
             "{look}(VTuple(VInt(w, tid), v), LCons(VInt(w2, s), st), vs, ts) => {act}(s, tid, v, LCons(VInt(w2, s), st), vs, ts) @20"
         ));
+        self.lr_split_tokens(g, &table, &look, &lr);
         self.eq(&format!("{look}(x, st, vs, ts) => VNone() @owise"));
 
         let specs: Vec<&CoreTokenSpec> = g.tokens.iter().filter(|t| !t.is_skip).collect();

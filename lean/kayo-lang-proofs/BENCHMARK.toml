@@ -11,7 +11,7 @@ axioms = ["propext", "Classical.choice", "Quot.sound"]
 forbidden_tokens = 0
 partial_definitions = 0
 bridge_imports = 0
-warm_target_ms = 1500
+warm_target_ms = 1000
 
 [method]
 command = "cargo build --release --bin kayo && KAYO=$PWD/target/release/kayo lean/kayo-lang-proofs/measure.sh"
@@ -330,7 +330,7 @@ evm_schedule_step = 1243488
 evm_schedule_preserved = 39200
 
 [current]
-declarations = 14388
+declarations = 14801
 audit_passed = true
 freeze_check_passed = true
 regenerated_files_changed = 0

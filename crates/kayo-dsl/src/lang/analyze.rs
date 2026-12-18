@@ -993,7 +993,7 @@ fn compute_module_digests(core: &mut CoreProgram) {
             consts: core
                 .consts
                 .iter()
-                .filter(|d| owns(Ns::Value, &d.name))
+                .filter(|d| owns(Ns::Constant, &d.name))
                 .collect(),
             fns: core.fns.iter().filter(|d| owns(Ns::Value, &d.name)).collect(),
             machines: core

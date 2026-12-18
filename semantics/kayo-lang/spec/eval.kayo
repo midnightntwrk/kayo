@@ -702,6 +702,33 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     }
 }
 
+// KVal boxes integer keys inside an enum. Host ordering of that enum can
+// depend on its text representation. Restore the object language's numeric
+// order before exposing entries or running a callback over them.
+fn insert_numeric_entry(pair: (KVal, KVal), entries: List<(KVal, KVal)>) -> List<(KVal, KVal)> {
+    match entries {
+        [] => [pair],
+        [head, rest @ ..] => {
+            let before = match (pair, head) {
+                ((KVal::Int(_, a), _), (KVal::Int(_, b), _)) => a < b,
+                ((KVal::U256Val(a), _), (KVal::U256Val(b), _)) => a < b,
+                _ => false,
+            };
+            if before { List::concat([pair], entries) }
+            else { List::concat([head], insert_numeric_entry(pair, rest)) }
+        },
+    }
+}
+
+fn ordered_entries(m: Map<KVal, KVal>) -> List<(KVal, KVal)> {
+    let entries = Map::entries(m);
+    match entries {
+        [(KVal::Int(_, _), _), tail @ ..] | [(KVal::U256Val(_), _), tail @ ..] =>
+            entries |> List::fold([], |acc, pair| insert_numeric_entry(pair, acc)),
+        _ => entries,
+    }
+}
+
 fn normalize_map_key(k: KVal) -> KVal {
     match k {
         KVal::Int(_, n) => KVal::Int(KWidth::Int, n),
@@ -724,14 +751,14 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         ("Map", "contains", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(m, normalize_map_key(k))))),
         ("Map", "remove", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::remove(m, normalize_map_key(k))))),
         ("Map", "entries", [KVal::Map(m)]) => {
-            let pairs = Map::entries(m) |> List::map(|p| match p { (k, v) => KVal::Tuple(k, v) });
+            let pairs = ordered_entries(m) |> List::map(|p| match p { (k, v) => KVal::Tuple(k, v) });
             Option::Some(EvalFlow::Ok(KVal::List(pairs)))
         },
-        ("Map", "retain", [KVal::Map(m), cl]) => Option::Some(eval_map_retain_loop(Map::entries(m), cl, w, Map::empty())),
+        ("Map", "retain", [KVal::Map(m), cl]) => Option::Some(eval_map_retain_loop(ordered_entries(m), cl, w, Map::empty())),
         ("Map", "reduce_by_key", [KVal::List(xs), init_v, cl]) =>
             Option::Some(eval_map_reduce_by_key_loop(xs, init_v, cl, w, Map::empty())),
         ("Map", "map_step", [KVal::Map(m), cl]) =>
-            Option::Some(eval_map_map_step_pure(Map::entries(m), cl, w, Map::empty(), [])),
+            Option::Some(eval_map_map_step_pure(ordered_entries(m), cl, w, Map::empty(), [])),
         ("Set", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Set(Map::empty()))),
         ("Set", "insert", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Set(Map::insert(s, normalize_map_key(v), true)))),
         ("Set", "contains", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(s, normalize_map_key(v))))),
@@ -1474,13 +1501,15 @@ fn match_state_pat(sp: KStatePat, mname: Str, cur_st: KVal, env: Map<Str, KVal>)
             _ => Option::None,
         },
         KStatePat::Tuple(sn, ps_l) => match cur_st {
-            KVal::Ctor(em, vn, args) => if em == mname && vn == sn { match_pat_list(pat_list_vec(ps_l), args, env) } else { Option::None },
+            KVal::Ctor(em, vn, args) => if em == mname && vn == sn { let bound = match_pat_list(pat_list_vec(ps_l), args, Map::empty())?;
+                Option::Some(merge_str_maps(bound, env)) } else { Option::None },
             _ => Option::None,
         },
         KStatePat::Struct(sn, fps) => match cur_st {
             KVal::CtorStruct(em, vn, fs) => if em == mname && vn == sn {
                 let (fp_vec, _) = field_pat_list_unpack(fps);
-                match_field_pats(fp_vec, fs, env)
+                let bound = match_field_pats(fp_vec, fs, Map::empty())?;
+                Option::Some(merge_str_maps(bound, env))
             } else {
                 Option::None
             },
@@ -1511,11 +1540,11 @@ fn eval_state_match_arms(
     env: Map<Str, KVal>,
 ) -> EvalFlow {
     match arms {
-        KStateMatchArmList::Single(KStateMatchArm::Arm(p, st)) => match match_pat(p, sv, env) {
+        KStateMatchArmList::Single(KStateMatchArm::Arm(p, st)) => match match_lexical(p, sv, env) {
             Option::Some(env2) => eval_state_expr(st, sm, w, env2),
             Option::None => EvalFlow::Refused("non-exhaustive-match"),
         },
-        KStateMatchArmList::Cons(KStateMatchArm::Arm(p, st), rest) => match match_pat(p, sv, env) {
+        KStateMatchArmList::Cons(KStateMatchArm::Arm(p, st), rest) => match match_lexical(p, sv, env) {
             Option::Some(env2) => eval_state_expr(st, sm, w, env2),
             Option::None => eval_state_match_arms(rest, sv, sm, w, env),
         },
@@ -1554,7 +1583,19 @@ fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str
     }
 }
 
-fn match_rule_diffs(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+fn match_rule_diffs(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, locals: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    let patterns = match_tape_patterns(diffs, tps, Map::empty())?;
+    let scope = Map::entries(locals) |> List::fold(merge_str_maps(tps, patterns), |env, entry| {
+        let (name, value) = entry;
+        match Str::strip_prefix(name, "#readonly:") {
+            Option::Some(tape) => if Map::contains(patterns, tape) || Map::contains(locals, tape) { env } else { Map::insert(env, tape, value) },
+            Option::None => Map::insert(env, name, value),
+        }
+    });
+    Option::Some(scope)
+}
+
+fn match_tape_patterns(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match diffs {
         [] => Option::Some(env),
         [d, rest @ ..] => {
@@ -1563,7 +1604,7 @@ fn match_rule_diffs(diffs: List<KTapeDiff>, tps: Map<Str, KVal>, env: Map<Str, K
             };
             let tv = Map::get(tps, tname)?;
             let env2 = match_pat(pat, tv, env)?;
-            match_rule_diffs(rest, tps, env2)
+            match_tape_patterns(rest, tps, env2)
         },
     }
 }
@@ -1656,7 +1697,7 @@ fn bind_readonly_tapes(entries: List<(Str, KVal)>, ro_tps: Set<Str>, acc: Map<St
     match entries {
         [] => acc,
         [(k, v), rest @ ..] => {
-            let a2 = if Set::contains(ro_tps, k) { Map::insert(acc, k, v) } else { acc };
+            let a2 = if Set::contains(ro_tps, k) { Map::insert(acc, "#readonly:" ++ k, v) } else { acc };
             bind_readonly_tapes(rest, ro_tps, a2)
         },
     }

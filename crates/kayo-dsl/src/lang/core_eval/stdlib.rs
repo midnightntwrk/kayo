@@ -309,10 +309,7 @@ pub(super) fn eval_cast_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlo
         }
         ("U256", "to_int", [v]) => {
             let u = val_as_u256(v)?;
-            match u.to_i128() {
-                Some(n) => EvalFlow::Ok(Val::Int(IntWidth::Int, n)),
-                None => EvalFlow::Ok(Val::U256(u)),
-            }
+            EvalFlow::Ok(Val::Int(IntWidth::Int, u.low_i128()))
         }
         _ => return None,
     };
@@ -491,11 +488,13 @@ pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
     match (ty, val) {
         (TypeExpr::U256, Val::Int(_, n)) => Val::U256(KayoU256::from_i128_mod(n)),
         (TypeExpr::U256, Val::U256(u)) => Val::U256(u),
-        (TypeExpr::Int, Val::U256(u)) => match u.to_i128() {
-            Some(n) => Val::Int(IntWidth::Int, n),
-            None => Val::U256(u),
-        },
-        (_, Val::U256(u)) if matches!(ty, TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64) => {
+        (TypeExpr::Int, Val::U256(u)) => Val::Int(IntWidth::Int, u.low_i128()),
+        (_, Val::U256(u))
+            if matches!(
+                ty,
+                TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
+            ) =>
+        {
             let w = IntWidth::from_type(ty);
             Val::Int(w, mask_width(w, i128::from(u.to_u64())))
         }

@@ -1061,16 +1061,18 @@ fn strings(p: &mut P) {
     p.l(format!("FromHexK(v) => VNone() @20 if IntGt(v, {MAX256})"));
 }
 
+fn signed_int(x: &str) -> String {
+    format!("IntSub(IntEMod(IntAdd({x}, {P127}), {P128}), {P127})")
+}
+
 fn coercions_and_hooks(p: &mut P) {
     p.l("Co(t, Abr(x)) => Abr(x) @10");
     p.l(format!(
         "Co(TyU256(), VInt(w, n)) => VU256(IntEMod(n, {M256})) @20"
     ));
     p.l(format!(
-        "Co(TyInt(), VU256(u)) => VInt(6, u) @20 if IntLe(u, {I128MAX})"
-    ));
-    p.l(format!(
-        "Co(TyInt(), VU256(u)) => VU256(u) @20 if IntGt(u, {I128MAX})"
+        "Co(TyInt(), VU256(u)) => VInt(6, {}) @20",
+        signed_int("u")
     ));
     for w in 0..5u8 {
         p.l(format!(
@@ -1498,16 +1500,8 @@ fn qual_call_eqs(p: &mut P) {
             "U256",
             "to_int",
             &[pat],
-            &format!("VInt(6, {v})"),
-            Some(&format!("IntLe({v}, {I128MAX})")),
-        );
-        qc(
-            p,
-            "U256",
-            "to_int",
-            &[pat],
-            &format!("VU256({v})"),
-            Some(&format!("IntGt({v}, {I128MAX})")),
+            &format!("VInt(6, {})", signed_int(v)),
+            None,
         );
     }
 

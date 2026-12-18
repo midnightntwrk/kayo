@@ -61,6 +61,14 @@ impl<'a> EmitCtx<'a> {
 
     /// Emit a Rust expression evaluating `expr` with optional expected type `expected`.
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
+        if expected == Some(&TypeExpr::Int)
+            && self.types.infer_expr(expr, &self.locals) == Some(TypeExpr::U256)
+        {
+            return format!(
+                "({}).to_i128()",
+                self.emit_expr(expr, Some(&TypeExpr::U256))
+            );
+        }
         match expr {
             Expr::Int(n, _) => rust_int_lit(*n, expected),
             Expr::BigInt(u, _) => format!(
@@ -154,7 +162,9 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_var(&self, name: &str) -> String {
-        let _ = self;
+        if !self.locals.contains_key(name) && self.types.consts.contains_key(name) {
+            return format!("(__kayo_const_{name}).clone()");
+        }
         format!("({}).clone()", rust_ident(name))
     }
 

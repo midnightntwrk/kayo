@@ -24,7 +24,9 @@ pub struct ModuleInfo {
 /// Declaration namespaces used by module resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum DeclNamespace {
-    /// Functions and constants, including generated functions.
+    /// Constants referenced without a call.
+    Constant,
+    /// Functions, including generated functions.
     Value,
     /// World-2 queries.
     Query,

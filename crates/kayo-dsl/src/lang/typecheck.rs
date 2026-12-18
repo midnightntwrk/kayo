@@ -327,6 +327,16 @@ impl Unifier {
 /// # Errors
 /// Returns the first visibility or typing diagnostic.
 pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
+    let (typed, error) = check_recovering(program)?;
+    if let Some(error) = error {
+        return Err(error);
+    }
+    Ok(typed)
+}
+
+pub(super) fn check_recovering(
+    program: &Program,
+) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
@@ -346,7 +356,10 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
         d: &decls,
         u: Unifier::default(),
         table: TypeTable::default(),
+        codegen: vec![],
         matches: vec![],
+        unresolved: None,
+        effect_scope: None,
         in_rule: false,
         uncertain: false,
         discarding: false,
@@ -360,7 +373,9 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
     }
     let TypeChecker {
         mut table,
+        codegen,
         mut u,
+        unresolved,
         matches,
         ..
     } = cx;
@@ -386,19 +401,28 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
     for t in table
         .expressions
         .values_mut()
+        .chain(table.callbacks.values_mut())
         .chain(table.patterns.values_mut())
         .chain(table.bindings.values_mut())
     {
         u.normalize(t);
     }
+    let mut types = super::typed_ir::CodegenTypes::default();
+    for (e, t) in codegen {
+        types.insert(e, u.resolve(t));
+    }
+    table.codegen = types.into();
     decls.types = table;
-    Ok(TypedProgram {
-        program,
-        names,
-        resources,
-        decls,
-        matches,
-    })
+    Ok((
+        TypedProgram {
+            program,
+            names,
+            resources,
+            decls,
+            matches,
+        },
+        unresolved,
+    ))
 }
 
 struct TypeChecker<'a, 'd> {
@@ -406,7 +430,10 @@ struct TypeChecker<'a, 'd> {
     d: &'d Declarations<'a>,
     u: Unifier,
     table: TypeTable,
-    matches: Vec<(Span, Vec<&'a Pat>)>,
+    codegen: Vec<(&'a Expr, Ty)>,
+    matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
+    unresolved: Option<LangError>,
+    effect_scope: Option<&'a str>,
     in_rule: bool,
     uncertain: bool,
     discarding: bool,
@@ -538,9 +565,11 @@ impl<'a> TypeChecker<'a, '_> {
             }
             TopItem::Law(l) => self.law(l)?,
             TopItem::Effect(h) => {
+                self.effect_scope = Some(&h.name);
                 for l in &h.laws {
                     self.law(l)?;
                 }
+                self.effect_scope = None;
             }
             TopItem::Machine(m) => {
                 if let Some((base, _)) = &m.refines {
@@ -665,6 +694,12 @@ impl<'a> TypeChecker<'a, '_> {
         for d in &r.diffs {
             if let Some(t) = tapes.get(&d.tape) {
                 self.bind(&d.pat, t.clone(), &mut scope)?;
+            } else {
+                return Err(LangError::refusal(
+                    "unknown-tape",
+                    d.span,
+                    format!("unknown tape {}", d.tape),
+                ));
             }
         }
         if let Some(st) = &r.state_trans {
@@ -776,7 +811,7 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     self.state(m, st, &inner, sp)?;
                 }
-                self.matches.push((scrutinee.span(), rows));
+                self.matches.push((scrutinee.span(), scrutinee, rows));
             }
             StateExpr::If {
                 cond,
@@ -1053,12 +1088,12 @@ impl<'a> TypeChecker<'a, '_> {
         }
         Ok(())
     }
-    fn lookup(&mut self, n: &str, scope: &Scope) -> Ty {
+    fn lookup(&self, n: &str, scope: &Scope, sp: Span) -> Checked<Ty> {
         scope
             .get(n)
             .cloned()
             .or_else(|| self.d.constants.get(n).map(|t| self.ty(t)))
-            .unwrap_or_else(|| self.u.fresh())
+            .ok_or_else(|| mismatch(sp, format!("unknown variable {n}")))
     }
     fn declared(&mut self, t: Option<&TypeExpr>) -> Ty {
         if let Some(t) = t {
@@ -1126,12 +1161,20 @@ impl<'a> TypeChecker<'a, '_> {
         sp: Span,
     ) -> Checked<Ty> {
         let Some(Ty::Fn(ps, r)) = sig else {
-            for e in args {
-                self.expr(e, scope, None)?;
+            self.unresolved
+                .get_or_insert_with(|| mismatch(sp, "unknown operation"));
+            for arg in args {
+                self.expr(arg, scope, None)?;
             }
             return Ok(self.u.fresh());
         };
-        arity(ps.len(), args.len(), sp, "ctor-arity-mismatch")?;
+        if ps.len() != args.len() {
+            return Err(LangError::refusal(
+                "ctor-arity-mismatch",
+                sp,
+                format!("expected {} arguments, found {}", ps.len(), args.len()),
+            ));
+        }
         if let Some(t) = expected
             && !matches!((&*r, &t), (Ty::Int(_), Ty::Int(_)))
         {
@@ -1161,6 +1204,15 @@ impl<'a> TypeChecker<'a, '_> {
         if self.d.params.contains_key(n) {
             return Err(mismatch(sp, format!("unknown variant {n}::{op}")));
         }
+        if width(n).is_some() {
+            return Err(LangError::refusal(
+                "unknown-width-op",
+                sp,
+                format!("unknown operation {n}::{op}"),
+            ));
+        }
+        self.unresolved
+            .get_or_insert_with(|| mismatch(sp, format!("unknown operation {n}::{op}")));
         Ok(None)
     }
     fn call(&mut self, n: &str) -> Option<Ty> {
@@ -1261,6 +1313,7 @@ impl<'a> TypeChecker<'a, '_> {
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
         let mut t = self.synth(e, scope, expected.clone())?;
+        self.codegen.push((e, t.clone()));
         if let Some(want) = expected {
             t = if matches!((&t,&want),(Ty::Int(_),Ty::Int(w)) if *w!=W::Int) {
                 want
@@ -1284,7 +1337,7 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::Int(..) => self.u.literal(),
             Expr::BigInt(..) => Ty::Int(W::U256),
             Expr::Str(..) => Ty::Str,
-            Expr::Var(n, _) => self.lookup(n, scope),
+            Expr::Var(n, _) => self.lookup(n, scope, sp)?,
             Expr::Tuple(a, b, _) => {
                 let flat = matches!(b.as_ref(),Expr::Tuple(_,_,s) if s.end==sp.end);
                 let (x, y) = if let Some(Ty::Tuple(mut ts)) = expected {
@@ -1361,13 +1414,28 @@ impl<'a> TypeChecker<'a, '_> {
                 body,
                 ..
             } => {
-                let xs = self.expr(xs, scope, None)?;
-                let a = self.element(xs, sp)?;
-                let t = self.expr(init, scope, expected)?;
+                let signature = signature("List", "fold", 3)
+                    .ok_or_else(|| mismatch(sp, "missing fold signature"))?;
+                let Ty::Fn(ps, ret) = self.u.instantiate(signature) else {
+                    return Err(mismatch(sp, "invalid fold signature"));
+                };
+                let [seq, acc, callback @ Ty::Fn(params, result)] = ps.as_slice() else {
+                    return Err(mismatch(sp, "invalid fold callback"));
+                };
+                if let Some(t) = expected {
+                    self.u.unify(*ret.clone(), t, sp, "type-mismatch")?;
+                }
+                self.expr(xs, scope, Some(seq.clone()))?;
+                self.expr(init, scope, Some(acc.clone()))?;
                 let mut inner = scope.clone();
-                inner.insert(acc_var.clone(), t.clone());
-                inner.insert(elem_var.clone(), a);
-                self.expr(body, &inner, Some(t))?
+                for (name, ty) in [acc_var, elem_var].into_iter().zip(params) {
+                    inner.insert(name.clone(), self.u.resolve(ty.clone()));
+                }
+                self.table.callbacks.insert(id(e), callback.clone());
+                // A polymorphic numeric seed can acquire a concrete width from
+                // the callback, even if arithmetic first defaulted it to Int.
+                let step = self.expr(body, &inner, Some(*result.clone()))?;
+                self.u.unify(*ret, step, sp, "type-mismatch")?
             }
             Expr::Lambda { params, body, .. } => {
                 let (ts, r) = if let Some(Ty::Fn(ts, r)) = expected {
@@ -1398,7 +1466,12 @@ impl<'a> TypeChecker<'a, '_> {
                         format!("query {callee} in rule"),
                     ));
                 }
-                let sig = self.call(callee);
+                let sig = self
+                    .call(callee)
+                    .or_else(|| self.effect_scope.and_then(|ns| self.effect(ns, callee)));
+                if sig.is_none() {
+                    return Err(mismatch(sp, format!("unknown function {callee}")));
+                }
                 self.apply(sig, args, scope, expected, sp)?
             }
             Expr::StructLit {
@@ -1486,7 +1559,7 @@ impl<'a> TypeChecker<'a, '_> {
                     }
                     out = Some(self.sibling(x, &inner, out)?);
                 }
-                self.matches.push((sp, rows));
+                self.matches.push((sp, scrutinee, rows));
                 out.unwrap_or_else(|| self.u.fresh())
             }
             Expr::IsPat { expr, pat, .. } => {
@@ -1530,7 +1603,7 @@ impl<'a> TypeChecker<'a, '_> {
                 var, list_id, pred, ..
             } => {
                 let mut inner = scope.clone();
-                let t = self.lookup(list_id, scope);
+                let t = self.lookup(list_id, scope, sp)?;
                 inner.insert(var.clone(), self.element(t, sp)?);
                 self.expr(pred, &inner, Some(Ty::Bool))?
             }
@@ -1563,7 +1636,7 @@ impl<'a> TypeChecker<'a, '_> {
                             var, list_id, pred, ..
                         } => {
                             let mut sub = inner.clone();
-                            let t = self.lookup(list_id, &inner);
+                            let t = self.lookup(list_id, &inner, sp)?;
                             sub.insert(var.clone(), self.element(t, sp)?);
                             self.expr(pred, &sub, Some(Ty::Bool))?;
                         }

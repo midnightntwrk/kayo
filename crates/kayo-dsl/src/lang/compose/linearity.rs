@@ -728,16 +728,17 @@ pub(super) fn check_expr_lin(
             body,
             span,
         } => {
+            use crate::lang::typed_ir::{Ty, id};
             check_expr_lin(list, env, lctx)?;
             check_expr_lin(init, env, lctx)?;
-            let types = [
-                decls.types.surface(expr).unwrap_or_else(unknown_type),
-                if let Some(TypeExpr::List(t)) = decls.types.surface(list) {
-                    *t
-                } else {
-                    unknown_type()
-                },
-            ];
+            let Some(Ty::Fn(args, _)) = decls.types.callbacks.get(&id(expr)) else {
+                return Err(LangError::refusal(
+                    "type-mismatch",
+                    *span,
+                    "missing fold callback type",
+                ));
+            };
+            let types = args.iter().map(Ty::surface).collect::<Vec<_>>();
             let params = [
                 Pat::Var(acc_var.clone(), *span),
                 Pat::Var(elem_var.clone(), *span),

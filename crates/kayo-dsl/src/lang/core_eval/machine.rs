@@ -329,7 +329,9 @@ pub(super) fn eval_state_expr(
                 other => return other,
             };
             for (pat, st) in arms {
-                if let Some(arm_env) = match_pat(pat, &sv, env) {
+                if let Some(bindings) = match_pat(pat, &sv, &Env::new()) {
+                    let mut arm_env = env.clone();
+                    arm_env.extend(bindings);
                     return eval_state_expr(st, machine, w, &arm_env);
                 }
             }

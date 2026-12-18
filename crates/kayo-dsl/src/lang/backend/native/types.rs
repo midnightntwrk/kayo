@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Type lookup table built once from a sealed [`CoreProgram`].
 #[derive(Debug, Clone)]
 pub struct TypeCtx {
+    verified: std::sync::Arc<crate::lang::typed_ir::CodegenTypes>,
     /// Constant types.
     pub consts: BTreeMap<String, TypeExpr>,
     /// Struct field maps: `struct_name -> field_name -> TypeExpr`.
@@ -43,6 +44,7 @@ impl TypeCtx {
     #[must_use]
     pub fn from_core(core: &CoreProgram) -> Self {
         let mut ctx = Self {
+            verified: core.types.clone(),
             consts: BTreeMap::new(),
             structs: BTreeMap::new(),
             enum_tuples: BTreeMap::new(),
@@ -185,10 +187,20 @@ impl TypeCtx {
         false
     }
 
-    /// Best-effort static type inference for an expression given local variable types.
+    /// Read verified source types before resolving target-specific representations.
     #[must_use]
-    #[expect(clippy::too_many_lines, reason = "exhaustive Expr type inference for NativeLayer")]
     pub fn infer_expr(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
+        if let Some(ty) = self.verified.get(expr) {
+            return Some(ty.clone());
+        }
+        self.lowered_type(expr, locals)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "representation of synthetic and unresolved polymorphic nodes"
+    )]
+    fn lowered_type(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
         match expr {
             Expr::Unit(_) => Some(TypeExpr::Unit),
             Expr::Int(_, _) => Some(TypeExpr::Int),

@@ -55,7 +55,7 @@ fn private(name: &str, module: &str, span: Span) -> LangError {
 pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
     let (ns, name) = match item {
         TopItem::Import { .. } => return None,
-        TopItem::Const { name, .. } => (Ns::Value, name),
+        TopItem::Const { name, .. } => (Ns::Constant, name),
         TopItem::TapesGroup { name, .. } => (Ns::Tapes, name),
         TopItem::TokensGroup { name, .. } => (Ns::Tokens, name),
         TopItem::Struct(s) => (Ns::Type, &s.name),
@@ -85,7 +85,6 @@ pub(crate) struct Declarations<'a> {
     pub(crate) events: BTreeMap<&'a str, &'a TypeExpr>,
     pub(crate) queries: BTreeMap<&'a str, &'a QueryDecl>,
     pub(crate) constants: BTreeMap<&'a str, &'a TypeExpr>,
-    pub(crate) constant_values: BTreeMap<&'a str, &'a Expr>,
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
     pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
@@ -154,11 +153,8 @@ impl<'a> Declarations<'a> {
                 TopItem::Query(q) => {
                     this.queries.insert(&q.name, q);
                 }
-                TopItem::Const {
-                    name, ty, value, ..
-                } => {
+                TopItem::Const { name, ty, .. } => {
                     this.constants.insert(name, ty);
-                    this.constant_values.insert(name, value);
                 }
                 TopItem::TapesGroup { name, decls, .. } => {
                     this.groups.insert(name, decls);
@@ -404,6 +400,7 @@ pub(crate) fn resolve<'a>(
             ],
             Ns::Mapping => &["_encode", "_decode"],
             Ns::Type
+            | Ns::Constant
             | Ns::Value
             | Ns::Query
             | Ns::Machine
@@ -421,7 +418,28 @@ pub(crate) fn resolve<'a>(
                 table.private.insert(id);
             }
             table.by_module.insert((module, k.0, k.1.clone()), id);
-            table.items.entry(k).or_insert(entry);
+            if table.items.insert(k.clone(), entry).is_some() {
+                let span = match item {
+                    TopItem::Import { span, .. }
+                    | TopItem::Const { span, .. }
+                    | TopItem::TapesGroup { span, .. }
+                    | TopItem::TokensGroup { span, .. } => *span,
+                    TopItem::Enum(d) => d.span,
+                    TopItem::Struct(d) => d.span,
+                    TopItem::Machine(d) => d.span,
+                    TopItem::Fn(d) => d.span,
+                    TopItem::Query(d) => d.span,
+                    TopItem::Law(d) => d.span,
+                    TopItem::Grammar(d) => d.span,
+                    TopItem::Mapping(d) => d.span,
+                    TopItem::Effect(d) => d.span,
+                };
+                return Err(LangError::refusal(
+                    "duplicate-declaration",
+                    span,
+                    format!("duplicate {:?} declaration `{}` in {module}", k.0, k.1),
+                ));
+            }
         }
     }
     let context = |module| NameResolver {
@@ -462,6 +480,13 @@ impl NameResolver<'_> {
             self.visible(h, span, &[Ns::Effect])?;
         }
         if let Some((base, proj)) = refines {
+            if self.table.lookup(Ns::Machine, base).is_none() {
+                return Err(LangError::refusal(
+                    "unknown-refines-base",
+                    span,
+                    format!("unknown base machine {base}"),
+                ));
+            }
             self.visible(base, span, &[Ns::Machine])?;
             self.visible(proj, span, &[Ns::Value])?;
             for (owner, name) in self.decls.tapes.keys() {
@@ -580,6 +605,13 @@ impl NameResolver<'_> {
             }
             TopItem::Machine(m) => {
                 self.machine_header(&m.hooks, m.refines.as_ref(), m.emits.as_ref(), m.span)?;
+                self.locals.extend(
+                    self.decls
+                        .tapes
+                        .keys()
+                        .filter(|(owner, _)| *owner == m.name)
+                        .map(|(_, n)| (*n).to_owned()),
+                );
                 for item in &m.items {
                     if let MachineItem::Tapes(ts, _) = item {
                         self.tapes(ts)?;
@@ -683,7 +715,14 @@ impl NameResolver<'_> {
         if self.locals.contains(name) {
             Ok(())
         } else {
-            self.visible(name, span, &[Ns::Value])
+            if self.table.lookup(Ns::Constant, name).is_none() {
+                return Err(LangError::refusal(
+                    "unresolved-name",
+                    span,
+                    format!("unknown variable `{name}`"),
+                ));
+            }
+            self.visible(name, span, &[Ns::Constant])
         }
     }
     fn ty(&self, ty: &TypeExpr, span: Span) -> Result<(), LangError> {

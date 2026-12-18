@@ -134,3 +134,36 @@ fn proofs_panel_keeps_sampled_laws_pending() {
     assert!(html.contains("Obligations.too_short_stmt") && html.contains("falsified [[0, 0, 0]]"));
     assert!(!report.soundness_ok);
 }
+
+#[test]
+fn pending_query_laws_compile_and_are_falsified() {
+    if !z3_available() || !lean_toolchain_available() {
+        return;
+    }
+    let source = "query q() -> Bool { false } law bad: q();
+        const answer: Int = 42;
+        struct Boxed { value: Int }
+        fn helper(x: Boxed) -> Bool { x.value != answer }
+        query derived() -> Bool { inner() }
+        query inner() -> Bool { helper(new Boxed { value: answer }) }
+        law also_bad: derived();";
+    let core = elaborate_spec(source).expect("query laws");
+    let report = prove_core_laws_with_z3(&core).expect("Z3");
+    assert_eq!(report.unknown, 2);
+    let dir = tempfile::tempdir().expect("package");
+    obligations::write(&core, &report, dir.path()).expect("emit obligations");
+    let output = Command::new("lake")
+        .current_dir(dir.path())
+        .args(["exe", "check-obligations", "--json"])
+        .output()
+        .expect("run obligations");
+    let rows = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "{output:?}");
+    assert_eq!(output.status.code(), Some(1));
+    for row in rows {
+        assert_eq!(row["status"], "falsified", "{row}");
+    }
+}

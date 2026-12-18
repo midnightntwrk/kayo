@@ -76,7 +76,7 @@ fn collect_prepass(program: &Program) -> PrePass {
 #[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "top-level single-pass elaborator dispatch")]
 pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
     let pre = collect_prepass(program);
-    let typed = super::typecheck::check(program)?;
+    let (typed, unresolved) = super::typecheck::check_recovering(program)?;
     let decls = &typed.decls;
     let struct_linearity = &typed.resources;
     let check_law_resources = |law: &LawDecl| match &law.body {
@@ -259,6 +259,9 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
         tests.push(t_clean);
     }
 
+    if let Some(error) = unresolved {
+        return Err(error);
+    }
     let modules = if program.modules.is_empty() {
         vec![CoreModule {
             id: "main".to_owned(),
@@ -280,6 +283,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     };
 
     let mut core = CoreProgram {
+        types: typed.types().codegen.clone(),
         smt: super::smt_ir::Plan::default(),
         semantic_digest: String::new(),
         structs,

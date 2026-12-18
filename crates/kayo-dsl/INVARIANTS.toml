@@ -17,7 +17,7 @@ area = "bindings"
 title = "Explicit rule scope precedence"
 normative = """
 Inside a machine rule, lexical lookup precedence must be identical across CoreEval, Native, Symbolic, Lean, Self-Hosted, and SmtIr:
-innermost let/match binders > rule where bindings > rule parameters > source state-pattern binders > all pre-state tapes (mutable and readonly) > module constants.
+innermost let/match binders > rule where bindings > rule parameters > source state-pattern binders > simultaneous tape-pattern binders > all pre-state tapes (mutable and readonly) > module constants.
 """
 
 [[invariant]]
@@ -26,7 +26,8 @@ area = "modules"
 title = "Namespace-scoped name resolution and privacy"
 normative = """
 The NameResolver pass in `src/lang/resolve.rs` must resolve every identifier once to `(ModuleId, DeclNamespace, DeclId)` before type-checking, lowering, or proof generation.
-Namespaces must separate Value (`fn`, `const`), Query (`query`), Type (`struct`, `enum`, `type`), Machine (`machine`), Effect (`effect`), Grammar (`grammar`), Mapping (`mapping`), and Law (`law`).
+Namespaces must separate Value (`fn`), Constant (`const`), Query (`query`), Type (`struct`, `enum`, `type`), Machine (`machine`), Effect (`effect`), Grammar (`grammar`), Mapping (`mapping`), and Law (`law`).
+The flat import closure must reject duplicate declarations within each namespace, including generated callable names.
 A declaration in one namespace must never overwrite ownership or visibility of a declaration in another namespace.
 Every top-level declaration kind — including `machine`, `effect`, `query`, `tapes`, `tokens`, and `Trace<M>` references in types and `law ... in M::steps` headers — must enforce `pub` visibility uniformly in both Rust and self-hosted `check.kayo`.
 """
@@ -37,7 +38,9 @@ area = "typechecker"
 title = "Single bidirectional TypeChecker producing TypedCoreIr"
 normative = """
 Every expression, pattern, tape, state payload, rule, effect operation, lambda, and stdlib call must receive one verified `Type` in a single bidirectional type-checking pass in `src/lang/typecheck.rs` producing `TypedProgram` and its `TypeTable` in `src/lang/typed_ir.rs`.
-Downstream passes (`usefulness`, resource linearity, `SmtIr`, `SymbolicLayer`, `LeanLayer`, `NativeLayer`) must read the expression and pattern types from `TypeTable` and must not implement independent ad-hoc expression type inferencers.
+Usefulness, resource linearity and SMT lowering must consume the verified expression, callback and pattern types before the borrowed program expires.
+Native and Lean must share the verified types of unchanged concrete source expressions. The sealed program indexes them by expression content including spans and discards ambiguous entries.
+The shared emission context still determines target representations for literals, locals, synthetic or rewritten expressions and unresolved polymorphic components. Symbolic lowering uses tagged values and sealed signatures.
 Ill-typed programs (such as `match 1 { true => 1, false => 0 }`, conflicting `if`/`match`/list branch types, wrong tuple/constructor arity, or nonexistent struct fields) must be rejected statically during type-checking.
 """
 
@@ -47,7 +50,7 @@ area = "typechecker"
 title = "Declarative polymorphic stdlib signature table"
 normative = """
 All stdlib functions and higher-order combinators (`List::*`, `Option::*`, `Result::*`, `Map::*`, `Set::*`, `Bytes::*`, `Str::*`, width ops) must be typed from one declarative polymorphic signature table.
-Callback bodies (such as `List::fold`, `List::map`, `List::filter_map`, `List::flat_map`, `Option::and_then`) must be type-checked and resource-checked uniformly through the single polymorphic instantiation engine, with zero per-combinator special-casing.
+Callback bodies (such as `List::fold`, `List::map`, `List::filter_map`, `List::flat_map`, `Option::and_then`) must be type-checked and resource-checked uniformly through the single polymorphic instantiation engine, using the common signature table. The parser exposes `ListFold` with named binders, so its adapter must use the instantiated callback signature for both typing and linearity.
 """
 
 [[invariant]]
@@ -75,6 +78,8 @@ area = "arithmetic"
 title = "Unified checked 128-bit host Int and directional refusal codes"
 normative = """
 Host `Int` arithmetic must use checked signed 128-bit bounds (`i128::MIN..=i128::MAX`) across all five execution backends (`core-eval`, `native`, `symbolic`, `kore-lean`, `lean`) and the self-hosted evaluator.
+A conversion from `U256` to `Int` must retain the low 128 bits interpreted as two's complement, including `U256::to_int`, constants, annotated bindings, function and law parameters, results, state payloads, machine inputs and tape writes.
+Conversion must always produce an `Int` in this domain. SmtIr must constrain inputs to this domain and encode narrowing explicitly.
 Any arithmetic operation whose exact mathematical result exceeds the upper bound must refuse with `"int-overflow"`.
 Any arithmetic operation whose exact mathematical result falls below the lower bound must refuse with `"int-underflow"`.
 Division and remainder must truncate toward zero, with total divide-by-zero (`a / 0 == 0`, `a % 0 == a`) and `MIN / -1` refusing `"int-overflow"`.
@@ -88,6 +93,7 @@ normative = """
 Z3 proof generation (`src/lang/prove.rs`) must never traverse raw surface AST.
 It must lower `TypedCoreIr` into a small, explicitly closed `SmtIr` (at most 12 expression variants) where every width coercion, checked-overflow side condition, and lexical binder is explicit.
 Any `TypedCoreIr` construct outside the verified `SmtIr` fragment must immediately return `None` (`Unknown`) and never emit an unsound approximation.
+Rule-pair disjointness may use uninterpreted functions for pure calls. Unsatisfiability proves disjointness. A satisfying abstract model must yield `Unknown`.
 Every Z3 `Unknown` law must emit a compilable Lean 4.37.0 theorem obligation stub linked to the audit report.
 """
 

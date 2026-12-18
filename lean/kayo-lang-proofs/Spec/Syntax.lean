@@ -2005,13 +2005,26 @@ def choose (s : Nat) (t : String) : Option (Nat × Value) := do
       if let some v := read t then return (a, v)
   none
 
+-- A maximal punctuation token can close several nested types. Prefer the
+-- whole token (including shifts), then the longest prefix the LR state accepts.
+def lookahead (s : Nat) (ts : List String) : Option (Nat × Value × List String) := do
+  match ts with
+  | [] => return (cell s 0, .literal "", [])
+  | t :: rest =>
+    if let some (a, v) := choose s t then return (a, v, ts)
+    let cs := t.toList
+    for n in (List.range cs.length).reverse do
+      if n > 0 then
+        let pre := String.ofList (cs.take n)
+        if let some (a, v) := choose s pre then
+          return (a, v, pre :: String.ofList (cs.drop n) :: rest)
+    none
+
 def parseLoop : Nat → List Nat → List Value → List String → Option Value
   | 0, _, _, _ => none
   | n+1, states, vs, ts => do
     let s ← states.head?
-    let (a,v) ← match ts with
-      | [] => some (cell s 0, Value.literal "")
-      | t :: _ => choose s t
+    let (a, v, ts) ← lookahead s ts
     if a == 0 || a == 2 then none
     else if a == 1 then vs.head?
     else if a % 2 == 0 then parseLoop n ((a / 2 - 2) :: states) (v :: vs) ts.tail

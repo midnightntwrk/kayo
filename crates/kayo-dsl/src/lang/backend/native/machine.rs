@@ -191,10 +191,10 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         }
         let mut param_sigs = Vec::new();
         if let Some((pname, pty)) = &rule.input {
-            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+            param_sigs.push(format!("__kayo_arg_{pname}: {}", rust_type(pty)));
         }
         for (pname, pty) in &rule.extra_inputs {
-            param_sigs.push(format!("{}: {}", rust_ident(pname), rust_type(pty)));
+            param_sigs.push(format!("__kayo_arg_{pname}: {}", rust_type(pty)));
         }
         let extra_params = if param_sigs.is_empty() {
             String::new()
@@ -223,46 +223,14 @@ fn emit_rule_block(
     let mut ectx = EmitCtx::new(ctx, TryMode::RuleWhere(idx));
     ectx.hook_ctx_var = Some("__kayo_hooks".to_owned());
     let mut bound = BTreeSet::new();
-    if let Some((pname, pty)) = &rule.input {
-        ectx.locals.insert(pname.clone(), pty.clone());
-        bound.insert(pname.clone());
-    }
-    for (pname, pty) in &rule.extra_inputs {
-        ectx.locals.insert(pname.clone(), pty.clone());
-        bound.insert(pname.clone());
-    }
-
     let fail_stmt = format!("break '__rule_{idx}");
     let mut body = String::new();
 
-    // Auto-bind all `readonly` tapes not explicitly patterned in `rule.diffs`
     for t in &m.tapes {
-        if t.readonly && !rule.diffs.iter().any(|d| d.tape == t.name) {
-            let rt = rust_ident(&t.name);
-            let _ = write!(body, "let {rt} = __tapes.{rt}.clone(); ");
-            ectx.locals.insert(t.name.clone(), t.ty.clone());
-            bound.insert(t.name.clone());
-        }
+        let rt = rust_ident(&t.name);
+        let _ = write!(body, "let {rt} = __tapes.{rt}.clone(); ");
+        ectx.locals.insert(t.name.clone(), t.ty.clone());
     }
-
-    // 0. Match typestate `From`
-    if let Some(st) = &rule.state_trans {
-        let sname = state_pat_name(&st.from);
-        let pat = state_pat_to_pat(mn, &st.from);
-        let st_ty = TypeExpr::Named(format!("{mn}State"), Vec::new());
-        if let Some(sv) = m.states.iter().find(|s| s.name == sname) {
-            bind_state_pat_types(&st.from, sv, ctx, &mut ectx.locals);
-        }
-        ectx.emit_pat_check(
-            &mut body,
-            "(*__cur_st)",
-            &pat,
-            Some(&st_ty),
-            &mut bound,
-            &fail_stmt,
-        );
-    }
-
     // 1. Match all tape `before` patterns simultaneously
     for diff in &rule.diffs {
         let t_ty = m
@@ -283,6 +251,29 @@ fn emit_rule_block(
         );
     }
 
+    bound.clear();
+    if let Some(st) = &rule.state_trans {
+        let sname = state_pat_name(&st.from);
+        let pat = state_pat_to_pat(mn, &st.from);
+        let st_ty = TypeExpr::Named(format!("{mn}State"), Vec::new());
+        if let Some(sv) = m.states.iter().find(|s| s.name == sname) {
+            bind_state_pat_types(&st.from, sv, ctx, &mut ectx.locals);
+        }
+        ectx.emit_pat_check(
+            &mut body,
+            "(*__cur_st)",
+            &pat,
+            Some(&st_ty),
+            &mut bound,
+            &fail_stmt,
+        );
+    }
+
+    for (name, ty) in rule.input.iter().chain(&rule.extra_inputs) {
+        let arg = rust_ident(name);
+        let _ = write!(body, "let {arg} = __kayo_arg_{name}.clone(); ");
+        ectx.locals.insert(name.clone(), ty.clone());
+    }
     // 2. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
 

@@ -1348,3 +1348,54 @@ fn visibility_of_groups_and_effects() {
         }
     }
 }
+
+#[test]
+fn rule_binding_precedence_across_evaluators() {
+    all_evaluators(
+        "const x: Int = 7; machine M { tapes { x: Int } rule keep() { x: _ => x } }
+         test t { M::init({x: 3}).keep().last.tapes.x }",
+        Ok("int(3)"),
+    );
+    all_evaluators(
+        "machine M { tapes { x: Int } rule write(v: Int) { x: v => v } }
+         test t { M::init({x: 3}).write(7).last.tapes.x }",
+        Ok("int(7)"),
+    );
+}
+
+#[test]
+fn public_constant_does_not_export_private_function() {
+    check_modules(
+        "pub const x: Int = 7; fn x() -> Int { 3 }",
+        "import lib::{x}; test t { x() }",
+        Some("private-import"),
+    );
+    check_modules(
+        "pub const x: Int = 7; fn x() -> Int { 3 }",
+        "import lib::{x}; test t { x }",
+        None,
+    );
+}
+
+#[test]
+fn reject_unknown_expression_names() {
+    for expr in ["missing", "List::bogus(1)", "missing()"] {
+        assert!(elaborate_spec(&format!("fn f() -> Bool {{ {expr} }}")).is_err());
+    }
+}
+
+#[test]
+fn host_int_narrowing_across_evaluators() {
+    for source in [
+        "law bad: forall x: Int. x <= 170141183460469231731687303715884105727;
+         test t { bad(170141183460469231731687303715884105728) }",
+        "machine M { tapes { x: Int } rule put(n: Int) { x: _ => n } }
+         test t { M::init({x: 0}).put(170141183460469231731687303715884105728).last.tapes.x <= 170141183460469231731687303715884105727 }",
+    ] {
+        all_evaluators(source, Ok("bool(true)"));
+    }
+    all_evaluators(
+        "test t { U256::to_int(U256::from_int(0 - 1)) }",
+        Ok("int(-1)"),
+    );
+}

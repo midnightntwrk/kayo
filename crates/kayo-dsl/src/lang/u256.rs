@@ -11,6 +11,12 @@ use std::fmt;
 pub struct KayoU256(pub [u64; 4]);
 
 impl KayoU256 {
+    /// Narrow to a signed host integer, retaining the low 128 bits.
+    #[must_use]
+    pub const fn low_i128(self) -> i128 {
+        ((self.0[0] as u128) | ((self.0[1] as u128) << 64)).cast_signed()
+    }
+
     /// `0`
     pub const ZERO: Self = Self([0, 0, 0, 0]);
     /// `1`

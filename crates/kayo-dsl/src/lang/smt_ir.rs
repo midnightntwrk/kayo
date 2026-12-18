@@ -5,8 +5,8 @@
 //! The emitter below this boundary can see only closed expressions and queries.
 
 use super::ast::{
-    BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StateExpr, StatePat, TypeExpr, UnOp,
-    WhereClause,
+    BinOp, DeclNamespace as Ns, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StateExpr, StatePat,
+    TopItem, TypeExpr, UnOp, WhereClause,
 };
 use super::core_ir::{CoreMachine, CoreProgram, FnEffects, IntWidth, OverlapSummary};
 use super::typed_ir::{Ty, TypedProgram};
@@ -105,9 +105,6 @@ impl E {
             return Some(self);
         }
         let (src, dst) = (self.width()?, dst?);
-        if src == W::U256 && dst == W::Int {
-            return None;
-        }
         Some(Self::Coerce(src, dst, self.into()))
     }
     fn equal(self, rhs: Self) -> Self {
@@ -319,7 +316,7 @@ impl<'a> Lower<'a> {
             return None;
         }
         self.fuel = self.fuel.checked_sub(1)?;
-        let d = &self.typed.decls;
+
         let ty = self.typed.types().expr(expr)?;
         if self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
             return None;
@@ -336,8 +333,13 @@ impl<'a> Lower<'a> {
                     }
                     v.expr()?
                 } else {
-                    self.lower_to_smt_ir(d.constant_values.get(n.as_str())?, &Scope::new(), depth)?
-                        .coerce(d.constants.get(n.as_str())?)?
+                    let decl = self.typed.names.lookup(Ns::Constant, n)?;
+                    let TopItem::Const { ty, value, .. } = self.typed.program.items.get(decl.id)?
+                    else {
+                        return None;
+                    };
+                    self.lower_to_smt_ir(value, &Scope::new(), depth)?
+                        .coerce(ty)?
                 }
             }
             Expr::Field { base, field, .. } => {
@@ -444,7 +446,10 @@ impl<'a> Lower<'a> {
                 val.bind(id, self.lower_to_smt_ir(body, &scope, depth)?)
             }
             Expr::Call { callee, args, .. } => {
-                let f = *d.functions.get(callee.as_str())?;
+                let decl = self.typed.names.lookup(Ns::Value, callee)?;
+                let TopItem::Fn(f) = self.typed.program.items.get(decl.id)? else {
+                    return None;
+                };
                 if f.params.len() != args.len() || f.is_partial {
                     return None;
                 }
@@ -477,7 +482,7 @@ impl<'a> Lower<'a> {
                     );
                 }
                 if op == "to_int"
-                    && matches!(ns.as_str(), "U8" | "U16" | "U32" | "U64" | "I64")
+                    && matches!(ns.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "U256")
                     && let [a] = args
                 {
                     return self.lower_to_smt_ir(a, env, depth)?.coerce(&TypeExpr::Int);
@@ -816,11 +821,12 @@ impl Plan {
             ..Self::default()
         };
         for law in &core.laws {
-            let cases = typed
-                .decls
-                .laws
-                .get(law.name.as_str())
-                .and_then(|body| Lower::law(typed, machines, body));
+            let cases = typed.names.lookup(Ns::Law, &law.name).and_then(|decl| {
+                let TopItem::Law(source) = typed.program.items.get(decl.id)? else {
+                    return None;
+                };
+                Lower::law(typed, machines, &source.body)
+            });
             plan.laws.push(Law {
                 name: law.name.clone(),
                 cases,
