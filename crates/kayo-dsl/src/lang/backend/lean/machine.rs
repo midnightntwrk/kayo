@@ -644,7 +644,7 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
         "def {mn}_resume (__kayo_hooks : __KayoHooks) (tr : List {mn}StepRec) : Outcome (List {mn}StepRec) :=\n  {mn}_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)\n"
     );
 
-    if let Some((base_name, _)) = &m.refines
+    if let Some(base_name) = &m.refines
         && let Some(base_m) = core.machines.iter().find(|bm| bm.name == *base_name)
     {
         let tape_proj: Vec<String> = base_m

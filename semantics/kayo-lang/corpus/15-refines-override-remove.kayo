@@ -1,4 +1,4 @@
-// 15: Machine refinement (`refines Base via proj`) with `override rule` and `remove rule`.
+// 15: Machine refinement (`refines Base`) with `override rule` and `remove rule`.
 enum Op { Legacy, Inc }
 
 machine BaseVm {
@@ -18,9 +18,7 @@ machine BaseVm {
     }
 }
 
-fn id_proj(x: U64) -> U64 { x }
-
-machine FastVm refines BaseVm via id_proj {
+machine FastVm refines BaseVm {
     remove rule run_legacy;
 
     override rule run_inc {

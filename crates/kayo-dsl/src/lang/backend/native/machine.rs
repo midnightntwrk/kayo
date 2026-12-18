@@ -494,7 +494,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         out,
         "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            break;\n        }}\n        Ok(tr)\n    }}"
     );
-    if let Some((base_name, _)) = &m.refines
+    if let Some(base_name) = &m.refines
         && let Some(base) = ctx.machines.get(base_name)
     {
         let tape_maps: Vec<String> = base

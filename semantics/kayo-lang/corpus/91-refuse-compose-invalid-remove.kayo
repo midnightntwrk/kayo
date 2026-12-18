@@ -9,9 +9,7 @@ machine Base {
     }
 }
 
-fn id(x: U64) -> U64 { x }
-
-machine BadChild refines Base via id {
+machine BadChild refines Base {
     remove rule missing_step;
 }
 

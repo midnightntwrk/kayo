@@ -128,7 +128,7 @@ machine Evm [EvmCrypto] emits EvmEvent {
     }
 }
 
-machine FastEvm refines Evm via project_fast {
+machine FastEvm refines Evm {
     override rule exec_add { ... }
     remove rule exec_legacy;
 }
@@ -316,7 +316,7 @@ machine HardwareGb {
     }
 }
 
-machine ZkBatchedGb refines HardwareGb via project_gb {
+machine ZkBatchedGb refines HardwareGb {
     override rule cycle() {
         cpu: c => c2, bus: b => b2,
         timer: t => t.tick(16), ppu: p => p.tick(16), cycles: cy => cy + 16,

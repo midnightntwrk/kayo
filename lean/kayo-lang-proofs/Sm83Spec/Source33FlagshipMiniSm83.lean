@@ -11,8 +11,6 @@ set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 
 namespace KayoSpec.Sm83Spec
-def __kayo_fn_proj_sm83 (x : UInt8) : UInt8 :=
-  x
 def __kayo_fn_read_reg (r : UInt8) (a : UInt8) (b : UInt8) : UInt8 :=
   (if (r == 0) then a else b)
 def __kayo_fn_sm83_op_decode (raw : UInt8) : (Option Op) :=

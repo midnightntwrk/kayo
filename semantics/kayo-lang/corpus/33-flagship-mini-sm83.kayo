@@ -51,10 +51,8 @@ machine Sm83 emits CpuEvent {
     }
 }
 
-fn proj_sm83(x: U8) -> U8 { x }
-
 // Refined zkVM target: virtualized `Add` runs in 2 cycles instead of 8.
-machine ZkSm83 refines Sm83 via proj_sm83 {
+machine ZkSm83 refines Sm83 {
     override rule exec_step {
         rom: [raw, rest @ ..] => rest,
         pc: p => p + 1,

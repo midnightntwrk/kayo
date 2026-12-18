@@ -2,7 +2,7 @@
 // - `effect BusMem { fn read(addr: U16) -> U8; }` replaces `WaitingOp`/`WaitingImm` boilerplate!
 // - `machine Sm83 [BusMem]` calls `BusMem::read` directly (swappable with a Wasm Component hook!)
 // - `machine HardwareGb` handles `BusMem` inline via `handle c.step_instr() with BusMem => b`
-// - `machine ZkBatchedGb refines HardwareGb via proj_gb` with `override rule cycle()` (2 instrs/step)
+// - `machine ZkBatchedGb refines HardwareGb` with `override rule cycle()` (2 instrs/step)
 //   and `remove rule debug_poke;`.
 
 effect BusMem {
@@ -72,9 +72,7 @@ machine HardwareGb {
     }
 }
 
-fn proj_gb(x: U64) -> U64 { x }
-
-machine ZkBatchedGb refines HardwareGb via proj_gb {
+machine ZkBatchedGb refines HardwareGb {
     remove rule debug_poke;
 
     // Genuinely distinct batched override: executes 2 instructions per zkVM step!

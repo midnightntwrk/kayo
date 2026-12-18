@@ -660,7 +660,7 @@ cases = ["64-pipe-and-soacs"]
 [[obligation]]
 id = "compose:foldiboy-refines"
 category = "Machines & Effects"
-description = "One-shot `effect` inline handling (`handle c.step() with BusMem => b`), `machine refines via`, `override rule`, and `remove rule`"
+description = "One-shot `effect` inline handling (`handle c.step() with BusMem => b`), `machine refines`, `override rule`, and `remove rule`"
 cases = ["65-compose-foldiboy-refines"]
 rules = ["fn::eval_handle_effect_expr", "fn::replace_sealed_rule", "fn::remove_sealed_rule"]
 

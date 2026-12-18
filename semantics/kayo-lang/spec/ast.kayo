@@ -81,11 +81,7 @@ pub enum KTapeDecl {
 }
 
 pub enum KMachineDecl {
-    Machine(Str, Option<KIdList>, Option<KRefines>, Option<Str>, List<KMachineItem>),
-}
-
-pub enum KRefines {
-    Refines(Str, Str),
+    Machine(Str, Option<KIdList>, Option<Str>, Option<Str>, List<KMachineItem>),
 }
 
 pub enum KMachineItem {

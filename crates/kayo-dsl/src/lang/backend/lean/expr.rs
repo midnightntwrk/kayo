@@ -1727,7 +1727,7 @@ impl<'a> LeanEmitCtx<'a> {
                 .machines
                 .get(child_name)
                 .and_then(|m| m.refines.as_ref())
-                .is_some_and(|(b, _)| b == base_name)
+                .is_some_and(|b| b == base_name)
         {
             return format!("({child_name}_into_base {var})");
         }

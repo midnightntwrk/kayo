@@ -937,7 +937,7 @@ fn seal_machine(
     pre: &PrePass,
 ) -> Result<CoreMachine, LangError> {
     let (mut hooks, mut emits, mut tapes, mut states, mut rules) =
-        if let Some((base_name, _proj)) = &m.refines {
+        if let Some(base_name) = &m.refines {
             let Some(base) = existing_machines.get(base_name) else {
                 return Err(LangError::refusal(
                     "unknown-refines-base",

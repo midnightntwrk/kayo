@@ -481,9 +481,7 @@ impl Parser {
         }
         let refines = if self.eat(&TokenKind::KwRefines) {
             let (base, _) = self.expect_ident()?;
-            self.expect(&TokenKind::KwVia, "`via`")?;
-            let (proj, _) = self.expect_ident()?;
-            Some((base, proj))
+            Some(base)
         } else {
             None
         };

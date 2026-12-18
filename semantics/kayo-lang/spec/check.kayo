@@ -3128,15 +3128,12 @@ fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
                 Option::None => Result::Ok(()),
             }?;
             let _ = match opt_ref {
-                Option::Some(KRefines::Refines(base, proj)) => {
-                    let _ = visible_item("machine:" ++ base, env)?;
-                    visible_item("fn:" ++ proj, env)
-                },
+                Option::Some(base) => visible_item("machine:" ++ base, env),
                 Option::None => Result::Ok(()),
             }?;
             let base_res = match opt_ref {
                 Option::None => Result::Ok((Map::empty(), [], Set::empty(), Map::empty(), [], false, Set::empty())),
-                Option::Some(KRefines::Refines(bname, _)) => match Map::get(env.machines, bname) {
+                Option::Some(bname) => match Map::get(env.machines, bname) {
                     Option::None => Result::Err("unknown-refines-base"),
                     Option::Some(bm) => Result::Ok((bm.tps, bm.sts, bm.terminals, bm.rules, bm.rule_decls, bm.has_emits, bm.hooks)),
                 },

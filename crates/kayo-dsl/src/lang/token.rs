@@ -50,8 +50,6 @@ pub enum TokenKind {
     KwEffect,
     /// `refines`
     KwRefines,
-    /// `via`
-    KwVia,
     /// `emits`
     KwEmits,
     /// `rule`
@@ -494,7 +492,6 @@ impl<'a> Lexer<'a> {
             "machine" => TokenKind::KwMachine,
             "effect" => TokenKind::KwEffect,
             "refines" => TokenKind::KwRefines,
-            "via" => TokenKind::KwVia,
             "emits" => TokenKind::KwEmits,
             "rule" => TokenKind::KwRule,
             "override" => TokenKind::KwOverride,

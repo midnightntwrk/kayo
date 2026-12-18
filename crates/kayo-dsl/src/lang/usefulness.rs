@@ -1007,8 +1007,8 @@ impl<'a> PatternDecls<'a> {
         this
     }
 
-    fn inherit(&mut self, name: &'a str, refines: Option<&(String, String)>) {
-        let Some((base, _)) = refines else { return };
+    fn inherit(&mut self, name: &'a str, refines: Option<&String>) {
+        let Some(base) = refines else { return };
         if let Some(&t) = self.events.get(base.as_str()) {
             self.events.insert(name, t);
         }
@@ -1633,16 +1633,15 @@ impl MatchCx<'_> {
     fn machine_header(
         &mut self,
         hooks: &[String],
-        refines: Option<&(String, String)>,
+        refines: Option<&String>,
         emits: Option<&TypeExpr>,
         span: Span,
     ) -> Result<(), LangError> {
         for h in hooks {
             self.visible(h, span, &[Ns::Hook])?;
         }
-        if let Some((base, proj)) = refines {
+        if let Some(base) = refines {
             self.visible(base, span, &[Ns::Machine])?;
-            self.visible(proj, span, &[Ns::Fn])?;
             for ((owner, name), ty) in &self.decls.tapes {
                 if owner == base {
                     self.locals.insert((*name).to_owned());

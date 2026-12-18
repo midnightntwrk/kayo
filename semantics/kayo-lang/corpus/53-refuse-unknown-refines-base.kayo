@@ -1,7 +1,5 @@
-// 53 (Refusal): `machine Child refines UnknownBase via proj` must be refused (`unknown-refines-base`).
-fn id_proj(x: U64) -> U64 { x }
-
-machine BadChild refines GhostBase via id_proj {
+// 53 (Refusal): `machine Child refines UnknownBase` must be refused (`unknown-refines-base`).
+machine BadChild refines GhostBase {
     tapes {
         x: U64,
     }

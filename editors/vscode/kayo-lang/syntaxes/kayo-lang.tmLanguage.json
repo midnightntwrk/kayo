@@ -20,11 +20,11 @@
       "name": "meta.attribute.kayolang"
     },
     {
-      "match": "\\b(?:import|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|compose|refines|via|emits|rule|step|run|override|remove|where|requires|let|emit|discard|extern|hook|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|for|while|new|is|test|assert|handle|with)\\b|bits!",
+      "match": "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|refines|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
       "name": "keyword.control.kayolang"
     },
     {
-      "match": "\\b(Bool|Bytes|Int|Str|Unit|_|affine|compose|const|decreases|discard|else|emit|emits|enum|exists|extern|false|fn|for|forall|grammar|handle|hook|if|import|in|init|is|law|left|let|linear|machine|mapping|match|new|non_assoc|override|partial|precedence|query|readonly|refines|remove|requires|right|rule|run|states|step|struct|tapes|terminal|test|token|tokens|true|via|where|while|with)\\b",
+      "match": "\\b(Bool|Bytes|Int|Str|Unit|_|affine|const|decreases|discard|effect|else|emit|emits|enum|exists|false|fn|forall|grammar|handle|if|import|in|init|is|law|left|let|linear|machine|mapping|match|new|non_assoc|override|partial|precedence|pub|query|readonly|refines|remove|requires|right|rule|run|states|struct|tapes|terminal|test|token|tokens|true|where|with)\\b",
       "name": "keyword.control.kayolang"
     },
     {

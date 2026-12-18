@@ -95,8 +95,8 @@ pub struct CoreMachine {
     pub name: String,
     /// Allowed `extern hook` namespaces.
     pub hooks: Vec<String>,
-    /// Optional refinement header `(base_machine, projection_fn)`.
-    pub refines: Option<(String, String)>,
+    /// Optional refinement base machine name (`refines Base`).
+    pub refines: Option<String>,
     /// Optional emitted event type.
     pub emits: Option<TypeExpr>,
     /// Ordered, disjoint sealed tapes.

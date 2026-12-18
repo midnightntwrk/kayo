@@ -4,9 +4,7 @@ machine Base {
     rule inc { x: v => v + 1 } where { requires v < 1; }
 }
 
-fn id_p(x: U64) -> U64 { x }
-
-machine BadChild refines Base via id_p {
+machine BadChild refines Base {
     override rule nonexistent {
         x: v => v + 2,
     } where {

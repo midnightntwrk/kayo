@@ -253,7 +253,7 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                     new EvalWorld { ..w, laws: Map::insert(w.laws, n, body) },
                 KTopItem::Machine(KMachineDecl::Machine(mname, _, opt_ref, _, mitems)) => {
                     let (bt, bro, bs, btm, br) = match opt_ref {
-                        Option::Some(KRefines::Refines(bn, _)) => match Map::get(w.machines, bn) {
+                        Option::Some(bn) => match Map::get(w.machines, bn) {
                             Option::Some(bm) => (bm.tps, bm.ro_tps, bm.sts, bm.terminals, bm.rls),
                             Option::None => (Map::empty(), Set::empty(), [], Set::empty(), []),
                         },

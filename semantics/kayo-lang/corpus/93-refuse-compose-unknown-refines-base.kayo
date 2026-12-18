@@ -1,8 +1,6 @@
 // 93: Refusal — `machine Child refines Missing` with undeclared base (`unknown-refines-base`).
 
-fn id(x: U64) -> U64 { x }
-
-machine BadRefines refines MissingBase via id {
+machine BadRefines refines MissingBase {
     tapes {
         n: U64,
     }
