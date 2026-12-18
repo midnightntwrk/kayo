@@ -1,0 +1,12 @@
+name = "kayo-plausible"
+defaultTargets = ["KayoPlausible", "kayo-plausible-check"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "KayoPlausible"
+
+[[lean_exe]]
+name = "kayo-plausible-check"
+root = "Main"

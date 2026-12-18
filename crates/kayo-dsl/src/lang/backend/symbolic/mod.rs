@@ -26,11 +26,6 @@ use serde_json::json;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-/// kore-lean evaluates closed terms call-by-value (deep recursion, indexed equations) only in
-/// definitions with more than 256 equation heads; smaller ones get a 32-pass rewriter. The strict
-/// profile prunes unreachable prelude equations and then pads to this many heads (with margin).
-const GROUND_EVALUATOR_HEADS: usize = 288;
-
 /// `SymbolicLayer` KORE backend (default profile).
 pub struct SymbolicBackend;
 
@@ -118,16 +113,7 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     let prelude_text = if profile == KoreProfile::StrictExpression {
         let mut roots = lw.u.mentioned();
         roots.extend(mu.mentioned());
-        roots.insert("VUnit".to_owned());
-        let keep = pu.reach(roots);
-        let mut heads = pu.equation_heads(Some(&keep));
-        heads.extend(lw.u.equation_heads(None));
-        for i in 0..GROUND_EVALUATOR_HEADS.saturating_sub(heads.len()) {
-            let name = format!("GroundPad'{i}");
-            lw.sym(&name, &[]);
-            lw.eq(&format!("{name}() => VUnit() @20"));
-        }
-        shaken = pu.render_reachable(&keep);
+        shaken = pu.render_reachable(&pu.reach(roots));
         &shaken
     } else {
         prelude_body

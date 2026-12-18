@@ -770,7 +770,7 @@ fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-/// Run `kore-lean <def> KAYO-SPEC <start> --verify --json` and map its answer.
+/// Run `kore-lean <def> KAYO-SPEC <start> --eval-mode=cbv --verify --json` and map its answer.
 #[expect(clippy::too_many_lines, reason = "one place maps every kore-lean exit code and JSON key")]
 fn run_kore_lean(
     bin: &Path,
@@ -789,6 +789,7 @@ fn run_kore_lean(
     cmd.arg(def_path)
         .arg("KAYO-SPEC")
         .arg(&start_path)
+        .arg("--eval-mode=cbv")
         .arg("--verify")
         .arg("--json")
         .arg(format!("--budget={KORE_LEAN_BUDGET}"))
