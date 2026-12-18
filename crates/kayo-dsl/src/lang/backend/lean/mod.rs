@@ -107,26 +107,13 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) {
         );
     }
     let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
-    let mut deps = BTreeMap::new();
-    for (&name, q) in &queries {
-        let mut calls = BTreeSet::new();
-        collect_expr_callees(&q.body, &mut calls);
-        deps.insert(
-            name,
-            calls
-                .iter()
-                .filter_map(|n| queries.get_key_value(n.as_str()).map(|(&key, _)| key))
-                .collect(),
-        );
-    }
-    for name in tarjan_scc(queries.keys().copied(), &deps)
-        .into_iter()
-        .flatten()
-    {
-        emit_lean_query(project.source(Ns::Query, name), core, types, queries[name]);
-    }
-    for law in &core.laws {
-        emit_lean_law(project.source(Ns::Law, &law.name), core, types, law);
+    let laws: BTreeMap<_, _> = core.laws.iter().map(|l| (l.name.as_str(), l)).collect();
+    for name in obligations::world2_order(core) {
+        if let Some(q) = queries.get(name) {
+            emit_lean_query(project.source(Ns::Query, name), core, types, q);
+        } else {
+            emit_lean_law(project.source(Ns::Law, name), core, types, laws[name]);
+        }
     }
 }
 

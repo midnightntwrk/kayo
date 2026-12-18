@@ -218,3 +218,88 @@ fn explicit_and_implicit_signed_narrowing_have_the_same_counterexample() {
         assert_eq!(report.laws[1].status, LawProofStatus::Refuted);
     }
 }
+
+#[test]
+fn intrinsic_names_are_reserved_before_proof_lowering() {
+    for source in [
+        "fn span_of(x: Int) -> Int { 1 } law bad: span_of(0) == 1; test t { bad() }",
+        "const span_of: Int = 1;",
+        "query span_of() -> Int { 1 }",
+        "law span_of: true;",
+        r#"enum E { A } grammar G : Str <-> E { "a" <-> E::A; } query G_lex() -> Int { 1 }"#,
+    ] {
+        assert_eq!(
+            elaborate_spec(source).expect_err(source).refusal_code(),
+            Some("duplicate-declaration")
+        );
+    }
+}
+
+#[test]
+fn wrong_conversion_source_never_reaches_z3() {
+    for source in [
+        "law bad: forall x: U256. U64::to_int(x) == U256::to_int(x);
+         test t { bad(18446744073709551616) }",
+        "machine M { tapes { x: U256 }
+           rule a { x: _ => 0 } where { requires U64::to_int(x) == 0; }
+           rule b { x: _ => 1 } where { requires U256::to_int(x) > 0; }
+         }",
+        "fn bad(x: U32) -> U256 { U256::from_u64(x) }",
+        "fn bad(x: U64) -> U32 { U8::to_u32(x) }",
+    ] {
+        assert_eq!(
+            elaborate_spec(source).expect_err(source).refusal_code(),
+            Some("type-mismatch")
+        );
+    }
+    for width in [
+        "U8", "U16", "U32", "U64", "U128", "U256", "I8", "I16", "I32", "I64", "I128",
+    ] {
+        let other = if width == "U256" { "U8" } else { "U256" };
+        assert!(
+            elaborate_spec(&format!(
+                "fn bad(x:{other}) -> Int {{ {width}::to_int(x) }}"
+            ))
+            .is_err()
+        );
+    }
+    if z3_available() {
+        let core = elaborate_spec(
+            "law low: U8::to_int(258) == 2; law signed: I64::to_int(18446744073709551615) == -1;",
+        )
+        .expect("literal conversions");
+        assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 2);
+    }
+}
+
+#[test]
+fn polymorphic_guard_uses_its_instantiated_domain() {
+    use kayo_dsl::lang::prove::OverlapZ3Status;
+    let core = elaborate_spec(
+        "
+        fn ident<T>(v: T) -> T { v }
+        machine M {
+            tapes { x: U256 }
+            rule a { x: _ => 0 } where {
+                requires ident(x) + 0 > 170141183460469231731687303715884105727;
+            }
+            rule b { x: _ => 1 } where { requires x > 0; }
+        }
+        test witness {
+            let x: U256 = 170141183460469231731687303715884105728;
+            (ident(x) + 0 > 170141183460469231731687303715884105727, x > 0)
+        }",
+    )
+    .expect("typed guard");
+    assert_eq!(
+        kayo_dsl::lang::core_eval::eval_program(&core),
+        EvalOutcome::Finished(Val::Tuple(
+            Box::new(Val::Bool(true)),
+            Box::new(Val::Bool(true))
+        ))
+    );
+    if z3_available() {
+        let report = prove_core_laws_with_z3(&core).expect("Z3");
+        assert_eq!(report.overlaps[0].status, OverlapZ3Status::Overlapping);
+    }
+}

@@ -55,7 +55,6 @@ fn width(ns: &str) -> Option<W> {
 
 #[expect(
     clippy::large_stack_frames,
-    clippy::too_many_lines,
     reason = "declarative primitive signatures"
 )]
 fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
@@ -70,19 +69,15 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
     let index = Int(W::U64);
     macro_rules! sig { (($($arg:expr),*) -> $out:expr) => {fun(vec![$($arg),*], $out)} }
     Some(match (ns, op) {
-        ("List", "empty") => sig!(() -> xs()),
         ("List", "len") => sig!((xs()) -> index),
-        ("List", "is_empty") => sig!((xs()) -> Bool),
-        ("List", "contains") => sig!((xs(), a()) -> Bool),
         ("List", "first" | "head" | "last") => sig!((xs()) -> opt(a())),
         ("List", "get") => sig!((xs(), n) -> opt(a())),
         ("List", "get_or") => sig!((xs(), n, a()) -> a()),
         ("List", "set") => sig!((xs(), n, a()) -> xs()),
         ("List", "concat") => sig!((xs(), xs()) -> xs()),
         ("List", "push") => sig!((xs(), a()) -> xs()),
-        ("List", "pop" | "tail" | "reverse") => sig!((xs()) -> xs()),
+        ("List", "reverse") => sig!((xs()) -> xs()),
         ("List", "take" | "drop") => sig!((xs(), n) -> xs()),
-        ("List", "slice") => sig!((xs(), n.clone(), n) -> xs()),
         ("List", "map") => sig!((xs(), sig!((a()) -> b())) -> list(b())),
         ("List", "filter") => sig!((xs(), sig!((a()) -> Bool)) -> xs()),
         ("List", "filter_map") => sig!((xs(), sig!((a()) -> opt(b()))) -> list(b())),
@@ -91,28 +86,19 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
         ("List", "all" | "any") => sig!((xs(), sig!((a()) -> Bool)) -> Bool),
         ("List", "find") => sig!((xs(), sig!((a()) -> Bool)) -> opt(a())),
         ("List", "sort_by") => sig!((xs(), sig!((a(), a()) -> Bool)) -> xs()),
-        ("Option", "is_some" | "is_none") => sig!((opt(a())) -> Bool),
-        ("Option", "unwrap") => sig!((opt(a())) -> a()),
-        ("Option", "get_or" | "unwrap_or") => sig!((opt(a()), a()) -> a()),
         ("Option", "map") => sig!((opt(a()), sig!((a()) -> b())) -> opt(b())),
         ("Option", "and_then") => sig!((opt(a()), sig!((a()) -> opt(b()))) -> opt(b())),
-        ("Result", "is_ok" | "is_err") => sig!((res(a(), c())) -> Bool),
-        ("Result", "unwrap") => sig!((res(a(), c())) -> a()),
-        ("Result", "get_or" | "unwrap_or") => sig!((res(a(), c()), a()) -> a()),
         ("Result", "map") => sig!((res(a(), c()), sig!((a()) -> b())) -> res(b(), c())),
         ("Result", "and_then") => {
             sig!((res(a(), c()), sig!((a()) -> res(b(), c()))) -> res(b(), c()))
         }
         ("Map", "empty") => sig!(() -> m()),
         ("Map", "insert") => sig!((m(), a(), b()) -> m()),
-        ("Map", "get" | "get_mut") => sig!((m(), a()) -> opt(b())),
+        ("Map", "get") => sig!((m(), a()) -> opt(b())),
         ("Map", "get_or") => sig!((m(), a(), b()) -> b()),
         ("Map", "remove") => sig!((m(), a()) -> m()),
         ("Map", "contains") => sig!((m(), a()) -> Bool),
         ("Map", "entries") => sig!((m()) -> list(pair(a(), b()))),
-        ("Map", "keys") => sig!((m()) -> xs()),
-        ("Map", "values") => sig!((m()) -> list(b())),
-        ("Map", "len") => sig!((m()) -> index),
         ("Map", "retain") => sig!((m(), sig!((a(), b()) -> Bool)) -> m()),
         ("Map", "map_step") => {
             sig!((m(), sig!((a(), b()) -> update(b(), c()))) -> pair(m(), list(pair(a(), c()))))
@@ -124,55 +110,49 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
             sig!((list(pair(a(), b())), c(), sig!((c(), b()) -> c())) -> map(a(), c()))
         }
         ("Set", "empty") => sig!(() -> set(a())),
-        ("Set", "len") => sig!((set(a())) -> index),
-        ("Set", "insert" | "remove") => sig!((set(a()), a()) -> set(a())),
+        ("Set", "insert") => sig!((set(a()), a()) -> set(a())),
         ("Set", "contains") => sig!((set(a()), a()) -> Bool),
-        ("Set", "union" | "difference" | "intersection") => sig!((set(a()), set(a())) -> set(a())),
-        ("Set", "to_list") => sig!((set(a())) -> xs()),
         ("Pool", "empty") => sig!(() -> p()),
         ("Pool", "len") => sig!((p()) -> index),
         ("Pool", "entries") => sig!((p()) -> list(pair(index, a()))),
         ("Pool", "spawn") => sig!((p(), a()) -> p()),
-        ("Pool", "remove") => sig!((p(), index) -> p()),
-        ("Pool", "get" | "get_mut") => sig!((p(), index) -> opt(a())),
-        ("Pool", "map_step" | "step_all") => {
+        ("Pool", "map_step") => {
             sig!((p(), sig!((index.clone(), a()) -> update(a(), b()))) -> pair(p(), list(pair(index, b()))))
         }
         ("Bytes", "empty") => sig!(() -> Bytes),
         ("Bytes", "from_u8" | "zeros") => sig!((n) -> Bytes),
         ("Bytes", "from_list") => sig!((list(Int(W::U8))) -> Bytes),
-        ("Bytes", "push") => sig!((Bytes, Int(W::U8)) -> Bytes),
         ("Bytes", "to_u256_be") => sig!((Bytes) -> Int(W::U256)),
         ("Bytes", "from_u256_be") => sig!((Int(W::U256)) -> Bytes),
         ("Str", "unescape_lit") => sig!((Str) -> Str),
-        ("Str", "from_bytes") => sig!((Bytes) -> Str),
         ("Str", "strip_prefix" | "strip_suffix") => sig!((Str, Str) -> opt(Str)),
         ("Str" | "Bytes", op) => {
             let s = if ns == "Bytes" { Bytes } else { Str };
-            match op {
-                "concat" => sig!((s.clone(), s.clone()) -> s),
-                "contains" | "starts_with" | "ends_with" => sig!((s.clone(), s) -> Bool),
-                "slice" => sig!((s.clone(), n.clone(), n) -> s),
-                "len" => sig!((s) -> index),
-                "get" | "byte_at" => sig!((s, n) -> opt(Int(W::U8))),
-                "get_or" => sig!((s, n, Int(W::U8)) -> Int(W::U8)),
+            match (ns, op) {
+                (_, "concat") => sig!((s.clone(), s.clone()) -> s),
+                ("Str", "starts_with" | "ends_with") => sig!((s.clone(), s) -> Bool),
+                (_, "slice") => sig!((s.clone(), n.clone(), n) -> s),
+                (_, "len") => sig!((s) -> index),
+                ("Bytes", "get") | ("Str", "byte_at") => sig!((s, n) -> opt(Int(W::U8))),
+                ("Bytes", "get_or") => sig!((s, n, Int(W::U8)) -> Int(W::U8)),
                 _ => return None,
             }
         }
+        ("U256", "to_hex") => sig!((Int(W::U256)) -> Str),
+        ("U256", "from_hex") => sig!((Str) -> opt(Int(W::U256))),
+        (_, "to_str") => sig!((Int(width(ns)?)) -> Str),
         _ => {
-            let w = Int(width(ns)?);
+            if let Some((src, dst)) = W::conversion(ns, op) {
+                return Some(sig!((Int(W::from_type(&src))) -> Int(W::from_type(&dst))));
+            }
+            let w = Int(W::from_namespace(ns)?);
             match op {
-                "to_str" | "to_hex" => sig!((w) -> Str),
-                "from_hex" => sig!((Str) -> opt(w)),
                 "checked_add" | "checked_sub" | "checked_mul" => {
                     sig!((w.clone(), w.clone()) -> opt(w))
                 }
                 "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
                 | "saturating_sub" | "saturating_mul" => sig!((w.clone(), w.clone()) -> w),
-                "from_u64" | "from_int" => sig!((n) -> w),
-                _ => {
-                    sig!((w) -> Int(width(&op.strip_prefix("to_")?.to_ascii_uppercase()).or_else(||(op=="to_int").then_some(W::Int))?))
-                }
+                _ => return None,
             }
         }
     })
@@ -596,7 +576,19 @@ impl<'a> TypeChecker<'a, '_> {
                     self.bind(&arm.rhs, self.ty(&m.dst_ty), &mut Scope::new())?;
                 }
             }
-            TopItem::Grammar(g) => self.grammar(&g.items, &empty)?,
+            TopItem::Grammar(g) => {
+                let mut tokens = self.d.scanner_tokens(&g.source);
+                if let Some(first) = tokens.next()
+                    && tokens.any(|t| t != first)
+                {
+                    return Err(LangError::refusal(
+                        "invalid-scanner-machine",
+                        g.span,
+                        "scanner token types disagree",
+                    ));
+                }
+                self.grammar(&g.items, &empty)?;
+            }
             TopItem::Import { .. }
             | TopItem::TapesGroup { .. }
             | TopItem::TokensGroup { .. }
@@ -881,7 +873,7 @@ impl<'a> TypeChecker<'a, '_> {
         let t = self.u.resolve(t);
         let code = "invalid-ctor-pattern";
         self.table.patterns.insert(id(p), t.clone());
-        if matches!(t, Ty::Var(i) if !self.u.numbers.contains(&i))
+        if (t == Ty::Discarded || matches!(t, Ty::Var(i) if !self.u.numbers.contains(&i)))
             && !matches!(p, Pat::Wild(_) | Pat::Var(..) | Pat::At(..) | Pat::Or(..))
         {
             self.uncertain = true;
@@ -1166,7 +1158,7 @@ impl<'a> TypeChecker<'a, '_> {
             for arg in args {
                 self.expr(arg, scope, None)?;
             }
-            return Ok(self.u.fresh());
+            return Ok(Ty::Discarded);
         };
         if ps.len() != args.len() {
             return Err(LangError::refusal(
@@ -1176,7 +1168,7 @@ impl<'a> TypeChecker<'a, '_> {
             ));
         }
         if let Some(t) = expected
-            && !matches!((&*r, &t), (Ty::Int(_), Ty::Int(_)))
+            && !matches!((&*r, &t), (Ty::Int(_) | Ty::Var(_), Ty::Int(_)))
         {
             self.u.unify(*r.clone(), t, sp, "type-mismatch")?;
         }
@@ -1187,6 +1179,17 @@ impl<'a> TypeChecker<'a, '_> {
     }
     fn qualified(&mut self, n: &str, op: &str, len: usize, sp: Span) -> Checked<Option<Ty>> {
         if let Some(t) = signature(n, op, len) {
+            // Unsupported callbacks retain their signatures solely for higher-priority
+            // linearity and pattern diagnostics during check_recovering.
+            if matches!(
+                (n, op),
+                ("List", "flat_map" | "all" | "any" | "find" | "sort_by")
+                    | ("Option" | "Result", "map" | "and_then")
+            ) {
+                self.unresolved.get_or_insert_with(|| {
+                    mismatch(sp, format!("unsupported operation {n}::{op}"))
+                });
+            }
             return Ok(Some(self.u.instantiate(t)));
         }
         if let Some(t) = self.effect(n, op) {
@@ -1232,7 +1235,7 @@ impl<'a> TypeChecker<'a, '_> {
         if let Some((input, output)) = self.d.generated.get(n) {
             return Some(fun(vec![self.ty(input)], self.ty(output)));
         }
-        if n == "span_of" {
+        if n == resolve::SPAN_OF {
             return Some(fun(vec![self.u.fresh()], Ty::Struct("Span".into(), vec![])));
         }
         if let Some(law) = self.d.laws.get(n) {
@@ -1452,7 +1455,48 @@ impl<'a> TypeChecker<'a, '_> {
             }
             Expr::QualCall { ns, op, args, .. } => {
                 let es = args.as_deref().unwrap_or_default();
-                let sig = self.qualified(ns, op, es.len(), sp)?;
+                if args.is_none() && signature(ns, op, 0).is_some() {
+                    return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
+                }
+                let mut sig = self.qualified(ns, op, es.len(), sp)?;
+                // Numeric key equality is by value. An inferred map must be
+                // able to hold an Int key even if its first key was smaller.
+                if ns == "Map"
+                    && op == "insert"
+                    && let [_, key, _] = es
+                    && let Some(Ty::Fn(ps, _)) = &mut sig
+                {
+                    let input = self.u.fresh();
+                    ps[1] = input.clone();
+                    let result = self.apply(sig, es, scope, expected, sp)?;
+                    let Ty::Map(k, v) = result else {
+                        return Err(mismatch(sp, "expected map"));
+                    };
+                    let actual = self.u.resolve(input);
+                    let widen = matches!(*k, Ty::Int(w) if !matches!(w, W::Int | W::U256)
+                        && (actual == Ty::Int(W::Int)
+                            || matches!(key, Expr::Int(n, _) if super::core_eval::mask_width(w, *n) != *n)));
+                    self.u.unify(*k.clone(), actual, sp, "type-mismatch")?;
+                    return Ok(if widen {
+                        map(Ty::Int(W::Int), *v)
+                    } else {
+                        Ty::Map(k, v)
+                    });
+                }
+                if let Some((src, dst)) = W::conversion(ns, op)
+                    && let [arg] = es
+                {
+                    let actual = self.expr(arg, scope, None)?;
+                    let source = self.ty(&src);
+                    if matches!(actual,Ty::Int(w) if w != W::Int) && actual != source {
+                        return Err(mismatch(
+                            sp,
+                            format!("{ns}::{op} expects {source:?}, found {actual:?}"),
+                        ));
+                    }
+                    self.u.unify(actual, source, sp, "type-mismatch")?;
+                    return Ok(self.ty(&dst));
+                }
                 self.apply(sig, es, scope, expected, sp)?
             }
             Expr::Call { callee, args, .. } => {
@@ -1683,26 +1727,54 @@ impl<'a> TypeChecker<'a, '_> {
                 let t = self.expr(base, scope, None)?;
                 let base = self.u.default_trace(t);
                 let params = if let Ty::Machine(m) | Ty::Trace(m) = &base {
-                    self.d.rules.get(&(m.as_str(), method)).map(|rule| {
-                        rule.input
-                            .iter()
-                            .chain(&rule.extra_inputs)
-                            .map(|(_, t)| self.ty(t))
-                            .collect::<Vec<_>>()
-                    })
+                    self.d
+                        .rules
+                        .get(&(m.as_str(), method))
+                        .filter(|rule| {
+                            matches!(base, Ty::Machine(_))
+                                || rule.has_input_parens
+                                || rule.input.is_some()
+                        })
+                        .map(|rule| {
+                            rule.input
+                                .iter()
+                                .chain(&rule.extra_inputs)
+                                .map(|(_, t)| self.ty(t))
+                                .collect::<Vec<_>>()
+                        })
                 } else {
                     None
                 };
-                if let Some(ts) = &params {
-                    arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                let builtin = match &base {
+                    Ty::Machine(_) => method == "run",
+                    Ty::Trace(_) => method == "resume",
+                    _ => false,
+                };
+                if params.is_none() && !builtin {
+                    let code = if matches!(base, Ty::Machine(_)) {
+                        "unknown-submachine-rule"
+                    } else {
+                        "type-mismatch"
+                    };
+                    return Err(LangError::refusal(
+                        code,
+                        sp,
+                        format!("unknown method {method} on {base:?}"),
+                    ));
                 }
-                for (i, a) in args.iter().enumerate() {
-                    self.expr(a, scope, params.as_ref().and_then(|ts| ts.get(i)).cloned())?;
+                let ts = params.unwrap_or_default();
+                arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                for (a, t) in args.iter().zip(ts) {
+                    self.expr(a, scope, Some(t))?;
                 }
                 match base {
-                    Ty::Machine(n) => self.declared(self.d.methods.get(&(n.as_str(), method))),
+                    Ty::Machine(n) => self.ty(self
+                        .d
+                        .methods
+                        .get(&(n.as_str(), method))
+                        .ok_or_else(|| mismatch(sp, format!("unknown method {method}")))?),
                     Ty::Trace(n) => Ty::Trace(n),
-                    _ => self.u.fresh(),
+                    _ => return Err(mismatch(sp, format!("invalid receiver for {method}"))),
                 }
             }
             Expr::HandleEffect { expr, handlers, .. } => {

@@ -34,6 +34,34 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
+    pub(crate) fn conversion(ns: &str, op: &str) -> Option<(TypeExpr, TypeExpr)> {
+        use TypeExpr as T;
+        Some(match (ns, op) {
+            ("U8", "to_u32") => (T::U8, T::U32),
+            ("U64", "to_u32") => (T::U64, T::U32),
+            ("U8", "to_u64") => (T::U8, T::U64),
+            ("U16", "to_u64") => (T::U16, T::U64),
+            ("U32", "to_u64") => (T::U32, T::U64),
+            ("I64", "to_u64") => (T::I64, T::U64),
+            ("Int", "to_u64") => (T::Int, T::U64),
+            ("U256", "to_u64") => (T::U256, T::U64),
+            ("U32", "to_u8") => (T::U32, T::U8),
+            ("U64", "to_u8") => (T::U64, T::U8),
+            ("U256", "to_u8") => (T::U256, T::U8),
+            ("U64", "to_i64") => (T::U64, T::I64),
+            ("U8", "to_int") => (T::U8, T::Int),
+            ("U16", "to_int") => (T::U16, T::Int),
+            ("U32", "to_int") => (T::U32, T::Int),
+            ("U64", "to_int") => (T::U64, T::Int),
+            ("I64", "to_int") => (T::I64, T::Int),
+            ("U256", "to_int") => (T::U256, T::Int),
+            ("U8", "to_u256") => (T::U8, T::U256),
+            ("U64", "to_u256") | ("U256", "from_u64") => (T::U64, T::U256),
+            ("Int", "to_u256") | ("U256", "from_int") => (T::Int, T::U256),
+            _ => return None,
+        })
+    }
+
     pub(crate) const fn binary(self, rhs: Self) -> Self {
         if matches!(self, Self::Int) { rhs } else { self }
     }

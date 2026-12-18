@@ -167,3 +167,35 @@ fn pending_query_laws_compile_and_are_falsified() {
         assert_eq!(row["status"], "falsified", "{row}");
     }
 }
+
+#[test]
+fn query_calling_law_compiles_and_is_falsified() {
+    if !z3_available() || !lean_toolchain_available() {
+        return;
+    }
+    let core = elaborate_spec("query q() -> Bool { base() } law base: false; law bad: q();")
+        .expect("law dependency");
+    let report = prove_core_laws_with_z3(&core).expect("Z3");
+    assert_eq!(report.unknown, 1);
+    let dir = tempfile::tempdir().expect("package");
+    obligations::write(&core, &report, dir.path()).expect("emit obligations");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("lean-toolchain"))
+            .expect("pin")
+            .trim(),
+        "leanprover/lean4:v4.37.0"
+    );
+    let output = Command::new("lake")
+        .current_dir(dir.path())
+        .args(["exe", "check-obligations", "--json"])
+        .output()
+        .expect("run checks");
+    assert_eq!(output.status.code(), Some(1));
+    let rows = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1, "{output:?}");
+    assert_eq!(rows[0]["name"], "bad");
+    assert_eq!(rows[0]["status"], "falsified");
+}

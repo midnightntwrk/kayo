@@ -20,7 +20,7 @@ use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct PrePass {
-    query_names: BTreeSet<String>,
+    world2_names: BTreeSet<String>,
     decl_hooks: BTreeSet<String>,
     machine_names: BTreeSet<String>,
     mapping_names: BTreeSet<String>,
@@ -31,7 +31,7 @@ struct PrePass {
 
 fn collect_prepass(program: &Program) -> PrePass {
     let mut pre = PrePass {
-        query_names: BTreeSet::new(),
+        world2_names: BTreeSet::new(),
         decl_hooks: BTreeSet::new(),
         machine_names: BTreeSet::new(),
         mapping_names: BTreeSet::new(),
@@ -41,8 +41,11 @@ fn collect_prepass(program: &Program) -> PrePass {
     };
     for item in &program.items {
         match item {
+            TopItem::Law(l) => {
+                pre.world2_names.insert(l.name.clone());
+            }
             TopItem::Query(q) => {
-                pre.query_names.insert(q.name.clone());
+                pre.world2_names.insert(q.name.clone());
             }
             TopItem::Effect(h) => {
                 pre.decl_hooks.insert(h.name.clone());
@@ -136,7 +139,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 value,
                 span,
             } => {
-                check_world1_expr(value, &pre.query_names, &pre.decl_hooks, None, *span)?;
+                check_world1_expr(value, &pre.world2_names, &pre.decl_hooks, None, *span)?;
                 check_fn_linearity(&[], value, struct_linearity, decls)?;
                 consts.push(CoreConst {
                     name: name.clone(),
@@ -145,9 +148,9 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 });
             }
             TopItem::Fn(f) => {
-                check_world1_expr(&f.body, &pre.query_names, &pre.decl_hooks, None, f.span)?;
+                check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
                 if let Some(req) = &f.requires {
-                    check_world1_expr(req, &pre.query_names, &pre.decl_hooks, None, f.span)?;
+                    check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
                 }
                 super::compose::check_body_linearity(
                     &f.params,
@@ -1355,7 +1358,13 @@ fn check_rule_expr(
     sp: Span,
     pre: &PrePass,
 ) -> Result<(), LangError> {
-    check_world1_expr(e, &pre.query_names, &pre.decl_hooks, Some(allowed_hooks), sp)?;
+    check_world1_expr(
+        e,
+        &pre.world2_names,
+        &pre.decl_hooks,
+        Some(allowed_hooks),
+        sp,
+    )?;
     check_no_result_try_in_rule(e, &pre.fn_ret_types)
 }
 
@@ -1404,12 +1413,13 @@ fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result
 #[expect(clippy::too_many_lines, reason = "enforces World-1 isolation across all Expr variants")]
 fn check_world1_expr(
     expr: &Expr,
-    query_names: &BTreeSet<String>,
+    world2_names: &BTreeSet<String>,
     decl_hooks: &BTreeSet<String>,
     allowed_hooks: Option<&BTreeSet<String>>,
     _fallback_span: Span,
 ) -> Result<(), LangError> {
-    let check = |e: &Expr, sp: Span| check_world1_expr(e, query_names, decl_hooks, allowed_hooks, sp);
+    let check =
+        |e: &Expr, sp: Span| check_world1_expr(e, world2_names, decl_hooks, allowed_hooks, sp);
     match expr {
         Expr::MachineRun { span, .. } => Err(LangError::refusal(
             "machine-run-in-world1",
@@ -1427,11 +1437,11 @@ fn check_world1_expr(
             fields.iter().try_for_each(|(_, v)| check(v, *span))
         }
         Expr::Call { callee, args, span } => {
-            if query_names.contains(callee) {
+            if world2_names.contains(callee) {
                 return Err(LangError::refusal(
                     "query-in-where",
                     *span,
-                    format!("World-2 query `{callee}` cannot be called in World 1"),
+                    format!("World-2 callable `{callee}` cannot be called in World 1"),
                 ));
             }
             args.iter().try_for_each(|a| check(a, *span))

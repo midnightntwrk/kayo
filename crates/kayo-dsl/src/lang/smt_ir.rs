@@ -274,26 +274,49 @@ impl<'a> Lower<'a> {
             .iter()
             .map(|arg| self.lower_to_smt_ir(arg, env, depth + 1))
             .collect::<Option<Vec<_>>>()?;
-        self.application(name, inputs, scalar(ret).unwrap_or(Some(W::Int)))
+        let width = scalar(ret).ok()?;
+        self.application(name, inputs, width)
     }
 
     fn inline(
         &mut self,
         f: &super::ast::FnDecl,
+        result: &Ty,
         args: &[Expr],
         env: &Scope,
         depth: usize,
     ) -> Option<E> {
-        if f.decreases.is_some()
-            || f.requires.is_some()
-            || f.params.iter().any(|p| scalar(&p.ty).is_err())
+        if f.decreases.is_some() || f.requires.is_some() {
+            return None;
+        }
+        let instantiated = result.surface();
+        let generic =
+            matches!(&f.ret_ty,TypeExpr::Named(n,ts) if ts.is_empty() && f.type_params.contains(n));
+        let ret = if generic {
+            self.observations.as_ref()?;
+            scalar(&instantiated).ok()?;
+            &instantiated
+        } else {
+            &f.ret_ty
+        };
+        if f.params
+            .iter()
+            .any(|p| scalar(&p.ty).is_err() && !(generic && p.ty == f.ret_ty))
         {
             return None;
         }
         let mut scope = Scope::new();
         let mut bindings = Vec::new();
         for (p, arg) in f.params.iter().zip(args) {
-            let val = self.lower_to_smt_ir(arg, env, depth)?.coerce(&p.ty)?;
+            let raw = self.lower_to_smt_ir(arg, env, depth)?;
+            let val = if generic && p.ty == f.ret_ty {
+                if raw.width() != scalar(ret).ok()? {
+                    return None;
+                }
+                raw
+            } else {
+                raw.coerce(&p.ty)?
+            };
             let id = self.fresh();
             scope.insert(
                 p.name.clone(),
@@ -301,9 +324,11 @@ impl<'a> Lower<'a> {
             );
             bindings.push((id, val));
         }
-        let mut body = self
-            .lower_to_smt_ir(&f.body, &scope, depth)?
-            .coerce(&f.ret_ty)?;
+        let raw = self.lower_to_smt_ir(&f.body, &scope, depth)?;
+        if generic && raw.width() != scalar(ret).ok()? {
+            return None;
+        }
+        let mut body = raw.coerce(ret)?;
         for (id, val) in bindings.into_iter().rev() {
             body = val.bind(id, body);
         }
@@ -446,6 +471,11 @@ impl<'a> Lower<'a> {
                 val.bind(id, self.lower_to_smt_ir(body, &scope, depth)?)
             }
             Expr::Call { callee, args, .. } => {
+                if callee == super::resolve::SPAN_OF
+                    || self.typed.decls.generated.contains_key(callee)
+                {
+                    return None;
+                }
                 let decl = self.typed.names.lookup(Ns::Value, callee)?;
                 let TopItem::Fn(f) = self.typed.program.items.get(decl.id)? else {
                     return None;
@@ -453,11 +483,38 @@ impl<'a> Lower<'a> {
                 if f.params.len() != args.len() || f.is_partial {
                     return None;
                 }
-                if let Some(body) = self.inline(f, args, env, depth) {
+                if let Some(body) = self.inline(f, ty, args, env, depth) {
                     return Some(body);
                 }
                 if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
                     return None;
+                }
+                if !f.type_params.is_empty() {
+                    let TypeExpr::Named(param, ts) = &f.ret_ty else {
+                        return None;
+                    };
+                    if !ts.is_empty() || !f.type_params.contains(param) {
+                        return None;
+                    }
+                    let width = scalar(&ty.surface()).ok()?;
+                    let mut inputs = vec![];
+                    let mut instantiated = false;
+                    for (p, arg) in f.params.iter().zip(args) {
+                        let input = self.lower_to_smt_ir(arg, env, depth)?;
+                        if p.ty == f.ret_ty {
+                            if input.width() != width {
+                                return None;
+                            }
+                            instantiated = true;
+                        } else {
+                            scalar(&p.ty).ok()?;
+                        }
+                        inputs.push(input);
+                    }
+                    if !instantiated {
+                        return None;
+                    }
+                    return self.application(format!("fn:{callee}"), inputs, width);
                 }
                 return self.observe(format!("fn:{callee}"), args, &f.ret_ty, env, depth);
             }
@@ -481,11 +538,13 @@ impl<'a> Lower<'a> {
                         depth,
                     );
                 }
-                if op == "to_int"
-                    && matches!(ns.as_str(), "U8" | "U16" | "U32" | "U64" | "I64" | "U256")
+                if let Some((src, dst)) = W::conversion(ns, op)
                     && let [a] = args
                 {
-                    return self.lower_to_smt_ir(a, env, depth)?.coerce(&TypeExpr::Int);
+                    return self
+                        .lower_to_smt_ir(a, env, depth)?
+                        .coerce(&src)?
+                        .coerce(&dst);
                 }
                 let w = W::from_namespace(ns)?;
                 let [a, b] = args else { return None };

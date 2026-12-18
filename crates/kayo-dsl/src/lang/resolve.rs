@@ -10,6 +10,8 @@ use super::ast::{
 use super::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const SPAN_OF: &str = "span_of";
+
 /// Merge a module once, retaining ownership even for private helpers.
 pub(super) fn merge(
     source: Vec<TopItem>,
@@ -131,10 +133,6 @@ fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
 }
 
 impl<'a> Declarations<'a> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "index declarations before resolving bodies"
-    )]
     pub(crate) fn new(program: &'a Program) -> Self {
         let mut this = Self::default();
         for item in &program.items {
@@ -171,52 +169,6 @@ impl<'a> Declarations<'a> {
                         format!("{}_encode", m.name),
                         (m.dst_ty.clone(), m.src_ty.clone()),
                     );
-                }
-                TopItem::Grammar(g) => {
-                    use TypeExpr as T;
-                    let ast = T::Named(g.ast_ty.clone(), vec![]);
-                    let cst = T::Named("Cst".into(), vec![ast.clone()]);
-                    let token = program
-                        .items
-                        .iter()
-                        .find_map(|item| {
-                            if let TopItem::Machine(m) = item
-                                && m.name == g.source
-                            {
-                                m.emits.clone()
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(T::Str);
-                    let tokens = T::List(Box::new(token));
-                    let parsed = T::Option(Box::new(ast.clone()));
-                    let bytes = g.source == "Bytes";
-                    let mut register = |suffix: &str, input, output| {
-                        this.generated
-                            .insert(format!("{}_{suffix}", g.name), (input, output));
-                    };
-                    register("lex", T::Str, tokens.clone());
-                    register(
-                        "highlight",
-                        tokens.clone(),
-                        T::List(Box::new(T::pair(Box::new(T::Str), Box::new(T::Str)))),
-                    );
-                    register(
-                        "parse",
-                        if bytes { T::Bytes } else { tokens },
-                        parsed.clone(),
-                    );
-                    register("parse_str", T::Str, parsed.clone());
-                    register("parse_bytes", T::Bytes, parsed);
-                    register("parse_cst", T::Str, T::Option(Box::new(cst.clone())));
-                    register(
-                        "unparse",
-                        ast.clone(),
-                        if bytes { T::Bytes } else { T::Str },
-                    );
-                    register("unparse_bytes", ast, T::Bytes);
-                    register("unparse_cst", cst, T::Str);
                 }
                 TopItem::Machine(m) => {
                     this.inherit(&m.name, m.refines.as_ref());
@@ -260,10 +212,71 @@ impl<'a> Declarations<'a> {
                 TopItem::Law(l) => {
                     this.laws.insert(&l.name, &l.body);
                 }
-                TopItem::TokensGroup { .. } | TopItem::Import { .. } => {}
+                TopItem::Grammar(_) | TopItem::TokensGroup { .. } | TopItem::Import { .. } => {}
+            }
+        }
+        for item in &program.items {
+            if let TopItem::Grammar(g) = item {
+                this.register_grammar(g);
             }
         }
         this
+    }
+
+    pub(crate) fn scanner_tokens(&self, machine: &str) -> impl Iterator<Item = &TypeExpr> {
+        let output = self
+            .rules
+            .get(&(machine, "take"))
+            .filter(|rule| rule.has_input_parens && rule.input.is_none())
+            .and_then(|r| r.ret_ty.as_ref());
+        let ready = match self.variant(machine, "Ready") {
+            Some(VariantKind::Tuple(ts)) if ts.len() == 1 => ts.first(),
+            _ => None,
+        };
+        let accumulated = match self.tapes.get(&(machine, "tokens")) {
+            Some(TypeExpr::List(t)) => Some(t.as_ref()),
+            _ => None,
+        };
+        output.into_iter().chain(ready).chain(accumulated)
+    }
+
+    fn register_grammar(&mut self, g: &super::ast::GrammarDeclBlock) {
+        use TypeExpr as T;
+        let ast = T::Named(g.ast_ty.clone(), vec![]);
+        let cst = T::Named("Cst".into(), vec![ast.clone()]);
+        let token = self
+            .scanner_tokens(&g.source)
+            .next()
+            .cloned()
+            .unwrap_or(T::Str);
+        let tokens = T::List(Box::new(token));
+        let parsed = T::Option(Box::new(ast.clone()));
+        let bytes = g.source == "Bytes";
+        let mut register = |suffix: &str, input, output| {
+            self.generated
+                .insert(format!("{}_{suffix}", g.name), (input, output));
+        };
+        register("lex", T::Str, tokens.clone());
+        register(
+            "highlight",
+            tokens.clone(),
+            T::List(Box::new(T::pair(Box::new(T::Str), Box::new(T::Str)))),
+        );
+        register(
+            "parse",
+            if bytes { T::Bytes } else { tokens },
+            parsed.clone(),
+        );
+        register("parse_str", T::Str, parsed.clone());
+        register("parse_bytes", T::Bytes, parsed);
+        register("parse_cst", T::Str, T::Option(Box::new(cst.clone())));
+        register(
+            "unparse",
+            ast.clone(),
+            if bytes { T::Bytes } else { T::Str },
+        );
+        register("unparse_bytes", ast, T::Bytes);
+        register("unparse_cst", cst, T::Str);
     }
 
     fn inherit(&mut self, name: &'a str, refines: Option<&(String, String)>) {
@@ -376,6 +389,7 @@ pub(crate) fn resolve<'a>(
     decls: &Declarations<'a>,
 ) -> Result<NameTable<'a>, LangError> {
     let mut table = NameTable::default();
+    let mut callables = BTreeSet::new();
     let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
     for (id, item) in program.items.iter().enumerate() {
         let Some(key) = decl_key(item) else { continue };
@@ -418,7 +432,12 @@ pub(crate) fn resolve<'a>(
                 table.private.insert(id);
             }
             table.by_module.insert((module, k.0, k.1.clone()), id);
-            if table.items.insert(k.clone(), entry).is_some() {
+            if k.1 == SPAN_OF
+                || (k.0 == Ns::Constant && decls.generated.contains_key(&k.1))
+                || (matches!(k.0, Ns::Value | Ns::Query | Ns::Law)
+                    && !callables.insert(k.1.clone()))
+                || table.items.insert(k.clone(), entry).is_some()
+            {
                 let span = match item {
                     TopItem::Import { span, .. }
                     | TopItem::Const { span, .. }

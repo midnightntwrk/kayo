@@ -731,7 +731,7 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
             _ => EvalFlow::Refused("unparse-failed".to_owned()),
         };
     }
-    if callee == "span_of" {
+    if callee == crate::lang::resolve::SPAN_OF {
         return match vals.as_slice() {
             [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
                 Some(sp) => EvalFlow::Ok(sp.clone()),

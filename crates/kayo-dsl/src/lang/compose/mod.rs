@@ -7,6 +7,7 @@ mod linearity;
 mod rewrite;
 mod soac;
 mod synth;
+pub(crate) use synth::state_pat_to_pat;
 mod typestate;
 
 pub(crate) use linearity::{

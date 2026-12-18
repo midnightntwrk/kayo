@@ -470,7 +470,7 @@ inductive KCondExpr where
   | Wrap : KExpr → KCondExpr
 inductive KExpr where
   | Unit : KExpr
-  | IntLit : Int → KExpr
+  | IntLit : KayoU256 → KExpr
   | HexLit : String → KExpr
   | BoolTrue : KExpr
   | BoolFalse : KExpr

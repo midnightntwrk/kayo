@@ -148,6 +148,11 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                     });
                     new CheckEnv { ..env, variants: variants, declared_machines: Set::insert(env.declared_machines, n) }
                 },
+                KTopItem::Law(KLawDecl::Law(n, _)) => new CheckEnv {
+                    ..env,
+                    queries: Set::insert(env.queries, n),
+                    fns_ret: Map::insert(env.fns_ret, n, KType::Bool),
+                },
                 KTopItem::Query(n, _, ret, _) => new CheckEnv {
                     ..env,
                     queries: Set::insert(env.queries, n),
@@ -2070,7 +2075,8 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
         },
         KExpr::Unit => Option::Some(KType::Unit),
         KExpr::BoolTrue | KExpr::BoolFalse | KExpr::IsPat(_, _) => Option::Some(KType::Bool),
-        KExpr::IntLit(_) | KExpr::HexLit(_) => Option::Some(KType::Int),
+        KExpr::IntLit(n) => Option::Some(if n <= U256::from_int(170141183460469231731687303715884105727) { KType::Int } else { KType::U256 }),
+        KExpr::HexLit(_) => Option::Some(KType::Int),
         KExpr::StrLit(_) => Option::Some(KType::Str),
         KExpr::Neg(x) => infer_simple_expr_type(x, env, var_tys, cur_tapes),
         KExpr::Tuple(x, xs) => {
@@ -4180,7 +4186,21 @@ fn private_siblings(name: Str, mods: List<(Str, KProgram)>, acc: Map<Str, Bool>)
     }
 }
 
+fn check_callable_names(items: List<KTopItem>) -> Result<Unit, Str> {
+    let names = items |> List::fold([], |acc, item| private_keys(item) |> List::fold(acc, |ns, key| {
+        match (Str::strip_prefix(key, "fn:"), Str::strip_prefix(key, "query:"), Str::strip_prefix(key, "law:")) {
+            (Option::Some(n), _, _) | (_, Option::Some(n), _) | (_, _, Option::Some(n)) => List::push(ns, n),
+            _ => ns,
+        }
+    }));
+    if has_dup_str(names, Set::insert(Set::empty(), "span_of")) || list_contains_str(items |> List::filter_map(|it| top_item_name(it)), "span_of") {
+        Result::Err("duplicate-declaration")
+    } else { Result::Ok(()) }
+}
+
 pub fn check_module_imports(mods: List<(Str, KProgram)>) -> Result<Unit, Str> {
+    let items = mods |> List::fold([], |acc, m| List::concat(acc, strip_pub(program_items(m.1))));
+    let _ = check_callable_names(items)?;
     check_module_imports_from(mods, mods)
 }
 
@@ -4200,6 +4220,7 @@ fn check_module_imports_from(todo: List<(Str, KProgram)>, mods: List<(Str, KProg
 }
 
 pub fn check_program(prog: KProgram) -> Result<KProgram, Str> {
+    let _ = check_callable_names(strip_pub(program_items(prog)))?;
     check_in_scope(prog, empty_check_env())
 }
 

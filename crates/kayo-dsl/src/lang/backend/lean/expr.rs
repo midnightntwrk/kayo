@@ -171,7 +171,8 @@ impl<'a> LeanEmitCtx<'a> {
                 ..
             } => self.emit_ctor_struct(enum_name, variant, fields),
             Expr::QualCall { ns, op, args, .. } => {
-                self.emit_qual_call(ns, op, args.as_deref(), expected)
+                let promoted = self.types.promoted_map(expr, &self.locals);
+                self.emit_qual_call(ns, op, args.as_deref(), promoted.as_ref().or(expected))
             }
             Expr::Call { callee, args, .. } => self.emit_call(callee, args),
             Expr::Forall {
@@ -286,6 +287,12 @@ impl<'a> LeanEmitCtx<'a> {
                     return format!("(do let {v} ← {e}; pure (-({v} : Int)))");
                 }
                 self.needs_res = true;
+                if ty == Some(TypeExpr::U256) {
+                    return format!(
+                        r#"(do let _ ← {e}; (KayoLift.kRefuse "neg-non-int" : {} KayoU256))"#,
+                        self.monad_type()
+                    );
+                }
                 let func = if matches!(ty, Some(TypeExpr::I64)) {
                     "kayoI64Neg"
                 } else {
@@ -977,7 +984,7 @@ impl<'a> LeanEmitCtx<'a> {
                 ("U256", "from_hex") => TypeExpr::Str,
                 _ => wty.clone(),
             };
-            let e0 = self.emit_expr(&as_[0], Some(&arg_ty));
+            let e0 = self.emit_numeric_arg(&as_[0], Some(&arg_ty));
             let conv = match (ns, op) {
                 ("U8" | "U64", "to_u32") => format!("(UInt32.ofNat {v0}.toNat)"),
                 ("U8" | "U16" | "U32", "to_u64") => format!("(UInt64.ofNat {v0}.toNat)"),
@@ -1078,12 +1085,67 @@ impl<'a> LeanEmitCtx<'a> {
         }
     }
 
+    fn emit_numeric_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
+        if let Some(ty) = expected
+            && is_int_type(ty)
+            && *ty != TypeExpr::Int
+            && !matches!(arg, Expr::Int(..))
+            && self.types.infer_expr(arg, &self.locals) == Some(TypeExpr::Int)
+        {
+            let raw = self.emit_expr(arg, Some(&TypeExpr::Int));
+            let v = self.fresh("arg");
+            let cast = match ty {
+                TypeExpr::U256 => format!("kayoIntToU256 {v}"),
+                TypeExpr::I64 => format!("kayoU64ToI64 (kayoI64ToU64 {v})"),
+                _ => format!("{}.ofNat (kayoI64ToU64 {v}).toNat", lean_type(ty)),
+            };
+            return format!("(do let {v} ← {raw}; pure ({cast}))");
+        }
+        self.emit_expr(arg, expected)
+    }
+
+    fn emit_checked_probe(&mut self, op: &str, args: &[Expr], key: &TypeExpr) -> String {
+        let m = self.emit_expr(&args[0], None);
+        let k = self.emit_expr(&args[1], Some(&TypeExpr::Int));
+        let vm = self.fresh("map");
+        let vk = self.fresh("key");
+        let (probe, valid) = if *key == TypeExpr::I64 {
+            (vk.clone(), format!("-(2^63) ≤ {vk} ∧ {vk} < 2^63"))
+        } else {
+            let p = format!("({}.ofNat {vk}.toNat)", lean_type(key));
+            let valid = format!("Int.ofNat {p}.toNat = {vk}");
+            (p, valid)
+        };
+        let action = if op == "get_or" {
+            let ty = self.types.infer_expr(&args[0], &self.locals);
+            let vt = match &ty {
+                Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
+                _ => None,
+            };
+            let d = self.emit_expr(&args[2], vt);
+            format!("let d ← {d}; pure (if {valid} then KayoMap.getOr {vm} {probe} d else d)")
+        } else {
+            let miss = match op {
+                "remove" => &vm,
+                "contains" => "false",
+                _ => "none",
+            };
+            format!("pure (if {valid} then KayoMap.{op} {vm} {probe} else {miss})")
+        };
+        format!("(do let {vm} ← {m}; let {vk} ← {k}; {action})")
+    }
+
     fn emit_map_builtin_qual(
         &mut self,
         op: &str,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
+        if matches!(op, "get" | "get_or" | "remove" | "contains")
+            && let Some(key) = self.types.checked_map_probe(as_, &self.locals)
+        {
+            return Some(self.emit_checked_probe(op, as_, &key));
+        }
         let out = match op {
             "empty" => match expected {
                 Some(TypeExpr::Map(k, v)) => {
@@ -1104,9 +1166,21 @@ impl<'a> LeanEmitCtx<'a> {
                     _ => (None, None),
                 };
                 let (vm, vk, vv) = (self.fresh("m"), self.fresh("k"), self.fresh("v"));
-                let (em, ek, ev) = (
-                    self.emit_expr(&as_[0], mty.as_ref()),
-                    self.emit_expr(&as_[1], kt),
+                let em = if self.types.widens_keys(&as_[0], mty.as_ref(), &self.locals) {
+                    let raw = self.emit_expr(&as_[0], None);
+                    if matches!(self.types.infer_expr(&as_[0], &self.locals), Some(TypeExpr::Map(k, _)) if *k == TypeExpr::I64)
+                    {
+                        raw
+                    } else {
+                        format!(
+                            "(do let m ← {raw}; pure (KayoMap.mk (m.entries.map fun p => (Int.ofNat (KayoInt.kToNat p.1), p.2))))"
+                        )
+                    }
+                } else {
+                    self.emit_expr(&as_[0], mty.as_ref())
+                };
+                let (ek, ev) = (
+                    self.emit_numeric_arg(&as_[1], kt),
                     self.emit_expr(&as_[2], vt),
                 );
                 format!(
@@ -1128,7 +1202,7 @@ impl<'a> LeanEmitCtx<'a> {
                 };
                 let (vm, vk) = (self.fresh("m"), self.fresh("k"));
                 let em = self.emit_expr(&as_[0], if op == "remove" { expected } else { None });
-                let ek = self.emit_expr(&as_[1], kt);
+                let ek = self.emit_numeric_arg(&as_[1], kt);
                 format!("(do let {vm} ← {em}; let {vk} ← {ek}; pure (KayoMap.{op} {vm} {vk}))")
             }
             "get_or" => {
@@ -1139,7 +1213,7 @@ impl<'a> LeanEmitCtx<'a> {
                 };
                 let (vm, vk, vd) = (self.fresh("m"), self.fresh("k"), self.fresh("d"));
                 let em = self.emit_expr(&as_[0], None);
-                let ek = self.emit_expr(&as_[1], kt);
+                let ek = self.emit_numeric_arg(&as_[1], kt);
                 let ed = self.emit_expr(&as_[2], vt.or(expected));
                 format!(
                     "(do let {vm} ← {em}; let {vk} ← {ek}; let {vd} ← {ed}; pure (KayoMap.getOr {vm} {vk} {vd}))"
@@ -2571,6 +2645,9 @@ impl<'a> LeanEmitCtx<'a> {
 }
 
 pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
+    let n = ty.map_or(n, |ty| {
+        crate::lang::core_eval::mask_width(crate::lang::core_ir::IntWidth::from_type(ty), n)
+    });
     match ty {
         Some(t) if !matches!(t, TypeExpr::Int) => {
             if n < 0 {

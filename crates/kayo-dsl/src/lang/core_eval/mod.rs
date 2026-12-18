@@ -23,6 +23,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use stdlib::coerce_type;
+pub(crate) use stdlib::mask_width;
+
+pub(crate) fn ordered_entries(m: &BTreeMap<Val, Val>) -> Vec<(&Val, &Val)> {
+    let mut entries = m.iter().collect::<Vec<_>>();
+    entries.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Val::Int(_, x), Val::Int(_, y)) => x.cmp(y),
+        (Val::Int(_, x), Val::U256(y)) => KayoU256::from_i128(*x).cmp(&Some(*y)),
+        (Val::U256(x), Val::Int(_, y)) => Some(*x).cmp(&KayoU256::from_i128(*y)),
+        _ => a.cmp(b),
+    });
+    entries
+}
 
 /// Runtime value in `core_eval`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

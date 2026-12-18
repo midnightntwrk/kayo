@@ -460,7 +460,11 @@ fn wrap_res_flow(r: Result<KVal, Str>) -> EvalFlow {
 fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
     if ns == "U256" {
         match (op, args) {
-            ("from_u64" | "from_int", [v]) => match val_to_u256(v) {
+            ("from_u64", [v]) => match cast_source(KWidth::U64, v) {
+                Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::from_int(n)))),
+                Option::None => Option::None,
+            },
+            ("from_int", [v]) => match val_to_u256(v) {
                 Option::Some(u) => Option::Some(EvalFlow::Ok(KVal::U256Val(u))),
                 Option::None => Option::None,
             },
@@ -534,19 +538,19 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
             else if ns == "I64" { KWidth::I64 }
             else { KWidth::Int };
         match (op, args) {
-            ("to_u8", [v]) => match val_to_int(v) {
+            ("to_u8", [v]) => match cast_source(w, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U8, mask_width(KWidth::U8, n)))),
                 Option::None => Option::None,
             },
-            ("to_u32", [v]) => match val_to_int(v) {
+            ("to_u32", [v]) => match cast_source(w, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U32, mask_width(KWidth::U32, n)))),
                 Option::None => Option::None,
             },
-            ("to_u64", [v]) => match val_to_int(v) {
+            ("to_u64", [v]) => match cast_source(w, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U64, mask_width(KWidth::U64, n)))),
                 Option::None => Option::None,
             },
-            ("to_i64", [v]) => match val_to_int(v) {
+            ("to_i64", [v]) => match cast_source(w, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::I64, mask_width(KWidth::I64, n)))),
                 Option::None => Option::None,
             },
@@ -554,12 +558,12 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Str(Int::to_str(n)))),
                 Option::None => Option::None,
             },
-            ("to_int", [v]) => match val_to_int(v) {
+            ("to_int", [v]) => match cast_source(w, v) {
                 Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::Int, n))),
                 Option::None => Option::None,
             },
-            ("to_u256", [v]) => match val_to_u256(v) {
-                Option::Some(u) => Option::Some(EvalFlow::Ok(KVal::U256Val(u))),
+            ("to_u256", [v]) => match cast_source(w, v) {
+                Option::Some(n) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::from_int(n)))),
                 Option::None => Option::None,
             },
             ("wrapping_add", [a, b]) => match (val_to_int(a), val_to_int(b)) {
@@ -692,9 +696,10 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     match es {
         [] => EvalFlow::Ok(KVal::Map(acc)),
         [KVal::Tuple(k, delta), rest @ ..] => {
-            let cur = Map::get_or(acc, k, init_v);
+            let key = normalize_map_key(k);
+            let cur = Map::get_or(acc, key, init_v);
             match eval_apply_closure(cl, [cur, delta], w) {
-                EvalFlow::Ok(next_v) => eval_map_reduce_by_key_loop(rest, init_v, cl, w, Map::insert(acc, k, next_v)),
+                EvalFlow::Ok(next_v) => eval_map_reduce_by_key_loop(rest, init_v, cl, w, Map::insert(acc, key, next_v)),
                 other => other,
             }
         },
@@ -712,6 +717,8 @@ fn insert_numeric_entry(pair: (KVal, KVal), entries: List<(KVal, KVal)>) -> List
             let before = match (pair, head) {
                 ((KVal::Int(_, a), _), (KVal::Int(_, b), _)) => a < b,
                 ((KVal::U256Val(a), _), (KVal::U256Val(b), _)) => a < b,
+                ((KVal::Int(_, a), _), (KVal::U256Val(b), _)) => a < 0 || U256::from_int(a) < b,
+                ((KVal::U256Val(a), _), (KVal::Int(_, b), _)) => b >= 0 && a < U256::from_int(b),
                 _ => false,
             };
             if before { List::concat([pair], entries) }
@@ -732,6 +739,9 @@ fn ordered_entries(m: Map<KVal, KVal>) -> List<(KVal, KVal)> {
 fn normalize_map_key(k: KVal) -> KVal {
     match k {
         KVal::Int(_, n) => KVal::Int(KWidth::Int, n),
+        KVal::U256Val(u) => if u <= U256::from_int(170141183460469231731687303715884105727) {
+            u256_to_int_val(u)
+        } else { k },
         other => other,
     }
 }
@@ -1219,7 +1229,9 @@ fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
 fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match expr {
         KExpr::Unit => EvalFlow::Ok(KVal::Unit),
-        KExpr::IntLit(n) => EvalFlow::Ok(KVal::Int(KWidth::Int, n)),
+        KExpr::IntLit(n) => EvalFlow::Ok(if n <= U256::from_int(170141183460469231731687303715884105727) {
+            u256_to_int_val(n)
+        } else { KVal::U256Val(n) }),
         KExpr::HexLit(h) => match U256::from_hex(h) {
             Option::Some(u) => EvalFlow::Ok(KVal::U256Val(u)),
             Option::None => EvalFlow::Refused("type-mismatch-binop"),

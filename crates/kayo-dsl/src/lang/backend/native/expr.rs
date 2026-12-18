@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Compositional expression and labeled-block pattern compiler for `NativeLayer` (`A3`).
 
+use super::super::collect_pat_vars;
 use crate::lang::ast::{
     BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, TypeExpr, UnOp,
 };
@@ -134,7 +135,8 @@ impl<'a> EmitCtx<'a> {
                 self.emit_ctor_struct(enum_name, variant, fields)
             }
             Expr::QualCall { ns, op, args, .. } => {
-                self.emit_qual_call(ns, op, args.as_deref(), expected)
+                let promoted = self.types.promoted_map(expr, &self.locals);
+                self.emit_qual_call(ns, op, args.as_deref(), promoted.as_ref().or(expected))
             }
             Expr::Call { callee, args, .. } => self.emit_call(callee, args),
             Expr::Forall { var, list_id, pred, .. } => self.emit_quantifier(true, var, list_id, pred),
@@ -733,6 +735,51 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    fn emit_numeric_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
+        if let Some(ty) = expected
+            && is_int_type(ty)
+            && *ty != TypeExpr::Int
+            && !matches!(arg, Expr::Int(..))
+            && self.types.infer_expr(arg, &self.locals) == Some(TypeExpr::Int)
+        {
+            let raw = self.emit_expr(arg, Some(&TypeExpr::Int));
+            return if *ty == TypeExpr::U256 {
+                format!("KayoU256::from_i128({raw})")
+            } else {
+                format!("(({raw}) as {})", rust_type(ty))
+            };
+        }
+        self.emit_arg_coerced(arg, expected)
+    }
+
+    fn emit_checked_probe(&mut self, op: &str, args: &[Expr], key: &TypeExpr) -> String {
+        let m = self.emit_expr(&args[0], None);
+        let k = self.emit_expr(&args[1], Some(&TypeExpr::Int));
+        let width = rust_type(key);
+        let probe = format!("{width}::try_from({k}).ok()");
+        let default = if op == "get_or" {
+            let ty = self.types.infer_expr(&args[0], &self.locals);
+            let vt = match &ty {
+                Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
+                _ => None,
+            };
+            format!(".unwrap_or({})", self.emit_expr(&args[2], vt))
+        } else {
+            String::new()
+        };
+        match op {
+            "remove" => format!(
+                "{{ let (mut map, key) = ({m}, {probe}); if let Some(k) = key {{ map.remove(&k); }} map }}"
+            ),
+            "contains" => format!(
+                "{{ let (map, key) = ({m}, {probe}); key.is_some_and(|k| map.contains_key(&k)) }}"
+            ),
+            _ => format!(
+                "{{ let (map, key) = ({m}, {probe}); key.and_then(|k| map.get(&k).cloned()) }}{default}"
+            ),
+        }
+    }
+
     fn emit_map_set_qual_call(
         &mut self,
         ns: &str,
@@ -740,6 +787,12 @@ impl<'a> EmitCtx<'a> {
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
+        if ns == "Map"
+            && matches!(op, "get" | "get_or" | "remove" | "contains")
+            && let Some(key) = self.types.checked_map_probe(as_, &self.locals)
+        {
+            return Some(self.emit_checked_probe(op, as_, &key));
+        }
         let out = match (ns, op) {
             ("Map", "empty") => match expected {
                 Some(TypeExpr::Map(k, v)) => {
@@ -755,8 +808,15 @@ impl<'a> EmitCtx<'a> {
                     Some(TypeExpr::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
                     _ => (None, None),
                 };
-                let m = self.emit_expr(&as_[0], mty.as_ref());
-                let k = self.emit_expr(&as_[1], kt);
+                let m = if self.types.widens_keys(&as_[0], mty.as_ref(), &self.locals) {
+                    let raw = self.emit_expr(&as_[0], None);
+                    format!(
+                        "({raw}).into_iter().map(|(k, v)| (i128::from(k), v)).collect::<BTreeMap<_, _>>()"
+                    )
+                } else {
+                    self.emit_expr(&as_[0], mty.as_ref())
+                };
+                let k = self.emit_numeric_arg(&as_[1], kt);
                 let v = self.emit_expr(&as_[2], vt);
                 format!("__kayo_map_insert({m}, {k}, {v})")
             }
@@ -772,7 +832,7 @@ impl<'a> EmitCtx<'a> {
                 };
                 let m_exp = if op == "remove" { expected } else { None };
                 let m = self.emit_expr(&as_[0], m_exp);
-                let k = self.emit_expr(&as_[1], kt);
+                let k = self.emit_numeric_arg(&as_[1], kt);
                 match op {
                     "get" => format!("__kayo_map_get(&({m}), &({k}))"),
                     "remove" => format!("__kayo_map_remove({m}, &({k}))"),
@@ -786,7 +846,7 @@ impl<'a> EmitCtx<'a> {
                     _ => (None, expected),
                 };
                 let m = self.emit_expr(&as_[0], None);
-                let k = self.emit_expr(&as_[1], kt);
+                let k = self.emit_numeric_arg(&as_[1], kt);
                 let def = self.emit_expr(&as_[2], vt.or(expected));
                 format!("__kayo_map_get_or(&({m}), &({k}), {def})")
             }
@@ -977,44 +1037,47 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_int_cast_qual_call(&mut self, ns: &str, op: &str, as_: &[Expr]) -> Option<String> {
-        let out = match (ns, op) {
-            ("U8", "to_u32") => format!("u32::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U8))),
-            ("U8", "to_u64") => format!("u64::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U8))),
-            ("U8", "to_u256") => format!("KayoU256::from_u64(u64::from({}))", self.emit_expr(&as_[0], Some(&TypeExpr::U8))),
-            ("U8", "to_int") => format!("i128::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U8))),
-            ("U16", "to_u64") => format!("u64::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U16))),
-            ("U16", "to_int") => format!("i128::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U16))),
-            ("U32", "to_u8") => format!("(({}) as u8)", self.emit_expr(&as_[0], Some(&TypeExpr::U32))),
-            ("U32", "to_u64") => format!("u64::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U32))),
-            ("U32", "to_int") => format!("i128::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U32))),
-            ("U64", "to_u8") => format!("(({}) as u8)", self.emit_expr(&as_[0], Some(&TypeExpr::U64))),
-            ("U64", "to_u32") => format!("(({}) as u32)", self.emit_expr(&as_[0], Some(&TypeExpr::U64))),
-            ("U64", "to_i64") => format!("(({}) as i64)", self.emit_expr(&as_[0], Some(&TypeExpr::U64))),
-            ("U64", "to_u256") | ("U256", "from_u64") => {
-                format!("KayoU256::from_u64({})", self.emit_expr(&as_[0], Some(&TypeExpr::U64)))
+        use crate::lang::core_ir::IntWidth;
+        use TypeExpr as T;
+        if let Some((src, dst)) = IntWidth::conversion(ns, op) {
+            let value = self.emit_numeric_arg(&as_[0], Some(&src));
+            return Some(match (&src, &dst) {
+                (T::U256, T::Int) => format!("({value}).to_i128()"),
+                (T::U256, T::U64) => format!("({value}).to_u64()"),
+                (T::U256, T::U8) => format!("({value}).to_u8()"),
+                (T::Int, T::U256) => format!("KayoU256::from_i128({value})"),
+                (T::U8, T::U256) => format!("KayoU256::from_u64(u64::from({value}))"),
+                (T::U64, T::U256) => format!("KayoU256::from_u64({value})"),
+                (_, T::Int) | (T::U8, T::U32) | (T::U8 | T::U16 | T::U32, T::U64) => {
+                    format!("{}::from({value})", rust_type(&dst))
+                }
+                _ => format!("(({value}) as {})", rust_type(&dst)),
+            });
+        }
+        match (ns, op) {
+            ("U256", "from_hex") => Some(format!(
+                "KayoU256::from_hex_str(&({}))",
+                self.emit_expr(&as_[0], Some(&T::Str))
+            )),
+            ("U256", "to_hex") => Some(format!(
+                "({}).to_hex_string()",
+                self.emit_numeric_arg(&as_[0], Some(&T::U256))
+            )),
+            ("U256", "to_str") => Some(format!(
+                "({}).to_dec_string()",
+                self.emit_numeric_arg(&as_[0], Some(&T::U256))
+            )),
+            (_, "to_str") => {
+                let ty = if ns == "Int" {
+                    T::Int
+                } else {
+                    width_ns_type(ns)?
+                };
+                let value = self.emit_numeric_arg(&as_[0], Some(&ty));
+                Some(format!("__kayo_to_str::<{}>({value})", rust_type(&ty)))
             }
-            ("U64", "to_int") => format!("i128::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::U64))),
-            ("I64", "to_u64") => format!("(({}) as u64)", self.emit_expr(&as_[0], Some(&TypeExpr::I64))),
-            ("I64", "to_int") => format!("i128::from({})", self.emit_expr(&as_[0], Some(&TypeExpr::I64))),
-            ("U256", "from_int") | ("Int", "to_u256") => {
-                format!("KayoU256::from_i128({})", self.emit_expr(&as_[0], Some(&TypeExpr::Int)))
-            }
-            ("U256", "to_u8") => format!("({}).to_u8()", self.emit_expr(&as_[0], Some(&TypeExpr::U256))),
-            ("U256", "to_u64") => format!("({}).to_u64()", self.emit_expr(&as_[0], Some(&TypeExpr::U256))),
-            ("U256", "to_int") => format!("({}).to_i128()", self.emit_expr(&as_[0], Some(&TypeExpr::U256))),
-            ("U256", "to_str") => format!("({}).to_dec_string()", self.emit_expr(&as_[0], Some(&TypeExpr::U256))),
-            ("U256", "to_hex") => format!("({}).to_hex_string()", self.emit_expr(&as_[0], Some(&TypeExpr::U256))),
-            ("U256", "from_hex") => format!("KayoU256::from_hex_str(&({}))", self.emit_expr(&as_[0], Some(&TypeExpr::Str))),
-            ("Int", "to_u64") => format!("(({}) as u64)", self.emit_expr(&as_[0], Some(&TypeExpr::Int))),
-            ("Int", "to_str") => format!("__kayo_to_str::<i128>({})", self.emit_expr(&as_[0], Some(&TypeExpr::Int))),
-            ("U8", "to_str") => format!("__kayo_to_str::<u8>({})", self.emit_expr(&as_[0], Some(&TypeExpr::U8))),
-            ("U16", "to_str") => format!("__kayo_to_str::<u16>({})", self.emit_expr(&as_[0], Some(&TypeExpr::U16))),
-            ("U32", "to_str") => format!("__kayo_to_str::<u32>({})", self.emit_expr(&as_[0], Some(&TypeExpr::U32))),
-            ("U64", "to_str") => format!("__kayo_to_str::<u64>({})", self.emit_expr(&as_[0], Some(&TypeExpr::U64))),
-            ("I64", "to_str") => format!("__kayo_to_str::<i64>({})", self.emit_expr(&as_[0], Some(&TypeExpr::I64))),
-            _ => return None,
-        };
-        Some(out)
+            _ => None,
+        }
     }
 
     fn emit_hook_or_ctor_qual_call(&mut self, ns: &str, op: &str, as_: &[Expr]) -> String {
@@ -1951,57 +2014,4 @@ const fn is_int_type(ty: &TypeExpr) -> bool {
             | TypeExpr::U256
             | TypeExpr::Int
     )
-}
-
-fn collect_pat_vars(pat: &Pat, out: &mut BTreeSet<String>) {
-    match pat {
-        Pat::Var(x, _) => {
-            out.insert(x.clone());
-        }
-        Pat::At(x, inner, _) => {
-            out.insert(x.clone());
-            collect_pat_vars(inner, out);
-        }
-        Pat::Or(p1, p2, _) | Pat::Tuple(p1, p2, _) => {
-            collect_pat_vars(p1, out);
-            collect_pat_vars(p2, out);
-        }
-        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
-            collect_pat_vars(p, out);
-        }
-        Pat::ListCons { head, tail, .. } => {
-            collect_pat_vars(head, out);
-            collect_pat_vars(tail, out);
-        }
-        Pat::Bits(bfs, _) => {
-            for bf in bfs {
-                if let crate::lang::ast::BitField::Var { name, .. } = bf {
-                    out.insert(name.clone());
-                }
-            }
-        }
-        Pat::Ctor { args, .. } => {
-            for a in args {
-                collect_pat_vars(a, out);
-            }
-        }
-        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
-            for f in fields {
-                match f {
-                    FieldPat::Shorthand(n) => {
-                        out.insert(n.clone());
-                    }
-                    FieldPat::Named(_, p) => collect_pat_vars(p, out),
-                    FieldPat::Rest => {}
-                }
-            }
-        }
-        Pat::Wild(_)
-        | Pat::Int(_, _)
-        | Pat::BigInt(_, _)
-        | Pat::Bool(_, _)
-        | Pat::Str(_, _)
-        | Pat::None(_)
-        | Pat::ListEmpty(_) => {}
-    }
 }

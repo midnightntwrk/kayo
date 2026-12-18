@@ -229,12 +229,13 @@ fn emit_machine_rules(out: &mut String, core: &CoreProgram, types: &TypeCtx, m: 
         .as_ref()
         .map_or_else(|| "Unit".to_owned(), lean_type);
     for (idx, r) in m.rules.iter().enumerate() {
+        let prefix = super::super::rule_arg_prefix(m, r);
         let mut input_params = String::new();
         if let Some((arg, ty)) = &r.input {
-            let _ = write!(input_params, " (__kayo_arg_{arg} : {})", lean_type(ty));
+            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
         }
         for (arg, ty) in &r.extra_inputs {
-            let _ = write!(input_params, " (__kayo_arg_{arg} : {})", lean_type(ty));
+            let _ = write!(input_params, " ({prefix}{arg} : {})", lean_type(ty));
         }
         let rn = rule_fn_name(r, idx);
         let _ = writeln!(
@@ -286,10 +287,11 @@ fn emit_rule_params(
     r: &RuleDecl,
     ev_var: &str,
 ) -> String {
+    let prefix = super::super::rule_arg_prefix(m, r);
     let mut body = emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var);
     for (n, _) in r.input.iter().chain(&r.extra_inputs) {
         let id = lean_ident(n);
-        body = format!("(let {id} := __kayo_arg_{n}; {body})");
+        body = format!("(let {id} := {prefix}{n}; {body})");
     }
     body
 }
@@ -427,59 +429,7 @@ fn build_rule_commit(
     }
 }
 
-fn collect_pat_vars(pat: &crate::lang::ast::Pat, out: &mut BTreeSet<String>) {
-    use crate::lang::ast::{BitField, FieldPat, Pat};
-    match pat {
-        Pat::Var(x, _) => {
-            out.insert(x.clone());
-        }
-        Pat::At(x, inner, _) => {
-            out.insert(x.clone());
-            collect_pat_vars(inner, out);
-        }
-        Pat::Or(a, b, _) | Pat::Tuple(a, b, _) => {
-            collect_pat_vars(a, out);
-            collect_pat_vars(b, out);
-        }
-        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
-            collect_pat_vars(p, out);
-        }
-        Pat::ListCons { head, tail, .. } => {
-            collect_pat_vars(head, out);
-            collect_pat_vars(tail, out);
-        }
-        Pat::Bits(bfs, _) => {
-            for bf in bfs {
-                if let BitField::Var { name, .. } = bf {
-                    out.insert(name.clone());
-                }
-            }
-        }
-        Pat::Ctor { args, .. } => {
-            for a in args {
-                collect_pat_vars(a, out);
-            }
-        }
-        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
-            for fp in fields {
-                match fp {
-                    FieldPat::Shorthand(f) => {
-                        out.insert(f.clone());
-                    }
-                    FieldPat::Named(_, p) => collect_pat_vars(p, out),
-                    FieldPat::Rest => {}
-                }
-            }
-        }
-        Pat::Wild(_)
-        | Pat::Int(_, _)
-        | Pat::BigInt(_, _)
-        | Pat::Bool(_, _)
-        | Pat::Str(_, _)
-        | Pat::None(_)
-        | Pat::ListEmpty(_) => {}
-    }
-}
+use super::super::collect_pat_vars;
 
 // Each constructor requires a successful rule and evidence that all
 // preceding automatic rules skipped. The proofs peel or reconstruct one

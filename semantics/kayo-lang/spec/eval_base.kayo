@@ -236,6 +236,11 @@ pub fn val_to_int(v: KVal) -> Option<Int> {
     }
 }
 
+pub fn cast_source(w: KWidth, v: KVal) -> Option<Int> {
+    let n = val_to_int(v)?;
+    Option::Some(mask_width(w, n))
+}
+
 pub fn val_to_u256(v: KVal) -> Option<U256> {
     match v {
         KVal::U256Val(u) => Option::Some(u),

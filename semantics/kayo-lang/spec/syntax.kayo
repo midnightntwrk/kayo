@@ -11,6 +11,7 @@ tokens KayoLex {
     #[highlight(block_comment)] BlockComment : Str = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
     #[highlight(string)]        StrLit       : Str = "\"(?:[^\"\\\\]|\\\\.)*\"",
     #[highlight(hex)]           HexLit       : Str = "0x[0-9a-fA-F_]+",
+                                DecLit       : U256 = "[0-9][0-9_]*",
                                 NumLit       : Int = "[0-9][0-9_]*",
                                 Ident        : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
     #[highlight(attribute)]     Attr         : Str = "#\\[[^\\]]*\\]",
@@ -446,7 +447,7 @@ grammar KayoLang : KayoLex <-> KProgram {
         "(" e:KExpr ")" <-> e;
         "(" a:KExpr "," rest:KExprList ")" <-> KExpr::Tuple(a, rest);
         "[" es:KListElemList "]" <-> KExpr::List(es);
-        NumLit(n) <-> KExpr::IntLit(n);
+        DecLit(n) <-> KExpr::IntLit(n);
         HexLit(n) <-> KExpr::HexLit(n);
         "true" <-> KExpr::BoolTrue;
         "false" <-> KExpr::BoolFalse;
@@ -506,7 +507,7 @@ grammar KayoLang : KayoLex <-> KProgram {
         "(" a "," rest:KExprList ")" <-> KExpr::Tuple(a, rest);
         "[" es:KListElemList "]" <-> KExpr::List(es);
         "{" b:KBlock "}" <-> KExpr::Block(b);
-        NumLit(n) <-> KExpr::IntLit(n);
+        DecLit(n) <-> KExpr::IntLit(n);
         HexLit(n) <-> KExpr::HexLit(n);
         "true" <-> KExpr::BoolTrue;
         "false" <-> KExpr::BoolFalse;

@@ -187,6 +187,64 @@ impl TypeCtx {
         false
     }
 
+    // A wider probe cannot alias a key modulo the map's storage width.
+    pub(crate) fn checked_map_probe(
+        &self,
+        args: &[Expr],
+        locals: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        let TypeExpr::Map(k, _) = self.infer_expr(args.first()?, locals)? else {
+            return None;
+        };
+        if !matches!(
+            *k,
+            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
+        ) {
+            return None;
+        }
+        let key = args.get(1)?;
+        if let Expr::Int(n, _) = key {
+            let width = crate::lang::core_ir::IntWidth::from_type(&k);
+            if crate::lang::core_eval::mask_width(width, *n) == *n {
+                return None;
+            }
+        }
+        (self.infer_expr(key, locals)? == TypeExpr::Int).then_some(*k)
+    }
+
+    pub(crate) fn promoted_map(
+        &self,
+        expr: &Expr,
+        locals: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        let Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            ..
+        } = expr
+        else {
+            return None;
+        };
+        if ns != "Map" || op != "insert" {
+            return None;
+        }
+        let result = self.infer_expr(expr, locals)?;
+        self.widens_keys(args.first()?, Some(&result), locals)
+            .then_some(result)
+    }
+
+    pub(crate) fn widens_keys(
+        &self,
+        map: &Expr,
+        result: Option<&TypeExpr>,
+        locals: &BTreeMap<String, TypeExpr>,
+    ) -> bool {
+        matches!(result, Some(TypeExpr::Map(k, _)) if **k == TypeExpr::Int)
+            && matches!(self.infer_expr(map, locals), Some(TypeExpr::Map(k, _))
+                if matches!(*k, TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64))
+    }
+
     /// Read verified source types before resolving target-specific representations.
     #[must_use]
     pub fn infer_expr(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
@@ -856,6 +914,9 @@ pub fn rust_ident(raw: &str) -> String {
 /// otherwise so Rust infers exact width from surrounding types!).
 #[must_use]
 pub fn rust_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
+    let n = ty.map_or(n, |ty| {
+        crate::lang::core_eval::mask_width(crate::lang::core_ir::IntWidth::from_type(ty), n)
+    });
     match ty {
         Some(TypeExpr::U8) => format!("{n}u8"),
         Some(TypeExpr::U16) => format!("{n}u16"),

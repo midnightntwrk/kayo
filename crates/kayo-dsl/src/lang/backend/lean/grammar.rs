@@ -267,8 +267,13 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
                     TypeExpr::Int | TypeExpr::I64 => "n".to_owned(),
                     _ => format!("{}.ofNat n.toNat", lean_type(&spec.ty)),
                 };
+                let bound = if spec.ty == TypeExpr::U256 {
+                    "2^256"
+                } else {
+                    "170141183460469231731687303715884105728"
+                };
                 format!(
-                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if n < 170141183460469231731687303715884105728 then some (.t{i} ({n})) else none)"
+                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if n < {bound} then some (.t{i} ({n})) else none)"
                 )
             }
         };

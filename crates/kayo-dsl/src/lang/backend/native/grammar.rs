@@ -557,7 +557,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     let _ = writeln!(out, "enum {val_enum} {{");
     out.push_str("    Unit,\n");
     out.push_str("    Str(String),\n");
-    out.push_str("    Int(i128),\n");
+    out.push_str("    Int(i128),\n    Wide(KayoU256),\n");
     out.push_str("    Opt(Option<Box<Self>>),\n");
     out.push_str("    List(Vec<Self>),\n");
     for ty in &unique_ast_tys {
@@ -635,7 +635,12 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
             "    if __kayo_lr_act_{gname}(state, {tid}) != 0 && __kayo_tok_match_{gname}({:?}, tok) {{",
             spec.pattern
         );
-        if is_int {
+        if spec.ty == TypeExpr::U256 {
+            let _ = writeln!(
+                out,
+                r#"        if let Some(n) = KayoU256::from_dec_str(&tok.replace('_', "")) {{ return Some(({tid}, {val_enum}::Wide(n))); }}"#
+            );
+        } else if is_int {
             let _ = writeln!(
                 out,
                 "        if let Some(n) = __kayo_parse_int_tok(tok) {{ return Some(({tid}, {val_enum}::Int(n))); }}"
@@ -812,13 +817,30 @@ fn emit_lr_unpack(
     nonterms: &[crate::lang::grammar_lr::CfgNonTerm],
 ) -> String {
     match ty {
-        TypeExpr::Str => format!("match {expr} {{ {val_enum}::Str(s) => s, _ => return Ok(None) }}"),
-        TypeExpr::Int => format!("match {expr} {{ {val_enum}::Int(n) => n, _ => return Ok(None) }}"),
-        TypeExpr::U8 => format!("match {expr} {{ {val_enum}::Int(n) => n as u8, _ => return Ok(None) }}"),
-        TypeExpr::U16 => format!("match {expr} {{ {val_enum}::Int(n) => n as u16, _ => return Ok(None) }}"),
-        TypeExpr::U32 => format!("match {expr} {{ {val_enum}::Int(n) => n as u32, _ => return Ok(None) }}"),
-        TypeExpr::U64 => format!("match {expr} {{ {val_enum}::Int(n) => n as u64, _ => return Ok(None) }}"),
-        TypeExpr::I64 => format!("match {expr} {{ {val_enum}::Int(n) => n as i64, _ => return Ok(None) }}"),
+        TypeExpr::Str => {
+            format!("match {expr} {{ {val_enum}::Str(s) => s, _ => return Ok(None) }}")
+        }
+        TypeExpr::U256 => {
+            format!("match {expr} {{ {val_enum}::Wide(n) => n, _ => return Ok(None) }}")
+        }
+        TypeExpr::Int => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n, _ => return Ok(None) }}")
+        }
+        TypeExpr::U8 => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n as u8, _ => return Ok(None) }}")
+        }
+        TypeExpr::U16 => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n as u16, _ => return Ok(None) }}")
+        }
+        TypeExpr::U32 => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n as u32, _ => return Ok(None) }}")
+        }
+        TypeExpr::U64 => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n as u64, _ => return Ok(None) }}")
+        }
+        TypeExpr::I64 => {
+            format!("match {expr} {{ {val_enum}::Int(n) => n as i64, _ => return Ok(None) }}")
+        }
         TypeExpr::Option(inner) => {
             let sub = emit_lr_unpack(val_enum, "*__o", inner, None, nonterms);
             format!(
@@ -986,7 +1008,14 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let is_str = arg_idx
                             .and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
                             .is_some_and(|ty| matches!(ty, TypeExpr::Str));
-                        if is_str {
+                        if arg_idx.and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
+                            == Some(&TypeExpr::U256)
+                        {
+                            let _ = writeln!(
+                                trial_code,
+                                "        out.push(__a_{var}.to_dec_string());"
+                            );
+                        } else if is_str {
                             let _ = writeln!(trial_code, "        out.push(__a_{var}.clone());");
                         } else if is_hex {
                             let _ = writeln!(

@@ -619,7 +619,7 @@ impl KayoInt for KayoU256 {
     fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
     fn k_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.div_rem(rhs).0) }
     fn k_rem(self, rhs: Self) -> Self { self.div_rem(rhs).1 }
-    fn k_neg(self) -> Result<Self, &'static str> { if self.is_zero() { Ok(Self::ZERO) } else { Err("int-underflow") } }
+    fn k_neg(self) -> Result<Self, &'static str> { Err("neg-non-int") }
     fn k_shl(self, sh: u32) -> Self { self.shl_bits(sh) }
     fn k_shr(self, sh: u32) -> Self { self.shr_bits(sh) }
 }

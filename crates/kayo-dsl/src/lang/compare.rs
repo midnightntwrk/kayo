@@ -349,8 +349,8 @@ pub fn canonicalize_val(val: &Val) -> String {
             format!("list([{}])", parts.join(", "))
         }
         Val::Map(entries) => {
-            let parts: Vec<String> = entries
-                .iter()
+            let parts: Vec<String> = super::core_eval::ordered_entries(entries)
+                .into_iter()
                 .map(|(k, v)| format!("{} => {}", canonicalize_val(k), canonicalize_val(v)))
                 .collect();
             format!("map({{{}}})", parts.join(", "))

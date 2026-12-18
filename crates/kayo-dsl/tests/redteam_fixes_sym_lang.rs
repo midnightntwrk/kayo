@@ -1399,3 +1399,95 @@ fn host_int_narrowing_across_evaluators() {
         Ok("int(-1)"),
     );
 }
+
+#[test]
+fn audit_r2_declarations_and_methods() {
+    both_check(
+        "fn f() -> Bool { base(1) } law base: forall x: Int. false;",
+        Some("query-in-where"),
+    );
+    check_modules(
+        "pub fn x() -> Bool { true } query x() -> Bool { false }",
+        "import lib::{x}; test t { x() }",
+        Some("duplicate-declaration"),
+    );
+    for (ty, expr) in [
+        ("U16", "U8::to_u16(1)"),
+        ("U8", "U8::from_int(1)"),
+        ("List<Int>", "List::empty()"),
+        ("Str", "U8::to_hex(1)"),
+        ("Bool", "1.bogus()"),
+        ("Bool", "Str::contains(\"foo\",\"o\")"),
+    ] {
+        assert!(
+            elaborate_spec(&format!("fn f() -> {ty} {{ {expr} }}")).is_err(),
+            "{expr}"
+        );
+    }
+    assert!(
+        elaborate_spec("machine M { tapes { x: Int } } test t { M::init({x: 1}).bogus() }")
+            .is_err()
+    );
+}
+
+#[test]
+fn audit_r2_hygienic_input() {
+    all_evaluators(
+        "machine M { tapes { x: Int } rule go(v: Int) { x: __kayo_arg_v => v } }
+        test t { M::init({x: 3}).go(7).last.tapes.x }",
+        Ok("int(7)"),
+    );
+}
+
+#[test]
+fn audit_r2_wide_positive() {
+    all_evaluators(
+        "test t { 170141183460469231731687303715884105728 > 0 }",
+        Ok("bool(true)"),
+    );
+}
+
+#[test]
+fn audit_r2_wide_negative() {
+    all_evaluators(
+        "test t { let x: Int = -170141183460469231731687303715884105729; x }",
+        Err("neg-non-int"),
+    );
+}
+
+#[test]
+fn audit_r2_numeric_keys() {
+    all_evaluators(
+        "test t { let ten: U8 = 10; let big: Int = 266;
+         let m = Map::insert(Map::empty(), ten, 1);
+         (Map::contains(m, big), Map::get_or(Map::remove(m, big), ten, 0)) }",
+        Ok("tuple(bool(false), int(1))"),
+    );
+    all_evaluators(
+        "test t { let ten: U8 = 10; let big: Int = 266;
+         let m = Map::insert(Map::empty(), ten, 1);
+         Map::entries(Map::insert(m, big, 2)) }",
+        Ok("list([tuple(int(10), int(1)), tuple(int(266), int(2))])"),
+    );
+    all_evaluators(
+        "test t {
+        let ten: U8 = 10; let two: Int = 2; let wide: U256 = 2;
+        let m = Map::insert(Map::empty(), ten, 1);
+        let n = Map::insert(m, two, 2);
+        let a = Map::insert(Map::empty(), wide, 3);
+        let b = Map::insert(a, two, 4);
+        (Map::entries(n), Map::entries(b))
+    }",
+        Ok(
+            "tuple(list([tuple(int(2), int(2)), tuple(int(10), int(1))]), list([tuple(int(2), int(4))]))",
+        ),
+    );
+}
+
+#[test]
+fn audit_r2_source_width() {
+    all_evaluators(
+        "test t { (U8::to_int(258), I64::to_int(18446744073709551615)) }",
+        Ok("tuple(int(2), int(-1))"),
+    );
+}

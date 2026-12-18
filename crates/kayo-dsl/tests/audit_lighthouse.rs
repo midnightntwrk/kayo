@@ -1258,13 +1258,7 @@ expect = "ok:3"
     let _ = fs::remove_dir_all(&tmp);
 }
 
-#[test]
-fn tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash() {
-    use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
-
-    // 1. Nested generics `List<List<List<Int>>>` AND bit-shift `a >> b` in ONE clean LR(1) grammar
-    //    (ZERO `KOpenGeneric` / `>>` grammar hacks!) — proved LR(1) + CoreEval == NativeLayer parity!
-    let src = r#"
+const GENERICS_GRAMMAR: &str = r#"
 tokens GenLex {
     #[skip] Ws    = "[ \t\r\n]+",
             Num   : Int = "[0-9]+",
@@ -1308,6 +1302,39 @@ test parse_nested_generics_and_shift {
     GenLang_parse_str("Map<Int, List<List<U8>>> = 16 >> 2")
 }
 "#;
+
+#[test]
+fn contextual_splits_consume_every_residual_closer() {
+    use kayo_dsl::lang::compare::CompareLeg;
+    let src = GENERICS_GRAMMAR;
+    for shift in [">>>", ">>>>"] {
+        let nested = if shift == ">>>" {
+            "Map<Int, List<List<U8>>>"
+        } else {
+            "Map<Int, List<List<List<U8>>>>"
+        };
+        let source = src
+            .replace(
+                "Map<Int, List<List<U8>>> = 16 >> 2",
+                &format!("{nested} = 16 {shift} 2"),
+            )
+            .replace(r#"a ">>" b"#, &format!(r#"a "{shift}" b"#));
+        let reference = kayo_dsl::lang::compare::evaluate_leg(CompareLeg::CoreEval, &source);
+        assert!(format!("{reference:?}").contains("Shr"), "{reference:?}");
+        assert_eq!(
+            kayo_dsl::lang::compare::evaluate_leg(CompareLeg::Symbolic, &source),
+            reference
+        );
+    }
+}
+
+#[test]
+fn tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash() {
+    use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
+
+    // 1. Nested generics `List<List<List<Int>>>` AND bit-shift `a >> b` in ONE clean LR(1) grammar
+    //    (ZERO `KOpenGeneric` / `>>` grammar hacks!) — proved LR(1) + CoreEval == NativeLayer parity!
+    let src = GENERICS_GRAMMAR;
     let core = check_and_elaborate(&parse_program(src).expect("parse gen")).expect("elab gen");
     let proof = analyze_grammar("gen", &core.grammars[0], GrammarClassRequirement::Lr1);
     assert_eq!(
@@ -1669,6 +1696,14 @@ test py_nested_blocks {
     (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad_indent), PyGrammar_parse_str(bad_char))
 }
 "#;
+    for (element, valid) in [("PyTok", true), ("Str", false)] {
+        let source = format!(
+            r#"{src} test typed {{ let ts: List<{element}> = PyGrammar_lex("pass"); ts }}"#
+        );
+        let program = parse_program(&source).expect("parse typed scanner");
+        let result = check_and_elaborate(&program);
+        assert_eq!(result.is_ok(), valid, "List<{element}>: {:?}", result.err());
+    }
     let prog = parse_program(src).expect("parse Tier B program");
     let core = check_and_elaborate(&prog).expect("elaborate Tier B program");
     let g_proof = analyze_grammar("t09", &core.grammars[0], GrammarClassRequirement::Lr1);

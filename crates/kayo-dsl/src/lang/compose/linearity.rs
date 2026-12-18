@@ -691,6 +691,18 @@ pub(super) fn check_expr_lin(
         }
         | Expr::List(args, _)
         | Expr::Call { args, .. } => {
+            // During diagnostic recovery an unresolved call has no result type.
+            // Preserve its inputs' resource obligations until the call is rejected.
+            if matches!(
+                decls.types.expr(expr),
+                Some(crate::lang::typed_ir::Ty::Discarded)
+            ) {
+                let mut lin = Linearity::Copyable;
+                for arg in args {
+                    lin = max_linearity(lin, check_expr_lin(arg, env, lctx)?.0);
+                }
+                return Ok((lin, None));
+            }
             check_args(args, env, lctx)?;
         }
         Expr::MethodCall { base, args, .. } => {

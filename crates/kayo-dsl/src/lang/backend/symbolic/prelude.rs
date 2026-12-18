@@ -405,7 +405,9 @@ fn equality_and_order(p: &mut P) {
     p.l("Cmp(VBool(false), VBool(true)) => -1 @20");
     p.l("Cmp(VBool(true), VBool(false)) => 1 @20");
     p.l("Cmp(VBool(true), VBool(true)) => 0 @20");
-    p.l("Cmp(VInt(w1, a), VInt(w2, b)) => Lex(CmpI(w1, w2), CmpI(a, b)) @20");
+    p.l("Cmp(VInt(w1, a), VInt(w2, b)) => CmpI(a, b) @20");
+    p.l("Cmp(VInt(w, a), VU256(b)) => CmpI(a, b) @20");
+    p.l("Cmp(VU256(a), VInt(w, b)) => CmpI(a, b) @20");
     p.l("Cmp(VU256(a), VU256(b)) => CmpI(a, b) @20");
     p.l("Cmp(VBytes(a), VBytes(b)) => BCmp(a, b) @20");
     p.l("Cmp(VStr(a), VStr(b)) => CmpS(a, b) @20");
@@ -1425,7 +1427,8 @@ fn qual_call_eqs(p: &mut P) {
         ("VU256(n)", format!("IntEMod(n, {P64})")),
     ];
     for (pat, v) in &int_forms {
-        for ns in ["U8", "U64"] {
+        for (ns, src) in [("U8", 0), ("U64", 3)] {
+            let v = &mask(src, v);
             qc(
                 p,
                 ns,
@@ -1435,7 +1438,8 @@ fn qual_call_eqs(p: &mut P) {
                 None,
             );
         }
-        for ns in ["U8", "U16", "U32", "I64", "Int"] {
+        for (ns, src) in [("U8", 0), ("U16", 1), ("U32", 2), ("I64", 4), ("Int", 6)] {
+            let v = &mask(src, v);
             qc(
                 p,
                 ns,
@@ -1453,8 +1457,15 @@ fn qual_call_eqs(p: &mut P) {
             &format!("VInt(4, {})", mask(4, v)),
             None,
         );
-        for ns in ["U8", "U16", "U32", "U64", "I64"] {
-            qc(p, ns, "to_int", &[pat], &format!("VInt(6, {v})"), None);
+        for (ns, src) in [("U8", 0), ("U16", 1), ("U32", 2), ("U64", 3), ("I64", 4)] {
+            qc(
+                p,
+                ns,
+                "to_int",
+                &[pat],
+                &format!("VInt(6, {})", mask(src, v)),
+                None,
+            );
         }
     }
     for ns in ["U32", "U64", "U256"] {
@@ -1483,7 +1494,12 @@ fn qual_call_eqs(p: &mut P) {
         ("U256", "from_int"),
     ] {
         for (pat, v) in &u256_forms {
-            qc(p, ns, op, &[pat], &format!("VU256({v})"), None);
+            let raw = match (ns, op) {
+                ("U8", _) => mask(0, v),
+                ("U64", _) | (_, "from_u64") => mask(3, v),
+                _ => v.clone(),
+            };
+            qc(p, ns, op, &[pat], &format!("VU256({raw})"), None);
         }
     }
     for (pat, v) in &u256_forms {

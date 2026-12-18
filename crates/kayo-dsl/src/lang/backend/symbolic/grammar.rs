@@ -14,7 +14,7 @@
 
 use super::kdsl::KSort;
 use super::lower::{Cx, Lowerer, esc, lit_str, wl};
-use super::prelude::{I128MAX, rf};
+use super::prelude::{I128MAX, MAX256, rf};
 use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, IntWidth};
 use crate::lang::grammar_lr::{CfgAction, LrAction, cached_lalr1_table};
@@ -196,6 +196,7 @@ TkHexD(false, c, w) => VNone() @20
 TkNum(t, w) => TkNumK(BoolAnd(IntGt(StrLen(t), 0), BoolAnd(IsDig(ChOr(t, 0, StrLen(t))), AllCls(0, t))), t, w) @20
 TkNumK(false, t, w) => VNone() @20
 TkNumK(true, t, w) => TkInt(StrToBase(StrReplaceAll(t, "_", ""), 10), w) @20
+TkIntR(true, n, 5) => VSome(VU256(n)) @10
 TkIntR(true, n, w) => VSome(VInt(w, n)) @20
 TkIntR(false, n, w) => VNone() @20
 TkId(t, lits) => TkIdK(BoolAnd(IntGt(StrLen(t), 0), BoolAnd(IsIdS(ChOr(t, 0, StrLen(t))), BoolAnd(AllCls(1, t), BoolNot(StrIn(t, lits))))), t) @20
@@ -218,6 +219,7 @@ LRAcc(LCons(x, r)) => VSome(x) @20
 LRAcc(LNil()) => VNone() @20
 "#,
     );
+    let _ = writeln!(s, "TkInt(n, 5) => TkIntR(IntLe(n, {MAX256}), n, 5) @10");
     let _ = writeln!(s, "TkInt(n, w) => TkIntR(IntLe(n, {I128MAX}), n, w) @20");
     s
 }
@@ -814,7 +816,12 @@ impl Lowerer<'_> {
     ) {
         // Once classification of a whole compound token fails, retry its
         // longest accepted punctuation prefix, keeping the suffix as lookahead.
-        for token in sym_lits(g) {
+        let literals = sym_lits(g);
+        let suffixes = literals
+            .iter()
+            .flat_map(|s| s.char_indices().map(|(i, _)| &s[i..]))
+            .collect::<BTreeSet<_>>();
+        for token in suffixes {
             let prefixes: Vec<_> = token
                 .char_indices()
                 .rev()
@@ -837,7 +844,7 @@ impl Lowerer<'_> {
                 {
                     self.eq(&format!(
                         "{look}(VNone(), LCons(VInt(w, {state}), st), vs, LCons(VStr({full}), ts)) => {lr}(LCons(VInt(w, {state}), st), vs, LCons(VStr({head}), LCons(VStr({tail}), ts))) @20",
-                        full = lit_str(&token)
+                        full = lit_str(token)
                     ));
                 }
             }

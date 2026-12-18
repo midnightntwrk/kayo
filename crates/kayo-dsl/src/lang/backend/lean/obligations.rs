@@ -416,6 +416,51 @@ fn statement(core: &CoreProgram, law: &LawDecl) -> String {
     format!("def {name}_stmt : Prop := {prop}")
 }
 
+// World 1 has already been emitted in function dependency order. World 2
+// calls may cross the query/law boundary in either direction, even when
+// only one of these declarations has a pending proof obligation.
+pub(super) fn world2_order(core: &CoreProgram) -> impl Iterator<Item = &str> {
+    let bodies = core
+        .queries
+        .iter()
+        .map(|q| (q.name.as_str(), &q.body))
+        .chain(core.laws.iter().map(|l| {
+            let body = match &l.body {
+                LawBody::Expr(body)
+                | LawBody::ForallVal { body, .. }
+                | LawBody::Steps { body, .. }
+                | LawBody::Runs { body, .. } => body,
+            };
+            (l.name.as_str(), body)
+        }))
+        .collect::<BTreeMap<_, _>>();
+    let mut deps = BTreeMap::new();
+    for (&name, body) in &bodies {
+        let mut calls = BTreeSet::new();
+        super::collect_expr_callees(body, &mut calls);
+        deps.insert(
+            name,
+            calls
+                .iter()
+                .filter_map(|n| bodies.get_key_value(n.as_str()).map(|(&key, _)| key))
+                .collect(),
+        );
+    }
+    let queries = core
+        .queries
+        .iter()
+        .map(|q| q.name.as_str())
+        .collect::<BTreeSet<_>>();
+    tarjan_scc(
+        queries
+            .into_iter()
+            .chain(core.laws.iter().map(|law| law.name.as_str())),
+        &deps,
+    )
+    .into_iter()
+    .flatten()
+}
+
 fn statements(core: &CoreProgram, report: &ProveReport) -> String {
     let mut out = String::new();
     let mut needed = BTreeSet::new();
@@ -473,6 +518,7 @@ pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(),
     {
         return Err(backend_error(&"proof report does not match specification"));
     }
+    // Proved and refuted laws may still be executable dependencies of pending checks.
     let mut world = core.clone();
     world.tests.clear();
     let mut package = LeanBackend::emit_with_instances(

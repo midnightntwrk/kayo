@@ -189,12 +189,13 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         if !rule.has_input_parens && rule.input.is_none() {
             continue;
         }
+        let prefix = super::super::rule_arg_prefix(m, rule);
         let mut param_sigs = Vec::new();
         if let Some((pname, pty)) = &rule.input {
-            param_sigs.push(format!("__kayo_arg_{pname}: {}", rust_type(pty)));
+            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty)));
         }
         for (pname, pty) in &rule.extra_inputs {
-            param_sigs.push(format!("__kayo_arg_{pname}: {}", rust_type(pty)));
+            param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty)));
         }
         let extra_params = if param_sigs.is_empty() {
             String::new()
@@ -269,9 +270,10 @@ fn emit_rule_block(
         );
     }
 
+    let prefix = super::super::rule_arg_prefix(m, rule);
     for (name, ty) in rule.input.iter().chain(&rule.extra_inputs) {
         let arg = rust_ident(name);
-        let _ = write!(body, "let {arg} = __kayo_arg_{name}.clone(); ");
+        let _ = write!(body, "let {arg} = {prefix}{name}.clone(); ");
         ectx.locals.insert(name.clone(), ty.clone());
     }
     // 2. Evaluate all `where` clauses atomically

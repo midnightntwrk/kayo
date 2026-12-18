@@ -337,7 +337,7 @@ pub enum KCondExpr {
 
 pub enum KExpr {
     Unit,
-    IntLit(Int),
+    IntLit(U256),
     HexLit(Str),
     BoolTrue,
     BoolFalse,

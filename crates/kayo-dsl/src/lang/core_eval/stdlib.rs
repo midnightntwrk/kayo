@@ -84,8 +84,8 @@ pub(super) fn eval_collection_qual(ns: &str, op: &str, args: &[Val]) -> Option<E
             EvalFlow::Ok(Val::Map(Arc::new(m2)))
         }
         ("Map", "entries", [Val::Map(m)]) => {
-            let entries = m
-                .iter()
+            let entries = super::ordered_entries(m)
+                .into_iter()
                 .map(|(k, v)| Val::Tuple(Box::new(k.clone()), Box::new(v.clone())))
                 .collect();
             EvalFlow::Ok(Val::List(entries))
@@ -282,38 +282,14 @@ pub(super) fn eval_bytes_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFl
 }
 
 pub(super) fn eval_cast_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
-    let flow = match (ns, op, args) {
-        ("U8" | "U64", "to_u32", [v]) => {
-            let n = val_as_i128_trunc(v)?;
-            EvalFlow::Ok(Val::Int(IntWidth::U32, mask_width(IntWidth::U32, n)))
-        }
-        ("U8" | "U16" | "U32" | "I64" | "Int", "to_u64", [v]) => {
-            let n = val_as_i128_trunc(v)?;
-            EvalFlow::Ok(Val::Int(IntWidth::U64, mask_width(IntWidth::U64, n)))
-        }
-        ("U32" | "U64" | "U256", "to_u8", [v]) => {
-            EvalFlow::Ok(Val::Int(IntWidth::U8, i128::from(val_to_u8(v)?)))
-        }
-        ("U64", "to_i64", [v]) => {
-            let n = val_as_i128_trunc(v)?;
-            EvalFlow::Ok(Val::Int(IntWidth::I64, mask_width(IntWidth::I64, n)))
-        }
-        ("U8" | "U16" | "U32" | "U64" | "I64", "to_int", [v]) => {
-            EvalFlow::Ok(Val::Int(IntWidth::Int, val_as_i128_trunc(v)?))
-        }
-        ("U8" | "U64" | "Int", "to_u256", [v]) | ("U256", "from_u64" | "from_int", [v]) => {
-            EvalFlow::Ok(Val::U256(val_as_u256(v)?))
-        }
-        ("U256", "to_u64", [v]) => {
-            EvalFlow::Ok(Val::Int(IntWidth::U64, i128::from(val_as_u256(v)?.to_u64())))
-        }
-        ("U256", "to_int", [v]) => {
-            let u = val_as_u256(v)?;
-            EvalFlow::Ok(Val::Int(IntWidth::Int, u.low_i128()))
-        }
-        _ => return None,
+    let (src, dst) = IntWidth::conversion(ns, op)?;
+    let [v @ (Val::Int(..) | Val::U256(_))] = args else {
+        return None;
     };
-    Some(flow)
+    Some(EvalFlow::Ok(coerce_type(
+        &dst,
+        coerce_type(&src, v.clone()),
+    )))
 }
 
 pub(super) fn eval_u256_width_op(op: &str, a: KayoU256, b: KayoU256) -> EvalFlow {
@@ -377,14 +353,6 @@ pub(super) fn val_to_u8(v: &Val) -> Option<u8> {
     }
 }
 
-pub(super) fn val_as_i128_trunc(v: &Val) -> Option<i128> {
-    match v {
-        Val::Int(_, n) => Some(*n),
-        Val::U256(u) => Some(i128::from(u.to_u64())),
-        _ => None,
-    }
-}
-
 pub(super) fn val_as_u256(v: &Val) -> Option<KayoU256> {
     match v {
         Val::U256(u) => Some(*u),
@@ -420,7 +388,7 @@ const fn width_bounds(w: IntWidth) -> Option<(i128, i128)> {
     }
 }
 
-pub(super) fn mask_width(w: IntWidth, n: i128) -> i128 {
+pub(crate) fn mask_width(w: IntWidth, n: i128) -> i128 {
     match w {
         IntWidth::U8 => n.rem_euclid(256),
         IntWidth::U16 => n.rem_euclid(65_536),
@@ -498,6 +466,7 @@ pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
             let w = IntWidth::from_type(ty);
             Val::Int(w, mask_width(w, i128::from(u.to_u64())))
         }
+        (TypeExpr::Named(..), v @ Val::Int(..)) => v,
         (_, Val::Int(_, n)) => {
             let w = IntWidth::from_type(ty);
             Val::Int(w, mask_width(w, n))

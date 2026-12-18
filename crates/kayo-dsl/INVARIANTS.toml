@@ -37,10 +37,13 @@ id = "INV-TYPE-01"
 area = "typechecker"
 title = "Single bidirectional TypeChecker producing TypedCoreIr"
 normative = """
-Every expression, pattern, tape, state payload, rule, effect operation, lambda, and stdlib call must receive one verified `Type` in a single bidirectional type-checking pass in `src/lang/typecheck.rs` producing `TypedProgram` and its `TypeTable` in `src/lang/typed_ir.rs`.
+The bidirectional source checker in `src/lang/typecheck.rs` records expression, pattern, binding and callback types in the `TypedProgram` type table before desugaring.
+Accepted calls must resolve to declared callables, supported primitives or valid methods on the receiver.
+Entries may contain type parameters, unconstrained components of empty containers or discarded joins. Contextual numeric types alone do not establish runtime operand widths.
 Usefulness, resource linearity and SMT lowering must consume the verified expression, callback and pattern types before the borrowed program expires.
 Native and Lean must share the verified types of unchanged concrete source expressions. The sealed program indexes them by expression content including spans and discards ambiguous entries.
-The shared emission context still determines target representations for literals, locals, synthetic or rewritten expressions and unresolved polymorphic components. Symbolic lowering uses tagged values and sealed signatures.
+The shared Native and Lean emission context uses `lowered_type` when the concrete source index has no entry, including for literals, locals, ambiguous copies, synthetic or rewritten expressions and unresolved polymorphic components.
+Symbolic lowering uses tagged values and sealed signatures. SMT must decline arithmetic when it cannot establish the runtime representation.
 Ill-typed programs (such as `match 1 { true => 1, false => 0 }`, conflicting `if`/`match`/list branch types, wrong tuple/constructor arity, or nonexistent struct fields) must be rejected statically during type-checking.
 """
 

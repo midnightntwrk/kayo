@@ -128,6 +128,9 @@ pub(super) fn match_token_spec_contextual(spec: &CoreTokenSpec, tok: &str, block
             }
             let clean: String = tok.chars().filter(|&c| c != '_').collect();
             let raw = super::super::u256::KayoU256::from_str_radix(&clean, 10)?;
+            if spec.ty == TypeExpr::Int {
+                return Some(Val::Int(IntWidth::Int, raw.to_i128()?));
+            }
             Some(super::stdlib::coerce_type(&spec.ty, Val::U256(raw)))
         }
         _ => {
