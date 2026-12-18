@@ -38,7 +38,7 @@ def entries : List (Entry Laws) :=
    inclusionEntry .set, inclusionEntry .map]
 
 def host (reader : Reader) : Host := fun sig rs =>
-  dispatch entries ⟨sig,rs,reader.accept sig rs,reader.compare sig rs⟩
+  dispatch entries ⟨sig,rs,reader.accept sig rs,reader.compare sig rs, reader.index sig rs⟩
 
 def plugin (reader : Reader) : Plugin :=
   ⟨fun sig choice M => Laws sig choice M ∧ reader.spec sig choice M, host reader⟩
@@ -47,7 +47,7 @@ theorem plugin_sound {reader : Reader} (sound : reader.Sound) : (plugin reader).
   intro sig rs choice ext M sorted spec h ps c ok ρ typed
   change Laws sig choice M ∧ reader.spec sig choice M at spec
   obtain ⟨atoms⟩ := sound sig rs choice ext M sorted spec.2 ρ typed
-  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs⟩
+  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs, reader.index sig rs⟩
   have b : Basis u choice M ρ c :=
     ⟨spec.1.basic, ext, atoms, CheckedCall.of_call spec.1.basic.index ok⟩
   exact dispatch_correct b spec.1 entries

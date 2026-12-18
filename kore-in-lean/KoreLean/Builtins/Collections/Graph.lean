@@ -88,12 +88,19 @@ structure Spec (M : Model) (f : Shape) where
 
 end Meet
 
+structure KeyIndex (cmp : Pat → Pat → Option Bool) where
+  key : Pat → Option String
+  apart : ∀ p q x y, key p = some x → key q = some y → x ≠ y → cmp p q = some false
+
+abbrev Indexer (cmp : Pat → Pat → Option Bool) := Pat → Option (KeyIndex cmp)
+
 /-- A reader can be extended with proofs for a user's own KItem terms.
     It need not decide whether two arbitrary terms represent the same item. -/
 structure Reader where
   accept : Signature → Readings → Pat → Bool
   compare : Signature → Readings → Pat → Pat → Option Bool
   spec : Signature → Choice → Theory
+  index : ∀ sig rs, Indexer (compare sig rs) := fun _ _ _ => none
 
 structure Items (M : Model) (ρ : Valuation M) (accept : Pat → Bool)
     (compare : Pat → Pat → Option Bool) where
