@@ -1,0 +1,4 @@
+test values {
+    let m = Map::insert(Map::insert(Map::empty(), Option::None, 7), Option::Some(2), 3);
+    (Map::entries(m), Bytes::from_list([1, 255]), "é\n語🌊")
+}

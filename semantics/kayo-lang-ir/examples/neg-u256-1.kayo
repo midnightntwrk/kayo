@@ -1,0 +1,1 @@
+test neg { let x: U256 = 1; -x }

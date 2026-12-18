@@ -874,6 +874,46 @@ file = "corpus/151-refuse-tuple-arity-mismatch.kayo"
 expect = "refused:tuple-arity-mismatch"
 
 [[program]]
+id = "152-refuse-generic-bitwise"
+file = "corpus/152-refuse-generic-bitwise.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "153-refuse-local-literal"
+file = "corpus/153-refuse-local-literal.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "154-refuse-branch-literal"
+file = "corpus/154-refuse-branch-literal.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "155-refuse-law-literal"
+file = "corpus/155-refuse-law-literal.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "156-numeric-keys"
+file = "corpus/156-numeric-keys.kayo"
+expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true), set({int(2)}))))"
+
+[[program]]
+id = "157-ordered-options-bytes-utf8"
+file = "corpus/157-ordered-options-bytes-utf8.kayo"
+expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(bytes([1, 255]), str(\"é\\n語🌊\")))"
+
+[[program]]
+id = "158-refuse-negative-measure"
+file = "corpus/158-refuse-negative-measure.kayo"
+expect = "refused:decreases-negative"
+
+[[program]]
+id = "159-ordered-prefix-keys"
+file = "corpus/159-ordered-prefix-keys.kayo"
+expect = "ok:tuple(set({bytes([1]), bytes([1, 2]), bytes([2])}), set({list([int(1)]), list([int(1), int(2)]), list([int(2)])}))"
+
+[[program]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }

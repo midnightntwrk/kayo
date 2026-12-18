@@ -1200,7 +1200,7 @@ fn type_arg(ty: Option<KType>, i: U64) -> KType {
 
 fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<Str, KType>) -> Result<Map<Str, KType>, Str> {
     let known = match ty {
-        Option::Some(KType::Named(n)) => if n == "#literal" || n == "#conflict" || Map::contains(env.struct_fields, n) || Map::contains(env.variants, n) { n } else { "" },
+        Option::Some(KType::Named(n)) => if n == "#conflict" || Map::contains(env.struct_fields, n) || Map::contains(env.variants, n) { n } else { "" },
         Option::Some(KType::Generic(n, _)) => n,
         Option::Some(_) => "#",
         Option::None => "",
@@ -1215,7 +1215,7 @@ fn check_shape(p: KPat, ty: Option<KType>, env: CheckEnv, locals: Map<Str, KType
         KPat::BoolTrue | KPat::BoolFalse => ty == Option::Some(KType::Bool),
         KPat::StrLit(_) => ty == Option::Some(KType::Str),
         KPat::IntLit(_) | KPat::DecLit(_) | KPat::HexLit(_) => match component_type(ty) {
-            KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 | KType::Named("#literal") => true,
+            KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 | KType::LiteralRange(_, _) => true,
             _ => false,
         },
         KPat::Unit => ty == Option::Some(KType::Unit),
@@ -1465,18 +1465,10 @@ fn literal_fits(n: Int, t: KType) -> Bool {
     }
 }
 
-fn check_literal(e: KExpr, t: KType) -> Bool {
-    match e {
-        KExpr::IntLit(n) | KExpr::FixedLit(_, n) => literal_fits(n, t),
-        KExpr::Neg(KExpr::IntLit(n)) => literal_fits(-n, t),
-        KExpr::HexLit(h) => literal_fits(hex_integer(h), t),
-        KExpr::Neg(KExpr::HexLit(h)) => literal_fits(-hex_integer(h), t),
-        KExpr::Block(KBlock::Tail(x)) => check_literal(x, t),
-        KExpr::Block(KBlock::StmtSeq(_, rest)) | KExpr::Block(KBlock::ExprSeq(_, rest)) => check_literal(KExpr::Block(rest), t),
-        KExpr::Add(a, b) | KExpr::Sub(a, b) | KExpr::Mul(a, b) | KExpr::Div(a, b) | KExpr::Rem(a, b)
-        | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) | KExpr::Shl(a, b) | KExpr::Shr(a, b) =>
-            check_literal(a, t) && check_literal(b, t),
-        _ => true,
+fn fixed_integer(t: KType) -> Bool {
+    match t {
+        KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => true,
+        _ => false,
     }
 }
 
@@ -1488,14 +1480,13 @@ fn check_binary_types(e: KExpr, a: KExpr, b: KExpr, env: CheckEnv) -> Result<Uni
         KExpr::Shl(_, _) | KExpr::Shr(_, _) | KExpr::BitAnd(_, _) | KExpr::BitOr(_, _) | KExpr::BitXor(_, _) => true,
         _ => false,
     };
-    if conflicting_type(t) || !check_literal(a, t) || !check_literal(b, t) { Result::Err("type-mismatch") }
-    else if bitwise && (t == KType::Int || t == KType::Named("#literal")) { Result::Err("type-mismatch") }
+    if conflicting_type(t) || (bitwise && !fixed_integer(t)) { Result::Err("type-mismatch") }
     else { Result::Ok(()) }
 }
 
 fn check_expected(value: KExpr, expected: KType, env: CheckEnv) -> Result<Unit, Str> {
     let actual = component_type(infer_simple_expr_type(value, env, env.local_types, Map::empty()));
-    if !check_literal(value, expected) || conflicting_type(merge_components(expected, actual)) { Result::Err("type-mismatch") } else { Result::Ok(()) }
+    if conflicting_type(merge_components(expected, actual)) { Result::Err("type-mismatch") } else { Result::Ok(()) }
 }
 
 fn check_init_fields(fs: List<KFieldInit>, ds: List<KFieldDecl>, env: CheckEnv, seen: Map<Str, Bool>, spread: Bool) -> Result<Unit, Str> {
@@ -2081,11 +2072,10 @@ fn merge_components(a: KType, b: KType) -> KType {
         (KType::Tuple(x, xs), KType::Tuple(y, ys)) => if List::len(type_list_vec(xs)) == List::len(type_list_vec(ys)) {
             KType::Tuple(merge_components(x, y), merge_type_lists(xs, ys))
         } else { conflict },
-        (KType::Named("#literal"), t) | (t, KType::Named("#literal")) => match t {
-            KType::Named("#literal") => t,
-            KType::Int | KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => t,
-            _ => conflict,
-        },
+        (KType::LiteralRange(lo, hi), KType::LiteralRange(x, y)) =>
+            KType::LiteralRange(if lo < x { lo } else { x }, if hi > y { hi } else { y }),
+        (KType::LiteralRange(lo, hi), t) | (t, KType::LiteralRange(lo, hi)) =>
+            if t == KType::Int || (fixed_integer(t) && literal_fits(lo, t) && literal_fits(hi, t)) { t } else { conflict },
         _ => if a == b { a } else { conflict },
     }
 }
@@ -2345,8 +2335,10 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
         KExpr::Unit => Option::Some(KType::Unit),
         KExpr::BoolTrue | KExpr::BoolFalse | KExpr::IsPat(_, _) => Option::Some(KType::Bool),
         KExpr::FixedLit(t, _) => Option::Some(t),
-        KExpr::IntLit(_) => Option::Some(KType::Named("#literal")),
-        KExpr::HexLit(_) => Option::Some(KType::Named("#literal")),
+        KExpr::IntLit(n) => Option::Some(KType::LiteralRange(n, n)),
+        KExpr::HexLit(h) => infer_simple_expr_type(KExpr::IntLit(hex_integer(h)), env, var_tys, cur_tapes),
+        KExpr::Neg(KExpr::IntLit(n)) => Option::Some(KType::LiteralRange(-n, -n)),
+        KExpr::Neg(KExpr::HexLit(h)) => infer_simple_expr_type(KExpr::IntLit(-hex_integer(h)), env, var_tys, cur_tapes),
         KExpr::StrLit(_) => Option::Some(KType::Str),
         KExpr::Neg(x) => infer_simple_expr_type(x, env, var_tys, cur_tapes),
         KExpr::Tuple(x, xs) => {
@@ -2495,7 +2487,7 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
         | KExpr::BitAnd(a, b) | KExpr::BitOr(a, b) | KExpr::BitXor(a, b) => {
             let lhs_ty = infer_simple_expr_type(a, env, var_tys, cur_tapes);
             let rhs_ty = infer_simple_expr_type(b, env, var_tys, cur_tapes);
-            if lhs_ty == Option::Some(KType::Named("#literal")) { merge_inferred(rhs_ty, lhs_ty) } else { merge_inferred(lhs_ty, rhs_ty) }
+            merge_inferred(lhs_ty, rhs_ty)
         },
         KExpr::Shl(a, _) | KExpr::Shr(a, _) => infer_simple_expr_type(a, env, var_tys, cur_tapes),
         _ => Option::None,

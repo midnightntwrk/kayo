@@ -1,0 +1,2 @@
+fn f(x: U8) -> Bool { let y = 256; x < y }
+test t { f(1) }

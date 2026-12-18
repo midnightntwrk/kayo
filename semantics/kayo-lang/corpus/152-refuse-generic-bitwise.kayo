@@ -1,0 +1,2 @@
+fn g<T>(x: T) -> T { x & x }
+test t { let i: Int = 18446744073709551617; g(i) }

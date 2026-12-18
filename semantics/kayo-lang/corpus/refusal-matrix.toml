@@ -1501,3 +1501,31 @@ source = "struct S { x: Int } struct R { x: Int } enum G<T> { A(T) } test t { ma
 [[case]]
 expect = "unknown-struct-pattern"
 source = "struct S {x:Int} struct R {x:Int} test t { match (List::fold([new S {x:1}], Option::None, |acc,t| Option::Some(t))) { Option::Some(R {x}) => 1, _ => 0 } }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g<T>(x: T) -> T { x | x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g<T>(x: T) -> T { x ^ x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g<T>(x: T) -> T { x << x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn g<T>(x: T) -> T { x >> x }"
+
+[[case]]
+expect = "ok"
+source = "fn bound(x: U8) -> Bool { let a = if true { 255 } else { 0 }; let b = a; b > x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn bound(x: U8) -> Bool { let a = if false { -1 } else { 0 }; let b = a; b > x }"
+
+[[case]]
+expect = "type-mismatch"
+source = "fn bound(x: U8) -> Bool { let a = if true { 0x100 } else { 1 }; let b = a; b > x }"

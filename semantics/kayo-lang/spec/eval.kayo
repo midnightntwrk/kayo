@@ -752,10 +752,9 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     match es {
         [] => EvalFlow::Ok(KVal::Map(acc)),
         [KVal::Tuple(k, delta), rest @ ..] => {
-            let key = k;
-            let cur = Map::get_or(acc, key, init_v);
+            let cur = Map::get_or(acc, collection_key(acc, k), init_v);
             match eval_apply_closure(cl, [cur, delta], w) {
-                EvalFlow::Ok(next_v) => eval_map_reduce_by_key_loop(rest, init_v, cl, w, Map::insert(acc, key, next_v)),
+                EvalFlow::Ok(next_v) => eval_map_reduce_by_key_loop(rest, init_v, cl, w, collection_insert(acc, k, next_v)),
                 other => other,
             }
         },
@@ -763,50 +762,50 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     }
 }
 
-// KVal boxes integer keys inside an enum. Host ordering of that enum can
-// depend on its text representation. Restore the object language's numeric
-// order before exposing entries or running a callback over them.
-fn insert_numeric_entry(pair: (KVal, KVal), entries: List<(KVal, KVal)>) -> List<(KVal, KVal)> {
-    match entries {
-        [] => [pair],
-        [head, rest @ ..] => {
-            let before = match (pair, head) {
-                ((KVal::Int(_, a), _), (KVal::Int(_, b), _)) => a < b,
-                ((KVal::U256Val(a), _), (KVal::U256Val(b), _)) => a < b,
-                _ => false,
-            };
-            if before { List::concat([pair], entries) }
-            else { List::concat([head], insert_numeric_entry(pair, rest)) }
-        },
-    }
-}
-
-fn ordered_entries(m: Map<KVal, KVal>) -> List<(KVal, KVal)> {
-    let entries = Map::entries(m);
-    match entries {
-        [(KVal::Int(_, _), _), tail @ ..] | [(KVal::U256Val(_), _), tail @ ..] =>
-            entries |> List::fold([], |acc, pair| insert_numeric_entry(pair, acc)),
-        _ => entries,
-    }
-}
-
-// A bare numeric literal used in a lookup takes the stored key type.
-// Keep declared widths in the collection so callbacks and Map::entries
-// see the same arithmetic as a direct use of the key.
-fn collection_key(k: KVal, first: Option<KVal>) -> KVal {
-    match (k, first) {
-        (KVal::Int(KWidth::Int, n), Option::Some(KVal::Int(w, _))) => KVal::Int(w, n),
-        (KVal::Int(KWidth::Int, n), Option::Some(KVal::U256Val(_))) => KVal::U256Val(U256::from_int(n)),
+fn key_like(k: KVal, sample: KVal) -> KVal {
+    match (k, sample) {
+        (KVal::Int(_, n), KVal::Int(w, _)) => KVal::Int(w, n),
+        (KVal::Int(_, n), KVal::U256Val(_)) => KVal::U256Val(U256::from_int(n)),
+        (KVal::U256Val(u), KVal::Int(_, _)) => u256_to_int_val(u),
         _ => k,
     }
 }
 
-fn map_key(m: Map<KVal, KVal>, k: KVal) -> KVal {
-    collection_key(k, match Map::entries(m) { [(first, _), ..] => Option::Some(first), _ => Option::None })
+fn collection_key<V>(m: Map<KVal, V>, k: KVal) -> KVal {
+    match Map::entries(m) {
+        [(first, _), ..] => key_like(k, first),
+        _ => k,
+    }
 }
 
-fn set_key(s: Map<KVal, Bool>, v: KVal) -> KVal {
-    collection_key(v, match Map::entries(s) { [(first, _), ..] => Option::Some(first), _ => Option::None })
+// When the first concrete width arrives, refine earlier literals too.
+// Callbacks and Map::entries must observe that width on every key.
+fn collection_insert<V>(m: Map<KVal, V>, k: KVal, value: V) -> Map<KVal, V> {
+    let entries = Map::entries(m);
+    match entries {
+        [] => Map::insert(m, k, value),
+        [(first, _), ..] => {
+            let refine = match (first, k) {
+                (KVal::Int(KWidth::Int, _), KVal::Int(w, _)) => w != KWidth::Int,
+                (KVal::Int(KWidth::Int, _), KVal::U256Val(_)) => true,
+                _ => false,
+            };
+            if refine {
+                let refined = entries |> List::fold(Map::empty(), |acc, pair| Map::insert(acc, key_like(pair.0, k), pair.1));
+                Map::insert(refined, k, value)
+            } else {
+                Map::insert(m, key_like(k, first), value)
+            }
+        },
+    }
+}
+
+fn bytes_from_list(xs: List<KVal>, acc: List<U8>) -> EvalFlow {
+    match xs {
+        [] => EvalFlow::Ok(KVal::Bytes(Bytes::from_list(acc))),
+        [KVal::Int(_, n), rest @ ..] => bytes_from_list(rest, List::push(acc, U64::to_u8(Int::to_u64(n)))),
+        _ => EvalFlow::Refused("bytes-from-list-non-u8"),
+    }
 }
 
 fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Option<EvalFlow> {
@@ -815,14 +814,14 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         ("Result", "Ok", [v]) => Option::Some(EvalFlow::Ok(KVal::OkVal(v))),
         ("Result", "Err", [v]) => Option::Some(EvalFlow::Ok(KVal::ErrVal(v))),
         ("Map", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Map(Map::empty()))),
-        ("Map", "insert", [KVal::Map(m), k, v]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::insert(m, map_key(m, k), v)))),
-        ("Map", "get", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(match Map::get(m, map_key(m, k)) {
+        ("Map", "insert", [KVal::Map(m), k, v]) => Option::Some(EvalFlow::Ok(KVal::Map(collection_insert(m, k, v)))),
+        ("Map", "get", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(match Map::get(m, collection_key(m, k)) {
             Option::Some(v) => KVal::SomeVal(v),
             Option::None => KVal::NoneVal,
         })),
-        ("Map", "get_or", [KVal::Map(m), k, def]) => Option::Some(EvalFlow::Ok(Map::get_or(m, map_key(m, k), def))),
-        ("Map", "contains", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(m, map_key(m, k))))),
-        ("Map", "remove", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::remove(m, map_key(m, k))))),
+        ("Map", "get_or", [KVal::Map(m), k, def]) => Option::Some(EvalFlow::Ok(Map::get_or(m, collection_key(m, k), def))),
+        ("Map", "contains", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(m, collection_key(m, k))))),
+        ("Map", "remove", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::remove(m, collection_key(m, k))))),
         ("Map", "entries", [KVal::Map(m)]) => {
             let pairs = ordered_entries(m) |> List::map(|p| match p { (k, v) => KVal::Tuple(k, v) });
             Option::Some(EvalFlow::Ok(KVal::List(pairs)))
@@ -833,8 +832,8 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         ("Map", "map_step", [KVal::Map(m), cl]) =>
             Option::Some(eval_map_map_step_pure(ordered_entries(m), cl, w, Map::empty(), [])),
         ("Set", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Set(Map::empty()))),
-        ("Set", "insert", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Set(Map::insert(s, set_key(s, v), true)))),
-        ("Set", "contains", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(s, set_key(s, v))))),
+        ("Set", "insert", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Set(collection_insert(s, v, true)))),
+        ("Set", "contains", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(s, collection_key(s, v))))),
         ("List", "len", [KVal::List(xs)]) => Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U64, U64::to_int(List::len(xs))))),
         ("List", "push", [KVal::List(xs), v]) => Option::Some(EvalFlow::Ok(KVal::List(List::push(xs, v)))),
         ("List", "first", [KVal::List(xs)]) | ("List", "head", [KVal::List(xs)]) | ("List", "last", [KVal::List(xs)]) =>
@@ -894,6 +893,14 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
             Option::None => Option::None,
         },
         ("Str", "unescape_lit", [KVal::Str(s)]) => Option::Some(EvalFlow::Ok(KVal::Str(Str::unescape_lit(s)))),
+        ("Bytes", "from_list", [KVal::List(xs)]) => Option::Some(bytes_from_list(xs, [])),
+        ("Bytes", "get", [KVal::Bytes(bs), idx]) => match val_to_int(idx) {
+            Option::Some(i) => Option::Some(EvalFlow::Ok(match Bytes::get(bs, Int::to_u64(i)) {
+                Option::Some(b) => KVal::SomeVal(KVal::Int(KWidth::U8, U8::to_int(b))),
+                Option::None => KVal::NoneVal,
+            })),
+            Option::None => Option::None,
+        },
         ("Bytes", "get_or", [KVal::Bytes(bs), idx, fallback]) => match (val_to_int(idx), val_to_int(fallback)) {
             (Option::Some(i), Option::Some(d)) => {
                 let b = Bytes::get_or(bs, Int::to_u64(i), U64::to_u8(Int::to_u64(d)));

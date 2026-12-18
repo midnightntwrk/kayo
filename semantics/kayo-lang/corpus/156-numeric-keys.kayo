@@ -1,0 +1,6 @@
+test keys {
+    let x: U8 = 2;
+    let m = Map::insert(Map::empty(), 2, 3);
+    let s = Set::insert(Set::empty(), 2);
+    (Map::get(m, x), Map::insert(m, x, 4), Set::contains(s, x), Set::insert(s, x))
+}

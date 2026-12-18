@@ -1,0 +1,5 @@
+#[decreases(x)]
+fn f(x: Int) -> Int {
+    if x < 1 { 42 } else { f(x - 1) }
+}
+test t { f(-1) }

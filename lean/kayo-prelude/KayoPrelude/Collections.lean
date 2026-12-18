@@ -19,10 +19,26 @@ instance : KayoKeyOrd UInt8 where kLt a b := a < b
 instance : KayoKeyOrd UInt16 where kLt a b := a < b
 instance : KayoKeyOrd UInt32 where kLt a b := a < b
 instance : KayoKeyOrd UInt64 where kLt a b := a < b
+instance : KayoKeyOrd Nat where kLt a b := a < b
 instance : KayoKeyOrd Int where kLt a b := a < b
 instance : KayoKeyOrd KayoU256 where kLt a b := a.val < b.val
 instance : KayoKeyOrd String where kLt a b := a < b
 instance : KayoKeyOrd Bool where kLt a b := (!a) && b
+instance : KayoKeyOrd KayoBytes where kLt a b := a.data < b.data
+instance {α : Type} [BEq α] [KayoKeyOrd α] : KayoKeyOrd (List α) where
+  kLt a b := List.lex a b KayoKeyOrd.kLt
+instance {α : Type} [KayoKeyOrd α] : KayoKeyOrd (Option α) where
+  kLt
+    | some x, some y => KayoKeyOrd.kLt x y
+    | some _, none => true
+    | none, _ => false
+deriving instance BEq for Except
+instance {ε α : Type} [KayoKeyOrd ε] [KayoKeyOrd α] : KayoKeyOrd (Except ε α) where
+  kLt
+    | .ok x, .ok y => KayoKeyOrd.kLt x y
+    | .error x, .error y => KayoKeyOrd.kLt x y
+    | .ok _, .error _ => true
+    | .error _, .ok _ => false
 instance (priority := low) {α : Type} [KayoCanon α] : KayoKeyOrd α where
   kLt a b := KayoCanon.kCanon a < KayoCanon.kCanon b
 
@@ -70,12 +86,12 @@ structure KayoSet (α : Type) where
 
 def KayoSet.empty {α : Type} : KayoSet α := ⟨[]⟩
 
-def KayoSet.insert {α : Type} [BEq α] [KayoCanon α] (s : KayoSet α) (x : α) : KayoSet α :=
+def KayoSet.insert {α : Type} [BEq α] [KayoKeyOrd α] (s : KayoSet α) (x : α) : KayoSet α :=
   let rec go : List α → List α
     | [] => [x]
     | y :: rest =>
       if x == y then y :: rest
-      else if KayoCanon.kCanon x < KayoCanon.kCanon y then x :: y :: rest
+      else if KayoKeyOrd.kLt x y then x :: y :: rest
       else y :: go rest
   ⟨go s.elems⟩
 

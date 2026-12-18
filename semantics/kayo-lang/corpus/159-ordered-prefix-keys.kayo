@@ -1,0 +1,8 @@
+test key_order {
+    let a = Bytes::from_list([1]);
+    let b = Bytes::from_list([1, 2]);
+    let c = Bytes::from_list([2]);
+    let bytes = Set::insert(Set::insert(Set::insert(Set::empty(), c), a), b);
+    let lists = Set::insert(Set::insert(Set::insert(Set::empty(), [2]), [1]), [1, 2]);
+    (bytes, lists)
+}

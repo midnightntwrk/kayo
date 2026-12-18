@@ -377,9 +377,9 @@ fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
     }
 }
 
-fn escape_canon_str_loop(s: Str, idx: U64, len: U64, acc: Str) -> Str {
-    if idx >= len {
-        acc
+fn escape_canon_str_loop(s: Str, start: U64, idx: U64) -> Str {
+    if idx >= Str::len(s) {
+        Str::slice(s, start, idx)
     } else {
         let piece = match Str::byte_at(s, idx) {
             Option::Some(92) => "\\\\",
@@ -387,10 +387,54 @@ fn escape_canon_str_loop(s: Str, idx: U64, len: U64, acc: Str) -> Str {
             Option::Some(10) => "\\n",
             Option::Some(13) => "\\r",
             Option::Some(9) => "\\t",
-            _ => Str::slice(s, idx, idx + 1),
+            Option::Some(0) => "\\0",
+            _ => "",
         };
-        escape_canon_str_loop(s, idx + 1, len, acc ++ piece)
+        if piece == "" { escape_canon_str_loop(s, start, idx + 1) }
+        else { Str::slice(s, start, idx) ++ piece ++ escape_canon_str_loop(s, idx + 1, idx + 1) }
     }
+}
+
+fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
+    match (Bytes::get(a, i), Bytes::get(b, i)) {
+        (Option::Some(x), Option::Some(y)) => if x == y { byte_key_before(a, b, i + 1) } else { x < y },
+        _ => Bytes::len(a) < Bytes::len(b),
+    }
+}
+
+fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
+    match (xs, ys) {
+        ([x, rest @ ..], [y, tail @ ..]) => if x == y { keys_before(rest, tail) } else { key_before(x, y) },
+        _ => List::len(xs) < List::len(ys),
+    }
+}
+
+fn key_before(a: KVal, b: KVal) -> Bool {
+    match (a, b) {
+        (KVal::Int(_, x), KVal::Int(_, y)) => x < y,
+        (KVal::U256Val(x), KVal::U256Val(y)) => x < y,
+        (KVal::Bytes(x), KVal::Bytes(y)) => byte_key_before(x, y, 0),
+        (KVal::SomeVal(_), KVal::NoneVal) | (KVal::OkVal(_), KVal::ErrVal(_)) => true,
+        (KVal::SomeVal(x), KVal::SomeVal(y)) | (KVal::OkVal(x), KVal::OkVal(y))
+        | (KVal::ErrVal(x), KVal::ErrVal(y)) => key_before(x, y),
+        (KVal::Tuple(x, u), KVal::Tuple(y, v)) => if x == y { key_before(u, v) } else { key_before(x, y) },
+        (KVal::List(xs), KVal::List(ys)) | (KVal::NTuple(xs), KVal::NTuple(ys)) => keys_before(xs, ys),
+        (KVal::Struct(_, xs), KVal::Struct(_, ys)) =>
+            keys_before(Map::entries(xs) |> List::map(|p| p.1), Map::entries(ys) |> List::map(|p| p.1)),
+        _ => false,
+    }
+}
+
+fn insert_entry<V>(pair: (KVal, V), entries: List<(KVal, V)>) -> List<(KVal, V)> {
+    match entries {
+        [] => [pair],
+        [head, rest @ ..] => if key_before(pair.0, head.0) { List::concat([pair], entries) }
+            else { List::concat([head], insert_entry(pair, rest)) },
+    }
+}
+
+fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
+    Map::entries(m) |> List::fold([], |acc, pair| insert_entry(pair, acc))
 }
 
 fn format_ntuple(xs: List<KVal>) -> Str {
@@ -407,7 +451,7 @@ fn format_val(v: KVal) -> Str {
         KVal::Bool(b) => if b { "bool(true)" } else { "bool(false)" },
         KVal::Int(_, n) => "int(" ++ Int::to_str(n) ++ ")",
         KVal::U256Val(u) => "int(" ++ U256::to_str(u) ++ ")",
-        KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, Str::len(s), "") ++ "\")",
+        KVal::Str(s) => "str(\"" ++ escape_canon_str_loop(s, 0, 0) ++ "\")",
         KVal::Bytes(bs) => "bytes([" ++ format_bytes_dec(bs, 0, Bytes::len(bs), []) ++ "])",
         KVal::NoneVal => "none",
         KVal::SomeVal(inner) => "some(" ++ format_val(inner) ++ ")",
@@ -416,8 +460,8 @@ fn format_val(v: KVal) -> Str {
         KVal::Tuple(a, b) => "tuple(" ++ format_val(a) ++ ", " ++ format_val(b) ++ ")",
         KVal::NTuple(xs) => format_ntuple(xs),
         KVal::List(xs) => "list([" ++ format_val_list(xs) ++ "])",
-        KVal::Map(m) => "map({" ++ format_map_entries(Map::entries(m)) ++ "})",
-        KVal::Set(s) => "set({" ++ format_set_entries(Map::entries(s)) ++ "})",
+        KVal::Map(m) => "map({" ++ format_map_entries(ordered_entries(m)) ++ "})",
+        KVal::Set(s) => "set({" ++ format_set_entries(ordered_entries(s)) ++ "})",
         KVal::Struct(name, fs) => "struct(" ++ name ++ "{" ++ format_struct_fields(Map::entries(fs)) ++ "})",
         KVal::Ctor(en, vn, args) =>
             if List::len(args) == 0 {

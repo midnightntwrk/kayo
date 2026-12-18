@@ -473,6 +473,7 @@ fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
         Node::Is(a, p) => Result::Ok(CoreVal::Bool(accepts(p, eval(a, e, w)?, empty_env()) != Option::None)),
         Node::Unary(op, a) => match (op, eval(a, e, w)?) {
             ("Not", CoreVal::Bool(b)) => Result::Ok(CoreVal::Bool(!b)),
+            ("Neg", CoreVal::Num("U256", _)) => Result::Err(Exit::Fault("neg-non-int")),
             ("Neg", CoreVal::Num(k, i)) => checked(k, 0 - i),
             _ => Result::Err(Exit::Fault("invalid-unary")),
         },

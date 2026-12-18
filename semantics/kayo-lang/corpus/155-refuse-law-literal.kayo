@@ -1,0 +1,1 @@
+law bound: forall x: U8. { let y = 256; x < y };

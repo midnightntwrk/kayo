@@ -219,12 +219,15 @@ fn body(core: &CoreProgram, t: &TypeCtx, f: &FnDecl) -> String {
             "(do let __req ← {r}; if __req then {term} else KayoLift.kRefuse \"fn-requires-failed\")"
         );
     }
-    if let Some(d) = &f.decreases
-        && t.fuel.contains_key(&f.name)
-    {
+    if let Some(d) = &f.decreases {
         let m = ctx.emit_expr(d, None);
+        if t.fuel.contains_key(&f.name) {
+            term = format!(
+                "(if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse \"decreases-not-decreasing\" else {term})"
+            );
+        }
         term = format!(
-            "(do let __raw ← {m}; let __dec := KayoMeasure.kMeasure __raw; if __prev.any (fun n => decide (__dec < 0 ∨ __dec ≥ n)) then KayoLift.kRefuse \"decreases-not-decreasing\" else {term})"
+            "(do let __raw ← {m}; let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse \"decreases-negative\" else {term})"
         );
     }
     let ty = lean_type(&f.ret_ty);

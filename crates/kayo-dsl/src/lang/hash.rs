@@ -11,11 +11,10 @@ use kayo_kore::ContentDigest;
 use crate::lang::ast::{
     Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, EnumDecl, Expr,
     FieldDecl, FieldPat, FnDecl, GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRepeat,
-    GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody, LawDecl, Linearity,
-    MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel, Program, QueryClause,
-    QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl, TapeDecl, TapeDiff,
-    TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl, VariantKind,
-    WhereClause,
+    GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody, LawDecl, Linearity, MachineDecl,
+    MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel, Program, QueryClause, QueryDecl,
+    RuleDecl, StateExpr, StatePat, StateTrans, StructDecl, TapeDecl, TapeDiff, TestDecl, TokenDecl,
+    TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
 };
 use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
 use crate::lang::parser::parse_program;
@@ -1184,7 +1183,7 @@ impl CanonEncode for Pat {
             }
             Self::BigInt(n, _) => {
                 sink.write_tag(2);
-                sink.write_str(&n.to_string());
+                sink.write_str(n);
             }
             Self::Bool(b, _) => {
                 sink.write_tag(3);
@@ -1380,7 +1379,7 @@ impl CanonEncode for Expr {
             }
             Self::BigInt(n, _) => {
                 sink.write_tag(2);
-                sink.write_str(&n.to_string());
+                sink.write_str(n);
             }
             Self::Bool(b, _) => {
                 sink.write_tag(3);

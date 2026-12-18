@@ -111,6 +111,7 @@ inductive KType where
   | Str : KType
   | Bytes : KType
   | Named : String → KType
+  | LiteralRange : Int → Int → KType
   | Generic : String → KTypeList → KType
   | Tuple : KType → KTypeList → KType
 inductive KTypeList where
@@ -133,6 +134,7 @@ def __kayo_canon_KType (x : KType) : String :=
   | .Str => "ctor(KType::Str" ++ String.intercalate ", " [] ++ ")"
   | .Bytes => "ctor(KType::Bytes" ++ String.intercalate ", " [] ++ ")"
   | .Named a0 => "ctor(KType::Named(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .LiteralRange a0 a1 => "ctor(KType::LiteralRange(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Generic a0 a1 => "ctor(KType::Generic(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTypeList a1)] ++ "))"
   | .Tuple a0 a1 => "ctor(KType::Tuple(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
 termination_by structural x
@@ -162,6 +164,7 @@ def __kayo_eq_KType (x y : KType) : Bool :=
   | .Str, .Str => true
   | .Bytes, .Bytes => true
   | .Named a0, .Named b0 => (a0 == b0)
+  | .LiteralRange a0 a1, .LiteralRange b0 b1 => (a0 == b0) && (a1 == b1)
   | .Generic a0 a1, .Generic b0 b1 => (a0 == b0) && (__kayo_eq_KTypeList a1 b1)
   | .Tuple a0 a1, .Tuple b0 b1 => (__kayo_eq_KType a0 b0) && (__kayo_eq_KTypeList a1 b1)
   | _, _ => false

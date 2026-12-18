@@ -1755,7 +1755,7 @@ impl<'a> LeanEmitCtx<'a> {
                     .expect("known recursive function");
                 let old = lean_ident(&f.params[i].name);
                 tail = format!(
-                    "(if __lt : 0 ≤ KayoMeasure.kMeasure {0} ∧ KayoMeasure.kMeasure {0} < KayoMeasure.kMeasure {old} then {tail} else KayoLift.kRefuse \"decreases-not-decreasing\")",
+                    "(if KayoMeasure.kMeasure {0} < 0 then KayoLift.kRefuse \"decreases-negative\" else if __lt : 0 ≤ KayoMeasure.kMeasure {0} ∧ KayoMeasure.kMeasure {0} < KayoMeasure.kMeasure {old} then {tail} else KayoLift.kRefuse \"decreases-not-decreasing\")",
                     vars[i]
                 );
             }

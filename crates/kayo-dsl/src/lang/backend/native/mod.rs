@@ -395,6 +395,7 @@ fn emit_prelude(out: &mut String, digest: &str, scoped: bool) {
 
 const PRELUDE_CANON_AND_MEASURE: &str = r#"pub trait KayoCanon {
     fn kayo_canon(&self) -> String;
+    fn kayo_is_none(&self) -> bool { false }
 }
 impl KayoCanon for () { fn kayo_canon(&self) -> String { String::from("unit") } }
 impl KayoCanon for bool { fn kayo_canon(&self) -> String { format!("bool({self})") } }
@@ -409,6 +410,7 @@ impl KayoCanon for KayoInt { fn kayo_canon(&self) -> String { format!("int({self
 impl KayoCanon for String { fn kayo_canon(&self) -> String { format!("str({self:?})") } }
 impl<T: KayoCanon> KayoCanon for Box<T> { fn kayo_canon(&self) -> String { (**self).kayo_canon() } }
 impl<T: KayoCanon> KayoCanon for Option<T> {
+    fn kayo_is_none(&self) -> bool { self.is_none() }
     fn kayo_canon(&self) -> String {
         match self {
             Some(v) => format!("some({})", v.kayo_canon()),
@@ -435,15 +437,23 @@ impl<T: KayoCanon> KayoCanon for Vec<T> {
         format!("list([{}])", parts.join(", "))
     }
 }
+// Rust puts None first. Kayo compares Some payloads first and None last.
+fn __kayo_map_entries<K: KayoCanon, V>(m: &BTreeMap<K, V>) -> impl Iterator<Item = (&K, &V)> {
+    let mut entries = m.iter().peekable();
+    let none = entries.next_if(|(k, _)| k.kayo_is_none());
+    entries.chain(none)
+}
 impl<K: KayoCanon, V: KayoCanon> KayoCanon for BTreeMap<K, V> {
     fn kayo_canon(&self) -> String {
-        let parts: Vec<String> = self.iter().map(|(k, v)| format!("{} => {}", k.kayo_canon(), v.kayo_canon())).collect();
+        let parts: Vec<String> = __kayo_map_entries(self).map(|(k, v)| format!("{} => {}", k.kayo_canon(), v.kayo_canon())).collect();
         format!("map({{{}}})", parts.join(", "))
     }
 }
 impl<T: KayoCanon> KayoCanon for BTreeSet<T> {
     fn kayo_canon(&self) -> String {
-        let parts: Vec<String> = self.iter().map(KayoCanon::kayo_canon).collect();
+        let mut keys = self.iter().peekable();
+        let none = keys.next_if(|k| k.kayo_is_none());
+        let parts: Vec<String> = keys.chain(none).map(KayoCanon::kayo_canon).collect();
         format!("set({{{}}})", parts.join(", "))
     }
 }
@@ -1182,7 +1192,7 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx) {
         let d_expr = ectx.emit_expr(dec, None);
         let _ = writeln!(
             extra_body,
-            "    let __kayo_cur_dec: KayoInt = ({d_expr}).kayo_measure();\n    if let Some(__prev) = __kayo_prev_dec {{ if __kayo_cur_dec.negative() || __kayo_cur_dec >= __prev {{ return Err(\"decreases-not-decreasing\"); }} }}"
+            "    let __kayo_cur_dec: KayoInt = ({d_expr}).kayo_measure();\n    if __kayo_cur_dec.negative() {{ return Err(\"decreases-negative\"); }}\n    if __kayo_prev_dec.is_some_and(|prev| __kayo_cur_dec >= prev) {{ return Err(\"decreases-not-decreasing\"); }}"
         );
         ectx.self_decreases = Some((f.name.clone(), "__kayo_cur_dec".to_owned()));
     }

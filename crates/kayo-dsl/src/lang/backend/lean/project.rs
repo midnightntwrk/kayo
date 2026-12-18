@@ -99,21 +99,12 @@ impl LeanBackend {
         core: &CoreProgram,
         prelude_path: &Path,
     ) -> Result<BackendOutput, LangError> {
-        Self::emit_with_instances(core, prelude_path, "")
-    }
-
-    pub(super) fn emit_with_instances(
-        core: &CoreProgram,
-        prelude_path: &Path,
-        instances: &str,
-    ) -> Result<BackendOutput, LangError> {
         let path = prelude_path.canonicalize().map_err(|e| backend_error(&e))?;
         let dep = lean_str_lit(
             path.to_str()
                 .ok_or_else(|| backend_error(&"non-UTF8 prelude path"))?,
         );
         let mut project = Project::new(core);
-        project.shared.push_str(instances);
         let types = TypeCtx::from_core(core);
         emit_world(&mut project, core, &types)?;
         emit_lean_test_main(

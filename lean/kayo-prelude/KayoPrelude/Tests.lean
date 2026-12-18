@@ -24,7 +24,7 @@ example : KayoInt.kShl (1 : UInt8) 8 = 0 := rfl
 example : KayoInt.kShr (65535 : UInt16) 16 = 0 := rfl
 example : KayoInt.kShl (1 : UInt32) 32 = 0 := rfl
 example : KayoInt.kShr (1 : UInt64) 64 = 0 := rfl
-example : KayoInt.kShl (1 : UInt8) 128 = 1 := rfl
+example : KayoInt.kShl (1 : UInt8) 128 = 0 := rfl
 example : kayoI64CheckedAdd 9223372036854775807 1 = none := rfl
 example : kayoI64SaturatingAdd 9223372036854775807 1 = 9223372036854775807 := rfl
 example : kayoI64CheckedSub (-9223372036854775808) 1 = none := rfl
@@ -47,6 +47,12 @@ example : kayoCheckedDiv (42 : UInt8) 0 = none := rfl
 example : kayoCheckedRem (42 : UInt8) 0 = none := rfl
 example : kayoI64CheckedDiv (-9223372036854775808) (-1) = none := rfl
 example : kayoI64CheckedRem (-9223372036854775808) (-1) = some 0 := rfl
+
+example : ((KayoMap.empty.insert none true).insert (some (2 : UInt8)) false).entries =
+    [(some 2, false), (none, true)] := rfl
+
+example : ((KayoSet.empty.insert (some (10 : UInt8))).insert (some 2)).elems =
+    [some 2, some 10] := rfl
 
 example (m : KayoMap KayoU256 Bool) (k : KayoU256) :
     ((m.insert k true).insert k false).get k = some false := KayoMap.get_insert_self _ _ _
@@ -86,12 +92,12 @@ example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
 /-- info: true -/
 #guard_msgs in
 #reduce KayoCanon.kCanon ((KayoSet.empty.insert (2 : UInt8)).insert 10) ==
-  "set({int(10), int(2)})"
+  "set({int(2), int(10)})"
 
 /-- info: true -/
 #guard_msgs in
 #reduce KayoCanon.kCanon ((KayoMap.empty.insert (2 : Nat) true).insert 10 false) ==
-  "map({int(10) => bool(false), int(2) => bool(true)})"
+  "map({int(2) => bool(true), int(10) => bool(false)})"
 
 /-- info: true -/
 #guard_msgs in

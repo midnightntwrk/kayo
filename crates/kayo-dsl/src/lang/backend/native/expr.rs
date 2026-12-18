@@ -751,7 +751,9 @@ impl<'a> EmitCtx<'a> {
             }
             B::MapEntries => {
                 let m = self.emit_expr(&as_[0], None);
-                format!("({m}).iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()")
+                format!(
+                    "__kayo_map_entries(&({m})).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()"
+                )
             }
             B::MapGet | B::MapRemove | B::MapContains => {
                 let mty = as_[0].ty().repr();

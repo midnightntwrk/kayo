@@ -217,6 +217,26 @@ id = "values"
 file = "corpus/values.core"
 expect = "ok:tuple(ctor(Value::Empty), tuple(ctor(Value::Scalar(int(-1))), tuple(ctor_struct(Value::Record{a: int(2), z: str(\"a\\t\\\"b\\\"\\n\")}), tuple(int(-2), tuple(int(-3), tuple(int(-4), tuple(int(-1), tuple(int(18446744073709551615), bool(false)))))))))"
 
+[[program]]
+id = "neg-u256-0"
+file = "corpus/neg-u256-0.core"
+expect = "refused:neg-non-int"
+
+[[program]]
+id = "neg-u256-1"
+file = "corpus/neg-u256-1.core"
+expect = "refused:neg-non-int"
+
+[[program]]
+id = "156-numeric-keys"
+file = "corpus/156-numeric-keys.core"
+expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true), set({int(2)}))))"
+
+[[program]]
+id = "158-refuse-negative-measure"
+file = "corpus/158-refuse-negative-measure.core"
+expect = "refused:decreases-negative"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
