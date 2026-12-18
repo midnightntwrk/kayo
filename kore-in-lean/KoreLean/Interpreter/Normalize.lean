@@ -2378,6 +2378,15 @@ def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → List Pat �
         if spine.isSome && spine == parent then q
         else ctx.groundRoot done (ctx.groundEval cap n none) cap q
 
+/-- Resume bounded CBV reductions on the residual term. A single nullary
+    entry can expand into an arbitrarily long computation. Keep stack depth
+    bounded per pass and stop immediately at a fixed point. -/
+def groundRounds (ctx : Context) (cap depth : Nat) : Nat → Pat → Pat
+  | 0, p => p
+  | n+1, p =>
+    let q := ctx.groundEval cap depth none [] p
+    if q == p then p else ctx.groundRounds cap depth n q
+
 /-- Stepping and replay share one policy. Exhaustion leaves a pattern,
     never a negative conclusion about applicability. A reduction cut off
     before it is stable keeps the pattern as written. -/
@@ -2385,7 +2394,10 @@ def normalize (ctx : Context) (p : Pat) : Pat :=
   if ctx.groundMode then
     if p.closed then
       let n := p.nodeCount
-      ctx.groundEval (n + 150000) (min 5000 (1200 + n / 10)) none [] p
+      let rounds := match ctx.info.evalMode with
+        | .cbv => 256
+        | _ => 1
+      ctx.groundRounds (n + 150000) (min 5000 (1200 + n / 10)) rounds p
     else p
   else if ctx.plainLiteral p then p else
     let r := ctx.normalizeWith {} p

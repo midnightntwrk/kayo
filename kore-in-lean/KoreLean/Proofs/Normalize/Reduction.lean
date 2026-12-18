@@ -1286,13 +1286,26 @@ theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
       · exact sub
       · exact sub.trans (groundRoot b sep eqs ready (ih none) cap _ _ sub.checked)
 
+theorem groundRounds (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
+    (cap depth rounds : Nat) : Preserves ctx.sig M (ctx.groundRounds cap depth rounds) := by
+  induction rounds with
+  | zero => exact fun _ _ hp => .refl hp
+  | succ n ih =>
+    intro s p hp
+    rw [Context.groundRounds]
+    dsimp only
+    split
+    · exact .refl hp
+    · have rep := groundEval b sep eqs cap depth none [] (by simp [ReadyValues]) _ _ hp
+      exact rep.trans (ih _ _ rep.checked)
+
 theorem normalize (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M) :
     Preserves ctx.sig M ctx.normalize := by
   intro s p hp
   unfold Context.normalize
   split
   · split
-    · exact groundEval b sep eqs _ _ none [] (by simp [ReadyValues]) _ _ hp
+    · exact groundRounds b sep eqs _ _ _ _ _ hp
     · exact .refl hp
   split
   · exact .refl hp

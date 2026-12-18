@@ -585,3 +585,38 @@ fn dump_strict_kore() {
         std::fs::write(dir.join("start.kore"), "LblTestMain{}()").expect("write");
     }
 }
+
+#[test]
+fn cbv_resumes_long_calls_from_a_nullary_entry() {
+    if resolve_kore_lean_binary().is_none() || !lean_toolchain_available() {
+        return;
+    }
+    // Each recursive call expands into several equations. The initial term
+    // alone gives no indication of the depth needed to normalize its value.
+    let function = "#[decreases(n)]
+        fn down(n: Int) -> Int { if n <= 0 { 7 } else { down(n - 1) } }";
+    for (depth, expected) in [
+        (
+            255,
+            CanonicalOutcome::Finished {
+                value: "int(7)".into(),
+            },
+        ),
+        (
+            384,
+            CanonicalOutcome::Refused {
+                code: "call-depth-exceeded".into(),
+                phase: RefusalPhase::Runtime,
+            },
+        ),
+    ] {
+        let src = format!("{function} test t {{ down({depth}) }}");
+        for leg in [
+            CompareLeg::CoreEval,
+            CompareLeg::Symbolic,
+            CompareLeg::KoreLean,
+        ] {
+            assert_eq!(evaluate_leg(leg, &src), expected, "{leg:?} at {depth}");
+        }
+    }
+}
