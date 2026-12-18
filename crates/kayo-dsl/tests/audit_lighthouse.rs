@@ -15,7 +15,9 @@ use kayo_dsl::lang::audit::{
     LegsSource, compute_floor_pct_tenths, format_floor_pct, render_next_text, run_audit,
 };
 use kayo_dsl::lang::check::check_and_elaborate;
-use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, NotRunReason};
+use kayo_dsl::lang::compare::{
+    CanonicalOutcome, CompareLeg, NotRunReason, kore_lean_binary, lean_toolchain_available,
+};
 use kayo_dsl::lang::parser::parse_program;
 
 fn repo_root() -> PathBuf {
@@ -911,6 +913,7 @@ fn corpus_file_audit_lists_five_legs() {
 #[test]
 fn spec_self_tests_run_on_all_legs() {
     let report = default_flow_audit();
+    let have_kore_lean = kore_lean_binary().is_some() && lean_toolchain_available();
     assert!(report.soundness_ok, "{:?}", report.soundness_failures);
     let cases: Vec<_> = report
         .cases
@@ -931,15 +934,19 @@ fn spec_self_tests_run_on_all_legs() {
         for leg in CompareLeg::CANONICAL {
             let cell = &case.legs[leg.as_str()];
             match cell.status {
-                LegCellStatus::NotRun => assert!(
-                    cell.detail
-                        .as_deref()
-                        .is_some_and(|d| d.contains("toolchain"))
-                ),
-                LegCellStatus::Incomplete if leg == CompareLeg::KoreLean => {
-                    assert!(cell.detail.is_some());
+                LegCellStatus::NotRun if leg != CompareLeg::KoreLean || !have_kore_lean => {
+                    assert!(
+                        cell.detail
+                            .as_deref()
+                            .is_some_and(|d| d.contains("toolchain"))
+                    );
                 }
-                _ => assert_eq!(cell.status, LegCellStatus::Agree, "{leg:?}: {cell:?}"),
+                _ => assert_eq!(
+                    cell.status,
+                    LegCellStatus::Agree,
+                    "{} {leg:?}: {cell:?}",
+                    case.id
+                ),
             }
         }
     }
@@ -991,7 +998,6 @@ fn per_leg_cell_disagreement_is_isolated() {
 
 #[test]
 fn unavailable_only_selection_never_counts_as_agreement() {
-    use kayo_dsl::lang::compare::{kore_lean_binary, lean_toolchain_available};
     if kore_lean_binary().is_some() && lean_toolchain_available() {
         return;
     }

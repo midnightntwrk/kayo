@@ -542,16 +542,6 @@ impl Unit {
         seen
     }
 
-    /// Heads of this unit's equations, restricted to `keep` when given.
-    #[must_use]
-    pub fn equation_heads(&self, keep: Option<&BTreeSet<String>>) -> BTreeSet<String> {
-        self.eqs
-            .iter()
-            .filter(|e| keep.is_none_or(|k| k.contains(&e.head)))
-            .map(|e| e.head.clone())
-            .collect()
-    }
-
     /// Render only the declarations and equations of symbols in `keep`.
     #[must_use]
     pub fn render_reachable(&self, keep: &BTreeSet<String>) -> String {

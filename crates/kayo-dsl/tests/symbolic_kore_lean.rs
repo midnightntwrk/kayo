@@ -4,8 +4,8 @@
 use kayo_dsl::lang::backend::symbolic::{KoreProfile, emit_kore, emit_validated_kore};
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::{
-    CanonicalOutcome, CompareLeg, KORE_LEAN_READINGS, LegVerdict, RefusalPhase, evaluate_leg,
-    judge_leg, lean_toolchain_available, load_kayo_cases, resolve_kore_lean_binary,
+    CanonicalOutcome, CompareLeg, KORE_LEAN_READINGS, LegVerdict, RefusalPhase, evaluate_core_leg,
+    evaluate_leg, judge_leg, lean_toolchain_available, load_kayo_cases, resolve_kore_lean_binary,
 };
 use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::project::load_project_with_overrides;
@@ -186,6 +186,28 @@ fn assert_parity(name: &str, src: &str) -> CanonicalOutcome {
         );
     }
     reference
+}
+
+#[test]
+fn small_strict_definition_replays_without_padding() {
+    let src = format!(
+        "test last {{ List::fold([{}42], 0, |acc, x| x) }}",
+        "1, ".repeat(32)
+    );
+    let program = parse_program(&src).expect("parse");
+    let core = check_and_elaborate(&program).expect("elaborate");
+    let text = emit_validated_kore(&core, KoreProfile::StrictExpression).expect("valid KORE");
+    assert!(!text.contains("GroundPad"));
+    let functions = text.matches("function{}()").count();
+    assert!((1..10).contains(&functions), "{functions} functions");
+    if resolve_kore_lean_binary().is_some() && lean_toolchain_available() {
+        assert_eq!(
+            evaluate_core_leg(CompareLeg::KoreLean, &core),
+            CanonicalOutcome::Finished {
+                value: "int(42)".to_owned(),
+            }
+        );
+    }
 }
 
 #[test]
@@ -470,6 +492,7 @@ fn kayo_machine_rewrite_steps_to_halt() {
         .arg(&def)
         .arg("KAYO-MACHINE")
         .arg(&start)
+        .arg("--eval-mode=cbv")
         .arg("--json")
         .arg("--budget=1000")
         .args(KORE_LEAN_READINGS)
@@ -524,6 +547,7 @@ fn strict_profile_emits_valid_kore_for_every_runtime_case() {
         };
         let text =
             emit_kore(&core, KoreProfile::StrictExpression).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(!text.contains("GroundPad"), "{id}: unexpected padding");
         let def = kayo_kore::parse_definition(&text).unwrap_or_else(|e| panic!("{id}: {e}"));
         kayo_kore::validate_definition(&def).unwrap_or_else(|e| panic!("{id}: {e}"));
         let spec = text.split("module KAYO-MACHINE").next().unwrap_or_default();
