@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::lang::core_ir::{Assoc,GrammarItem,GrammarRepeat,GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec};
 
-const GRAMMAR_DIGEST_DOMAIN: &[u8] = b"kayo-dsl:v1:core-grammar-digest\0";
-
 /// Span-free, deterministic `BLAKE3` content digest of a [`CoreGrammar`].
 ///
 /// Used as the infallible key for compiled `LALR(1)` parse tables so two grammars sharing a
@@ -25,15 +23,10 @@ const GRAMMAR_DIGEST_DOMAIN: &[u8] = b"kayo-dsl:v1:core-grammar-digest\0";
 pub struct GrammarDigest([u8; 32]);
 
 impl GrammarDigest {
-    /// Computes the canonical, span-free `BLAKE3` digest of `grammar`.
+    /// Computes the canonical, span-free, alpha-invariant `BLAKE3` digest of `grammar`.
     #[must_use]
-    /// # Panics
-    /// Panics if a future grammar field cannot be encoded as JSON.
     pub fn of(grammar: &CoreGrammar) -> Self {
-        let mut h = blake3::Hasher::new();
-        h.update(GRAMMAR_DIGEST_DOMAIN);
-        h.update(&serde_json::to_vec(grammar).expect("serializable core grammar"));
-        Self(*h.finalize().as_bytes())
+        Self(*crate::lang::core_hash::canon_core_grammar(grammar).as_bytes())
     }
 
     /// Returns the raw 32-byte digest.

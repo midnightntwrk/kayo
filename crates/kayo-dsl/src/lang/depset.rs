@@ -1,0 +1,660 @@
+#![forbid(unsafe_code)]
+//! Per-case dynamic + negative dependency sets (`CA-27`), witness-backed content-addressed
+//! evaluation caching (`CA-28`), and Spec-EMI dead-branch verification (`CA-30`).
+//!
+//! A [`CaseDepSet`] records the exact set of declarations whose semantics can influence a test
+//! case's evaluation:
+//! - The executed [`TestDecl`] digest (`test_digest`) and any reachable World-2 [`QueryDecl`]
+//!   digests (`query_digests`).
+//! - All World-1 `const` declarations (`consts_digest`), since `core_eval` eagerly evaluates
+//!   every top-level constant before entering a test body.
+//! - Every dynamically executed function (`fn_hits`), recorded by its **local**
+//!   [`DefDigest::semantic`](crate::lang::core_hash::DefDigest::semantic) so dead-branch callees
+//!   that never executed on this case do not spuriously invalidate the witness (Spec-EMI).
+//! - Every statically or dynamically touched `machine`, `grammar`, and `law`, recorded by its
+//!   full [`DefDigest::semantic`](crate::lang::core_hash::DefDigest::semantic) — providing sound
+//!   **negative dependencies** on rule priority order and non-firing rules.
+//! - Every transitively referenced `struct`, `enum`, `extern hook`, and `mapping` declaration
+//!   recorded by its [`DefDigest::transitive`](crate::lang::core_hash::DefDigest::transitive).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kayo_kore::ContentDigest;
+use serde::{Deserialize, Serialize};
+
+use crate::lang::cache::{
+    ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId, update_len_prefixed,
+};
+use crate::lang::core_eval::{EvalOutcome, eval_program_with_grammar_coverage};
+use crate::lang::core_hash::{
+    CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test,
+    collect_query_direct_refs, collect_test_direct_refs,
+};
+use crate::lang::core_ir::{CoreProgram, DeclKey, DeclNamespace};
+use crate::lang::hash::{CanonEncode as _, CanonSink};
+
+/// Named ref-table namespace storing [`CaseOutcomeWitness`] pointers.
+pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
+
+/// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
+pub const CASE_DEPSET_SCHEMA: u16 = 1;
+
+/// Blob schema version for serialized [`CaseOutcomeWitness`] blobs
+/// (`CacheArtifactKind::OutcomeRecord`).
+pub const CASE_WITNESS_SCHEMA: u16 = 1;
+
+const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
+const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
+
+/// Exact dynamic + negative dependency witness for a single evaluated test case (`CA-27`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseDepSet {
+    /// Canonical digest of the executed World-2 `test` block (`None` when program has no tests).
+    pub test_digest: Option<ContentDigest>,
+    /// Canonical digests of all World-2 `query` declarations reachable from the test.
+    pub query_digests: BTreeMap<String, ContentDigest>,
+    /// Canonical digest over all eagerly-evaluated World-1 `const` declarations.
+    pub consts_digest: ContentDigest,
+    /// Local semantic digests of dynamically executed functions (`Value`), plus statically or
+    /// dynamically touched `Machine`, `Grammar`, and `Law` declarations (capturing negative
+    /// rule-order dependencies).
+    #[serde(with = "decl_digest_map")]
+    pub semantic_deps: BTreeMap<DeclKey, ContentDigest>,
+    /// Transitive closure digests of referenced structural declarations (`Type`, `Effect`,
+    /// `Mapping`).
+    #[serde(with = "decl_digest_map")]
+    pub transitive_deps: BTreeMap<DeclKey, ContentDigest>,
+}
+
+mod decl_digest_map {
+    use std::collections::BTreeMap;
+
+    use kayo_kore::ContentDigest;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::lang::core_ir::DeclKey;
+
+    pub(super) fn serialize<S>(
+        map: &BTreeMap<DeclKey, ContentDigest>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let entries: Vec<(&DeclKey, &ContentDigest)> = map.iter().collect();
+        entries.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<BTreeMap<DeclKey, ContentDigest>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let entries = Vec::<(DeclKey, ContentDigest)>::deserialize(deserializer)?;
+        Ok(entries.into_iter().collect())
+    }
+}
+
+impl CaseDepSet {
+    /// Builds a sound [`CaseDepSet`] from a [`CoreProgram`], its [`CoreDigestTable`], and the
+    /// dynamic hit maps returned by [`eval_program_with_grammar_coverage`].
+    #[must_use]
+    pub fn from_eval(
+        program: &CoreProgram,
+        table: &CoreDigestTable,
+        rule_hits: &BTreeMap<String, usize>,
+        fn_hits: &BTreeMap<String, usize>,
+        grammar_hits: &BTreeMap<String, usize>,
+    ) -> Self {
+        let mut known_keys: BTreeSet<DeclKey> = table.defs.keys().cloned().collect();
+        for q in &program.queries {
+            known_keys.insert((DeclNamespace::Query, q.name.clone()));
+        }
+
+        let query_map: BTreeMap<&str, &crate::lang::core_ir::QueryDecl> = program
+            .queries
+            .iter()
+            .map(|q| (q.name.as_str(), q))
+            .collect();
+
+        let mut semantic_deps: BTreeMap<DeclKey, ContentDigest> = BTreeMap::new();
+        let mut transitive_deps: BTreeMap<DeclKey, ContentDigest> = BTreeMap::new();
+        let mut query_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
+
+        let mut non_fn_queue: Vec<DeclKey> = Vec::new();
+        let mut struct_queue: Vec<DeclKey> = Vec::new();
+        let mut query_queue: Vec<String> = Vec::new();
+
+        // 1. Executed test block (first test, matching `eval_program_with_grammar_coverage`).
+        let test_digest = program.tests.first().map(|test| {
+            let direct = collect_test_direct_refs(test, &known_keys);
+            classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+            canon_core_test(test)
+        });
+
+        // 2. All World-2 queries transitively reachable from the test.
+        while let Some(qname) = query_queue.pop() {
+            if query_digests.contains_key(&qname) {
+                continue;
+            }
+            if let Some(&q) = query_map.get(qname.as_str()) {
+                query_digests.insert(qname, canon_core_query(q));
+                let direct = collect_query_direct_refs(q, &known_keys);
+                classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+            }
+        }
+
+        // 3. All eagerly evaluated World-1 constants.
+        let consts_digest = compute_consts_digest(program, table);
+        for c in &program.consts {
+            let key = (DeclNamespace::Constant, c.name.clone());
+            if let Some(deps) = table.direct_deps.get(&key) {
+                classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+            }
+        }
+
+        // 4. Dynamically executed functions (`fn_hits`).
+        for fn_name in fn_hits.keys() {
+            let key = (DeclNamespace::Value, fn_name.clone());
+            if let Some(def) = table.defs.get(&key) {
+                semantic_deps.insert(key.clone(), def.semantic);
+                if let Some(deps) = table.direct_deps.get(&key) {
+                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+                }
+            }
+        }
+
+        // 5. Dynamically fired machines (`rule_hits` keys are `"Machine::rule"`).
+        for rule_key in rule_hits.keys() {
+            if let Some((machine_name, _)) = rule_key.split_once("::") {
+                non_fn_queue.push((DeclNamespace::Machine, machine_name.to_owned()));
+            }
+        }
+
+        // 6. Dynamically hit grammars (`grammar_hits` keys are `"grammar::G::..."`).
+        for gram_key in grammar_hits.keys() {
+            if let Some(rest) = gram_key.strip_prefix("grammar::")
+                && let Some((gram_name, _)) = rest.split_once("::")
+            {
+                non_fn_queue.push((DeclNamespace::Grammar, gram_name.to_owned()));
+            }
+        }
+
+        // 7. Close over non-fn semantic declarations (`Machine`, `Grammar`, `Law`) — captures
+        //    machine refinements, Tier B scanner machines, and negative rule dependencies.
+        while let Some(key) = non_fn_queue.pop() {
+            if semantic_deps.contains_key(&key) {
+                continue;
+            }
+            if let Some(def) = table.defs.get(&key) {
+                semantic_deps.insert(key.clone(), def.semantic);
+                if let Some(deps) = table.direct_deps.get(&key) {
+                    classify_dep_refs(deps, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
+                }
+            }
+        }
+
+        // 8. Record transitive digests for all referenced structural declarations (`Type`,
+        //    `Effect`, `Mapping`).
+        for key in struct_queue {
+            if let Some(def) = table.defs.get(&key) {
+                transitive_deps.insert(key, def.transitive);
+            }
+        }
+
+        Self {
+            test_digest,
+            query_digests,
+            consts_digest,
+            semantic_deps,
+            transitive_deps,
+        }
+    }
+
+    /// Returns `true` iff every dependency recorded in this witness still matches `program` and
+    /// its [`CoreDigestTable`].
+    #[must_use]
+    pub fn is_valid_against(&self, program: &CoreProgram, table: &CoreDigestTable) -> bool {
+        let current_test = program.tests.first().map(canon_core_test);
+        if self.test_digest != current_test {
+            return false;
+        }
+        if self.consts_digest != compute_consts_digest(program, table) {
+            return false;
+        }
+        for (qname, expected_digest) in &self.query_digests {
+            let Some(q) = program.queries.iter().find(|q| q.name == *qname) else {
+                return false;
+            };
+            if canon_core_query(q) != *expected_digest {
+                return false;
+            }
+        }
+        for (key, expected_semantic) in &self.semantic_deps {
+            let Some(def) = table.defs.get(key) else {
+                return false;
+            };
+            if def.semantic != *expected_semantic {
+                return false;
+            }
+        }
+        for (key, expected_transitive) in &self.transitive_deps {
+            let Some(def) = table.defs.get(key) else {
+                return false;
+            };
+            if def.transitive != *expected_transitive {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Persisted evaluation outcome witness linked to its [`CaseDepSet`] blob via CAS `refs`
+/// (`CA-28`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseOutcomeWitness {
+    /// Deterministic formatted summary of the [`EvalOutcome`].
+    pub outcome_summary: String,
+    /// `true` when evaluation ended in [`EvalOutcome::Refused`].
+    pub is_refused: bool,
+    /// Refusal reason string when `is_refused` is `true`.
+    pub refusal_reason: Option<String>,
+    /// Content digest of the companion [`CaseDepSet`] blob (also recorded in CAS `refs`).
+    pub dep_set_digest: ContentDigest,
+    /// Dynamic machine rule hit counts (`"Machine::rule"` -> count).
+    pub rule_hits: BTreeMap<String, usize>,
+    /// Dynamic function call hit counts (`"fn_name"` -> count).
+    pub fn_hits: BTreeMap<String, usize>,
+    /// Dynamic grammar production hit counts.
+    pub grammar_hits: BTreeMap<String, usize>,
+}
+
+impl CaseOutcomeWitness {
+    /// Builds the content-addressed [`CacheKey`] for looking up a witness by `case_id` under
+    /// `toolchain`.
+    #[must_use]
+    pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(DOMAIN_CASE_ID);
+        update_len_prefixed(&mut hasher, case_id.as_bytes());
+        let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
+        CacheKey::new(
+            CASE_WITNESS_REF_NAMESPACE,
+            CASE_WITNESS_SCHEMA,
+            toolchain,
+            payload_digest,
+        )
+    }
+}
+
+/// Result returned by [`eval_program_cached`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedCaseOutcome {
+    /// Cached or freshly evaluated outcome witness.
+    pub witness: CaseOutcomeWitness,
+    /// Dependency set backing `witness`.
+    pub dep_set: CaseDepSet,
+    /// `true` when served directly from `ArtifactCache` without re-evaluating `program`.
+    pub cache_hit: bool,
+    /// Content digest of the stored [`CaseDepSet`] blob.
+    pub dep_set_digest: ContentDigest,
+    /// Content digest of the stored [`CaseOutcomeWitness`] blob.
+    pub outcome_digest: ContentDigest,
+}
+
+/// Deterministic summary string for an [`EvalOutcome`].
+#[must_use]
+pub fn format_outcome_summary(outcome: &EvalOutcome) -> String {
+    match outcome {
+        EvalOutcome::Finished(val) => format!("Finished({val:?})"),
+        EvalOutcome::Refused(reason) => format!("Refused({reason})"),
+    }
+}
+
+/// Evaluates `program` against `cache`, reusing a previously stored [`CaseOutcomeWitness`]
+/// whenever its [`CaseDepSet`] remains valid against `program.digest_table()` — even if the
+/// global `program.semantic_digest` changed due to an out-of-cone or dead-branch edit!
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+pub fn eval_program_cached(
+    program: &CoreProgram,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<CachedCaseOutcome, CacheError> {
+    let table = program.digest_table();
+    let key = CaseOutcomeWitness::cache_key(toolchain.clone(), case_id);
+
+    if let Some(outcome_digest) = cache.get_ref(CASE_WITNESS_REF_NAMESPACE, &key)?
+        && let Some(outcome_blob) = cache.get_blob(&outcome_digest)?
+        && outcome_blob.kind == CacheArtifactKind::OutcomeRecord
+        && outcome_blob.schema == CASE_WITNESS_SCHEMA
+        && let Ok(witness) = serde_json::from_slice::<CaseOutcomeWitness>(&outcome_blob.payload)
+        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && dep_blob.kind == CacheArtifactKind::DepSet
+        && dep_blob.schema == CASE_DEPSET_SCHEMA
+        && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
+        && dep_set.is_valid_against(program, &table)
+    {
+        let dep_set_digest = witness.dep_set_digest;
+        return Ok(CachedCaseOutcome {
+            witness,
+            dep_set,
+            cache_hit: true,
+            dep_set_digest,
+            outcome_digest,
+        });
+    }
+
+    let (outcome, rule_hits, fn_hits, grammar_hits) =
+        eval_program_with_grammar_coverage(program, &BTreeMap::new());
+    let dep_set = CaseDepSet::from_eval(program, &table, &rule_hits, &fn_hits, &grammar_hits);
+
+    let (is_refused, refusal_reason) = match &outcome {
+        EvalOutcome::Finished(_) => (false, None),
+        EvalOutcome::Refused(reason) => (true, Some(reason.clone())),
+    };
+    let outcome_summary = format_outcome_summary(&outcome);
+
+    let dep_bytes =
+        serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
+
+    let lease = cache.acquire_lease(CASE_WITNESS_REF_NAMESPACE)?;
+    let dep_set_digest = cache.put_blob(
+        CacheArtifactKind::DepSet,
+        CASE_DEPSET_SCHEMA,
+        &[],
+        &dep_bytes,
+    )?;
+
+    let witness = CaseOutcomeWitness {
+        outcome_summary,
+        is_refused,
+        refusal_reason,
+        dep_set_digest,
+        rule_hits,
+        fn_hits,
+        grammar_hits,
+    };
+    let witness_bytes =
+        serde_json::to_vec(&witness).map_err(|e| CacheError::Serialization(e.to_string()))?;
+    let outcome_digest = cache.put_blob(
+        CacheArtifactKind::OutcomeRecord,
+        CASE_WITNESS_SCHEMA,
+        &[dep_set_digest],
+        &witness_bytes,
+    )?;
+    cache.put_ref(CASE_WITNESS_REF_NAMESPACE, &key, outcome_digest)?;
+    drop(lease);
+
+    Ok(CachedCaseOutcome {
+        witness,
+        dep_set,
+        cache_hit: false,
+        dep_set_digest,
+        outcome_digest,
+    })
+}
+
+fn classify_dep_refs(
+    refs: &BTreeSet<DeclKey>,
+    non_fn_q: &mut Vec<DeclKey>,
+    struct_q: &mut Vec<DeclKey>,
+    query_q: &mut Vec<String>,
+) {
+    for dep in refs {
+        match dep.0 {
+            DeclNamespace::Machine | DeclNamespace::Grammar | DeclNamespace::Law => {
+                non_fn_q.push(dep.clone());
+            }
+            DeclNamespace::Type | DeclNamespace::Effect | DeclNamespace::Mapping => {
+                struct_q.push(dep.clone());
+            }
+            DeclNamespace::Query => {
+                query_q.push(dep.1.clone());
+            }
+            // Functions are added ONLY when dynamically executed (`fn_hits`), enabling
+            // Spec-EMI cache hits across dead-branch mutations. Constants are covered in
+            // full by `consts_digest`.
+            DeclNamespace::Value
+            | DeclNamespace::Constant
+            | DeclNamespace::Tapes
+            | DeclNamespace::Tokens => {}
+        }
+    }
+}
+
+fn compute_consts_digest(program: &CoreProgram, table: &CoreDigestTable) -> ContentDigest {
+    let mut entries: Vec<(&str, ContentDigest)> = program
+        .consts
+        .iter()
+        .filter_map(|c| {
+            let key = (DeclNamespace::Constant, c.name.clone());
+            table.defs.get(&key).map(|def| (c.name.as_str(), def.semantic))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut sink = CanonSink::with_version(DOMAIN_CONSTS_SNAPSHOT, CANON_CORE_VERSION);
+    sink.write_usize(entries.len());
+    for (name, digest) in entries {
+        name.to_owned().canon_encode(&mut sink);
+        sink.write_digest(&digest);
+    }
+    sink.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::lang::cache::MemoryCache;
+    use crate::lang::core_eval::eval_program;
+    use crate::lang::elaborate_spec;
+    use crate::lang::transform::{alpha_rename_fn_locals, append_independent_fn};
+
+    use super::*;
+
+    const EMI_BASE_SPEC: &str = r"
+fn hot(x: Int) -> Int { x + 1 }
+fn cold(x: Int) -> Int { x + 100 }
+fn unused(x: Int) -> Int { x * 9 }
+
+fn dispatch(x: Int) -> Int {
+    if (x > 0) { hot(x) } else { cold(x) }
+}
+
+test run_positive {
+    dispatch(5)
+}
+";
+
+    #[test]
+    fn spec_emi_hits_cache_on_unused_and_dead_branch_mutations_and_matches_direct_eval() {
+        let cache = MemoryCache::new();
+        let toolchain = ToolchainId::dev();
+
+        let base = elaborate_spec(EMI_BASE_SPEC).expect("base");
+        let first =
+            eval_program_cached(&base, &cache, &toolchain, "case/positive").expect("first eval");
+        assert!(!first.cache_hit);
+        assert_eq!(
+            first.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&base))
+        );
+
+        // Verify CAS blob ref wiring: OutcomeRecord explicitly references DepSet.
+        let outcome_blob = cache
+            .get_blob(&first.outcome_digest)
+            .expect("get outcome")
+            .expect("present");
+        assert_eq!(outcome_blob.kind, CacheArtifactKind::OutcomeRecord);
+        assert_eq!(outcome_blob.refs, vec![first.dep_set_digest]);
+
+        // 1. Mutate completely unused function -> global digest changes, DepSet STILL HITS!
+        let mut_unused_src = EMI_BASE_SPEC.replace("x * 9", "x * 999");
+        let mut_unused = elaborate_spec(&mut_unused_src).expect("mut unused");
+        assert_ne!(base.semantic_digest, mut_unused.semantic_digest);
+        let hit_unused = eval_program_cached(&mut_unused, &cache, &toolchain, "case/positive")
+            .expect("cached unused");
+        assert!(hit_unused.cache_hit, "out-of-cone fn edit must hit cache");
+        assert_eq!(
+            hit_unused.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&mut_unused))
+        );
+
+        // 2. Append brand-new unrelated function -> DepSet STILL HITS!
+        let appended_src = append_independent_fn(
+            EMI_BASE_SPEC,
+            "fn extra_helper(k: Int) -> Int { k - 1 }",
+        );
+        let appended = elaborate_spec(&appended_src).expect("appended");
+        assert_ne!(base.semantic_digest, appended.semantic_digest);
+        let hit_appended = eval_program_cached(&appended, &cache, &toolchain, "case/positive")
+            .expect("cached appended");
+        assert!(
+            hit_appended.cache_hit,
+            "appending an independent fn must hit cache"
+        );
+        assert_eq!(
+            hit_appended.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&appended))
+        );
+
+        // 3. Spec-EMI (`CA-30`): mutate statically-referenced dead-branch callee `cold`!
+        let mut_cold_src = EMI_BASE_SPEC.replace("x + 100", "x * 777 + 123");
+        let mut_cold = elaborate_spec(&mut_cold_src).expect("mut cold");
+        assert_ne!(base.semantic_digest, mut_cold.semantic_digest);
+        let hit_cold = eval_program_cached(&mut_cold, &cache, &toolchain, "case/positive")
+            .expect("cached dead branch");
+        assert!(
+            hit_cold.cache_hit,
+            "dead-branch Spec-EMI mutation must hit cache"
+        );
+        assert_eq!(
+            hit_cold.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&mut_cold))
+        );
+
+        // 4. Alpha-rename locals inside executed `hot` -> DepSet STILL HITS!
+        let alpha_src = alpha_rename_fn_locals(EMI_BASE_SPEC, "hot", "_renamed").expect("alpha");
+        let alpha = elaborate_spec(&alpha_src).expect("alpha core");
+        let hit_alpha =
+            eval_program_cached(&alpha, &cache, &toolchain, "case/positive").expect("cached alpha");
+        assert!(
+            hit_alpha.cache_hit,
+            "alpha-renaming executed fn locals must hit cache"
+        );
+
+        // 5. Mutate executed branch `hot` -> MUST MISS and produce updated outcome!
+        let mut_hot_src = EMI_BASE_SPEC.replace("x + 1", "x + 2");
+        let mut_hot = elaborate_spec(&mut_hot_src).expect("mut hot");
+        let miss_hot = eval_program_cached(&mut_hot, &cache, &toolchain, "case/positive")
+            .expect("recompute hot");
+        assert!(!miss_hot.cache_hit, "in-cone executed fn edit must miss");
+        assert_ne!(
+            miss_hot.witness.outcome_summary,
+            first.witness.outcome_summary
+        );
+        assert_eq!(
+            miss_hot.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&mut_hot))
+        );
+    }
+
+    #[test]
+    fn negative_machine_rule_dependency_invalidates_when_earlier_rule_is_inserted() {
+        let base_src = r"
+machine Counter {
+    tapes { x: Int }
+    rule inc {
+        x: v => v + 1,
+    } where {
+        requires v < 1;
+    }
+}
+fn unrelated(a: Int) -> Int { a + 5 }
+test run_counter {
+    Counter::run({ x: 0 }).last.tapes.x
+}
+";
+        let with_override_src = r"
+machine Counter {
+    tapes { x: Int }
+    rule jump {
+        x: 0 => 10,
+    }
+    rule inc {
+        x: v => v + 1,
+    } where {
+        requires v < 1;
+    }
+}
+fn unrelated(a: Int) -> Int { a + 5 }
+test run_counter {
+    Counter::run({ x: 0 }).last.tapes.x
+}
+";
+        let with_unrelated_edit_src = base_src.replace("a + 5", "a + 50");
+
+        let cache = MemoryCache::new();
+        let toolchain = ToolchainId::dev();
+
+        let base = elaborate_spec(base_src).expect("base");
+        let first =
+            eval_program_cached(&base, &cache, &toolchain, "case/counter").expect("first");
+        assert!(!first.cache_hit);
+
+        // Unrelated function edit hits cache.
+        let un = elaborate_spec(&with_unrelated_edit_src).expect("unrelated");
+        let hit = eval_program_cached(&un, &cache, &toolchain, "case/counter").expect("hit");
+        assert!(hit.cache_hit);
+
+        // Inserting a higher-priority rule into `Counter` invalidates via negative dependency!
+        let inserted = elaborate_spec(with_override_src).expect("inserted");
+        let miss =
+            eval_program_cached(&inserted, &cache, &toolchain, "case/counter").expect("miss");
+        assert!(
+            !miss.cache_hit,
+            "inserting an earlier machine rule must invalidate via negative dependency"
+        );
+        assert_ne!(miss.witness.outcome_summary, first.witness.outcome_summary);
+        assert_eq!(
+            miss.witness.outcome_summary,
+            format_outcome_summary(&eval_program(&inserted))
+        );
+    }
+
+    #[test]
+    fn const_edit_and_toolchain_upgrade_invalidate_cached_witness() {
+        let base_src = r"
+const OFFSET: Int = 10;
+fn f(x: Int) -> Int { x + 1 }
+test t { f(5) }
+";
+        let mut_const_src = r"
+const OFFSET: Int = 20;
+fn f(x: Int) -> Int { x + 1 }
+test t { f(5) }
+";
+
+        let cache = MemoryCache::new();
+        let tc1 = ToolchainId::dev();
+        let tc2 = ToolchainId::dev().with_rustc_version("rustc 1.99.0");
+
+        let base = elaborate_spec(base_src).expect("base");
+        let first = eval_program_cached(&base, &cache, &tc1, "case/const").expect("first");
+        assert!(!first.cache_hit);
+
+        // Toolchain upgrade misses even on identical CoreProgram.
+        let tc_miss = eval_program_cached(&base, &cache, &tc2, "case/const").expect("tc miss");
+        assert!(!tc_miss.cache_hit);
+
+        // Mutating an eagerly-evaluated `const` invalidates `CaseDepSet`.
+        let mut_const = elaborate_spec(mut_const_src).expect("mut const");
+        let const_miss =
+            eval_program_cached(&mut_const, &cache, &tc1, "case/const").expect("const miss");
+        assert!(!const_miss.cache_hit);
+    }
+}
