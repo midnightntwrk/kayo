@@ -3,15 +3,15 @@ enum Expr {
     Num(Int),
 }
 
-grammar DupNt -> Expr {
+grammar DupNt : Str <-> Expr {
     token Num : Int = "[0-9]+";
 
-    Expr -> Expr {
-        Num(n) => Expr::Num(n);
+    Expr {
+        Num(n) <-> Expr::Num(n);
     }
 
-    Expr -> Expr {
-        Num(n) => Expr::Num(n);
+    Expr {
+        Num(n) <-> Expr::Num(n);
     }
 }
 

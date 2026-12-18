@@ -120,13 +120,18 @@ pub fn analyze_grammar(
 ) -> GrammarProofRow {
     let table = cached_lalr1_table(grammar);
 
-    let (class, ambiguity_witness) = if table.conflicts.is_empty() {
+    let mut all_conflicts = table.conflicts.clone();
+    all_conflicts.extend(table.lexical_clashes.iter().cloned());
+
+    let (class, ambiguity_witness) = if all_conflicts.is_empty() {
         if table.is_ll1 {
             (GrammarClass::Ll1, None)
         } else {
             (GrammarClass::Lr1, None)
         }
-    } else if let Some(witness) = find_ambiguity_witness_cfg(&table.cfg, 7) {
+    } else if !table.conflicts.is_empty()
+        && let Some(witness) = find_ambiguity_witness_cfg(&table.cfg, 7)
+    {
         (GrammarClass::Ambiguous, Some(witness))
     } else {
         (GrammarClass::GlrConflicts, None)
@@ -140,7 +145,7 @@ pub fn analyze_grammar(
         meets_requirement: class.satisfies(req),
         rule_count: grammar.rules.len(),
         lr1_states: table.state_count,
-        conflicts: table.conflicts.clone(),
+        conflicts: all_conflicts,
         ambiguity_witness,
     }
 }

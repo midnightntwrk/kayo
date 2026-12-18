@@ -102,6 +102,10 @@ pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
         Pat::Wild(_) | Pat::Var(_, _) => true,
         Pat::Tuple(a, b, _) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
         Pat::At(_, inner, _) => pat_is_irrefutable(inner),
+        Pat::Struct { fields, .. } => fields.iter().all(|f| match f {
+            crate::lang::ast::FieldPat::Named(_, sub) => pat_is_irrefutable(sub),
+            crate::lang::ast::FieldPat::Shorthand(_) | crate::lang::ast::FieldPat::Rest => true,
+        }),
         _ => false,
     }
 }

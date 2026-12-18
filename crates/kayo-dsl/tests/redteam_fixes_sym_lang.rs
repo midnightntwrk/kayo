@@ -428,7 +428,7 @@ fn round2_private_generated_functions() {
     let lib = r#"pub fn visible() -> Int { 1 }
         enum Op { Stop }
         mapping wire : U8 <-> Op { 0 <-> Op::Stop, }
-        grammar Hidden -> Op { "stop" => Op::Stop; }"#;
+        grammar Hidden : Str <-> Op { "stop" <-> Op::Stop; }"#;
     for body in ["wire_decode(0)", "Hidden_parse_str(\"stop\")"] {
         check_modules(
             lib,

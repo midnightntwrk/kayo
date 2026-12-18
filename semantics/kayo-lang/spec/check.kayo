@@ -126,7 +126,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 KTopItem::TokensGroup(n, ts) => new CheckEnv {
                     ..env,
                     tokens_groups: Set::insert(env.tokens_groups, n),
-                    tokens_group_names: Map::insert(env.tokens_group_names, n, collect_token_decl_names(token_decl_list_vec(ts))),
+                    tokens_group_names: Map::insert(env.tokens_group_names, n, collect_token_decl_names(token_decl_list_vec(ts), env.tokens_group_names)),
                 },
                 KTopItem::Effect(n, hs) => new CheckEnv {
                     ..env,
@@ -136,7 +136,7 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                 KTopItem::Mapping(n, src, dst, _) => new CheckEnv {
                     ..env, fns_ret: Map::insert(Map::insert(env.fns_ret, n ++ "_decode", container_type("Option", dst)), n ++ "_encode", src),
                 },
-                KTopItem::Grammar(n, ty, _) => {
+                KTopItem::Grammar(n, _, ty, _) => {
                     let ret = container_type("Option", KType::Named(ty));
                     new CheckEnv { ..env, fns_ret: Map::insert(Map::insert(env.fns_ret, n ++ "_parse", ret), n ++ "_parse_str", ret) }
                 },
@@ -240,14 +240,14 @@ fn collect_grammar_ctors(ds: List<KGrammarItemDecl>, acc: Set<Str>) -> Set<Str> 
                 KGrammarItemDecl::RuleEmpty(rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 KGrammarItemDecl::RuleLead(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 KGrammarItemDecl::IdentRule(_, tail) => match tail {
-                    KGrammarIdentTail::NonTermBlock(_, sub) => collect_grammar_ctors(sub, acc),
+                    KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) => collect_grammar_ctors(sub, acc),
                     KGrammarIdentTail::TokCapRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedOneRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedOptRule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedMany0Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::TypedMany1Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
-                    KGrammarIdentTail::TypedComma0Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
-                    KGrammarIdentTail::TypedComma1Rule(_, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
+                    KGrammarIdentTail::TypedSep0Rule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
+                    KGrammarIdentTail::TypedSep1Rule(_, _, _, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                     KGrammarIdentTail::NonTermRule(_, rhs) => collect_grammar_ctors_rhs(rhs, acc),
                 },
                 _ => acc,
@@ -284,26 +284,33 @@ fn check_prec_levels(lvls: List<KPrecLevel>, declared: Set<Str>) -> Result<Unit,
     }
 }
 
-fn collect_token_decl_names(ts: List<KTokenDecl>) -> List<Str> {
+fn collect_token_decl_names(ts: List<KTokenDecl>, groups: Map<Str, List<Str>>) -> List<Str> {
     match ts {
         [] => [],
-        [KTokenDecl::Token(_, n, _, _), rest @ ..] => List::concat([n], collect_token_decl_names(rest)),
+        [KTokenDecl::Spread(g), rest @ ..] =>
+            List::concat(Map::get_or(groups, g, []), collect_token_decl_names(rest, groups)),
+        [KTokenDecl::Token(_, n, _, _), rest @ ..] =>
+            List::concat([n], collect_token_decl_names(rest, groups)),
     }
 }
 
-fn collect_grammar_token_names(ds: List<KGrammarItemDecl>, env: CheckEnv, acc: Set<Str>) -> Set<Str> {
+fn collect_grammar_token_names(g_src: Str, ds: List<KGrammarItemDecl>, env: CheckEnv, acc: Set<Str>) -> Set<Str> {
+    let acc0 = match Map::get(env.tokens_group_names, g_src) {
+        Option::Some(ts) => ts |> List::fold(acc, |a, k| Set::insert(a, k)),
+        Option::None => acc,
+    };
+    collect_grammar_inline_tokens(ds, acc0)
+}
+
+fn collect_grammar_inline_tokens(ds: List<KGrammarItemDecl>, acc: Set<Str>) -> Set<Str> {
     match ds {
         [] => acc,
         [d, rest @ ..] => {
             let acc2 = match d {
-                KGrammarItemDecl::SpreadTokens(g) => match Map::get(env.tokens_group_names, g) {
-                    Option::Some(ts) => ts |> List::fold(acc, |a, k| Set::insert(a, k)),
-                    Option::None => acc,
-                },
                 KGrammarItemDecl::InlineToken(_, n, _, _) => Set::insert(acc, n),
                 _ => acc,
             };
-            collect_grammar_token_names(rest, env, acc2)
+            collect_grammar_inline_tokens(rest, acc2)
         },
     }
 }
@@ -312,9 +319,9 @@ fn grammar_style_flags(ds: List<KGrammarItemDecl>, has_nt: Bool, has_top: Bool) 
     match ds {
         [] => (has_nt, has_top),
         [d, rest @ ..] => match d {
-            KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, _)) =>
+            KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_)) =>
                 grammar_style_flags(rest, true, has_top),
-            KGrammarItemDecl::SpreadTokens(_) | KGrammarItemDecl::InlineToken(_, _, _, _) =>
+            KGrammarItemDecl::InlineToken(_, _, _, _) =>
                 grammar_style_flags(rest, has_nt, has_top),
             _ => grammar_style_flags(rest, has_nt, true),
         },
@@ -329,17 +336,26 @@ fn check_grammar_nt_headers(
 ) -> Result<Set<Str>, Str> {
     match ds {
         [] => Result::Ok(seen_nts),
-        [d, rest @ ..] => match d {
-            KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlock(ast_ty, _)) => {
-                if Set::contains(seen_nts, nt_name) {
-                    Result::Err("duplicate-nonterminal")
-                } else if first && ast_ty != g_ast_ty {
-                    Result::Err("grammar-start-type-mismatch")
-                } else {
-                    check_grammar_nt_headers(rest, g_ast_ty, false, Set::insert(seen_nts, nt_name))
-                }
-            },
-            _ => check_grammar_nt_headers(rest, g_ast_ty, first, seen_nts),
+        [d, rest @ ..] => {
+            let opt_hdr = match d {
+                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlock(ast_ty, _)) =>
+                    Option::Some((nt_name, ast_ty)),
+                KGrammarItemDecl::IdentRule(nt_name, KGrammarIdentTail::NonTermBlockSelf(_)) =>
+                    Option::Some((nt_name, nt_name)),
+                _ => Option::None,
+            };
+            match opt_hdr {
+                Option::Some((nt_name, ast_ty)) => {
+                    if Set::contains(seen_nts, nt_name) {
+                        Result::Err("duplicate-nonterminal")
+                    } else if first && ast_ty != g_ast_ty {
+                        Result::Err("grammar-start-type-mismatch")
+                    } else {
+                        check_grammar_nt_headers(rest, g_ast_ty, false, Set::insert(seen_nts, nt_name))
+                    }
+                },
+                Option::None => check_grammar_nt_headers(rest, g_ast_ty, first, seen_nts),
+            }
         },
     }
 }
@@ -353,8 +369,8 @@ fn check_grammar_syms_known(syms: List<KGrammarSym>, nts: Set<Str>, toks: Set<St
                 | KGrammarSym::TypedOpt(_, nt)
                 | KGrammarSym::TypedMany0(_, nt)
                 | KGrammarSym::TypedMany1(_, nt)
-                | KGrammarSym::TypedComma0(_, nt)
-                | KGrammarSym::TypedComma1(_, nt) => Option::Some(nt),
+                | KGrammarSym::TypedSep0(_, nt, _)
+                | KGrammarSym::TypedSep1(_, nt, _) => Option::Some(nt),
                 _ => Option::None,
             };
             let _ = match ref_nt {
@@ -384,8 +400,8 @@ fn check_nt_block_refs(sub: List<KGrammarItemDecl>, nts: Set<Str>, toks: Set<Str
                     | KGrammarIdentTail::TypedOptRule(nt, syms, _)
                     | KGrammarIdentTail::TypedMany0Rule(nt, syms, _)
                     | KGrammarIdentTail::TypedMany1Rule(nt, syms, _)
-                    | KGrammarIdentTail::TypedComma0Rule(nt, syms, _)
-                    | KGrammarIdentTail::TypedComma1Rule(nt, syms, _) => {
+                    | KGrammarIdentTail::TypedSep0Rule(nt, _, syms, _)
+                    | KGrammarIdentTail::TypedSep1Rule(nt, _, syms, _) => {
                         if !Set::contains(nts, nt) && !Set::contains(toks, nt) {
                             Result::Err("unknown-nonterminal")
                         } else {
@@ -394,7 +410,7 @@ fn check_nt_block_refs(sub: List<KGrammarItemDecl>, nts: Set<Str>, toks: Set<Str
                     },
                     KGrammarIdentTail::NonTermRule(syms, _) =>
                         check_grammar_syms_known(syms, nts, toks),
-                    KGrammarIdentTail::NonTermBlock(_, _) => Result::Ok(()),
+                    KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_) => Result::Ok(()),
                 },
                 _ => Result::Ok(()),
             }?;
@@ -408,7 +424,7 @@ fn check_all_nt_blocks_refs(ds: List<KGrammarItemDecl>, nts: Set<Str>, toks: Set
         [] => Result::Ok(()),
         [d, rest @ ..] => {
             let _ = match d {
-                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub)) =>
+                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub)) =>
                     check_nt_block_refs(sub, nts, toks),
                 _ => Result::Ok(()),
             }?;
@@ -422,11 +438,9 @@ fn check_grammar_items(ds: List<KGrammarItemDecl>, env: CheckEnv, declared: Set<
         [] => Result::Ok(()),
         [d, rest @ ..] => {
             let _ = match d {
-                KGrammarItemDecl::SpreadTokens(g) =>
-                    if Map::contains(env.private_items, "tokens:" ++ g) { Result::Err("private-import") } else if !Set::contains(env.tokens_groups, g) { Result::Err("unknown-tokens-group") } else { Result::Ok(()) },
                 KGrammarItemDecl::InlineToken(_, _, Option::Some(t), _) => visible_types([t], env),
                 KGrammarItemDecl::Precedence(lvls) => check_prec_levels(lvls, declared),
-                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub)) => {
+                KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub)) => {
                     let sub_ctors = collect_grammar_ctors(sub, Set::empty());
                     check_grammar_items(sub, env, sub_ctors)
                 },
@@ -1336,6 +1350,16 @@ fn visible_tapes(ts: List<KTapeDecl>, env: CheckEnv) -> Result<Unit, Str> {
 fn visible_tokens(ts: List<KTokenDecl>, env: CheckEnv) -> Result<Unit, Str> {
     match ts {
         [] => Result::Ok(()),
+        [KTokenDecl::Spread(g), rest @ ..] => {
+            let _ = if Map::contains(env.private_items, "tokens:" ++ g) {
+                Result::Err("private-import")
+            } else if !Set::contains(env.tokens_groups, g) {
+                Result::Err("unknown-tokens-group")
+            } else {
+                Result::Ok(())
+            }?;
+            visible_tokens(rest, env)
+        },
         [KTokenDecl::Token(_, _, ty, _), rest @ ..] => {
             let _ = match ty {
                 Option::Some(t) => visible_types([t], env),
@@ -3880,7 +3904,16 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
                     let _ = if has_dup_str(names, Set::empty()) { Result::Err("duplicate-enum-variant") } else { Result::Ok(()) }?;
                     env
                 },
-                KTopItem::Grammar(_, g_ast_ty, ds) => {
+                KTopItem::Grammar(_, g_src, g_ast_ty, ds) => {
+                    let _ = if g_src == "Str" || g_src == "Bytes" {
+                        Result::Ok(())
+                    } else if Map::contains(env.private_items, "tokens:" ++ g_src) {
+                        Result::Err("private-import")
+                    } else if Set::contains(env.tokens_groups, g_src) || Set::contains(env.declared_machines, g_src) {
+                        Result::Ok(())
+                    } else {
+                        Result::Err("unknown-tokens-group")
+                    }?;
                     let _ = visible_item("type:" ++ g_ast_ty, env)?;
                     let declared = collect_grammar_ctors(ds, Set::empty());
                     let _ = check_grammar_items(ds, env, declared)?;
@@ -3889,7 +3922,7 @@ fn check_top_items(items: List<KTopItem>, env: CheckEnv) -> Result<CheckEnv, Str
                         Result::Err("mixed-grammar-style")
                     } else if has_nt {
                         let seen_nts = check_grammar_nt_headers(ds, g_ast_ty, true, Set::empty())?;
-                        let tok_names = collect_grammar_token_names(ds, env, Set::empty());
+                        let tok_names = collect_grammar_token_names(g_src, ds, env, Set::empty());
                         check_all_nt_blocks_refs(ds, seen_nts, tok_names)
                     } else {
                         Result::Ok(())
@@ -3961,7 +3994,7 @@ fn top_item_name(it: KTopItem) -> Option<Str> {
         KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => Option::Some(n),
         KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => Option::Some(n),
         KTopItem::Mapping(n, _, _, _) => Option::Some(n),
-        KTopItem::Grammar(n, _, _) => Option::Some(n),
+        KTopItem::Grammar(n, _, _, _) => Option::Some(n),
         KTopItem::Query(n, _, _, _) | KTopItem::Law(KLawDecl::Law(n, _)) => Option::Some(n),
         KTopItem::TapesGroup(n, _) | KTopItem::TokensGroup(n, _) | KTopItem::Effect(n, _) => Option::Some(n),
         KTopItem::Pub(_) | KTopItem::Import(_, _) => Option::None,
@@ -4015,7 +4048,7 @@ fn private_keys(it: KTopItem) -> List<Str> {
         KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _)) => ["fn:" ++ n],
         KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => ["machine:" ++ n],
         KTopItem::Mapping(n, _, _, _) => ["mapping:" ++ n, "fn:" ++ n ++ "_encode", "fn:" ++ n ++ "_decode"],
-        KTopItem::Grammar(n, _, _) => ["grammar:" ++ n, "fn:" ++ n ++ "_parse", "fn:" ++ n ++ "_parse_str", "fn:" ++ n ++ "_lex", "fn:" ++ n ++ "_highlight"],
+        KTopItem::Grammar(n, _, _, _) => ["grammar:" ++ n, "fn:" ++ n ++ "_parse", "fn:" ++ n ++ "_parse_str", "fn:" ++ n ++ "_lex", "fn:" ++ n ++ "_highlight"],
         KTopItem::Query(n, _, _, _) => ["query:" ++ n],
         KTopItem::Law(KLawDecl::Law(n, _)) => ["law:" ++ n],
         KTopItem::TapesGroup(n, _) => ["tapes:" ++ n],

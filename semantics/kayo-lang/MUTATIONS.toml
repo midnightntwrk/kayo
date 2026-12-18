@@ -212,11 +212,11 @@ misunderstanding = "`?` on `Result` is silently permitted inside a machine rule 
 
 [[mutation]]
 id = "unknown-tokens-group-accepted"
-misunderstanding = "spreading an undeclared `..TokensGroup;` inside `grammar` is silently ignored"
+misunderstanding = "referencing an undeclared `tokens` source in `grammar Name : Source <-> Ast` is silently ignored"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if !Set::contains(env.tokens_groups, g) { Result::Err(\"unknown-tokens-group\") }"
-  replace = "if false && !Set::contains(env.tokens_groups, g) { Result::Err(\"unknown-tokens-group\") }"
+  find = "else if Set::contains(env.tokens_groups, g_src) || Set::contains(env.declared_machines, g_src) {\n                        Result::Ok(())\n                    } else {\n                        Result::Err(\"unknown-tokens-group\")\n                    }"
+  replace = "else if Set::contains(env.tokens_groups, g_src) || Set::contains(env.declared_machines, g_src) {\n                        Result::Ok(())\n                    } else {\n                        Result::Ok(())\n                    }"
 
 [[mutation]]
 id = "unknown-precedence-ctor-accepted"
@@ -383,16 +383,16 @@ id = "duplicate-nonterminal-allowed"
 misunderstanding = "duplicate nonterminal block in a multi-nonterminal grammar is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "if Set::contains(seen_nts, nt_name) {\n                    Result::Err(\"duplicate-nonterminal\")"
-  replace = "if false && Set::contains(seen_nts, nt_name) {\n                    Result::Err(\"duplicate-nonterminal\")"
+  find = "if Set::contains(seen_nts, nt_name) {\n                        Result::Err(\"duplicate-nonterminal\")"
+  replace = "if false && Set::contains(seen_nts, nt_name) {\n                        Result::Err(\"duplicate-nonterminal\")"
 
 [[mutation]]
 id = "grammar-start-type-mismatch-allowed"
 misunderstanding = "first nonterminal block AST type differing from the grammar header type is silently accepted"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "else if first && ast_ty != g_ast_ty {\n                    Result::Err(\"grammar-start-type-mismatch\")"
-  replace = "else if false && first && ast_ty != g_ast_ty {\n                    Result::Err(\"grammar-start-type-mismatch\")"
+  find = "else if first && ast_ty != g_ast_ty {\n                        Result::Err(\"grammar-start-type-mismatch\")"
+  replace = "else if false && first && ast_ty != g_ast_ty {\n                        Result::Err(\"grammar-start-type-mismatch\")"
 
 [[mutation]]
 id = "unknown-nonterminal-allowed"

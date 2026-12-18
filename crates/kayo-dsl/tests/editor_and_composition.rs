@@ -71,13 +71,12 @@ fn generic_editor_bundles_generate_valid_vscode_and_nvim_for_any_grammar() {
             Eq(QExpr, QExpr),
             Select(QExpr, QExpr),
         }
-        grammar TinyQuery -> QExpr {
-            ..QLex;
-            Ident(c) => QExpr::Col(c);
-            Num(n) => QExpr::Lit(n);
-            a "==" b => QExpr::Eq(a, b);
-            a "and" b => QExpr::And(a, b);
-            "select" col "where" cond => QExpr::Select(col, cond);
+        grammar TinyQuery : QLex <-> QExpr {
+            Ident(c) <-> QExpr::Col(c);
+            Num(n) <-> QExpr::Lit(n);
+            a "==" b <-> QExpr::Eq(a, b);
+            a "and" b <-> QExpr::And(a, b);
+            "select" col "where" cond <-> QExpr::Select(col, cond);
             precedence {
                 left QExpr::Eq;
                 left QExpr::And;

@@ -217,16 +217,14 @@ enum Arith {
     Mul(Arith, Arith),
 }
 
-grammar MiniArith -> Arith {
-    ..CommonLex;
-
-    "(" a ")" => a;
-    Num(n)    => Arith::Lit(n);
-    Ident(x)  => Arith::Var(x);
-    "-" a     => Arith::Neg(a);
-    a "*" b   => Arith::Mul(a, b);
-    a "+" b   => Arith::Add(a, b);
-    a "-" b   => Arith::Sub(a, b);
+grammar MiniArith : CommonLex <-> Arith {
+    "(" a ")" <-> a;
+    Num(n)    <-> Arith::Lit(n);
+    Ident(x)  <-> Arith::Var(x);
+    "-" a     <-> Arith::Neg(a);
+    a "*" b   <-> Arith::Mul(a, b);
+    a "+" b   <-> Arith::Add(a, b);
+    a "-" b   <-> Arith::Sub(a, b);
 
     precedence {
         Arith::Neg;
@@ -262,24 +260,22 @@ enum MiniProg {
     Single(MiniStmt),
 }
 
-grammar MiniLang -> MiniProg {
-    ..MiniToks;
-
-    MiniProg -> MiniProg {
-        s: MiniStmt => MiniProg::Single(s);
+grammar MiniLang : MiniToks <-> MiniProg {
+    MiniProg {
+        s:MiniStmt <-> MiniProg::Single(s);
     }
 
-    MiniStmt -> MiniStmt {
-        "let" Id(name) ty: MiniExpr? "=" val: MiniExpr ";" => MiniStmt::Let(name, ty, val);
+    MiniStmt {
+        "let" Id(name) ty:MiniExpr? "=" val:MiniExpr ";" <-> MiniStmt::Let(name, ty, val);
     }
 
-    MiniExpr -> MiniExpr {
-        Num(n) => MiniExpr::Lit(n);
-        Id(x) => MiniExpr::Var(x);
-        Id(f) "(" args: MiniExpr,* ")" => MiniExpr::Call(f, args);
-        "(" e ")" => e;
-        a "*" b => MiniExpr::Mul(a, b);
-        a "+" b => MiniExpr::Add(a, b);
+    MiniExpr {
+        Num(n) <-> MiniExpr::Lit(n);
+        Id(x) <-> MiniExpr::Var(x);
+        Id(f) "(" args:{MiniExpr ","}* ")" <-> MiniExpr::Call(f, args);
+        "(" e ")" <-> e;
+        a "*" b <-> MiniExpr::Mul(a, b);
+        a "+" b <-> MiniExpr::Add(a, b);
 
         precedence {
             left MiniExpr::Mul;

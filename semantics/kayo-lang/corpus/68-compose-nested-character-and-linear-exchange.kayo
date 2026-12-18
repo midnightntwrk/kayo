@@ -20,7 +20,9 @@ machine Vault {
     }
 
     rule refund(asset: TransferAsset) {
-        balance: b => b + asset.amount,
+        balance: b => b + amount,
+    } where {
+        let TransferAsset { amount } = asset;
     }
 }
 
@@ -30,7 +32,9 @@ machine Account {
     }
 
     rule deposit(asset: TransferAsset) {
-        balance: b => b + asset.amount,
+        balance: b => b + amount,
+    } where {
+        let TransferAsset { amount } = asset;
     }
 }
 

@@ -120,16 +120,16 @@ pub enum TopItem {
     Law(LawDecl),
     /// `mapping name : Src <-> Dst { arms }`
     Mapping(MappingDecl),
-    /// `tokens Group { decls }`
+    /// `tokens Group { entries }`
     TokensGroup {
         /// Token group name.
         name: String,
-        /// Token declarations.
-        decls: Vec<TokenDecl>,
+        /// Token declarations and `..BaseGroup` spreads in declaration order.
+        entries: Vec<TokenGroupEntry>,
         /// Source span.
         span: Span,
     },
-    /// `grammar Name -> AstType { decls }`
+    /// `grammar Name : Source <-> AstType { decls }`
     Grammar(GrammarDeclBlock),
     /// `machine Name [Effects] [refines Base via proj] [emits Ev] { items }`
     Machine(MachineDecl),
@@ -525,20 +525,34 @@ pub struct PrecLevel {
     pub span: Span,
 }
 
+/// Entry inside `tokens Group { ... }`: either a `..BaseGroup` spread or a token declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TokenGroupEntry {
+    /// `..BaseGroup`
+    Spread {
+        /// Referenced `tokens` group name.
+        group: String,
+        /// Source span.
+        span: Span,
+    },
+    /// `[attrs] Name [: Ty] = "regex"`
+    Token(TokenDecl),
+}
+
 /// Multiplicity / EBNF repetition qualifier on a typed nonterminal reference in a grammar rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum GrammarRepeat {
-    /// Single occurrence: `x: Nt`
+    /// Single occurrence: `x:Nt`
     One,
-    /// Optional occurrence: `x: Nt?` -> `Option<NtAst>`
+    /// Optional occurrence: `x:Nt?` -> `Option<NtAst>`
     Opt,
-    /// Zero or more: `x: Nt*` -> `List<NtAst>`
+    /// Zero or more: `x:Nt*` -> `List<NtAst>`
     Many0,
-    /// One or more: `x: Nt+` -> `List<NtAst>`
+    /// One or more: `x:Nt+` -> `List<NtAst>`
     Many1,
-    /// Zero or more separated by `sep`: `x: Nt,*` or `x: Nt("sep")*` -> `List<NtAst>`
+    /// Zero or more separated by `sep`: `x:{Nt "sep"}*` -> `List<NtAst>`
     Sep0(String),
-    /// One or more separated by `sep`: `x: Nt,+` or `x: Nt("sep")+` -> `List<NtAst>`
+    /// One or more separated by `sep`: `x:{Nt "sep"}+` -> `List<NtAst>`
     Sep1(String),
 }
 
@@ -590,16 +604,9 @@ pub enum GrammarRhs {
     BracketVar(String),
 }
 
-/// Item inside `grammar Name -> AstTy { ... }`.
+/// Item inside `grammar Name : Source <-> AstTy { ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum GrammarItemDecl {
-    /// `..TokensGroup;`
-    SpreadTokens {
-        /// Referenced `tokens` group name.
-        group: String,
-        /// Source span.
-        span: Span,
-    },
     /// `[attrs] token Name : Ty = "regex";`
     InlineToken(TokenDecl),
     /// `precedence { ... }`
@@ -609,7 +616,7 @@ pub enum GrammarItemDecl {
         /// Source span.
         span: Span,
     },
-    /// `items => rhs;`
+    /// `items <-> rhs;`
     Rule {
         /// Concrete syntax items.
         items: Vec<GrammarItem>,
@@ -619,7 +626,7 @@ pub enum GrammarItemDecl {
         span: Span,
     },
     /// Named nonterminal block inside a multi-nonterminal `grammar`:
-    /// `NtName -> AstTy { rules... [precedence { ... }] }`
+    /// `NtName { ... }` (when `NtName == AstTy`) or `NtName -> AstTy { ... }`.
     NonTermBlock {
         /// Nonterminal name.
         name: String,
@@ -632,11 +639,13 @@ pub enum GrammarItemDecl {
     },
 }
 
-/// `grammar Name -> AstTy { ... }` declaration.
+/// `grammar Name : Source <-> AstTy { ... }` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GrammarDeclBlock {
-    /// Grammar name (generates `*_parse` and `*_highlight`).
+    /// Grammar name (generates `*_parse`, `*_parse_str`, `*_lex`, `*_highlight`, `*_unparse`).
     pub name: String,
+    /// Source domain (`Str`, `Bytes`, a `tokens` group name, or a World-1 scanner `machine` name).
+    pub source: String,
     /// Target AST enum type.
     pub ast_ty: String,
     /// Grammar body items.

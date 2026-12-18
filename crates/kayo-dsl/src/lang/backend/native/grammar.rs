@@ -631,10 +631,10 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     }
     out.push_str("    None\n}\n\n");
 
-    // 5. Emit main shift-reduce parse loop
+    // 5. Emit main shift-reduce parse loop with context-aware compound token splitting
     let _ = writeln!(
         out,
-        "fn __kayo_fn_{gname}_parse(toks: Vec<String>) -> Result<Option<{ast}>, &'static str> {{"
+        "fn __kayo_fn_{gname}_parse(mut toks: Vec<String>) -> Result<Option<{ast}>, &'static str> {{"
     );
     out.push_str("    let mut states: Vec<usize> = vec![0];\n");
     let _ = writeln!(out, "    let mut vals: Vec<{val_enum}> = Vec::new();");
@@ -643,7 +643,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     out.push_str("        let Some(&st) = states.last() else { return Ok(None); };\n");
     let _ = writeln!(
         out,
-        "        let (tid, tok_val) = if pos < toks.len() {{ let Some(pair) = __kayo_lr_classify_{gname}(st, &toks[pos]) else {{ return Ok(None); }}; pair }} else {{ (0usize, {val_enum}::Unit) }};"
+        "        let (tid, tok_val) = if pos < toks.len() {{\n            if let Some(pair) = __kayo_lr_classify_{gname}(st, &toks[pos]) {{\n                pair\n            }} else {{\n                let cur = toks[pos].clone();\n                let mut hit = None;\n                for split_at in (1..cur.len()).rev() {{\n                    if !cur.is_char_boundary(split_at) {{ continue; }}\n                    let prefix = &cur[..split_at];\n                    if let Some(pair) = __kayo_lr_classify_{gname}(st, prefix) {{\n                        let rest = String::from(&cur[split_at..]);\n                        toks[pos] = String::from(prefix);\n                        toks.insert(pos + 1, rest);\n                        hit = Some(pair);\n                        break;\n                    }}\n                }}\n                let Some(pair) = hit else {{ return Ok(None); }};\n                pair\n            }}\n        }} else {{ (0usize, {val_enum}::Unit) }};"
     );
     let _ = writeln!(out, "        let act = __kayo_lr_act_{gname}(st, tid);");
     out.push_str("        if act == 0 { return Ok(None); }\n");

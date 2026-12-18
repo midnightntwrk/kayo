@@ -19,7 +19,7 @@ pub enum KTopItem {
     Law(KLawDecl),
     Mapping(Str, KType, KType, KMappingArmList),
     TokensGroup(Str, KTokenDeclList),
-    Grammar(Str, Str, List<KGrammarItemDecl>),
+    Grammar(Str, Str, Str, List<KGrammarItemDecl>),
     Query(Str, KParamList, KType, KBlock),
     Pub(KTopItem),
 }
@@ -173,11 +173,11 @@ pub enum KMappingArm {
 }
 
 pub enum KTokenDecl {
+    Spread(Str),
     Token(List<KAttr>, Str, Option<KType>, Str),
 }
 
 pub enum KGrammarItemDecl {
-    SpreadTokens(Str),
     InlineToken(List<KAttr>, Str, Option<KType>, Str),
     Precedence(List<KPrecLevel>),
     RuleEmpty(KGrammarRhs),
@@ -187,13 +187,14 @@ pub enum KGrammarItemDecl {
 
 pub enum KGrammarIdentTail {
     NonTermBlock(Str, List<KGrammarItemDecl>),
+    NonTermBlockSelf(List<KGrammarItemDecl>),
     TokCapRule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedOneRule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedOptRule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedMany0Rule(Str, List<KGrammarSym>, KGrammarRhs),
     TypedMany1Rule(Str, List<KGrammarSym>, KGrammarRhs),
-    TypedComma0Rule(Str, List<KGrammarSym>, KGrammarRhs),
-    TypedComma1Rule(Str, List<KGrammarSym>, KGrammarRhs),
+    TypedSep0Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
+    TypedSep1Rule(Str, Str, List<KGrammarSym>, KGrammarRhs),
     NonTermRule(List<KGrammarSym>, KGrammarRhs),
 }
 
@@ -221,8 +222,8 @@ pub enum KGrammarSym {
     TypedOpt(Str, Str),
     TypedMany0(Str, Str),
     TypedMany1(Str, Str),
-    TypedComma0(Str, Str),
-    TypedComma1(Str, Str),
+    TypedSep0(Str, Str, Str),
+    TypedSep1(Str, Str, Str),
 }
 
 pub enum KGrammarRhs {

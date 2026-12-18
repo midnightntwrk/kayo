@@ -635,8 +635,19 @@ fn default_tok_scope(ty: Option<KType>, pat: Str, is_skip: Bool) -> Str {
     }
 }
 
+pub fn expand_token_decls(ts: List<KTokenDecl>, groups: Map<Str, List<ObjTokSpec>>) -> List<ObjTokSpec> {
+    match ts {
+        [] => [],
+        [KTokenDecl::Spread(g), rest @ ..] =>
+            List::concat(Map::get_or(groups, g, []), expand_token_decls(rest, groups)),
+        [td, rest @ ..] =>
+            List::concat([token_decl_to_obj(td)], expand_token_decls(rest, groups)),
+    }
+}
+
 pub fn token_decl_to_obj(td: KTokenDecl) -> ObjTokSpec {
     match td {
+        KTokenDecl::Spread(g) => new ObjTokSpec { name: g, pat: "", scope: "token", is_skip: false, ty: Option::None },
         KTokenDecl::Token(attrs, name, ty, raw_pat) => {
             let pat = Str::unescape_lit(raw_pat);
             let skip = attr_is_skip(attrs);
@@ -681,10 +692,6 @@ fn extract_obj_grammar_items(
     match ds {
         [] => (toks, raw_rls, pmap),
         [d, rest @ ..] => match d {
-            KGrammarItemDecl::SpreadTokens(g) => {
-                let extra = Map::get_or(tok_groups, g, []);
-                extract_obj_grammar_items(rest, tok_groups, List::concat(toks, extra), raw_rls, pmap)
-            },
             KGrammarItemDecl::InlineToken(attrs, n, ty, pat) => {
                 let ts = token_decl_to_obj(KTokenDecl::Token(attrs, n, ty, pat));
                 extract_obj_grammar_items(rest, tok_groups, List::push(toks, ts), raw_rls, pmap)
@@ -708,11 +715,11 @@ fn extract_obj_grammar_items(
                     extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedMany0(id, nt)], more), rhs)), pmap),
                 KGrammarIdentTail::TypedMany1Rule(nt, more, rhs) =>
                     extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedMany1(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedComma0Rule(nt, more, rhs) =>
-                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedComma0(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::TypedComma1Rule(nt, more, rhs) =>
-                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedComma1(id, nt)], more), rhs)), pmap),
-                KGrammarIdentTail::NonTermBlock(_, sub) => {
+                KGrammarIdentTail::TypedSep0Rule(nt, sep, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedSep0(id, nt, sep)], more), rhs)), pmap),
+                KGrammarIdentTail::TypedSep1Rule(nt, sep, more, rhs) =>
+                    extract_obj_grammar_items(rest, tok_groups, toks, List::push(raw_rls, (List::concat([KGrammarSym::TypedSep1(id, nt, sep)], more), rhs)), pmap),
+                KGrammarIdentTail::NonTermBlock(_, sub) | KGrammarIdentTail::NonTermBlockSelf(sub) => {
                     let (t2, r2, p2) = extract_obj_grammar_items(sub, tok_groups, toks, raw_rls, pmap);
                     extract_obj_grammar_items(rest, tok_groups, t2, r2, p2)
                 },
@@ -733,8 +740,9 @@ fn insert_obj_rule_desc(xs: List<ObjGrammarRule>, r: ObjGrammarRule) -> List<Obj
     }
 }
 
-pub fn seal_obj_grammar(ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
-    let (toks, raw_rls, pmap) = extract_obj_grammar_items(ds, tok_groups, [], [], Map::empty());
+pub fn seal_obj_grammar(g_src: Str, ds: List<KGrammarItemDecl>, tok_groups: Map<Str, List<ObjTokSpec>>) -> ObjGrammar {
+    let init_toks = Map::get_or(tok_groups, g_src, []);
+    let (toks, raw_rls, pmap) = extract_obj_grammar_items(ds, tok_groups, init_toks, [], Map::empty());
     let sorted = sort_obj_rules(raw_rls, pmap, []);
     new ObjGrammar { toks: toks, rls: sorted }
 }

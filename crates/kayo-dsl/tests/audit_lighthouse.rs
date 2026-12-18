@@ -183,11 +183,11 @@ enum SExpr {
     Neg(SExpr),
     Pair(SExpr, SExpr),
 }
-grammar sexpr -> SExpr {
+grammar sexpr : Str <-> SExpr {
     token Num : Int = "[0-9]+";
-    Num(n) => SExpr::Num(n);
-    "-" e => SExpr::Neg(e);
-    "(" a "," b ")" => SExpr::Pair(a, b);
+    Num(n) <-> SExpr::Num(n);
+    "-" e <-> SExpr::Neg(e);
+    "(" a "," b ")" <-> SExpr::Pair(a, b);
 }
 test t { 0 }
 "#;
@@ -224,10 +224,10 @@ enum Expr {
     Num(Int),
     Add(Expr, Expr),
 }
-grammar bad_expr -> Expr {
+grammar bad_expr : Str <-> Expr {
     token Num : Int = "[0-9]+";
-    Num(n) => Expr::Num(n);
-    a "+" b => Expr::Add(a, b);
+    Num(n) <-> Expr::Num(n);
+    a "+" b <-> Expr::Add(a, b);
 }
 test t { 0 }
 "#;
@@ -278,25 +278,23 @@ enum MExpr {
     Mul(MExpr, MExpr),
 }
 
-grammar MiniLang -> MProg {
-    ..MiniLex;
-
-    MProg -> MProg {
-        stmts: MStmt* tail: MExpr? => MProg::Prog(stmts, tail);
+grammar MiniLang : MiniLex <-> MProg {
+    MProg {
+        stmts:MStmt* tail:MExpr? <-> MProg::Prog(stmts, tail);
     }
 
-    MStmt -> MStmt {
-        "let" Ident(name) "=" val: MExpr ";" => MStmt::Let(name, val);
-        "fn" Ident(name) "(" ps: Ident,* ")" "{" body: MExpr "}" => MStmt::Fn(name, ps, body);
+    MStmt {
+        "let" Ident(name) "=" val:MExpr ";" <-> MStmt::Let(name, val);
+        "fn" Ident(name) "(" ps:{Ident ","}* ")" "{" body:MExpr "}" <-> MStmt::Fn(name, ps, body);
     }
 
-    MExpr -> MExpr {
-        "(" e ")" => e;
-        Num(n) => MExpr::Lit(n);
-        Ident(x) => MExpr::Var(x);
-        "-" e => MExpr::Neg(e);
-        a "*" b => MExpr::Mul(a, b);
-        a "+" b => MExpr::Add(a, b);
+    MExpr {
+        "(" e ")" <-> e;
+        Num(n) <-> MExpr::Lit(n);
+        Ident(x) <-> MExpr::Var(x);
+        "-" e <-> MExpr::Neg(e);
+        a "*" b <-> MExpr::Mul(a, b);
+        a "+" b <-> MExpr::Add(a, b);
 
         precedence {
             MExpr::Neg;
@@ -395,7 +393,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.subjects.len(), 6);
     assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 62);
+    assert_eq!(report.subjects[0].runtime_holds, 63);
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -574,19 +572,17 @@ enum CExpr {
     Div(CExpr, CExpr),
 }
 
-grammar Calc -> CProg {
-    ..CalcLex;
-
-    CProg -> CProg {
-        e: CExpr => CProg::Run(e);
+grammar Calc : CalcLex <-> CProg {
+    CProg {
+        e:CExpr <-> CProg::Run(e);
     }
 
-    CExpr -> CExpr {
-        "(" e ")" => e;
-        Num(n) => CExpr::Lit(n);
-        a "*" b => CExpr::Mul(a, b);
-        a "/" b => CExpr::Div(a, b);
-        a "+" b => CExpr::Add(a, b);
+    CExpr {
+        "(" e ")" <-> e;
+        Num(n) <-> CExpr::Lit(n);
+        a "*" b <-> CExpr::Mul(a, b);
+        a "/" b <-> CExpr::Div(a, b);
+        a "+" b <-> CExpr::Add(a, b);
 
         precedence {
             left CExpr::Mul, CExpr::Div;
@@ -1164,12 +1160,11 @@ enum MExpr {
     Add(MExpr, MExpr),
     Sub(MExpr, MExpr),
 }
-grammar MiniCalc -> MExpr {
-    ..MiniLex;
-    MExpr -> MExpr {
-        Num(n) => MExpr::Lit(n);
-        a "+" b => MExpr::Add(a, b);
-        a "-" b => MExpr::Sub(a, b);
+grammar MiniCalc : MiniLex <-> MExpr {
+    MExpr {
+        Num(n) <-> MExpr::Lit(n);
+        a "+" b <-> MExpr::Add(a, b);
+        a "-" b <-> MExpr::Sub(a, b);
         precedence {
             left MExpr::Add, MExpr::Sub;
         }
@@ -1258,4 +1253,116 @@ expect = "ok:3"
     assert!(r2.gate_ok, "100% grammar production coverage must pass gate");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash() {
+    use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
+
+    // 1. Nested generics `List<List<List<Int>>>` AND bit-shift `a >> b` in ONE clean LR(1) grammar
+    //    (ZERO `KOpenGeneric` / `>>` grammar hacks!) — proved LR(1) + CoreEval == NativeLayer parity!
+    let src = r#"
+tokens GenLex {
+    #[skip] Ws    = "[ \t\r\n]+",
+            Num   : Int = "[0-9]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum GProg {
+    Pair(GTy, GExpr),
+}
+
+enum GTy {
+    Base(Str),
+    App(Str, List<GTy>),
+}
+
+enum GExpr {
+    Lit(Int),
+    Shr(GExpr, GExpr),
+}
+
+grammar GenLang : GenLex <-> GProg {
+    GProg {
+        t:GTy "=" e:GExpr <-> GProg::Pair(t, e);
+    }
+
+    GTy {
+        Ident(n) <-> GTy::Base(n);
+        Ident(n) "<" args:{GTy ","}+ ">" <-> GTy::App(n, args);
+    }
+
+    GExpr {
+        Num(n) <-> GExpr::Lit(n);
+        a ">>" b <-> GExpr::Shr(a, b);
+        precedence {
+            left GExpr::Shr;
+        }
+    }
+}
+
+test parse_nested_generics_and_shift {
+    GenLang_parse_str("Map<Int, List<List<U8>>> = 16 >> 2")
+}
+"#;
+    let core = check_and_elaborate(&parse_program(src).expect("parse gen")).expect("elab gen");
+    let proof = analyze_grammar("gen", &core.grammars[0], GrammarClassRequirement::Lr1);
+    assert_eq!(
+        proof.class,
+        GrammarClass::Lr1,
+        "GenLang must be strictly LR(1) with 0 conflicts & 0 lexical clashes: {:?}",
+        proof.conflicts
+    );
+    assert!(proof.proved_unambiguous && proof.meets_requirement);
+
+    let cmp = compare_cases(
+        &[("gen".to_owned(), PathBuf::from("gen.kayo"), src.to_owned())],
+        &[CompareLeg::CoreEval, CompareLeg::Native],
+    );
+    assert!(
+        cmp.cases[0]
+            .legs
+            .values()
+            .all(|v| matches!(v, LegVerdict::Agree)),
+        "CoreEval and NativeLayer must agree on nested `>>>` + `>>`: {:?}",
+        cmp.cases[0]
+    );
+    let out_s = format!("{:?}", cmp.cases[0].reference);
+    assert!(
+        out_s.contains("App") && out_s.contains("Shr"),
+        "expected nested GTy::App and GExpr::Shr, got {out_s}"
+    );
+
+    // 2. Per-state lexical clash: two distinct token classes with identical pattern active in same LR state!
+    let clash_src = r#"
+tokens ClashLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            IdA : Str = "[a-z]+",
+            IdB : Str = "[a-z]+",
+}
+enum CNode {
+    A(Str),
+    B(Str),
+}
+grammar ClashG : ClashLex <-> CNode {
+    CNode {
+        IdA(x) <-> CNode::A(x);
+        IdB(x) <-> CNode::B(x);
+    }
+}
+test t { 0 }
+"#;
+    let clash_core =
+        check_and_elaborate(&parse_program(clash_src).expect("parse clash")).expect("elab clash");
+    let clash_proof =
+        analyze_grammar("clash", &clash_core.grammars[0], GrammarClassRequirement::Lr1);
+    assert!(
+        !clash_proof.meets_requirement,
+        "per-state lexical clash must fail LR(1) determinism check"
+    );
+    assert!(
+        clash_proof.conflicts.iter().any(|c| c.contains("lexical clash")),
+        "expected lexical clash diagnostic, got {:?}",
+        clash_proof.conflicts
+    );
 }

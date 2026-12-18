@@ -3,11 +3,11 @@ enum Prog {
     Wrap(Int),
 }
 
-grammar BadRef -> Prog {
+grammar BadRef : Str <-> Prog {
     token Num : Int = "[0-9]+";
 
-    Prog -> Prog {
-        x: MissingNt => Prog::Wrap(x);
+    Prog {
+        x:MissingNt <-> Prog::Wrap(x);
     }
 }
 

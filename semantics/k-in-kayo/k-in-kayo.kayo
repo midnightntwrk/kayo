@@ -22,15 +22,13 @@ enum KEvent {
     Rewrote { term: KAst },
 }
 
-// 1. Concrete Mini-K grammar reusing `..CommonLex;` -> flat `syntax => AST;` + `precedence { ... }`
+// 1. Concrete Mini-K grammar over `CommonLex` -> bidirectional `syntax <-> AST;` + `precedence { ... }`
 //    generates `MiniK_parse` & `MiniK_highlight`!
-grammar MiniK -> KAst {
-    ..CommonLex;
-
-    Num(n)            => KAst::Lit(n);
-    Ident(x)          => KAst::Var(x);
-    a "+" b           => KAst::Add(a, b);
-    "rule" lhs "=>" rhs => KAst::Rule(lhs, rhs);
+grammar MiniK : CommonLex <-> KAst {
+    Num(n)              <-> KAst::Lit(n);
+    Ident(x)            <-> KAst::Var(x);
+    a "+" b             <-> KAst::Add(a, b);
+    "rule" lhs "=>" rhs <-> KAst::Rule(lhs, rhs);
 
     precedence {
         left KAst::Add;

@@ -1623,9 +1623,6 @@ impl MatchCx<'_> {
         use super::ast::{GrammarItemDecl, GrammarRhs};
         for item in items {
             match item {
-                GrammarItemDecl::SpreadTokens { group, span } => {
-                    self.visible(group, *span, &[Ns::Tokens])?;
-                }
                 GrammarItemDecl::InlineToken(t) => {
                     if let Some(ty) = &t.ty {
                         self.ty(ty, t.span)?;
@@ -1703,6 +1700,9 @@ impl MatchCx<'_> {
             }
             TopItem::TapesGroup { decls, .. } => self.tapes(decls)?,
             TopItem::Grammar(g) => {
+                if !matches!(g.source.as_str(), "Str" | "Bytes") {
+                    self.visible(&g.source, g.span, &[Ns::Tokens, Ns::Machine])?;
+                }
                 self.visible(&g.ast_ty, g.span, &[Ns::Type])?;
                 self.grammar(&g.items)?;
             }
@@ -1712,10 +1712,17 @@ impl MatchCx<'_> {
                     self.ty(&f.ret_ty, f.span)?;
                 }
             }
-            TopItem::TokensGroup { decls, .. } => {
-                for t in decls {
-                    if let Some(ty) = &t.ty {
-                        self.ty(ty, t.span)?;
+            TopItem::TokensGroup { entries, .. } => {
+                for entry in entries {
+                    match entry {
+                        super::ast::TokenGroupEntry::Spread { group, span } => {
+                            self.visible(group, *span, &[Ns::Tokens])?;
+                        }
+                        super::ast::TokenGroupEntry::Token(t) => {
+                            if let Some(ty) = &t.ty {
+                                self.ty(ty, t.span)?;
+                            }
+                        }
                     }
                 }
             }

@@ -5,8 +5,8 @@ use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
     AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, GrammarDeclBlock, GrammarItemDecl,
     GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat,
-    Program, RuleDecl, StateExpr, StatePat, StructDecl, TapeDecl, TokenDecl, TopItem, TypeExpr,
-    WhereClause,
+    Program, RuleDecl, StateExpr, StatePat, StructDecl, TapeDecl, TokenDecl, TokenGroupEntry,
+    TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
     SubmachineContext, check_fn_linearity, data_linearities, desugar_expr,
@@ -14,7 +14,7 @@ use crate::lang::compose::{
 };
 use crate::lang::core_ir::{
     CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram,
-    CoreTape, CoreTokenSpec, IntWidth, OverlapSummary,
+    CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth, OverlapSummary,
 };
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct PrePass {
     query_names: BTreeSet<String>,
     decl_hooks: BTreeSet<String>,
+    machine_names: BTreeSet<String>,
     enum_variants: BTreeMap<String, BTreeSet<String>>,
     fn_ret_types: BTreeMap<String, TypeExpr>,
 }
@@ -30,6 +31,7 @@ fn collect_prepass(program: &Program) -> PrePass {
     let mut pre = PrePass {
         query_names: BTreeSet::new(),
         decl_hooks: BTreeSet::new(),
+        machine_names: BTreeSet::new(),
         enum_variants: BTreeMap::new(),
         fn_ret_types: BTreeMap::new(),
     };
@@ -40,6 +42,9 @@ fn collect_prepass(program: &Program) -> PrePass {
             }
             TopItem::Effect(h) => {
                 pre.decl_hooks.insert(h.name.clone());
+            }
+            TopItem::Machine(m) => {
+                pre.machine_names.insert(m.name.clone());
             }
             TopItem::Enum(e) => {
                 let vs = e.variants.iter().map(|v| v.name.clone()).collect();
@@ -160,8 +165,24 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             TopItem::TapesGroup { name, decls, .. } => {
                 tape_groups.insert(name.clone(), expand_tape_decls(decls, &tape_groups)?);
             }
-            TopItem::TokensGroup { name, decls, .. } => {
-                token_groups.insert(name.clone(), decls.iter().map(token_decl_to_spec).collect());
+            TopItem::TokensGroup { name, entries, .. } => {
+                let mut specs = Vec::new();
+                for entry in entries {
+                    match entry {
+                        TokenGroupEntry::Spread { group, span } => {
+                            let Some(base) = token_groups.get(group) else {
+                                return Err(LangError::refusal(
+                                    "unknown-tokens-group",
+                                    *span,
+                                    format!("unknown tokens group `..{group}` in tokens `{name}`"),
+                                ));
+                            };
+                            specs.extend(base.iter().cloned());
+                        }
+                        TokenGroupEntry::Token(td) => specs.push(token_decl_to_spec(td)),
+                    }
+                }
+                token_groups.insert(name.clone(), specs);
             }
             TopItem::Mapping(m) => {
                 validate_mapping(m, &pre.enum_variants)?;
@@ -174,7 +195,9 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 fns.push(enc_fn);
                 mappings.push(m.clone());
             }
-            TopItem::Grammar(g) => grammars.push(seal_grammar(g, &token_groups)?),
+            TopItem::Grammar(g) => {
+                grammars.push(seal_grammar(g, &token_groups, &pre.machine_names)?);
+            }
             TopItem::Machine(m) => {
                 let owner = decl_modules.get(Ns::Machine, &m.name).cloned();
                 let prev_structs = structs.len();
@@ -448,24 +471,36 @@ fn seal_grammar_rules(
 fn seal_grammar(
     g: &GrammarDeclBlock,
     token_groups: &BTreeMap<String, Vec<CoreTokenSpec>>,
+    machine_names: &BTreeSet<String>,
 ) -> Result<CoreGrammar, LangError> {
     let mut tokens = Vec::new();
+    let source_kind = match g.source.as_str() {
+        "Str" => GrammarSourceKind::Str,
+        "Bytes" => GrammarSourceKind::Bytes,
+        other => {
+            if let Some(specs) = token_groups.get(other) {
+                tokens.extend(specs.iter().cloned());
+                GrammarSourceKind::TokensGroup(other.to_owned())
+            } else if machine_names.contains(other) {
+                GrammarSourceKind::ScannerMachine(other.to_owned())
+            } else {
+                return Err(LangError::refusal(
+                    "unknown-tokens-group",
+                    g.span,
+                    format!(
+                        "unknown source `{other}` in grammar `{}` (expected `Str`, `Bytes`, a `tokens` group, or a scanner `machine`)",
+                        g.name
+                    ),
+                ));
+            }
+        }
+    };
     let mut top_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs)> = Vec::new();
     let mut top_precs = Vec::new();
     let mut nt_blocks: Vec<(&str, &str, &[GrammarItemDecl], Span)> = Vec::new();
 
     for item in &g.items {
         match item {
-            GrammarItemDecl::SpreadTokens { group, span } => {
-                let Some(specs) = token_groups.get(group) else {
-                    return Err(LangError::refusal(
-                        "unknown-tokens-group",
-                        *span,
-                        format!("unknown tokens group `..{group}` in grammar `{}`", g.name),
-                    ));
-                };
-                tokens.extend(specs.iter().cloned());
-            }
             GrammarItemDecl::InlineToken(td) => tokens.push(token_decl_to_spec(td)),
             GrammarItemDecl::Rule { items, rhs, .. } => {
                 top_rules.push((items.clone(), rhs.clone()));
@@ -572,6 +607,7 @@ fn seal_grammar(
 
     Ok(CoreGrammar {
         name: g.name.clone(),
+        source_kind,
         ast_ty: g.ast_ty.clone(),
         tokens,
         rules,

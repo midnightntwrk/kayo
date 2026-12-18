@@ -1,9 +1,14 @@
-// 10: Reusable `tokens` (`#[skip]`, smart defaults) + flat `syntax => AST;` grammar
-// with constructor-keyed `precedence { ... }` (tightest -> loosest) and `#[highlight(scope)]`.
+// 10: Reusable `tokens` (`#[skip]`, `..CommonLex` composition, smart defaults) + bidirectional
+// `grammar Name : Source <-> Ast` with constructor-keyed `precedence { ... }` and `#[highlight(scope)]`.
 tokens CommonLex {
     #[skip]  Ws    = "[ \t\r\n]+",
              Num   : Int = "[0-9]+",
              Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+tokens HexLex {
+    ..CommonLex,
+    #[highlight(hex)] Hex : Int = "0x[0-9a-fA-F]+",
 }
 
 enum Arith {
@@ -15,19 +20,17 @@ enum Arith {
     Mul(Arith, Arith),
 }
 
-// Grammar 1: reuses `..CommonLex`; `a "*" b` is intentionally declared above `a "+" b`
+// Grammar 1: uses `CommonLex`; `a "*" b` is intentionally declared above `a "+" b`
 // to prove `precedence { ... }` (tightest -> loosest) controls binding order and disambiguates
 // unary `Arith::Neg` vs binary `Arith::Sub` without any inline annotations.
-grammar MiniArith -> Arith {
-    ..CommonLex;
-
-    "(" a ")" => a;
-    Num(n)    => Arith::Lit(n);
-    Ident(x)  => Arith::Var(x);
-    "-" a     => Arith::Neg(a);
-    a "*" b   => Arith::Mul(a, b);
-    a "+" b   => Arith::Add(a, b);
-    a "-" b   => Arith::Sub(a, b);
+grammar MiniArith : CommonLex <-> Arith {
+    "(" a ")" <-> a;
+    Num(n)    <-> Arith::Lit(n);
+    Ident(x)  <-> Arith::Var(x);
+    "-" a     <-> Arith::Neg(a);
+    a "*" b   <-> Arith::Mul(a, b);
+    a "+" b   <-> Arith::Add(a, b);
+    a "-" b   <-> Arith::Sub(a, b);
 
     precedence {
         Arith::Neg;
@@ -36,16 +39,13 @@ grammar MiniArith -> Arith {
     }
 }
 
-// Grammar 2: reuses `..CommonLex` AND extends with a custom `#[highlight(hex)]` token
-grammar HexArith -> Arith {
-    ..CommonLex;
-    #[highlight(hex)] token Hex : Int = "0x[0-9a-fA-F]+";
-
-    "(" a ")" => a;
-    Hex(n)    => Arith::Lit(n);
-    Num(n)    => Arith::Lit(n);
-    Ident(x)  => Arith::Var(x);
-    a "+" b   => Arith::Add(a, b);
+// Grammar 2: composes `HexLex` (`..CommonLex` + custom `#[highlight(hex)]` token)
+grammar HexArith : HexLex <-> Arith {
+    "(" a ")" <-> a;
+    Hex(n)    <-> Arith::Lit(n);
+    Num(n)    <-> Arith::Lit(n);
+    Ident(x)  <-> Arith::Var(x);
+    a "+" b   <-> Arith::Add(a, b);
 
     precedence {
         left Arith::Add;

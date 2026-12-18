@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Expression, function/law call, and temporal match evaluation for `core_eval`.
 
-use super::grammar::{grammar_highlight, grammar_parse, parse_tokens, parse_tokens_lr};
+use super::grammar::{grammar_highlight, grammar_parse, grammar_parse_str};
 use super::machine::{
     eval_init_tapes, init_machine_state, invoke_input_rule, run_machine_loop, try_auto_rules,
     try_handle_arms,
@@ -643,16 +643,7 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
         && let Some(&g) = w.grammars.get(gname)
     {
         return match vals.as_slice() {
-            [Val::Str(src)] => {
-                let lexed: Vec<String> = lex_grammar_source(g, src);
-                let refs: Vec<&str> = lexed.iter().map(String::as_str).collect();
-                let parsed = if g.is_multi_nonterm() {
-                    parse_tokens_lr(g, &refs, w)
-                } else {
-                    parse_tokens(g, &refs, w)
-                };
-                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
-            }
+            [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
             _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
         };
     }

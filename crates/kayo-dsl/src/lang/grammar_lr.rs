@@ -198,6 +198,8 @@ pub struct LrTable {
     pub gotos: Vec<BTreeMap<usize, usize>>,
     /// Unresolved shift/reduce and reduce/reduce conflicts.
     pub conflicts: Vec<String>,
+    /// Per-state lexical determinism clashes (Van Wyk GPCE '07).
+    pub lexical_clashes: Vec<String>,
     /// Whether the grammar satisfies `LL(1)`.
     pub is_ll1: bool,
 }
@@ -1053,14 +1055,57 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         }
     }
 
+    let lexical_clashes = check_state_lexical_determinism(grammar, &cfg, &actions);
+
     LrTable {
         cfg,
         state_count: states.len(),
         actions,
         gotos,
         conflicts,
+        lexical_clashes,
         is_ll1,
     }
+}
+
+/// Van Wyk & Schwerdfeger (GPCE '07) static per-state lexical determinism check:
+/// verifies that no LR state activates two distinct token classes with identical patterns.
+fn check_state_lexical_determinism(
+    grammar: &CoreGrammar,
+    cfg: &CfgGrammar,
+    actions: &[BTreeMap<usize, LrAction>],
+) -> Vec<String> {
+    let spec_by_name: BTreeMap<&str, &CoreTokenSpec> = grammar
+        .tokens
+        .iter()
+        .filter(|t| !t.is_skip)
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    let mut clashes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (sid, row) in actions.iter().enumerate() {
+        let mut active_pats: BTreeMap<&str, &str> = BTreeMap::new();
+        for &tid in row.keys() {
+            if let CfgTerm::Tok(tname) = &cfg.terms[tid]
+                && let Some(spec) = spec_by_name.get(tname.as_str())
+                && let Some(&prev) = active_pats.get(spec.pattern.as_str())
+                && prev != tname.as_str()
+            {
+                let msg = format!(
+                    "lexical clash in LR state {sid}: tokens `{prev}` and `{tname}` share identical pattern `{}`",
+                    spec.pattern
+                );
+                if seen.insert((prev.to_owned(), tname.clone())) {
+                    clashes.push(msg);
+                }
+            } else if let CfgTerm::Tok(tname) = &cfg.terms[tid]
+                && let Some(spec) = spec_by_name.get(tname.as_str())
+            {
+                active_pats.insert(spec.pattern.as_str(), tname.as_str());
+            }
+        }
+    }
+    clashes
 }
 
 fn compute_state_shift_precedence(
@@ -1362,6 +1407,208 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
     }
 
     out
+}
+
+/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
+#[must_use]
+pub fn skip_grammar_trivia(src: &str, mut pos: usize) -> usize {
+    let bytes = src.as_bytes();
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        if b == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'/' {
+            pos += 2;
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if b == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'*' {
+            pos += 2;
+            while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
+                pos += 1;
+            }
+            pos = (pos + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    pos
+}
+
+/// Match the longest prefix of `rest` accepted by `spec.pattern`, returning its byte length.
+#[must_use]
+pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let pat = spec.pattern.as_str();
+    if pat.starts_with("//") {
+        if rest.starts_with("//") {
+            let len = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
+            return Some(len);
+        }
+        return None;
+    }
+    if pat.starts_with("/*") || pat.starts_with("/\\*") {
+        if rest.starts_with("/*") {
+            let mut i = 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            return if i + 1 < bytes.len() { Some(i + 2) } else { None };
+        }
+        return None;
+    }
+    if pat.starts_with('"') {
+        if bytes[0] != b'"' {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                return Some(i + 1);
+            }
+            i += 1;
+        }
+        return None;
+    }
+    if pat.starts_with("0x") {
+        if bytes.len() > 2 && bytes[0] == b'0' && (bytes[1] == b'x' || bytes[1] == b'X') {
+            let mut i = 2;
+            while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            return (i > 2).then_some(i);
+        }
+        return None;
+    }
+    if pat.starts_with("[0-9]") {
+        if !bytes[0].is_ascii_digit() {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            i += 1;
+        }
+        return Some(i);
+    }
+    if pat.contains("[A-Z]") && !pat.contains("a-zA-Z") {
+        if !bytes[0].is_ascii_uppercase() {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        return Some(i);
+    }
+    if pat.contains("a-zA-Z") {
+        if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+            return None;
+        }
+        let mut i = 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        return Some(i);
+    }
+    rest.starts_with(pat).then_some(pat.len())
+}
+
+/// Van Wyk & Schwerdfeger (GPCE '07) Context-Aware `LR(1)` scanner:
+/// scans the next token from `src[pos..]` considering ONLY terminals valid in `table.actions[state]`.
+///
+/// Returns `(term_id, token_text, tok_start_byte, tok_end_byte)` so both AST parsing and lossless
+/// `Cst<T>` / `Span` provenance share one single scanner.
+#[must_use]
+pub fn scan_next_token_context_aware(
+    grammar: &CoreGrammar,
+    table: &LrTable,
+    state: usize,
+    src: &str,
+    pos: usize,
+) -> Option<(usize, String, usize, usize)> {
+    let tok_start = skip_grammar_trivia(src, pos);
+    if tok_start >= src.len() {
+        return Some((0usize, String::new(), tok_start, tok_start));
+    }
+    let rest = &src[tok_start..];
+    let state_acts = &table.actions[state];
+
+    // 1. Longest valid active literal in `state_acts` (word-boundary enforced for keyword literals)
+    let mut best_lit: Option<(usize, usize)> = None;
+    for &tid in state_acts.keys() {
+        if let CfgTerm::Lit(lit) = &table.cfg.terms[tid]
+            && !lit.is_empty()
+            && rest.starts_with(lit.as_str())
+        {
+            let ends_word = lit
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+            if ends_word
+                && rest
+                    .as_bytes()
+                    .get(lit.len())
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                continue;
+            }
+            if best_lit.is_none_or(|(_, bl)| lit.len() > bl) {
+                best_lit = Some((tid, lit.len()));
+            }
+        }
+    }
+
+    // 2. Longest valid active lexical token class in `state_acts` (in declaration order)
+    let mut best_tok: Option<(usize, usize)> = None;
+    for spec in &grammar.tokens {
+        if spec.is_skip {
+            continue;
+        }
+        let Some(&tid) = table.cfg.tok_to_term.get(&spec.name) else {
+            continue;
+        };
+        if !state_acts.contains_key(&tid) {
+            continue;
+        }
+        if let Some(len) = match_token_prefix(spec, rest)
+            && best_tok.is_none_or(|(_, bl)| len > bl)
+        {
+            best_tok = Some((tid, len));
+        }
+    }
+
+    // 3. Maximal munch within `valid_terms(state)` with Van Wyk keyword priority on ties
+    let (chosen_tid, chosen_len) = match (best_lit, best_tok) {
+        (Some((lt, ll)), Some((tt, tl))) => {
+            if ll >= tl {
+                (lt, ll)
+            } else {
+                (tt, tl)
+            }
+        }
+        (Some(l), None) => l,
+        (None, Some(t)) => t,
+        (None, None) => return None,
+    };
+
+    let tok_end = tok_start + chosen_len;
+    Some((
+        chosen_tid,
+        src[tok_start..tok_end].to_owned(),
+        tok_start,
+        tok_end,
+    ))
 }
 
 /// Match a single lexed token string against a [`CoreTokenSpec`] pattern (pure Rust, `wasm32`-safe).

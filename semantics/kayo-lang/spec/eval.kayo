@@ -222,11 +222,11 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                 KTopItem::TapesGroup(n, ts) =>
                     new EvalWorld { ..w, tapes_groups: Map::insert(w.tapes_groups, n, tape_decl_list_vec(ts)) },
                 KTopItem::TokensGroup(n, ts) => {
-                    let specs = token_decl_list_vec(ts) |> List::map(|td| token_decl_to_obj(td));
+                    let specs = expand_token_decls(token_decl_list_vec(ts), w.tokens_groups);
                     new EvalWorld { ..w, tokens_groups: Map::insert(w.tokens_groups, n, specs) }
                 },
-                KTopItem::Grammar(n, _, ds) => {
-                    let og = seal_obj_grammar(ds, w.tokens_groups);
+                KTopItem::Grammar(n, g_src, _, ds) => {
+                    let og = seal_obj_grammar(g_src, ds, w.tokens_groups);
                     new EvalWorld { ..w, grammars: Map::insert(w.grammars, n, og) }
                 },
                 KTopItem::Mapping(n, a, _, arms) => {
@@ -1903,7 +1903,11 @@ fn eval_pool_map_step_pure(
     match entries {
         [] => EvalFlow::Ok(KVal::Tuple(KVal::Pool(pm, next_id, new_items), KVal::List(outputs))),
         [(id, p_val), rest @ ..] => match eval_apply_closure(cl, [KVal::Int(KWidth::U64, id), p_val], w) {
-            EvalFlow::Ok(KVal::Tuple(updated_p, out_v)) => {
+            EvalFlow::Ok(res_v) => {
+                let (updated_p, out_v) = match res_v {
+                    KVal::Tuple(up, ov) => (up, ov),
+                    up => (up, KVal::Unit),
+                };
                 let items2 = if compose_is_terminal_val(updated_p, w) {
                     new_items
                 } else {
@@ -1912,7 +1916,6 @@ fn eval_pool_map_step_pure(
                 let outs2 = List::push(outputs, KVal::Tuple(KVal::Int(KWidth::U64, id), out_v));
                 eval_pool_map_step_pure(pm, next_id, rest, cl, w, items2, outs2)
             },
-            EvalFlow::Ok(_) => EvalFlow::Refused("type-mismatch-binop"),
             other => other,
         },
     }
@@ -1928,12 +1931,15 @@ fn eval_map_map_step_pure(
     match entries {
         [] => EvalFlow::Ok(KVal::Tuple(KVal::Map(new_map), KVal::List(outputs))),
         [(k, m_val), rest @ ..] => match eval_apply_closure(cl, [k, m_val], w) {
-            EvalFlow::Ok(KVal::Tuple(updated_m, out_v)) => {
+            EvalFlow::Ok(res_v) => {
+                let (updated_m, out_v) = match res_v {
+                    KVal::Tuple(um, ov) => (um, ov),
+                    um => (um, KVal::Unit),
+                };
                 let nm2 = Map::insert(new_map, k, updated_m);
                 let outs2 = List::push(outputs, KVal::Tuple(k, out_v));
                 eval_map_map_step_pure(rest, cl, w, nm2, outs2)
             },
-            EvalFlow::Ok(_) => EvalFlow::Refused("type-mismatch-binop"),
             other => other,
         },
     }

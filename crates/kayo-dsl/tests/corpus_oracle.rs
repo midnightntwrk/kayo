@@ -445,11 +445,10 @@ fn world2_isolation_digest_and_extra_static_checks() {
     let pratt = r#"
         tokens Lex { Num : Int = "[0-9]+", }
         enum E { Lit(Int), Add(E, E), Sub(E, E) }
-        grammar G -> E {
-            ..Lex;
-            Num(n) => E::Lit(n);
-            a "+" b => E::Add(a, b);
-            a "-" b => E::Sub(a, b);
+        grammar G : Lex <-> E {
+            Num(n) <-> E::Lit(n);
+            a "+" b <-> E::Add(a, b);
+            a "-" b <-> E::Sub(a, b);
             precedence { left E::Add, E::Sub; }
         }
         test t { G_parse(["10", "+", "3", "-", "2"]) }

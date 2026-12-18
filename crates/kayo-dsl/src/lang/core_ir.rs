@@ -146,11 +146,26 @@ pub struct CoreNonTerm {
     pub rules: Vec<CoreGrammarRule>,
 }
 
-/// Sealed concrete syntax grammar (`tokens` spreads + `precedence { ... }` validated & resolved).
+/// Source domain declared in `grammar Name : Source <-> Ast`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum GrammarSourceKind {
+    /// Raw string source with inline `token` rules or string literals (`grammar G : Str <-> Ast`).
+    Str,
+    /// Declared `tokens` lexical group (`grammar G : MyLex <-> Ast`).
+    TokensGroup(String),
+    /// World-1 scanner `machine` (`grammar G : MyScanner <-> Ast`, Tier B).
+    ScannerMachine(String),
+    /// Byte stream (`grammar G : Bytes <-> Ast`, Tier C binary wire framing).
+    Bytes,
+}
+
+/// Sealed concrete syntax grammar (`grammar Name : Source <-> Ast` with `precedence { ... }` validated & resolved).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreGrammar {
-    /// Grammar name (synthesizes `*_parse`, `*_parse_str`, `*_lex`, and `*_highlight`).
+    /// Grammar name (synthesizes `*_parse`, `*_parse_str`, `*_lex`, `*_highlight`, `*_unparse`).
     pub name: String,
+    /// Resolved source domain (`Str`, `TokensGroup`, `ScannerMachine`, or `Bytes`).
+    pub source_kind: GrammarSourceKind,
     /// Target start AST enum type.
     pub ast_ty: String,
     /// Combined lexical tokens.

@@ -8,10 +8,9 @@ enum E {
     Add(E, E),
 }
 
-grammar BadPrecGrammar -> E {
-    ..CommonLex;
-    Num(n)  => E::Lit(n);
-    a "+" b => E::Add(a, b);
+grammar BadPrecGrammar : CommonLex <-> E {
+    Num(n)  <-> E::Lit(n);
+    a "+" b <-> E::Add(a, b);
 
     precedence {
         left E::Typo;

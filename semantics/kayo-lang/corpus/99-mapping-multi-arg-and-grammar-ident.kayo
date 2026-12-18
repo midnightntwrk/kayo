@@ -22,12 +22,12 @@ enum IdentExpr {
     Add(IdentExpr, IdentExpr),
 }
 
-grammar IdentLang -> IdentExpr {
+grammar IdentLang : Str <-> IdentExpr {
     #[highlight(ident)]
     token Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*";
 
-    Ident(x) => IdentExpr::Var(x);
-    a "+" b => IdentExpr::Add(a, b);
+    Ident(x) <-> IdentExpr::Var(x);
+    a "+" b <-> IdentExpr::Add(a, b);
 
     precedence {
         left IdentExpr::Add;

@@ -3,12 +3,12 @@ enum Expr {
     Num(Int),
 }
 
-grammar MixedStyle -> Expr {
+grammar MixedStyle : Str <-> Expr {
     token Num : Int = "[0-9]+";
-    Num(n) => Expr::Num(n);
+    Num(n) <-> Expr::Num(n);
 
     Sub -> Expr {
-        Num(n) => Expr::Num(n);
+        Num(n) <-> Expr::Num(n);
     }
 }
 

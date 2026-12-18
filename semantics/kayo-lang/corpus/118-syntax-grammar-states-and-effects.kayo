@@ -151,49 +151,47 @@ enum EbnfExpr {
     Eq(EbnfExpr, EbnfExpr),
 }
 
-grammar MiniEbnf -> EbnfProg {
-    ..EbnfLex;
-
-    EbnfProg -> EbnfProg {
-        em: EbnfEmpty o: EbnfOpt m0: EbnfM0 m1: EbnfM1 c0: EbnfC0 c1: EbnfC1 sy: EbnfSym e: EbnfExpr => EbnfProg::Prog(em, o, m0, m1, c0, c1, sy, e);
+grammar MiniEbnf : EbnfLex <-> EbnfProg {
+    EbnfProg {
+        em:EbnfEmpty o:EbnfOpt m0:EbnfM0 m1:EbnfM1 c0:EbnfC0 c1:EbnfC1 sy:EbnfSym e:EbnfExpr <-> EbnfProg::Prog(em, o, m0, m1, c0, c1, sy, e);
     }
 
-    EbnfEmpty -> EbnfEmpty {
-        => EbnfEmpty::Empty;
+    EbnfEmpty {
+        <-> EbnfEmpty::Empty;
     }
 
     EbnfAtom -> EbnfAtom {
-        Ident(s) => EbnfAtom::Id(s);
+        Ident(s) <-> EbnfAtom::Id(s);
     }
 
-    EbnfOpt -> EbnfOpt {
-        a: EbnfAtom? ";" => EbnfOpt::Opt(a);
+    EbnfOpt {
+        a:EbnfAtom? ";" <-> EbnfOpt::Opt(a);
     }
 
-    EbnfM0 -> EbnfM0 {
-        xs: EbnfAtom* ";" => EbnfM0::M0(xs);
+    EbnfM0 {
+        xs:EbnfAtom* ";" <-> EbnfM0::M0(xs);
     }
 
-    EbnfM1 -> EbnfM1 {
-        xs: EbnfAtom+ ";" => EbnfM1::M1(xs);
+    EbnfM1 {
+        xs:EbnfAtom+ ";" <-> EbnfM1::M1(xs);
     }
 
-    EbnfC0 -> EbnfC0 {
-        xs: EbnfAtom,* ";" => EbnfC0::C0(xs);
+    EbnfC0 {
+        xs:{EbnfAtom ","}* ";" <-> EbnfC0::C0(xs);
     }
 
-    EbnfC1 -> EbnfC1 {
-        xs: EbnfAtom,+ ";" => EbnfC1::C1(xs);
+    EbnfC1 {
+        xs:{EbnfAtom ","}+ ";" <-> EbnfC1::C1(xs);
     }
 
-    EbnfSym -> EbnfSym {
-        "m0" a: EbnfAtom* "m1" b: EbnfAtom+ "c1" c: EbnfAtom,+ ";" => EbnfSym::Seq(a, b, c);
+    EbnfSym {
+        "m0" a:EbnfAtom* "m1" b:EbnfAtom+ "c1" c:{EbnfAtom ","}+ ";" <-> EbnfSym::Seq(a, b, c);
     }
 
-    EbnfExpr -> EbnfExpr {
-        Num(n) => EbnfExpr::Num(n);
-        a "^" b => EbnfExpr::Pow(a, b);
-        a "==" b => EbnfExpr::Eq(a, b);
+    EbnfExpr {
+        Num(n) <-> EbnfExpr::Num(n);
+        a "^" b <-> EbnfExpr::Pow(a, b);
+        a "==" b <-> EbnfExpr::Eq(a, b);
 
         precedence {
             right EbnfExpr::Pow;

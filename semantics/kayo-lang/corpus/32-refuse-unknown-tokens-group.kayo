@@ -1,9 +1,8 @@
-// 32 (Refusal): Spreading an undeclared `tokens` group (`..MissingLex;`) inside `grammar` must be refused.
+// 32 (Refusal): Referencing an undeclared `tokens` group (`MissingLex`) in `grammar` must be refused.
 enum E { Lit(Int) }
 
-grammar BadGrammar -> E {
-    ..MissingLex;
-    Num(n) => E::Lit(n);
+grammar BadGrammar : MissingLex <-> E {
+    Num(n) <-> E::Lit(n);
 }
 
 test refuse_unknown_tokens_group {
