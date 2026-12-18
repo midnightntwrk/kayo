@@ -511,4 +511,31 @@ theorem kore_raw_final (sound : ModelRuleSound k) (f : ForwardSim step encode k)
   exact ⟨q, last, fun _ => ⟨fun ⟨h, t⟩ => sound.deterministic.terminal_unique h path t done,
     by rintro rfl; exact ⟨path, done⟩⟩⟩
 
+def KoreRuleSet.projectSteps (k : KoreRuleSet) (edge : Pat → Pat → Prop) : KoreRuleSet :=
+  ⟨k.machine, .rule 0 fun p z => ∃ q, z = .ok q ∧ edge p q⟩
+
+theorem KoreRuleSet.projectSteps_iff (k : KoreRuleSet) (edge : Pat → Pat → Prop) (p q : Pat) :
+    KoreStep (k.projectSteps edge) p q ↔ k.Config p ∧ k.Config q ∧ edge p q := by
+  simp [KoreStep, projectSteps, Picker.select, Config]
+
+structure VerifiedSimulation (step : S → S → Prop) (encode : S → Pat) (k : KoreRuleSet) : Prop where
+  forward : ForwardSim step encode k
+  backward : BackwardSim step encode k
+
+namespace VerifiedSimulation
+
+theorem steps (sim : VerifiedSimulation step encode k) :
+    KoreSteps k n (encode s) p ↔ ∃ u, p = encode u ∧ StepsN step n s u :=
+  ⟨backward_sim_steps sim.backward, by rintro ⟨_, rfl, h⟩; exact forward_sim_steps sim.forward h⟩
+
+theorem star (sim : VerifiedSimulation step encode k) :
+    KoreStar k (encode s) p ↔ ∃ u, p = encode u ∧ Star step s u :=
+  ⟨backward_sim_star sim.backward, by rintro ⟨_, rfl, h⟩; exact forward_sim_star sim.forward h⟩
+
+theorem invariant (sim : VerifiedSimulation step encode k) {P : S → Prop}
+    (pres : KayoSpec.Preserved step P) (init : P s) (run : KoreStar k (encode s) p) :
+    ∃ u, p = encode u ∧ P u :=
+  kore_invariant_transfer sim.backward pres init run
+
+end VerifiedSimulation
 end KayoBridge
