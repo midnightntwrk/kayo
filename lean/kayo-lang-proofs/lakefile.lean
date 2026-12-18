@@ -15,4 +15,4 @@ lean_lib MiniKSpec
 
 @[default_target]
 lean_lib KayoLangProofs where
-  globs := #[.submodules `KayoLangProofs]
+  globs := #[.andSubmodules `KayoLangProofs]
