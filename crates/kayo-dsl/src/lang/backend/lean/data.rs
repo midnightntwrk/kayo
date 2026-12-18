@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 
 type Fields<'a> = Vec<(Option<&'a str>, &'a TypeExpr)>;
 
-fn constructors<'a>(item: &'a DataItem<'a>) -> Vec<(&'a str, Fields<'a>)> {
+pub(super) fn constructors<'a>(item: &'a DataItem<'a>) -> Vec<(&'a str, Fields<'a>)> {
     match item {
         DataItem::Struct(s) => vec![(
             "mk",
@@ -41,7 +41,7 @@ fn constructors<'a>(item: &'a DataItem<'a>) -> Vec<(&'a str, Fields<'a>)> {
     }
 }
 
-fn params<'a>(item: &'a DataItem<'_>) -> &'a [String] {
+pub(super) fn params<'a>(item: &'a DataItem<'_>) -> &'a [String] {
     match item {
         DataItem::Struct(s) => &s.type_params,
         DataItem::Enum(e) => &e.type_params,

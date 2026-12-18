@@ -650,6 +650,9 @@ pub struct ProofAuditSummary {
     pub lean_status: LegRunStatus,
     /// Unresolved SMT obligations.
     pub lean_pending_laws: Vec<String>,
+    /// Executable pre-proof diagnostics keyed by case and law.
+    #[serde(default)]
+    pub lean_checks: BTreeMap<String, super::backend::lean::obligations::Check>,
     /// Package measurements, independent of live checks.
     pub lean_proof_package: Option<LeanProofPackageAudit>,
     /// Whether live `z3` binary was available.

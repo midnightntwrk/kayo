@@ -93,6 +93,14 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
 pub enum LeanCommand {
     /// Generate a determinism, invariant, confluence or noninterference proof or counterexample.
     Meta(Box<MetaArgs>),
+    /// Emit typed statements and executable `KayoPlausible` checks for unresolved laws.
+    Obligations {
+        /// Source file or kayo.toml project.
+        file: PathBuf,
+        /// Directory to create or update.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Generate a Lake package, preserving unchanged files.
     Emit {
         /// Source file or kayo.toml project.
@@ -201,6 +209,13 @@ fn audit(dir: &Path, cmd: &LeanCommand, modules: &[String]) -> Result<bool, CliE
 pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
     let dir = match cmd {
         LeanCommand::Meta(args) => return meta(args),
+        LeanCommand::Obligations { file, out } => {
+            let core = kayo_dsl::lang::elaborate_project_or_path(file)?;
+            let report = kayo_dsl::lang::prove::prove_core_laws_with_z3(&core)?;
+            kayo_dsl::lang::backend::lean::obligations::write(&core, &report, out)?;
+            println!("Wrote {} pending law(s) in {}", report.unknown, out.display());
+            return Ok(true);
+        }
         LeanCommand::Emit { file, out } => {
             let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
             let core = compile_project_or_path(file)?.core;

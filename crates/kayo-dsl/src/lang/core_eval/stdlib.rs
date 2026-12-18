@@ -411,12 +411,6 @@ pub(super) fn eval_width_op(width: IntWidth, op: &str, a: i128, b: i128) -> Eval
     }
 }
 
-const fn unify_width(w1: IntWidth, w2: IntWidth) -> IntWidth {
-    match (w1, w2) {
-        (IntWidth::Int, w) | (w, _) => w,
-    }
-}
-
 const fn width_bounds(w: IntWidth) -> Option<(i128, i128)> {
     match w {
         IntWidth::U8 => Some((0, 255)),
@@ -528,16 +522,16 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
     }
     match (op, v1, v2) {
         (BinOp::Add, Val::Int(w1, a), Val::Int(w2, b)) => {
-            checked_host_int(unify_width(w1, w2), a.checked_add(b), b < 0)
+            checked_host_int(w1.binary(w2), a.checked_add(b), b < 0)
         }
         (BinOp::Sub, Val::Int(w1, a), Val::Int(w2, b)) => {
-            checked_host_int(unify_width(w1, w2), a.checked_sub(b), b > 0)
+            checked_host_int(w1.binary(w2), a.checked_sub(b), b > 0)
         }
         (BinOp::Mul, Val::Int(w1, a), Val::Int(w2, b)) => {
-            checked_host_int(unify_width(w1, w2), a.checked_mul(b), (a < 0) != (b < 0))
+            checked_host_int(w1.binary(w2), a.checked_mul(b), (a < 0) != (b < 0))
         }
         (BinOp::Div, Val::Int(w1, a), Val::Int(w2, b)) => {
-            let w = unify_width(w1, w2);
+            let w = w1.binary(w2);
             if b == 0 {
                 EvalFlow::Ok(Val::Int(w, 0))
             } else {
@@ -545,7 +539,7 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             }
         }
         (BinOp::Rem, Val::Int(w1, a), Val::Int(w2, b)) => {
-            let w = unify_width(w1, w2);
+            let w = w1.binary(w2);
             let res = if b == 0 {
                 mask_width(w, a)
             } else {
@@ -554,15 +548,15 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             EvalFlow::Ok(Val::Int(w, res))
         }
         (BinOp::BitAnd, Val::Int(w1, a), Val::Int(w2, b)) => {
-            let w = unify_width(w1, w2);
+            let w = w1.binary(w2);
             EvalFlow::Ok(Val::Int(w, mask_width(w, a & b)))
         }
         (BinOp::BitOr, Val::Int(w1, a), Val::Int(w2, b)) => {
-            let w = unify_width(w1, w2);
+            let w = w1.binary(w2);
             EvalFlow::Ok(Val::Int(w, mask_width(w, a | b)))
         }
         (BinOp::BitXor, Val::Int(w1, a), Val::Int(w2, b)) => {
-            let w = unify_width(w1, w2);
+            let w = w1.binary(w2);
             EvalFlow::Ok(Val::Int(w, mask_width(w, a ^ b)))
         }
         (BinOp::Shl, Val::Int(w1, a), Val::Int(_, b)) => {

@@ -116,7 +116,7 @@ fn corpus_68_compose_nested_and_linear_exchange_agrees_across_all_legs() {
 }
 
 #[test]
-fn corpus_69_compose_law_and_z3_agrees_and_proves() {
+fn corpus_69_z3_defers_hierarchical_transition_to_lean() {
     assert_all_legs_finish(
         "69-compose-law-and-z3.kayo",
         "tuple(int(2), int(12))",
@@ -140,7 +140,7 @@ fn corpus_69_compose_law_and_z3_agrees_and_proves() {
         .iter()
         .find(|l| l.name == "meter_ticks_monotone")
         .expect("missing meter_ticks_monotone law");
-    assert_eq!(mono.status, LawProofStatus::Proved, "meter_ticks_monotone not proved: {mono:?}");
+    assert_eq!(mono.status, LawProofStatus::Unknown, "submachine call: {mono:?}");
 }
 
 #[test]

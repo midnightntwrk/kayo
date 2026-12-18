@@ -6,6 +6,7 @@
 
 pub mod certify;
 pub mod meta;
+pub mod obligations;
 pub use certify::certify;
 pub use meta::{MetaConfig, MetaKind, emit_meta};
 mod data;
@@ -275,7 +276,7 @@ fn tarjan_scc<'a>(
     state.sccs
 }
 
-fn emit_data_decls_topo(out: &mut String, core: &CoreProgram) {
+fn data_items(core: &CoreProgram) -> BTreeMap<&str, DataItem<'_>> {
     let mut items: BTreeMap<&str, DataItem<'_>> = BTreeMap::new();
     for s in &core.structs {
         items.insert(s.name.as_str(), DataItem::Struct(s));
@@ -283,6 +284,11 @@ fn emit_data_decls_topo(out: &mut String, core: &CoreProgram) {
     for e in &core.enums {
         items.insert(e.name.as_str(), DataItem::Enum(e));
     }
+    items
+}
+
+fn emit_data_decls_topo(out: &mut String, core: &CoreProgram) {
+    let items = data_items(core);
     let adj = build_data_dep_graph(&items);
     for mut scc in tarjan_scc(items.keys().copied(), &adj) {
         scc.sort_unstable();

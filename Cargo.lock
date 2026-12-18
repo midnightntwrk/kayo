@@ -815,6 +815,7 @@ dependencies = [
  "kayo-symbolic",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "toml",
  "wasm-encoder",

@@ -1485,7 +1485,18 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
     } else {
         out.push_str("<ul>");
         for law in &proofs.lean_pending_laws {
-            let _ = write!(out, "<li><code>{}</code></li>", esc(law));
+            let status = proofs
+                .lean_checks
+                .get(law)
+                .map_or_else(|| "unavailable".to_owned(), ToString::to_string);
+            let stmt = law.rsplit("::").next().unwrap_or(law);
+            let _ = write!(
+                out,
+                "<li><code>{}</code> · <code>Obligations.{}_stmt</code> · KayoPlausible {}</li>",
+                esc(law),
+                esc(stmt),
+                esc(&status)
+            );
         }
         out.push_str("</ul>");
     }

@@ -14,7 +14,7 @@ use crate::lang::compose::{
 };
 use crate::lang::core_ir::{
     CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram,
-    CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth, OverlapSummary,
+    CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth,
 };
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -279,8 +279,8 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             .collect()
     };
 
-    let overlaps = analyze_machine_overlaps(&machines);
     let mut core = CoreProgram {
+        smt: super::smt_ir::Plan::default(),
         semantic_digest: String::new(),
         structs,
         enums,
@@ -294,7 +294,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
         queries,
         tests,
         tape_groups,
-        overlaps,
+        overlaps: super::core_ir::OverlapSummary::default(),
         modules,
         decl_modules,
         pub_decls: program.pub_decls.clone(),
@@ -304,6 +304,8 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     desugar_tuple_field_indices_in_core(&mut core)?;
     core.semantic_digest = core.compute_world1_digest();
     crate::lang::analyze::analyze_core_program(&mut core);
+    // Lower while TypeTable still refers to the original resolved nodes.
+    (core.smt, core.overlaps) = super::smt_ir::Plan::lower(&typed, &core);
     Ok(core)
 }
 
@@ -478,6 +480,7 @@ fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> R
     let mut has_ready = false;
     let mut has_term_eof = false;
     let mut has_take = false;
+    let mut token_tape = false;
     for item in &m.items {
         match item {
             MachineItem::States(vs, _) => {
@@ -495,18 +498,24 @@ fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> R
                     }
                 }
             }
+            MachineItem::Tapes(ts, _) => {
+                token_tape |= ts.iter().any(|t| matches!(t,
+                    TapeDecl::Field { name, ty: TypeExpr::List(elem), readonly: false, .. }
+                    if name == "tokens" && matches!(elem.as_ref(), TypeExpr::Named(..))
+                ));
+            }
             MachineItem::Rule(r) if r.name == "take" && r.ret_ty.is_some() => {
                 has_take = true;
             }
             _ => {}
         }
     }
-    if !(has_scanning && has_ready && has_term_eof && has_take) {
+    if !(has_scanning && has_term_eof && (if has_ready { has_take } else { token_tape })) {
         return Err(LangError::refusal(
             "invalid-scanner-machine",
             span,
             format!(
-                "Tier B scanner machine `{}` for grammar `{grammar_name}` must declare `states {{ Scanning, Ready(Tok), terminal Eof }}` and a `take() -> Tok` rule",
+                "Tier B scanner machine `{}` for grammar `{grammar_name}` requires Scanning, terminal Eof and either tokens: List<Tok> or Ready(Tok) with take() -> Tok",
                 m.name
             ),
         ));
@@ -1587,31 +1596,6 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
     }
 }
 
-fn analyze_machine_overlaps(machines: &[CoreMachine]) -> OverlapSummary {
-    let mut summary = OverlapSummary::default();
-    for m in machines {
-        let auto_rules: Vec<&RuleDecl> = m
-            .rules
-            .iter()
-            .filter(|r| !r.has_input_parens && r.input.is_none())
-            .collect();
-        for i in 0..auto_rules.len() {
-            for j in (i + 1)..auto_rules.len() {
-                let a = auto_rules[i];
-                let b = auto_rules[j];
-                if rules_provably_disjoint(a, b) {
-                    summary.proven_disjoint += 1;
-                } else {
-                    summary
-                        .unresolved
-                        .push(format!("{}: {} <-> {}", m.name, a.name, b.name));
-                }
-            }
-        }
-    }
-    summary
-}
-
 pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
     // 1. Different typestate `From` states => disjoint
     if let (Some(sa), Some(sb)) = (&a.state_trans, &b.state_trans)
@@ -1625,16 +1609,6 @@ pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
             && pats_disjoint(&da.pat, &db.pat)
         {
             return true;
-        }
-    }
-    // 3. Explicit negated `requires` on boolean/comparison guard (simple structural check)
-    for wa in &a.where_clauses {
-        for wb in &b.where_clauses {
-            if let (WhereClause::Requires(ea, _), WhereClause::Requires(eb, _)) = (wa, wb)
-                && exprs_complementary(ea, eb)
-            {
-                return true;
-            }
         }
     }
     false
@@ -1691,131 +1665,6 @@ fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
                 ..
             },
         ) => pats_disjoint(h1, h2) || pats_disjoint(t1, t2),
-        _ => false,
-    }
-}
-
-fn exprs_complementary(a: &Expr, b: &Expr) -> bool {
-    matches!(
-        (a, b),
-        (
-            Expr::Binary {
-                op: BinOp::Ge,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Lt,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) | (
-            Expr::Binary {
-                op: BinOp::Lt,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Ge,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) | (
-            Expr::Binary {
-                op: BinOp::Gt,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Le,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) | (
-            Expr::Binary {
-                op: BinOp::Le,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Gt,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) | (
-            Expr::Binary {
-                op: BinOp::Eq,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Ne,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) | (
-            Expr::Binary {
-                op: BinOp::Ne,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: BinOp::Eq,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) if exprs_structurally_eq(l1, l2) && exprs_structurally_eq(r1, r2)
-    )
-}
-
-fn exprs_structurally_eq(a: &Expr, b: &Expr) -> bool {
-    match (a, b) {
-        (Expr::Unit(_), Expr::Unit(_)) | (Expr::None(_), Expr::None(_)) => true,
-        (Expr::Int(x, _), Expr::Int(y, _)) => x == y,
-        (Expr::BigInt(x, _), Expr::BigInt(y, _)) => x == y,
-        (Expr::Bool(x, _), Expr::Bool(y, _)) => x == y,
-        (Expr::Str(x, _), Expr::Str(y, _)) | (Expr::Var(x, _), Expr::Var(y, _)) => x == y,
-        (
-            Expr::Field {
-                base: b1,
-                field: f1,
-                ..
-            },
-            Expr::Field {
-                base: b2,
-                field: f2,
-                ..
-            },
-        ) => f1 == f2 && exprs_structurally_eq(b1, b2),
-        (
-            Expr::Binary {
-                op: o1,
-                lhs: l1,
-                rhs: r1,
-                ..
-            },
-            Expr::Binary {
-                op: o2,
-                lhs: l2,
-                rhs: r2,
-                ..
-            },
-        ) => o1 == o2 && exprs_structurally_eq(l1, l2) && exprs_structurally_eq(r1, r2),
-        (Expr::Unary { op: o1, expr: e1, .. }, Expr::Unary { op: o2, expr: e2, .. }) => {
-            o1 == o2 && exprs_structurally_eq(e1, e2)
-        }
         _ => false,
     }
 }

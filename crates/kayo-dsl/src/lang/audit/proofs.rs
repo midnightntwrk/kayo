@@ -30,11 +30,19 @@ pub(super) fn collect_core_proofs(
         grammar_overrides,
         summary,
     );
-    if summary.z3_available
-        && (!core.laws.is_empty() || !core.machines.is_empty())
-        && let Ok(rep) = prove_core_laws_with_z3(core)
-    {
+    if summary.z3_available && (!core.laws.is_empty() || !core.machines.is_empty()) {
+        let Ok(rep) = prove_core_laws_with_z3(core) else {
+            // An absent report cannot certify scanner disjointness.
+            return;
+        };
         fold_prove_report(id, &rep, summary);
+        if rep.unknown > 0
+            && let Ok(checks) = crate::lang::backend::lean::obligations::run(core, &rep)
+        {
+            for (name, check) in checks {
+                summary.lean_checks.insert(format!("{id}::{name}"), check);
+            }
+        }
     }
 
     // Tier B joint proof: verify every scanner-backed grammar's World-1 scanner machine has

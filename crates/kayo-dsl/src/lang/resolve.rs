@@ -85,6 +85,7 @@ pub(crate) struct Declarations<'a> {
     pub(crate) events: BTreeMap<&'a str, &'a TypeExpr>,
     pub(crate) queries: BTreeMap<&'a str, &'a QueryDecl>,
     pub(crate) constants: BTreeMap<&'a str, &'a TypeExpr>,
+    pub(crate) constant_values: BTreeMap<&'a str, &'a Expr>,
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
     pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
@@ -153,8 +154,9 @@ impl<'a> Declarations<'a> {
                 TopItem::Query(q) => {
                     this.queries.insert(&q.name, q);
                 }
-                TopItem::Const { name, ty, .. } => {
+                TopItem::Const { name, ty, value, .. } => {
                     this.constants.insert(name, ty);
+                    this.constant_values.insert(name, value);
                 }
                 TopItem::TapesGroup { name, decls, .. } => {
                     this.groups.insert(name, decls);

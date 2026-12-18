@@ -16,7 +16,6 @@ pub(crate) use linearity::{
 pub use linearity::{compute_struct_linearities, type_linearity};
 pub use rewrite::rewrite_submachine_inits;
 pub use soac::desugar_expr;
-pub(crate) use synth::state_pat_to_pat;
 pub(crate) use typestate::elaborate_hierarchical_machine;
 
 use crate::lang::ast::{

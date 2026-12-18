@@ -180,7 +180,7 @@ pub(super) fn try_auto_rules(
         if !quick_ok {
             continue;
         }
-        match try_one_rule(m, r, tapes, cur_st, tapes.clone(), w) {
+        match try_one_rule(m, r, tapes, cur_st, Env::new(), w) {
             StepFlow::Stuck => {}
             other => return other,
         }
@@ -234,7 +234,7 @@ pub(super) fn invoke_input_rule(
     if params.len() != arg_vals.len() {
         return StepFlow::Refused("input-rule-arity-mismatch".to_owned());
     }
-    let mut init_env = tapes.clone();
+    let mut init_env = Env::new();
     for ((pname, pty), arg_v) in params.into_iter().zip(arg_vals) {
         init_env.insert(pname.clone(), coerce_type(pty, arg_v));
     }
@@ -335,16 +335,17 @@ pub(super) fn try_one_rule(
     world: &World<'_>,
 ) -> StepFlow {
     // 0. Match typestate `From`
-    let mut env = if let Some(st) = &rule.state_trans {
-        let Some(e1) = match_state_pat(&st.from, &machine.name, cur_st, &init_env) else {
+    let state = if let Some(st) = &rule.state_trans {
+        let Some(e1) = match_state_pat(&st.from, &machine.name, cur_st, &Env::new()) else {
             return StepFlow::Stuck;
         };
         e1
     } else {
-        init_env
+        Env::new()
     };
 
     // 1. Match all tape `before` patterns simultaneously
+    let mut env = Env::new();
     for diff in &rule.diffs {
         let Some(tv) = tapes.get(&diff.tape) else {
             return StepFlow::Stuck;
@@ -355,6 +356,11 @@ pub(super) fn try_one_rule(
         env = e2;
     }
 
+    let mut scope = tapes.clone();
+    scope.extend(env);
+    scope.extend(state);
+    scope.extend(init_env);
+    let mut env = scope;
     // 2. Evaluate all `where` clauses atomically
     let mut emitted = Val::None;
     for wc in &rule.where_clauses {

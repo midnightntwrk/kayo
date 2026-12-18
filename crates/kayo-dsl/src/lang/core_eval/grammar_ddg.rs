@@ -21,8 +21,7 @@ use crate::lang::grammar_lr::{
 // Tier B: World-1 Scanner Machine + Static LR(1) Driver (T09)
 // =============================================================================
 
-/// Execute a pure World-1 scanner `machine` (`states { Scanning, Ready(Tok), terminal Eof }`
-/// + `take() -> Tok`) on `src`, returning the produced `List<Tok>` token stream.
+/// Execute a World-1 scanner, collecting tokens from Ready/take or the final tokens tape.
 pub(super) fn run_world1_scanner(
     mname: &str,
     src: &str,
@@ -39,6 +38,12 @@ pub(super) fn run_world1_scanner(
             _ => None,
         };
         if state_variant == Some("Eof") {
+            if !m.states.iter().any(|s| s.name == "Ready") {
+                let Val::List(tokens) = cur_tapes.remove("tokens")? else {
+                    return None;
+                };
+                return Some(tokens);
+            }
             return Some(toks);
         }
         if state_variant == Some("Ready") {

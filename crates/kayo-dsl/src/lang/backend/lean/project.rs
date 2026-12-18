@@ -12,7 +12,7 @@ use std::{fmt::Write as _, fs, path::Path};
 /// Required Lean toolchain for generated packages.
 pub const TOOLCHAIN: &str = "leanprover/lean4:v4.37.0";
 
-fn backend_error(e: &impl ToString) -> LangError {
+pub(super) fn backend_error(e: &impl ToString) -> LangError {
     LangError::Backend {
         backend: "lean",
         detail: e.to_string(),
@@ -99,12 +99,21 @@ impl LeanBackend {
         core: &CoreProgram,
         prelude_path: &Path,
     ) -> Result<BackendOutput, LangError> {
+        Self::emit_with_instances(core, prelude_path, "")
+    }
+
+    pub(super) fn emit_with_instances(
+        core: &CoreProgram,
+        prelude_path: &Path,
+        instances: &str,
+    ) -> Result<BackendOutput, LangError> {
         let path = prelude_path.canonicalize().map_err(|e| backend_error(&e))?;
         let dep = lean_str_lit(
             path.to_str()
                 .ok_or_else(|| backend_error(&"non-UTF8 prelude path"))?,
         );
         let mut project = Project::new(core);
+        project.shared.push_str(instances);
         let types = TypeCtx::from_core(core);
         emit_world(&mut project, core, &types);
         emit_lean_test_main(
@@ -174,7 +183,10 @@ require «kayo-prelude» from {dep}
         out_dir: &Path,
         prelude_path: &Path,
     ) -> Result<usize, LangError> {
-        let output = Self::emit_modular(core, prelude_path)?;
+        Self::write_project(Self::emit_modular(core, prelude_path)?, out_dir)
+    }
+
+    pub(super) fn write_project(output: BackendOutput, out_dir: &Path) -> Result<usize, LangError> {
         fs::create_dir_all(out_dir.join("Spec")).map_err(|e| backend_error(&e))?;
         let mut changed = 0;
         for file in output.files {

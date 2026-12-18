@@ -34,6 +34,10 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
+    pub(crate) const fn binary(self, rhs: Self) -> Self {
+        if matches!(self, Self::Int) { rhs } else { self }
+    }
+
     /// Convert a [`TypeExpr`] into its [`IntWidth`].
     #[must_use]
     pub const fn from_type(ty: &TypeExpr) -> Self {
@@ -306,6 +310,8 @@ pub enum RecursionClass {
 /// Sealed, statically validated `kayo-lang` Core-IR program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreProgram {
+    #[serde(skip)]
+    pub(crate) smt: super::smt_ir::Plan,
     /// World-1 BLAKE3 hex semantic digest (excludes World-2 queries and tests!).
     pub semantic_digest: String,
     /// Struct declarations.

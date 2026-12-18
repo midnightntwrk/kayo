@@ -597,8 +597,8 @@ fn round4_smt_rebinding() {
         );
     }
     for (prefix, body, status) in [
-        ("", "let x: Int = 1; x == 1", LawProofStatus::Unknown),
-        ("", "let z = x; let z = 1; z == 1", LawProofStatus::Unknown),
+        ("", "let x: Int = 1; x == 1", LawProofStatus::Proved),
+        ("", "let z = x; let z = 1; z == 1", LawProofStatus::Proved),
         (
             "const c: Int = 2;",
             "let c = 1; c == 1",

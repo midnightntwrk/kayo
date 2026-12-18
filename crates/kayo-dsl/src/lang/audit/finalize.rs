@@ -384,6 +384,14 @@ pub(super) fn finalize_audit_report(
                 proofs.laws_unknown,
                 "proofs",
             ));
+            for (law, status) in &proofs.lean_checks {
+                if matches!(
+                    status,
+                    crate::lang::backend::lean::obligations::Check::Falsified { .. }
+                ) {
+                    soundness_failures.push(format!("KayoPlausible {status} for {law}"));
+                }
+            }
             if proofs.laws_refuted > 0 {
                 soundness_failures.push(format!(
                     "Z3 refuted {} law(s) with counterexamples",

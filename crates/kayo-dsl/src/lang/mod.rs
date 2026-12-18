@@ -18,6 +18,7 @@ pub mod hillclimb;
 pub mod parser;
 pub mod project;
 pub mod prove;
+mod smt_ir;
 pub mod resolve;
 pub mod span;
 pub mod token;

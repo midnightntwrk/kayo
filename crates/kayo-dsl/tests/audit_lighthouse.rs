@@ -485,21 +485,18 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         "expected >= 38 static refusal codes"
     );
 
-    // Single-spec audit checks: Z3 law refutation (16), Lean 4 roundtrips (08), & clean compose + Lean/Z3 bounds (69)
     let bad_law_spec = repo_root().join("semantics/kayo-lang/corpus/16-extern-hook-and-law.kayo");
     let bad_law_rep = run_audit(&bad_law_spec, &opts).expect("audit 16-extern-hook-and-law");
-    assert!(
-        bad_law_rep
-            .proofs
-            .laws
-            .iter()
-            .any(|e| e.status == "refuted"),
-        "expected Z3 to flag the genuine counterexample in 16-extern-hook-and-law"
-    );
-    assert!(
-        !bad_law_rep.soundness_ok,
-        "soundness_ok must be false when any positive law is refuted by Z3"
-    );
+    assert_eq!(bad_law_rep.proofs.laws_unknown, 1);
+    assert_eq!(bad_law_rep.proofs.lean_pending_laws.len(), 1);
+    if lean_toolchain_available() {
+        use kayo_dsl::lang::backend::lean::obligations::Check;
+        assert!(matches!(
+            bad_law_rep.proofs.lean_checks.values().next(),
+            Some(Check::Falsified { witness, .. }) if witness == "0"
+        ));
+        assert!(!bad_law_rep.soundness_ok);
+    }
 
     let codec_spec = repo_root().join("semantics/kayo-lang/corpus/08-mapping-exact-roundtrip.kayo");
     let codec_rep = run_audit(&codec_spec, &opts).expect("audit 08-bidirectional-mapping");
