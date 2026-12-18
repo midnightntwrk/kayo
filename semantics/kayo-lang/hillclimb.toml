@@ -38,416 +38,517 @@ compare = ["result"]
 [[program]]
 id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.kayo"
+expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
 
 [[program]]
 id = "02-checked-euclid-div-rem"
 file = "corpus/02-checked-euclid-div-rem.kayo"
+expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
 
 [[program]]
 id = "03-adt-and-struct-update"
 file = "corpus/03-adt-and-struct-update.kayo"
+expect = "ok:tuple(int(35), int(36))"
 
 [[program]]
 id = "04-patterns-nonlinear-or-at"
 file = "corpus/04-patterns-nonlinear-or-at.kayo"
+expect = "ok:tuple(tuple(bool(true), bool(false)), tuple(int(1), int(17)))"
 
 [[program]]
 id = "05-try-option-result-fn"
 file = "corpus/05-try-option-result-fn.kayo"
+expect = "ok:tuple(tuple(ok(int(5)), err(str(\"underflow\"))), tuple(some(int(10)), none))"
 
 [[program]]
 id = "06-decreases-recursion"
 file = "corpus/06-decreases-recursion.kayo"
+expect = "ok:tuple(int(1024), tuple(int(12), int(8)))"
 
 [[program]]
 id = "07-collections-map-set-list"
 file = "corpus/07-collections-map-set-list.kayo"
+expect = "ok:tuple(some(int(99)), tuple(bool(true), int(140)))"
 
 [[program]]
 id = "08-mapping-exact-roundtrip"
 file = "corpus/08-mapping-exact-roundtrip.kayo"
+expect = "ok:tuple(tuple(some(ctor(Op::Add)), none), tuple(int(2), some(ctor(Op::Add))))"
 
 [[program]]
 id = "09-mapping-bits-codec"
 file = "corpus/09-mapping-bits-codec.kayo"
+expect = "ok:tuple(tuple(some(ctor_struct(Instr::Ld{dst: int(1), src: int(3)})), none), tuple(int(75), some(ctor(Instr::Halt))))"
 
 [[program]]
 id = "10-grammar-parse-and-highlight"
 file = "corpus/10-grammar-parse-and-highlight.kayo"
+expect = "ok:tuple(tuple(some(ctor(Arith::Add(ctor(Arith::Lit(int(1))), ctor(Arith::Mul(ctor(Arith::Lit(int(2))), ctor(Arith::Var(str(\"x\")))))))), some(ctor(Arith::Mul(ctor(Arith::Neg(ctor(Arith::Lit(int(2))))), ctor(Arith::Lit(int(3))))))), tuple(tuple(some(ctor(Arith::Sub(ctor(Arith::Sub(ctor(Arith::Lit(int(10))), ctor(Arith::Lit(int(3))))), ctor(Arith::Lit(int(2)))))), some(ctor(Arith::Mul(ctor(Arith::Add(ctor(Arith::Lit(int(1))), ctor(Arith::Lit(int(2))))), ctor(Arith::Lit(int(3))))))), tuple(some(ctor(Arith::Add(ctor(Arith::Lit(int(26))), ctor(Arith::Lit(int(4)))))), list([tuple(str(\"0x1a\"), str(\"hex\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"4\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\"))]))))"
 
 # --- Part II: Tapes, Machines, Refinement, Hooks, Laws & Queries ---
 
 [[program]]
 id = "11-tapes-atomic-swap"
 file = "corpus/11-tapes-atomic-swap.kayo"
+expect = "ok:struct(Tapes{a: int(102), b: int(10), bonus: int(2), done: bool(true)})"
 
 [[program]]
 id = "12-tapes-spread-disjoint"
 file = "corpus/12-tapes-spread-disjoint.kayo"
+expect = "ok:struct(Tapes{acc: int(10), gas: int(0), pc: int(5), step_size: int(1)})"
 
 [[program]]
 id = "13-atomic-where-rollback"
 file = "corpus/13-atomic-where-rollback.kayo"
+expect = "ok:struct(Counts{committed: int(1), leaked: int(0)})"
 
 [[program]]
 id = "14-input-driven-rules"
 file = "corpus/14-input-driven-rules.kayo"
+expect = "ok:struct(Tapes{acc: int(22)})"
 
 [[program]]
 id = "15-refines-override-remove"
 file = "corpus/15-refines-override-remove.kayo"
+expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
 
 [[program]]
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
+expect = "ok:bool(true)"
 
 [[program]]
 id = "17-law-steps-invariant-term"
 file = "corpus/17-law-steps-invariant-term.kayo"
+expect = "ok:struct(Tapes{alice: int(0), bob: int(10), gas: int(4)})"
 
 [[program]]
 id = "18-law-runs-reachability"
 file = "corpus/18-law-runs-reachability.kayo"
+expect = "ok:bool(true)"
 
 [[program]]
 id = "19-query-fold-and-last"
 file = "corpus/19-query-fold-and-last.kayo"
+expect = "ok:tuple(int(14), int(86))"
 
 [[program]]
 id = "20-query-temporal-hit"
 file = "corpus/20-query-temporal-hit.kayo"
+expect = "ok:bool(true)"
 
 [[program]]
 id = "21-query-temporal-blocked"
 file = "corpus/21-query-temporal-blocked.kayo"
+expect = "ok:bool(false)"
 
 [[program]]
 id = "38-machine-states-typestate"
 file = "corpus/38-machine-states-typestate.kayo"
+expect = "ok:tuple(bool(true), tuple(tuple(int(41), int(99)), list([ctor(Op::IncA)])))"
 
 # --- Part III: Static & Runtime Refusals ---
 
 [[program]]
 id = "22-refuse-readonly-mutation"
 file = "corpus/22-refuse-readonly-mutation.kayo"
+expect = "refused:readonly-tape-mutation"
 
 [[program]]
 id = "23-refuse-result-try-in-rule"
 file = "corpus/23-refuse-result-try-in-rule.kayo"
+expect = "refused:result-try-in-rule"
 
 [[program]]
 id = "24-refuse-duplicate-tape"
 file = "corpus/24-refuse-duplicate-tape.kayo"
+expect = "refused:duplicate-tape"
 
 [[program]]
 id = "25-refuse-emit-without-event"
 file = "corpus/25-refuse-emit-without-event.kayo"
+expect = "refused:emit-without-event-tape"
 
 [[program]]
 id = "26-refuse-query-in-where"
 file = "corpus/26-refuse-query-in-where.kayo"
+expect = "refused:query-in-where"
 
 [[program]]
 id = "27-refuse-invalid-override"
 file = "corpus/27-refuse-invalid-override.kayo"
+expect = "refused:invalid-override"
 
 [[program]]
 id = "28-refuse-undeclared-hook"
 file = "corpus/28-refuse-undeclared-hook.kayo"
+expect = "refused:undeclared-hook"
 
 [[program]]
 id = "29-refuse-decreases-violation"
 file = "corpus/29-refuse-decreases-violation.kayo"
+expect = "refused:decreases-not-decreasing"
 
 [[program]]
 id = "30-refuse-law-violated"
 file = "corpus/30-refuse-law-violated.kayo"
+expect = "refused:assertion-failed"
 
 [[program]]
 id = "31-refuse-machine-run-in-world1"
 file = "corpus/31-refuse-machine-run-in-world1.kayo"
+expect = "refused:machine-run-in-world1"
 
 [[program]]
 id = "32-refuse-unknown-tokens-group"
 file = "corpus/32-refuse-unknown-tokens-group.kayo"
+expect = "refused:unknown-tokens-group"
 
 [[program]]
 id = "36-refuse-unknown-precedence-ctor"
 file = "corpus/36-refuse-unknown-precedence-ctor.kayo"
+expect = "refused:unknown-precedence-ctor"
 
 [[program]]
 id = "37-refuse-int-underflow"
 file = "corpus/37-refuse-int-underflow.kayo"
+expect = "refused:int-underflow"
 
 [[program]]
 id = "39-refuse-missing-state-transition"
 file = "corpus/39-refuse-missing-state-transition.kayo"
+expect = "refused:missing-state-transition"
 
 [[program]]
 id = "40-refuse-wrong-state-input"
 file = "corpus/40-refuse-wrong-state-input.kayo"
+expect = "refused:input-rule-not-enabled"
 
 # --- Part IV: End-to-End Mini Flagships ---
 
 [[program]]
 id = "33-flagship-mini-sm83"
 file = "corpus/33-flagship-mini-sm83.kayo"
+expect = "ok:tuple(bool(true), tuple(int(16), int(5)))"
 
 [[program]]
 id = "34-flagship-mini-evm"
 file = "corpus/34-flagship-mini-evm.kayo"
+expect = "ok:tuple(int(39), list([int(9001)]))"
 
 [[program]]
 id = "35-flagship-mini-battle"
 file = "corpus/35-flagship-mini-battle.kayo"
+expect = "ok:tuple(int(14), int(0))"
 
 # --- Part V: Production Types, Collections, Multi-Machine & Extended Refusals ---
 
 [[program]]
 id = "41-u256-arith-and-bytes"
 file = "corpus/41-u256-arith-and-bytes.kayo"
+expect = "ok:tuple(int(5), tuple(int(32), bytes([0, 0, 187])))"
 
 [[program]]
 id = "42-i64-and-width-casts"
 file = "corpus/42-i64-and-width-casts.kayo"
+expect = "ok:tuple(int(15), tuple(int(1307), int(1307)))"
 
 [[program]]
 id = "43-collections-extended-and-patterns"
 file = "corpus/43-collections-extended-and-patterns.kayo"
+expect = "ok:tuple(struct(Pair{x: int(60), y: int(42)}), tuple(list([int(7), int(61)]), int(77)))"
 
 [[program]]
 id = "44-multi-arg-extern-hook"
 file = "corpus/44-multi-arg-extern-hook.kayo"
+expect = "ok:int(10)"
 
 [[program]]
 id = "45-fn-requires-and-checked-widths"
 file = "corpus/45-fn-requires-and-checked-widths.kayo"
+expect = "ok:tuple(int(110), tuple(int(45), int(50)))"
 
 [[program]]
 id = "46-multi-machine-coroutine-composition"
 file = "corpus/46-multi-machine-coroutine-composition.kayo"
+expect = "ok:tuple(bool(true), tuple(bool(true), int(35)))"
 
 [[program]]
 id = "47-z3-disjoint-guards-and-law"
 file = "corpus/47-z3-disjoint-guards-and-law.kayo"
+expect = "ok:tuple(int(4), tuple(int(4), int(8)))"
 
 [[program]]
 id = "48-refuse-non-exhaustive-match"
 file = "corpus/48-refuse-non-exhaustive-match.kayo"
+expect = "refused:non-exhaustive-match"
 
 [[program]]
 id = "49-refuse-non-exhaustive-mapping"
 file = "corpus/49-refuse-non-exhaustive-mapping.kayo"
+expect = "refused:non-exhaustive-mapping"
 
 [[program]]
 id = "50-refuse-bits-width-mismatch"
 file = "corpus/50-refuse-bits-width-mismatch.kayo"
+expect = "refused:bits-width-mismatch"
 
 [[program]]
 id = "51-refuse-shadowed-rule"
 file = "corpus/51-refuse-shadowed-rule.kayo"
+expect = "refused:shadowed-rule"
 
 [[program]]
 id = "52-refuse-invalid-remove"
 file = "corpus/52-refuse-invalid-remove.kayo"
+expect = "refused:invalid-remove"
 
 [[program]]
 id = "53-refuse-unknown-refines-base"
 file = "corpus/53-refuse-unknown-refines-base.kayo"
+expect = "refused:unknown-refines-base"
 
 [[program]]
 id = "54-refuse-unknown-tapes-group"
 file = "corpus/54-refuse-unknown-tapes-group.kayo"
+expect = "refused:unknown-tapes-group"
 
 [[program]]
 id = "55-refuse-unknown-tape"
 file = "corpus/55-refuse-unknown-tape.kayo"
+expect = "refused:unknown-tape"
 
 [[program]]
 id = "56-refuse-unknown-machine-state"
 file = "corpus/56-refuse-unknown-machine-state.kayo"
+expect = "refused:unknown-machine-state"
 
 [[program]]
 id = "57-refuse-duplicate-states-block"
 file = "corpus/57-refuse-duplicate-states-block.kayo"
+expect = "refused:duplicate-states-block"
 
 [[program]]
 id = "58-refuse-state-transition-on-stateless"
 file = "corpus/58-refuse-state-transition-on-stateless.kayo"
+expect = "refused:state-transition-on-stateless-machine"
 
 [[program]]
 id = "59-refuse-unknown-law-machine"
 file = "corpus/59-refuse-unknown-law-machine.kayo"
+expect = "refused:unknown-law-machine"
 
 [[program]]
 id = "60-refuse-invalid-law-domain"
 file = "corpus/60-refuse-invalid-law-domain.kayo"
+expect = "refused:invalid-law-domain"
 
 [[program]]
 id = "61-refuse-u64-overflow"
 file = "corpus/61-refuse-u64-overflow.kayo"
+expect = "refused:int-overflow"
 
 [[program]]
 id = "62-refuse-i64-overflow"
 file = "corpus/62-refuse-i64-overflow.kayo"
+expect = "refused:int-overflow"
 
 [[program]]
 id = "63-refuse-fn-requires-failed"
 file = "corpus/63-refuse-fn-requires-failed.kayo"
+expect = "refused:fn-requires-failed"
 
 # --- Part IV: Stateful `compose`, Dynamic ECS (`Pool<M>` + `terminal`), Linearity (`linear`/`affine`), & Futhark SOACs (`|>`) ---
 
 [[program]]
 id = "64-pipe-and-soacs"
 file = "corpus/64-pipe-and-soacs.kayo"
+expect = "ok:tuple(list([int(4), int(8), int(12), int(24)]), list([tuple(int(2), int(9)), tuple(int(10), int(10))]))"
 
 [[program]]
 id = "65-compose-foldiboy-refines"
 file = "corpus/65-compose-foldiboy-refines.kayo"
+expect = "ok:tuple(tuple(bool(true), bool(true)), tuple(tuple(int(47), int(33)), tuple(int(32), int(32))))"
 
 [[program]]
 id = "66-compose-ecs-battle-pool"
 file = "corpus/66-compose-ecs-battle-pool.kayo"
+expect = "ok:tuple(int(5), tuple(int(3), tuple(int(1), tuple(int(50), int(0)))))"
 
 [[program]]
 id = "67-compose-sigma-protocol-run"
 file = "corpus/67-compose-sigma-protocol-run.kayo"
+expect = "ok:list([int(21), int(41), int(41)])"
 
 [[program]]
 id = "68-compose-nested-character-and-linear-exchange"
 file = "corpus/68-compose-nested-character-and-linear-exchange.kayo"
+expect = "ok:tuple(tuple(int(60), int(1)), tuple(int(3), tuple(int(1), int(0))))"
 
 [[program]]
 id = "69-compose-law-and-z3"
 file = "corpus/69-compose-law-and-z3.kayo"
+expect = "ok:tuple(int(2), int(12))"
 
 [[program]]
 id = "70-refuse-private-submachine-tape"
 file = "corpus/70-refuse-private-submachine-tape.kayo"
+expect = "refused:private-submachine-tape"
 
 [[program]]
 id = "71-refuse-wrong-submachine-state"
 file = "corpus/71-refuse-wrong-submachine-state.kayo"
+expect = "refused:wrong-submachine-state"
 
 [[program]]
 id = "72-refuse-transition-from-terminal"
 file = "corpus/72-refuse-transition-from-terminal.kayo"
+expect = "refused:transition-from-terminal-state"
 
 [[program]]
 id = "73-refuse-linear-unconsumed"
 file = "corpus/73-refuse-linear-unconsumed.kayo"
+expect = "refused:linear-unconsumed"
 
 [[program]]
 id = "74-refuse-linear-cannot-discard"
 file = "corpus/74-refuse-linear-cannot-discard.kayo"
+expect = "refused:linear-cannot-discard"
 
 [[program]]
 id = "75-refuse-linear-already-consumed"
 file = "corpus/75-refuse-linear-already-consumed.kayo"
+expect = "refused:linear-already-consumed"
 
 [[program]]
 id = "76-refuse-affine-unconsumed"
 file = "corpus/76-refuse-affine-unconsumed.kayo"
+expect = "refused:affine-unconsumed"
 
 [[program]]
 id = "77-compose-emits-and-nested-while"
 file = "corpus/77-compose-emits-and-nested-while.kayo"
+expect = "ok:tuple(int(14), tuple(int(2), int(6)))"
 
 [[program]]
 id = "78-transitive-linearity-and-move"
 file = "corpus/78-transitive-linearity-and-move.kayo"
+expect = "ok:tuple(tuple(int(14), int(50)), tuple(int(15), int(10)))"
 
 [[program]]
 id = "79-compose-map-step-and-guarded-typestate"
 file = "corpus/79-compose-map-step-and-guarded-typestate.kayo"
+expect = "ok:int(22)"
 
 [[program]]
 id = "80-refuse-linear-branch-asymmetric"
 file = "corpus/80-refuse-linear-branch-asymmetric.kayo"
+expect = "refused:linear-unconsumed"
 
 [[program]]
 id = "81-refuse-affine-branch-asymmetric"
 file = "corpus/81-refuse-affine-branch-asymmetric.kayo"
+expect = "refused:affine-unconsumed"
 
 [[program]]
 id = "82-refuse-linear-wildcard-drop"
 file = "corpus/82-refuse-linear-wildcard-drop.kayo"
+expect = "refused:linear-unconsumed"
 
 [[program]]
 id = "83-refuse-transitive-linear-drop"
 file = "corpus/83-refuse-transitive-linear-drop.kayo"
+expect = "refused:linear-unconsumed"
 
 [[program]]
 id = "84-refuse-linear-field-borrow"
 file = "corpus/84-refuse-linear-field-borrow.kayo"
+expect = "refused:linear-field-borrow"
 
 [[program]]
 id = "85-refuse-cross-step-typestate"
 file = "corpus/85-refuse-cross-step-typestate.kayo"
+expect = "refused:wrong-submachine-state"
 
 [[program]]
 id = "86-refuse-guarded-typestate-union"
 file = "corpus/86-refuse-guarded-typestate-union.kayo"
+expect = "refused:wrong-submachine-state"
 
 [[program]]
 id = "87-refuse-unknown-submachine-rule"
 file = "corpus/87-refuse-unknown-submachine-rule.kayo"
+expect = "refused:unknown-submachine-rule"
 
 [[program]]
 id = "88-refuse-unknown-pool-machine"
 file = "corpus/88-refuse-unknown-pool-machine.kayo"
+expect = "refused:unknown-pool-machine"
 
 [[program]]
 id = "89-refuse-compose-emit-without-header"
 file = "corpus/89-refuse-compose-emit-without-header.kayo"
+expect = "refused:emit-without-event-tape"
 
 [[program]]
 id = "90-refuse-compose-invalid-override"
 file = "corpus/90-refuse-compose-invalid-override.kayo"
+expect = "refused:invalid-override"
 
 [[program]]
 id = "91-refuse-compose-invalid-remove"
 file = "corpus/91-refuse-compose-invalid-remove.kayo"
+expect = "refused:invalid-remove"
 
 [[program]]
 id = "92-refuse-compose-shadowed-step"
 file = "corpus/92-refuse-compose-shadowed-step.kayo"
+expect = "refused:shadowed-rule"
 
 [[program]]
 id = "93-refuse-compose-unknown-refines-base"
 file = "corpus/93-refuse-compose-unknown-refines-base.kayo"
+expect = "refused:unknown-refines-base"
 
 [[program]]
 id = "94-refuse-duplicate-nonterminal"
 file = "corpus/94-refuse-duplicate-nonterminal.kayo"
+expect = "refused:duplicate-nonterminal"
 
 [[program]]
 id = "95-refuse-unknown-nonterminal"
 file = "corpus/95-refuse-unknown-nonterminal.kayo"
+expect = "refused:unknown-nonterminal"
 
 [[program]]
 id = "96-refuse-grammar-start-type-mismatch"
 file = "corpus/96-refuse-grammar-start-type-mismatch.kayo"
+expect = "refused:grammar-start-type-mismatch"
 
 [[program]]
 id = "97-refuse-mixed-grammar-style"
 file = "corpus/97-refuse-mixed-grammar-style.kayo"
+expect = "refused:mixed-grammar-style"
 
 [[program]]
 id = "98-struct-eq-and-collection-returns"
 file = "corpus/98-struct-eq-and-collection-returns.kayo"
+expect = "ok:tuple(map({str(\"alpha\") => int(1), str(\"zeta\") => int(2)}), tuple(set({str(\"alpha\"), str(\"beta\")}), struct(Pool__Worker{items: map({int(0) => struct(Worker__Inst{__state: ctor(Worker__State::Active), hp: int(3)})}), next_id: int(1)})))"
 
 [[program]]
 id = "99-mapping-multi-arg-and-grammar-ident"
 file = "corpus/99-mapping-multi-arg-and-grammar-ident.kayo"
+expect = "ok:tuple(some(ctor(Ir::Bin(int(10), str(\"hi\")))), tuple(some(ctor_struct(Ir::Meta{k: int(42), name: str(\"meta\")})), tuple(some(ctor(IdentExpr::Add(ctor(IdentExpr::Var(str(\"x1_ok\"))), ctor(IdentExpr::Var(str(\"y2_z\")))))), list([tuple(str(\"x1_ok\"), str(\"ident\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"y2_z\"), str(\"ident\"))]))))"
 
 [[program]]
 id = "100-str-and-u256-stdlib"
 file = "corpus/100-str-and-u256-stdlib.kayo"
+expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
 
 [[program]]
 id = "101-multi-nonterminal-grammar"
 file = "corpus/101-multi-nonterminal-grammar.kayo"
+expect = "ok:list([tuple(str(\"let\"), str(\"keyword\")), tuple(str(\"x1\"), str(\"ident\")), tuple(str(\"=\"), str(\"operator\")), tuple(str(\"f\"), str(\"ident\")), tuple(str(\"(\"), str(\"punctuation\")), tuple(str(\"1\"), str(\"number\")), tuple(str(\",\"), str(\"unknown\")), tuple(str(\"2\"), str(\"number\")), tuple(str(\")\"), str(\"punctuation\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"3\"), str(\"number\")), tuple(str(\";\"), str(\"punctuation\"))])"
 
 # --- Part VI: Match Exhaustiveness (Maranget usefulness) ---
 
@@ -536,10 +637,12 @@ expect = "refused:effect-handler-mismatch"
 [[program]]
 id = "118-syntax-grammar-states-and-effects"
 file = "corpus/118-syntax-grammar-states-and-effects.kayo"
+expect = "ok:tuple(int(5), tuple(int(165), tuple(int(2), tuple(int(18), tuple(int(12), int(5))))))"
 
 [[program]]
 id = "119-syntax-expr-and-patterns-coverage"
 file = "corpus/119-syntax-expr-and-patterns-coverage.kayo"
+expect = "ok:tuple(int(1), tuple(int(3), tuple(int(3), tuple(int(3), tuple(int(5), tuple(bool(true), tuple(bool(true), tuple(bool(true), tuple(int(1), tuple(int(26), int(2)))))))))))"
 
 [[program]]
 id = "120-refuse-div-by-zero"
@@ -585,6 +688,7 @@ expect = "refused:type-mismatch"
 [[program]]
 id = "128-exact-integers"
 file = "corpus/128-exact-integers.kayo"
+expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
