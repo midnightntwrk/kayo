@@ -284,7 +284,7 @@ fn emit_rule_block(
     }
 
     // 2. Evaluate all `where` clauses atomically
-    let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &mut bound, &fail_stmt);
+    let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
 
     // 3. Compute next state + ALL `after` tape expressions against pre-step bindings
     let next_st = if let Some(st) = &rule.state_trans {
@@ -357,36 +357,20 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
     match se {
         StateExpr::Unit(v) => format!("{mn}State::{v}"),
         StateExpr::Tuple(v, es) => {
-            let ts = m
-                .states
-                .iter()
-                .find(|s| s.name == *v)
-                .and_then(|s| match &s.kind {
-                    VariantKind::Tuple(ts) => Some(ts.clone()),
-                    _ => None,
-                });
+            let ts = m.state_tuple(v);
             let args: Vec<String> = es
                 .iter()
                 .enumerate()
-                .map(|(i, e)| ectx.emit_expr(e, ts.as_ref().and_then(|v| v.get(i))))
+                .map(|(i, e)| ectx.emit_expr(e, ts.get(i)))
                 .collect();
             format!("{mn}State::{v}({})", args.join(", "))
         }
         StateExpr::Struct(v, fs) => {
-            let fm: Option<BTreeMap<String, TypeExpr>> =
-                m.states
-                    .iter()
-                    .find(|s| s.name == *v)
-                    .and_then(|s| match &s.kind {
-                        VariantKind::Struct(dfs) => {
-                            Some(dfs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect())
-                        }
-                        _ => None,
-                    });
+            let fm = m.state_fields(v);
             let parts: Vec<String> = fs
                 .iter()
                 .map(|(k, e)| {
-                    let fty = fm.as_ref().and_then(|m| m.get(k));
+                    let fty = fm.iter().find(|f| f.name == *k).map(|f| &f.ty);
                     format!("{}: {}", rust_ident(k), ectx.emit_expr(e, fty))
                 })
                 .collect();
@@ -623,7 +607,6 @@ fn emit_rule_where_clauses(
     m: &CoreMachine,
     rule: &RuleDecl,
     ectx: &mut EmitCtx<'_>,
-    bound: &mut BTreeSet<String>,
     fail_stmt: &str,
 ) -> String {
     let mut emitted_expr = String::from("None");
@@ -641,7 +624,7 @@ fn emit_rule_where_clauses(
                     ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
                 }
                 let _ = write!(body, "let {lv} = {ve}; ");
-                ectx.emit_pat_check(body, &lv, pat, vt.as_ref(), bound, fail_stmt);
+                ectx.emit_pat_check(body, &lv, pat, vt.as_ref(), &mut BTreeSet::new(), fail_stmt);
             }
             WhereClause::Emit(ev, _) => {
                 let ev_e = ectx.emit_expr(ev, m.emits.as_ref());

@@ -561,10 +561,10 @@ pub(super) fn eval_let(
             Some(t) => coerce_type(t, raw_v),
             None => raw_v,
         };
-        let Some(next_env) = match_pat(pat, &v, &cur_env) else {
+        let Some(next_env) = match_pat(pat, &v, &Env::new()) else {
             return EvalFlow::Refused("let-pattern-mismatch".to_owned());
         };
-        cur_env = next_env;
+        cur_env.extend(next_env);
         if let Expr::Let {
             pat: next_pat,
             ty: next_ty,

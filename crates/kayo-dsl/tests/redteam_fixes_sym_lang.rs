@@ -593,7 +593,7 @@ fn round4_smt_rebinding() {
         assert_ne!(report.laws[0].status, LawProofStatus::Proved, "{src}");
         assert_eq!(
             eval_spec(&src).expect("run"),
-            EvalOutcome::Finished(Val::Bool(false))
+            EvalOutcome::Refused("int-overflow".into())
         );
     }
     for (prefix, body, status) in [
@@ -651,7 +651,9 @@ fn round4_resource_bindings() {
             ("whole @ t", "List::unresolved([a])"),
         ] {
             both_check(
-                &fixture(&format!("emit b; let {pat} = {value}; let a2 = whole; let b2 = t;")),
+                &fixture(&format!(
+                    "emit b; let {pat} = {value}; let a2 = whole; let b2 = t;"
+                )),
                 Some("linear-at-alias"),
             );
         }
@@ -664,13 +666,12 @@ fn round4_resource_bindings() {
                 "List::concat([a], [])",
                 "[whole @ t] => (whole, t), _ => (new Ticket { id: 0 }, new Ticket { id: 0 })",
             ),
-            (
-                "E::A(a)",
-                "E::A(whole @ t) | E::A(whole @ t) => (whole, t)",
-            ),
+            ("E::A(a)", "E::A(whole @ t) | E::A(whole @ t) => (whole, t)"),
         ] {
             both_check(
-                &fixture(&format!("emit b; let (a2, b2) = match ({expr}) {{ {arms} }};")),
+                &fixture(&format!(
+                    "emit b; let (a2, b2) = match ({expr}) {{ {arms} }};"
+                )),
                 Some("linear-at-alias"),
             );
         }
@@ -679,7 +680,9 @@ fn round4_resource_bindings() {
             Some("linear-already-consumed"),
         );
         both_check(
-            &format!("{kind} struct T {{ id: Int }} test t {{ let [a @ b] = List::concat([new T {{id: 1}}], []); (a,b) }}"),
+            &format!(
+                "{kind} struct T {{ id: Int }} test t {{ let [a @ b] = List::concat([new T {{id: 1}}], []); (a,b) }}"
+            ),
             Some("linear-at-alias"),
         );
         both_check(
@@ -873,8 +876,15 @@ fn round5_state_binders() {
             for leg in [CompareLeg::CoreEval, CompareLeg::Symbolic] {
                 assert_eq!(
                     evaluate_leg(leg, &src),
-                    CanonicalOutcome::Finished {
-                        value: "bool(false)".into()
+                    if prefix.is_empty() {
+                        CanonicalOutcome::Refused {
+                            phase: RefusalPhase::Runtime,
+                            code: "int-overflow".into(),
+                        }
+                    } else {
+                        CanonicalOutcome::Finished {
+                            value: "bool(false)".into(),
+                        }
                     },
                     "{src}"
                 );
@@ -899,7 +909,13 @@ fn round6_state_payload_width() {
         let tr = M::init({x: 0}).begin().set();
         (bad(tr), tr.last.tapes.x)
     }";
-    round5_run(src, "tuple(bool(false), int(256))");
+    both_run(
+        src,
+        &CanonicalOutcome::Refused {
+            phase: RefusalPhase::Runtime,
+            code: "int-overflow".into(),
+        },
+    );
     for (ty, expected) in [
         ("U8", LawProofStatus::Unknown),
         ("Int", LawProofStatus::Refuted),
@@ -1137,9 +1153,7 @@ fn round5_private_namespaces() {
 
 #[test]
 fn round6_trace_visibility() {
-    for decl in [
-        "machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } }",
-    ] {
+    for decl in ["machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } }"] {
         for item in [
             "fn f(t: Trace<Hidden>) -> Int { 1 }",
             "query q(t: Trace<Hidden>) -> Int { 1 }",
@@ -1173,5 +1187,164 @@ fn round5_compose_queries() {
             format!("query f() -> Int {{3}} machine C {{tapes {{x:Int}} rule go() {{{body}}} }}");
         both_check(&src, Some("query-in-where"));
         both_check(&src.replace("query", "fn"), None);
+    }
+}
+
+fn all_evaluators(src: &str, expected: Result<&str, &str>) {
+    let (canonical, hosted) = match expected {
+        Ok(value) => (
+            CanonicalOutcome::Finished {
+                value: value.into(),
+            },
+            Val::Ok(Box::new(Val::Str(value.into()))),
+        ),
+        Err(code) => (
+            CanonicalOutcome::Refused {
+                phase: RefusalPhase::Runtime,
+                code: code.into(),
+            },
+            Val::Err(Box::new(Val::Str(code.into()))),
+        ),
+    };
+    for leg in CompareLeg::CANONICAL {
+        if leg == CompareLeg::KoreLean && resolve_kore_lean_binary().is_none() {
+            continue;
+        }
+        assert_eq!(evaluate_leg(leg, src), canonical, "{leg:?}: {src}");
+    }
+    assert_eq!(
+        eval_fn_with_coverage(
+            spec(),
+            "eval_kayo_source",
+            vec![Val::Str(src.into())],
+            &BTreeMap::new()
+        )
+        .0,
+        EvalOutcome::Finished(hosted),
+        "{src}"
+    );
+}
+
+#[test]
+fn lexical_let_all_evaluators() {
+    all_evaluators("test t { let x = 2; let x = 1; x }", Ok("int(1)"));
+    all_evaluators("test t { let x = 2; let (x, x) = (1, 1); x }", Ok("int(1)"));
+    all_evaluators(
+        "test t { let (x, x) = (1, 2); x }",
+        Err("let-pattern-mismatch"),
+    );
+    all_evaluators(
+        "test t { let Option::Some(x) = Option::None; 1 }",
+        Err("let-pattern-mismatch"),
+    );
+}
+
+#[test]
+fn payload_width_all_evaluators() {
+    let machine = "machine M {
+        tapes { x: Int }
+        states { Start, Ready { v: U8 }, terminal Done }
+        rule begin() : Start -> Ready { v: 255 } { x: _ => 0 }
+        rule set() : Ready { v } -> Done { x: _ => v + 1 }
+    }";
+    let src = format!("{machine} test t {{ M::init({{x: 0}}).begin() }}");
+    let EvalOutcome::Finished(Val::List(trace)) = eval_spec(&src).expect("trace") else {
+        panic!("expected trace")
+    };
+    let Some(Val::Step { state, .. }) = trace.last() else {
+        panic!("expected step")
+    };
+    let Val::CtorStruct(_, name, fields) = state.as_ref() else {
+        panic!("expected Ready")
+    };
+    assert_eq!(name, "Ready");
+    assert_eq!(
+        fields["v"],
+        Val::Int(kayo_dsl::lang::core_ir::IntWidth::U8, 255)
+    );
+    let src = format!("{machine} test t {{ M::init({{x: 0}}).begin().set().last.tapes.x }}");
+    all_evaluators(&src, Err("int-overflow"));
+    all_evaluators(&src.replace("v + 1", "U8::to_int(v)"), Ok("int(255)"));
+}
+
+#[test]
+fn typed_table_tracks_callback_width_and_shadowed_tuple() {
+    use kayo_dsl::lang::{
+        ast::Expr, core_ir::IntWidth, parser::parse_program, typecheck, typed_ir::Ty,
+    };
+    let source = "test t { let x = true; let x: List<(U8, Bool, Str)> = List::map([1], |i| (i, x, \"a\")); x }";
+    let program = parse_program(source).expect("parse");
+    let checked = typecheck::check(&program).expect("type check");
+    let types = checked.types();
+    let Expr::Let {
+        pat: first, body, ..
+    } = &program.tests[0].body
+    else {
+        panic!("outer let")
+    };
+    let Expr::Let {
+        pat: second,
+        value,
+        body,
+        ..
+    } = body.as_ref()
+    else {
+        panic!("inner let")
+    };
+    assert_eq!(types.binding(first, "x"), Some(&Ty::Bool));
+    let width = Ty::Int(IntWidth::U8);
+    let result = Ty::List(Box::new(Ty::Tuple(vec![width.clone(), Ty::Bool, Ty::Str])));
+    assert_eq!(types.binding(second, "x"), Some(&result));
+    assert_eq!(types.expr(body), Some(&result));
+    let Expr::QualCall {
+        args: Some(args), ..
+    } = value.as_ref()
+    else {
+        panic!("map call")
+    };
+    let Expr::Lambda { params, .. } = &args[1] else {
+        panic!("callback")
+    };
+    assert_eq!(types.pat(&params[0]), Some(&width));
+}
+
+#[test]
+fn concrete_branch_types() {
+    for src in [
+        "fn f() -> Int { if true { 1 } else { false } }",
+        "fn f() -> Bool { match true { true => true, false => 1 } }",
+        "fn f() -> List<Int> { [1, false] }",
+        "test t { let n: Bool = 1; n }",
+    ] {
+        both_check(src, Some("type-mismatch"));
+    }
+    assert_eq!(
+        refusal(elaborate_spec(
+            "test t { match (if 1 { true } else { false }) { _ => 0 } }"
+        )),
+        Some("type-mismatch")
+    );
+}
+
+#[test]
+fn visibility_of_groups_and_effects() {
+    for (decl, use_site) in [
+        ("tapes Private { x: Int }", "tapes Nested { ..Private }"),
+        (
+            "tokens Private { Word = \"abc\" }",
+            "tokens Nested { ..Private }",
+        ),
+        (
+            "effect Private { fn read() -> Int; }",
+            "machine Client[Private] { tapes { x: Int } rule read() { x: _ => Private::read() } }",
+        ),
+    ] {
+        for (vis, expected) in [("", Some("private-import")), ("pub ", None)] {
+            check_modules(
+                &format!("pub fn visible() -> Int {{ 0 }} {vis}{decl}"),
+                &format!("import lib::{{visible}}; {use_site}"),
+                expected,
+            );
+        }
     }
 }

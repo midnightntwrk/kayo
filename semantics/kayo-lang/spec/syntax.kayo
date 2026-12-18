@@ -32,13 +32,13 @@ grammar KayoLang : KayoLex <-> KProgram {
         "import" Ident(m) "::" "{" ids:KIdList "}" ";" <-> KTopItem::Import(m, ids);
         "pub" d:KPubDecl <-> KTopItem::Pub(d);
         d:KPubDecl <-> d;
-        "tapes" Ident(n) "{" ts:KTapeDeclList "}" <-> KTopItem::TapesGroup(n, ts);
-        l:KLawDecl <-> KTopItem::Law(l);
-        "tokens" Ident(n) "{" ts:KTokenDeclList "}" <-> KTopItem::TokensGroup(n, ts);
     }
 
     // Declarations that may carry `pub`, exactly as in the Rust parser.
     KPubDecl -> KTopItem {
+        "tapes" Ident(n) "{" ts:KTapeDeclList "}" <-> KTopItem::TapesGroup(n, ts);
+        l:KLawDecl <-> KTopItem::Law(l);
+        "tokens" Ident(n) "{" ts:KTokenDeclList "}" <-> KTopItem::TokensGroup(n, ts);
         "query" Ident(n) "(" ps:KParamList ")" "->" ret:KType "{" body:KBlock "}" <-> KTopItem::Query(n, ps, ret, body);
         "const" Ident(n) ":" ty:KType "=" val:KExpr ";" <-> KTopItem::Const(n, ty, val);
         "struct" Ident(n) tps:KOptTypeParams "{" fs:KFieldDeclList "}" <-> KTopItem::Struct(n, tps, fs);

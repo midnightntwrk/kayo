@@ -993,9 +993,9 @@ fn compute_module_digests(core: &mut CoreProgram) {
             consts: core
                 .consts
                 .iter()
-                .filter(|d| owns(Ns::Const, &d.name))
+                .filter(|d| owns(Ns::Value, &d.name))
                 .collect(),
-            fns: core.fns.iter().filter(|d| owns(Ns::Fn, &d.name)).collect(),
+            fns: core.fns.iter().filter(|d| owns(Ns::Value, &d.name)).collect(),
             machines: core
                 .machines
                 .iter()
@@ -1047,7 +1047,7 @@ mod tests {
         );
         assert_eq!(
             core.decl_modules
-                .get(Ns::Fn, "eval_kayo_source")
+                .get(Ns::Value, "eval_kayo_source")
                 .map(String::as_str),
             Some("main")
         );

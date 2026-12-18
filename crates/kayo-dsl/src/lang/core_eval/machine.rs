@@ -140,9 +140,7 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
                 && v1 == v2
                 && fps.iter().all(|fp| match fp {
                     FieldPat::Rest => true,
-                    FieldPat::Named(f, p) => {
-                        map.get(f).is_some_and(|v| pat_quick_matches(p, v))
-                    }
+                    FieldPat::Named(f, p) => map.get(f).is_some_and(|v| pat_quick_matches(p, v)),
                     FieldPat::Shorthand(f) => map.contains_key(f),
                 })
         }
@@ -154,7 +152,9 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
                 && match tail.as_ref() {
                     Pat::ListEmpty(_) => vs.len() == 1,
                     Pat::ListSingle(p, _) => vs.len() == 2 && pat_quick_matches(p, &vs[1]),
-                    Pat::ListCons { head: h2, .. } => vs.len() >= 2 && pat_quick_matches(h2, &vs[1]),
+                    Pat::ListCons { head: h2, .. } => {
+                        vs.len() >= 2 && pat_quick_matches(h2, &vs[1])
+                    }
                     _ => true,
                 }
         }
@@ -172,10 +172,11 @@ pub(super) fn try_auto_rules(
         if r.has_input_parens || r.input.is_some() {
             continue;
         }
-        let quick_ok = r
-            .diffs
-            .iter()
-            .all(|d| tapes.get(&d.tape).is_some_and(|tv| pat_quick_matches(&d.pat, tv)));
+        let quick_ok = r.diffs.iter().all(|d| {
+            tapes
+                .get(&d.tape)
+                .is_some_and(|tv| pat_quick_matches(&d.pat, tv))
+        });
         if !quick_ok {
             continue;
         }
@@ -267,7 +268,7 @@ pub(super) fn match_state_pat(sp: &StatePat, mname: &str, cur_st: &Val, env: &En
 
 pub(super) fn eval_next_state(
     st: Option<&StateTrans>,
-    mname: &str,
+    machine: &CoreMachine,
     cur_st: &Val,
     w: &World<'_>,
     env: &Env,
@@ -275,41 +276,50 @@ pub(super) fn eval_next_state(
     let Some(trans) = st else {
         return EvalFlow::Ok(cur_st.clone());
     };
-    eval_state_expr(&trans.to, mname, w, env)
+    eval_state_expr(&trans.to, machine, w, env)
 }
 
-pub(super) fn eval_state_expr(se: &StateExpr, mname: &str, w: &World<'_>, env: &Env) -> EvalFlow {
+pub(super) fn eval_state_expr(
+    se: &StateExpr,
+    machine: &CoreMachine,
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
     match se {
-        StateExpr::Unit(s) => EvalFlow::Ok(Val::Ctor(mname.to_owned(), s.clone(), Vec::new())),
+        StateExpr::Unit(s) => EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), Vec::new())),
         StateExpr::Tuple(s, es) => {
             let mut vs = Vec::with_capacity(es.len());
-            for e in es {
+            for (e, ty) in es.iter().zip(machine.state_tuple(s)) {
                 match eval_expr(e, w, env) {
-                    EvalFlow::Ok(v) => vs.push(v),
+                    EvalFlow::Ok(v) => vs.push(coerce_type(ty, v)),
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::Ctor(mname.to_owned(), s.clone(), vs))
+            EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), vs))
         }
         StateExpr::Struct(s, fields) => {
             let mut fm = BTreeMap::new();
             for (k, e) in fields {
                 match eval_expr(e, w, env) {
                     EvalFlow::Ok(v) => {
-                        fm.insert(k.clone(), v);
+                        let Some(field) = machine.state_fields(s).iter().find(|f| f.name == *k)
+                        else {
+                            return EvalFlow::Refused("unknown-struct-field".into());
+                        };
+                        fm.insert(k.clone(), coerce_type(&field.ty, v));
                     }
                     other => return other,
                 }
             }
-            EvalFlow::Ok(Val::CtorStruct(mname.to_owned(), s.clone(), fm))
+            EvalFlow::Ok(Val::CtorStruct(machine.name.clone(), s.clone(), fm))
         }
         StateExpr::If {
             cond,
             then_st,
             else_st,
         } => match eval_expr(cond, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => eval_state_expr(then_st, mname, w, env),
-            EvalFlow::Ok(Val::Bool(false)) => eval_state_expr(else_st, mname, w, env),
+            EvalFlow::Ok(Val::Bool(true)) => eval_state_expr(then_st, machine, w, env),
+            EvalFlow::Ok(Val::Bool(false)) => eval_state_expr(else_st, machine, w, env),
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
@@ -357,10 +367,10 @@ pub(super) fn try_one_rule(
             },
             WhereClause::Let(pat, expr, _) => match eval_expr(expr, world, &env) {
                 EvalFlow::Ok(val) => {
-                    let Some(e2) = match_pat(pat, &val, &env) else {
+                    let Some(e2) = match_pat(pat, &val, &Env::new()) else {
                         return StepFlow::Stuck;
                     };
-                    env = e2;
+                    env.extend(e2);
                 }
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
@@ -376,8 +386,7 @@ pub(super) fn try_one_rule(
     }
 
     // 3. Evaluate target state + ALL `after` RHS expressions against the SAME pre-step env!
-    let next_st = match eval_next_state(rule.state_trans.as_ref(), &machine.name, cur_st, world, &env)
-    {
+    let next_st = match eval_next_state(rule.state_trans.as_ref(), machine, cur_st, world, &env) {
         EvalFlow::Ok(s) => s,
         EvalFlow::PropNone => return StepFlow::Stuck,
         EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
@@ -389,12 +398,12 @@ pub(super) fn try_one_rule(
         if let Some(after) = &diff.after {
             match eval_expr(after, world, &env) {
                 EvalFlow::Ok(val) => {
-                    let coerced = if let Some(t) = machine.tapes.iter().find(|t| t.name == diff.tape)
-                    {
-                        coerce_type(&t.ty, val)
-                    } else {
-                        val
-                    };
+                    let coerced =
+                        if let Some(t) = machine.tapes.iter().find(|t| t.name == diff.tape) {
+                            coerce_type(&t.ty, val)
+                        } else {
+                            val
+                        };
                     next_tapes.insert(diff.tape.clone(), coerced);
                 }
                 EvalFlow::PropNone => return StepFlow::Stuck,

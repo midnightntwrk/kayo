@@ -1,0 +1,1634 @@
+#![forbid(unsafe_code)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "type variables and syntax rules use conventional notation"
+)]
+//! Bidirectional checking over the resolved surface program.
+use super::ast::{
+    BinOp, BitField, Expr, FieldDecl, FieldPat, HookBind, LawBody, LawDecl, MachineItem, Param,
+    Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat, TopItem, TypeExpr, UnOp, VariantKind,
+    WhereClause,
+};
+use super::core_ir::IntWidth as W;
+use super::resolve::{self, Declarations};
+use super::typed_ir::{Ty, TypeTable, TypedProgram, id};
+use super::{LangError, Span};
+use std::collections::BTreeMap;
+
+type Checked<T> = Result<T, LangError>;
+type Scope = BTreeMap<String, Ty>;
+
+fn list(a: Ty) -> Ty {
+    Ty::List(Box::new(a))
+}
+fn opt(a: Ty) -> Ty {
+    Ty::Option(Box::new(a))
+}
+fn res(a: Ty, b: Ty) -> Ty {
+    Ty::Result(Box::new(a), Box::new(b))
+}
+fn map(a: Ty, b: Ty) -> Ty {
+    Ty::Map(Box::new(a), Box::new(b))
+}
+fn pool(a: Ty) -> Ty {
+    Ty::Pool(Box::new(a))
+}
+fn set(a: Ty) -> Ty {
+    Ty::Set(Box::new(a))
+}
+fn update(a: Ty, b: Ty) -> Ty {
+    Ty::Update(Box::new(a), Box::new(b))
+}
+fn pair(a: Ty, b: Ty) -> Ty {
+    Ty::Tuple(vec![a, b])
+}
+fn fun(args: Vec<Ty>, r: Ty) -> Ty {
+    Ty::Fn(args, Box::new(r))
+}
+fn width(ns: &str) -> Option<W> {
+    if ns == "Int" {
+        Some(W::Int)
+    } else {
+        W::from_namespace(ns)
+    }
+}
+
+#[expect(
+    clippy::large_stack_frames,
+    clippy::too_many_lines,
+    reason = "declarative primitive signatures"
+)]
+fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
+    use Ty::{Bool, Bytes, Int, Str};
+    let a = || Ty::Var(0);
+    let b = || Ty::Var(1);
+    let c = || Ty::Var(2);
+    let xs = || list(a());
+    let m = || map(a(), b());
+    let p = || pool(a());
+    let n = Int(W::Int);
+    let index = Int(W::U64);
+    macro_rules! sig { (($($arg:expr),*) -> $out:expr) => {fun(vec![$($arg),*], $out)} }
+    Some(match (ns, op) {
+        ("List", "empty") => sig!(() -> xs()),
+        ("List", "len") => sig!((xs()) -> index),
+        ("List", "is_empty") => sig!((xs()) -> Bool),
+        ("List", "contains") => sig!((xs(), a()) -> Bool),
+        ("List", "first" | "head" | "last") => sig!((xs()) -> opt(a())),
+        ("List", "get") => sig!((xs(), n) -> opt(a())),
+        ("List", "get_or") => sig!((xs(), n, a()) -> a()),
+        ("List", "set") => sig!((xs(), n, a()) -> xs()),
+        ("List", "concat") => sig!((xs(), xs()) -> xs()),
+        ("List", "push") => sig!((xs(), a()) -> xs()),
+        ("List", "pop" | "tail" | "reverse") => sig!((xs()) -> xs()),
+        ("List", "take" | "drop") => sig!((xs(), n) -> xs()),
+        ("List", "slice") => sig!((xs(), n.clone(), n) -> xs()),
+        ("List", "map") => sig!((xs(), sig!((a()) -> b())) -> list(b())),
+        ("List", "filter") => sig!((xs(), sig!((a()) -> Bool)) -> xs()),
+        ("List", "filter_map") => sig!((xs(), sig!((a()) -> opt(b()))) -> list(b())),
+        ("List", "flat_map") => sig!((xs(), sig!((a()) -> list(b()))) -> list(b())),
+        ("List", "fold") => sig!((xs(), b(), sig!((b(), a()) -> b())) -> b()),
+        ("List", "all" | "any") => sig!((xs(), sig!((a()) -> Bool)) -> Bool),
+        ("List", "find") => sig!((xs(), sig!((a()) -> Bool)) -> opt(a())),
+        ("List", "sort_by") => sig!((xs(), sig!((a(), a()) -> Bool)) -> xs()),
+        ("Option", "is_some" | "is_none") => sig!((opt(a())) -> Bool),
+        ("Option", "unwrap") => sig!((opt(a())) -> a()),
+        ("Option", "get_or" | "unwrap_or") => sig!((opt(a()), a()) -> a()),
+        ("Option", "map") => sig!((opt(a()), sig!((a()) -> b())) -> opt(b())),
+        ("Option", "and_then") => sig!((opt(a()), sig!((a()) -> opt(b()))) -> opt(b())),
+        ("Result", "is_ok" | "is_err") => sig!((res(a(), c())) -> Bool),
+        ("Result", "unwrap") => sig!((res(a(), c())) -> a()),
+        ("Result", "get_or" | "unwrap_or") => sig!((res(a(), c()), a()) -> a()),
+        ("Result", "map") => sig!((res(a(), c()), sig!((a()) -> b())) -> res(b(), c())),
+        ("Result", "and_then") => {
+            sig!((res(a(), c()), sig!((a()) -> res(b(), c()))) -> res(b(), c()))
+        }
+        ("Map", "empty") => sig!(() -> m()),
+        ("Map", "insert") => sig!((m(), a(), b()) -> m()),
+        ("Map", "get" | "get_mut") => sig!((m(), a()) -> opt(b())),
+        ("Map", "get_or") => sig!((m(), a(), b()) -> b()),
+        ("Map", "remove") => sig!((m(), a()) -> m()),
+        ("Map", "contains") => sig!((m(), a()) -> Bool),
+        ("Map", "entries") => sig!((m()) -> list(pair(a(), b()))),
+        ("Map", "keys") => sig!((m()) -> xs()),
+        ("Map", "values") => sig!((m()) -> list(b())),
+        ("Map", "len") => sig!((m()) -> index),
+        ("Map", "retain") => sig!((m(), sig!((a(), b()) -> Bool)) -> m()),
+        ("Map", "map_step") => {
+            sig!((m(), sig!((a(), b()) -> update(b(), c()))) -> pair(m(), list(pair(a(), c()))))
+        }
+        ("Map", "reduce_by_key") if arity == 4 => {
+            sig!((xs(), sig!((a()) -> b()), c(), sig!((c(), a()) -> c())) -> map(b(), c()))
+        }
+        ("Map", "reduce_by_key") => {
+            sig!((list(pair(a(), b())), c(), sig!((c(), b()) -> c())) -> map(a(), c()))
+        }
+        ("Set", "empty") => sig!(() -> set(a())),
+        ("Set", "len") => sig!((set(a())) -> index),
+        ("Set", "insert" | "remove") => sig!((set(a()), a()) -> set(a())),
+        ("Set", "contains") => sig!((set(a()), a()) -> Bool),
+        ("Set", "union" | "difference" | "intersection") => sig!((set(a()), set(a())) -> set(a())),
+        ("Set", "to_list") => sig!((set(a())) -> xs()),
+        ("Pool", "empty") => sig!(() -> p()),
+        ("Pool", "len") => sig!((p()) -> index),
+        ("Pool", "entries") => sig!((p()) -> list(pair(index, a()))),
+        ("Pool", "spawn") => sig!((p(), a()) -> p()),
+        ("Pool", "remove") => sig!((p(), index) -> p()),
+        ("Pool", "get" | "get_mut") => sig!((p(), index) -> opt(a())),
+        ("Pool", "map_step" | "step_all") => {
+            sig!((p(), sig!((index.clone(), a()) -> update(a(), b()))) -> pair(p(), list(pair(index, b()))))
+        }
+        ("Bytes", "empty") => sig!(() -> Bytes),
+        ("Bytes", "from_u8" | "zeros") => sig!((n) -> Bytes),
+        ("Bytes", "from_list") => sig!((list(Int(W::U8))) -> Bytes),
+        ("Bytes", "push") => sig!((Bytes, Int(W::U8)) -> Bytes),
+        ("Bytes", "to_u256_be") => sig!((Bytes) -> Int(W::U256)),
+        ("Bytes", "from_u256_be") => sig!((Int(W::U256)) -> Bytes),
+        ("Str", "unescape_lit") => sig!((Str) -> Str),
+        ("Str", "from_bytes") => sig!((Bytes) -> Str),
+        ("Str", "strip_prefix" | "strip_suffix") => sig!((Str, Str) -> opt(Str)),
+        ("Str" | "Bytes", op) => {
+            let s = if ns == "Bytes" { Bytes } else { Str };
+            match op {
+                "concat" => sig!((s.clone(), s.clone()) -> s),
+                "contains" | "starts_with" | "ends_with" => sig!((s.clone(), s) -> Bool),
+                "slice" => sig!((s.clone(), n.clone(), n) -> s),
+                "len" => sig!((s) -> index),
+                "get" | "byte_at" => sig!((s, n) -> opt(Int(W::U8))),
+                "get_or" => sig!((s, n, Int(W::U8)) -> Int(W::U8)),
+                _ => return None,
+            }
+        }
+        _ => {
+            let w = Int(width(ns)?);
+            match op {
+                "to_str" | "to_hex" => sig!((w) -> Str),
+                "from_hex" => sig!((Str) -> opt(w)),
+                "checked_add" | "checked_sub" | "checked_mul" => {
+                    sig!((w.clone(), w.clone()) -> opt(w))
+                }
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                | "saturating_sub" | "saturating_mul" => sig!((w.clone(), w.clone()) -> w),
+                "from_u64" | "from_int" => sig!((n) -> w),
+                _ => {
+                    sig!((w) -> Int(width(&op.strip_prefix("to_")?.to_ascii_uppercase()).or_else(||(op=="to_int").then_some(W::Int))?))
+                }
+            }
+        }
+    })
+}
+
+#[derive(Default)]
+struct Unifier {
+    vars: Vec<Option<Ty>>,
+    numbers: std::collections::BTreeSet<usize>,
+    initializers: Vec<(usize, String)>,
+    bases: BTreeMap<String, String>,
+}
+
+impl Unifier {
+    fn literal(&mut self) -> Ty {
+        self.numbers.insert(self.vars.len());
+        self.fresh()
+    }
+    fn initial(&mut self, m: &str) -> Ty {
+        self.initializers.push((self.vars.len(), m.into()));
+        self.fresh()
+    }
+    fn default_trace(&mut self, t: Ty) -> Ty {
+        let r = self.resolve(t);
+        if let Ty::Var(i) = r
+            && let Some((_, name)) = self
+                .initializers
+                .iter()
+                .find(|(j, _)| self.resolve(Ty::Var(*j)) == r)
+        {
+            let t = Ty::Trace(name.clone());
+            self.vars[i] = Some(t.clone());
+            return t;
+        }
+        r
+    }
+    fn fresh(&mut self) -> Ty {
+        let v = Ty::Var(self.vars.len());
+        self.vars.push(None);
+        v
+    }
+    fn instantiate(&mut self, mut t: Ty) -> Ty {
+        fn shift(t: &mut Ty, offset: usize, vars: &mut Vec<Option<Ty>>) {
+            if let Ty::Var(i) = t {
+                *i += offset;
+                if vars.len() <= *i {
+                    vars.resize(*i + 1, None);
+                }
+            } else {
+                t.children(&mut |v| shift(v, offset, vars));
+            }
+        }
+        let offset = self.vars.len();
+        shift(&mut t, offset, &mut self.vars);
+        t
+    }
+    fn resolve(&self, mut t: Ty) -> Ty {
+        self.normalize(&mut t);
+        t
+    }
+    fn normalize(&self, t: &mut Ty) {
+        while let Ty::Var(i) = t
+            && let Some(v) = &self.vars[*i]
+        {
+            *t = v.clone();
+        }
+        t.children(&mut |v| self.normalize(v));
+    }
+    fn occurs(i: usize, t: &mut Ty) -> bool {
+        let mut found = *t == Ty::Var(i);
+        t.children(&mut |v| found |= Self::occurs(i, v));
+        found
+    }
+    fn unify(&mut self, a: Ty, b: Ty, sp: Span, code: &'static str) -> Checked<Ty> {
+        let a = self.resolve(a);
+        let b = self.resolve(b);
+        if a == b {
+            return Ok(a);
+        }
+        let mismatch =
+            || LangError::refusal(code, sp, format!("incompatible types {a:?} and {b:?}"));
+        match (&a, &b) {
+            (Ty::Var(i), v) | (v, Ty::Var(i)) => {
+                if self.numbers.contains(i) {
+                    if let Ty::Var(j) = v {
+                        self.numbers.insert(*j);
+                    } else if !matches!(v, Ty::Int(_)) {
+                        return Err(mismatch());
+                    }
+                }
+                if Self::occurs(*i, &mut v.clone()) {
+                    return Err(mismatch());
+                }
+                self.vars[*i] = Some(v.clone());
+                return Ok(v.clone());
+            }
+            (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
+            (Ty::Int(W::Int), Ty::Int(_)) => return Ok(b),
+            (Ty::Int(_), Ty::Int(W::Int)) => return Ok(a),
+            (Ty::Trace(x), Ty::Trace(y)) if self.bases.get(x) == Some(y) => return Ok(a),
+            (Ty::Trace(m), Ty::List(elem)) | (Ty::List(elem), Ty::Trace(m)) => {
+                self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
+                return Ok(Ty::Trace(m.clone()));
+            }
+            (Ty::Machine(_), Ty::Update(value, output)) => {
+                self.unify(a.clone(), *value.clone(), sp, code)?;
+                self.unify(Ty::Unit, *output.clone(), sp, code)?;
+                return Ok(a);
+            }
+            (Ty::Tuple(_), Ty::Update(value, output)) => {
+                return self.unify(a, pair(*value.clone(), *output.clone()), sp, code);
+            }
+            (Ty::Struct(x, _), Ty::Struct(y, _)) | (Ty::Enum(x, _), Ty::Enum(y, _)) if x == y => {}
+            (Ty::Tuple(_), Ty::Tuple(_))
+            | (Ty::List(_), Ty::List(_))
+            | (Ty::Set(_), Ty::Set(_))
+            | (Ty::Map(..), Ty::Map(..))
+            | (Ty::Result(..), Ty::Result(..))
+            | (Ty::Option(_), Ty::Option(_))
+            | (Ty::Pool(_), Ty::Pool(_))
+            | (Ty::Cst(_), Ty::Cst(_))
+            | (Ty::Fn(..), Ty::Fn(..)) => {}
+            _ => return Err(mismatch()),
+        }
+        let mut args = Vec::new();
+        b.clone().children(&mut |t| args.push(t.clone()));
+        let mut rest = args.into_iter();
+        let mut out = a.clone();
+        let mut status = Ok(());
+        out.children(&mut |t| {
+            if status.is_ok() {
+                match rest
+                    .next()
+                    .ok_or_else(mismatch)
+                    .and_then(|v| self.unify(t.clone(), v, sp, code))
+                {
+                    Ok(v) => *t = v,
+                    Err(e) => status = Err(e),
+                }
+            }
+        });
+        status?;
+        if rest.next().is_some() {
+            return Err(mismatch());
+        }
+        Ok(out)
+    }
+}
+
+/// Resolve and check a source program before lowering.
+///
+/// # Errors
+/// Returns the first visibility or typing diagnostic.
+pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
+    let mut decls = Declarations::new(program);
+    let names = resolve::resolve(program, &decls)?;
+    let structs: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let TopItem::Struct(d) = item {
+                Some(d.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let resources = super::compose::data_linearities(&structs, &decls);
+    let mut cx = TypeChecker {
+        resources: &resources,
+        d: &decls,
+        u: Unifier::default(),
+        table: TypeTable::default(),
+        matches: vec![],
+        in_rule: false,
+        uncertain: false,
+        discarding: false,
+    };
+    for item in &program.items {
+        cx.item(item)?;
+    }
+    for test in &program.tests {
+        cx.hooks(&test.hook_binds, &Scope::new())?;
+        cx.expr(&test.body, &Scope::new(), None)?;
+    }
+    let TypeChecker {
+        mut table,
+        mut u,
+        matches,
+        ..
+    } = cx;
+    for i in std::mem::take(&mut u.numbers) {
+        if u.vars[i].is_none() {
+            u.vars[i] = Some(Ty::Int(W::Int));
+        }
+    }
+    for (i, m) in std::mem::take(&mut u.initializers) {
+        let t = u.resolve(Ty::Var(i));
+        if let Ty::Var(j) = t {
+            u.vars[j] = Some(Ty::Trace(m));
+        } else if t != Ty::Machine(m.clone())
+            && t != Ty::Trace(m.clone())
+            && !matches!(&t,Ty::Trace(base) if u.bases.get(&m)==Some(base))
+        {
+            return Err(mismatch(
+                Span::default(),
+                format!("invalid initializer for {m}: {t:?}"),
+            ));
+        }
+    }
+    for t in table
+        .expressions
+        .values_mut()
+        .chain(table.patterns.values_mut())
+        .chain(table.bindings.values_mut())
+    {
+        u.normalize(t);
+    }
+    decls.types = table;
+    Ok(TypedProgram {
+        program,
+        names,
+        resources,
+        decls,
+        matches,
+    })
+}
+
+struct TypeChecker<'a, 'd> {
+    resources: &'d BTreeMap<String, super::ast::Linearity>,
+    d: &'d Declarations<'a>,
+    u: Unifier,
+    table: TypeTable,
+    matches: Vec<(Span, Vec<&'a Pat>)>,
+    in_rule: bool,
+    uncertain: bool,
+    discarding: bool,
+}
+
+fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
+    LangError::refusal("type-mismatch", sp, why.into())
+}
+fn arity(n: usize, m: usize, sp: Span, code: &'static str) -> Checked<()> {
+    if n == m {
+        Ok(())
+    } else {
+        Err(LangError::refusal(
+            code,
+            sp,
+            format!("expected {n} arguments, found {m}"),
+        ))
+    }
+}
+fn tuple(a: Ty, b: Ty, flat: bool) -> Ty {
+    if flat && let Ty::Tuple(mut tail) = b {
+        tail.insert(0, a);
+        return Ty::Tuple(tail);
+    }
+    pair(a, b)
+}
+
+impl<'a> TypeChecker<'a, '_> {
+    fn ty(&self, t: &TypeExpr) -> Ty {
+        self.subst(t, &Scope::new())
+    }
+    fn subst(&self, t: &TypeExpr, vars: &Scope) -> Ty {
+        use TypeExpr as T;
+        let sub = |x: &T| self.subst(x, vars);
+        match t {
+            T::Unit => Ty::Unit,
+            T::Bool => Ty::Bool,
+            T::Str => Ty::Str,
+            T::Bytes => Ty::Bytes,
+            T::U8 | T::U16 | T::U32 | T::U64 | T::I64 | T::Int | T::U256 => {
+                Ty::Int(W::from_type(t))
+            }
+            T::List(a) => list(sub(a)),
+            T::Set(a) => set(sub(a)),
+            T::Option(a) => opt(sub(a)),
+            T::Result(a, b) => res(sub(a), sub(b)),
+            T::Map(a, b) => map(sub(a), sub(b)),
+            T::Pool(a) => pool(if let T::Named(n, _) = &**a {
+                Ty::Machine(n.clone())
+            } else {
+                sub(a)
+            }),
+            T::Trace(a) => {
+                if let T::Named(n, _) = &**a {
+                    Ty::Trace(n.clone())
+                } else {
+                    list(sub(a))
+                }
+            }
+            T::Tuple(a, b, flat) => tuple(sub(a), sub(b), *flat),
+            T::Named(n, ts) => {
+                let args = || ts.iter().map(sub).collect();
+                if let Some(v) = vars.get(n) {
+                    v.clone()
+                } else if n == "Cst" && ts.len() == 1 {
+                    Ty::Cst(Box::new(sub(&ts[0])))
+                } else if self.d.records.contains_key(n.as_str()) || n == "Span" {
+                    Ty::Struct(n.clone(), args())
+                } else if self.d.params.contains_key(n.as_str()) {
+                    Ty::Enum(n.clone(), args())
+                } else if self.d.effects.contains_key(n.as_str()) {
+                    Ty::Effect(n.clone())
+                } else if self.d.methods.contains_key(&(n, "run")) {
+                    Ty::Machine(n.clone())
+                } else {
+                    Ty::Param(n.clone())
+                }
+            }
+        }
+    }
+    fn params(&self, ps: &[Param]) -> Scope {
+        ps.iter()
+            .map(|p| (p.name.clone(), self.ty(&p.ty)))
+            .collect()
+    }
+    fn variables(&mut self, names: &[String]) -> Scope {
+        names.iter().map(|n| (n.clone(), self.u.fresh())).collect()
+    }
+    fn owner(&mut self, n: &str) -> (Ty, Scope) {
+        let ps = self.d.params.get(n).copied().unwrap_or_default();
+        let vs = self.variables(ps);
+        let args = ps.iter().map(|p| vs[p].clone()).collect();
+        let t = if self.d.records.contains_key(n) {
+            Ty::Struct(n.into(), args)
+        } else {
+            Ty::Enum(n.into(), args)
+        };
+        (t, vs)
+    }
+    fn member_vars(&self, n: &str, ts: &[Ty]) -> Scope {
+        self.d
+            .params
+            .get(n)
+            .copied()
+            .unwrap_or_default()
+            .iter()
+            .cloned()
+            .zip(ts.iter().cloned())
+            .collect()
+    }
+    fn item(&mut self, item: &'a TopItem) -> Checked<()> {
+        let empty = Scope::new();
+        match item {
+            TopItem::Fn(f) => {
+                let scope = self.params(&f.params);
+                if let Some(r) = &f.requires {
+                    self.expr(r, &scope, Some(Ty::Bool))?;
+                }
+                if let Some(d) = &f.decreases {
+                    self.expr(d, &scope, None)?;
+                }
+                self.expr(&f.body, &scope, Some(self.ty(&f.ret_ty)))?;
+            }
+            TopItem::Query(q) => {
+                self.expr(&q.body, &self.params(&q.params), Some(self.ty(&q.ret_ty)))?;
+            }
+            TopItem::Const { ty, value, .. } => {
+                self.expr(value, &empty, Some(self.ty(ty)))?;
+            }
+            TopItem::Law(l) => self.law(l)?,
+            TopItem::Effect(h) => {
+                for l in &h.laws {
+                    self.law(l)?;
+                }
+            }
+            TopItem::Machine(m) => {
+                if let Some((base, _)) = &m.refines {
+                    self.u.bases.insert(m.name.clone(), base.clone());
+                }
+                let tapes = self
+                    .d
+                    .tapes
+                    .iter()
+                    .filter(|((name, _), _)| *name == m.name)
+                    .map(|((_, k), t)| ((*k).into(), self.ty(t)))
+                    .collect();
+                self.in_rule = true;
+                for mi in &m.items {
+                    if let MachineItem::Rule(r) = mi {
+                        self.rule(&m.name, r, &tapes)?;
+                    }
+                }
+                self.in_rule = false;
+            }
+            TopItem::Mapping(m) => {
+                for arm in &m.arms {
+                    self.bind(&arm.lhs, self.ty(&m.src_ty), &mut Scope::new())?;
+                    self.bind(&arm.rhs, self.ty(&m.dst_ty), &mut Scope::new())?;
+                }
+            }
+            TopItem::Grammar(g) => self.grammar(&g.items, &empty)?,
+            TopItem::Import { .. }
+            | TopItem::TapesGroup { .. }
+            | TopItem::TokensGroup { .. }
+            | TopItem::Enum(_)
+            | TopItem::Struct(_) => {}
+        }
+        Ok(())
+    }
+    fn grammar(&mut self, items: &'a [super::ast::GrammarItemDecl], outer: &Scope) -> Checked<()> {
+        use super::ast::{GrammarItem, GrammarItemDecl};
+        for item in items {
+            let mut scope = outer.clone();
+            match item {
+                GrammarItemDecl::NonTermBlock { params, items, .. } => {
+                    scope.extend(self.params(params));
+                    self.grammar(items, &scope)?;
+                }
+                GrammarItemDecl::Rule { items, guard, .. } => {
+                    for sym in items {
+                        match sym {
+                            GrammarItem::ByteRead { var, len_expr, .. } => {
+                                if let Some(x) = len_expr {
+                                    self.expr(x, &scope, Some(Ty::Int(W::Int)))?;
+                                }
+                                scope.insert(var.clone(), self.u.fresh());
+                            }
+                            GrammarItem::TypedNonTerm { var, args, .. } => {
+                                for x in args {
+                                    self.expr(x, &scope, None)?;
+                                }
+                                scope.insert(var.clone(), self.u.fresh());
+                            }
+                            GrammarItem::NonTerm(n) | GrammarItem::TokCap { var: n, .. } => {
+                                scope.insert(n.clone(), self.u.fresh());
+                            }
+                            GrammarItem::TokVariant { vars, .. } => {
+                                for n in vars {
+                                    scope.insert(n.clone(), self.u.fresh());
+                                }
+                            }
+                            GrammarItem::Lit(_) => {}
+                        }
+                    }
+                    if let Some(x) = guard {
+                        self.expr(x, &scope, Some(Ty::Bool))?;
+                    }
+                }
+                GrammarItemDecl::InlineToken(_) | GrammarItemDecl::Precedence { .. } => {}
+            }
+        }
+        Ok(())
+    }
+    fn law(&mut self, l: &'a LawDecl) -> Checked<()> {
+        let mut scope = Scope::new();
+        let body = match &l.body {
+            LawBody::Expr(e) => e,
+            LawBody::ForallVal { params, body } => {
+                scope = self.params(params);
+                body
+            }
+            LawBody::Steps {
+                machine,
+                s1,
+                s2,
+                body,
+                ..
+            } => {
+                for n in [s1, s2] {
+                    scope.insert(n.clone(), Ty::Step(machine.clone()));
+                }
+                body
+            }
+            LawBody::Runs {
+                machine,
+                first,
+                mid,
+                last,
+                body,
+                ..
+            } => {
+                for n in [first, last] {
+                    scope.insert(n.clone(), Ty::Step(machine.clone()));
+                }
+                if let Some(n) = mid {
+                    scope.insert(n.clone(), Ty::Trace(machine.clone()));
+                }
+                body
+            }
+        };
+        self.expr(body, &scope, Some(Ty::Bool))?;
+        Ok(())
+    }
+    fn rule(&mut self, m: &str, r: &'a RuleDecl, tapes: &Scope) -> Checked<()> {
+        let mut scope = tapes.clone();
+        for d in &r.diffs {
+            if let Some(t) = tapes.get(&d.tape) {
+                self.bind(&d.pat, t.clone(), &mut scope)?;
+            }
+        }
+        if let Some(st) = &r.state_trans {
+            self.state_pat(m, &st.from, &mut scope, st.span)?;
+        }
+        for (n, t) in r.input.iter().chain(&r.extra_inputs) {
+            scope.insert(n.clone(), self.ty(t));
+        }
+        for clause in &r.where_clauses {
+            match clause {
+                WhereClause::Let(p, e, span) => {
+                    let t = self.expr(e, &scope, None)?;
+                    let mut bound = Scope::new();
+                    self.bind(p, t, &mut bound)?;
+                    for n in bound.keys() {
+                        if scope.get(n).is_some_and(|old| self.resource(old)) {
+                            return Err(LangError::refusal(
+                                "linear-shadowing",
+                                *span,
+                                format!("cannot shadow resource {n}"),
+                            ));
+                        }
+                    }
+                    scope.extend(bound);
+                }
+                WhereClause::Requires(e, _) => {
+                    self.expr(e, &scope, Some(Ty::Bool))?;
+                }
+                WhereClause::Emit(e, _) => {
+                    self.expr(e, &scope, self.d.events.get(m).map(|t| self.ty(t)))?;
+                }
+            }
+        }
+        for d in &r.diffs {
+            if let Some(e) = &d.after {
+                self.expr(e, &scope, tapes.get(&d.tape).cloned())?;
+            }
+        }
+        if let Some(e) = &r.ret_expr {
+            self.expr(e, &scope, r.ret_ty.as_ref().map(|t| self.ty(t)))?;
+        }
+        if let Some(st) = &r.state_trans {
+            self.state(m, &st.to, &scope, st.span)?;
+        }
+        Ok(())
+    }
+    fn state_pat(&mut self, m: &str, p: &StatePat, scope: &mut Scope, sp: Span) -> Checked<()> {
+        match p {
+            StatePat::Unit(n) => {
+                if let Some(VariantKind::Struct(_) | VariantKind::Tuple(_)) = self.d.variant(m, n) {
+                    return Err(mismatch(sp, "missing state pattern payload"));
+                }
+            }
+            StatePat::Tuple(n, ps) => {
+                if let Some(VariantKind::Tuple(ts)) = self.d.variant(m, n) {
+                    arity(ts.len(), ps.len(), sp, "ctor-arity-mismatch")?;
+                    for (p, t) in ps.iter().zip(ts) {
+                        self.bind(p, self.ty(t), scope)?;
+                    }
+                } else if self.d.variant(m, n).is_some() {
+                    return Err(mismatch(sp, "unexpected state tuple pattern"));
+                }
+            }
+            StatePat::Struct(n, fs) => {
+                if let Some(VariantKind::Struct(ds)) = self.d.variant(m, n) {
+                    let mut bound = Scope::new();
+                    self.pat_fields(fs, ds, &Scope::new(), &mut bound, sp)?;
+                    scope.extend(bound);
+                } else if self.d.variant(m, n).is_some() {
+                    return Err(mismatch(sp, "unexpected state field pattern"));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn state(&mut self, m: &str, s: &'a StateExpr, scope: &Scope, sp: Span) -> Checked<()> {
+        match s {
+            StateExpr::Unit(n) => {
+                if let Some(VariantKind::Struct(_) | VariantKind::Tuple(_)) = self.d.variant(m, n) {
+                    return Err(mismatch(sp, "missing state payload"));
+                }
+            }
+            StateExpr::Tuple(n, es) => {
+                if let Some(VariantKind::Tuple(ts)) = self.d.variant(m, n) {
+                    arity(ts.len(), es.len(), sp, "ctor-arity-mismatch")?;
+                    for (e, t) in es.iter().zip(ts) {
+                        self.expr(e, scope, Some(self.ty(t)))?;
+                    }
+                } else if self.d.variant(m, n).is_some() {
+                    return Err(mismatch(sp, "unexpected state tuple"));
+                }
+            }
+            StateExpr::Struct(n, fs) => {
+                if let Some(VariantKind::Struct(ds)) = self.d.variant(m, n) {
+                    self.fields(fs, ds, scope, &Scope::new(), sp, true)?;
+                } else if self.d.variant(m, n).is_some() {
+                    return Err(mismatch(sp, "unexpected state fields"));
+                }
+            }
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                self.expr(cond, scope, Some(Ty::Bool))?;
+                self.state(m, then_st, scope, sp)?;
+                self.state(m, else_st, scope, sp)?;
+            }
+        }
+        Ok(())
+    }
+    fn resource(&self, t: &Ty) -> bool {
+        super::compose::type_linearity(&self.u.resolve(t.clone()).surface(), self.resources)
+            != super::ast::Linearity::Copyable
+    }
+    fn bind(&mut self, p: &Pat, t: Ty, scope: &mut Scope) -> Checked<()> {
+        let mut bindings = Scope::new();
+        self.pat(p, t, &mut bindings)?;
+        for (n, t) in bindings {
+            self.table.bindings.insert((id(p), n.clone()), t.clone());
+            scope.insert(n, t);
+        }
+        Ok(())
+    }
+    fn name(&mut self, scope: &mut Scope, n: &str, t: Ty, sp: Span) -> Checked<()> {
+        if let Some(prev) = scope.insert(n.into(), t.clone()) {
+            self.u.unify(prev, t, sp, "invalid-ctor-pattern")?;
+        }
+        Ok(())
+    }
+    fn pat_fields(
+        &mut self,
+        fs: &[FieldPat],
+        ds: &[FieldDecl],
+        vars: &Scope,
+        out: &mut Scope,
+        sp: Span,
+    ) -> Checked<()> {
+        for f in fs {
+            let (FieldPat::Named(n, _) | FieldPat::Shorthand(n)) = f else {
+                continue;
+            };
+            let Some(d) = ds.iter().find(|d| d.name == *n) else {
+                return Err(LangError::refusal(
+                    "unknown-struct-field",
+                    sp,
+                    format!("unknown field {n}"),
+                ));
+            };
+            let t = self.subst(&d.ty, vars);
+            if let FieldPat::Named(_, p) = f {
+                self.pat(p, t, out)?;
+            } else {
+                self.name(out, n, t, sp)?;
+            }
+        }
+        Ok(())
+    }
+    #[expect(
+        clippy::large_stack_frames,
+        clippy::too_many_lines,
+        reason = "exhaustive pattern typing"
+    )]
+    fn pat(&mut self, p: &Pat, t: Ty, out: &mut Scope) -> Checked<()> {
+        let t = self.u.resolve(t);
+        let code = "invalid-ctor-pattern";
+        self.table.patterns.insert(id(p), t.clone());
+        if matches!(t, Ty::Var(i) if !self.u.numbers.contains(&i))
+            && !matches!(p, Pat::Wild(_) | Pat::Var(..) | Pat::At(..) | Pat::Or(..))
+        {
+            self.uncertain = true;
+        }
+        match p {
+            Pat::Wild(_) => {}
+            Pat::Var(n, sp) => self.name(out, n, t, *sp)?,
+            Pat::At(n, q, sp) => {
+                if self.resource(&t) {
+                    return Err(LangError::refusal(
+                        "linear-at-alias",
+                        *sp,
+                        format!("cannot alias resource as {n}"),
+                    ));
+                }
+                self.name(out, n, t.clone(), *sp)?;
+                self.pat(q, t, out)?;
+            }
+            Pat::Or(a, b, span) => {
+                let mut left = Scope::new();
+                let mut right = Scope::new();
+                self.pat(a, t.clone(), &mut left)?;
+                self.pat(b, t, &mut right)?;
+                if left.keys().ne(right.keys()) {
+                    return Err(LangError::refusal(
+                        "or-pat-binder-mismatch",
+                        *span,
+                        "both alternatives must bind the same names",
+                    ));
+                }
+                for (n, ty) in left.into_iter().chain(right) {
+                    self.name(out, &n, ty, *span)?;
+                }
+            }
+            Pat::Int(_, sp) | Pat::BigInt(_, sp) | Pat::Bits(_, sp) => {
+                self.u.unify(t, Ty::Int(W::Int), *sp, code)?;
+                if let Pat::Bits(bs, _) = p {
+                    for b in bs {
+                        if let BitField::Var { name, span, .. } = b {
+                            self.name(out, name, Ty::Int(W::Int), *span)?;
+                        }
+                    }
+                }
+            }
+            Pat::Str(_, sp) => {
+                self.u.unify(t, Ty::Str, *sp, code)?;
+            }
+            Pat::Bool(_, sp) => {
+                self.u.unify(t, Ty::Bool, *sp, code)?;
+            }
+            Pat::None(sp) | Pat::Some(_, sp) => {
+                let a = self.u.fresh();
+                self.u.unify(t, opt(a.clone()), *sp, code)?;
+                if let Pat::Some(q, _) = p {
+                    self.pat(q, a, out)?;
+                }
+            }
+            Pat::Ok(q, sp) | Pat::Err(q, sp) => {
+                let a = self.u.fresh();
+                let b = self.u.fresh();
+                self.u.unify(t, res(a.clone(), b.clone()), *sp, code)?;
+                self.pat(q, if matches!(p, Pat::Ok(..)) { a } else { b }, out)?;
+            }
+            Pat::Tuple(a, b, sp) => {
+                let flat = matches!(b.as_ref(),Pat::Tuple(_,_,end) if end.end==sp.end);
+                let (x, y) = match t {
+                    Ty::Tuple(mut ts) if (ts.len() > 2) == flat && ts.len() >= 2 => {
+                        let x = ts.remove(0);
+                        (x, if flat { Ty::Tuple(ts) } else { ts.remove(0) })
+                    }
+                    Ty::Var(i) if !self.u.numbers.contains(&i) => {
+                        let x = self.u.fresh();
+                        let y = self.u.fresh();
+                        self.u.unify(t, pair(x.clone(), y.clone()), *sp, code)?;
+                        (x, y)
+                    }
+                    _ => {
+                        return Err(LangError::refusal(
+                            "tuple-arity-mismatch",
+                            *sp,
+                            "tuple pattern has wrong arity",
+                        ));
+                    }
+                };
+                self.pat(a, x, out)?;
+                self.pat(b, y, out)?;
+            }
+            Pat::ListEmpty(sp) | Pat::ListSingle(_, sp) | Pat::ListCons { span: sp, .. } => {
+                let elem = if let Ty::Trace(n) = &t {
+                    Ty::Step(n.clone())
+                } else {
+                    let a = self.u.fresh();
+                    self.u.unify(t.clone(), list(a.clone()), *sp, code)?;
+                    a
+                };
+                if let Pat::ListSingle(q, _) = p {
+                    self.pat(q, elem, out)?;
+                } else if let Pat::ListCons { head, tail, .. } = p {
+                    self.pat(head, elem, out)?;
+                    self.pat(tail, t, out)?;
+                }
+            }
+            Pat::Struct { name, fields, span } => {
+                if let Ty::Tapes(m) = &t
+                    && name.is_none()
+                {
+                    for f in fields {
+                        let (FieldPat::Named(n, _) | FieldPat::Shorthand(n)) = f else {
+                            continue;
+                        };
+                        let ty = self.d.tapes.get(&(m, n)).ok_or_else(|| {
+                            LangError::refusal(
+                                "unknown-struct-field",
+                                *span,
+                                format!("unknown tape {n}"),
+                            )
+                        })?;
+                        if let FieldPat::Named(_, q) = f {
+                            self.pat(q, self.ty(ty), out)?;
+                        } else {
+                            self.name(out, n, self.ty(ty), *span)?;
+                        }
+                    }
+                    return Ok(());
+                }
+                let n = name.as_deref().or(if let Ty::Struct(n, _) = &t {
+                    Some(n.as_str())
+                } else {
+                    None
+                });
+                let invalid = || {
+                    LangError::refusal("unknown-struct-pattern", *span, "invalid record pattern")
+                };
+                let Some(n) = n else { return Err(invalid()) };
+                let ds = self.d.records.get(n).ok_or_else(invalid)?;
+                let (owner, vars) = self.owner(n);
+                self.u.unify(t, owner, *span, "unknown-struct-pattern")?;
+                self.pat_fields(fields, ds, &vars, out, *span)?;
+            }
+            Pat::Ctor {
+                enum_name: n,
+                variant: v,
+                span: sp,
+                ..
+            }
+            | Pat::CtorStruct {
+                enum_name: n,
+                variant: v,
+                span: sp,
+                ..
+            } => {
+                let (owner, vars) = self.owner(n);
+                if t != Ty::Machine(n.clone()) {
+                    self.u.unify(t, owner, *sp, code)?;
+                }
+                let invalid =
+                    || LangError::refusal(code, *sp, format!("invalid pattern for {n}::{v}"));
+                let kind = self.d.variant(n, v).ok_or_else(invalid)?;
+                if let Pat::Ctor { args, .. } = p {
+                    let ts = match kind {
+                        VariantKind::Tuple(ts) => ts.as_slice(),
+                        VariantKind::Unit => &[],
+                        VariantKind::Struct(_) => return Err(invalid()),
+                    };
+                    arity(ts.len(), args.len(), *sp, "ctor-arity-mismatch")?;
+                    for (q, ty) in args.iter().zip(ts) {
+                        self.pat(q, self.subst(ty, &vars), out)?;
+                    }
+                } else if let (Pat::CtorStruct { fields, .. }, VariantKind::Struct(ds)) = (p, kind)
+                {
+                    self.pat_fields(fields, ds, &vars, out, *sp)?;
+                } else {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+    fn fields(
+        &mut self,
+        fs: &'a [(String, Expr)],
+        ds: &[FieldDecl],
+        scope: &Scope,
+        vars: &Scope,
+        sp: Span,
+        complete: bool,
+    ) -> Checked<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for (n, e) in fs {
+            let Some(d) = ds.iter().find(|d| d.name == *n) else {
+                return Err(LangError::refusal(
+                    "unknown-struct-field",
+                    sp,
+                    format!("unknown field {n}"),
+                ));
+            };
+            if !seen.insert(n) {
+                return Err(mismatch(sp, format!("duplicate field {n}")));
+            }
+            self.expr(e, scope, Some(self.subst(&d.ty, vars)))?;
+        }
+        if complete && seen.len() != ds.len() {
+            return Err(mismatch(sp, "missing field"));
+        }
+        Ok(())
+    }
+    fn lookup(&mut self, n: &str, scope: &Scope) -> Ty {
+        scope
+            .get(n)
+            .cloned()
+            .or_else(|| self.d.constants.get(n).map(|t| self.ty(t)))
+            .unwrap_or_else(|| self.u.fresh())
+    }
+    fn declared(&mut self, t: Option<&TypeExpr>) -> Ty {
+        if let Some(t) = t {
+            self.ty(t)
+        } else {
+            self.u.fresh()
+        }
+    }
+    fn field(&mut self, t: Ty, n: &str, sp: Span) -> Checked<Ty> {
+        let unknown =
+            || LangError::refusal("unknown-struct-field", sp, format!("unknown field {n}"));
+        Ok(match t {
+            Ty::Tuple(ts) => n
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| ts.get(i).cloned())
+                .ok_or_else(|| {
+                    LangError::refusal("tuple-index-out-of-bounds", sp, "invalid tuple field")
+                })?,
+            Ty::Trace(m) if matches!(n, "first" | "last") => Ty::Step(m),
+            Ty::List(x) if matches!(n, "first" | "last") => *x,
+            Ty::Step(m) if n == "tapes" => Ty::Tapes(m),
+            Ty::Step(m) if n == "state" => Ty::Enum(m, vec![]),
+            Ty::Step(m) if n == "event" => {
+                opt(self.declared(self.d.events.get(m.as_str()).copied()))
+            }
+            Ty::Tapes(m) | Ty::Machine(m) => {
+                self.declared(self.d.tapes.get(&(m.as_str(), n)).copied())
+            }
+            Ty::Cst(x) if n == "ast" => *x,
+            Ty::Cst(_) if n == "text" => Ty::Str,
+            Ty::Cst(_) if n == "span" => Ty::Struct("Span".into(), vec![]),
+            Ty::Struct(s, _) if s == "Span" && matches!(n, "start" | "end" | "line" | "col") => {
+                Ty::Int(W::Int)
+            }
+            Ty::Struct(s, ts) => {
+                let ds = self.d.records.get(s.as_str()).ok_or_else(unknown)?;
+                let d = ds.iter().find(|d| d.name == n).ok_or_else(unknown)?;
+                self.subst(&d.ty, &self.member_vars(&s, &ts))
+            }
+            Ty::Var(_) | Ty::Param(_) => self.u.fresh(),
+            _ => return Err(unknown()),
+        })
+    }
+    fn effect(&self, n: &str, op: &str) -> Option<Ty> {
+        let f = self.d.effects.get(n)?.fns.iter().find(|f| f.name == op)?;
+        Some(fun(
+            f.params.iter().map(|p| self.ty(&p.ty)).collect(),
+            self.ty(&f.ret_ty),
+        ))
+    }
+    fn hooks(&mut self, hooks: &'a [HookBind], scope: &Scope) -> Checked<()> {
+        for h in hooks {
+            let t = self.apply(self.effect(&h.hook, &h.op), &h.args, scope, None, h.span)?;
+            self.expr(&h.result, scope, Some(t))?;
+        }
+        Ok(())
+    }
+    fn apply(
+        &mut self,
+        sig: Option<Ty>,
+        args: &'a [Expr],
+        scope: &Scope,
+        expected: Option<Ty>,
+        sp: Span,
+    ) -> Checked<Ty> {
+        let Some(Ty::Fn(ps, r)) = sig else {
+            for e in args {
+                self.expr(e, scope, None)?;
+            }
+            return Ok(self.u.fresh());
+        };
+        arity(ps.len(), args.len(), sp, "ctor-arity-mismatch")?;
+        if let Some(t) = expected
+            && !matches!((&*r, &t), (Ty::Int(_), Ty::Int(_)))
+        {
+            self.u.unify(*r.clone(), t, sp, "type-mismatch")?;
+        }
+        for (e, t) in args.iter().zip(ps) {
+            self.expr(e, scope, Some(t))?;
+        }
+        Ok(self.u.resolve(*r))
+    }
+    fn qualified(&mut self, n: &str, op: &str, len: usize, sp: Span) -> Checked<Option<Ty>> {
+        if let Some(t) = signature(n, op, len) {
+            return Ok(Some(self.u.instantiate(t)));
+        }
+        if let Some(t) = self.effect(n, op) {
+            return Ok(Some(t));
+        }
+        if let Some(k) = self.d.variant(n, op) {
+            let (r, vars) = self.owner(n);
+            let args = match k {
+                VariantKind::Unit => vec![],
+                VariantKind::Tuple(ts) => ts.iter().map(|t| self.subst(t, &vars)).collect(),
+                VariantKind::Struct(_) => return Err(mismatch(sp, "expected named fields")),
+            };
+            return Ok(Some(fun(args, r)));
+        }
+        if self.d.params.contains_key(n) {
+            return Err(mismatch(sp, format!("unknown variant {n}::{op}")));
+        }
+        Ok(None)
+    }
+    fn call(&mut self, n: &str) -> Option<Ty> {
+        if let Some(f) = self.d.functions.get(n) {
+            let vars = self.variables(&f.type_params);
+            return Some(fun(
+                f.params.iter().map(|p| self.subst(&p.ty, &vars)).collect(),
+                self.subst(&f.ret_ty, &vars),
+            ));
+        }
+        if let Some(q) = self.d.queries.get(n) {
+            return Some(fun(
+                q.params.iter().map(|p| self.ty(&p.ty)).collect(),
+                self.ty(&q.ret_ty),
+            ));
+        }
+        if let Some((input, output)) = self.d.generated.get(n) {
+            return Some(fun(vec![self.ty(input)], self.ty(output)));
+        }
+        if n == "span_of" {
+            return Some(fun(vec![self.u.fresh()], Ty::Struct("Span".into(), vec![])));
+        }
+        if let Some(law) = self.d.laws.get(n) {
+            let args = match law {
+                LawBody::Expr(_) => vec![],
+                LawBody::ForallVal { params, .. } => {
+                    params.iter().map(|p| self.ty(&p.ty)).collect()
+                }
+                LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
+                    vec![Ty::Trace(machine.clone())]
+                }
+            };
+            return Some(fun(args, Ty::Bool));
+        }
+        None
+    }
+    fn element(&mut self, t: Ty, sp: Span) -> Checked<Ty> {
+        match self.u.resolve(t) {
+            Ty::Trace(m) => Ok(Ty::Step(m)),
+            t => {
+                let a = self.u.fresh();
+                self.u.unify(t, list(a.clone()), sp, "type-mismatch")?;
+                Ok(self.u.resolve(a))
+            }
+        }
+    }
+    fn binary(
+        &mut self,
+        op: BinOp,
+        a: &'a Expr,
+        b: &'a Expr,
+        scope: &Scope,
+        sp: Span,
+    ) -> Checked<Ty> {
+        use BinOp as B;
+        let want = match op {
+            B::And | B::Or | B::Implies => Some(Ty::Bool),
+            B::Eq | B::Ne | B::Concat | B::Lt | B::Le | B::Gt | B::Ge => None,
+            B::Add
+            | B::Sub
+            | B::Mul
+            | B::Div
+            | B::Rem
+            | B::BitAnd
+            | B::BitOr
+            | B::BitXor
+            | B::Shl
+            | B::Shr => Some(Ty::Int(W::Int)),
+        };
+        let x = self.expr(a, scope, want.clone())?;
+        let y = self.expr(b, scope, want)?;
+        if matches!(op, B::Shl | B::Shr) {
+            return Ok(x);
+        }
+        let t = self.u.unify(x, y, sp, "type-mismatch")?;
+        Ok(
+            if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge) {
+                Ty::Bool
+            } else {
+                t
+            },
+        )
+    }
+    // Wildcard-only matches may discard a heterogeneous result. Still check
+    // every child, including conditions, annotations and callback bodies.
+    fn sibling(&mut self, e: &'a Expr, scope: &Scope, prior: Option<Ty>) -> Checked<Ty> {
+        if self.discarding
+            && let Some(t) = prior
+        {
+            let next = self.expr(e, scope, None)?;
+            return Ok(self
+                .u
+                .unify(t, next, e.span(), "type-mismatch")
+                .unwrap_or(Ty::Discarded));
+        }
+        self.expr(e, scope, prior)
+    }
+    fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
+        let expected = expected.map(|t| self.u.resolve(t));
+        let mut t = self.synth(e, scope, expected.clone())?;
+        if let Some(want) = expected {
+            t = if matches!((&t,&want),(Ty::Int(_),Ty::Int(w)) if *w!=W::Int) {
+                want
+            } else {
+                self.u.unify(t, want, e.span(), "type-mismatch")?
+            };
+        }
+        self.table.expressions.insert(id(e), t.clone());
+        Ok(t)
+    }
+    #[expect(
+        clippy::large_stack_frames,
+        clippy::too_many_lines,
+        reason = "exhaustive expression typing"
+    )]
+    fn synth(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
+        let sp = e.span();
+        Ok(match e {
+            Expr::Unit(_) => Ty::Unit,
+            Expr::Bool(..) => Ty::Bool,
+            Expr::Int(..) => self.u.literal(),
+            Expr::BigInt(..) => Ty::Int(W::U256),
+            Expr::Str(..) => Ty::Str,
+            Expr::Var(n, _) => self.lookup(n, scope),
+            Expr::Tuple(a, b, _) => {
+                let flat = matches!(b.as_ref(),Expr::Tuple(_,_,s) if s.end==sp.end);
+                let (x, y) = if let Some(Ty::Tuple(mut ts)) = expected {
+                    if (ts.len() > 2) != flat || ts.len() < 2 {
+                        return Err(LangError::refusal(
+                            "tuple-arity-mismatch",
+                            sp,
+                            "tuple arity",
+                        ));
+                    }
+                    (
+                        Some(ts.remove(0)),
+                        Some(if flat { Ty::Tuple(ts) } else { ts.remove(0) }),
+                    )
+                } else {
+                    (None, None)
+                };
+                tuple(self.expr(a, scope, x)?, self.expr(b, scope, y)?, flat)
+            }
+            Expr::None(_) => opt(self.u.fresh()),
+            Expr::Some(x, _) => opt(self.expr(
+                x,
+                scope,
+                if let Some(Ty::Option(a)) = expected {
+                    Some(*a)
+                } else {
+                    None
+                },
+            )?),
+            Expr::Ok(x, _) => res(
+                self.expr(
+                    x,
+                    scope,
+                    if let Some(Ty::Result(a, _)) = expected {
+                        Some(*a)
+                    } else {
+                        None
+                    },
+                )?,
+                self.u.fresh(),
+            ),
+            Expr::Err(x, _) => res(
+                self.u.fresh(),
+                self.expr(
+                    x,
+                    scope,
+                    if let Some(Ty::Result(_, b)) = expected {
+                        Some(*b)
+                    } else {
+                        None
+                    },
+                )?,
+            ),
+            Expr::List(es, _) => {
+                let mut t = if let Some(Ty::List(a)) = expected {
+                    *a
+                } else {
+                    self.u.fresh()
+                };
+                for x in es {
+                    t = self.sibling(x, scope, Some(t))?;
+                }
+                list(t)
+            }
+            Expr::ListCons { head, tail, .. } => {
+                let h = self.expr(head, scope, None)?;
+                self.expr(tail, scope, Some(list(h)))?
+            }
+            Expr::ListFold {
+                list: xs,
+                init,
+                acc_var,
+                elem_var,
+                body,
+                ..
+            } => {
+                let xs = self.expr(xs, scope, None)?;
+                let a = self.element(xs, sp)?;
+                let t = self.expr(init, scope, expected)?;
+                let mut inner = scope.clone();
+                inner.insert(acc_var.clone(), t.clone());
+                inner.insert(elem_var.clone(), a);
+                self.expr(body, &inner, Some(t))?
+            }
+            Expr::Lambda { params, body, .. } => {
+                let (ts, r) = if let Some(Ty::Fn(ts, r)) = expected {
+                    (ts, Some(*r))
+                } else {
+                    (params.iter().map(|_| self.u.fresh()).collect(), None)
+                };
+                arity(ts.len(), params.len(), sp, "type-mismatch")?;
+                let mut inner = scope.clone();
+                for (p, t) in params.iter().zip(&ts) {
+                    self.bind(p, t.clone(), &mut inner)?;
+                }
+                fun(ts, self.expr(body, &inner, r)?)
+            }
+            Expr::QualCall { ns, op, args, .. } => {
+                let es = args.as_deref().unwrap_or_default();
+                let sig = self.qualified(ns, op, es.len(), sp)?;
+                self.apply(sig, es, scope, expected, sp)?
+            }
+            Expr::Call { callee, args, .. } => {
+                if self.in_rule
+                    && self.d.queries.contains_key(callee.as_str())
+                    && !self.d.functions.contains_key(callee.as_str())
+                {
+                    return Err(LangError::refusal(
+                        "query-in-where",
+                        sp,
+                        format!("query {callee} in rule"),
+                    ));
+                }
+                let sig = self.call(callee);
+                self.apply(sig, args, scope, expected, sp)?
+            }
+            Expr::StructLit {
+                name, base, fields, ..
+            } => {
+                let (owner, vars) = self.owner(name);
+                if let Some(t) = expected {
+                    self.u.unify(t, owner.clone(), sp, "type-mismatch")?;
+                }
+                if let Some(b) = base {
+                    self.expr(b, scope, Some(owner.clone()))?;
+                }
+                let ds = self
+                    .d
+                    .records
+                    .get(name.as_str())
+                    .ok_or_else(|| mismatch(sp, format!("unknown record {name}")))?;
+                self.fields(fields, ds, scope, &vars, sp, base.is_none())?;
+                self.u.resolve(owner)
+            }
+            Expr::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                ..
+            } => {
+                let (owner, vars) = self.owner(enum_name);
+                let Some(VariantKind::Struct(ds)) = self.d.variant(enum_name, variant) else {
+                    return Err(mismatch(sp, "invalid record constructor"));
+                };
+                self.fields(fields, ds, scope, &vars, sp, true)?;
+                self.u.resolve(owner)
+            }
+            Expr::Field { base, field, .. } => {
+                let t = self.expr(base, scope, None)?;
+                {
+                    let b = self.u.default_trace(t);
+                    self.field(b, field, sp)?
+                }
+            }
+            Expr::Let {
+                pat,
+                ty,
+                value,
+                body,
+                ..
+            } => {
+                let v = self.expr(value, scope, ty.as_ref().map(|t| self.ty(t)))?;
+                let mut inner = scope.clone();
+                self.bind(pat, v, &mut inner)?;
+                self.expr(body, &inner, expected)?
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.expr(cond, scope, Some(Ty::Bool))?;
+                let t = self.expr(then_br, scope, expected)?;
+                self.sibling(else_br, scope, Some(t))?
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let unused = arms.iter().all(|(p, _)| matches!(p, Pat::Wild(_)));
+                let outer = std::mem::replace(&mut self.discarding, unused);
+                let subject = self.expr(scrutinee, scope, None);
+                self.discarding = outer;
+                let t = subject.map_err(|err| {
+                    if !unused && err.refusal_code() == Some("type-mismatch") {
+                        LangError::refusal("invalid-ctor-pattern", sp, err.to_string())
+                    } else {
+                        err
+                    }
+                })?;
+                let mut out = expected;
+                let mut rows = vec![];
+                for (p, x) in arms {
+                    let mut inner = scope.clone();
+                    self.uncertain = false;
+                    self.bind(p, t.clone(), &mut inner)?;
+                    if !self.uncertain {
+                        rows.push(p);
+                    }
+                    out = Some(self.sibling(x, &inner, out)?);
+                }
+                self.matches.push((sp, rows));
+                out.unwrap_or_else(|| self.u.fresh())
+            }
+            Expr::IsPat { expr, pat, .. } => {
+                let t = self.expr(expr, scope, None)?;
+                self.bind(pat, t, &mut Scope::new())?;
+                Ty::Bool
+            }
+            Expr::Try(x, _) => {
+                let t = self.expr(x, scope, None)?;
+                match self.u.resolve(t) {
+                    Ty::Result(t, _) | Ty::Option(t) => *t,
+                    Ty::Var(_) => self.u.fresh(),
+                    _ => return Err(mismatch(sp, "expected Option or Result")),
+                }
+            }
+            Expr::Assert { cond, rest, .. } => {
+                self.expr(cond, scope, Some(Ty::Bool))?;
+                if let Some(x) = rest {
+                    self.expr(x, scope, expected)?
+                } else {
+                    Ty::Unit
+                }
+            }
+            Expr::Discard(x, _) => {
+                self.expr(x, scope, None)?;
+                Ty::Unit
+            }
+            Expr::Unary { expr, op, .. } => self.expr(
+                expr,
+                scope,
+                Some(match op {
+                    UnOp::Not => Ty::Bool,
+                    UnOp::Neg => Ty::Int(W::Int),
+                }),
+            )?,
+            Expr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs, scope, sp)?,
+            Expr::Exists {
+                var, list_id, pred, ..
+            }
+            | Expr::Forall {
+                var, list_id, pred, ..
+            } => {
+                let mut inner = scope.clone();
+                let t = self.lookup(list_id, scope);
+                inner.insert(var.clone(), self.element(t, sp)?);
+                self.expr(pred, &inner, Some(Ty::Bool))?
+            }
+            Expr::TemporalMatch {
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => {
+                let mut inner = scope.clone();
+                let xs = self.expr(trace, scope, None)?;
+                let t = self.element(xs.clone(), sp)?;
+                inner.insert(s1.clone(), t.clone());
+                inner.insert(mid.clone(), xs);
+                inner.insert(s2.clone(), t);
+                for clause in clauses {
+                    match clause {
+                        QueryClause::Let(p, x, _) => {
+                            let t = self.expr(x, &inner, None)?;
+                            self.bind(p, t, &mut inner)?;
+                        }
+                        QueryClause::Requires(x, _) => {
+                            self.expr(x, &inner, Some(Ty::Bool))?;
+                        }
+                        QueryClause::RequiresForall {
+                            var, list_id, pred, ..
+                        } => {
+                            let mut sub = inner.clone();
+                            let t = self.lookup(list_id, &inner);
+                            sub.insert(var.clone(), self.element(t, sp)?);
+                            self.expr(pred, &sub, Some(Ty::Bool))?;
+                        }
+                    }
+                }
+                let y = self.expr(then_br, &inner, expected)?;
+                self.expr(else_br, scope, Some(y))?
+            }
+            Expr::MachineInit {
+                machine,
+                fields,
+                hook_binds,
+                ..
+            }
+            | Expr::MachineRun {
+                machine,
+                fields,
+                hook_binds,
+                ..
+            } => {
+                self.hooks(hook_binds, scope)?;
+                for (n, x) in fields {
+                    let t = self.d.tapes.get(&(machine, n)).map(|t| self.ty(t));
+                    self.expr(x, scope, t)?;
+                }
+                if let Expr::MachineRun { handle_arms, .. } = e {
+                    for arm in handle_arms {
+                        let mut inner = scope.clone();
+                        self.state_pat(machine, &arm.state_pat, &mut inner, sp)?;
+                        self.expr(&arm.arg, &inner, None)?;
+                    }
+                }
+                if self.in_rule || matches!(expected, Some(Ty::Machine(_))) {
+                    Ty::Machine(machine.clone())
+                } else if matches!(e, Expr::MachineInit { .. }) {
+                    self.u.initial(machine)
+                } else {
+                    Ty::Trace(machine.clone())
+                }
+            }
+            Expr::MethodCall {
+                base, method, args, ..
+            } => {
+                let t = self.expr(base, scope, None)?;
+                let base = self.u.default_trace(t);
+                let params = if let Ty::Machine(m) | Ty::Trace(m) = &base {
+                    self.d.rules.get(&(m.as_str(), method)).map(|rule| {
+                        rule.input
+                            .iter()
+                            .chain(&rule.extra_inputs)
+                            .map(|(_, t)| self.ty(t))
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    None
+                };
+                if let Some(ts) = &params {
+                    arity(ts.len(), args.len(), sp, "ctor-arity-mismatch")?;
+                }
+                for (i, a) in args.iter().enumerate() {
+                    self.expr(a, scope, params.as_ref().and_then(|ts| ts.get(i)).cloned())?;
+                }
+                match base {
+                    Ty::Machine(n) => self.declared(self.d.methods.get(&(n.as_str(), method))),
+                    Ty::Trace(n) => Ty::Trace(n),
+                    _ => self.u.fresh(),
+                }
+            }
+            Expr::HandleEffect { expr, handlers, .. } => {
+                let t = self.expr(expr, scope, None)?;
+                let guarded = matches!(t, Ty::Option(_));
+                let t = if let Ty::Option(x) = t { *x } else { t };
+                let mut parts = if let Ty::Tuple(ts) = t { ts } else { vec![t] };
+                for (i, (_, h)) in handlers.iter().enumerate() {
+                    parts.insert(i + 1, self.expr(h, scope, None)?);
+                }
+                let out = Ty::Tuple(parts);
+                if guarded { opt(out) } else { out }
+            }
+        })
+    }
+}

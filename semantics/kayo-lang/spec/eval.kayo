@@ -29,7 +29,7 @@ struct SealedMachine {
     name: Str,
     tps: Map<Str, KType>,
     ro_tps: Set<Str>,
-    sts: List<Str>,
+    sts: List<KVariantDecl>,
     terminals: Set<Str>,
     rls: List<SealedRule>,
 }
@@ -169,10 +169,10 @@ fn seal_machine_items(
     groups: Map<Str, List<KTapeDecl>>,
     tps: Map<Str, KType>,
     ro_tps: Set<Str>,
-    sts: List<Str>,
+    sts: List<KVariantDecl>,
     terms: Set<Str>,
     rls: List<SealedRule>,
-) -> (Map<Str, KType>, Set<Str>, List<Str>, Set<Str>, List<SealedRule>) {
+) -> (Map<Str, KType>, Set<Str>, List<KVariantDecl>, Set<Str>, List<SealedRule>) {
     match items {
         [] => (tps, ro_tps, sts, terms, rls),
         [it, rest @ ..] => match it {
@@ -182,8 +182,7 @@ fn seal_machine_items(
             },
             KMachineItem::States(vs_l) => {
                 let vs = variant_list_vec(vs_l);
-                let snames = vs |> List::map(|v| eval_variant_name(v));
-                seal_machine_items(rest, groups, tps, ro_tps, snames, collect_eval_terms(vs, terms), rls)
+                seal_machine_items(rest, groups, tps, ro_tps, vs, collect_eval_terms(vs, terms), rls)
             },
             KMachineItem::RemoveRule(rn) =>
                 seal_machine_items(rest, groups, tps, ro_tps, sts, terms, remove_sealed_rule(rls, rn)),
@@ -1074,6 +1073,11 @@ fn try_temporal_pairs(
     }
 }
 
+fn match_lexical(p: KPat, value: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+    let bound = match_pat(p, value, Map::empty())?;
+    Option::Some(merge_str_maps(env, bound))
+}
+
 fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match b {
         KBlock::Empty => Option::Some(env),
@@ -1088,7 +1092,7 @@ fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<
                 _ => Option::None,
             },
             KStmt::Let(pat, _, val_e) => match eval_expr(val_e, w, env) {
-                EvalFlow::Ok(v) => match match_pat(pat, v, env) {
+                EvalFlow::Ok(v) => match match_lexical(pat, v, env) {
                     Option::Some(env2) => eval_where_guard(rest, w, env2),
                     Option::None => Option::None,
                 },
@@ -1389,7 +1393,7 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
         KExpr::Let(pat, opt_ty, val_e, body) => match eval_expr(val_e, w, env) {
             EvalFlow::Ok(v) => {
                 let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                match match_pat(pat, cv, env) {
+                match match_lexical(pat, cv, env) {
                     Option::Some(env2) => eval_expr(body, w, env2),
                     Option::None => EvalFlow::Refused("let-pattern-mismatch"),
                 }
@@ -1422,7 +1426,7 @@ fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             KStmt::Let(pat, opt_ty, val_e) => match eval_expr(val_e, w, env) {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                    match match_pat(pat, cv, env) {
+                    match match_lexical(pat, cv, env) {
                         Option::Some(env2) => eval_block(rest, w, env2),
                         Option::None => EvalFlow::Refused("let-pattern-mismatch"),
                     }
@@ -1447,7 +1451,7 @@ fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
 
 fn machine_init_state(m: SealedMachine) -> KVal {
     match m.sts {
-        [first_st, ..] => KVal::Ctor(m.name, first_st, []),
+        [first_st, ..] => KVal::Ctor(m.name, eval_variant_name(first_st), []),
         [] => KVal::Ctor(m.name, "Running", []),
     }
 }
@@ -1485,20 +1489,42 @@ fn match_state_pat(sp: KStatePat, mname: Str, cur_st: KVal, env: Map<Str, KVal>)
     }
 }
 
-fn eval_state_expr(se: KStateExpr, mname: Str, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+fn state_variant(name: Str, variants: List<KVariantDecl>) -> Option<KVariantDecl> {
+    match variants {
+        [] => Option::None,
+        [v, rest @ ..] => if eval_variant_name(v) == name { Option::Some(v) } else { state_variant(name, rest) },
+    }
+}
+
+fn coerce_payload(args: List<KVal>, tys: List<KType>) -> List<KVal> {
+    match (args, tys) {
+        ([v, vs @ ..], [ty, ts @ ..]) => List::concat([coerce_val_type(ty, v)], coerce_payload(vs, ts)),
+        _ => [],
+    }
+}
+
+fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match se {
-        KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(mname, sn, [])),
+        KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.name, sn, [])),
         KStateExpr::Tuple(sn, args_l) => match eval_expr_list(expr_list_vec(args_l), w, env) {
-            Result::Ok(args) => EvalFlow::Ok(KVal::Ctor(mname, sn, args)),
+            Result::Ok(args) => match state_variant(sn, sm.sts) {
+                Option::Some(KVariantDecl::Tuple(_, ts)) | Option::Some(KVariantDecl::TermTuple(_, ts)) =>
+                    EvalFlow::Ok(KVal::Ctor(sm.name, sn, coerce_payload(args, type_list_vec(ts)))),
+                _ => EvalFlow::Refused("invalid-state-payload"),
+            },
             Result::Err(fl) => fl,
         },
         KStateExpr::Struct(sn, fs) => match eval_field_inits(field_init_list_vec(fs), w, env, Map::empty()) {
-            Result::Ok(fm) => EvalFlow::Ok(KVal::CtorStruct(mname, sn, fm)),
+            Result::Ok(fm) => match state_variant(sn, sm.sts) {
+                Option::Some(KVariantDecl::Struct(_, ds)) | Option::Some(KVariantDecl::TermStruct(_, ds)) =>
+                    EvalFlow::Ok(KVal::CtorStruct(sm.name, sn, coerce_field_map(fm, field_decls_to_map(field_decl_list_vec(ds), Map::empty())))),
+                _ => EvalFlow::Refused("invalid-state-payload"),
+            },
             Result::Err(fl) => fl,
         },
         KStateExpr::If(KCondExpr::Wrap(c), t, f) => match eval_expr(c, w, env) {
-            EvalFlow::Ok(KVal::Bool(true)) => eval_state_expr(t, mname, w, env),
-            EvalFlow::Ok(KVal::Bool(false)) => eval_state_expr(f, mname, w, env),
+            EvalFlow::Ok(KVal::Bool(true)) => eval_state_expr(t, sm, w, env),
+            EvalFlow::Ok(KVal::Bool(false)) => eval_state_expr(f, sm, w, env),
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool"),
             other => other,
         },
@@ -1552,7 +1578,7 @@ fn eval_rule_where(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal) 
             KStmt::Let(pat, opt_ty, val_e) => match eval_expr(val_e, rw, env) {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                    match match_pat(pat, cv, env) {
+                    match match_lexical(pat, cv, env) {
                         Option::Some(env2) => eval_rule_where(rest, w, env2, emitted),
                         Option::None => WhereOutcome::Rollback,
                     }
@@ -1642,7 +1668,7 @@ fn try_fire_rule(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: K
                                 Result::Ok(new_tps) => {
                                     let next_st_fl = match r.trans {
                                         Option::None => EvalFlow::Ok(cur_st),
-                                        Option::Some((_, to_e)) => eval_state_expr(to_e, sm.name, w, env3),
+                                        Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),
                                     };
                                     match next_st_fl {
                                         EvalFlow::Ok(next_st) => {
@@ -2106,7 +2132,7 @@ fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, 
             match vr {
                 EvalFlow::Ok(v) => {
                     let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                    match match_pat(pat, cv, env) {
+                    match match_lexical(pat, cv, env) {
                         Option::Some(env2) => eval_expr_eff(body, w, env2, effs1),
                         Option::None => (EvalFlow::Refused("let-pattern-mismatch"), effs1),
                     }
@@ -2238,7 +2264,7 @@ fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, K
                 match r1 {
                     EvalFlow::Ok(v) => {
                         let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                        match match_pat(pat, cv, env) {
+                        match match_lexical(pat, cv, env) {
                             Option::Some(env2) => eval_block_eff(rest, w, env2, effs1),
                             Option::None => (EvalFlow::Refused("let-pattern-mismatch"), effs1),
                         }
@@ -2304,7 +2330,7 @@ fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KV
                 match r {
                     EvalFlow::Ok(v) => {
                         let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                        match match_pat(pat, cv, env) {
+                        match match_lexical(pat, cv, env) {
                             Option::Some(env2) => eval_rule_where_eff(rest, w, env2, emitted, effs1),
                             Option::None => (WhereOutcome::Rollback, effs1),
                         }
@@ -2403,7 +2429,7 @@ fn try_fire_rule_eff(
                                     Result::Ok(new_tps) => {
                                         let next_st_fl = match r.trans {
                                             Option::None => EvalFlow::Ok(cur_st),
-                                            Option::Some((_, to_e)) => eval_state_expr(to_e, sm.name, w, env3),
+                                            Option::Some((_, to_e)) => eval_state_expr(to_e, sm, w, env3),
                                         };
                                         match next_st_fl {
                                             EvalFlow::Ok(next_st) => {

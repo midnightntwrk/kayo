@@ -2731,19 +2731,12 @@ pub(super) fn emit_state_expr_lean(
     match se {
         StateExpr::Unit(v) => format!("(pure {mn}State.{v})"),
         StateExpr::Tuple(v, es) => {
-            let tys = m
-                .states
-                .iter()
-                .find(|s| s.name == *v)
-                .and_then(|s| match &s.kind {
-                    VariantKind::Tuple(ts) => Some(ts.clone()),
-                    _ => None,
-                });
+            let tys = m.state_tuple(v);
             let mut lets = Vec::new();
             let mut vars = Vec::new();
             for (i, e) in es.iter().enumerate() {
                 let sv = ectx.fresh("st");
-                let ee = ectx.emit_expr(e, tys.as_ref().and_then(|ts| ts.get(i)));
+                let ee = ectx.emit_expr(e, tys.get(i));
                 lets.push(format!("let {sv} ← {ee}"));
                 vars.push(sv);
             }
@@ -2754,17 +2747,10 @@ pub(super) fn emit_state_expr_lean(
             )
         }
         StateExpr::Struct(v, fs) => {
-            let ordered = m
-                .states
-                .iter()
-                .find(|s| s.name == *v)
-                .and_then(|s| match &s.kind {
-                    VariantKind::Struct(fds) => Some(fds.clone()),
-                    _ => None,
-                });
+            let ordered = m.state_fields(v);
             let mut lets = Vec::new();
             let mut vars = Vec::new();
-            for fd in ordered.unwrap_or_default() {
+            for fd in ordered {
                 if let Some((_, e)) = fs.iter().find(|(k, _)| k == &fd.name) {
                     let sv = ectx.fresh("st");
                     let ee = ectx.emit_expr(e, Some(&fd.ty));

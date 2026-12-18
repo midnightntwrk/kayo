@@ -1,0 +1,110 @@
+schema_version = 1
+language_target = "kayo-2.0"
+ci_policy = "banned"
+
+[[invariant]]
+id = "INV-BIND-01"
+area = "bindings"
+title = "Lexical shadowing for let and match"
+normative = """
+Both `let x = e` and `match` arm variable patterns must bind fresh lexically-shadowed names in the inner scope.
+Non-linear equality checking must apply strictly within a single pattern (for example `(x, x)`) and machine rule tape patterns, never across outer lexical environments.
+"""
+
+[[invariant]]
+id = "INV-BIND-02"
+area = "bindings"
+title = "Explicit rule scope precedence"
+normative = """
+Inside a machine rule, lexical lookup precedence must be identical across CoreEval, Native, Symbolic, Lean, Self-Hosted, and SmtIr:
+innermost let/match binders > rule where bindings > rule parameters > source state-pattern binders > all pre-state tapes (mutable and readonly) > module constants.
+"""
+
+[[invariant]]
+id = "INV-NAME-01"
+area = "modules"
+title = "Namespace-scoped name resolution and privacy"
+normative = """
+The NameResolver pass in `src/lang/resolve.rs` must resolve every identifier once to `(ModuleId, DeclNamespace, DeclId)` before type-checking, lowering, or proof generation.
+Namespaces must separate Value (`fn`, `const`), Query (`query`), Type (`struct`, `enum`, `type`), Machine (`machine`), Effect (`effect`), Grammar (`grammar`), Mapping (`mapping`), and Law (`law`).
+A declaration in one namespace must never overwrite ownership or visibility of a declaration in another namespace.
+Every top-level declaration kind — including `machine`, `effect`, `query`, `tapes`, `tokens`, and `Trace<M>` references in types and `law ... in M::steps` headers — must enforce `pub` visibility uniformly in both Rust and self-hosted `check.kayo`.
+"""
+
+[[invariant]]
+id = "INV-TYPE-01"
+area = "typechecker"
+title = "Single bidirectional TypeChecker producing TypedCoreIr"
+normative = """
+Every expression, pattern, tape, state payload, rule, effect operation, lambda, and stdlib call must receive one verified `Type` in a single bidirectional type-checking pass in `src/lang/typecheck.rs` producing `TypedProgram` and its `TypeTable` in `src/lang/typed_ir.rs`.
+Downstream passes (`usefulness`, resource linearity, `SmtIr`, `SymbolicLayer`, `LeanLayer`, `NativeLayer`) must read the expression and pattern types from `TypeTable` and must not implement independent ad-hoc expression type inferencers.
+Ill-typed programs (such as `match 1 { true => 1, false => 0 }`, conflicting `if`/`match`/list branch types, wrong tuple/constructor arity, or nonexistent struct fields) must be rejected statically during type-checking.
+"""
+
+[[invariant]]
+id = "INV-TYPE-02"
+area = "typechecker"
+title = "Declarative polymorphic stdlib signature table"
+normative = """
+All stdlib functions and higher-order combinators (`List::*`, `Option::*`, `Result::*`, `Map::*`, `Set::*`, `Bytes::*`, `Str::*`, width ops) must be typed from one declarative polymorphic signature table.
+Callback bodies (such as `List::fold`, `List::map`, `List::filter_map`, `List::flat_map`, `Option::and_then`) must be type-checked and resource-checked uniformly through the single polymorphic instantiation engine, with zero per-combinator special-casing.
+"""
+
+[[invariant]]
+id = "INV-TYPE-03"
+area = "typechecker"
+title = "Machine state payload width enforcement"
+normative = """
+Machine state constructor expressions (`-> Ready { v: expr }`) must enforce and coerce every payload field to its declared field type at elaboration and runtime across all backends, matching tape coercion semantics.
+"""
+
+[[invariant]]
+id = "INV-LIN-01"
+area = "linearity"
+title = "Type-directed resource linearity across all declaration bodies"
+normative = """
+Resource linearity (`Copyable`, `Affine`, `Linear`) must be a pure structural function of `Type` (computed from `TypedCoreIr`), never guessed from untyped syntax.
+Linearity enforcement must run uniformly on every executable declaration body (`fn`, `query`, `machine` rules, `effect` handlers, `test`, `law`).
+Any `@`-pattern alias on a non-copyable type at any nesting depth must be rejected (`linear-at-alias`).
+Repeating collection callbacks must not capture outer non-copyable resources.
+"""
+
+[[invariant]]
+id = "INV-ARITH-01"
+area = "arithmetic"
+title = "Unified checked 128-bit host Int and directional refusal codes"
+normative = """
+Host `Int` arithmetic must use checked signed 128-bit bounds (`i128::MIN..=i128::MAX`) across all five execution backends (`core-eval`, `native`, `symbolic`, `kore-lean`, `lean`) and the self-hosted evaluator.
+Any arithmetic operation whose exact mathematical result exceeds the upper bound must refuse with `"int-overflow"`.
+Any arithmetic operation whose exact mathematical result falls below the lower bound must refuse with `"int-underflow"`.
+Division and remainder must truncate toward zero, with total divide-by-zero (`a / 0 == 0`, `a % 0 == a`) and `MIN / -1` refusing `"int-overflow"`.
+"""
+
+[[invariant]]
+id = "INV-SMT-01"
+area = "smt"
+title = "Fail-closed SmtIr lowering for Z3"
+normative = """
+Z3 proof generation (`src/lang/prove.rs`) must never traverse raw surface AST.
+It must lower `TypedCoreIr` into a small, explicitly closed `SmtIr` (at most 12 expression variants) where every width coercion, checked-overflow side condition, and lexical binder is explicit.
+Any `TypedCoreIr` construct outside the verified `SmtIr` fragment must immediately return `None` (`Unknown`) and never emit an unsound approximation.
+Every Z3 `Unknown` law must emit a compilable Lean 4.37.0 theorem obligation stub linked to the audit report.
+"""
+
+[[invariant]]
+id = "INV-AST-01"
+area = "compiler-hygiene"
+title = "No wildcard catch-all arms on core IR enums"
+normative = """
+Compiler static passes (`NameResolver`, `TypeChecker`, `usefulness`, `linearity`, `SmtIr` lowering, `SymbolicLayer`, `LeanLayer`) must match exhaustively over `TypedDecl`, `TypedExpr`, and `TypedPat` without catch-all `_ =>` fallbacks that silently accept unhandled variants.
+"""
+
+[[invariant]]
+id = "INV-KORE-01"
+area = "kore-and-lean"
+title = "Explicit CBV mode, general KORE-Lean simulation, and zero KoreLean leakage"
+normative = """
+`kore-lean` must expose an explicit kernel-proved `--eval-mode=cbv` option so `SymbolicLayer` requires zero head-count padding (`GroundPad`).
+`KayoBridge` core simulation modules (`RuleSim`, `EffectSim`) must stay strictly within the 72-module `KoreLean.Logic` closure.
+User proof packages (`lean/*-proofs/`) must never import `KoreLean`, must contain zero forbidden Lean tokens (`sorry`, `admit`, `native_decide`, `unsafe`, `implemented_by`, standalone `axiom`, accidental `partial def`), must use only `{propext, Classical.choice, Quot.sound}`, and must maintain compact SHA-256 `freeze.txt` (< 32 KB) with sub-second warm proof rebuilds.
+"""

@@ -381,3 +381,31 @@ impl CoreProgram {
         hasher.finalize().to_hex().to_string()
     }
 }
+
+impl CoreMachine {
+    pub(crate) fn state_tuple(&self, state: &str) -> &[TypeExpr] {
+        if let Some(crate::lang::ast::VariantKind::Tuple(ts)) = self
+            .states
+            .iter()
+            .find(|v| v.name == state)
+            .map(|v| &v.kind)
+        {
+            ts
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn state_fields(&self, state: &str) -> &[crate::lang::ast::FieldDecl] {
+        if let Some(crate::lang::ast::VariantKind::Struct(fs)) = self
+            .states
+            .iter()
+            .find(|v| v.name == state)
+            .map(|v| &v.kind)
+        {
+            fs
+        } else {
+            &[]
+        }
+    }
+}

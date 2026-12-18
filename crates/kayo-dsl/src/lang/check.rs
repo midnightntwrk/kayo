@@ -9,8 +9,8 @@ use crate::lang::ast::{
     TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
-    SubmachineContext, check_fn_linearity, data_linearities, desugar_expr,
-    elaborate_hierarchical_machine, rewrite_with_decls,
+    SubmachineContext, check_fn_linearity, desugar_expr,
+    elaborate_hierarchical_machine, rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
     CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram,
@@ -76,22 +76,15 @@ fn collect_prepass(program: &Program) -> PrePass {
 #[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "top-level single-pass elaborator dispatch")]
 pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
     let pre = collect_prepass(program);
-    let declared_structs: Vec<StructDecl> = program
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            TopItem::Struct(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-    let decls = super::usefulness::PatternDecls::new(program);
-    let struct_linearity = data_linearities(&declared_structs, &decls);
+    let typed = super::typecheck::check(program)?;
+    let decls = &typed.decls;
+    let struct_linearity = &typed.resources;
     let check_law_resources = |law: &LawDecl| match &law.body {
         LawBody::ForallVal { params, body } => {
-            check_fn_linearity(params, body, &struct_linearity, &decls)
+            check_fn_linearity(params, body, struct_linearity, decls)
         }
         LawBody::Expr(body) | LawBody::Steps { body, .. } | LawBody::Runs { body, .. } => {
-            check_fn_linearity(&[], body, &struct_linearity, &decls)
+            check_fn_linearity(&[], body, struct_linearity, decls)
         }
     };
 
@@ -144,7 +137,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 span,
             } => {
                 check_world1_expr(value, &pre.query_names, &pre.decl_hooks, None, *span)?;
-                check_fn_linearity(&[], value, &struct_linearity, &decls)?;
+                check_fn_linearity(&[], value, struct_linearity, decls)?;
                 consts.push(CoreConst {
                     name: name.clone(),
                     ty: ty.clone(),
@@ -160,8 +153,8 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                     &f.params,
                     f.decreases.iter().chain(&f.requires),
                     &f.body,
-                    &struct_linearity,
-                    &decls,
+                    struct_linearity,
+                    decls,
                 )?;
                 let mut f_clean = f.as_ref().clone();
                 f_clean.body = desugar_expr(&f_clean.body, &mut fresh_counter);
@@ -196,8 +189,8 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 validate_mapping(m, &pre.enum_variants)?;
                 let (dec_fn, enc_fn) = synthesize_mapping_fns(m);
                 if let Some(owner) = decl_modules.get(Ns::Mapping, &m.name).cloned() {
-                    decl_modules.insert((Ns::Fn, dec_fn.name.clone()), owner.clone());
-                    decl_modules.insert((Ns::Fn, enc_fn.name.clone()), owner);
+                    decl_modules.insert((Ns::Value, dec_fn.name.clone()), owner.clone());
+                    decl_modules.insert((Ns::Value, enc_fn.name.clone()), owner);
                 }
                 fns.push(dec_fn);
                 fns.push(enc_fn);
@@ -212,7 +205,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 let prev_enums = enums.len();
                 let prev_fns = fns.len();
                 let mut sealed = seal_machine(m, &tape_groups, &machine_map, &pre)?;
-                super::compose::check_machine_linearity(&sealed, &struct_linearity, &decls)?;
+                super::compose::check_machine_linearity(&sealed, m, struct_linearity, decls)?;
                 let mut sctx = SubmachineContext {
                     structs: &mut structs,
                     enums: &mut enums,
@@ -233,7 +226,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                         decl_modules.insert((Ns::Type, e.name.clone()), owner.clone());
                     }
                     for f in &fns[prev_fns..] {
-                        decl_modules.insert((Ns::Fn, f.name.clone()), owner.clone());
+                        decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
                     }
                 }
                 desugar_machine_rules(&mut sealed, &mut fresh_counter);
@@ -246,25 +239,22 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 laws.push(desugar_law(l, &mut fresh_counter));
             }
             TopItem::Query(q) => {
-                check_fn_linearity(&q.params, &q.body, &struct_linearity, &decls)?;
+                check_fn_linearity(&q.params, &q.body, struct_linearity, decls)?;
                 let mut q_clean = q.clone();
-                let rewritten = rewrite_with_decls(&q_clean.body, &machine_map);
+                let rewritten = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
                 q_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
                 queries.push(q_clean);
             }
         }
     }
 
-    crate::lang::usefulness::check_program_matches(
-        program,
-        &crate::lang::usefulness::enum_sigs(&enums, &machines),
-    )?;
+    typed.check_coverage(&super::usefulness::enum_sigs(&enums, &machines))?;
 
     let mut tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
-        check_fn_linearity(&[], &t.body, &struct_linearity, &decls)?;
+        check_fn_linearity(&[], &t.body, struct_linearity, decls)?;
         let mut t_clean = t.clone();
-        let rewritten = rewrite_with_decls(&t_clean.body, &machine_map);
+        let rewritten = rewrite_submachine_inits(&t.body, &machine_map, typed.types());
         t_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
         tests.push(t_clean);
     }

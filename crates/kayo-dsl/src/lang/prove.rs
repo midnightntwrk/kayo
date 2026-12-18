@@ -277,7 +277,7 @@ impl SmtEnv {
         super::compose::collect_pat_binders(
             pat,
             None,
-            &super::usefulness::PatternDecls::default(),
+            &super::resolve::Declarations::default(),
             &mut |name, _, _, _| {
                 rebound |= name.is_some_and(|n| self.bound(n));
             },
@@ -590,7 +590,7 @@ fn declare_rule_inputs(
     }
     if let Some(st) = &rule.state_trans {
         let pat = super::compose::state_pat_to_pat(&machine.name, &st.from, st.span);
-        let mut decls = super::usefulness::PatternDecls::default();
+        let mut decls = super::resolve::Declarations::default();
         decls.variants.insert(&machine.name, &machine.states);
         let mut valid = true;
         super::compose::collect_pat_binders(&pat, None, &decls, &mut |name, _, ty, _| {

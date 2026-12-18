@@ -1621,7 +1621,7 @@ structure SealedMachine where
   name : String
   tps : (KayoMap String KType)
   ro_tps : (KayoSet String)
-  sts : (List String)
+  sts : (List KVariantDecl)
   terminals : (KayoSet String)
   rls : (List SealedRule)
 def __kayo_canon_SealedMachine (x : SealedMachine) : String :=

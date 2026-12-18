@@ -492,9 +492,13 @@ impl Lowerer<'_> {
             }
             WhereClause::Let(p, e, _) => {
                 let v = self.ex(e, cx);
-                let outer: BTreeSet<String> = cx.scope.iter().cloned().collect();
-                let alts = self.pats(&[p], &outer);
+                let alts = self.pats(&[p], &BTreeSet::new());
                 let names = Self::alt_names(&alts);
+                let caps: Vec<_> = caps
+                    .iter()
+                    .filter(|n| !names.contains(n))
+                    .cloned()
+                    .collect();
                 let ncx = cx.with(&names);
                 let rest = self.where_chain(m, r, i + 1, &ncx);
                 let pre = vec![
@@ -526,7 +530,14 @@ impl Lowerer<'_> {
         match se {
             StateExpr::Unit(s) => format!("VCtor({ml}, {}, LNil())", lit_str(s)),
             StateExpr::Tuple(s, es) => {
-                let items: Vec<String> = es.iter().map(|e| self.ex(e, cx)).collect();
+                let items: Vec<String> = es
+                    .iter()
+                    .zip(m.state_tuple(s))
+                    .map(|(e, t)| {
+                        let v = self.ex(e, cx);
+                        self.co(t, &v)
+                    })
+                    .collect();
                 format!("WCtor({ml}, {}, {})", lit_str(s), wl(&items))
             }
             StateExpr::Struct(s, fields) => {
@@ -536,7 +547,12 @@ impl Lowerer<'_> {
                     "SS",
                     None,
                     fields,
-                    None,
+                    Some(
+                        &m.state_fields(s)
+                            .iter()
+                            .map(|f| (f.name.clone(), f.ty.clone()))
+                            .collect(),
+                    ),
                     &|c| format!("VCtorS({ml2}, {sl}, {c})"),
                     cx,
                 )

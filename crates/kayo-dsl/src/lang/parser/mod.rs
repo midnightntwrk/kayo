@@ -204,20 +204,10 @@ impl Parser {
                 let is_pub = self.eat(&TokenKind::KwPub);
                 let item = self.parse_top_item()?;
                 if is_pub {
-                    if let Some(key) = super::decl_key(&item)
-                        && !matches!(
-                            item,
-                            TopItem::Law(_)
-                                | TopItem::TapesGroup { .. }
-                                | TopItem::TokensGroup { .. }
-                        )
-                    {
+                    if let Some(key) = super::resolve::decl_key(&item) {
                         pub_decls.insert(key);
                     } else {
-                        return Err(LangError::parse(
-                            pub_sp,
-                            "`pub` is only valid on const, struct, enum, fn, effect, query, machine, mapping, or grammar declarations",
-                        ));
+                        return Err(LangError::parse(pub_sp, "imports cannot be marked `pub`"));
                     }
                 }
                 items.push(item);

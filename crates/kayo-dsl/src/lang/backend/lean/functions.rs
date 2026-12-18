@@ -270,7 +270,7 @@ pub(super) fn emit_lean_fns_topo(project: &mut Project, core: &CoreProgram, t: &
     math.pure.clone_from(&t.math_pure);
     for group in &t.groups {
         let name = &group[0];
-        let out = project.source(Ns::Fn, name);
+        let out = project.source(Ns::Value, name);
         if let Some(tag) = t.fuel.get(name) {
             let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
             emit_group(out, core, t, tag, &fs);
@@ -296,7 +296,7 @@ fn emit_function(out: &mut String, core: &CoreProgram, t: &TypeCtx, f: &FnDecl) 
     };
     let ty = lean_type(&f.ret_ty);
     let term = body(core, t, f);
-    if core.pub_decls.contains(&(Ns::Fn, name.clone())) {
+    if core.pub_decls.contains(&(Ns::Value, name.clone())) {
         out.push_str("@[expose] ");
     }
     let _ = writeln!(
@@ -391,7 +391,7 @@ fn emit_group(out: &mut String, core: &CoreProgram, t: &TypeCtx, tag: &str, fs: 
             out,
             "def __kayo_fn_{n}_fuel ({fuel} : Nat){ps} : Outcome {ty} := do\n  match ← runFuel {tag}_step {fuel} (.call_{n}{vs}{prev}) with\n  | .ret_{n} v => pure v\n  | _ => .refused \"invalid-dispatch\""
         );
-        if core.pub_decls.contains(&(Ns::Fn, n.clone())) {
+        if core.pub_decls.contains(&(Ns::Value, n.clone())) {
             out.push_str("@[expose] ");
         }
         let _ = writeln!(

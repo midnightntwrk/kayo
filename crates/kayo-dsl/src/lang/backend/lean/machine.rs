@@ -342,7 +342,7 @@ fn emit_diffs_chain_lr(
     ev_var: &str,
 ) -> String {
     let Some((first, rest)) = diffs.split_first() else {
-        return emit_where_chain_lr(ectx, m, r, &r.where_clauses, bound, ev_var);
+        return emit_where_chain_lr(ectx, m, r, &r.where_clauses, ev_var);
     };
     let t_ty = m
         .tapes
@@ -360,7 +360,6 @@ fn emit_where_chain_lr(
     m: &CoreMachine,
     r: &RuleDecl,
     clauses: &[WhereClause],
-    bound: &mut BTreeSet<String>,
     ev_var: &str,
 ) -> String {
     let Some((first, rest)) = clauses.split_first() else {
@@ -370,7 +369,7 @@ fn emit_where_chain_lr(
         WhereClause::Requires(cond, _) => {
             let vc = ectx.fresh("wr");
             let ec = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
-            let next = emit_where_chain_lr(ectx, m, r, rest, bound, ev_var);
+            let next = emit_where_chain_lr(ectx, m, r, rest, ev_var);
             format!("(do let {vc} ← {ec}; if {vc} then {next} else KayoRule.propNone)")
         }
         WhereClause::Let(pat, expr, _) => {
@@ -380,8 +379,8 @@ fn emit_where_chain_lr(
             if let Some(ref ty) = vt {
                 ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
             }
-            let matched = emit_pat_then(ectx, &vv, pat, vt.as_ref(), bound, |ec, b| {
-                emit_where_chain_lr(ec, m, r, rest, b, ev_var)
+            let matched = emit_pat_then(ectx, &vv, pat, vt.as_ref(), &mut BTreeSet::new(), |ec, _| {
+                emit_where_chain_lr(ec, m, r, rest, ev_var)
             });
             format!("(do let {vv} ← {ev}; {matched})")
         }
@@ -389,7 +388,7 @@ fn emit_where_chain_lr(
             let ev_v = ectx.fresh("wev");
             let ee = ectx.emit_expr(ev, m.emits.as_ref());
             let next =
-                emit_where_chain_lr(ectx, m, r, rest, bound, &format!("(Option.some {ev_v})"));
+                emit_where_chain_lr(ectx, m, r, rest, &format!("(Option.some {ev_v})"));
             format!("(do let {ev_v} ← {ee}; {next})")
         }
     }

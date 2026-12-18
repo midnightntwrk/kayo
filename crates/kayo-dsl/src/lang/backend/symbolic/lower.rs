@@ -1880,12 +1880,11 @@ impl<'a> Lowerer<'a> {
             Some(t) => self.co(t, &v),
             None => v,
         };
-        let outer: BTreeSet<String> = cx.scope.iter().cloned().collect();
-        let alts = self.pats(&[pat], &outer);
+        let alts = self.pats(&[pat], &BTreeSet::new());
         let names = Self::alt_names(&alts);
-        let mut m = Self::mention_set(&[body]);
-        walk_pat_names(pat, &mut m);
-        let caps = Self::caps(cx, &m, &[]);
+        let mut mentions = Self::mention_set(&[body]);
+        mentions.retain(|n| !names.contains(n));
+        let caps = Self::caps(cx, &mentions, &[]);
         let bcx = cx.with(&names);
         let b = self.ex(body, &bcx);
         let fail = rf("let-pattern-mismatch");

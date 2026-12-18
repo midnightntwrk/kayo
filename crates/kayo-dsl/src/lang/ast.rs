@@ -15,15 +15,17 @@ pub struct ModuleInfo {
     pub rel_path: String,
     /// Direct `import` module identifiers in declaration order.
     pub imports: Vec<String>,
+    /// Range of declarations in the merged source program.
+    pub items: std::ops::Range<usize>,
+    /// Explicit exports, local to this source module.
+    pub exports: BTreeSet<DeclKey>,
 }
 
 /// Declaration namespaces used by module resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum DeclNamespace {
-    /// Global values.
-    Const,
-    /// Functions, including synthesized functions.
-    Fn,
+    /// Functions and constants, including generated functions.
+    Value,
     /// World-2 queries.
     Query,
     /// Structs and enums.
@@ -37,7 +39,7 @@ pub enum DeclNamespace {
     /// Laws.
     Law,
     /// External hook interfaces.
-    Hook,
+    Effect,
     /// Tape groups.
     Tapes,
     /// Token groups.

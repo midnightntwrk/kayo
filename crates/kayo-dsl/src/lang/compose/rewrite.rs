@@ -4,31 +4,31 @@
 use crate::lang::ast::{Expr, TypeExpr, VariantKind};
 use crate::lang::core_ir::CoreMachine;
 use crate::lang::span::Span;
+use crate::lang::typed_ir::TypeTable;
 use std::collections::BTreeMap;
+
+struct Rewrite<'a> {
+    machines: &'a BTreeMap<String, CoreMachine>,
+    types: &'a TypeTable,
+}
 
 /// Rewrite sub-machine `M::init({ ... })`, `Pool::empty()`, `Pool::len(...)`, and
 /// `Pool::entries(...)` inside World-2 `test`, `query`, and `law` expressions.
+/// The expression must belong to the source program checked to produce `types`.
 #[must_use]
 pub fn rewrite_submachine_inits(
     expr: &Expr,
     machines: &BTreeMap<String, CoreMachine>,
+    types: &TypeTable,
 ) -> Expr {
-    rewrite_expr(expr, None, machines)
+    rewrite_expr(expr, None, &Rewrite { machines, types })
 }
 
-pub(crate) fn rewrite_with_decls(
-    expr: &Expr,
-    machines: &BTreeMap<String, CoreMachine>,
-) -> Expr {
-    rewrite_expr(expr, None, machines)
-}
-
-#[expect(clippy::too_many_lines, reason = "exhaustive Expr AST traversal for sub-machine lowering")]
-fn rewrite_expr(
-    expr: &Expr,
-    expected_ty: Option<&TypeExpr>,
-    machines: &BTreeMap<String, CoreMachine>,
-) -> Expr {
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive Expr AST traversal for sub-machine lowering"
+)]
+fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<'_>) -> Expr {
     match expr {
         Expr::MachineInit {
             machine,
@@ -141,14 +141,22 @@ fn rewrite_expr(
                 Expr::QualCall {
                     ns: ns.clone(),
                     op: op.clone(),
-                    args: Some(args.iter().map(|a| rewrite_expr(a, None, machines)).collect()),
+                    args: Some(
+                        args.iter()
+                            .map(|a| rewrite_expr(a, None, machines))
+                            .collect(),
+                    ),
                     span: *span,
                 }
             }
             _ => Expr::QualCall {
                 ns: ns.clone(),
                 op: op.clone(),
-                args: Some(args.iter().map(|a| rewrite_expr(a, None, machines)).collect()),
+                args: Some(
+                    args.iter()
+                        .map(|a| rewrite_expr(a, None, machines))
+                        .collect(),
+                ),
                 span: *span,
             },
         },
@@ -160,11 +168,21 @@ fn rewrite_expr(
             span,
         } => {
             let new_body = rewrite_expr(body, expected_ty, machines);
-            let inferred_ty = if let crate::lang::ast::Pat::Var(vname, _) = pat {
-                infer_var_expected_tape_ty(vname, &new_body, expected_ty, machines)
-            } else {
-                None
-            };
+            let inferred_ty = machines.types.expr(value).and_then(|t| {
+                if matches!(value.as_ref(), Expr::None(_))
+                    && matches!(pat, crate::lang::ast::Pat::Some(..))
+                {
+                    let mut t = t.clone();
+                    t.children(&mut |inner| {
+                        if matches!(inner, crate::lang::typed_ir::Ty::Var(_)) {
+                            *inner = crate::lang::typed_ir::Ty::Unit;
+                        }
+                    });
+                    Some(t.surface())
+                } else {
+                    t.lowered()
+                }
+            });
             let new_val = rewrite_expr(value, inferred_ty.as_ref().or(ty.as_deref()), machines);
             Expr::Let {
                 pat: pat.clone(),
@@ -258,7 +276,10 @@ fn rewrite_expr(
         },
         Expr::Call { callee, args, span } => Expr::Call {
             callee: callee.clone(),
-            args: args.iter().map(|a| rewrite_expr(a, None, machines)).collect(),
+            args: args
+                .iter()
+                .map(|a| rewrite_expr(a, None, machines))
+                .collect(),
             span: *span,
         },
         Expr::MethodCall {
@@ -269,7 +290,10 @@ fn rewrite_expr(
         } => Expr::MethodCall {
             base: Box::new(rewrite_expr(base, None, machines)),
             method: method.clone(),
-            args: args.iter().map(|a| rewrite_expr(a, None, machines)).collect(),
+            args: args
+                .iter()
+                .map(|a| rewrite_expr(a, None, machines))
+                .collect(),
             span: *span,
         },
         Expr::Assert { cond, rest, span } => Expr::Assert {
@@ -346,16 +370,40 @@ fn rewrite_expr(
             pred: Box::new(rewrite_expr(pred, None, machines)),
             span: *span,
         },
-        _ => expr.clone(),
+        Expr::Lambda { params, body, span } => Expr::Lambda {
+            params: params.clone(),
+            body: Box::new(rewrite_expr(body, None, machines)),
+            span: *span,
+        },
+        Expr::HandleEffect {
+            expr: call,
+            handlers,
+            span,
+        } => Expr::HandleEffect {
+            expr: Box::new(rewrite_expr(call, None, machines)),
+            handlers: handlers
+                .iter()
+                .map(|(effect, handler)| (effect.clone(), rewrite_expr(handler, None, machines)))
+                .collect(),
+            span: *span,
+        },
+        Expr::Unit(_)
+        | Expr::Int(..)
+        | Expr::BigInt(..)
+        | Expr::Bool(..)
+        | Expr::Str(..)
+        | Expr::Var(..)
+        | Expr::None(_)
+        | Expr::QualCall { args: None, .. } => expr.clone(),
     }
 }
 
 fn rewrite_machine_init_fields(
     machine: &str,
     fields: &[(String, Expr)],
-    machines: &BTreeMap<String, CoreMachine>,
+    machines: &Rewrite<'_>,
 ) -> Vec<(String, Expr)> {
-    let m = machines.get(machine);
+    let m = machines.machines.get(machine);
     fields
         .iter()
         .map(|(fname, fexpr)| {
@@ -369,10 +417,10 @@ fn build_submachine_inst_lit(
     machine: &str,
     fields: &[(String, Expr)],
     span: Span,
-    machines: &BTreeMap<String, CoreMachine>,
+    machines: &Rewrite<'_>,
 ) -> Expr {
     let mut out = Vec::new();
-    if let Some(m) = machines.get(machine)
+    if let Some(m) = machines.machines.get(machine)
         && let Some(first_st) = m.states.first()
     {
         let st_expr = match &first_st.kind {
@@ -398,140 +446,5 @@ fn build_submachine_inst_lit(
         base: None,
         fields: out,
         span,
-    }
-}
-
-fn infer_var_expected_tape_ty(
-    vname: &str,
-    expr: &Expr,
-    expr_expected: Option<&TypeExpr>,
-    machines: &BTreeMap<String, CoreMachine>,
-) -> Option<TypeExpr> {
-    match expr {
-        Expr::Var(v, _) if v == vname => expr_expected.cloned(),
-        Expr::MachineInit {
-            machine, fields, ..
-        }
-        | Expr::MachineRun {
-            machine, fields, ..
-        } => {
-            let m = machines.get(machine)?;
-            for (fname, fexpr) in fields {
-                let fty = m.tapes.iter().find(|t| t.name == *fname).map(|t| &t.ty);
-                if let Some(found) = infer_var_expected_tape_ty(vname, fexpr, fty, machines) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Expr::QualCall {
-            ns,
-            op,
-            args: Some(args),
-            ..
-        } => {
-            if ns == "Map" && op == "insert" && args.len() == 3 {
-                let val_ty = match expr_expected {
-                    Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
-                    _ => None,
-                };
-                return infer_var_expected_tape_ty(vname, &args[0], expr_expected, machines)
-                    .or_else(|| infer_var_expected_tape_ty(vname, &args[1], None, machines))
-                    .or_else(|| infer_var_expected_tape_ty(vname, &args[2], val_ty, machines));
-            }
-            if ns == "Pool" && op == "spawn" && args.len() == 2 {
-                let elem_ty = match expr_expected {
-                    Some(TypeExpr::Named(pname, _)) => pname
-                        .strip_prefix("Pool__")
-                        .map(|m| TypeExpr::Named(format!("{m}__Inst"), Vec::new())),
-                    _ => None,
-                };
-                return infer_var_expected_tape_ty(vname, &args[0], expr_expected, machines)
-                    .or_else(|| {
-                        infer_var_expected_tape_ty(vname, &args[1], elem_ty.as_ref(), machines)
-                    });
-            }
-            args.iter()
-                .find_map(|a| infer_var_expected_tape_ty(vname, a, None, machines))
-        }
-        Expr::Let {
-            pat,
-            ty,
-            value,
-            body,
-            ..
-        } => {
-            // Propagate transitive let-bindings: `let m0 = ...; let m1 = Map::insert(m0, ...); ...`
-            let bound_ty = if let crate::lang::ast::Pat::Var(bname, _) = pat {
-                infer_var_expected_tape_ty(bname, body, expr_expected, machines)
-                    .or_else(|| ty.as_deref().cloned())
-            } else {
-                ty.as_deref().cloned()
-            };
-            infer_var_expected_tape_ty(vname, value, bound_ty.as_ref(), machines)
-                .or_else(|| infer_var_expected_tape_ty(vname, body, expr_expected, machines))
-        }
-        Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } => {
-            infer_var_expected_tape_ty(vname, a, None, machines)
-                .or_else(|| infer_var_expected_tape_ty(vname, b, None, machines))
-        }
-        Expr::MethodCall { base, args, .. } => {
-            infer_var_expected_tape_ty(vname, base, None, machines).or_else(|| {
-                args.iter()
-                    .find_map(|a| infer_var_expected_tape_ty(vname, a, None, machines))
-            })
-        }
-        Expr::Assert { cond, rest, .. } => infer_var_expected_tape_ty(vname, cond, None, machines)
-            .or_else(|| {
-                rest.as_deref()
-                    .and_then(|r| infer_var_expected_tape_ty(vname, r, expr_expected, machines))
-            }),
-        Expr::Field { base, .. } | Expr::Some(base, _) => {
-            infer_var_expected_tape_ty(vname, base, None, machines)
-        }
-        Expr::Call { args, .. } | Expr::List(args, _) => args
-            .iter()
-            .find_map(|a| infer_var_expected_tape_ty(vname, a, None, machines)),
-        _ => None,
-    }
-}
-
-/// Remove all variable names bound by `pat` from `map`.
-pub(super) fn remove_pat_bindings<V>(pat: &crate::lang::ast::Pat, map: &mut BTreeMap<String, V>) {
-    use crate::lang::ast::{FieldPat, Pat};
-    match pat {
-        Pat::Var(v, _) => {
-            map.remove(v);
-        }
-        Pat::At(v, inner, _) => {
-            map.remove(v);
-            remove_pat_bindings(inner, map);
-        }
-        Pat::Tuple(a, b, _) | Pat::Or(a, b, _) => {
-            remove_pat_bindings(a, map);
-            remove_pat_bindings(b, map);
-        }
-        Pat::Some(x, _) | Pat::Ok(x, _) | Pat::Err(x, _) => remove_pat_bindings(x, map),
-        Pat::Ctor { args, .. } => {
-            for a in args {
-                remove_pat_bindings(a, map);
-            }
-        }
-        Pat::ListCons { head, tail, .. } => {
-            remove_pat_bindings(head, map);
-            remove_pat_bindings(tail, map);
-        }
-        Pat::Struct { fields, .. } | Pat::CtorStruct { fields, .. } => {
-            for f in fields {
-                match f {
-                    FieldPat::Named(_, p) => remove_pat_bindings(p, map),
-                    FieldPat::Shorthand(n) => {
-                        map.remove(n);
-                    }
-                    FieldPat::Rest => {}
-                }
-            }
-        }
-        _ => {}
     }
 }

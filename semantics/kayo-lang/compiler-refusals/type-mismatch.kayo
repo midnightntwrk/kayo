@@ -1,0 +1,1 @@
+fn conflicting_branch() -> Int { if true { 1 } else { false } }

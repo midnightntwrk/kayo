@@ -18,12 +18,15 @@ pub mod hillclimb;
 pub mod parser;
 pub mod project;
 pub mod prove;
+pub mod resolve;
 pub mod span;
 pub mod token;
+pub mod typecheck;
+pub mod typed_ir;
 pub mod u256;
 pub mod usefulness;
 
-use ast::{DeclKey, DeclModules, DeclNamespace as Ns, ModuleInfo, Program, TopItem};
+use ast::{DeclKey, DeclModules, ModuleInfo, Program, TopItem};
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;
 use backend::symbolic::SymbolicBackend;
@@ -134,8 +137,6 @@ pub fn load_program_with_overrides(
     let mut modules = Vec::new();
     let mut decl_modules = DeclModules::default();
     let mut pub_decls = BTreeSet::new();
-    let mut mod_pub_decls: std::collections::BTreeMap<String, BTreeSet<String>> =
-        std::collections::BTreeMap::new();
     let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
     let src = read_kayo_with_overrides(entry, overrides)?;
     let root = parse_program(&src)?;
@@ -150,7 +151,6 @@ pub fn load_program_with_overrides(
         &mut modules,
         &mut decl_modules,
         &mut pub_decls,
-        &mut mod_pub_decls,
         overrides,
     )?;
     visiting.remove(&root_canon);
@@ -165,19 +165,14 @@ pub fn load_program_with_overrides(
         .and_then(|s| s.to_str())
         .unwrap_or("main.kayo")
         .to_owned();
-    pub_decls.extend(root.pub_decls);
-    for item in root.items {
-        if !matches!(item, TopItem::Import { .. }) {
-            if let Some(name) = decl_key(&item) {
-                decl_modules.insert(name, root_id.clone());
-            }
-            merged_items.push(item);
-        }
-    }
+    pub_decls.extend(root.pub_decls.iter().cloned());
+    let items = resolve::merge(root.items, &root_id, &mut merged_items, &mut decl_modules);
     modules.push(ModuleInfo {
         id: root_id,
         rel_path: root_rel,
         imports: root_imports,
+        items,
+        exports: root.pub_decls,
     });
     Ok(Program {
         items: merged_items,
@@ -186,63 +181,6 @@ pub fn load_program_with_overrides(
         decl_modules,
         pub_decls,
     })
-}
-
-fn private_items(program: &Program) -> std::collections::BTreeMap<DeclKey, &str> {
-    let explicit: BTreeSet<_> = program
-        .pub_decls
-        .iter()
-        .filter_map(|(ns, name)| program.decl_modules.get(*ns, name))
-        .collect();
-    let mut private = std::collections::BTreeMap::new();
-    for key in program.items.iter().filter_map(decl_key) {
-        let (ns, name) = &key;
-        let Some(owner) = program.decl_modules.get(*ns, name) else {
-            continue;
-        };
-        if !explicit.contains(owner) || program.pub_decls.contains(&key) {
-            continue;
-        }
-        let suffixes: &[&str] = match ns {
-            Ns::Grammar => &[
-                "_parse",
-                "_parse_str",
-                "_parse_bytes",
-                "_parse_cst",
-                "_unparse",
-                "_unparse_bytes",
-                "_unparse_cst",
-                "_lex",
-                "_highlight",
-            ],
-            Ns::Mapping => &["_encode", "_decode"],
-            _ => &[],
-        };
-        for suffix in suffixes {
-            private.insert((Ns::Fn, format!("{name}{suffix}")), owner.as_str());
-        }
-        private.insert(key, owner.as_str());
-    }
-    private
-}
-
-fn decl_key(item: &TopItem) -> Option<DeclKey> {
-    let (ns, name) = match item {
-        TopItem::Import { .. } => return None,
-        TopItem::Const { name, .. } => (Ns::Const, name),
-        TopItem::TapesGroup { name, .. } => (Ns::Tapes, name),
-        TopItem::TokensGroup { name, .. } => (Ns::Tokens, name),
-        TopItem::Struct(s) => (Ns::Type, &s.name),
-        TopItem::Enum(e) => (Ns::Type, &e.name),
-        TopItem::Fn(f) => (Ns::Fn, &f.name),
-        TopItem::Effect(h) => (Ns::Hook, &h.name),
-        TopItem::Law(l) => (Ns::Law, &l.name),
-        TopItem::Mapping(m) => (Ns::Mapping, &m.name),
-        TopItem::Grammar(g) => (Ns::Grammar, &g.name),
-        TopItem::Machine(m) => (Ns::Machine, &m.name),
-        TopItem::Query(q) => (Ns::Query, &q.name),
-    };
-    Some((ns, name.clone()))
 }
 
 fn read_kayo_with_overrides(
@@ -281,12 +219,16 @@ fn collect_imports(
     out_modules: &mut Vec<ModuleInfo>,
     decl_modules: &mut DeclModules,
     pub_decls: &mut BTreeSet<DeclKey>,
-    mod_pub_decls: &mut std::collections::BTreeMap<String, BTreeSet<String>>,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<Vec<String>, LangError> {
     let mut direct_imports = Vec::new();
     for item in &program.items {
-        if let TopItem::Import { module, names, span } = item {
+        if let TopItem::Import {
+            module,
+            names,
+            span,
+        } = item
+        {
             if !direct_imports.contains(module) {
                 direct_imports.push(module.clone());
             }
@@ -313,46 +255,25 @@ fn collect_imports(
                     out_modules,
                     decl_modules,
                     pub_decls,
-                    mod_pub_decls,
                     overrides,
                 )?;
                 visiting.remove(&canon);
                 visited.insert(canon);
-                pub_decls.extend(sub.pub_decls.iter().cloned());
-                mod_pub_decls.insert(
-                    module.clone(),
-                    sub.pub_decls.into_iter().map(|(_, n)| n).collect(),
-                );
                 // World-2 isolation: `sub.tests` are intentionally ignored on import, while all
                 // World-1 items (including module-private helpers and diamond-shared decls) are
                 // merged once per canonical file.
-                for sub_item in sub.items {
-                    if !matches!(sub_item, TopItem::Import { .. }) {
-                        if let Some(name) = decl_key(&sub_item) {
-                            decl_modules.insert(name, module.clone());
-                        }
-                        out_items.push(sub_item);
-                    }
-                }
+                pub_decls.extend(sub.pub_decls.iter().cloned());
+                let items = resolve::merge(sub.items, module, out_items, decl_modules);
                 out_modules.push(ModuleInfo {
                     id: module.clone(),
                     rel_path: format!("{module}.kayo"),
                     imports: sub_imports,
+                    items,
+                    exports: sub.pub_decls,
                 });
             }
-            // Enforce `pub` visibility when the target module explicitly uses `pub`.
-            if let Some(target_pubs) = mod_pub_decls.get(module)
-                && !target_pubs.is_empty()
-            {
-                for req in names {
-                    if !target_pubs.contains(req) {
-                        return Err(LangError::refusal(
-                            "private-import",
-                            *span,
-                            format!("item `{req}` is private in module `{module}`"),
-                        ));
-                    }
-                }
+            if let Some(target) = out_modules.iter().find(|m| &m.id == module) {
+                resolve::check_import(target, names, *span)?;
             }
         }
     }
@@ -622,7 +543,12 @@ fn finalize_emit_report(
             + core.laws.len()
             + core.mappings.len()
             + core.grammars.len(),
-        native_files: compiled.native.files.iter().map(|f| f.path.clone()).collect(),
+        native_files: compiled
+            .native
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect(),
         symbolic_files: compiled
             .symbolic
             .files
