@@ -12,8 +12,8 @@ mod wasm_hooks;
 
 pub(crate) use wasm_hooks::{component_val_to_val, val_to_component_val};
 
-use crate::lang::ast::{FnDecl, HookBind, LawDecl, QueryDecl};
 use crate::lang::core_ir::{CoreGrammar, CoreMachine, CoreProgram, IntWidth};
+use crate::lang::core_ir::{FnDecl, HookBind, LawDecl, QueryDecl};
 use crate::lang::grammar_lr::LrTable;
 use crate::lang::u256::KayoU256;
 use expr::{eval_call_fn, eval_expr};
@@ -121,7 +121,25 @@ pub(super) enum StepFlow {
     Refused(String),
 }
 
-pub(super) type Env = BTreeMap<String, Val>;
+#[derive(Default, Clone)]
+pub(super) struct Env {
+    values: BTreeMap<u32, Val>,
+    measure: Option<(String, kayo_native_rt::KayoInt)>,
+}
+impl Env {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn extend(&mut self, other: Self) {
+        self.values.extend(other.values);
+    }
+    fn get(&self, id: u32) -> Option<&Val> {
+        self.values.get(&id)
+    }
+    fn insert(&mut self, id: u32, v: Val) {
+        self.values.insert(id, v);
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct HookEntry {
@@ -201,7 +219,11 @@ pub fn eval_program_with_coverage(
 pub fn eval_program_with_full_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> (EvalOutcome, BTreeMap<String, usize>, BTreeMap<String, usize>) {
+) -> (
+    EvalOutcome,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+) {
     let (out, r, f, _) = eval_program_with_grammar_coverage(program, wasm_hooks);
     (out, r, f)
 }
@@ -326,7 +348,7 @@ pub fn eval_program_with_grammar_coverage(
 #[must_use]
 pub fn eval_tests_batch_with_wasm_hooks(
     program: &CoreProgram,
-    tests: &[&crate::lang::ast::TestDecl],
+    tests: &[&crate::lang::core_ir::TestDecl],
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> Vec<EvalOutcome> {
     let mut world = World {
@@ -395,7 +417,11 @@ pub fn eval_tests_batch_with_wasm_hooks(
     out
 }
 
-pub(super) fn eval_hook_binds(binds: &[HookBind], w: &World<'_>, env: &Env) -> Result<Vec<HookEntry>, String> {
+pub(super) fn eval_hook_binds(
+    binds: &[HookBind],
+    w: &World<'_>,
+    env: &Env,
+) -> Result<Vec<HookEntry>, String> {
     let mut out = Vec::new();
     for b in binds {
         let mut args = Vec::with_capacity(b.args.len());
@@ -431,7 +457,11 @@ pub fn eval_fn_with_coverage(
     fn_name: &str,
     args: Vec<Val>,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
-) -> (EvalOutcome, BTreeMap<String, usize>, BTreeMap<String, usize>) {
+) -> (
+    EvalOutcome,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+) {
     let mut world = World {
         program,
         consts: BTreeMap::new(),
@@ -499,7 +529,11 @@ pub fn eval_fn_with_coverage(
             world.fn_hits.borrow().clone(),
         );
     };
-    *world.fn_hits.borrow_mut().entry(fn_name.to_owned()).or_default() += 1;
+    *world
+        .fn_hits
+        .borrow_mut()
+        .entry(fn_name.to_owned())
+        .or_default() += 1;
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),

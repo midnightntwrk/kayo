@@ -7,10 +7,7 @@
 //! backends (`SymbolicLayer`, `NativeLayer`, `LeanLayer`, `ToolingLayer`) consume one tiny,
 //! verified representation.
 
-use crate::lang::ast::{
-    Assoc, DeclKey, DeclModules, EnumDecl, Expr, FnDecl, GrammarItem, GrammarRhs, HookDecl,
-    LawDecl, MappingDecl, QueryDecl, RuleDecl, StructDecl, TestDecl, TypeExpr, VariantDecl,
-};
+pub use super::core_nodes::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -157,6 +154,8 @@ pub struct CoreTokenSpec {
 /// Resolved concrete syntax production ordered by descending precedence level (loosest first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreGrammarRule {
+    /// Declaration-local variables for captures and grammar arguments.
+    pub bindings: BTreeMap<String, u32>,
     /// Precedence level (`1` = tightest .. `N` = loosest, `0` = atoms/brackets).
     pub level: usize,
     /// Associativity for infix rules.
@@ -175,7 +174,7 @@ pub struct CoreNonTerm {
     /// Nonterminal name (first nonterminal is the start symbol).
     pub name: String,
     /// Optional data-dependent parameters (`Nt(n: Int)`).
-    pub params: Vec<crate::lang::ast::Param>,
+    pub params: Vec<Param>,
     /// Target AST type produced by this nonterminal.
     pub ast_ty: String,
     /// Resolved productions sorted by descending precedence level.
@@ -339,8 +338,6 @@ pub enum RecursionClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreProgram {
     #[serde(skip)]
-    pub(crate) types: std::sync::Arc<super::typed_ir::CodegenTypes>,
-    #[serde(skip)]
     pub(crate) smt: super::smt_ir::Plan,
     /// World-1 BLAKE3 hex semantic digest (excludes World-2 queries and tests!).
     pub semantic_digest: String,
@@ -412,7 +409,7 @@ impl CoreProgram {
         };
         let bytes = serde_json::to_vec(&view).unwrap_or_default();
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kayo-lang:v2:world1-core-ir");
+        hasher.update(b"kayo-lang:v3:world1-core-ir");
         hasher.update(&bytes);
         hasher.finalize().to_hex().to_string()
     }
@@ -420,7 +417,7 @@ impl CoreProgram {
 
 impl CoreMachine {
     pub(crate) fn state_tuple(&self, state: &str) -> &[TypeExpr] {
-        if let Some(crate::lang::ast::VariantKind::Tuple(ts)) = self
+        if let Some(VariantKind::Tuple(ts)) = self
             .states
             .iter()
             .find(|v| v.name == state)
@@ -432,8 +429,8 @@ impl CoreMachine {
         }
     }
 
-    pub(crate) fn state_fields(&self, state: &str) -> &[crate::lang::ast::FieldDecl] {
-        if let Some(crate::lang::ast::VariantKind::Struct(fs)) = self
+    pub(crate) fn state_fields(&self, state: &str) -> &[FieldDecl] {
+        if let Some(VariantKind::Struct(fs)) = self
             .states
             .iter()
             .find(|v| v.name == state)

@@ -5,8 +5,10 @@ use super::{
     CoreProgram, FnDecl, LeanEmitCtx, LeanMonad, Project, TypeExpr, collect_expr_callees,
     lean_fn_type_params, lean_ident, lean_type, tarjan_scc,
 };
-use crate::lang::ast::DeclNamespace as Ns;
-use crate::lang::{ast::Expr, backend::native::types::TypeCtx as Types, core_ir::RecursionClass};
+use crate::lang::core_ir::DeclNamespace as Ns;
+use crate::lang::{
+    backend::native::types::TypeCtx as Types, core_ir::Expr, core_ir::RecursionClass,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -15,10 +17,10 @@ use std::{
 #[derive(Clone)]
 pub(super) struct TypeCtx {
     pub mathematical: bool,
+    pub enums: crate::lang::usefulness::EnumSigs,
     math_pure: BTreeSet<String>,
     // Share the sealed expression types and lowered representations with Native.
     base: Types,
-    pub enums: crate::lang::usefulness::EnumSigs,
     coerced: BTreeSet<String>,
     groups: Vec<Vec<String>>,
     pub fuel: BTreeMap<String, String>,
@@ -56,7 +58,7 @@ impl TypeCtx {
                     .collect::<Vec<_>>(),
             );
             if let Some(Expr::Var(n, _)) = &f.decreases
-                && let Some(i) = f.params.iter().position(|p| p.name == *n)
+                && let Some(i) = f.params.iter().position(|p| p.id == n.id)
             {
                 measured.insert(f.name.clone(), i);
             }
@@ -113,9 +115,9 @@ impl TypeCtx {
         }
         let mut types = Self {
             mathematical: true,
+            enums: crate::lang::usefulness::enum_sigs(&core.enums, &core.machines),
             math_pure: BTreeSet::new(),
             base,
-            enums: crate::lang::usefulness::enum_sigs(&core.enums, &core.machines),
             coerced: BTreeSet::new(),
             groups,
             fuel,

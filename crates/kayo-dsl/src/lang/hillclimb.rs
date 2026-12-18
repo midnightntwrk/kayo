@@ -2,14 +2,12 @@
 //! Anti-shortcut metamorphic properties, Core-IR semantic mutation killing, and differential
 //! program mutation checks for hill-climbing `kayo-lang` backends without overfitting.
 
-use crate::lang::ast::{
-    BinOp, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause,
-};
+use crate::lang::ast::{BinOp, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause};
+use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
 use crate::lang::backend::native::NativeBackend;
 use crate::lang::backend::symbolic::SymbolicBackend;
-use crate::lang::backend::Backend as _;
-use crate::lang::check::{check_and_elaborate, state_pat_name};
+use crate::lang::check::check_and_elaborate;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, CompareReport, LegVerdict, RefusalPhase, canonicalize_val,
     evaluate_leg, judge_leg,
@@ -110,7 +108,8 @@ impl HillclimbReport {
                 }
             }
         }
-        if let Some(pct) = (self.core_mutations.killed * 100).checked_div(self.core_mutations.total) {
+        if let Some(pct) = (self.core_mutations.killed * 100).checked_div(self.core_mutations.total)
+        {
             let _ = writeln!(
                 out,
                 "\nCore-IR mutation kill score: {}/{} ({pct}%) [{} survived]",
@@ -266,15 +265,19 @@ fn prop_typestate_native_compile_fail(cases: &[(String, PathBuf, String)]) -> Pr
             };
             let Some(wrong_rule) = m.rules.iter().find(|r| {
                 r.input.is_some()
-                    && r.state_trans
-                        .as_ref()
-                        .is_some_and(|st| state_pat_name(&st.from) != first_state.name)
+                    && r.state_trans.as_ref().is_some_and(|st| {
+                        super::core_ir::state_pat_name(&st.from) != first_state.name
+                    })
             }) else {
                 continue;
             };
             checked += 1;
-            match verify_negative_typestate_compile(&core, &m.name, &first_state.name, &wrong_rule.name)
-            {
+            match verify_negative_typestate_compile(
+                &core,
+                &m.name,
+                &first_state.name,
+                &wrong_rule.name,
+            ) {
                 Ok(true) => passed += 1,
                 Ok(false) => failures.push(format!(
                     "{id}: rustc ACCEPTED invalid call `{}{}.{}(...)`",
@@ -421,7 +424,10 @@ fn push_surface_mut(
 /// Generate up to `cap` semantic mutants at the surface AST level and re-elaborate each into a
 /// sealed [`CoreProgram`] (general to any Kayo spec, including `compose` sub-machines & SOACs).
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "surface AST semantic mutation catalog")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "surface AST semantic mutation catalog"
+)]
 pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, CoreProgram)> {
     let mut out = Vec::new();
 
@@ -447,7 +453,11 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
             }
             TopItem::Fn(f) => {
                 let mut expr_muts = Vec::new();
-                collect_expr_mutations(&f.body, &mut expr_muts, cap.saturating_sub(out.len()).min(3));
+                collect_expr_mutations(
+                    &f.body,
+                    &mut expr_muts,
+                    cap.saturating_sub(out.len()).min(3),
+                );
                 for (tag, new_body) in expr_muts {
                     let mut m = prog.clone();
                     if let TopItem::Fn(mf) = &mut m.items[idx] {
@@ -475,7 +485,10 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
                             push_surface_mut(
                                 &mut out,
                                 cap,
-                                format!("machine.{}.rule.{}.drop-requires-{wi}", mach.name, rule.name),
+                                format!(
+                                    "machine.{}.rule.{}.drop-requires-{wi}",
+                                    mach.name, rule.name
+                                ),
                                 &m,
                             );
                         }
@@ -557,6 +570,7 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
 /// Generate up to `cap` semantic Core-IR mutants for `core`.
 #[must_use]
 pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, CoreProgram)> {
+    use super::core_ir::{Expr, WhereClause};
     let mut out = Vec::new();
 
     // 1. Const initializer mutations
@@ -564,9 +578,9 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
         if out.len() >= cap {
             return out;
         }
-        if let Expr::Int(n, sp) = c.value {
+        if let Expr::Int(n, sp) = &c.value {
             let mut m = core.clone();
-            m.consts[idx].value = Expr::Int(n.saturating_add(1), sp);
+            m.consts[idx].value = Expr::Int(n.saturating_add(1), sp.clone());
             out.push((format!("const.{}.bump", c.name), m));
         }
     }
@@ -580,7 +594,7 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
             continue;
         }
         let mut expr_muts = Vec::new();
-        collect_expr_mutations(&f.body, &mut expr_muts, cap.saturating_sub(out.len()));
+        collect_core_mutations(&f.body, &mut expr_muts, cap.saturating_sub(out.len()));
         for (tag, new_body) in expr_muts {
             if out.len() >= cap {
                 return out;
@@ -598,11 +612,14 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
                 if out.len() >= cap {
                     return out;
                 }
-                if matches!(wc, WhereClause::Requires(_, _)) {
+                if matches!(wc, WhereClause::Requires(_)) {
                     let mut m = core.clone();
                     m.machines[mi].rules[ri].where_clauses.remove(wi);
                     out.push((
-                        format!("machine.{}.rule.{}.drop-requires-{wi}", mach.name, rule.name),
+                        format!(
+                            "machine.{}.rule.{}.drop-requires-{wi}",
+                            mach.name, rule.name
+                        ),
                         m,
                     ));
                 }
@@ -613,7 +630,7 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
                 }
                 if let Some(after) = &diff.after {
                     let mut expr_muts = Vec::new();
-                    collect_expr_mutations(after, &mut expr_muts, 2);
+                    collect_core_mutations(after, &mut expr_muts, 2);
                     for (tag, new_after) in expr_muts {
                         if out.len() >= cap {
                             return out;
@@ -635,7 +652,64 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
     out
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive surface AST expression mutator across all Expr variants")]
+fn collect_core_mutations(
+    e: &super::core_ir::Expr,
+    out: &mut Vec<(String, super::core_ir::Expr)>,
+    limit: usize,
+) {
+    use super::core_ir::Expr as E;
+    fn children(x: &mut E) -> Vec<&mut E> {
+        match x {
+            E::Binary { lhs: a, rhs: b, .. }
+            | E::Let {
+                value: a, body: b, ..
+            } => vec![a.as_mut(), b.as_mut()],
+            E::QualCall {
+                args: Some(args), ..
+            } => args.iter_mut().collect(),
+            E::Match { arms, .. } => arms.iter_mut().map(|(_, x)| x).collect(),
+            _ => vec![],
+        }
+    }
+    if limit == 0 {
+        return;
+    }
+    let mut x = e.clone();
+    match &mut x {
+        E::Binary { op, .. } => {
+            if let Some(alt) = flip_binop(*op) {
+                let tag = format!("binop-{op:?}-to-{alt:?}");
+                *op = alt;
+                out.push((tag, x));
+            }
+        }
+        E::If {
+            then_br, else_br, ..
+        } => {
+            std::mem::swap(then_br, else_br);
+            out.push(("swap-if".into(), x));
+        }
+        E::Bool(b, _) => {
+            *b = !*b;
+            out.push(("flip-bool".into(), x));
+        }
+        _ => {}
+    }
+    for (i, child) in children(&mut e.clone()).into_iter().enumerate() {
+        let mut changes = vec![];
+        collect_core_mutations(child, &mut changes, limit.saturating_sub(out.len()));
+        for (tag, value) in changes {
+            let mut y = e.clone();
+            *children(&mut y)[i] = value;
+            out.push((tag, y));
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive surface AST expression mutator across all Expr variants"
+)]
 fn collect_expr_mutations(expr: &Expr, out: &mut Vec<(String, Expr)>, limit: usize) {
     if out.len() >= limit {
         return;
@@ -905,7 +979,9 @@ fn bump_const_int(src: &str) -> Option<String> {
 }
 
 fn bump_test_int_literal(src: &str) -> Option<String> {
-    let tpos = src.find("\ntest ").map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
     let brace = src[tpos..].find('{')?;
     let start = tpos + brace + 1;
     let bytes = src.as_bytes();
@@ -918,12 +994,14 @@ fn bump_test_int_literal(src: &str) -> Option<String> {
             continue;
         }
         if !in_str && bytes[i].is_ascii_digit() {
-            let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let prev_is_ident =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
             let mut end = i;
             while end < bytes.len() && bytes[end].is_ascii_digit() {
                 end += 1;
             }
-            let next_is_ident = end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            let next_is_ident =
+                end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
             if !prev_is_ident
                 && !next_is_ident
                 && let Ok(n) = src[i..end].parse::<u64>()
@@ -944,14 +1022,18 @@ fn bump_test_int_literal(src: &str) -> Option<String> {
 }
 
 fn flip_test_bool(src: &str) -> Option<String> {
-    let tpos = src.find("\ntest ").map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
     for (needle, repl) in [("true", "false"), ("false", "true")] {
         if let Some(rel) = src[tpos..].find(needle) {
             let idx = tpos + rel;
             let end = idx + needle.len();
             let bytes = src.as_bytes();
-            let prev_ok = idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
-            let next_ok = end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            let prev_ok =
+                idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            let next_ok =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
             if prev_ok && next_ok {
                 let mut out = String::with_capacity(src.len() + 1);
                 out.push_str(&src[..idx]);
@@ -965,7 +1047,9 @@ fn flip_test_bool(src: &str) -> Option<String> {
 }
 
 fn bump_test_string_digit(src: &str) -> Option<String> {
-    let tpos = src.find("\ntest ").map_or_else(|| src.find("test "), |p| Some(p + 1))?;
+    let tpos = src
+        .find("\ntest ")
+        .map_or_else(|| src.find("test "), |p| Some(p + 1))?;
     let bytes = src.as_bytes();
     let mut i = tpos;
     let mut in_str = false;

@@ -2,7 +2,7 @@
 //! Embedded `grammar` LALR(1) parsing, fallback parser, and syntax highlighting for `core_eval`.
 
 use super::{Val, World};
-use crate::lang::ast::{Assoc, GrammarItem, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec, IntWidth};
 use crate::lang::grammar_lr::{
     CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, format_rule_label,
@@ -85,14 +85,22 @@ pub(super) fn classify_lr_token(
         if !state_acts.contains_key(&tid) {
             continue;
         }
-        if let Some(val) = match_token_spec_contextual(spec, tok, lit_exists && state_acts.contains_key(&table.cfg.lit_to_term[tok])) {
+        if let Some(val) = match_token_spec_contextual(
+            spec,
+            tok,
+            lit_exists && state_acts.contains_key(&table.cfg.lit_to_term[tok]),
+        ) {
             return Some((tid, val));
         }
     }
     None
 }
 
-pub(super) fn match_token_spec_contextual(spec: &CoreTokenSpec, tok: &str, block_ident_lit: bool) -> Option<Val> {
+pub(super) fn match_token_spec_contextual(
+    spec: &CoreTokenSpec,
+    tok: &str,
+    block_ident_lit: bool,
+) -> Option<Val> {
     if spec.pattern.starts_with("//") {
         return tok.starts_with("//").then(|| Val::Str(tok.to_owned()));
     }
@@ -167,11 +175,7 @@ fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) 
     }
 }
 
-pub(super) fn parse_str_lr_context_aware(
-    g: &CoreGrammar,
-    src: &str,
-    w: &World<'_>,
-) -> Option<Val> {
+pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option<Val> {
     let table = get_or_build_lr_table(g, w);
     let mut state_stack: Vec<usize> = vec![0];
     let mut val_stack: Vec<Val> = Vec::new();
@@ -359,9 +363,11 @@ pub(super) fn parse_tokens(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> Opt
         let infix_ops: Vec<(&CoreGrammarRule, &str)> = group
             .iter()
             .filter_map(|r| match r.items.as_slice() {
-                [GrammarItem::NonTerm(_), GrammarItem::Lit(op), GrammarItem::NonTerm(_)] => {
-                    Some((r, op.as_str()))
-                }
+                [
+                    GrammarItem::NonTerm(_),
+                    GrammarItem::Lit(op),
+                    GrammarItem::NonTerm(_),
+                ] => Some((r, op.as_str())),
                 _ => None,
             })
             .collect();
@@ -457,7 +463,11 @@ pub(super) fn match_grammar_rule(
         }
         // 3. Grouping bracket: `"(" a ")" => a;`
         (
-            [GrammarItem::Lit(open), GrammarItem::NonTerm(_), GrammarItem::Lit(close)],
+            [
+                GrammarItem::Lit(open),
+                GrammarItem::NonTerm(_),
+                GrammarItem::Lit(close),
+            ],
             GrammarRhs::BracketVar(_),
         ) if toks.len() >= 3 && toks[0] == open && toks[toks.len() - 1] == close => {
             let mut depth = 0i32;

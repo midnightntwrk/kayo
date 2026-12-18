@@ -2,13 +2,13 @@
 
 use super::{lean_ident, lean_type};
 use crate::lang::{
-    LangError, Span,
-    ast::{
+    LangError,
+    core_eval::{EvalOutcome, Val, eval_program},
+    core_ir::{
         BinOp, Expr, LawBody, Pat, RuleDecl, TestDecl, TypeExpr, UnOp, VariantKind, WhereClause,
     },
-    core_eval::{EvalOutcome, Val, eval_program},
     core_ir::{CoreMachine, CoreProgram},
-    parser::parse_program,
+    core_ir::{CoreTy as T, IntWidth, VarId},
 };
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -58,7 +58,7 @@ struct Rule<'a> {
 fn reads(e: &Expr, vars: &mut BTreeSet<String>, all: &BTreeSet<String>) {
     match e {
         Expr::Var(n, _) => {
-            vars.insert(n.clone());
+            vars.insert(n.name_hint.clone());
         }
         Expr::Let { value, body, .. }
         | Expr::Binary {
@@ -73,7 +73,8 @@ fn reads(e: &Expr, vars: &mut BTreeSet<String>, all: &BTreeSet<String>) {
         Expr::Field { base, .. }
         | Expr::Unary { expr: base, .. }
         | Expr::Some(base, _)
-        | Expr::Try(base, _) => reads(base, vars, all),
+        | Expr::Coerce { value: base, .. }
+        | Expr::Try(base, _, _) => reads(base, vars, all),
         Expr::Call { args, .. }
         | Expr::QualCall {
             args: Some(args), ..
@@ -132,9 +133,7 @@ fn rules(m: &CoreMachine, callable: bool) -> Vec<Rule<'_>> {
                 }
             }
             for c in &r.where_clauses {
-                let (WhereClause::Requires(e, _)
-                | WhereClause::Emit(e, _)
-                | WhereClause::Let(_, e, _)) = c;
+                let (WhereClause::Requires(e) | WhereClause::Emit(e) | WhereClause::Let(_, e)) = c;
                 reads(e, &mut vars, &all);
             }
             let mut inputs = BTreeSet::new();
@@ -146,8 +145,8 @@ fn rules(m: &CoreMachine, callable: bool) -> Vec<Rule<'_>> {
             let mut bound = BTreeSet::new();
             for d in &r.diffs {
                 match &d.pat {
-                    Pat::Wild(_) => (),
-                    Pat::Var(v, _) if bound.insert(v) && !vars.contains(v) => (),
+                    Pat::Wild => (),
+                    Pat::Bind(v) if bound.insert(v) && !vars.contains(&v.name_hint) => (),
                     _ => {
                         inputs.insert(d.tape.clone());
                     }
@@ -174,8 +173,15 @@ fn independent(a: &Rule<'_>, b: &Rule<'_>) -> bool {
 }
 
 fn predicate(m: &CoreMachine, src: &str) -> Result<(Expr, String), LangError> {
-    let parsed = parse_program(&format!("test predicate {{ {src} }}"))?;
-    let [test] = parsed.tests.as_slice() else {
+    let params = m
+        .tapes
+        .iter()
+        .map(|t| format!("{}: {:?}", t.name, t.ty))
+        .collect::<Vec<_>>()
+        .join(",");
+    let parsed =
+        crate::lang::elaborate_spec(&format!("fn predicate({params}) -> Bool {{ {src} }}"))?;
+    let [test] = parsed.fns.as_slice() else {
         return Err(error("expected one predicate"));
     };
     let mut guards = Vec::new();
@@ -217,7 +223,7 @@ fn predicate_term(
             let tape = machine
                 .tapes
                 .iter()
-                .find(|tape| tape.name == *name)
+                .find(|tape| tape.name == name.name_hint)
                 .ok_or_else(|| error(format!("unknown tape {name}")))?;
             let field = format!("c.tapes.{}", lean_ident(name));
             let term = match tape.ty {
@@ -330,12 +336,12 @@ impl Search {
         }
         for r in &m.rules {
             for d in &r.diffs {
-                if let Pat::Int(n, _) = d.pat {
+                if let Pat::Int(n) = d.pat {
                     constants.insert(n);
                 }
             }
             for wc in &r.where_clauses {
-                if let WhereClause::Requires(e, _) = wc {
+                if let WhereClause::Requires(e) = wc {
                     literals(e, &mut constants);
                 }
             }
@@ -350,11 +356,11 @@ impl Search {
                 .map(|(i, s)| (i, format!(".{}", s.name)))
                 .collect()
         };
-        let span = Span::default();
+
         let mut rows = vec![Vec::new()];
         for t in &m.tapes {
             let vals = match t.ty {
-                TypeExpr::Bool => vec![Expr::Bool(false, span), Expr::Bool(true, span)],
+                TypeExpr::Bool => vec![Expr::Bool(false, T::Bool), Expr::Bool(true, T::Bool)],
                 TypeExpr::Int
                 | TypeExpr::I64
                 | TypeExpr::U8
@@ -366,7 +372,7 @@ impl Search {
                     .filter(|&n| n >= 0 || matches!(t.ty, TypeExpr::Int | TypeExpr::I64))
                     .collect::<BTreeSet<_>>()
                     .into_iter()
-                    .map(|n| Expr::Int(n, span))
+                    .map(|n| Expr::Int(n, T::Int(IntWidth::from_type(&t.ty))))
                     .collect(),
                 _ => return None,
             };
@@ -396,7 +402,7 @@ impl Search {
                 machine: m.name.clone(),
                 fields,
                 hook_binds: vec![],
-                span,
+                result_ty: T::Trace(m.name.clone()),
             };
             let values = values.join(", ");
             for (state, name) in &states {
@@ -414,9 +420,8 @@ impl Search {
         }
         core.tests = vec![TestDecl {
             name: "probe".to_owned(),
-            body: Expr::Unit(span),
+            body: Expr::Unit(T::Unit),
             hook_binds: vec![],
-            span,
         }];
         Some(Self {
             core,
@@ -426,7 +431,6 @@ impl Search {
     }
 
     fn evaluate(&mut self, seed: usize, rs: &[&Rule<'_>]) -> EvalOutcome {
-        let span = Span::default();
         let seed = &self.seeds[seed];
         let mut body = seed.init.clone();
         for r in rs {
@@ -434,13 +438,13 @@ impl Search {
                 base: Box::new(body),
                 method: r.decl.name.clone(),
                 args: vec![],
-                span,
+                result_ty: seed.init.ty().clone(),
             };
         }
         self.core.tests[0].body = Expr::Field {
             base: Box::new(body),
             field: "last".to_owned(),
-            span,
+            result_ty: T::Step(self.core.machines[self.machine].name.clone()),
         };
         // CoreEval initializes from the first state. Witnesses quantify over all configurations.
         if seed.state != 0 {
@@ -476,17 +480,26 @@ impl Search {
         let Val::Step { tapes, .. } = v else {
             return None;
         };
-        let span = Span::default();
+
         let mut body = e.clone();
         for (k, v) in tapes {
             let expr = match v {
-                Val::Z(n) => Expr::BigInt(n.to_string(), span),
-                Val::Int(_, n) => Expr::Int(*n, span),
-                Val::Bool(b) => Expr::Bool(*b, span),
+                Val::Z(n) => Expr::BigInt(n.to_string(), T::Int(IntWidth::Int)),
+                Val::Int(w, n) => Expr::Int(*n, T::Int(*w)),
+                Val::Bool(b) => Expr::Bool(*b, T::Bool),
                 _ => return None,
             };
             body = Expr::Let {
-                pat: Pat::Var(k.clone(), span),
+                pat: Pat::Bind(VarId {
+                    id: u32::try_from(
+                        self.core.machines[self.machine]
+                            .tapes
+                            .iter()
+                            .position(|t| t.name == *k)?,
+                    )
+                    .ok()?,
+                    name_hint: k.clone(),
+                }),
                 ty: self.core.machines[self.machine]
                     .tapes
                     .iter()
@@ -494,7 +507,7 @@ impl Search {
                     .map(|t| Box::new(t.ty.clone())),
                 value: Box::new(expr),
                 body: Box::new(body),
-                span,
+                result_ty: T::Bool,
             };
         }
         self.core.tests[0].body = body;
@@ -547,8 +560,7 @@ fn overlap(search: &mut Search, rs: &[Rule<'_>], conflict: bool) -> Option<(Stri
     None
 }
 
-const REDUCE: &str =
-    "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, kayoCheckInt, KayoRes.bind";
+const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, kayoCheckInt, KayoRes.bind";
 
 fn unordered(out: &mut String, n: &str, rs: &[Rule<'_>]) {
     for (i, r) in rs.iter().enumerate() {
@@ -739,7 +751,7 @@ fn sum_terms<'a>(e: &'a Expr, state: &str, terms: &mut Vec<&'a str>) -> bool {
         } => sum_terms(lhs, state, terms) && sum_terms(rhs, state, terms),
         Expr::Field { base, field, .. }
             if matches!(&**base,Expr::Field{base,field,..}
-            if field=="tapes" && matches!(&**base,Expr::Var(name,_) if name==state)) =>
+            if field=="tapes" && matches!(&**base,Expr::Var(name,_) if name.as_str()==state)) =>
         {
             terms.push(field);
             true

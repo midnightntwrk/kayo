@@ -2,12 +2,13 @@
 //! Monadic Lean 4 expression and compositional pattern compiler for `LeanLayer` (`A4`).
 
 use super::TypeCtx;
-use crate::lang::ast::{
-    BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StateExpr, StatePat,
-    TypeExpr, UnOp, VariantKind,
-};
 use crate::lang::backend::lean::{lean_ident, lean_type};
-use crate::lang::backend::native::types::width_ns_type;
+use crate::lang::core_ir::{
+    BinOp, BitField, Expr, FieldPat, HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr,
+    UnOp, VariantKind,
+};
+use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
+
 use crate::lang::core_ir::CoreProgram;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -34,6 +35,7 @@ pub(super) struct LeanEmitCtx<'a> {
     pub needs_coercion: bool,
     pub function: Option<&'a str>,
     pub next_id: usize,
+    renamed: BTreeSet<u32>,
 }
 
 fn signed_int(v: &str) -> String {
@@ -51,6 +53,23 @@ impl<'a> LeanEmitCtx<'a> {
             needs_res: false,
             needs_coercion: false,
             next_id: 0,
+            renamed: BTreeSet::new(),
+        }
+    }
+
+    fn var_name(&self, v: &crate::lang::core_ir::VarId) -> String {
+        if self.renamed.contains(&v.id) {
+            lean_ident(&format!("{}__{}", v.name_hint, v.id))
+        } else {
+            lean_ident(v)
+        }
+    }
+
+    fn reference(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Var(v, _) => Some(self.var_name(v)),
+            Expr::Const(n, _) => Some(lean_ident(n)),
+            _ => None,
         }
     }
 
@@ -74,7 +93,7 @@ impl<'a> LeanEmitCtx<'a> {
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
         if let Some(target) = expected
             && is_int_type(target)
-            && let Some(actual) = self.types.infer_expr(expr, &self.locals)
+            && let Some(actual) = expr.ty().repr()
             && Self::needs_conversion(&actual, target)
         {
             self.needs_coercion = true;
@@ -104,7 +123,8 @@ impl<'a> LeanEmitCtx<'a> {
             ),
             Expr::Bool(b, _) => format!("(pure {b})"),
             Expr::Str(s, _) => format!("(pure {})", lean_str_lit(s)),
-            Expr::Var(name, _) => format!("(pure {})", lean_ident(name)),
+            Expr::Var(name, _) => format!("(pure {})", self.var_name(name)),
+            Expr::Const(name, _) => format!("(pure {})", lean_ident(name)),
             Expr::Some(e, _) => {
                 let inner_ty = match expected {
                     Some(TypeExpr::Option(t)) => Some(t.as_ref()),
@@ -145,7 +165,7 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::Unary { op, expr, .. } => self.emit_unary(*op, expr, expected),
             Expr::Binary { op, lhs, rhs, .. } => self.emit_binary(*op, lhs, rhs, expected),
             Expr::Field { base, field, .. } => self.emit_field(base, field),
-            Expr::Try(e, _) => self.emit_try(e),
+            Expr::Try(e, _, _) => self.emit_try(e),
             Expr::Assert { cond, rest, .. } => self.emit_assert(cond, rest.as_deref(), expected),
             Expr::If {
                 cond,
@@ -173,15 +193,45 @@ impl<'a> LeanEmitCtx<'a> {
                 fields,
                 ..
             } => self.emit_ctor_struct(enum_name, variant, fields),
-            Expr::QualCall { ns, op, args, .. } => {
-                self.emit_qual_call(ns, op, args.as_deref(), expected)
+            Expr::Coerce {
+                value,
+                src,
+                ns,
+                op,
+                result_ty,
+            } => {
+                let crate::lang::core_ir::CoreTy::Int(dst) = result_ty else {
+                    unreachable!("verified integer conversion")
+                };
+                self.emit_qual_call(
+                    ns,
+                    op,
+                    Some(B::IntCast(*src, *dst)),
+                    Some(std::slice::from_ref(value.as_ref())),
+                    expected,
+                )
             }
+            Expr::QualCall {
+                ns,
+                op,
+                builtin,
+                args,
+                ..
+            } => self.emit_qual_call(ns, op, *builtin, args.as_deref(), expected),
             Expr::Call { callee, args, .. } => self.emit_call(callee, args),
-            Expr::Forall {
-                var, list_id, pred, ..
+            Expr::Quantifier {
+                universal: true,
+                var,
+                list_id,
+                pred,
+                ..
             } => self.emit_quantifier(true, var, list_id, pred),
-            Expr::Exists {
-                var, list_id, pred, ..
+            Expr::Quantifier {
+                universal: false,
+                var,
+                list_id,
+                pred,
+                ..
             } => self.emit_quantifier(false, var, list_id, pred),
             Expr::ListFold {
                 list,
@@ -217,10 +267,7 @@ impl<'a> LeanEmitCtx<'a> {
             Expr::MethodCall {
                 base, method, args, ..
             } => self.emit_method_call(base, method, args),
-            Expr::Discard(inner, _) => self.emit_expr(inner, expected),
-            Expr::Unit(_) | Expr::Lambda { .. } | Expr::HandleEffect { .. } => {
-                "(pure ())".to_owned()
-            }
+            Expr::Unit(_) => "(pure ())".to_owned(),
         }
     }
 
@@ -375,17 +422,17 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn emit_comparison(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr) -> String {
-        let ty = self.pick_cmp_type(lhs, rhs);
+        let ty = Self::pick_cmp_type(lhs, rhs);
         let vl = self.fresh("l");
         let vr = self.fresh("r");
         let mixed_wide = ty == Some(TypeExpr::Int)
             && [lhs, rhs]
                 .iter()
-                .any(|x| self.types.infer_expr(x, &self.locals) == Some(TypeExpr::U256));
+                .any(|x| x.ty().repr() == Some(TypeExpr::U256));
         self.needs_coercion |= mixed_wide;
         let mut operand = |e: &Expr, var: String| {
             if mixed_wide {
-                if self.types.infer_expr(e, &self.locals) == Some(TypeExpr::U256) {
+                if e.ty().repr() == Some(TypeExpr::U256) {
                     return (
                         self.emit_expr(e, Some(&TypeExpr::U256)),
                         format!("(Int.ofNat {var}.val)"),
@@ -454,11 +501,7 @@ impl<'a> LeanEmitCtx<'a> {
         expected: Option<&TypeExpr>,
     ) -> String {
         let ty = self.pick_arith_type(lhs, lhs, expected);
-        let count = self
-            .types
-            .infer_expr(rhs, &self.locals)
-            .filter(is_int_type)
-            .unwrap_or(TypeExpr::U64);
+        let count = rhs.ty().repr().filter(is_int_type).unwrap_or(TypeExpr::U64);
         let vl = self.fresh("a");
         let vr = self.fresh("b");
         let el = self.emit_expr(lhs, ty.as_ref());
@@ -495,7 +538,7 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn emit_field(&mut self, base: &Expr, field: &str) -> String {
-        let bt = self.types.infer_expr(base, &self.locals);
+        let bt = base.ty().repr();
         let vb = self.fresh("fb");
         let eb = self.emit_expr(base, None);
         if matches!(field, "0" | "1") {
@@ -565,26 +608,10 @@ impl<'a> LeanEmitCtx<'a> {
     ) -> String {
         let br_ty = expected
             .cloned()
-            .or_else(|| {
-                self.types
-                    .infer_expr(then_br, &self.locals)
-                    .filter(|t| !type_has_placeholder_int(t))
-            })
-            .or_else(|| {
-                self.types
-                    .infer_expr(else_br, &self.locals)
-                    .filter(|t| !type_has_placeholder_int(t))
-            })
-            .or_else(|| {
-                self.types
-                    .infer_expr(then_br, &self.locals)
-                    .filter(|t| *t != TypeExpr::Int)
-            })
-            .or_else(|| {
-                self.types
-                    .infer_expr(else_br, &self.locals)
-                    .filter(|t| *t != TypeExpr::Int)
-            });
+            .or_else(|| then_br.ty().repr().filter(|t| !type_has_placeholder_int(t)))
+            .or_else(|| else_br.ty().repr().filter(|t| !type_has_placeholder_int(t)))
+            .or_else(|| then_br.ty().repr().filter(|t| *t != TypeExpr::Int))
+            .or_else(|| else_br.ty().repr().filter(|t| *t != TypeExpr::Int));
         let eff = expected.or_else(|| {
             br_ty
                 .as_ref()
@@ -608,26 +635,30 @@ impl<'a> LeanEmitCtx<'a> {
         let vty = ann_ty.cloned().or_else(|| {
             // An untyped seed/default literal is polymorphic. Lean infers its width
             // from the fold body or map values, so it cannot establish a mixed Int op.
-            let inferred = self.types.infer_expr(value, &self.locals)?;
+            let inferred = value.ty().repr()?;
             let default_literal = match value {
                 Expr::ListFold { init, .. } => matches!(init.as_ref(), Expr::Int(..)),
                 Expr::QualCall {
-                    ns,
-                    op,
+                    builtin: Some(B::MapGetOr | B::ListGetOr),
                     args: Some(args),
                     ..
-                } if matches!(ns.as_str(), "Map" | "List") && op == "get_or" => {
+                } => {
                     matches!(args.last(), Some(Expr::Int(..)))
-                        && args
-                            .first()
-                            .and_then(|e| self.types.infer_expr(e, &self.locals))
-                            .is_none()
+                        && args.first().and_then(|e| e.ty().repr()).is_none()
                 }
                 _ => false,
             };
             (inferred != TypeExpr::Int || !default_literal).then_some(inferred)
         });
         let ev = self.emit_expr(value, ann_ty);
+        // Preserve the spelling of ordinary shadowing. Only a live outer
+        // reference across this binder makes alpha-renaming necessary.
+        if let Pat::Bind(v) = pat
+            && self.locals.contains_key(&v.name_hint)
+            && captures(v, body)
+        {
+            self.renamed.insert(v.id);
+        }
         let vv = self.fresh("lv");
         let saved = self.locals.clone();
         if let Some(ref ty) = vty {
@@ -666,14 +697,10 @@ impl<'a> LeanEmitCtx<'a> {
         }
     }
 
-    fn match_type(&self, arms: &[(Pat, Expr)], sty: Option<&TypeExpr>) -> Option<TypeExpr> {
+    fn match_type(arms: &[(Pat, Expr)]) -> Option<TypeExpr> {
         for strict in [true, false] {
-            for (pat, body) in arms {
-                let mut locals = self.locals.clone();
-                if let Some(ty) = sty {
-                    self.types.bind_pat_types(pat, ty, &mut locals);
-                }
-                if let Some(ty) = self.types.infer_expr(body, &locals)
+            for (_, body) in arms {
+                if let Some(ty) = body.ty().repr()
                     && ty != TypeExpr::Int
                     && (!strict || !type_has_placeholder_int(&ty))
                 {
@@ -690,19 +717,16 @@ impl<'a> LeanEmitCtx<'a> {
         arms: &[(Pat, Expr)],
         expected: Option<&TypeExpr>,
     ) -> String {
-        let cov = crate::lang::usefulness::analyze_match(arms, &self.types.enums);
-        let sty = self.types.infer_expr(scrutinee, &self.locals);
-        let arm_ty = expected
-            .cloned()
-            .or_else(|| self.match_type(arms, sty.as_ref()));
+        let sty = scrutinee.ty().repr();
+        let arm_ty = expected.cloned().or_else(|| Self::match_type(arms));
         let eff = expected.or_else(|| {
             arm_ty
                 .as_ref()
                 .filter(|t| !matches!(t, TypeExpr::Result(_, _)))
         });
         let es = self.emit_expr(scrutinee, None);
-        let (v, bind) = if let Expr::Var(n, _) = scrutinee {
-            (lean_ident(n), false)
+        let (v, bind) = if let Some(n) = self.reference(scrutinee) {
+            (n, false)
         } else {
             (self.fresh("scrut"), true)
         };
@@ -715,7 +739,7 @@ impl<'a> LeanEmitCtx<'a> {
             }
             let body = self.emit_expr(arm, eff);
             self.locals = saved;
-            let pattern = crate::lang::usefulness::expand_or(pat)
+            let pattern = crate::lang::core_ir::expand_or(pat)
                 .iter()
                 .map(|alt| Self::native_pat(self.types, alt, &mut BTreeSet::new()))
                 .collect::<Option<Vec<_>>>()
@@ -728,7 +752,7 @@ impl<'a> LeanEmitCtx<'a> {
             let mut tail = fail.to_owned();
             for (p, pattern, body) in branches.into_iter().rev() {
                 if let Some(pat) = pattern {
-                    tail = if matches!(p, Pat::Wild(_) | Pat::Var(..)) {
+                    tail = if matches!(p, Pat::Wild | Pat::Bind(..)) {
                         format!("(match {v} with | {pat} => {body})")
                     } else {
                         format!("(match {v} with | {pat} => {body} | _ => {tail})")
@@ -759,7 +783,7 @@ impl<'a> LeanEmitCtx<'a> {
             for (_, p, body) in branches {
                 let _ = write!(result, " | {} => {body}", p.unwrap_or_default());
             }
-            if cov.needs_fallback {
+            if crate::lang::usefulness::core_needs_fallback(arms, &self.types.enums) {
                 self.needs_res = true;
                 let _ = write!(result, " | _ => {fail}");
             }
@@ -779,28 +803,28 @@ impl<'a> LeanEmitCtx<'a> {
         bound: &mut BTreeSet<String>,
     ) -> Option<String> {
         Some(match p {
-            Pat::Wild(_) => "_".to_owned(),
-            Pat::Var(n, _) if bound.insert(n.clone()) => lean_ident(n),
-            Pat::At(n, p, _) if bound.insert(n.clone()) => {
+            Pat::Wild => "_".to_owned(),
+            Pat::Bind(n) if bound.insert(n.name_hint.clone()) => lean_ident(n),
+            Pat::At(n, p) if bound.insert(n.name_hint.clone()) => {
                 format!("({}@{})", lean_ident(n), Self::native_pat(types, p, bound)?)
             }
-            Pat::Bool(b, _) => b.to_string(),
-            Pat::Str(s, _) => lean_str_lit(s),
-            Pat::Int(n, _) if *n >= 0 => n.to_string(),
-            Pat::Int(n, _) => format!("({n})"),
-            Pat::BigInt(n, _) => format!("({n})"),
-            Pat::None(_) => "Option.none".to_owned(),
-            Pat::Some(p, _) => format!("(Option.some {})", Self::native_pat(types, p, bound)?),
-            Pat::Ok(p, _) => format!("(Except.ok {})", Self::native_pat(types, p, bound)?),
-            Pat::Err(p, _) => format!("(Except.error {})", Self::native_pat(types, p, bound)?),
-            Pat::ListEmpty(_) => "[]".to_owned(),
-            Pat::ListSingle(p, _) => format!("[{}]", Self::native_pat(types, p, bound)?),
+            Pat::Bool(b) => b.to_string(),
+            Pat::Str(s) => lean_str_lit(s),
+            Pat::Int(n) if *n >= 0 => n.to_string(),
+            Pat::Int(n) => format!("({n})"),
+            Pat::BigInt(n) => format!("({n})"),
+            Pat::None => "Option.none".to_owned(),
+            Pat::Some(p) => format!("(Option.some {})", Self::native_pat(types, p, bound)?),
+            Pat::Ok(p) => format!("(Except.ok {})", Self::native_pat(types, p, bound)?),
+            Pat::Err(p) => format!("(Except.error {})", Self::native_pat(types, p, bound)?),
+            Pat::ListEmpty => "[]".to_owned(),
+            Pat::ListSingle(p) => format!("[{}]", Self::native_pat(types, p, bound)?),
             Pat::ListCons { head, tail, .. } => format!(
                 "({} :: {})",
                 Self::native_pat(types, head, bound)?,
                 Self::native_pat(types, tail, bound)?
             ),
-            Pat::Tuple(a, b, _) => format!(
+            Pat::Tuple(a, b) => format!(
                 "({}, {})",
                 Self::native_pat(types, a, bound)?,
                 Self::native_pat(types, b, bound)?
@@ -837,7 +861,9 @@ impl<'a> LeanEmitCtx<'a> {
                 for field in fields {
                     let (name, sub) = match field {
                         FieldPat::Named(n, p) => (n, Self::native_pat(types, p, bound)?),
-                        FieldPat::Shorthand(n) if bound.insert(n.clone()) => (n, lean_ident(n)),
+                        FieldPat::Shorthand(n) if bound.insert(n.name_hint.clone()) => {
+                            (&n.name_hint, lean_ident(n))
+                        }
                         FieldPat::Shorthand(_) => return None,
                         FieldPat::Rest => continue,
                     };
@@ -854,7 +880,9 @@ impl<'a> LeanEmitCtx<'a> {
                             lean_ident(n),
                             Self::native_pat(types, pat, bound)?
                         )),
-                        FieldPat::Shorthand(n) if bound.insert(n.clone()) => ps.push(lean_ident(n)),
+                        FieldPat::Shorthand(n) if bound.insert(n.name_hint.clone()) => {
+                            ps.push(lean_ident(n));
+                        }
                         FieldPat::Rest => (),
                         FieldPat::Shorthand(_) => return None,
                     }
@@ -867,7 +895,7 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn emit_is_pat(&mut self, expr: &Expr, pat: &Pat) -> String {
-        let sty = self.types.infer_expr(expr, &self.locals);
+        let sty = expr.ty().repr();
         let es = self.emit_expr(expr, None);
         let sv = self.fresh("is");
         let mut bound = BTreeSet::new();
@@ -968,6 +996,7 @@ impl<'a> LeanEmitCtx<'a> {
         &mut self,
         ns: &str,
         op: &str,
+        builtin: Option<B>,
         args: Option<&[Expr]>,
         expected: Option<&TypeExpr>,
     ) -> String {
@@ -979,52 +1008,118 @@ impl<'a> LeanEmitCtx<'a> {
             };
             return format!("(pure {owner}.{op})");
         };
-        if let Some(wty) = width_ns_type(ns) {
-            return self.emit_width_call(ns, op, &wty, as_);
+        let Some(code) = builtin else {
+            return self.emit_hook_or_ctor_qual(ns, op, as_);
+        };
+        match code {
+            B::MapEmpty
+            | B::MapInsert
+            | B::MapGet
+            | B::MapGetOr
+            | B::MapContains
+            | B::MapRemove
+            | B::MapEntries => self.emit_map_builtin_qual(code, as_, expected),
+            B::SetEmpty | B::SetInsert | B::SetContains => {
+                Some(self.emit_set_builtin_qual(code, as_, expected))
+            }
+            B::ListLen
+            | B::ListPush
+            | B::ListGet
+            | B::ListGetOr
+            | B::ListSet
+            | B::ListTake
+            | B::ListDrop
+            | B::ListReverse
+            | B::ListConcat => self.emit_list_str_builtin_qual(code, as_, expected),
+            B::StrLen
+            | B::StrConcat
+            | B::StrStartsWith
+            | B::StrEndsWith
+            | B::StrStripPrefix
+            | B::StrStripSuffix
+            | B::StrSlice
+            | B::StrByteAt
+            | B::StrUnescapeLit => self.emit_str_builtin_qual(code, as_, expected),
+            B::BytesEmpty
+            | B::BytesFromU8
+            | B::BytesFromList
+            | B::BytesZeros
+            | B::BytesLen
+            | B::BytesGet
+            | B::BytesGetOr
+            | B::BytesSlice
+            | B::BytesConcat
+            | B::BytesToU256Be
+            | B::BytesFromU256Be
+            | B::IntCast(W::Int, _)
+            | B::IntToStr(W::Int)
+            | B::IntCheckedDiv(W::Int)
+            | B::IntCheckedRem(W::Int)
+            | B::IntTruncDiv(W::Int)
+            | B::IntTruncRem(W::Int) => self.emit_bytes_int_builtin_qual(code, as_),
+            B::SpanOf => None,
+            B::IntCast(..)
+            | B::IntToStr(_)
+            | B::U256ToHex
+            | B::U256FromHex
+            | B::IntWrappingAdd(_)
+            | B::IntWrappingSub(_)
+            | B::IntWrappingMul(_)
+            | B::IntCheckedAdd(_)
+            | B::IntCheckedSub(_)
+            | B::IntCheckedMul(_)
+            | B::IntCheckedDiv(_)
+            | B::IntCheckedRem(_)
+            | B::IntTruncDiv(_)
+            | B::IntTruncRem(_)
+            | B::IntSaturatingAdd(_)
+            | B::IntSaturatingSub(_)
+            | B::IntSaturatingMul(_) => Some(self.emit_width_call(code, as_)),
         }
-        if let Some(builtin) = self.emit_builtin_qual(ns, op, as_, expected) {
-            return builtin;
-        }
-        self.emit_hook_or_ctor_qual(ns, op, as_)
+        .expect("verified builtin")
     }
 
-    fn emit_width_unary_call(&mut self, ns: &str, op: &str, wty: &TypeExpr, arg: &Expr) -> String {
+    fn emit_width_unary_call(&mut self, op: B, wty: &TypeExpr, arg: &Expr) -> String {
         let v0 = self.fresh("w0");
-        let arg_ty = match (ns, op) {
-            ("U256", "from_u64") => TypeExpr::U64,
-            ("U256", "from_int") => TypeExpr::Int,
-            ("U256", "from_hex") => TypeExpr::Str,
-            _ => wty.clone(),
+        let arg_ty = if op == B::U256FromHex {
+            TypeExpr::Str
+        } else {
+            wty.clone()
         };
         let e0 = self.emit_numeric_arg(arg, Some(&arg_ty));
-        let conv = match (ns, op) {
-            ("U8" | "U64", "to_u32") => format!("(UInt32.ofNat {v0}.toNat)"),
-            ("U8" | "U16" | "U32", "to_u64") => format!("(UInt64.ofNat {v0}.toNat)"),
-            ("U8" | "U64", "to_u256") | ("U256", "from_u64") => {
+        let conv = match op {
+            B::IntCast(W::U8 | W::U64, W::U32) => format!("(UInt32.ofNat {v0}.toNat)"),
+            B::IntCast(W::U8 | W::U16 | W::U32, W::U64) => format!("(UInt64.ofNat {v0}.toNat)"),
+            B::IntCast(W::U8 | W::U64, W::U256) => {
                 format!("(⟨{v0}.toNat⟩ : KayoU256)")
             }
-            ("U8" | "U16" | "U32" | "U64", "to_int") => format!("(Int.ofNat {v0}.toNat)"),
-            ("U32" | "U64", "to_u8") => format!("(UInt8.ofNat {v0}.toNat)"),
-            ("U64", "to_i64") => format!("(kayoU64ToI64 {v0})"),
-            ("I64", "to_u64") => format!("(kayoI64ToU64 {v0})"),
-            ("U8" | "U16" | "U32" | "U64" | "I64", "to_str") => {
+            B::IntCast(W::U8 | W::U16 | W::U32 | W::U64, W::Int) => {
+                format!("(Int.ofNat {v0}.toNat)")
+            }
+            B::IntCast(W::U32 | W::U64, W::U8) => format!("(UInt8.ofNat {v0}.toNat)"),
+            B::IntCast(W::U64, W::I64) => format!("(kayoU64ToI64 {v0})"),
+            B::IntCast(W::I64, W::U64) => format!("(kayoI64ToU64 {v0})"),
+            B::IntToStr(W::U8 | W::U16 | W::U32 | W::U64 | W::I64) => {
                 format!("(toString ({v0} : {}))", lean_type(wty))
             }
-            ("U256", "from_int") => format!("(kayoIntToU256 {v0})"),
-            ("U256", "to_u8") => format!("(UInt8.ofNat {v0}.val)"),
-            ("U256", "to_u64") => format!("(UInt64.ofNat {v0}.val)"),
-            ("U256", "to_int") => signed_int(&v0),
-            ("U256", "to_str") => format!("(KayoU256.toStr {v0})"),
-            ("U256", "to_hex") => format!("(KayoU256.toHex {v0})"),
-            ("U256", "from_hex") => format!("(KayoU256.fromHex {v0})"),
+            B::IntCast(W::Int, W::U256) => format!("(kayoIntToU256 {v0})"),
+            B::IntCast(W::U256, W::U8) => format!("(UInt8.ofNat {v0}.val)"),
+            B::IntCast(W::U256, W::U64) => format!("(UInt64.ofNat {v0}.val)"),
+            B::IntCast(W::U256, W::Int) => signed_int(&v0),
+            B::IntToStr(W::U256) => format!("(KayoU256.toStr {v0})"),
+            B::U256ToHex => format!("(KayoU256.toHex {v0})"),
+            B::U256FromHex => format!("(KayoU256.fromHex {v0})"),
             _ => v0.clone(),
         };
         format!("(do let {v0} ← {e0}; pure {conv})")
     }
 
-    fn emit_width_call(&mut self, ns: &str, op: &str, wty: &TypeExpr, as_: &[Expr]) -> String {
+    fn emit_width_call(&mut self, op: B, as_: &[Expr]) -> String {
+        let width = op.width().expect("numeric");
+        let ns = format!("{width:?}");
+        let wty = &width.repr();
         if let [arg] = as_ {
-            return self.emit_width_unary_call(ns, op, wty, arg);
+            return self.emit_width_unary_call(op, wty, arg);
         }
         let [a, b] = as_ else {
             self.needs_res = true;
@@ -1033,15 +1128,13 @@ impl<'a> LeanEmitCtx<'a> {
         let v0 = self.fresh("w0");
         let v1 = self.fresh("w1");
         let mut operand = |arg: &Expr| {
-            if matches!(op, "wrapping_add" | "wrapping_sub" | "wrapping_mul")
-                && matches!(
-                    wty,
-                    TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64
-                )
-                && matches!(
-                    self.types.infer_expr(arg, &self.locals),
-                    Some(TypeExpr::Int | TypeExpr::I64)
-                )
+            if matches!(
+                op,
+                B::IntWrappingAdd(_) | B::IntWrappingSub(_) | B::IntWrappingMul(_)
+            ) && matches!(
+                wty,
+                TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64
+            ) && matches!(arg.ty().repr(), Some(TypeExpr::Int | TypeExpr::I64))
                 && !matches!(arg, Expr::Int(0.., _))
             {
                 self.needs_coercion = true;
@@ -1058,37 +1151,43 @@ impl<'a> LeanEmitCtx<'a> {
         let e0 = operand(a);
         let e1 = operand(b);
         let expr = match op {
-            "wrapping_add" => format!("(kayoWrapAdd{ns} {v0} {v1})"),
-            "wrapping_sub" => format!("(kayoWrapSub{ns} {v0} {v1})"),
-            "wrapping_mul" => format!("(kayoWrapMul{ns} {v0} {v1})"),
-            "checked_add" if ns == "I64" => format!("(kayoI64CheckedAdd {v0} {v1})"),
-            "checked_sub" if ns == "I64" => format!("(kayoI64CheckedSub {v0} {v1})"),
-            "checked_mul" if ns == "I64" => format!("(kayoI64CheckedMul {v0} {v1})"),
-            "checked_div" if ns == "I64" => format!("(kayoI64CheckedDiv {v0} {v1})"),
-            "checked_rem" if ns == "I64" => format!("(kayoI64CheckedRem {v0} {v1})"),
-            "saturating_add" if ns == "I64" => format!("(kayoI64SaturatingAdd {v0} {v1})"),
-            "saturating_sub" if ns == "I64" => format!("(kayoI64SaturatingSub {v0} {v1})"),
-            "saturating_mul" if ns == "I64" => format!("(kayoI64SaturatingMul {v0} {v1})"),
-            "checked_add" => format!("(kayoCheckedAdd {v0} {v1})"),
-            "checked_sub" => format!("(kayoCheckedSub {v0} {v1})"),
-            "checked_mul" => format!("(kayoCheckedMul {v0} {v1})"),
-            "checked_div" => format!("(kayoCheckedDiv {v0} {v1})"),
-            "checked_rem" => format!("(kayoCheckedRem {v0} {v1})"),
-            "trunc_div" | "trunc_rem" => {
+            B::IntWrappingAdd(_) => format!("(kayoWrapAdd{ns} {v0} {v1})"),
+            B::IntWrappingSub(_) => format!("(kayoWrapSub{ns} {v0} {v1})"),
+            B::IntWrappingMul(_) => format!("(kayoWrapMul{ns} {v0} {v1})"),
+            B::IntCheckedAdd(_) if width == W::I64 => format!("(kayoI64CheckedAdd {v0} {v1})"),
+            B::IntCheckedSub(_) if width == W::I64 => format!("(kayoI64CheckedSub {v0} {v1})"),
+            B::IntCheckedMul(_) if width == W::I64 => format!("(kayoI64CheckedMul {v0} {v1})"),
+            B::IntCheckedDiv(_) if width == W::I64 => format!("(kayoI64CheckedDiv {v0} {v1})"),
+            B::IntCheckedRem(_) if width == W::I64 => format!("(kayoI64CheckedRem {v0} {v1})"),
+            B::IntSaturatingAdd(_) if width == W::I64 => {
+                format!("(kayoI64SaturatingAdd {v0} {v1})")
+            }
+            B::IntSaturatingSub(_) if width == W::I64 => {
+                format!("(kayoI64SaturatingSub {v0} {v1})")
+            }
+            B::IntSaturatingMul(_) if width == W::I64 => {
+                format!("(kayoI64SaturatingMul {v0} {v1})")
+            }
+            B::IntCheckedAdd(_) => format!("(kayoCheckedAdd {v0} {v1})"),
+            B::IntCheckedSub(_) => format!("(kayoCheckedSub {v0} {v1})"),
+            B::IntCheckedMul(_) => format!("(kayoCheckedMul {v0} {v1})"),
+            B::IntCheckedDiv(_) => format!("(kayoCheckedDiv {v0} {v1})"),
+            B::IntCheckedRem(_) => format!("(kayoCheckedRem {v0} {v1})"),
+            B::IntTruncDiv(_) | B::IntTruncRem(_) => {
                 self.needs_res = true;
-                let func = match (op, ns == "I64") {
-                    ("trunc_div", true) => "kayoI64TruncDiv",
-                    ("trunc_rem", true) => "kayoI64TruncRem",
-                    ("trunc_div", false) => "KayoInt.kTruncDiv",
+                let func = match (op, width == W::I64) {
+                    (B::IntTruncDiv(_), true) => "kayoI64TruncDiv",
+                    (B::IntTruncRem(_), true) => "kayoI64TruncRem",
+                    (B::IntTruncDiv(_), false) => "KayoInt.kTruncDiv",
                     _ => "KayoInt.kTruncRem",
                 };
                 return format!(
                     "(do let {v0} ← {e0}; let {v1} ← {e1}; KayoLift.kLift ({func} {v0} {v1}))"
                 );
             }
-            "saturating_add" => format!("(kayoSatAdd{ns} {v0} {v1})"),
-            "saturating_sub" => format!("(kayoSatSub {v0} {v1})"),
-            "saturating_mul" => format!("(kayoSatMul{ns} {v0} {v1})"),
+            B::IntSaturatingAdd(_) => format!("(kayoSatAdd{ns} {v0} {v1})"),
+            B::IntSaturatingSub(_) => format!("(kayoSatSub {v0} {v1})"),
+            B::IntSaturatingMul(_) => format!("(kayoSatMul{ns} {v0} {v1})"),
             _ => {
                 self.needs_res = true;
                 return format!(
@@ -1100,30 +1199,12 @@ impl<'a> LeanEmitCtx<'a> {
         format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure {expr})")
     }
 
-    fn emit_builtin_qual(
-        &mut self,
-        ns: &str,
-        op: &str,
-        as_: &[Expr],
-        expected: Option<&TypeExpr>,
-    ) -> Option<String> {
-        match ns {
-            "Map" => self.emit_map_builtin_qual(op, as_, expected),
-            "Set" if matches!(op, "empty" | "insert" | "contains" | "len") => {
-                Some(self.emit_set_builtin_qual(op, as_, expected))
-            }
-            "List" | "Str" => self.emit_list_str_builtin_qual(ns, op, as_, expected),
-            "Bytes" | "Int" => self.emit_bytes_int_builtin_qual(ns, op, as_),
-            _ => None,
-        }
-    }
-
     fn emit_numeric_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
         if let Some(ty) = expected
             && is_int_type(ty)
             && *ty != TypeExpr::Int
             && !matches!(arg, Expr::Int(..))
-            && self.types.infer_expr(arg, &self.locals) == Some(TypeExpr::Int)
+            && arg.ty().repr() == Some(TypeExpr::Int)
         {
             let raw = self.emit_expr(arg, Some(&TypeExpr::Int));
             let v = self.fresh("arg");
@@ -1139,12 +1220,12 @@ impl<'a> LeanEmitCtx<'a> {
 
     fn emit_map_builtin_qual(
         &mut self,
-        op: &str,
+        op: B,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
         let out = match op {
-            "empty" => match expected {
+            B::MapEmpty => match expected {
                 Some(TypeExpr::Map(k, v)) => {
                     format!(
                         "(pure (KayoMap.empty : KayoMap {} {}))",
@@ -1154,10 +1235,8 @@ impl<'a> LeanEmitCtx<'a> {
                 }
                 _ => "(pure KayoMap.empty)".to_owned(),
             },
-            "insert" => {
-                let mty = expected
-                    .cloned()
-                    .or_else(|| self.types.infer_expr(&as_[0], &self.locals));
+            B::MapInsert => {
+                let mty = expected.cloned().or_else(|| as_[0].ty().repr());
                 let (kt, vt) = match &mty {
                     Some(TypeExpr::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
                     _ => (None, None),
@@ -1172,26 +1251,31 @@ impl<'a> LeanEmitCtx<'a> {
                     "(do let {vm} ← {em}; let {vk} ← {ek}; let {vv} ← {ev}; pure (KayoMap.insert {vm} {vk} {vv}))"
                 )
             }
-            "entries" => {
+            B::MapEntries => {
                 let vm = self.fresh("m");
                 format!(
                     "(do let {vm} ← {}; pure {vm}.entries)",
                     self.emit_expr(&as_[0], None)
                 )
             }
-            "get" | "remove" | "contains" => {
-                let mty = self.types.infer_expr(&as_[0], &self.locals);
+            B::MapGet | B::MapRemove | B::MapContains => {
+                let mty = as_[0].ty().repr();
                 let kt = match &mty {
                     Some(TypeExpr::Map(k, _)) => Some(k.as_ref()),
                     _ => None,
                 };
                 let (vm, vk) = (self.fresh("m"), self.fresh("k"));
-                let em = self.emit_expr(&as_[0], if op == "remove" { expected } else { None });
+                let em = self.emit_expr(&as_[0], if op == B::MapRemove { expected } else { None });
                 let ek = self.emit_numeric_arg(&as_[1], kt);
+                let op = match op {
+                    B::MapGet => "get",
+                    B::MapRemove => "remove",
+                    _ => "contains",
+                };
                 format!("(do let {vm} ← {em}; let {vk} ← {ek}; pure (KayoMap.{op} {vm} {vk}))")
             }
-            "get_or" => {
-                let mty = self.types.infer_expr(&as_[0], &self.locals);
+            B::MapGetOr => {
+                let mty = as_[0].ty().repr();
                 let (kt, vt) = match &mty {
                     Some(TypeExpr::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
                     _ => (None, expected),
@@ -1204,62 +1288,26 @@ impl<'a> LeanEmitCtx<'a> {
                     "(do let {vm} ← {em}; let {vk} ← {ek}; let {vd} ← {ed}; pure (KayoMap.getOr {vm} {vk} {vd}))"
                 )
             }
-            "len" => {
-                let vm = self.fresh("m");
-                format!(
-                    "(do let {vm} ← {}; pure (KayoMap.len {vm}))",
-                    self.emit_expr(&as_[0], None)
-                )
-            }
             _ => return None,
         };
         Some(out)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustive lowering of related syntax forms"
-    )]
     fn emit_list_str_builtin_qual(
         &mut self,
-        ns: &str,
-        op: &str,
+        op: B,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
-        if ns == "Str" {
-            return self.emit_str_builtin_qual(op, as_, expected);
-        }
-        let out = match (ns, op) {
-            ("List", "len") => {
+        let out = match op {
+            B::ListLen => {
                 let v = self.fresh("l");
                 format!(
                     "(do let {v} ← {}; pure (UInt64.ofNat {v}.length))",
                     self.emit_expr(&as_[0], None)
                 )
             }
-            ("List", "is_empty") => {
-                let vl = self.fresh("l");
-                format!(
-                    "(do let {vl} ← {}; pure {vl}.isEmpty)",
-                    self.emit_expr(&as_[0], None)
-                )
-            }
-            ("List", "head") => {
-                let vl = self.fresh("l");
-                format!(
-                    "(do let {vl} ← {}; pure {vl}.head?)",
-                    self.emit_expr(&as_[0], None)
-                )
-            }
-            ("List", "tail") => {
-                let vl = self.fresh("l");
-                format!(
-                    "(do let {vl} ← {}; pure {vl}.tail)",
-                    self.emit_expr(&as_[0], expected)
-                )
-            }
-            ("List", "push") => {
+            B::ListPush => {
                 let et = match expected {
                     Some(TypeExpr::List(t)) => Some(t.as_ref()),
                     _ => None,
@@ -1271,7 +1319,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], et)
                 )
             }
-            ("List", "get") => {
+            B::ListGet => {
                 let (vl, vi) = (self.fresh("l"), self.fresh("i"));
                 format!(
                     "(do let {vl} ← {}; let {vi} ← {}; pure (kayoListGet {vl} {vi}))",
@@ -1279,8 +1327,8 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::U64))
                 )
             }
-            ("List", "get_or") => {
-                let lty = self.types.infer_expr(&as_[0], &self.locals);
+            B::ListGetOr => {
+                let lty = as_[0].ty().repr();
                 let et = match &lty {
                     Some(TypeExpr::List(t)) => Some(t.as_ref()),
                     _ => expected,
@@ -1293,10 +1341,8 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[2], et.or(expected))
                 )
             }
-            ("List", "set") => {
-                let lty = expected
-                    .cloned()
-                    .or_else(|| self.types.infer_expr(&as_[0], &self.locals));
+            B::ListSet => {
+                let lty = expected.cloned().or_else(|| as_[0].ty().repr());
                 let et = match &lty {
                     Some(TypeExpr::List(t)) => Some(t.as_ref()),
                     _ => None,
@@ -1309,9 +1355,9 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[2], et)
                 )
             }
-            ("List", "take" | "drop") => {
+            B::ListTake | B::ListDrop => {
                 let (vl, vn) = (self.fresh("l"), self.fresh("n"));
-                let helper = if op == "take" {
+                let helper = if op == B::ListTake {
                     "kayoListTake"
                 } else {
                     "kayoListDrop"
@@ -1322,14 +1368,14 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::U64))
                 )
             }
-            ("List", "reverse") => {
+            B::ListReverse => {
                 let vl = self.fresh("l");
                 format!(
                     "(do let {vl} ← {}; pure {vl}.reverse)",
                     self.emit_expr(&as_[0], expected)
                 )
             }
-            ("List", "concat") => {
+            B::ListConcat => {
                 let (va, vb) = (self.fresh("a"), self.fresh("b"));
                 format!(
                     "(do let {va} ← {}; let {vb} ← {}; pure ({va} ++ {vb}))",
@@ -1344,19 +1390,19 @@ impl<'a> LeanEmitCtx<'a> {
 
     fn emit_str_builtin_qual(
         &mut self,
-        op: &str,
+        op: B,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
         let out = match op {
-            "len" => {
+            B::StrLen => {
                 let v = self.fresh("s");
                 format!(
                     "(do let {v} ← {}; pure (UInt64.ofNat {v}.utf8ByteSize))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Str))
                 )
             }
-            "concat" => {
+            B::StrConcat => {
                 let (va, vb) = (self.fresh("a"), self.fresh("b"));
                 format!(
                     "(do let {va} ← {}; let {vb} ← {}; pure ({va} ++ {vb}))",
@@ -1364,12 +1410,12 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], expected.or(Some(&TypeExpr::Str)))
                 )
             }
-            "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix" => {
+            B::StrStartsWith | B::StrEndsWith | B::StrStripPrefix | B::StrStripSuffix => {
                 let (va, vb) = (self.fresh("sa"), self.fresh("sb"));
                 let helper = match op {
-                    "starts_with" => "kayoStrStartsWith",
-                    "ends_with" => "kayoStrEndsWith",
-                    "strip_prefix" => "kayoStrStripPrefix",
+                    B::StrStartsWith => "kayoStrStartsWith",
+                    B::StrEndsWith => "kayoStrEndsWith",
+                    B::StrStripPrefix => "kayoStrStripPrefix",
                     _ => "kayoStrStripSuffix",
                 };
                 format!(
@@ -1378,7 +1424,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::Str))
                 )
             }
-            "slice" => {
+            B::StrSlice => {
                 let (vs, va, vb) = (self.fresh("s"), self.fresh("a"), self.fresh("b"));
                 format!(
                     "(do let {vs} ← {}; let {va} ← {}; let {vb} ← {}; pure (kayoStrSlice {vs} {va} {vb}))",
@@ -1387,7 +1433,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[2], Some(&TypeExpr::U64))
                 )
             }
-            "byte_at" => {
+            B::StrByteAt => {
                 let (vs, vi) = (self.fresh("s"), self.fresh("i"));
                 format!(
                     "(do let {vs} ← {}; let {vi} ← {}; pure (kayoStrByteAt {vs} {vi}))",
@@ -1395,7 +1441,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::U64))
                 )
             }
-            "unescape_lit" => {
+            B::StrUnescapeLit => {
                 let vs = self.fresh("s");
                 format!(
                     "(do let {vs} ← {}; pure (kayoStrUnescapeLit {vs}))",
@@ -1411,38 +1457,38 @@ impl<'a> LeanEmitCtx<'a> {
         clippy::too_many_lines,
         reason = "exhaustive lowering of related syntax forms"
     )]
-    fn emit_bytes_int_builtin_qual(&mut self, ns: &str, op: &str, as_: &[Expr]) -> Option<String> {
-        let out = match (ns, op) {
-            ("Bytes", "empty") => "(pure KayoBytes.empty)".to_owned(),
-            ("Bytes", "from_u8") => {
+    fn emit_bytes_int_builtin_qual(&mut self, op: B, as_: &[Expr]) -> Option<String> {
+        let out = match op {
+            B::BytesEmpty => "(pure KayoBytes.empty)".to_owned(),
+            B::BytesFromU8 => {
                 let vb = self.fresh("b");
                 format!(
                     "(do let {vb} ← {}; pure (KayoBytes.fromU8 {vb}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U8))
                 )
             }
-            ("Bytes", "from_list") => {
+            B::BytesFromList => {
                 let vl = self.fresh("bl");
                 format!(
                     "(do let {vl} ← {}; pure (KayoBytes.fromList {vl}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::List(Box::new(TypeExpr::U8))))
                 )
             }
-            ("Bytes", "zeros") => {
+            B::BytesZeros => {
                 let vn = self.fresh("bn");
                 format!(
                     "(do let {vn} ← {}; pure (KayoBytes.zeros {vn}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U64))
                 )
             }
-            ("Bytes", "len") => {
+            B::BytesLen => {
                 let vb = self.fresh("b");
                 format!(
                     "(do let {vb} ← {}; pure (KayoBytes.len {vb}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Bytes))
                 )
             }
-            ("Bytes", "get") => {
+            B::BytesGet => {
                 let (vb, vi) = (self.fresh("b"), self.fresh("i"));
                 format!(
                     "(do let {vb} ← {}; let {vi} ← {}; pure (KayoBytes.get {vb} {vi}))",
@@ -1450,7 +1496,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::U64))
                 )
             }
-            ("Bytes", "get_or") => {
+            B::BytesGetOr => {
                 let (vb, vi, vd) = (self.fresh("b"), self.fresh("i"), self.fresh("d"));
                 format!(
                     "(do let {vb} ← {}; let {vi} ← {}; let {vd} ← {}; pure (KayoBytes.getOr {vb} {vi} {vd}))",
@@ -1459,7 +1505,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[2], Some(&TypeExpr::U8))
                 )
             }
-            ("Bytes", "slice") => {
+            B::BytesSlice => {
                 let (vb, vo, vl) = (self.fresh("b"), self.fresh("o"), self.fresh("l"));
                 format!(
                     "(do let {vb} ← {}; let {vo} ← {}; let {vl} ← {}; pure (KayoBytes.slice {vb} {vo} {vl}))",
@@ -1468,7 +1514,7 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[2], Some(&TypeExpr::U64))
                 )
             }
-            ("Bytes", "concat") => {
+            B::BytesConcat => {
                 let (va, vb) = (self.fresh("ba"), self.fresh("bb"));
                 format!(
                     "(do let {va} ← {}; let {vb} ← {}; pure (KayoBytes.concat {va} {vb}))",
@@ -1476,55 +1522,59 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], Some(&TypeExpr::Bytes))
                 )
             }
-            ("Bytes", "to_u256_be") => {
+            B::BytesToU256Be => {
                 let vb = self.fresh("b");
                 format!(
                     "(do let {vb} ← {}; pure (KayoBytes.toU256Be {vb}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Bytes))
                 )
             }
-            ("Bytes", "from_u256_be") => {
+            B::BytesFromU256Be => {
                 let vw = self.fresh("w");
                 format!(
                     "(do let {vw} ← {}; pure (KayoBytes.fromU256Be {vw}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U256))
                 )
             }
-            ("Int", "to_u64") if matches!(as_[0], Expr::Int(n, _) if u64::try_from(n).is_ok()) => {
+            B::IntCast(W::Int, W::U64) if matches!(as_[0], Expr::Int(n, _) if u64::try_from(n).is_ok()) => {
                 self.emit_expr(&as_[0], Some(&TypeExpr::U64))
             }
-            ("Int", "to_u64") => {
+            B::IntCast(W::Int, W::U64) => {
                 let vi = self.fresh("iv");
                 format!(
                     "(do let {vi} ← {}; pure (kayoI64ToU64 {vi}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Int))
                 )
             }
-            ("Int", "to_u256") => {
+            B::IntCast(W::Int, W::U256) => {
                 let vi = self.fresh("iv");
                 format!(
                     "(do let {vi} ← {}; pure (kayoIntToU256 {vi}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Int))
                 )
             }
-            ("Int", "to_str") => {
+            B::IntToStr(W::Int) => {
                 let vi = self.fresh("iv");
                 format!(
                     "(do let {vi} ← {}; pure (toString ({vi} : Int)))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::Int))
                 )
             }
-            ("Int", "checked_div" | "checked_rem") => {
+            B::IntCheckedDiv(W::Int) | B::IntCheckedRem(W::Int) => {
                 let (v0, v1) = (self.fresh("w0"), self.fresh("w1"));
                 let e0 = self.emit_expr(&as_[0], Some(&TypeExpr::Int));
                 let e1 = self.emit_expr(&as_[1], Some(&TypeExpr::Int));
                 if self.types.mathematical {
-                    let oper = if op == "checked_div" { "/" } else { "%" };
+                    let oper = if op == B::IntCheckedDiv(W::Int) {
+                        "/"
+                    } else {
+                        "%"
+                    };
                     format!(
                         "(do let {v0} ← {e0}; let {v1} ← {e1}; pure (if {v1} == 0 then Option.none else Option.some (({v0} : Int) {oper} {v1})))"
                     )
                 } else {
-                    let func = if op == "checked_div" {
+                    let func = if op == B::IntCheckedDiv(W::Int) {
                         "kayoCheckedDiv"
                     } else {
                         "kayoCheckedRem"
@@ -1532,20 +1582,22 @@ impl<'a> LeanEmitCtx<'a> {
                     format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} {v0} {v1}))")
                 }
             }
-            ("Int", "trunc_div" | "trunc_rem") => {
+            B::IntTruncDiv(W::Int) | B::IntTruncRem(W::Int) => {
                 let (v0, v1) = (self.fresh("w0"), self.fresh("w1"));
                 let e0 = self.emit_expr(&as_[0], Some(&TypeExpr::Int));
                 let e1 = self.emit_expr(&as_[1], Some(&TypeExpr::Int));
                 if self.types.mathematical {
-                    let func = if op == "trunc_div" {
+                    let func = if op == B::IntTruncDiv(W::Int) {
                         "Int.tdiv"
                     } else {
                         "Int.tmod"
                     };
-                    format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} ({v0} : Int) {v1}))")
+                    format!(
+                        "(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} ({v0} : Int) {v1}))"
+                    )
                 } else {
                     self.needs_res = true;
-                    let func = if op == "trunc_div" {
+                    let func = if op == B::IntTruncDiv(W::Int) {
                         "KayoInt.kTruncDiv"
                     } else {
                         "KayoInt.kTruncRem"
@@ -1562,18 +1614,18 @@ impl<'a> LeanEmitCtx<'a> {
 
     fn emit_set_builtin_qual(
         &mut self,
-        op: &str,
+        op: B,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> String {
         match op {
-            "empty" => match expected {
+            B::SetEmpty => match expected {
                 Some(TypeExpr::Set(t)) => {
                     format!("(pure (KayoSet.empty : KayoSet {}))", lean_type(t))
                 }
                 _ => "(pure KayoSet.empty)".to_owned(),
             },
-            "insert" => {
+            B::SetInsert => {
                 let et = match expected {
                     Some(TypeExpr::Set(t)) => Some(t.as_ref()),
                     _ => None,
@@ -1585,8 +1637,8 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[1], et)
                 )
             }
-            "contains" => {
-                let sty = self.types.infer_expr(&as_[0], &self.locals);
+            B::SetContains => {
+                let sty = as_[0].ty().repr();
                 let et = match &sty {
                     Some(TypeExpr::Set(t)) => Some(t.as_ref()),
                     _ => None,
@@ -1751,20 +1803,16 @@ impl<'a> LeanEmitCtx<'a> {
         let mut vars = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let expected = ptys.get(i);
-            let actual_ty = self.types.infer_expr(a, &self.locals);
+            let actual_ty = a.ty().repr();
             let av = self.fresh("arg");
             let ea = self.emit_expr(a, expected);
-            if let Expr::Var(n, _) = a
+            if let Some(n) = self.reference(a)
                 && !actual_ty
                     .as_ref()
                     .zip(expected)
                     .is_some_and(|(a, t)| Self::needs_conversion(a, t))
             {
-                vars.push(self.maybe_project_refined_trace(
-                    &lean_ident(n),
-                    expected,
-                    actual_ty.as_ref(),
-                ));
+                vars.push(self.maybe_project_refined_trace(&n, expected, actual_ty.as_ref()));
                 continue;
             }
             lets.push(format!("let {av} ← {ea}"));
@@ -1828,12 +1876,17 @@ impl<'a> LeanEmitCtx<'a> {
         &mut self,
         list: &Expr,
         init: &Expr,
-        acc_var: &str,
-        elem_var: &str,
+        acc_var: &crate::lang::core_ir::VarId,
+        elem_var: &crate::lang::core_ir::VarId,
         body: &Expr,
         expected: Option<&TypeExpr>,
     ) -> String {
-        let lty = self.types.infer_expr(list, &self.locals);
+        for v in [acc_var, elem_var] {
+            if self.locals.contains_key(&v.name_hint) && captures(v, body) {
+                self.renamed.insert(v.id);
+            }
+        }
+        let lty = list.ty().repr();
         let ety = match &lty {
             Some(TypeExpr::List(t)) => Some((**t).clone()),
             Some(TypeExpr::Trace(m)) => match m.as_ref() {
@@ -1844,37 +1897,25 @@ impl<'a> LeanEmitCtx<'a> {
         };
         let init_ty = expected
             .cloned()
-            .or_else(|| {
-                self.types
-                    .infer_expr(init, &self.locals)
-                    .filter(|t| !matches!(t, TypeExpr::Int))
-            })
-            .or_else(|| {
-                let mut probe = self.locals.clone();
-                if let Some(ref et) = ety {
-                    probe.insert(elem_var.to_owned(), et.clone());
-                }
-                self.types
-                    .infer_expr(body, &probe)
-                    .filter(|t| !matches!(t, TypeExpr::Int))
-            });
+            .or_else(|| init.ty().repr().filter(|t| !matches!(t, TypeExpr::Int)))
+            .or_else(|| body.ty().repr().filter(|t| !matches!(t, TypeExpr::Int)));
         let vl = self.fresh("fl");
         let vi = self.fresh("fi");
         let el = self.emit_expr(list, None);
         let ei = self.emit_expr(init, init_ty.as_ref());
         let saved = self.locals.clone();
         if let Some(ref at) = init_ty {
-            self.locals.insert(acc_var.to_owned(), at.clone());
+            self.locals.insert(acc_var.name_hint.clone(), at.clone());
         }
         if let Some(et) = ety {
-            self.locals.insert(elem_var.to_owned(), et);
+            self.locals.insert(elem_var.name_hint.clone(), et);
         }
         let eb = self.emit_expr(body, init_ty.as_ref());
         self.locals = saved;
         format!(
             "(do let {vl} ← {el}; let {vi} ← {ei}; {vl}.foldlM (fun {} {} => {eb}) {vi})",
-            lean_ident(acc_var),
-            lean_ident(elem_var)
+            self.var_name(acc_var),
+            self.var_name(elem_var)
         )
     }
 
@@ -1890,7 +1931,7 @@ impl<'a> LeanEmitCtx<'a> {
         else_br: &Expr,
         expected: Option<&TypeExpr>,
     ) -> String {
-        let t_ty = self.types.infer_expr(trace, &self.locals);
+        let t_ty = trace.ty().repr();
         let step_ty = match &t_ty {
             Some(TypeExpr::Trace(m)) => match m.as_ref() {
                 TypeExpr::Named(mn, _) => Some(TypeExpr::Named(format!("{mn}__Step"), Vec::new())),
@@ -1935,7 +1976,7 @@ impl<'a> LeanEmitCtx<'a> {
             return format!("(do let {v} ← {et}; pure (Option.some {v}))");
         };
         match first {
-            QueryClause::Requires(cond, _) => {
+            QueryClause::Requires(cond) => {
                 let vc = self.fresh("qc");
                 let ec = self.emit_expr(cond, Some(&TypeExpr::Bool));
                 let next = self.emit_query_clauses_opt(rest, then_br, expected);
@@ -1949,8 +1990,8 @@ impl<'a> LeanEmitCtx<'a> {
                 let next = self.emit_query_clauses_opt(rest, then_br, expected);
                 format!("(do let {vc} ← {ec}; if {vc} then {next} else pure Option.none)")
             }
-            QueryClause::Let(pat, expr, _) => {
-                let vt = self.types.infer_expr(expr, &self.locals);
+            QueryClause::Let(pat, expr) => {
+                let vt = expr.ty().repr();
                 let ev = self.emit_expr(expr, None);
                 let vv = self.fresh("ql");
                 let saved = self.locals.clone();
@@ -2127,7 +2168,7 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn emit_method_call(&mut self, base: &Expr, method: &str, args: &[Expr]) -> String {
-        let bty = self.types.infer_expr(base, &self.locals);
+        let bty = base.ty().repr();
         let mn = match &bty {
             Some(TypeExpr::Trace(m)) => match m.as_ref() {
                 TypeExpr::Named(n, _) => n.clone(),
@@ -2191,46 +2232,46 @@ impl<'a> LeanEmitCtx<'a> {
         fail_k: &str,
     ) -> String {
         match pat {
-            Pat::Wild(_) => ok_k.to_owned(),
-            Pat::Int(n, _) => format!(
+            Pat::Wild => ok_k.to_owned(),
+            Pat::Int(n) => format!(
                 "(if {val_var} == {} then {ok_k} else {fail_k})",
                 lean_int_lit(*n, ty)
             ),
-            Pat::BigInt(u, _) => format!(
+            Pat::BigInt(u) => format!(
                 "(if {val_var} == ({u} : {}) then {ok_k} else {fail_k})",
                 lean_type(ty.unwrap_or(&TypeExpr::Int))
             ),
-            Pat::Bool(b, _) => format!("(if {val_var} == {b} then {ok_k} else {fail_k})"),
-            Pat::Str(s, _) => format!(
+            Pat::Bool(b) => format!("(if {val_var} == {b} then {ok_k} else {fail_k})"),
+            Pat::Str(s) => format!(
                 "(if {val_var} == {} then {ok_k} else {fail_k})",
                 lean_str_lit(s)
             ),
-            Pat::Var(x, _) => {
-                let rx = lean_ident(x);
-                if bound.contains(x) {
+            Pat::Bind(x) | Pat::EqVar(x) => {
+                let rx = self.var_name(x);
+                if matches!(pat, Pat::EqVar(_)) {
                     format!("(if {val_var} == {rx} then {ok_k} else {fail_k})")
                 } else {
-                    bound.insert(x.clone());
+                    bound.insert(x.name_hint.clone());
                     format!("(let {rx} := {val_var}; {ok_k})")
                 }
             }
-            Pat::At(x, inner, _) => {
-                let rx = lean_ident(x);
-                if bound.contains(x) {
+            Pat::At(x, inner) => {
+                let rx = self.var_name(x);
+                if bound.contains(&x.name_hint) {
                     let inner_k = self.emit_pat_cps(val_var, inner, ty, bound, ok_k, fail_k);
                     format!("(if {val_var} == {rx} then {inner_k} else {fail_k})")
                 } else {
-                    bound.insert(x.clone());
+                    bound.insert(x.name_hint.clone());
                     let inner_k = self.emit_pat_cps(val_var, inner, ty, bound, ok_k, fail_k);
                     format!("(let {rx} := {val_var}; {inner_k})")
                 }
             }
-            Pat::Or(p1, p2, _) => {
+            Pat::Or(p1, p2) => {
                 let mut b2 = bound.clone();
                 let alt2 = self.emit_pat_cps(val_var, p2, ty, &mut b2, ok_k, fail_k);
                 self.emit_pat_cps(val_var, p1, ty, bound, ok_k, &alt2)
             }
-            Pat::Some(p, _) => {
+            Pat::Some(p) => {
                 let inner_ty = match ty {
                     Some(TypeExpr::Option(t)) => Some(t.as_ref()),
                     _ => None,
@@ -2241,10 +2282,10 @@ impl<'a> LeanEmitCtx<'a> {
                     "(match {val_var} with | Option.some {v} => {inner} | Option.none => {fail_k})"
                 )
             }
-            Pat::None(_) => format!(
+            Pat::None => format!(
                 "(match {val_var} with | Option.none => {ok_k} | Option.some _ => {fail_k})"
             ),
-            Pat::Ok(p, _) => {
+            Pat::Ok(p) => {
                 let inner_ty = match ty {
                     Some(TypeExpr::Result(t, _)) => Some(t.as_ref()),
                     _ => None,
@@ -2255,7 +2296,7 @@ impl<'a> LeanEmitCtx<'a> {
                     "(match {val_var} with | Except.ok {v} => {inner} | Except.error _ => {fail_k})"
                 )
             }
-            Pat::Err(p, _) => {
+            Pat::Err(p) => {
                 let inner_ty = match ty {
                     Some(TypeExpr::Result(_, e)) => Some(e.as_ref()),
                     _ => None,
@@ -2266,7 +2307,7 @@ impl<'a> LeanEmitCtx<'a> {
                     "(match {val_var} with | Except.error {v} => {inner} | Except.ok _ => {fail_k})"
                 )
             }
-            Pat::Tuple(p1, p2, _) => {
+            Pat::Tuple(p1, p2) => {
                 let (t1, t2) = match ty {
                     Some(TypeExpr::Tuple(a, b, ..)) => (Some(a.as_ref()), Some(b.as_ref())),
                     _ => (None, None),
@@ -2280,8 +2321,8 @@ impl<'a> LeanEmitCtx<'a> {
                 *bound = b_after_1;
                 format!("(let {v1} := ({val_var}).1; let {v2} := ({val_var}).2; {k1})")
             }
-            Pat::ListEmpty(_) => format!("(match {val_var} with | [] => {ok_k} | _ => {fail_k})"),
-            Pat::ListSingle(p, _) => {
+            Pat::ListEmpty => format!("(match {val_var} with | [] => {ok_k} | _ => {fail_k})"),
+            Pat::ListSingle(p) => {
                 let et = match ty {
                     Some(TypeExpr::List(t)) => Some(t.as_ref()),
                     _ => None,
@@ -2293,7 +2334,7 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::ListCons { head, tail, .. } => {
                 self.emit_list_cons_pat_cps(val_var, head, tail, ty, bound, ok_k, fail_k)
             }
-            Pat::Bits(bfs, _) => Self::emit_bits_pat_cps(val_var, bfs, bound, ok_k, fail_k),
+            Pat::Bits(bfs) => Self::emit_bits_pat_cps(val_var, bfs, bound, ok_k, fail_k),
             Pat::Ctor {
                 enum_name,
                 variant,
@@ -2358,7 +2399,8 @@ impl<'a> LeanEmitCtx<'a> {
                 BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
             };
             shift = shift.saturating_sub(w);
-            let fresh = matches!(bf, BitField::Var { name, .. } if bound.insert(name.clone()));
+            let fresh =
+                matches!(bf, BitField::Var { name, .. } if bound.insert(name.name_hint.clone()));
             ops.push((bf, shift, w, fresh));
         }
         let mut acc = ok_k.to_owned();
@@ -2460,8 +2502,8 @@ impl<'a> LeanEmitCtx<'a> {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
-                    if let Some(pos) = ordered.iter().position(|(k, _)| k == f) {
-                        let sub = Pat::Var(f.clone(), crate::lang::span::Span::new(0, 0, 0, 0));
+                    if let Some(pos) = ordered.iter().position(|(k, _)| k == &f.name_hint) {
+                        let sub = Pat::Bind(f.clone());
                         acc = self.emit_pat_cps(
                             &vars[pos],
                             &sub,
@@ -2521,8 +2563,8 @@ impl<'a> LeanEmitCtx<'a> {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
-                    let fty = ftypes.as_ref().and_then(|m| m.get(f));
-                    let sub = Pat::Var(f.clone(), crate::lang::span::Span::new(0, 0, 0, 0));
+                    let fty = ftypes.as_ref().and_then(|m| m.get(&f.name_hint));
+                    let sub = Pat::Bind(f.clone());
                     let fv = format!("({val_var}).{}", lean_ident(f));
                     acc = self.emit_pat_cps(&fv, &sub, fty, bound, &acc, fail_k);
                 }
@@ -2575,13 +2617,7 @@ impl<'a> LeanEmitCtx<'a> {
         {
             return Some(t.clone());
         }
-        for t in [
-            self.types.infer_expr(lhs, &self.locals),
-            self.types.infer_expr(rhs, &self.locals),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for t in [lhs.ty().repr(), rhs.ty().repr()].into_iter().flatten() {
             if is_int_type(&t) && !matches!(t, TypeExpr::Int) {
                 return Some(t);
             }
@@ -2594,7 +2630,7 @@ impl<'a> LeanEmitCtx<'a> {
                 || self.function.is_some_and(|n| self.types.pure.contains(n)))
                 && ([lhs, rhs]
                     .iter()
-                    .all(|e| self.types.infer_expr(e, &self.locals) == Some(TypeExpr::Int))
+                    .all(|e| e.ty().repr() == Some(TypeExpr::Int))
                     && (!self.types.mathematical
                         || !matches!((lhs, rhs), (Expr::Int(..), Expr::Int(..)))))
         {
@@ -2603,8 +2639,8 @@ impl<'a> LeanEmitCtx<'a> {
         None
     }
 
-    fn pick_cmp_type(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
-        let (lt, rt) = self.types.comparison_types(lhs, rhs, &self.locals);
+    fn pick_cmp_type(lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
+        let (lt, rt) = crate::lang::backend::native::types::TypeCtx::comparison_types(lhs, rhs);
         match (lt, rt) {
             (Some(ref l), Some(ref r)) if l != r && is_int_type(l) && is_int_type(r) => {
                 Some(TypeExpr::Int)
@@ -2648,28 +2684,28 @@ pub(super) fn lean_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
 
 fn collect_pat_vars_into(pat: &Pat, out: &mut BTreeSet<String>) {
     match pat {
-        Pat::Var(x, _) => {
-            out.insert(x.clone());
+        Pat::Bind(x) | Pat::EqVar(x) => {
+            out.insert(x.name_hint.clone());
         }
-        Pat::At(x, inner, _) => {
-            out.insert(x.clone());
+        Pat::At(x, inner) => {
+            out.insert(x.name_hint.clone());
             collect_pat_vars_into(inner, out);
         }
-        Pat::Or(a, b, _) | Pat::Tuple(a, b, _) => {
+        Pat::Or(a, b) | Pat::Tuple(a, b) => {
             collect_pat_vars_into(a, out);
             collect_pat_vars_into(b, out);
         }
-        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
             collect_pat_vars_into(p, out);
         }
         Pat::ListCons { head, tail, .. } => {
             collect_pat_vars_into(head, out);
             collect_pat_vars_into(tail, out);
         }
-        Pat::Bits(bfs, _) => {
+        Pat::Bits(bfs) => {
             for bf in bfs {
                 if let BitField::Var { name, .. } = bf {
-                    out.insert(name.clone());
+                    out.insert(name.name_hint.clone());
                 }
             }
         }
@@ -2682,20 +2718,20 @@ fn collect_pat_vars_into(pat: &Pat, out: &mut BTreeSet<String>) {
             for fp in fields {
                 match fp {
                     FieldPat::Shorthand(f) => {
-                        out.insert(f.clone());
+                        out.insert(f.name_hint.clone());
                     }
                     FieldPat::Named(_, p) => collect_pat_vars_into(p, out),
                     FieldPat::Rest => {}
                 }
             }
         }
-        Pat::Wild(_)
-        | Pat::Int(_, _)
-        | Pat::BigInt(_, _)
-        | Pat::Bool(_, _)
-        | Pat::Str(_, _)
-        | Pat::None(_)
-        | Pat::ListEmpty(_) => {}
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigInt(_)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => {}
     }
 }
 
@@ -2749,25 +2785,24 @@ fn wrap_call_lets(lets: &[String], tail: &str) -> String {
 }
 
 pub(super) fn state_pat_to_pat(mn: &str, sp: &StatePat) -> Pat {
-    let z = crate::lang::span::Span::new(0, 0, 0, 0);
     match sp {
         StatePat::Unit(v) => Pat::Ctor {
             enum_name: mn.to_owned(),
             variant: v.clone(),
             args: Vec::new(),
-            span: z,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
         StatePat::Tuple(v, ps) => Pat::Ctor {
             enum_name: mn.to_owned(),
             variant: v.clone(),
             args: ps.clone(),
-            span: z,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
         StatePat::Struct(v, fps) => Pat::CtorStruct {
             enum_name: mn.to_owned(),
             variant: v.clone(),
             fields: fps.clone(),
-            span: z,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
     }
 }
@@ -2778,7 +2813,7 @@ pub(super) fn bind_state_pat_types(
     types: &TypeCtx,
     locals: &mut BTreeMap<String, TypeExpr>,
 ) {
-    let sname = crate::lang::check::state_pat_name(sp);
+    let sname = crate::lang::core_ir::state_pat_name(sp);
     let Some(sv) = m.states.iter().find(|s| s.name == sname) else {
         return;
     };
@@ -2792,8 +2827,8 @@ pub(super) fn bind_state_pat_types(
             for fp in fps {
                 match fp {
                     FieldPat::Shorthand(f) => {
-                        if let Some(fd) = fs.iter().find(|d| d.name == *f) {
-                            locals.insert(f.clone(), fd.ty.clone());
+                        if let Some(fd) = fs.iter().find(|d| d.name == f.name_hint) {
+                            locals.insert(f.name_hint.clone(), fd.ty.clone());
                         }
                     }
                     FieldPat::Named(f, p) => {
@@ -2816,12 +2851,18 @@ pub(super) fn bind_state_pat_types(
 pub(super) fn emit_state_expr_lean(
     ectx: &mut LeanEmitCtx<'_>,
     m: &crate::lang::core_ir::CoreMachine,
-    se: &StateExpr,
+    se: &Expr,
 ) -> String {
     let mn = &m.name;
     match se {
-        StateExpr::Unit(v) => format!("(pure {mn}State.{v})"),
-        StateExpr::Tuple(v, es) => {
+        Expr::QualCall {
+            op: v, args: None, ..
+        } => format!("(pure {mn}State.{v})"),
+        Expr::QualCall {
+            op: v,
+            args: Some(es),
+            ..
+        } => {
             let tys = m.state_tuple(v);
             let mut lets = Vec::new();
             let mut vars = Vec::new();
@@ -2837,7 +2878,11 @@ pub(super) fn emit_state_expr_lean(
                 vars.join(" ")
             )
         }
-        StateExpr::Struct(v, fs) => {
+        Expr::CtorStruct {
+            variant: v,
+            fields: fs,
+            ..
+        } => {
             let ordered = m.state_fields(v);
             let mut lets = Vec::new();
             let mut vars = Vec::new();
@@ -2855,10 +2900,11 @@ pub(super) fn emit_state_expr_lean(
                 vars.join(" ")
             )
         }
-        StateExpr::If {
+        Expr::If {
             cond,
-            then_st,
-            else_st,
+            then_br: then_st,
+            else_br: else_st,
+            ..
         } => {
             let vc = ectx.fresh("stc");
             let ec = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
@@ -2866,19 +2912,16 @@ pub(super) fn emit_state_expr_lean(
             let ee = emit_state_expr_lean(ectx, m, else_st);
             format!("(do let {vc} ← {ec}; if {vc} then {et} else {ee})")
         }
-        StateExpr::Match { scrutinee, arms } => {
-            let sty = ectx.types.infer_expr(scrutinee, &ectx.locals);
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let sty = scrutinee.ty().repr();
             let es = ectx.emit_expr(scrutinee, None);
-            let (v, bind) = if let Expr::Var(n, _) = scrutinee.as_ref() {
-                (lean_ident(n), false)
+            let (v, bind) = if let Some(n) = ectx.reference(scrutinee) {
+                (n, false)
             } else {
                 (ectx.fresh("st_scrut"), true)
             };
-            let dummy_arms: Vec<(Pat, Expr)> = arms
-                .iter()
-                .map(|(p, _)| (p.clone(), Expr::Unit(crate::Span::default())))
-                .collect();
-            let cov = crate::lang::usefulness::analyze_match(&dummy_arms, &ectx.types.enums);
             let mut branches = Vec::new();
             let mut guarded = false;
             for (pat, arm_st) in arms {
@@ -2888,7 +2931,7 @@ pub(super) fn emit_state_expr_lean(
                 }
                 let body = emit_state_expr_lean(ectx, m, arm_st);
                 ectx.locals = saved;
-                let pattern = crate::lang::usefulness::expand_or(pat)
+                let pattern = crate::lang::core_ir::expand_or(pat)
                     .iter()
                     .map(|alt| LeanEmitCtx::native_pat(ectx.types, alt, &mut BTreeSet::new()))
                     .collect::<Option<Vec<_>>>()
@@ -2901,7 +2944,7 @@ pub(super) fn emit_state_expr_lean(
                 let mut tail = fail.to_owned();
                 for (p, pattern, body) in branches.into_iter().rev() {
                     if let Some(pat) = pattern {
-                        tail = if matches!(p, Pat::Wild(_) | Pat::Var(..)) {
+                        tail = if matches!(p, Pat::Wild | Pat::Bind(..)) {
                             format!("(match {v} with | {pat} => {body})")
                         } else {
                             format!("(match {v} with | {pat} => {body} | _ => {tail})")
@@ -2933,7 +2976,7 @@ pub(super) fn emit_state_expr_lean(
                 for (_, p, body) in branches {
                     let _ = write!(result, " | {} => {body}", p.unwrap_or_default());
                 }
-                if cov.needs_fallback {
+                if crate::lang::usefulness::core_needs_fallback(arms, &ectx.types.enums) {
                     ectx.needs_res = true;
                     let _ = write!(result, " | _ => {fail}");
                 }
@@ -2946,5 +2989,14 @@ pub(super) fn emit_state_expr_lean(
                 term
             }
         }
+        _ => unreachable!("invalid state expression"),
     }
+}
+
+/// Local IDs are allocated outside-in. Later binders with the same hint
+/// are nested shadowing and cannot be free references to an outer binder.
+pub(super) fn captures(v: &crate::lang::core_ir::VarId, body: &Expr) -> bool {
+    let mut found = matches!(body,Expr::Var(x,_) if x.id<v.id && x.name_hint==v.name_hint);
+    crate::lang::core_ir::for_each_child(body, &mut |e| found = found || captures(v, e));
+    found
 }

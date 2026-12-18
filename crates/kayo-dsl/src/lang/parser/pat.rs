@@ -78,9 +78,9 @@ impl Parser {
                     }
                     let end = self.expect(&TokenKind::RParen, "`)`")?;
                     let mut acc = elems.pop().expect("tuple pat has at least 2 elements");
-                    while let Some(prev) = elems.pop() {
+                    for (i, prev) in elems.into_iter().rev().enumerate() {
                         let tsp = lhs_pat_span(&prev).merge(end);
-                        acc = Pat::Tuple(Box::new(prev), Box::new(acc), tsp);
+                        acc = Pat::Tuple(Box::new(prev), Box::new(acc), i != 0, tsp);
                     }
                     Ok(acc)
                 } else {
@@ -322,7 +322,7 @@ pub(super) const fn lhs_pat_span(pat: &Pat) -> Span {
         | Pat::None(s)
         | Pat::Ok(_, s)
         | Pat::Err(_, s)
-        | Pat::Tuple(_, _, s)
+        | Pat::Tuple(_, _, _, s)
         | Pat::Ctor { span: s, .. }
         | Pat::CtorStruct { span: s, .. }
         | Pat::Struct { span: s, .. }

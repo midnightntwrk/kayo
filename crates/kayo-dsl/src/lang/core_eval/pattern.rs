@@ -5,35 +5,32 @@
 use super::expr::eval_expr;
 use super::stdlib::val_eq;
 use super::{Env, EvalFlow, Val, World};
-use crate::lang::ast::{BitField, FieldPat, Pat, QueryClause};
 use crate::lang::core_ir::IntWidth;
+use crate::lang::core_ir::{BitField, FieldPat, Pat, QueryClause};
 use crate::lang::u256::KayoU256;
 use std::collections::BTreeMap;
 
-const SPAN_ZERO: crate::lang::span::Span = crate::lang::span::Span::new(0, 0, 0, 0);
-
 pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
     match (pat, val) {
-        (Pat::Wild(_), _) | (Pat::None(_), Val::None) => Some(env.clone()),
-        (Pat::Int(n, _), Val::Int(_, m)) => (*n == *m).then(|| env.clone()),
-        (Pat::Int(n, _), Val::U256(u)) => {
-            (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone())
-        }
-        (Pat::Int(n, _), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
-        (Pat::BigInt(u, _), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
-        (Pat::BigInt(u, _), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
-        (Pat::Bool(b1, _), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
-        (Pat::Str(s1, _), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
-        (Pat::Var(x, _), v) => match_var(x, v, env),
-        (Pat::At(x, p, _), v) => {
-            let e1 = match_var(x, v, env)?;
+        (Pat::Wild, _) | (Pat::None, Val::None) => Some(env.clone()),
+        (Pat::Int(n), Val::Int(_, m)) => (*n == *m).then(|| env.clone()),
+        (Pat::Int(n), Val::U256(u)) => (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone()),
+        (Pat::Int(n), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
+        (Pat::BigInt(u), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
+        (Pat::BigInt(u), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
+        (Pat::Bool(b1), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
+        (Pat::Str(s1), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
+        (Pat::Bind(x), v) => Some(bind(x.id, v, env)),
+        (Pat::EqVar(x), v) => val_eq(env.get(x.id)?, v).then(|| env.clone()),
+        (Pat::At(x, p), v) => {
+            let e1 = bind(x.id, v, env);
             match_pat(p, v, &e1)
         }
-        (Pat::Or(p1, p2, _), v) => match_pat(p1, v, env).or_else(|| match_pat(p2, v, env)),
-        (Pat::Some(p, _), Val::Some(v))
-        | (Pat::Ok(p, _), Val::Ok(v))
-        | (Pat::Err(p, _), Val::Err(v)) => match_pat(p, v, env),
-        (Pat::Tuple(p1, p2, _), Val::Tuple(v1, v2)) => {
+        (Pat::Or(p1, p2), v) => match_pat(p1, v, env).or_else(|| match_pat(p2, v, env)),
+        (Pat::Some(p), Val::Some(v)) | (Pat::Ok(p), Val::Ok(v)) | (Pat::Err(p), Val::Err(v)) => {
+            match_pat(p, v, env)
+        }
+        (Pat::Tuple(p1, p2), Val::Tuple(v1, v2)) => {
             let e1 = match_pat(p1, v1, env)?;
             match_pat(p2, v2, &e1)
         }
@@ -69,9 +66,9 @@ pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
             },
             Val::Struct(s2, map),
         ) if opt_name.as_deref().is_none_or(|n| n == s2) => match_field_pats(fps, map, env),
-        (Pat::Bits(bfs, _), Val::Int(_, raw)) => match_bits_pat(bfs, *raw, env),
-        (Pat::ListEmpty(_), Val::List(vs)) if vs.is_empty() => Some(env.clone()),
-        (Pat::ListSingle(p, _), Val::List(vs)) if vs.len() == 1 => match_pat(p, &vs[0], env),
+        (Pat::Bits(bfs), Val::Int(_, raw)) => match_bits_pat(bfs, *raw, env),
+        (Pat::ListEmpty, Val::List(vs)) if vs.is_empty() => Some(env.clone()),
+        (Pat::ListSingle(p), Val::List(vs)) if vs.len() == 1 => match_pat(p, &vs[0], env),
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) if !vs.is_empty() => {
             let e1 = match_pat(head, &vs[0], env)?;
             match_pat(tail, &Val::List(vs[1..].to_vec()), &e1)
@@ -80,14 +77,10 @@ pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
     }
 }
 
-pub(super) fn match_var(name: &str, v: &Val, env: &Env) -> Option<Env> {
-    if let Some(prev) = env.get(name) {
-        val_eq(prev, v).then(|| env.clone())
-    } else {
-        let mut e2 = env.clone();
-        e2.insert(name.to_owned(), v.clone());
-        Some(e2)
-    }
+fn bind(id: u32, v: &Val, env: &Env) -> Env {
+    let mut out = env.clone();
+    out.insert(id, v.clone());
+    out
 }
 
 pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<Env> {
@@ -112,7 +105,7 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<E
                 rem = rem.saturating_sub(*width);
                 let extracted = (raw >> rem) & ((1i128 << *width) - 1);
                 cur = match_pat(
-                    &Pat::Var(name.clone(), SPAN_ZERO),
+                    &Pat::Bind(name.clone()),
                     &Val::Int(IntWidth::U8, extracted),
                     &cur,
                 )?;
@@ -122,7 +115,11 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<E
     Some(cur)
 }
 
-pub(super) fn match_field_pats(fps: &[FieldPat], map: &BTreeMap<String, Val>, env: &Env) -> Option<Env> {
+pub(super) fn match_field_pats(
+    fps: &[FieldPat],
+    map: &BTreeMap<String, Val>,
+    env: &Env,
+) -> Option<Env> {
     let mut cur = env.clone();
     for fp in fps {
         match fp {
@@ -132,12 +129,8 @@ pub(super) fn match_field_pats(fps: &[FieldPat], map: &BTreeMap<String, Val>, en
                 cur = match_pat(p, v, &cur)?;
             }
             FieldPat::Shorthand(f) => {
-                let v = map.get(f)?;
-                cur = match_pat(
-                    &Pat::Var(f.clone(), crate::lang::span::Span::new(0, 0, 0, 0)),
-                    v,
-                    &cur,
-                )?;
+                let v = map.get(&f.name_hint)?;
+                cur = match_pat(&Pat::Bind(f.clone()), v, &cur)?;
             }
         }
     }
@@ -148,7 +141,7 @@ pub(super) fn eval_query_clauses(clauses: &[QueryClause], env: &Env, w: &World<'
     let mut cur = env.clone();
     for c in clauses {
         match c {
-            QueryClause::Requires(e, _) => {
+            QueryClause::Requires(e) => {
                 if !matches!(eval_expr(e, w, &cur), EvalFlow::Ok(Val::Bool(true))) {
                     return None;
                 }
@@ -156,18 +149,18 @@ pub(super) fn eval_query_clauses(clauses: &[QueryClause], env: &Env, w: &World<'
             QueryClause::RequiresForall {
                 var, list_id, pred, ..
             } => {
-                let Some(Val::List(elems)) = cur.get(list_id).cloned() else {
+                let Some(Val::List(elems)) = cur.get(list_id.id).cloned() else {
                     return None;
                 };
                 for el in elems {
                     let mut e2 = cur.clone();
-                    e2.insert(var.clone(), el);
+                    e2.insert(var.id, el);
                     if !matches!(eval_expr(pred, w, &e2), EvalFlow::Ok(Val::Bool(true))) {
                         return None;
                     }
                 }
             }
-            QueryClause::Let(p, e, _) => {
+            QueryClause::Let(p, e) => {
                 let EvalFlow::Ok(v) = eval_expr(e, w, &cur) else {
                     return None;
                 };

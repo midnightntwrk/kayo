@@ -918,7 +918,7 @@ pub enum Pat {
     /// `Result::Err(p)`
     Err(Box<Pat>, Span),
     /// Tuple `(p1, p2)`
-    Tuple(Box<Pat>, Box<Pat>, Span),
+    Tuple(Box<Pat>, Box<Pat>, bool, Span),
     /// Enum unit / tuple constructor `E::V` or `E::V(ps...)`
     Ctor {
         /// Enum name.
@@ -1070,7 +1070,7 @@ pub enum Expr {
     /// Variable or constant reference.
     Var(String, Span),
     /// Tuple `(a, b)`.
-    Tuple(Box<Expr>, Box<Expr>, Span),
+    Tuple(Box<Expr>, Box<Expr>, bool, Span),
     /// `(forall x in list_id. pred)`
     Forall {
         /// Bound element name.
@@ -1339,7 +1339,7 @@ impl Expr {
             | Self::Bool(_, s)
             | Self::Str(_, s)
             | Self::Var(_, s)
-            | Self::Tuple(_, _, s)
+            | Self::Tuple(_, _, _, s)
             | Self::Forall { span: s, .. }
             | Self::Exists { span: s, .. }
             | Self::Some(_, s)

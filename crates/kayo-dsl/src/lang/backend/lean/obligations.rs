@@ -5,7 +5,7 @@ use super::{
     collect_named_types, data, data_items, expr::lean_str_lit, lean_fn_type_params, lean_ident,
     lean_type, lean_type_app, project::backend_error, tarjan_scc,
 };
-use crate::lang::ast::{LawBody, LawDecl, TypeExpr};
+use crate::lang::core_ir::{LawBody, LawDecl, TypeExpr};
 use crate::lang::prove::{LawProofStatus, ProveReport};
 use serde::{Deserialize, Serialize};
 use std::{

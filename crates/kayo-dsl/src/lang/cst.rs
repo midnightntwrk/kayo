@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_eval::Val;
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, IntWidth};
 use crate::lang::grammar_lr::{

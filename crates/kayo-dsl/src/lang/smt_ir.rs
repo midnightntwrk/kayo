@@ -4,15 +4,15 @@
 //! typing alone does not narrow a literal. Only runtime coercion sites do that.
 //! The emitter below this boundary can see only closed expressions and queries.
 
-use super::ast::{
-    BinOp, DeclNamespace as Ns, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StateExpr, StatePat,
-    TopItem, TypeExpr, UnOp, WhereClause,
+use super::core_ir::CoreTy as Ty;
+use super::core_ir::{
+    BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StatePat, TypeExpr, UnOp, WhereClause,
 };
 use super::core_ir::{CoreMachine, CoreProgram, FnEffects, IntWidth, OverlapSummary};
-use super::typed_ir::{Ty, TypedProgram};
 use std::collections::BTreeMap;
 
 mod emit;
+use super::core_ir::BuiltinOp as B;
 use IntWidth as W;
 use SmtExpr as E;
 
@@ -224,7 +224,7 @@ struct Observations<'a> {
 }
 
 struct Lower<'a> {
-    typed: &'a TypedProgram<'a>,
+    core: &'a CoreProgram,
     query: Query,
     next: usize,
     fuel: usize,
@@ -233,9 +233,9 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
-    fn new(typed: &'a TypedProgram<'a>) -> Self {
+    fn new(core: &'a CoreProgram) -> Self {
         Self {
-            typed,
+            core,
             query: Query::default(),
             next: 0,
             fuel: 4096,
@@ -290,7 +290,7 @@ impl<'a> Lower<'a> {
 
     fn inline(
         &mut self,
-        f: &super::ast::FnDecl,
+        f: &super::core_ir::FnDecl,
         result: &Ty,
         args: &[Expr],
         env: &Scope,
@@ -299,7 +299,7 @@ impl<'a> Lower<'a> {
         if f.decreases.is_some() || f.requires.is_some() {
             return None;
         }
-        let instantiated = result.surface();
+        let instantiated = result.repr()?;
         let generic =
             matches!(&f.ret_ty,TypeExpr::Named(n,ts) if ts.is_empty() && f.type_params.contains(n));
         let ret = if generic {
@@ -345,29 +345,18 @@ impl<'a> Lower<'a> {
         Some(body)
     }
 
-    fn width_op(
-        &mut self,
-        ns: &str,
-        op: &str,
-        args: &[Expr],
-        env: &Scope,
-        depth: usize,
-    ) -> Option<E> {
+    fn width_op(&mut self, op: B, args: &[Expr], env: &Scope, depth: usize) -> Option<E> {
         let [a, b] = args else { return None };
+        let w = op.width()?;
         let (mode, op) = match op {
-            "checked_div" => (Mode::Optional, SmtArithOp::Div),
-            "checked_rem" => (Mode::Optional, SmtArithOp::Rem),
-            "trunc_div" => (Mode::Checked, SmtArithOp::TruncDiv),
-            "trunc_rem" => (Mode::Checked, SmtArithOp::TruncRem),
-            "wrapping_add" => (Mode::Wrapping, SmtArithOp::Add),
-            "wrapping_sub" => (Mode::Wrapping, SmtArithOp::Sub),
-            "wrapping_mul" => (Mode::Wrapping, SmtArithOp::Mul),
+            B::IntCheckedDiv(_) => (Mode::Optional, SmtArithOp::Div),
+            B::IntCheckedRem(_) => (Mode::Optional, SmtArithOp::Rem),
+            B::IntTruncDiv(_) => (Mode::Checked, SmtArithOp::TruncDiv),
+            B::IntTruncRem(_) => (Mode::Checked, SmtArithOp::TruncRem),
+            B::IntWrappingAdd(_) => (Mode::Wrapping, SmtArithOp::Add),
+            B::IntWrappingSub(_) => (Mode::Wrapping, SmtArithOp::Sub),
+            B::IntWrappingMul(_) => (Mode::Wrapping, SmtArithOp::Mul),
             _ => return None,
-        };
-        let w = if ns == "Int" {
-            W::Int
-        } else {
-            W::from_namespace(ns)?
         };
         let mut a = self.lower_to_smt_ir(a, env, depth)?;
         let mut b = self.lower_to_smt_ir(b, env, depth)?;
@@ -387,7 +376,7 @@ impl<'a> Lower<'a> {
         }
         self.fuel = self.fuel.checked_sub(1)?;
 
-        let ty = self.typed.types().expr(expr)?;
+        let ty = expr.ty();
         let numeric_option = matches!(ty, Ty::Option(inner) if matches!(**inner, Ty::Int(_)));
         if !numeric_option && self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
             return None;
@@ -416,21 +405,22 @@ impl<'a> Lower<'a> {
             }
             Expr::Bool(v, _) => E::BoolLit(*v),
             Expr::Var(n, _) => {
-                if let Some(v) = env.get(n) {
-                    if let Binding::Tape(t) = v {
-                        return self.application(format!("tape:{t}"), vec![], Some(W::Int));
-                    }
-                    v.expr()?
-                } else {
-                    let decl = self.typed.names.lookup(Ns::Constant, n)?;
-                    let TopItem::Const { ty, value, .. } = self.typed.program.items.get(decl.id)?
-                    else {
-                        return None;
-                    };
-                    self.lower_to_smt_ir(value, &Scope::new(), depth)?
-                        .coerce(ty)?
+                let v = env.get(&n.name_hint)?;
+                if let Binding::Tape(t) = v {
+                    return self.application(format!("tape:{t}"), vec![], Some(W::Int));
                 }
+                v.expr()?
             }
+            Expr::Const(n, _) => {
+                let super::core_ir::CoreConst { ty, value, .. } =
+                    self.core.consts.iter().find(|c| c.name == *n)?;
+                self.lower_to_smt_ir(value, &Scope::new(), depth)?
+                    .coerce(ty)?
+            }
+            Expr::Coerce { src, value, .. } => self
+                .lower_to_smt_ir(value, env, depth)?
+                .coerce(&src.repr())?
+                .coerce(&ty.repr()?)?,
             Expr::Field { base, field, .. } => {
                 let Expr::Field {
                     base, field: mid, ..
@@ -441,7 +431,7 @@ impl<'a> Lower<'a> {
                 let Expr::Var(name, _) = base.as_ref() else {
                     return None;
                 };
-                let Binding::Snapshot(tapes) = env.get(name)? else {
+                let Binding::Snapshot(tapes) = env.get(&name.name_hint)? else {
                     return None;
                 };
                 if mid != "tapes" {
@@ -481,7 +471,7 @@ impl<'a> Lower<'a> {
                 E::Ite(c.into(), t.into(), e.into())
             }
             Expr::IsPat { expr, pat, .. } => {
-                if !matches!(pat, Pat::Some(..) | Pat::None(_)) {
+                if !matches!(pat, Pat::Some(..) | Pat::None) {
                     return None;
                 }
                 let value = self.lower_to_smt_ir(expr, env, depth)?;
@@ -523,9 +513,9 @@ impl<'a> Lower<'a> {
                         E::Ite(test.into(), branch.into(), other.into())
                     } else {
                         let exhaustive_option = matches!(arms.as_slice(),
-                            [(Pat::Some(x, _), _), (Pat::None(_), _)] |
-                            [(Pat::None(_), _), (Pat::Some(x, _), _)]
-                            if matches!(**x, Pat::Var(..) | Pat::Wild(_)));
+                            [(Pat::Some(x), _), (Pat::None, _)] |
+                            [(Pat::None, _), (Pat::Some(x), _)]
+                            if matches!(**x, Pat::Bind(..) | Pat::Wild));
                         if !tests.is_empty() && !exhaustive_option {
                             return None;
                         }
@@ -547,24 +537,18 @@ impl<'a> Lower<'a> {
                 }
                 let mut scope = env.clone();
                 let id = self.fresh();
-                self.typed.types().pat(pat)?;
-                if let Pat::Var(n, _) = pat {
-                    scope.insert(n.clone(), Binding::Scalar(E::variable(id, val.width())));
-                } else if !matches!(pat, Pat::Wild(_)) {
+                if let Pat::Bind(n) = pat {
+                    scope.insert(
+                        n.name_hint.clone(),
+                        Binding::Scalar(E::variable(id, val.width())),
+                    );
+                } else if !matches!(pat, Pat::Wild) {
                     return None;
                 }
                 val.bind(id, self.lower_to_smt_ir(body, &scope, depth)?)
             }
             Expr::Call { callee, args, .. } => {
-                if callee == super::resolve::SPAN_OF
-                    || self.typed.decls.generated.contains_key(callee)
-                {
-                    return None;
-                }
-                let decl = self.typed.names.lookup(Ns::Value, callee)?;
-                let TopItem::Fn(f) = self.typed.program.items.get(decl.id)? else {
-                    return None;
-                };
+                let f = self.core.fns.iter().find(|f| &f.name == callee)?;
                 if f.params.len() != args.len() || f.is_partial {
                     return None;
                 }
@@ -581,7 +565,7 @@ impl<'a> Lower<'a> {
                     if !ts.is_empty() || !f.type_params.contains(param) {
                         return None;
                     }
-                    let width = scalar(&ty.surface()).ok()?;
+                    let width = scalar(&ty.repr()?).ok()?;
                     let mut inputs = vec![];
                     let mut instantiated = false;
                     for (p, arg) in f.params.iter().zip(args) {
@@ -603,40 +587,45 @@ impl<'a> Lower<'a> {
                 }
                 return self.observe(format!("fn:{callee}"), args, &f.ret_ty, env, depth);
             }
-            Expr::QualCall { ns, op, args, .. } => {
+            Expr::QualCall {
+                ns,
+                op,
+                builtin,
+                args,
+                ..
+            } => {
+                let code = (*builtin)?;
                 let args = args.as_deref()?;
                 if matches!(
-                    (ns.as_str(), op.as_str()),
-                    ("Str" | "List" | "Bytes", "len")
-                        | (
-                            "Str",
-                            "slice" | "concat" | "starts_with" | "ends_with" | "byte_at"
-                        )
-                        | ("Map" | "Set", "contains")
-                        | ("Bytes", "get" | "get_or")
+                    code,
+                    B::StrLen
+                        | B::ListLen
+                        | B::BytesLen
+                        | B::StrSlice
+                        | B::StrConcat
+                        | B::StrStartsWith
+                        | B::StrEndsWith
+                        | B::StrByteAt
+                        | B::MapContains
+                        | B::SetContains
+                        | B::BytesGet
+                        | B::BytesGetOr
                 ) {
-                    return self.observe(
-                        format!("std:{ns}::{op}"),
-                        args,
-                        &ty.surface(),
-                        env,
-                        depth,
-                    );
+                    return self.observe(format!("std:{ns}::{op}"), args, &ty.repr()?, env, depth);
                 }
-                if let Some((src, dst)) = W::conversion(ns, op)
+                if let B::IntCast(src, dst) = code
                     && let [a] = args
                 {
                     return self
                         .lower_to_smt_ir(a, env, depth)?
-                        .coerce(&src)?
-                        .coerce(&dst);
+                        .coerce(&src.repr())?
+                        .coerce(&dst.repr());
                 }
-                self.width_op(ns, op, args, env, depth)?
+                self.width_op(code, args, env, depth)?
             }
             Expr::Unit(..)
             | Expr::Tuple(..)
-            | Expr::Forall { .. }
-            | Expr::Exists { .. }
+            | Expr::Quantifier { .. }
             | Expr::Ok(..)
             | Expr::Err(..)
             | Expr::MachineInit { .. }
@@ -649,10 +638,7 @@ impl<'a> Lower<'a> {
             | Expr::MethodCall { .. }
             | Expr::Try(..)
             | Expr::Assert { .. }
-            | Expr::TemporalMatch { .. }
-            | Expr::Discard(..)
-            | Expr::Lambda { .. }
-            | Expr::HandleEffect { .. } => return None,
+            | Expr::TemporalMatch { .. } => return None,
         };
         (result.width().is_some() != matches!(ty, Ty::Bool)).then_some(result)
     }
@@ -672,37 +658,36 @@ impl<'a> Lower<'a> {
         Some(env)
     }
     fn pattern(&mut self, p: &Pat, v: &Binding, bindings: &mut Scope) -> Option<()> {
-        self.typed.types().pat(p)?;
         match p {
-            Pat::Var(n, _) | Pat::At(n, ..) => {
-                if let Some(prev) = bindings.get(n) {
-                    if prev.expr()?.width() != v.expr()?.width() {
-                        return None;
-                    }
-                    self.query.guards.push(prev.expr()?.equal(v.expr()?));
-                } else {
-                    bindings.insert(n.clone(), v.clone());
+            Pat::EqVar(n) => {
+                let prev = bindings.get(&n.name_hint)?;
+                if prev.expr()?.width() != v.expr()?.width() {
+                    return None;
                 }
-                if let Pat::At(_, inner, _) = p {
+                self.query.guards.push(prev.expr()?.equal(v.expr()?));
+            }
+            Pat::Bind(n) | Pat::At(n, ..) => {
+                bindings.insert(n.name_hint.clone(), v.clone());
+                if let Pat::At(_, inner) = p {
                     self.pattern(inner, v, bindings)?;
                 }
             }
-            Pat::BigInt(n, _) => self
+            Pat::BigInt(n) => self
                 .query
                 .guards
                 .push(v.expr()?.equal(E::IntLit(n.clone(), W::Int))),
-            Pat::Int(n, _) => self
+            Pat::Int(n) => self
                 .query
                 .guards
                 .push(v.expr()?.equal(E::IntLit(n.to_string(), W::Int))),
-            Pat::Bool(b, _) => self.query.guards.push(v.expr()?.equal(E::BoolLit(*b))),
-            Pat::Wild(_) => {}
-            Pat::Some(_, _) | Pat::None(_) => {
+            Pat::Bool(b) => self.query.guards.push(v.expr()?.equal(E::BoolLit(*b))),
+            Pat::Wild => {}
+            Pat::Some(_) | Pat::None => {
                 let value = v.expr()?;
                 let absent = value
                     .clone()
                     .equal(E::Optional(SmtOption::None(value.width()?)));
-                if let Pat::Some(inner, _) = p {
+                if let Pat::Some(inner) = p {
                     self.query.guards.push(E::Not(absent.into()));
                     let payload = E::Optional(SmtOption::Payload(value.into()));
                     self.pattern(inner, &Binding::Scalar(payload), bindings)?;
@@ -719,7 +704,7 @@ impl<'a> Lower<'a> {
             | Pat::CtorStruct { .. }
             | Pat::Struct { .. }
             | Pat::Bits(..)
-            | Pat::ListEmpty(..)
+            | Pat::ListEmpty
             | Pat::ListSingle(..)
             | Pat::ListCons { .. } => return None,
         }
@@ -743,7 +728,8 @@ impl<'a> Lower<'a> {
             StatePat::Struct(name, fields) => {
                 for field in fields {
                     let key = match field {
-                        FieldPat::Named(n, _) | FieldPat::Shorthand(n) => n,
+                        FieldPat::Named(n, _) => n,
+                        FieldPat::Shorthand(n) => &n.name_hint,
                         FieldPat::Rest => continue,
                     };
                     let f = m.state_fields(name).iter().find(|f| f.name == *key)?;
@@ -764,19 +750,11 @@ impl<'a> Lower<'a> {
         let mut pats = Scope::new();
         for diff in &r.diffs {
             let tape = pre.get(&diff.tape)?;
-            if matches!(tape, Binding::Tape(_)) && !matches!(diff.pat, Pat::Var(..) | Pat::Wild(_))
-            {
+            if matches!(tape, Binding::Tape(_)) && !matches!(diff.pat, Pat::Bind(..) | Pat::Wild) {
                 self.projected_pattern = true;
-                super::compose::collect_pat_binders(
-                    &diff.pat,
-                    None,
-                    &self.typed.decls,
-                    &mut |name, _, _, _| {
-                        if let Some(name) = name {
-                            pats.insert(name.into(), Binding::Opaque);
-                        }
-                    },
-                );
+                let mut names = std::collections::BTreeSet::new();
+                super::backend::collect_pat_vars(&diff.pat, &mut names);
+                pats.extend(names.into_iter().map(|n| (n, Binding::Opaque)));
             } else {
                 self.pattern(&diff.pat, tape, &mut pats)?;
             }
@@ -790,15 +768,15 @@ impl<'a> Lower<'a> {
         }
         for c in &r.where_clauses {
             match c {
-                WhereClause::Requires(e, _) => {
+                WhereClause::Requires(e) => {
                     let g = self.lower_to_smt_ir(e, &scope, 0)?;
                     self.query.guards.push(g);
                 }
-                WhereClause::Let(p, e, _) => {
+                WhereClause::Let(p, e) => {
                     let value = self.lower_to_smt_ir(e, &scope, 0)?;
                     let mut bindings = Scope::new();
-                    if scalar(&self.typed.types().surface(e)?).is_err() {
-                        if matches!(self.typed.types().expr(e)?, Ty::Option(_)) {
+                    if scalar(&e.ty().repr()?).is_err() {
+                        if matches!(e.ty(), Ty::Option(_)) {
                             let id = self.fresh();
                             self.query
                                 .guards
@@ -826,15 +804,21 @@ impl<'a> Lower<'a> {
         Some(scope)
     }
 
-    fn payload(&mut self, m: &CoreMachine, st: &StateExpr, env: &Scope) -> Option<()> {
+    fn payload(&mut self, m: &CoreMachine, st: &Expr, env: &Scope) -> Option<()> {
         let mut add = |e: &Expr, ty: &TypeExpr| {
             let val = self.lower_to_smt_ir(e, env, 0)?.coerce(ty)?;
             self.query.updates.push((None, val));
             Some(())
         };
         match st {
-            StateExpr::Unit(_) => {}
-            StateExpr::Tuple(n, es) => {
+            Expr::QualCall {
+                op: _, args: None, ..
+            } => {}
+            Expr::QualCall {
+                op: n,
+                args: Some(es),
+                ..
+            } => {
                 let ts = m.state_tuple(n);
                 if es.len() != ts.len() {
                     return None;
@@ -843,12 +827,16 @@ impl<'a> Lower<'a> {
                     add(e, t)?;
                 }
             }
-            StateExpr::Struct(n, fs) => {
+            Expr::CtorStruct {
+                variant: n,
+                fields: fs,
+                ..
+            } => {
                 for (k, e) in fs {
                     add(e, &m.state_fields(n).iter().find(|f| f.name == *k)?.ty)?;
                 }
             }
-            StateExpr::If { .. } | StateExpr::Match { .. } => return None,
+            _ => return None,
         }
         Some(())
     }
@@ -886,11 +874,11 @@ impl<'a> Lower<'a> {
     }
 
     fn law(
-        typed: &'a TypedProgram<'a>,
+        core: &'a CoreProgram,
         machines: &[CoreMachine],
         law: &LawBody,
     ) -> Option<Vec<(String, Query)>> {
-        let mut ctx = Self::new(typed);
+        let mut ctx = Self::new(core);
         let (params, body) = match law {
             LawBody::Expr(e) => (&[][..], e),
             LawBody::ForallVal { params, body } => (params.as_slice(), body),
@@ -910,8 +898,7 @@ impl<'a> Lower<'a> {
                     .rules
                     .iter()
                     .map(|r| {
-                        let r = typed.decls.rules.get(&(machine, &r.name))?;
-                        let mut c = Self::new(typed);
+                        let mut c = Self::new(core);
                         let pre = c.tapes(m)?;
                         let post = c.transition(m, r, &pre)?;
                         let pre = pre
@@ -957,7 +944,7 @@ impl Query {
 }
 
 impl Plan {
-    pub fn lower(typed: &TypedProgram<'_>, core: &CoreProgram) -> (Self, OverlapSummary) {
+    pub fn lower(core: &CoreProgram) -> (Self, OverlapSummary) {
         let machines = &core.machines;
         let mut overlaps = OverlapSummary::default();
         let mut plan = Self {
@@ -965,22 +952,17 @@ impl Plan {
             ..Self::default()
         };
         for law in &core.laws {
-            let cases = typed.names.lookup(Ns::Law, &law.name).and_then(|decl| {
-                let TopItem::Law(source) = typed.program.items.get(decl.id)? else {
-                    return None;
-                };
-                Lower::law(typed, machines, &source.body)
-            });
+            let cases = Lower::law(core, machines, &law.body);
             plan.laws.push(Law {
                 name: law.name.clone(),
                 cases,
             });
         }
-        for f in typed.decls.functions.values() {
+        for f in &core.fns {
             if f.is_partial || f.params.is_empty() || scalar(&f.ret_ty).is_err() {
                 continue;
             }
-            let mut c = Lower::new(typed);
+            let mut c = Lower::new(core);
             let Some(env) = c.params(&f.params) else {
                 continue;
             };
@@ -996,17 +978,9 @@ impl Plan {
             }
         }
         for m in machines {
-            let source = |r: &RuleDecl| {
-                typed
-                    .decls
-                    .rules
-                    .get(&(m.name.as_str(), r.name.as_str()))
-                    .copied()
-            };
             for (i, r) in m.rules.iter().enumerate() {
-                let mut c = Lower::new(typed);
-                if let Some(r) = source(r)
-                    && let Some(pre) = c.tapes(m)
+                let mut c = Lower::new(core);
+                if let Some(pre) = c.tapes(m)
                     && c.transition(m, r, &pre).is_some()
                 {
                     plan.bounds
@@ -1019,18 +993,18 @@ impl Plan {
                     if s.input.is_some() || s.has_input_parens {
                         continue;
                     }
-                    if super::check::rules_provably_disjoint(r, s) {
+                    if super::core_ir::rules_provably_disjoint(r, s) {
                         overlaps.proven_disjoint += 1;
                         continue;
                     }
-                    let mut c = Lower::new(typed);
+                    let mut c = Lower::new(core);
                     c.observations = Some(Observations {
                         effects: &core.fn_effects,
                     });
                     let result = (|| {
                         let pre = c.tapes(m)?;
-                        c.guards(m, source(r)?, &pre)?;
-                        c.guards(m, source(s)?, &pre)?;
+                        c.guards(m, r, &pre)?;
+                        c.guards(m, s, &pre)?;
                         Some(())
                     })();
                     if result.is_some() && c.query.contradictory() {

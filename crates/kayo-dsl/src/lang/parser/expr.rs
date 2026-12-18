@@ -316,9 +316,9 @@ impl Parser {
             self.no_struct_brace = prev_nsb;
             let end = self.expect(&TokenKind::RParen, "`)`")?;
             let mut acc = elems.pop().expect("tuple expr has at least 2 elements");
-            while let Some(prev) = elems.pop() {
+            for (i, prev) in elems.into_iter().rev().enumerate() {
                 let tsp = prev.span().merge(end);
-                acc = Expr::Tuple(Box::new(prev), Box::new(acc), tsp);
+                acc = Expr::Tuple(Box::new(prev), Box::new(acc), i != 0, tsp);
             }
             Ok(acc)
         } else {

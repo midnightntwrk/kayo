@@ -9,7 +9,7 @@ use super::expr::{eval_call_fn, eval_expr};
 use super::grammar::{get_or_build_lr_table, match_token_spec_contextual, reduce_lr_prod};
 use super::machine::{init_machine_state, try_auto_rules};
 use super::{Env, EvalFlow, StepFlow, Val, World};
-use crate::lang::ast::{
+use crate::lang::core_ir::{
     BinOp, ByteReadKind, Expr, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr,
 };
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreMachine, CoreNonTerm, IntWidth};
@@ -24,11 +24,7 @@ use crate::lang::grammar_lr::{
 /// Execute a pure World-1 scanner `machine` (`tapes { src: Str, ..., tokens: List<Tok> }`
 /// and `states { ..., terminal Eof }`, no `emits`) on `src`, returning the accumulated
 /// `tokens` list iff the scanner reaches `terminal Eof` (fail-closed on any stuck state!).
-pub(super) fn run_world1_scanner(
-    mname: &str,
-    src: &str,
-    w: &World<'_>,
-) -> Option<Vec<Val>> {
+pub(super) fn run_world1_scanner(mname: &str, src: &str, w: &World<'_>) -> Option<Vec<Val>> {
     let m = *w.machines.get(mname)?;
     let (mut cur_tapes, mut cur_st) = init_scanner_step(m, src, w);
     let max_steps = 100_000usize;
@@ -56,11 +52,7 @@ pub(super) fn run_world1_scanner(
     None
 }
 
-fn init_scanner_step(
-    m: &CoreMachine,
-    src: &str,
-    w: &World<'_>,
-) -> (BTreeMap<String, Val>, Val) {
+fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<String, Val>, Val) {
     // 1. Prefer explicit `<Scanner>_init(src: Str) -> <Scanner>` helper if declared
     let init_fn_name = format!("{}_init", m.name);
     if let Some(&f) = w.fns.get(&init_fn_name)
@@ -123,11 +115,7 @@ pub(super) fn parse_scanner_grammar_str(
 }
 
 /// Execute the compiled `LALR(1)` parse table over a typed `Vec<Val>` enum token stream.
-pub(super) fn parse_val_tokens_lr(
-    g: &CoreGrammar,
-    toks: &[Val],
-    w: &World<'_>,
-) -> Option<Val> {
+pub(super) fn parse_val_tokens_lr(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Option<Val> {
     let table = get_or_build_lr_table(g, w);
     let mut state_stack: Vec<usize> = vec![0];
     let mut val_stack: Vec<Val> = Vec::new();
@@ -219,11 +207,7 @@ struct DdgCtx<'a, 'w> {
 /// Parse `src: &str` with a Tier C data-dependent grammar (`where` guards, parameterized NTs).
 pub(super) fn parse_ddg_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option<Val> {
     let start_nt = g.nonterms.first()?;
-    let nt_map = g
-        .nonterms
-        .iter()
-        .map(|nt| (nt.name.as_str(), nt))
-        .collect();
+    let nt_map = g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
     let mut ctx = DdgCtx {
         g,
         w,
@@ -246,11 +230,7 @@ pub(super) fn parse_ddg_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Option
 /// Parse `bytes: &[u8]` with a Tier C binary wire grammar (`grammar G : Bytes <-> Ast`).
 pub(super) fn parse_ddg_bytes(g: &CoreGrammar, bytes: &[u8], w: &World<'_>) -> Option<Val> {
     let start_nt = g.nonterms.first()?;
-    let nt_map = g
-        .nonterms
-        .iter()
-        .map(|nt| (nt.name.as_str(), nt))
-        .collect();
+    let nt_map = g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
     let mut ctx = DdgCtx {
         g,
         w,
@@ -293,7 +273,7 @@ impl<'a> DdgCtx<'a, '_> {
         }
         self.depth += 1;
 
-        let mut base_env = Env::new();
+        let mut base_env = Captures::new();
         for (p, v) in nt.params.iter().zip(param_vals.iter()) {
             base_env.insert(p.name.clone(), v.clone());
         }
@@ -306,7 +286,12 @@ impl<'a> DdgCtx<'a, '_> {
                     self.g.name,
                     format_rule_label(&nt.name, rule)
                 );
-                *self.w.grammar_hits.borrow_mut().entry(prod_key).or_default() += 1;
+                *self
+                    .w
+                    .grammar_hits
+                    .borrow_mut()
+                    .entry(prod_key)
+                    .or_default() += 1;
                 result = Some(hit);
                 break;
             }
@@ -318,19 +303,22 @@ impl<'a> DdgCtx<'a, '_> {
         result
     }
 
-    #[expect(clippy::too_many_lines, reason = "backtracking item sequence matcher across all Tier C constructs")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "backtracking item sequence matcher across all Tier C constructs"
+    )]
     fn match_items(
         &mut self,
         nt: &'a CoreNonTerm,
         rule: &'a CoreGrammarRule,
         idx: usize,
         pos: usize,
-        env: Env,
+        env: Captures,
     ) -> Option<(Val, usize)> {
         if idx >= rule.items.len() {
             // Check optional trailing `where { requires ...; }` guard!
             if let Some(guard) = &rule.guard {
-                match eval_expr(guard, self.w, &env) {
+                match eval_expr(guard, self.w, &locals(rule, &env)) {
                     EvalFlow::Ok(Val::Bool(true)) => {}
                     _ => return None,
                 }
@@ -377,7 +365,8 @@ impl<'a> DdgCtx<'a, '_> {
                 kind,
                 len_expr,
             } => {
-                let (val, next_pos) = self.match_byte_read(*kind, len_expr.as_deref(), pos, &env)?;
+                let (val, next_pos) =
+                    self.match_byte_read(*kind, len_expr.as_deref(), pos, &locals(rule, &env))?;
                 let mut e2 = env;
                 e2.insert(var.clone(), val);
                 self.match_items(nt, rule, idx + 1, next_pos, e2)
@@ -390,7 +379,7 @@ impl<'a> DdgCtx<'a, '_> {
             } => {
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
-                    match eval_expr(a, self.w, &env) {
+                    match eval_expr(a, self.w, &locals(rule, &env)) {
                         EvalFlow::Ok(v) => eval_args.push(v),
                         _ => return None,
                     }
@@ -630,7 +619,7 @@ fn write_mapping_src_bytes(ty: &TypeExpr, val: &Val, out: &mut Vec<u8>) -> Optio
     }
 }
 
-fn build_rhs_val(rhs: &GrammarRhs, env: &Env) -> Option<Val> {
+fn build_rhs_val(rhs: &GrammarRhs, env: &Captures) -> Option<Val> {
     match rhs {
         GrammarRhs::BracketVar(v) => env.get(v).cloned(),
         GrammarRhs::UnitCtor { enum_name, variant } => {
@@ -677,7 +666,10 @@ pub(super) fn unparse_ddg_bytes(g: &CoreGrammar, ast: &Val, w: &World<'_>) -> Op
     Some(out)
 }
 
-#[expect(clippy::too_many_lines, reason = "bidirectional binary wire unparser solving length fields and mappings")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "bidirectional binary wire unparser solving length fields and mappings"
+)]
 fn unparse_ddg_bytes_nt(
     nt_map: &BTreeMap<&str, &CoreNonTerm>,
     nt: &CoreNonTerm,
@@ -697,16 +689,16 @@ fn unparse_ddg_bytes_nt(
                 len_expr: Some(len_box),
             } = it
                 && let Expr::Var(len_var, _) = len_box.as_ref()
-                && !bindings.contains_key(len_var)
+                && !bindings.contains_key(&len_var.name_hint)
                 && let Some(Val::Bytes(bs)) = bindings.get(var)
             {
                 let n = i128::try_from(bs.len()).ok()?;
-                bindings.insert(len_var.clone(), Val::Int(IntWidth::U64, n));
+                bindings.insert(len_var.name_hint.clone(), Val::Int(IntWidth::U64, n));
             }
         }
         // 2. Solve implicit equality variables from trailing `where { requires lhs == rhs; }`!
         if let Some(guard) = &rule.guard {
-            solve_guard_equalities(guard, w, &mut bindings);
+            solve_guard_equalities(guard, w, &mut bindings, rule);
         }
 
         let mut trial = Vec::new();
@@ -814,7 +806,10 @@ pub(super) fn unparse_ddg_str(g: &CoreGrammar, ast: &Val, w: &World<'_>) -> Opti
     Some(out)
 }
 
-#[expect(clippy::too_many_lines, reason = "guard-aware recursive unparser for Tier C text grammars")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "guard-aware recursive unparser for Tier C text grammars"
+)]
 fn unparse_ddg_str_nt(
     nt_map: &BTreeMap<&str, &CoreNonTerm>,
     nt: &CoreNonTerm,
@@ -827,7 +822,7 @@ fn unparse_ddg_str_nt(
             continue;
         };
         if let Some(guard) = &rule.guard {
-            solve_guard_equalities(guard, w, &mut bindings);
+            solve_guard_equalities(guard, w, &mut bindings, rule);
         }
         let mut trial = String::new();
         let mut ok = true;
@@ -943,12 +938,12 @@ fn unparse_ddg_str_nt(
     None
 }
 
-fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Env> {
+fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Captures> {
     match (rhs, val) {
         (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(ve, vv, vargs))
             if ve == enum_name && vv == variant && vargs.is_empty() =>
         {
-            Some(Env::new())
+            Some(Captures::new())
         }
         (
             GrammarRhs::Ctor {
@@ -958,7 +953,7 @@ fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Env> {
             },
             Val::Ctor(ve, vv, vargs),
         ) if ve == enum_name && vv == variant && args.len() == vargs.len() => {
-            let mut env = Env::new();
+            let mut env = Captures::new();
             for (a, v) in args.iter().zip(vargs.iter()) {
                 env.insert(a.clone(), v.clone());
             }
@@ -968,7 +963,7 @@ fn match_rule_rhs_bindings(rhs: &GrammarRhs, val: &Val) -> Option<Env> {
     }
 }
 
-fn solve_guard_equalities(guard: &Expr, w: &World<'_>, env: &mut Env) {
+fn solve_guard_equalities(guard: &Expr, w: &World<'_>, env: &mut Captures, rule: &CoreGrammarRule) {
     match guard {
         Expr::Binary {
             op: BinOp::And,
@@ -976,8 +971,8 @@ fn solve_guard_equalities(guard: &Expr, w: &World<'_>, env: &mut Env) {
             rhs,
             ..
         } => {
-            solve_guard_equalities(lhs, w, env);
-            solve_guard_equalities(rhs, w, env);
+            solve_guard_equalities(lhs, w, env, rule);
+            solve_guard_equalities(rhs, w, env, rule);
         }
         Expr::Binary {
             op: BinOp::Eq,
@@ -986,15 +981,15 @@ fn solve_guard_equalities(guard: &Expr, w: &World<'_>, env: &mut Env) {
             ..
         } => {
             if let Expr::Var(v, _) = lhs.as_ref()
-                && !env.contains_key(v)
-                && let EvalFlow::Ok(val) = eval_expr(rhs, w, env)
+                && !env.contains_key(&v.name_hint)
+                && let EvalFlow::Ok(val) = eval_expr(rhs, w, &locals(rule, env))
             {
-                env.insert(v.clone(), val);
+                env.insert(v.name_hint.clone(), val);
             } else if let Expr::Var(v, _) = rhs.as_ref()
-                && !env.contains_key(v)
-                && let EvalFlow::Ok(val) = eval_expr(lhs, w, env)
+                && !env.contains_key(&v.name_hint)
+                && let EvalFlow::Ok(val) = eval_expr(lhs, w, &locals(rule, env))
             {
-                env.insert(v.clone(), val);
+                env.insert(v.name_hint.clone(), val);
             }
         }
         _ => {}
@@ -1029,4 +1024,15 @@ fn write_byte_read(kind: ByteReadKind, val: &Val, out: &mut Vec<u8>) -> Option<(
         }
         _ => None,
     }
+}
+
+type Captures = BTreeMap<String, Val>;
+fn locals(rule: &CoreGrammarRule, captures: &Captures) -> Env {
+    let mut env = Env::new();
+    for (n, v) in captures {
+        if let Some(id) = rule.bindings.get(n) {
+            env.insert(*id, v.clone());
+        }
+    }
+    env
 }

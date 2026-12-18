@@ -7,7 +7,8 @@ use super::{
     expr::{LeanEmitCtx, lean_str_lit},
     lean_ident, lean_type,
 };
-use crate::lang::ast::{BinOp, Expr, FnDecl, Pat, TypeExpr};
+use crate::lang::core_ir::{BinOp, Expr, FnDecl, Pat, TypeExpr};
+use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use std::{collections::BTreeSet, fmt::Write as _};
 
 pub(super) fn term(f: &FnDecl, t: &TypeCtx) -> Option<String> {
@@ -40,6 +41,7 @@ impl Direct<'_> {
         Some(match e {
             Expr::Unit(_) => "()".into(),
             Expr::Var(n, _) => lean_ident(n),
+            Expr::Const(n, _) => lean_ident(n),
             Expr::Int(n, _) => n.to_string(),
             Expr::BigInt(n, _) if self.arithmetic => n.clone(),
             Expr::Bool(b, _) => b.to_string(),
@@ -56,7 +58,13 @@ impl Direct<'_> {
             Expr::Call { callee, args, .. } if self.types.pure.contains(callee) => {
                 format!("(__kayo_fn_{callee} {})", self.args(args, " ")?)
             }
-            Expr::QualCall { ns, op, args, .. } => self.qual_call(ns, op, args.as_deref())?,
+            Expr::QualCall {
+                ns,
+                op,
+                builtin,
+                args,
+                ..
+            } => self.qual_call(ns, op, *builtin, args.as_deref())?,
             Expr::If {
                 cond,
                 then_br,
@@ -69,12 +77,15 @@ impl Direct<'_> {
                 self.emit(else_br)?
             ),
             Expr::Let {
-                pat: Pat::Var(n, _),
+                pat: Pat::Bind(n),
                 ty,
                 value,
                 body,
                 ..
             } => {
+                if super::expr::captures(n, body) {
+                    return None;
+                }
                 let ann = ty.as_ref().map_or_else(
                     || {
                         if self.arithmetic && matches!(value.as_ref(), Expr::Int(..)) {
@@ -108,13 +119,21 @@ impl Direct<'_> {
         })
     }
 
-    fn qual_call(&mut self, ns: &str, op: &str, args: Option<&[Expr]>) -> Option<String> {
+    fn qual_call(
+        &mut self,
+        ns: &str,
+        op: &str,
+        builtin: Option<B>,
+        args: Option<&[Expr]>,
+    ) -> Option<String> {
         if self.arithmetic
-            && ns == "Int"
-            && matches!(op, "trunc_div" | "trunc_rem")
+            && matches!(
+                builtin,
+                Some(B::IntTruncDiv(W::Int) | B::IntTruncRem(W::Int))
+            )
             && let Some([l, r]) = args
         {
-            let helper = if op == "trunc_div" {
+            let helper = if builtin == Some(B::IntTruncDiv(W::Int)) {
                 "Int.tdiv"
             } else {
                 "Int.tmod"
@@ -125,8 +144,7 @@ impl Direct<'_> {
                 self.emit(r)?
             ));
         }
-        if ns == "List"
-            && op == "concat"
+        if builtin == Some(B::ListConcat)
             && let Some([l, r]) = args
         {
             return Some(

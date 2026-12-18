@@ -2,8 +2,9 @@
 //! Shared static analyses over [`CoreProgram`]: transitive function effects, 4-tier SCC recursion
 //! classification, and per-module content digests for modular incremental Lean 4 codegen.
 
-use crate::lang::ast::DeclNamespace as Ns;
-use crate::lang::ast::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
+use crate::lang::core_ir::DeclNamespace as Ns;
+use crate::lang::core_ir::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
+use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use crate::lang::core_ir::{CoreProgram, FnEffects, RecursionClass};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +23,7 @@ pub fn analyze_core_program(core: &mut CoreProgram) {
 }
 
 pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::LangError> {
-    use super::ast::LawBody;
+    use super::core_ir::LawBody;
 
     let mut nodes: Vec<_> = core.queries.iter().map(|q| q.name.clone()).collect();
     nodes.sort_unstable();
@@ -33,7 +34,7 @@ pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::Lan
     for (name, body, span) in core
         .queries
         .iter()
-        .map(|q| (&q.name, &q.body, q.span))
+        .map(|q| (&q.name, &q.body, super::Span::default()))
         .chain(core.laws.iter().map(|l| {
             let body = match &l.body {
                 LawBody::Expr(body)
@@ -41,7 +42,7 @@ pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::Lan
                 | LawBody::Steps { body, .. }
                 | LawBody::Runs { body, .. } => body,
             };
-            (&l.name, body, l.span)
+            (&l.name, body, super::Span::default())
         }))
     {
         let mut calls = BTreeSet::new();
@@ -86,128 +87,13 @@ fn build_call_graph(
     graph
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive Expr AST traversal for call graph")]
 fn collect_callees(expr: &Expr, fn_names: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
-    match expr {
-        Expr::Unit(_)
-        | Expr::Int(_, _)
-        | Expr::BigInt(_, _)
-        | Expr::Bool(_, _)
-        | Expr::Str(_, _)
-        | Expr::Var(_, _)
-        | Expr::None(_)
-        | Expr::QualCall { args: None, .. } => {}
-        Expr::Tuple(a, b, _) | Expr::ListCons { head: a, tail: b, .. } => {
-            collect_callees(a, fn_names, out);
-            collect_callees(b, fn_names, out);
-        }
-        Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Try(e, _)
-        | Expr::Field { base: e, .. }
-        | Expr::Unary { expr: e, .. }
-        | Expr::IsPat { expr: e, .. }
-        | Expr::Discard(e, _)
-        | Expr::Forall { pred: e, .. }
-        | Expr::Exists { pred: e, .. }
-        | Expr::Lambda { body: e, .. } => collect_callees(e, fn_names, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_callees(lhs, fn_names, out);
-            collect_callees(rhs, fn_names, out);
-        }
-        Expr::List(es, _) => {
-            for e in es {
-                collect_callees(e, fn_names, out);
-            }
-        }
-        Expr::Call { callee, args, .. } => {
-            if fn_names.contains(callee.as_str()) {
-                out.insert(callee.clone());
-            }
-            for a in args {
-                collect_callees(a, fn_names, out);
-            }
-        }
-        Expr::QualCall { args: Some(args), .. } => {
-            for a in args {
-                collect_callees(a, fn_names, out);
-            }
-        }
-        Expr::CtorStruct { fields, .. } | Expr::MachineInit { fields, .. } => {
-            for (_, v) in fields {
-                collect_callees(v, fn_names, out);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                collect_callees(b, fn_names, out);
-            }
-            for (_, v) in fields {
-                collect_callees(v, fn_names, out);
-            }
-        }
-        Expr::MethodCall { base, args, .. } => {
-            collect_callees(base, fn_names, out);
-            for a in args {
-                collect_callees(a, fn_names, out);
-            }
-        }
-        Expr::HandleEffect { expr, handlers, .. } => {
-            collect_callees(expr, fn_names, out);
-            for (_, h) in handlers {
-                collect_callees(h, fn_names, out);
-            }
-        }
-        Expr::Assert { cond, rest, .. } => {
-            collect_callees(cond, fn_names, out);
-            if let Some(r) = rest {
-                collect_callees(r, fn_names, out);
-            }
-        }
-        Expr::Let { value, body, .. } => {
-            collect_callees(value, fn_names, out);
-            collect_callees(body, fn_names, out);
-        }
-        Expr::If { cond, then_br, else_br, .. } => {
-            collect_callees(cond, fn_names, out);
-            collect_callees(then_br, fn_names, out);
-            collect_callees(else_br, fn_names, out);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            collect_callees(scrutinee, fn_names, out);
-            for (_, b) in arms {
-                collect_callees(b, fn_names, out);
-            }
-        }
-        Expr::ListFold { list, init, body, .. } => {
-            collect_callees(list, fn_names, out);
-            collect_callees(init, fn_names, out);
-            collect_callees(body, fn_names, out);
-        }
-        Expr::MachineRun { fields, handle_arms, .. } => {
-            for (_, v) in fields {
-                collect_callees(v, fn_names, out);
-            }
-            for arm in handle_arms {
-                collect_callees(&arm.arg, fn_names, out);
-            }
-        }
-        Expr::TemporalMatch { trace, clauses, then_br, else_br, .. } => {
-            collect_callees(trace, fn_names, out);
-            for cl in clauses {
-                match cl {
-                    crate::lang::ast::QueryClause::Requires(e, _)
-                    | crate::lang::ast::QueryClause::RequiresForall { pred: e, .. }
-                    | crate::lang::ast::QueryClause::Let(_, e, _) => {
-                        collect_callees(e, fn_names, out);
-                    }
-                }
-            }
-            collect_callees(then_br, fn_names, out);
-            collect_callees(else_br, fn_names, out);
-        }
+    if let Expr::Call { callee, .. } = expr
+        && fn_names.contains(callee.as_str())
+    {
+        out.insert(callee.clone());
     }
+    super::core_ir::for_each_child(expr, &mut |child| collect_callees(child, fn_names, out));
 }
 
 fn compute_fn_effects(
@@ -216,7 +102,7 @@ fn compute_fn_effects(
     call_graph: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeMap<String, FnEffects> {
     let mut effects: BTreeMap<String, FnEffects> = BTreeMap::new();
-    let enum_variants: BTreeMap<&str, usize> = core
+    let variants = core
         .enums
         .iter()
         .map(|e| (e.name.as_str(), e.variants.len()))
@@ -227,19 +113,9 @@ fn compute_fn_effects(
             ef.may_refuse = true;
             ef.refusal_codes.insert("fn-requires-failed".to_owned());
         }
-        let mut locals: BTreeMap<String, TypeExpr> = f
-            .params
-            .iter()
-            .map(|p| (p.name.clone(), p.ty.clone()))
-            .collect();
-        if let Some(req) = &f.requires {
-            scan_direct_effects(req, &f.ret_ty, &locals, hook_names, &enum_variants, &mut ef);
+        for expr in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+            scan_direct_effects(expr, hook_names, &variants, &mut ef);
         }
-        if let Some(dec) = &f.decreases {
-            scan_direct_effects(dec, &f.ret_ty, &locals, hook_names, &enum_variants, &mut ef);
-        }
-        scan_direct_effects(&f.body, &f.ret_ty, &locals, hook_names, &enum_variants, &mut ef);
-        let _ = &mut locals;
         effects.insert(f.name.clone(), ef);
     }
 
@@ -276,24 +152,6 @@ fn compute_fn_effects(
     effects
 }
 
-fn is_fixed_width_int(ty: &TypeExpr) -> bool {
-    matches!(
-        ty,
-        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 | TypeExpr::U256
-    )
-}
-
-fn expr_might_be_fixed_width(expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> bool {
-    match expr {
-        Expr::Var(n, _) => locals.get(n).is_none_or(is_fixed_width_int),
-        Expr::Binary { lhs, rhs, .. } => {
-            expr_might_be_fixed_width(lhs, locals) || expr_might_be_fixed_width(rhs, locals)
-        }
-        Expr::Unary { expr, .. } => expr_might_be_fixed_width(expr, locals),
-        _ => true,
-    }
-}
-
 fn field_pat_is_irrefutable_simple(fp: &FieldPat) -> bool {
     match fp {
         FieldPat::Named(_, p) => pat_is_irrefutable_simple(p),
@@ -303,9 +161,9 @@ fn field_pat_is_irrefutable_simple(fp: &FieldPat) -> bool {
 
 fn pat_is_irrefutable_simple(pat: &Pat) -> bool {
     match pat {
-        Pat::Wild(_) | Pat::Var(_, _) => true,
-        Pat::Tuple(a, b, _) => pat_is_irrefutable_simple(a) && pat_is_irrefutable_simple(b),
-        Pat::At(_, p, _) => pat_is_irrefutable_simple(p),
+        Pat::Wild | Pat::Bind(_) => true,
+        Pat::Tuple(a, b) => pat_is_irrefutable_simple(a) && pat_is_irrefutable_simple(b),
+        Pat::At(_, p) => pat_is_irrefutable_simple(p),
         Pat::Struct { fields, .. } => fields.iter().all(field_pat_is_irrefutable_simple),
         _ => false,
     }
@@ -324,15 +182,18 @@ fn match_has_catchall(arms: &[(Pat, Expr)], enum_variants: &BTreeMap<&str, usize
     let mut pure_enum = true;
     for (p, _) in arms {
         match p {
-            Pat::Bool(true, _) => covered_bool.0 = true,
-            Pat::Bool(false, _) => covered_bool.1 = true,
-            Pat::Some(inner, _) if pat_is_irrefutable_simple(inner) => covered_opt.0 = true,
-            Pat::None(_) => covered_opt.1 = true,
-            Pat::Ok(inner, _) if pat_is_irrefutable_simple(inner) => covered_res.0 = true,
-            Pat::Err(inner, _) if pat_is_irrefutable_simple(inner) => covered_res.1 = true,
-            Pat::Ctor { enum_name, variant, args, .. }
-                if args.iter().all(pat_is_irrefutable_simple) =>
-            {
+            Pat::Bool(true) => covered_bool.0 = true,
+            Pat::Bool(false) => covered_bool.1 = true,
+            Pat::Some(inner) if pat_is_irrefutable_simple(inner) => covered_opt.0 = true,
+            Pat::None => covered_opt.1 = true,
+            Pat::Ok(inner) if pat_is_irrefutable_simple(inner) => covered_res.0 = true,
+            Pat::Err(inner) if pat_is_irrefutable_simple(inner) => covered_res.1 = true,
+            Pat::Ctor {
+                enum_name,
+                variant,
+                args,
+                ..
+            } if args.iter().all(pat_is_irrefutable_simple) => {
                 match enum_seen {
                     None => enum_seen = Some(enum_name.as_str()),
                     Some(prev) if prev != enum_name => pure_enum = false,
@@ -340,9 +201,12 @@ fn match_has_catchall(arms: &[(Pat, Expr)], enum_variants: &BTreeMap<&str, usize
                 }
                 covered_enum.insert(variant.as_str());
             }
-            Pat::CtorStruct { enum_name, variant, fields, .. }
-                if fields.iter().all(field_pat_is_irrefutable_simple) =>
-            {
+            Pat::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                ..
+            } if fields.iter().all(field_pat_is_irrefutable_simple) => {
                 match enum_seen {
                     None => enum_seen = Some(enum_name.as_str()),
                     Some(prev) if prev != enum_name => pure_enum = false,
@@ -366,186 +230,66 @@ fn match_has_catchall(arms: &[(Pat, Expr)], enum_variants: &BTreeMap<&str, usize
     false
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive Expr AST traversal for direct effect scan")]
 fn scan_direct_effects(
     expr: &Expr,
-    ret_ty: &TypeExpr,
-    locals: &BTreeMap<String, TypeExpr>,
     hook_names: &BTreeSet<&str>,
-    enum_variants: &BTreeMap<&str, usize>,
+    variants: &BTreeMap<&str, usize>,
     ef: &mut FnEffects,
 ) {
+    use super::core_ir::{BinaryMode, CoreTy, TryKind};
+    let mut refuse = |code: &str| {
+        ef.may_refuse = true;
+        ef.refusal_codes.insert(code.to_owned());
+    };
     match expr {
-        Expr::Unit(_)
-        | Expr::Int(_, _)
-        | Expr::BigInt(_, _)
-        | Expr::Bool(_, _)
-        | Expr::Str(_, _)
-        | Expr::Var(_, _)
-        | Expr::None(_) => {}
-        Expr::Tuple(a, b, _) | Expr::ListCons { head: a, tail: b, .. } => {
-            scan_direct_effects(a, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(b, ret_ty, locals, hook_names, enum_variants, ef);
+        Expr::Field { field, .. } if matches!(field.as_str(), "first" | "last") => {
+            refuse("empty-trace");
         }
-        Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::IsPat { expr: e, .. }
-        | Expr::Discard(e, _)
-        | Expr::Forall { pred: e, .. }
-        | Expr::Exists { pred: e, .. }
-        | Expr::Lambda { body: e, .. } => {
-            scan_direct_effects(e, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::Field { base, field, .. } => {
-            if matches!(field.as_str(), "first" | "last") {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("empty-trace".to_owned());
-            }
-            scan_direct_effects(base, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::Try(e, _) => {
-            match ret_ty {
-                TypeExpr::Option(_) => ef.propagates_opt = true,
-                TypeExpr::Result(_, _) => ef.propagates_err = true,
-                _ => {}
-            }
-            scan_direct_effects(e, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::Assert { cond, rest, .. } => {
-            ef.may_refuse = true;
-            ef.refusal_codes.insert("assertion-failed".to_owned());
-            scan_direct_effects(cond, ret_ty, locals, hook_names, enum_variants, ef);
-            if let Some(r) = rest {
-                scan_direct_effects(r, ret_ty, locals, hook_names, enum_variants, ef);
+        Expr::Try(_, TryKind::Option, _) => ef.propagates_opt = true,
+        Expr::Try(_, TryKind::Result, _) => ef.propagates_err = true,
+        Expr::Assert { .. } => refuse("assertion-failed"),
+        Expr::Unary {
+            op: UnOp::Neg,
+            result_ty,
+            ..
+        } if !matches!(result_ty, CoreTy::Int(W::Int)) => refuse("int-underflow"),
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            mode: BinaryMode::Numeric(w),
+            ..
+        } if *w != W::Int => refuse("int-overflow"),
+        Expr::Binary {
+            op: op @ (BinOp::Div | BinOp::Rem),
+            ..
+        } => {
+            refuse("div-by-zero");
+            if *op == BinOp::Div {
+                refuse("int-overflow");
             }
         }
-        Expr::Unary { op, expr, .. } => {
-            if matches!(op, UnOp::Neg) && expr_might_be_fixed_width(expr, locals) {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("int-underflow".to_owned());
-            }
-            scan_direct_effects(expr, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::Binary { op, lhs, rhs, .. } => {
-            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                && (expr_might_be_fixed_width(lhs, locals) || expr_might_be_fixed_width(rhs, locals))
-            {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("int-overflow".to_owned());
-            } else if matches!(op, BinOp::Div | BinOp::Rem) {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("div-by-zero".to_owned());
-                if *op == BinOp::Div {
-                    ef.refusal_codes.insert("int-overflow".to_owned());
-                }
-            }
-            scan_direct_effects(lhs, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(rhs, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::QualCall { ns, op, args, .. } => {
-            if hook_names.contains(ns.as_str()) {
-                ef.uses_hooks = true;
-            }
-            if matches!(
-                ns.as_str(),
-                "U8" | "U16" | "U32" | "U64" | "I64" | "U256" | "Int"
-            ) && matches!(op.as_str(), "trunc_div" | "trunc_rem")
-            {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("div-by-zero".to_owned());
-                if op == "trunc_div" && matches!(ns.as_str(), "I64" | "Int") {
-                    ef.refusal_codes.insert("int-overflow".to_owned());
-                }
-            }
-            if let Some(args) = args {
-                for a in args {
-                    scan_direct_effects(a, ret_ty, locals, hook_names, enum_variants, ef);
+        Expr::QualCall { ns, builtin, .. } => {
+            ef.uses_hooks |= hook_names.contains(ns.as_str());
+            if matches!(builtin, Some(B::IntTruncDiv(_) | B::IntTruncRem(_))) {
+                refuse("div-by-zero");
+                if matches!(builtin, Some(B::IntTruncDiv(W::I64 | W::Int))) {
+                    refuse("int-overflow");
                 }
             }
         }
-        Expr::Call { args, .. } | Expr::List(args, _) => {
-            for a in args {
-                scan_direct_effects(a, ret_ty, locals, hook_names, enum_variants, ef);
-            }
+        Expr::Let { pat, .. } if !pat_is_irrefutable_simple(pat) => refuse("let-pattern-mismatch"),
+        Expr::Match { arms, .. } if !match_has_catchall(arms, variants) => {
+            refuse("non-exhaustive-match");
         }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, v) in fields {
-                scan_direct_effects(v, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                scan_direct_effects(b, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-            for (_, v) in fields {
-                scan_direct_effects(v, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::Let { pat, value, body, .. } => {
-            if !pat_is_irrefutable_simple(pat) {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("let-pattern-mismatch".to_owned());
-            }
-            scan_direct_effects(value, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(body, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::If { cond, then_br, else_br, .. } => {
-            scan_direct_effects(cond, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(then_br, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(else_br, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            if !match_has_catchall(arms, enum_variants) {
-                ef.may_refuse = true;
-                ef.refusal_codes.insert("non-exhaustive-match".to_owned());
-            }
-            scan_direct_effects(scrutinee, ret_ty, locals, hook_names, enum_variants, ef);
-            for (_, b) in arms {
-                scan_direct_effects(b, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::ListFold { list, init, body, .. } => {
-            scan_direct_effects(list, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(init, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(body, ret_ty, locals, hook_names, enum_variants, ef);
-        }
-        Expr::MachineInit { fields, .. } => {
-            ef.may_refuse = true;
-            for (_, v) in fields {
-                scan_direct_effects(v, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::MachineRun { fields, handle_arms, .. } => {
+        Expr::MachineInit { .. } | Expr::MethodCall { .. } => ef.may_refuse = true,
+        Expr::MachineRun { .. } => {
             ef.may_refuse = true;
             ef.uses_hooks = true;
-            for (_, v) in fields {
-                scan_direct_effects(v, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-            for arm in handle_arms {
-                scan_direct_effects(&arm.arg, ret_ty, locals, hook_names, enum_variants, ef);
-            }
         }
-        Expr::MethodCall { base, args, .. } => {
-            ef.may_refuse = true;
-            scan_direct_effects(base, ret_ty, locals, hook_names, enum_variants, ef);
-            for a in args {
-                scan_direct_effects(a, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::HandleEffect { expr, handlers, .. } => {
-            ef.may_refuse = true;
-            scan_direct_effects(expr, ret_ty, locals, hook_names, enum_variants, ef);
-            for (_, h) in handlers {
-                scan_direct_effects(h, ret_ty, locals, hook_names, enum_variants, ef);
-            }
-        }
-        Expr::TemporalMatch { trace, then_br, else_br, .. } => {
-            scan_direct_effects(trace, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(then_br, ret_ty, locals, hook_names, enum_variants, ef);
-            scan_direct_effects(else_br, ret_ty, locals, hook_names, enum_variants, ef);
-        }
+        _ => {}
     }
+    super::core_ir::for_each_child(expr, &mut |child| {
+        scan_direct_effects(child, hook_names, variants, ef);
+    });
 }
 
 fn classify_fn_recursion(
@@ -631,18 +375,18 @@ fn find_structural_param(f: &FnDecl, enum_names: &BTreeSet<&str>) -> Option<(usi
 
 fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
     match pat {
-        Pat::Var(v, _) => {
-            out.insert(v.clone());
+        Pat::Bind(v) | Pat::EqVar(v) => {
+            out.insert(v.name_hint.clone());
         }
-        Pat::Tuple(a, b, _) => {
+        Pat::Tuple(a, b) => {
             collect_strict_subterm_vars(a, out);
             collect_strict_subterm_vars(b, out);
         }
-        Pat::At(v, inner, _) => {
-            out.insert(v.clone());
+        Pat::At(v, inner) => {
+            out.insert(v.name_hint.clone());
             collect_strict_subterm_vars(inner, out);
         }
-        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
             collect_strict_subterm_vars(p, out);
         }
         Pat::ListCons { head, tail, .. } => {
@@ -659,13 +403,13 @@ fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
                 match f {
                     FieldPat::Named(_, p) => collect_strict_subterm_vars(p, out),
                     FieldPat::Shorthand(name) => {
-                        out.insert(name.clone());
+                        out.insert(name.name_hint.clone());
                     }
                     FieldPat::Rest => {}
                 }
             }
         }
-        Pat::Or(a, b, _) => {
+        Pat::Or(a, b) => {
             let mut sa = BTreeSet::new();
             let mut sb = BTreeSet::new();
             collect_strict_subterm_vars(a, &mut sa);
@@ -674,14 +418,14 @@ fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
                 out.insert(v.clone());
             }
         }
-        Pat::Wild(_)
-        | Pat::Int(_, _)
-        | Pat::BigInt(_, _)
-        | Pat::Bool(_, _)
-        | Pat::Str(_, _)
-        | Pat::None(_)
-        | Pat::Bits(_, _)
-        | Pat::ListEmpty(_) => {}
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigInt(_)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::Bits(_)
+        | Pat::ListEmpty => {}
     }
 }
 
@@ -694,11 +438,14 @@ fn pat_destructures_strict(pat: &Pat) -> bool {
         Pat::CtorStruct { fields, .. } if !fields.is_empty()
     ) || matches!(
         pat,
-        Pat::ListCons { .. } | Pat::ListSingle(_, _) | Pat::Some(_, _) | Pat::Ok(_, _) | Pat::Err(_, _)
+        Pat::ListCons { .. } | Pat::ListSingle(_) | Pat::Some(_) | Pat::Ok(_) | Pat::Err(_)
     )
 }
 
-#[expect(clippy::too_many_lines, reason = "exhaustive Expr AST traversal for structural recursion verification")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive Expr AST traversal for structural recursion verification"
+)]
 fn check_structural_calls(
     expr: &Expr,
     fn_name: &str,
@@ -713,6 +460,7 @@ fn check_structural_calls(
         | Expr::BigInt(_, _)
         | Expr::Bool(_, _)
         | Expr::Str(_, _)
+        | Expr::Const(..)
         | Expr::Var(_, _)
         | Expr::None(_)
         | Expr::QualCall { args: None, .. } => true,
@@ -722,7 +470,7 @@ fn check_structural_calls(
                 let Some(arg) = args.get(param_idx) else {
                     return false;
                 };
-                if !matches!(arg, Expr::Var(v, _) if strict_subterms.contains(v)) {
+                if !matches!(arg, Expr::Var(v, _) if strict_subterms.contains(&v.name_hint)) {
                     return false;
                 }
             }
@@ -730,7 +478,9 @@ fn check_structural_calls(
                 check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
             })
         }
-        Expr::Match { scrutinee, arms, .. } => {
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
             if !check_structural_calls(
                 scrutinee,
                 fn_name,
@@ -743,7 +493,7 @@ fn check_structural_calls(
             }
             let matching_target = matches!(
                 scrutinee.as_ref(),
-                Expr::Var(v, _) if v == param_name || strict_subterms.contains(v)
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
             );
             for (pat, body) in arms {
                 let mut arm_sub = strict_subterms.clone();
@@ -763,26 +513,38 @@ fn check_structural_calls(
             }
             true
         }
-        Expr::If { cond, then_br, else_br, .. } => {
-            check_structural_calls(cond, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && check_structural_calls(
-                    then_br,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-                && check_structural_calls(
-                    else_br,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            check_structural_calls(
+                cond,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                then_br,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                else_br,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            )
         }
-        Expr::Let { pat, value, body, .. } => {
+        Expr::Let {
+            pat, value, body, ..
+        } => {
             if !check_structural_calls(
                 value,
                 fn_name,
@@ -794,14 +556,24 @@ fn check_structural_calls(
                 return false;
             }
             let mut body_sub = strict_subterms.clone();
-            if matches!(value.as_ref(), Expr::Var(v, _) if v == param_name || strict_subterms.contains(v))
+            if matches!(value.as_ref(), Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint))
                 && pat_destructures_strict(pat)
             {
                 collect_strict_subterm_vars(pat, &mut body_sub);
             }
-            check_structural_calls(body, fn_name, param_idx, param_name, &mut body_sub, saw_call)
+            check_structural_calls(
+                body,
+                fn_name,
+                param_idx,
+                param_name,
+                &mut body_sub,
+                saw_call,
+            )
         }
-        Expr::Tuple(a, b, _) | Expr::ListCons { head: a, tail: b, .. } => {
+        Expr::Tuple(a, b, _)
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        } => {
             check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
                 && check_structural_calls(
                     b,
@@ -813,27 +585,31 @@ fn check_structural_calls(
                 )
         }
         Expr::Binary { lhs, rhs, .. } => {
-            check_structural_calls(lhs, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && check_structural_calls(
-                    rhs,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
+            check_structural_calls(
+                lhs,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                rhs,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            )
         }
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
-        | Expr::Try(e, _)
+        | Expr::Coerce { value: e, .. }
+        | Expr::Try(e, _, _)
         | Expr::Field { base: e, .. }
         | Expr::Unary { expr: e, .. }
         | Expr::IsPat { expr: e, .. }
-        | Expr::Discard(e, _)
-        | Expr::Forall { pred: e, .. }
-        | Expr::Exists { pred: e, .. }
-        | Expr::Lambda { body: e, .. } => {
+        | Expr::Quantifier { pred: e, .. } => {
             check_structural_calls(e, fn_name, param_idx, param_name, strict_subterms, saw_call)
         }
         Expr::List(es, _) | Expr::QualCall { args: Some(es), .. } => es.iter().all(|a| {
@@ -852,51 +628,60 @@ fn check_structural_calls(
             })
         }
         Expr::MethodCall { base, args, .. } => {
-            check_structural_calls(base, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && args.iter().all(|a| {
-                    check_structural_calls(
-                        a,
-                        fn_name,
-                        param_idx,
-                        param_name,
-                        strict_subterms,
-                        saw_call,
-                    )
-                })
+            check_structural_calls(
+                base,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && args.iter().all(|a| {
+                check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
+            })
         }
         Expr::Assert { cond, rest, .. } => {
-            check_structural_calls(cond, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && rest.as_ref().is_none_or(|r| {
-                    check_structural_calls(
-                        r,
-                        fn_name,
-                        param_idx,
-                        param_name,
-                        strict_subterms,
-                        saw_call,
-                    )
-                })
+            check_structural_calls(
+                cond,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && rest.as_ref().is_none_or(|r| {
+                check_structural_calls(r, fn_name, param_idx, param_name, strict_subterms, saw_call)
+            })
         }
-        Expr::ListFold { list, init, body, .. } => {
-            check_structural_calls(list, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && check_structural_calls(
-                    init,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-                && check_structural_calls(
-                    body,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            check_structural_calls(
+                list,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                init,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                body,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            )
         }
-        Expr::MachineRun { fields, handle_arms, .. } => {
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            ..
+        } => {
             fields.iter().all(|(_, v)| {
                 check_structural_calls(v, fn_name, param_idx, param_name, strict_subterms, saw_call)
             }) && handle_arms.iter().all(|arm| {
@@ -910,45 +695,39 @@ fn check_structural_calls(
                 )
             })
         }
-        Expr::TemporalMatch { trace, then_br, else_br, .. } => {
-            check_structural_calls(trace, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && check_structural_calls(
-                    then_br,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-                && check_structural_calls(
-                    else_br,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-        }
-        Expr::HandleEffect { expr, handlers, .. } => {
-            check_structural_calls(expr, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && handlers.iter().all(|(_, h)| {
-                    check_structural_calls(
-                        h,
-                        fn_name,
-                        param_idx,
-                        param_name,
-                        strict_subterms,
-                        saw_call,
-                    )
-                })
+        Expr::TemporalMatch {
+            trace,
+            then_br,
+            else_br,
+            ..
+        } => {
+            check_structural_calls(
+                trace,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                then_br,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            ) && check_structural_calls(
+                else_br,
+                fn_name,
+                param_idx,
+                param_name,
+                strict_subterms,
+                saw_call,
+            )
         }
     }
 }
 
-fn tarjan_scc(
-    nodes: &[String],
-    graph: &BTreeMap<String, BTreeSet<String>>,
-) -> Vec<Vec<String>> {
+fn tarjan_scc(nodes: &[String], graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
     struct State<'a> {
         index: usize,
         indices: BTreeMap<&'a str, usize>,
@@ -1021,14 +800,14 @@ fn compute_module_digests(core: &mut CoreProgram) {
         struct ModView<'a> {
             id: &'a str,
             import_digests: Vec<(&'a str, &'a str)>,
-            structs: Vec<&'a crate::lang::ast::StructDecl>,
-            enums: Vec<&'a crate::lang::ast::EnumDecl>,
+            structs: Vec<&'a crate::lang::core_ir::StructDecl>,
+            enums: Vec<&'a crate::lang::core_ir::EnumDecl>,
             consts: Vec<&'a crate::lang::core_ir::CoreConst>,
             fns: Vec<&'a FnDecl>,
             machines: Vec<&'a crate::lang::core_ir::CoreMachine>,
             grammars: Vec<&'a crate::lang::core_ir::CoreGrammar>,
-            mappings: Vec<&'a crate::lang::ast::MappingDecl>,
-            laws: Vec<&'a crate::lang::ast::LawDecl>,
+            mappings: Vec<&'a crate::lang::core_ir::MappingDecl>,
+            laws: Vec<&'a crate::lang::core_ir::LawDecl>,
         }
         let owns = |ns, name: &str| {
             core.decl_modules
@@ -1058,7 +837,11 @@ fn compute_module_digests(core: &mut CoreProgram) {
                 .iter()
                 .filter(|d| owns(Ns::Constant, &d.name))
                 .collect(),
-            fns: core.fns.iter().filter(|d| owns(Ns::Value, &d.name)).collect(),
+            fns: core
+                .fns
+                .iter()
+                .filter(|d| owns(Ns::Value, &d.name))
+                .collect(),
             machines: core
                 .machines
                 .iter()

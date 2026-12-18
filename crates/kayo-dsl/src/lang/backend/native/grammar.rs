@@ -2,8 +2,8 @@
 //! Self-contained `#![no_std]` Pratt parser and token highlighter codegen for `CoreGrammar`
 //! in `NativeLayer` (`A3`).
 
-use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::backend::native::types::{TypeCtx, rust_ident};
+use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule};
 use crate::lang::grammar_lr::{CfgAction, CfgSym, LrAction, build_lalr1_table};
 use std::collections::BTreeSet;
@@ -66,7 +66,10 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     );
 }
 
-#[expect(clippy::too_many_lines, reason = "self-contained generated maximal-munch lexer source")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "self-contained generated maximal-munch lexer source"
+)]
 fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
     let gname = &g.name;
     let mut sym_lits: Vec<String> = Vec::new();
@@ -100,7 +103,11 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
         out,
         "fn __kayo_fn_{gname}_lex(src: String) -> Result<Vec<String>, &'static str> {{"
     );
-    let _ = writeln!(out, "    const SYM_LITS: &[&str] = &[{}];", lits_arr.join(", "));
+    let _ = writeln!(
+        out,
+        "    const SYM_LITS: &[&str] = &[{}];",
+        lits_arr.join(", ")
+    );
     out.push_str(
         r#"    let bytes = src.as_bytes();
     let mut i = 0usize;
@@ -210,11 +217,7 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
             if let GrammarItem::Lit(lit) = it {
                 if matches!(lit.as_str(), "(" | ")" | "{" | "}" | "[" | "]" | "," | ";") {
                     punct_lits.insert(lit.clone());
-                } else if lit
-                    .bytes()
-                    .next()
-                    .is_some_and(|b| b.is_ascii_alphabetic())
-                {
+                } else if lit.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) {
                     kw_lits.insert(lit.clone());
                 } else {
                     op_lits.insert(lit.clone());
@@ -306,7 +309,10 @@ fn emit_parse_bp(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32)
         out,
         "fn __kayo_parse_bp_{gname}(toks: &[String], pos: &mut usize, min_bp: u32) -> Option<{ast}> {{"
     );
-    let _ = writeln!(out, "    let mut lhs = __kayo_parse_prefix_{gname}(toks, pos)?;");
+    let _ = writeln!(
+        out,
+        "    let mut lhs = __kayo_parse_prefix_{gname}(toks, pos)?;"
+    );
     out.push_str("    loop {\n        let Some(tok) = toks.get(*pos) else { break; };\n");
     let infix_rules: Vec<&CoreGrammarRule> = g
         .rules
@@ -314,7 +320,11 @@ fn emit_parse_bp(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32)
         .filter(|r| {
             matches!(
                 r.items.as_slice(),
-                [GrammarItem::NonTerm(_), GrammarItem::Lit(_), GrammarItem::NonTerm(_)]
+                [
+                    GrammarItem::NonTerm(_),
+                    GrammarItem::Lit(_),
+                    GrammarItem::NonTerm(_)
+                ]
             )
         })
         .collect();
@@ -324,8 +334,11 @@ fn emit_parse_bp(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32)
         out.push_str("        match tok.as_str() {\n");
         let mut seen_ops = BTreeSet::new();
         for r in &infix_rules {
-            if let [GrammarItem::NonTerm(_), GrammarItem::Lit(op), GrammarItem::NonTerm(_)] =
-                r.items.as_slice()
+            if let [
+                GrammarItem::NonTerm(_),
+                GrammarItem::Lit(op),
+                GrammarItem::NonTerm(_),
+            ] = r.items.as_slice()
             {
                 if !seen_ops.insert(op.clone()) {
                     continue;
@@ -382,8 +395,11 @@ fn emit_parse_prefix(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: 
 fn emit_prefix_brackets_and_unary(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32) {
     let gname = &g.name;
     for r in &g.rules {
-        if let [GrammarItem::Lit(open), GrammarItem::NonTerm(_), GrammarItem::Lit(close)] =
-            r.items.as_slice()
+        if let [
+            GrammarItem::Lit(open),
+            GrammarItem::NonTerm(_),
+            GrammarItem::Lit(close),
+        ] = r.items.as_slice()
             && matches!(r.rhs, GrammarRhs::BracketVar(_))
         {
             let _ = writeln!(out, "    if tok == {open:?} {{");
@@ -455,7 +471,10 @@ fn emit_prefix_statements(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
             let mut unwrapped = Vec::new();
             for v in &arg_vars {
                 let u = format!("{v}_u");
-                let _ = writeln!(out, "            let Some({u}) = {v} else {{ unreachable!() }};");
+                let _ = writeln!(
+                    out,
+                    "            let Some({u}) = {v} else {{ unreachable!() }};"
+                );
                 unwrapped.push(u);
             }
             let arg_refs: Vec<&str> = unwrapped.iter().map(String::as_str).collect();
@@ -516,7 +535,11 @@ fn emit_prefix_atoms(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, res_pats:
 
 fn emit_grammar_ctor(rhs: &GrammarRhs, arg_names: &[&str], ctx: &TypeCtx) -> String {
     match rhs {
-        GrammarRhs::BracketVar(_) => arg_names.first().copied().unwrap_or("Default::default()").to_owned(),
+        GrammarRhs::BracketVar(_) => arg_names
+            .first()
+            .copied()
+            .unwrap_or("Default::default()")
+            .to_owned(),
         GrammarRhs::UnitCtor { enum_name, variant } => format!("{enum_name}::{variant}"),
         GrammarRhs::Ctor {
             enum_name, variant, ..
@@ -702,16 +725,25 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
                 out,
                 "                let mut __ch: Vec<{val_enum}> = vals.drain(__start..).collect();"
             );
-            let _ = writeln!(out, "                states.truncate(states.len() - {pop_n});");
+            let _ = writeln!(
+                out,
+                "                states.truncate(states.len() - {pop_n});"
+            );
         } else {
-            let _ = writeln!(out, "                let mut __ch: Vec<{val_enum}> = Vec::new();");
+            let _ = writeln!(
+                out,
+                "                let mut __ch: Vec<{val_enum}> = Vec::new();"
+            );
         }
         match &prod.action {
             CfgAction::Accept => {
                 let _ = writeln!(out, "                ({lhs}, {pop_n}, {val_enum}::Unit)");
             }
             CfgAction::OptNone => {
-                let _ = writeln!(out, "                ({lhs}, {pop_n}, {val_enum}::Opt(None))");
+                let _ = writeln!(
+                    out,
+                    "                ({lhs}, {pop_n}, {val_enum}::Opt(None))"
+                );
             }
             CfgAction::OptSome => {
                 let _ = writeln!(
@@ -775,7 +807,8 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
                         let unpacked = if let Some(ts) = expected_tys
                             && let Some(ty) = ts.get(arg_i)
                         {
-                            let inner = emit_lr_unpack(&val_enum, &raw_expr, ty, sym, &table.cfg.nonterms);
+                            let inner =
+                                emit_lr_unpack(&val_enum, &raw_expr, ty, sym, &table.cfg.nonterms);
                             if ctx.is_boxed_field(enum_name, ty) {
                                 format!("Box::new({inner})")
                             } else {
@@ -908,7 +941,10 @@ fn grammar_ast_rust_type(ty: &str) -> String {
 
 /// Emit `__kayo_fn_<G>_parse_cst`, `__kayo_fn_<G>_unparse_cst`, and precedence-aware
 /// `__kayo_fn_<G>_unparse` for `NativeLayer` parity with `CoreEval` (`T08`).
-#[expect(clippy::too_many_lines, reason = "generates per-nonterminal precedence-aware unparser and CST wrappers")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "generates per-nonterminal precedence-aware unparser and CST wrappers"
+)]
 fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
     let ast = &g.ast_ty;
@@ -1063,9 +1099,13 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                             .is_some_and(|ty| ctx.is_boxed_field(en, ty));
                         let call_single = |elem_expr: &str| -> String {
                             if nt_set.contains(nonterm.as_str()) {
-                                format!("__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, out)")
+                                format!(
+                                    "__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, out)"
+                                )
                             } else {
-                                format!("{{ out.push(alloc::format!(\"{{}}\", {elem_expr})); true }}")
+                                format!(
+                                    "{{ out.push(alloc::format!(\"{{}}\", {elem_expr})); true }}"
+                                )
                             }
                         };
                         match repeat {
@@ -1150,7 +1190,10 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         out.push_str("    false\n}\n\n");
     }
 
-    let start_nt = g.nonterms.first().map_or(gname.as_str(), |n| n.name.as_str());
+    let start_nt = g
+        .nonterms
+        .first()
+        .map_or(gname.as_str(), |n| n.name.as_str());
     let _ = writeln!(
         out,
         "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !__kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut toks) {{ return Err(\"unparse-failed\"); }}\n    Ok(toks.join(\" \"))\n}}\n"

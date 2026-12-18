@@ -15,7 +15,7 @@
 use super::kdsl::KSort;
 use super::lower::{Cx, Lowerer, esc, lit_str, wl};
 use super::prelude::{MAX256, rf};
-use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, IntWidth};
 use crate::lang::grammar_lr::{CfgAction, LrAction, cached_lalr1_table};
 use std::collections::{BTreeMap, BTreeSet};

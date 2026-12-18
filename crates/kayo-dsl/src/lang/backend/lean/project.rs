@@ -5,7 +5,7 @@ use super::{
     BackendOutput, CoreProgram, EmittedFile, LangError, LeanBackend, TypeCtx, emit_lean_test_main,
     emit_world, expr::lean_str_lit, prelude,
 };
-use crate::lang::ast::DeclNamespace as Ns;
+use crate::lang::core_ir::DeclNamespace as Ns;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -37,7 +37,7 @@ fn module_name(raw: &str) -> String {
 pub(super) struct Project {
     pub shared: String,
     names: BTreeMap<String, String>,
-    owners: crate::lang::ast::DeclModules,
+    owners: crate::lang::core_ir::DeclModules,
     files: BTreeMap<String, String>,
     main: String,
 }

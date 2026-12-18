@@ -157,67 +157,10 @@ impl Ty {
     }
 }
 
-/// Closed source types for expressions that survive desugaring. A source span
-/// alone is ambiguous across modules. Rewritten nodes and conflicting copies
-/// have no entry and require the target representation of the lowered IR.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct CodegenTypes(BTreeMap<[u8; 32], Option<TypeExpr>>);
-
-impl CodegenTypes {
-    fn key(e: &Expr) -> Option<[u8; 32]> {
-        if matches!(
-            e,
-            Expr::Str(..) | Expr::Bool(..) | Expr::Unit(..) | Expr::Var(..)
-        ) {
-            return None;
-        }
-        Some(*blake3::hash(&serde_json::to_vec(e).ok()?).as_bytes())
-    }
-
-    pub(crate) fn insert(&mut self, e: &Expr, ty: Ty) {
-        fn represented(t: &mut Ty) -> bool {
-            if matches!(
-                t,
-                Ty::Var(_)
-                    | Ty::Discarded
-                    | Ty::Machine(_)
-                    | Ty::Step(_)
-                    | Ty::Tapes(_)
-                    | Ty::Update(..)
-                    | Ty::Fn(..)
-                    | Ty::Pool(_)
-            ) {
-                return false;
-            }
-            let mut valid = true;
-            t.children(&mut |c| valid &= represented(c));
-            valid
-        }
-        let Some(key) = Self::key(e) else {
-            return;
-        };
-        let mut ty = ty;
-        let verified = represented(&mut ty).then(|| ty.surface());
-        self.0
-            .entry(key)
-            .and_modify(|previous| {
-                if *previous != verified {
-                    *previous = None;
-                }
-            })
-            .or_insert(verified);
-    }
-
-    pub(crate) fn get(&self, e: &Expr) -> Option<&TypeExpr> {
-        self.0.get(&Self::key(e)?)?.as_ref()
-    }
-}
-
 /// Node identity is scoped to the borrowed program. Spans can coincide across modules
 /// and for distinct nodes produced by the parser.
 #[derive(Default)]
 pub struct TypeTable {
-    pub(crate) codegen: std::sync::Arc<CodegenTypes>,
     pub(crate) callbacks: BTreeMap<usize, Ty>,
     pub(crate) expressions: BTreeMap<usize, Ty>,
     pub(crate) patterns: BTreeMap<usize, Ty>,

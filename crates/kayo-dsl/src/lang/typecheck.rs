@@ -323,6 +323,15 @@ pub fn check(program: &Program) -> Checked<TypedProgram<'_>> {
 pub(super) fn check_recovering(
     program: &Program,
 ) -> Checked<(TypedProgram<'_>, Option<LangError>)> {
+    check_with_grammars(program, &[])
+}
+
+// The sealed productions have their own node identities after precedence sorting.
+// Record types against those exact nodes before lowering.
+pub(super) fn check_with_grammars<'a>(
+    program: &'a Program,
+    grammars: &'a [super::stage::StageGrammar],
+) -> Checked<(TypedProgram<'a>, Option<LangError>)> {
     let mut decls = Declarations::new(program);
     let names = resolve::resolve(program, &decls)?;
     let structs: Vec<_> = program
@@ -342,7 +351,7 @@ pub(super) fn check_recovering(
         d: &decls,
         u: Unifier::default(),
         table: TypeTable::default(),
-        codegen: vec![],
+        numeric_exprs: vec![],
         numeric_patterns: vec![],
         matches: vec![],
         unresolved: None,
@@ -354,13 +363,19 @@ pub(super) fn check_recovering(
     for item in &program.items {
         cx.item(item)?;
     }
+    for nt in grammars.iter().flat_map(|g| &g.nonterms) {
+        let scope = cx.params(&nt.params);
+        for rule in &nt.rules {
+            cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
+        }
+    }
     for test in &program.tests {
         cx.hooks(&test.hook_binds, &Scope::new())?;
         cx.expr(&test.body, &Scope::new(), None)?;
     }
     let TypeChecker {
         mut table,
-        codegen,
+        numeric_exprs,
         numeric_patterns,
         mut u,
         unresolved,
@@ -395,8 +410,8 @@ pub(super) fn check_recovering(
     {
         u.normalize(t);
     }
-    let types = resolve_numeric_types(&mut u, numeric_patterns, codegen)?;
-    table.codegen = types.into();
+    resolve_numeric_types(&mut u, numeric_patterns, numeric_exprs)?;
+
     decls.types = table;
     Ok((
         TypedProgram {
@@ -413,15 +428,15 @@ pub(super) fn check_recovering(
 fn resolve_numeric_types(
     u: &mut Unifier,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
-    codegen: Vec<(&Expr, Ty)>,
-) -> Checked<super::typed_ir::CodegenTypes> {
+    numeric_exprs: Vec<(&Expr, Ty)>,
+) -> Checked<()> {
     for (ty, span, number) in numeric_patterns {
         if let Ty::Int(width) = u.resolve(ty) {
             check_integer_literal(&number, width, span)?;
         }
     }
-    let mut types = super::typed_ir::CodegenTypes::default();
-    for (e, t) in codegen {
+
+    for (e, t) in numeric_exprs {
         let resolved = u.resolve(t);
         if let Ty::Int(w) = resolved {
             match e {
@@ -443,9 +458,8 @@ fn resolve_numeric_types(
                 _ => {}
             }
         }
-        types.insert(e, resolved);
     }
-    Ok(types)
+    Ok(())
 }
 
 fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> Checked<()> {
@@ -471,7 +485,7 @@ struct TypeChecker<'a, 'd> {
     d: &'d Declarations<'a>,
     u: Unifier,
     table: TypeTable,
-    codegen: Vec<(&'a Expr, Ty)>,
+    numeric_exprs: Vec<(&'a Expr, Ty)>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
@@ -660,7 +674,7 @@ impl<'a> TypeChecker<'a, '_> {
         Ok(())
     }
     fn grammar(&mut self, items: &'a [super::ast::GrammarItemDecl], outer: &Scope) -> Checked<()> {
-        use super::ast::{GrammarItem, GrammarItemDecl};
+        use super::ast::GrammarItemDecl;
         for item in items {
             let mut scope = outer.clone();
             match item {
@@ -669,37 +683,47 @@ impl<'a> TypeChecker<'a, '_> {
                     self.grammar(items, &scope)?;
                 }
                 GrammarItemDecl::Rule { items, guard, .. } => {
-                    for sym in items {
-                        match sym {
-                            GrammarItem::ByteRead { var, len_expr, .. } => {
-                                if let Some(x) = len_expr {
-                                    self.expr(x, &scope, Some(Ty::Int(W::Int)))?;
-                                }
-                                scope.insert(var.clone(), self.u.fresh());
-                            }
-                            GrammarItem::TypedNonTerm { var, args, .. } => {
-                                for x in args {
-                                    self.expr(x, &scope, None)?;
-                                }
-                                scope.insert(var.clone(), self.u.fresh());
-                            }
-                            GrammarItem::NonTerm(n) | GrammarItem::TokCap { var: n, .. } => {
-                                scope.insert(n.clone(), self.u.fresh());
-                            }
-                            GrammarItem::TokVariant { vars, .. } => {
-                                for n in vars {
-                                    scope.insert(n.clone(), self.u.fresh());
-                                }
-                            }
-                            GrammarItem::Lit(_) => {}
-                        }
-                    }
-                    if let Some(x) = guard {
-                        self.expr(x, &scope, Some(Ty::Bool))?;
-                    }
+                    self.grammar_rule(items, guard.as_deref(), scope)?;
                 }
                 GrammarItemDecl::InlineToken(_) | GrammarItemDecl::Precedence { .. } => {}
             }
+        }
+        Ok(())
+    }
+    fn grammar_rule(
+        &mut self,
+        items: &'a [super::ast::GrammarItem],
+        guard: Option<&'a Expr>,
+        mut scope: Scope,
+    ) -> Checked<()> {
+        use super::ast::GrammarItem;
+        for sym in items {
+            match sym {
+                GrammarItem::ByteRead { var, len_expr, .. } => {
+                    if let Some(x) = len_expr {
+                        self.expr(x, &scope, Some(Ty::Int(W::Int)))?;
+                    }
+                    scope.insert(var.clone(), self.u.fresh());
+                }
+                GrammarItem::TypedNonTerm { var, args, .. } => {
+                    for x in args {
+                        self.expr(x, &scope, None)?;
+                    }
+                    scope.insert(var.clone(), self.u.fresh());
+                }
+                GrammarItem::NonTerm(n) | GrammarItem::TokCap { var: n, .. } => {
+                    scope.insert(n.clone(), self.u.fresh());
+                }
+                GrammarItem::TokVariant { vars, .. } => {
+                    for n in vars {
+                        scope.insert(n.clone(), self.u.fresh());
+                    }
+                }
+                GrammarItem::Lit(_) => {}
+            }
+        }
+        if let Some(x) = guard {
+            self.expr(x, &scope, Some(Ty::Bool))?;
         }
         Ok(())
     }
@@ -985,7 +1009,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if let Pat::Bits(bs, _) = p {
                     for b in bs {
                         if let BitField::Var { name, span, .. } = b {
-                            self.name(out, name, Ty::Int(W::Int), *span)?;
+                            self.name(out, name, Ty::Int(W::U8), *span)?;
                         }
                     }
                 }
@@ -1009,8 +1033,8 @@ impl<'a> TypeChecker<'a, '_> {
                 self.u.unify(t, res(a.clone(), b.clone()), *sp, code)?;
                 self.pat(q, if matches!(p, Pat::Ok(..)) { a } else { b }, out)?;
             }
-            Pat::Tuple(a, b, sp) => {
-                let flat = matches!(b.as_ref(),Pat::Tuple(_,_,end) if end.end==sp.end);
+            Pat::Tuple(a, b, flat, sp) => {
+                let flat = *flat;
                 let (x, y) = match t {
                     Ty::Tuple(mut ts) if (ts.len() > 2) == flat && ts.len() >= 2 => {
                         let x = ts.remove(0);
@@ -1384,7 +1408,7 @@ impl<'a> TypeChecker<'a, '_> {
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
         let expected = expected.map(|t| self.u.resolve(t));
         let mut t = self.synth(e, scope, expected.clone())?;
-        self.codegen.push((e, t.clone()));
+        self.numeric_exprs.push((e, t.clone()));
         if let Some(want) = expected {
             t = self.u.unify(t, want, e.span(), "type-mismatch")?;
         }
@@ -1404,8 +1428,8 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::Int(..) | Expr::BigInt(..) => self.u.literal(),
             Expr::Str(..) => Ty::Str,
             Expr::Var(n, _) => self.lookup(n, scope, sp)?,
-            Expr::Tuple(a, b, _) => {
-                let flat = matches!(b.as_ref(),Expr::Tuple(_,_,s) if s.end==sp.end);
+            Expr::Tuple(a, b, flat, _) => {
+                let flat = *flat;
                 let (x, y) = if let Some(Ty::Tuple(mut ts)) = expected {
                     if (ts.len() > 2) != flat || ts.len() < 2 {
                         return Err(LangError::refusal(

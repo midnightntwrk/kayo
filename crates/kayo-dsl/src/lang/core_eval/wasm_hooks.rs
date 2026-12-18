@@ -3,8 +3,8 @@
 
 use super::stdlib::{coerce_type, mask_width};
 use super::{EvalFlow, Val};
-use crate::lang::ast::TypeExpr;
 use crate::lang::core_ir::IntWidth;
+use crate::lang::core_ir::TypeExpr;
 use crate::lang::u256::KayoU256;
 use kayo_hooks::{
     ComponentVal, EntryIndex, GuestHookDispatch, WasmComponentDispatcher, WasmGuestDispatcher,
@@ -34,7 +34,8 @@ pub(super) fn encode_wasm_guest_args(args: &[Val]) -> Result<Vec<u8>, String> {
             }
             Val::U256(u) => {
                 let dec = u.to_dec_string();
-                let len = u32::try_from(dec.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
+                let len =
+                    u32::try_from(dec.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
                 payload.push(1u8);
                 payload.extend_from_slice(&len.to_le_bytes());
                 payload.extend_from_slice(dec.as_bytes());
@@ -44,13 +45,15 @@ pub(super) fn encode_wasm_guest_args(args: &[Val]) -> Result<Vec<u8>, String> {
                 payload.push(u8::from(*b));
             }
             Val::Str(s) => {
-                let len = u32::try_from(s.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
+                let len =
+                    u32::try_from(s.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
                 payload.push(3u8);
                 payload.extend_from_slice(&len.to_le_bytes());
                 payload.extend_from_slice(s.as_bytes());
             }
             Val::Bytes(bs) => {
-                let len = u32::try_from(bs.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
+                let len =
+                    u32::try_from(bs.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
                 payload.push(4u8);
                 payload.extend_from_slice(&len.to_le_bytes());
                 payload.extend_from_slice(bs);
@@ -107,14 +110,19 @@ pub(super) fn eval_wasm_component_hook(
 
 /// Converts a `core_eval` [`Val`] into a typed [`ComponentVal`] according to an optional expected
 /// `kayo-lang` [`TypeExpr`].
-pub(crate) fn val_to_component_val(v: &Val, expected: Option<&TypeExpr>) -> Result<ComponentVal, String> {
+pub(crate) fn val_to_component_val(
+    v: &Val,
+    expected: Option<&TypeExpr>,
+) -> Result<ComponentVal, String> {
     match (v, expected) {
         (Val::Unit, _) => Ok(ComponentVal::Unit),
         (Val::Bool(b), _) => Ok(ComponentVal::Bool(*b)),
         (Val::Str(s), _) => Ok(ComponentVal::String(s.clone())),
         (Val::Bytes(bs), _) => Ok(ComponentVal::Bytes((**bs).clone())),
         (Val::U256(u), _) => Ok(ComponentVal::U256(u.0)),
-        (Val::Int(_, n), Some(TypeExpr::U256)) => Ok(ComponentVal::U256(KayoU256::from_i128_mod(*n).0)),
+        (Val::Int(_, n), Some(TypeExpr::U256)) => {
+            Ok(ComponentVal::U256(KayoU256::from_i128_mod(*n).0))
+        }
         (Val::Int(_, n), Some(TypeExpr::U8)) | (Val::Int(IntWidth::U8, n), None) => {
             let u = u8::try_from(mask_width(IntWidth::U8, *n))
                 .map_err(|_| "wasm-component-u8-range".to_owned())?;
@@ -297,8 +305,12 @@ pub(crate) fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Resu
         },
         ComponentVal::List(xs) => component_list_to_val(xs, ret_ty),
         ComponentVal::Tuple(xs) => {
-            if let [ComponentVal::U64(l0), ComponentVal::U64(l1), ComponentVal::U64(l2), ComponentVal::U64(l3)] =
-                xs.as_slice()
+            if let [
+                ComponentVal::U64(l0),
+                ComponentVal::U64(l1),
+                ComponentVal::U64(l2),
+                ComponentVal::U64(l3),
+            ] = xs.as_slice()
                 && matches!(ret_ty, TypeExpr::U256)
             {
                 return Ok(Val::U256(KayoU256([*l0, *l1, *l2, *l3])));
@@ -350,14 +362,20 @@ pub(super) fn component_list_to_val(xs: &[ComponentVal], ret_ty: &TypeExpr) -> R
     Ok(Val::List(out))
 }
 
-pub(super) fn component_record_to_val(fs: &[(String, ComponentVal)], ret_ty: &TypeExpr) -> Result<Val, String> {
+pub(super) fn component_record_to_val(
+    fs: &[(String, ComponentVal)],
+    ret_ty: &TypeExpr,
+) -> Result<Val, String> {
     let name = match ret_ty {
         TypeExpr::Named(n, _) => n.clone(),
         _ => "Record".to_owned(),
     };
     let mut map = BTreeMap::new();
     for (k, fv) in fs {
-        map.insert(k.replace('-', "_"), component_val_to_val(fv, &TypeExpr::Int)?);
+        map.insert(
+            k.replace('-', "_"),
+            component_val_to_val(fv, &TypeExpr::Int)?,
+        );
     }
     Ok(Val::Struct(name, map))
 }

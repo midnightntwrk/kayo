@@ -1101,11 +1101,8 @@ fn audit_r3_mixed_comparison_operators() {
 fn audit_r3_lean_rechecks_world2_order() {
     use kayo_dsl::lang::backend::{Backend, lean::LeanBackend};
     let mut core = elaborate_spec("query q() -> Bool { base() } law base: true;").expect("acyclic");
-    let cyclic = kayo_dsl::lang::parser::parse_program("law base: q();").expect("call");
-    let kayo_dsl::lang::ast::TopItem::Law(law) = &cyclic.items[0] else {
-        panic!("expected law");
-    };
-    core.laws[0].clone_from(law);
+    let cyclic = elaborate_spec("query q() -> Bool { true } law base: q();").expect("call");
+    core.laws[0].clone_from(&cyclic.laws[0]);
     assert_eq!(
         LeanBackend.emit(&core).expect_err("cycle").refusal_code(),
         Some("world2-cycle")

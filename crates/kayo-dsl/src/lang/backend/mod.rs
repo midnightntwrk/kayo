@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 
 fn rule_arg_prefix(
     m: &crate::lang::core_ir::CoreMachine,
-    rule: &crate::lang::ast::RuleDecl,
+    rule: &crate::lang::core_ir::RuleDecl,
 ) -> String {
     let mut used: BTreeSet<_> = m.tapes.iter().map(|t| t.name.clone()).collect();
     used.extend(
@@ -54,7 +54,7 @@ fn rule_arg_prefix(
     }
     if let Some(st) = &rule.state_trans {
         collect_pat_vars(
-            &crate::lang::compose::state_pat_to_pat(&m.name, &st.from, rule.span),
+            &crate::lang::backend::native::expr::state_pat_to_pat(&m.name, &st.from),
             &mut used,
         );
     }
@@ -65,31 +65,31 @@ fn rule_arg_prefix(
     prefix
 }
 
-fn collect_pat_vars(pat: &crate::lang::ast::Pat, out: &mut BTreeSet<String>) {
-    use crate::lang::ast::{BitField, FieldPat, Pat};
+pub(crate) fn collect_pat_vars(pat: &crate::lang::core_ir::Pat, out: &mut BTreeSet<String>) {
+    use crate::lang::core_ir::{BitField, FieldPat, Pat};
     match pat {
-        Pat::Var(x, _) => {
-            out.insert(x.clone());
+        Pat::Bind(x) | Pat::EqVar(x) => {
+            out.insert(x.name_hint.clone());
         }
-        Pat::At(x, inner, _) => {
-            out.insert(x.clone());
+        Pat::At(x, inner) => {
+            out.insert(x.name_hint.clone());
             collect_pat_vars(inner, out);
         }
-        Pat::Or(a, b, _) | Pat::Tuple(a, b, _) => {
+        Pat::Or(a, b) | Pat::Tuple(a, b) => {
             collect_pat_vars(a, out);
             collect_pat_vars(b, out);
         }
-        Pat::Some(p, _) | Pat::Ok(p, _) | Pat::Err(p, _) | Pat::ListSingle(p, _) => {
+        Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
             collect_pat_vars(p, out);
         }
         Pat::ListCons { head, tail, .. } => {
             collect_pat_vars(head, out);
             collect_pat_vars(tail, out);
         }
-        Pat::Bits(bfs, _) => {
+        Pat::Bits(bfs) => {
             for bf in bfs {
                 if let BitField::Var { name, .. } = bf {
-                    out.insert(name.clone());
+                    out.insert(name.name_hint.clone());
                 }
             }
         }
@@ -102,19 +102,19 @@ fn collect_pat_vars(pat: &crate::lang::ast::Pat, out: &mut BTreeSet<String>) {
             for fp in fields {
                 match fp {
                     FieldPat::Shorthand(f) => {
-                        out.insert(f.clone());
+                        out.insert(f.name_hint.clone());
                     }
                     FieldPat::Named(_, p) => collect_pat_vars(p, out),
                     FieldPat::Rest => {}
                 }
             }
         }
-        Pat::Wild(_)
-        | Pat::Int(_, _)
-        | Pat::BigInt(_, _)
-        | Pat::Bool(_, _)
-        | Pat::Str(_, _)
-        | Pat::None(_)
-        | Pat::ListEmpty(_) => {}
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::BigInt(_)
+        | Pat::Bool(_)
+        | Pat::Str(_)
+        | Pat::None
+        | Pat::ListEmpty => {}
     }
 }

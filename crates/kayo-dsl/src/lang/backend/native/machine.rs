@@ -2,11 +2,11 @@
 //! Machine structs, zero-cost session-typed coroutine handles, compiled atomic step/input rules,
 //! `<M>Trace`, and typed `extern hook` tables for `NativeLayer` (`A3`).
 
-use crate::lang::ast::{RuleDecl, StateExpr, TypeExpr, VariantDecl, VariantKind, WhereClause};
 use crate::lang::backend::native::expr::{EmitCtx, TryMode, state_pat_to_pat};
 use crate::lang::backend::native::types::{TypeCtx, rust_ident, rust_type};
-use crate::lang::check::{state_expr_name, state_pat_name};
 use crate::lang::core_ir::CoreMachine;
+use crate::lang::core_ir::{Expr, RuleDecl, TypeExpr, VariantDecl, VariantKind, WhereClause};
+use crate::lang::core_ir::{state_expr_name, state_pat_name};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -24,7 +24,12 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Tapes {{");
     for t in &m.tapes {
-        let _ = writeln!(out, "    pub {}: {},", rust_ident(&t.name), rust_type(&t.ty));
+        let _ = writeln!(
+            out,
+            "    pub {}: {},",
+            rust_ident(&t.name),
+            rust_type(&t.ty)
+        );
     }
     out.push_str("}\n");
     // `KayoCanon` for tapes
@@ -34,7 +39,13 @@ fn emit_tapes_and_state(out: &mut String, m: &CoreMachine) {
     sorted_tapes.sort_by(|a, b| a.name.cmp(&b.name));
     let parts: Vec<String> = sorted_tapes
         .iter()
-        .map(|t| format!("format!(\"{}: {{}}\", self.{}.kayo_canon())", t.name, rust_ident(&t.name)))
+        .map(|t| {
+            format!(
+                "format!(\"{}: {{}}\", self.{}.kayo_canon())",
+                t.name,
+                rust_ident(&t.name)
+            )
+        })
         .collect();
     let _ = writeln!(
         out,
@@ -66,7 +77,12 @@ fn emit_state_variant(out: &mut String, v: &VariantDecl) {
         VariantKind::Struct(fs) => {
             let _ = writeln!(out, "    {} {{", v.name);
             for f in fs {
-                let _ = writeln!(out, "        {}: {},", rust_ident(&f.name), rust_type(&f.ty));
+                let _ = writeln!(
+                    out,
+                    "        {}: {},",
+                    rust_ident(&f.name),
+                    rust_type(&f.ty)
+                );
             }
             out.push_str("    },\n");
         }
@@ -87,7 +103,8 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
             }
             VariantKind::Tuple(ts) => {
                 let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
-                let canons: Vec<String> = vars.iter().map(|v| format!("{v}.kayo_canon()")).collect();
+                let canons: Vec<String> =
+                    vars.iter().map(|v| format!("{v}.kayo_canon()")).collect();
                 let _ = writeln!(
                     out,
                     "            Self::{}({}) => format!(\"ctor({mn}::{}({{}}))\", [{}].join(\", \")),",
@@ -98,12 +115,18 @@ fn emit_state_canon(out: &mut String, mn: &str, states: &[VariantDecl]) {
                 );
             }
             VariantKind::Struct(fs) => {
-                let mut sorted: Vec<&crate::lang::ast::FieldDecl> = fs.iter().collect();
+                let mut sorted: Vec<&crate::lang::core_ir::FieldDecl> = fs.iter().collect();
                 sorted.sort_by(|a, b| a.name.cmp(&b.name));
                 let pats: Vec<String> = sorted.iter().map(|f| rust_ident(&f.name)).collect();
                 let canons: Vec<String> = sorted
                     .iter()
-                    .map(|f| format!("format!(\"{}: {{}}\", {}.kayo_canon())", f.name, rust_ident(&f.name)))
+                    .map(|f| {
+                        format!(
+                            "format!(\"{}: {{}}\", {}.kayo_canon())",
+                            f.name,
+                            rust_ident(&f.name)
+                        )
+                    })
                     .collect();
                 let _ = writeln!(
                     out,
@@ -162,10 +185,7 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m
-        .emits
-        .as_ref()
-        .map_or_else(|| "()".to_owned(), rust_type);
+    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
 
     // Compiled automatic 1-step function (`__kayo_step_<M>`)
     let _ = writeln!(
@@ -210,13 +230,7 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     }
 }
 
-fn emit_rule_block(
-    out: &mut String,
-    m: &CoreMachine,
-    rule: &RuleDecl,
-    idx: usize,
-    ctx: &TypeCtx,
-) {
+fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usize, ctx: &TypeCtx) {
     let mn = &m.name;
     let mut ectx = EmitCtx::new(ctx, TryMode::RuleWhere(idx));
     ectx.hook_ctx_var = Some("__kayo_hooks".to_owned());
@@ -309,33 +323,33 @@ fn emit_rule_block(
 }
 
 fn bind_state_pat_types(
-    sp: &crate::lang::ast::StatePat,
+    sp: &crate::lang::core_ir::StatePat,
     sv: &VariantDecl,
     ctx: &TypeCtx,
     locals: &mut BTreeMap<String, TypeExpr>,
 ) {
     match (sp, &sv.kind) {
-        (crate::lang::ast::StatePat::Tuple(_, ps), VariantKind::Tuple(ts)) => {
+        (crate::lang::core_ir::StatePat::Tuple(_, ps), VariantKind::Tuple(ts)) => {
             for (p, t) in ps.iter().zip(ts) {
                 ctx.bind_pat_types(p, t, locals);
             }
         }
-        (crate::lang::ast::StatePat::Struct(_, fps), VariantKind::Struct(fs)) => {
+        (crate::lang::core_ir::StatePat::Struct(_, fps), VariantKind::Struct(fs)) => {
             let fm: BTreeMap<String, TypeExpr> =
                 fs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
             for fp in fps {
                 match fp {
-                    crate::lang::ast::FieldPat::Shorthand(f) => {
-                        if let Some(ft) = fm.get(f) {
-                            locals.insert(f.clone(), ft.clone());
+                    crate::lang::core_ir::FieldPat::Shorthand(f) => {
+                        if let Some(ft) = fm.get(&f.name_hint) {
+                            locals.insert(f.name_hint.clone(), ft.clone());
                         }
                     }
-                    crate::lang::ast::FieldPat::Named(f, p) => {
+                    crate::lang::core_ir::FieldPat::Named(f, p) => {
                         if let Some(ft) = fm.get(f) {
                             ctx.bind_pat_types(p, ft, locals);
                         }
                     }
-                    crate::lang::ast::FieldPat::Rest => {}
+                    crate::lang::core_ir::FieldPat::Rest => {}
                 }
             }
         }
@@ -343,10 +357,16 @@ fn bind_state_pat_types(
     }
 }
 
-fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx<'_>) -> String {
+fn emit_state_expr(mn: &str, m: &CoreMachine, se: &Expr, ectx: &mut EmitCtx<'_>) -> String {
     match se {
-        StateExpr::Unit(v) => format!("{mn}State::{v}"),
-        StateExpr::Tuple(v, es) => {
+        Expr::QualCall {
+            op: v, args: None, ..
+        } => format!("{mn}State::{v}"),
+        Expr::QualCall {
+            op: v,
+            args: Some(es),
+            ..
+        } => {
             let ts = m.state_tuple(v);
             let args: Vec<String> = es
                 .iter()
@@ -355,7 +375,11 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
                 .collect();
             format!("{mn}State::{v}({})", args.join(", "))
         }
-        StateExpr::Struct(v, fs) => {
+        Expr::CtorStruct {
+            variant: v,
+            fields: fs,
+            ..
+        } => {
             let fm = m.state_fields(v);
             let parts: Vec<String> = fs
                 .iter()
@@ -366,18 +390,21 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
                 .collect();
             format!("{mn}State::{v} {{ {} }}", parts.join(", "))
         }
-        StateExpr::If {
+        Expr::If {
             cond,
-            then_st,
-            else_st,
+            then_br: then_st,
+            else_br: else_st,
+            ..
         } => {
             let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
             let t = emit_state_expr(mn, m, then_st, ectx);
             let e = emit_state_expr(mn, m, else_st, ectx);
             format!("if {c} {{ {t} }} else {{ {e} }}")
         }
-        StateExpr::Match { scrutinee, arms } => {
-            let st_ty = ectx.types.infer_expr(scrutinee, &ectx.locals);
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let st_ty = scrutinee.ty().repr();
             let s_expr = ectx.emit_expr(scrutinee, None);
             let s_var = ectx.fresh("st_scrut");
             let m_lbl = ectx.fresh("st_match");
@@ -400,30 +427,34 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
                 );
                 let arm_code = emit_state_expr(mn, m, arm_st, ectx);
                 ectx.locals = saved;
-                let _ = write!(out, "'{a_lbl}: {{ {pat_code} break '{m_lbl} ({arm_code}); }} ");
+                let _ = write!(
+                    out,
+                    "'{a_lbl}: {{ {pat_code} break '{m_lbl} ({arm_code}); }} "
+                );
             }
             out.push_str("return Err(\"non-exhaustive-match\"); }");
             out
         }
+        _ => unreachable!("invalid state expression"),
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "emits trace struct, step helpers, refinement projection, and input methods")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits trace struct, step helpers, refinement projection, and input methods"
+)]
 fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
-    let init_st = m
-        .states
-        .first()
-        .map_or_else(|| "()".to_owned(), |first| format!("{mn}State::{}", first.name));
+    let init_st = m.states.first().map_or_else(
+        || "()".to_owned(),
+        |first| format!("{mn}State::{}", first.name),
+    );
     let st_ty = if m.states.is_empty() {
         "()".to_owned()
     } else {
         format!("{mn}State")
     };
-    let ev_ty = m
-        .emits
-        .as_ref()
-        .map_or_else(|| "()".to_owned(), rust_type);
+    let ev_ty = m.emits.as_ref().map_or_else(|| "()".to_owned(), rust_type);
 
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Trace {{");
@@ -474,7 +505,13 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         let tape_maps: Vec<String> = base
             .tapes
             .iter()
-            .map(|t| format!("{}: s.tapes.{}.clone()", rust_ident(&t.name), rust_ident(&t.name)))
+            .map(|t| {
+                format!(
+                    "{}: s.tapes.{}.clone()",
+                    rust_ident(&t.name),
+                    rust_ident(&t.name)
+                )
+            })
             .collect();
         let st_map = if base.states.is_empty() {
             "()".to_owned()
@@ -631,12 +668,12 @@ fn emit_rule_where_clauses(
     let mut emitted_expr = String::from("None");
     for wc in &rule.where_clauses {
         match wc {
-            WhereClause::Requires(cond, _) => {
+            WhereClause::Requires(cond) => {
                 let c = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
                 let _ = write!(body, "if !({c}) {{ {fail_stmt}; }} ");
             }
-            WhereClause::Let(pat, expr, _) => {
-                let vt = ectx.types.infer_expr(expr, &ectx.locals);
+            WhereClause::Let(pat, expr) => {
+                let vt = expr.ty().repr();
                 let ve = ectx.emit_expr(expr, None);
                 let lv = ectx.fresh("wlet");
                 if let Some(ref ty) = vt {
@@ -645,7 +682,7 @@ fn emit_rule_where_clauses(
                 let _ = write!(body, "let {lv} = {ve}; ");
                 ectx.emit_pat_check(body, &lv, pat, vt.as_ref(), &mut BTreeSet::new(), fail_stmt);
             }
-            WhereClause::Emit(ev, _) => {
+            WhereClause::Emit(ev) => {
                 let ev_e = ectx.emit_expr(ev, m.emits.as_ref());
                 emitted_expr = format!("Some({ev_e})");
             }
@@ -661,7 +698,7 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
             continue;
         }
         if let (Some((pname, pty)), Some(st)) = (&r.input, &r.state_trans) {
-            if matches!(st.to, StateExpr::If { .. } | StateExpr::Match { .. }) {
+            if matches!(st.to, Expr::If { .. } | Expr::Match { .. }) {
                 continue;
             }
             let from_s = state_pat_name(&st.from);
@@ -672,21 +709,25 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
                 .find(|s| s.name == to_s)
                 .is_some_and(|s| matches!(s.kind, VariantKind::Unit));
             if target_is_unit {
-                let from_state_ctor = match m.states.iter().find(|s| s.name == from_s).map(|s| &s.kind) {
-                    Some(VariantKind::Unit) => format!("{mn}State::{from_s}"),
-                    Some(VariantKind::Tuple(ts)) => {
-                        let fs: Vec<String> = (0..ts.len()).map(|i| format!("self.field_{i}")).collect();
-                        format!("{mn}State::{from_s}({})", fs.join(", "))
-                    }
-                    Some(VariantKind::Struct(fs)) => {
-                        let ps: Vec<String> = fs
-                            .iter()
-                            .map(|f| format!("{}: self.{}", rust_ident(&f.name), rust_ident(&f.name)))
-                            .collect();
-                        format!("{mn}State::{from_s} {{ {} }}", ps.join(", "))
-                    }
-                    None => continue,
-                };
+                let from_state_ctor =
+                    match m.states.iter().find(|s| s.name == from_s).map(|s| &s.kind) {
+                        Some(VariantKind::Unit) => format!("{mn}State::{from_s}"),
+                        Some(VariantKind::Tuple(ts)) => {
+                            let fs: Vec<String> =
+                                (0..ts.len()).map(|i| format!("self.field_{i}")).collect();
+                            format!("{mn}State::{from_s}({})", fs.join(", "))
+                        }
+                        Some(VariantKind::Struct(fs)) => {
+                            let ps: Vec<String> = fs
+                                .iter()
+                                .map(|f| {
+                                    format!("{}: self.{}", rust_ident(&f.name), rust_ident(&f.name))
+                                })
+                                .collect();
+                            format!("{mn}State::{from_s} {{ {} }}", ps.join(", "))
+                        }
+                        None => continue,
+                    };
                 let rn = rust_ident(&r.name);
                 let rp = rust_ident(pname);
                 let from_h = typestate_handle_name(mn, from_s);

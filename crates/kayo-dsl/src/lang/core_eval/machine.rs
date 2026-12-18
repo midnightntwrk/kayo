@@ -5,11 +5,10 @@ use super::expr::eval_expr;
 use super::pattern::{match_field_pats, match_pat};
 use super::stdlib::coerce_type;
 use super::{Env, EvalFlow, StepFlow, StepResult, Val, World, with_mode};
-use crate::lang::ast::{
-    Expr, FieldPat, HandleArm, Pat, RuleDecl, StateExpr, StatePat, StateTrans, TypeExpr,
-    WhereClause,
-};
 use crate::lang::core_ir::CoreMachine;
+use crate::lang::core_ir::{
+    Expr, FieldPat, HandleArm, Pat, RuleDecl, StatePat, StateTrans, TypeExpr, WhereClause,
+};
 use crate::lang::u256::KayoU256;
 use std::collections::BTreeMap;
 
@@ -93,25 +92,26 @@ pub(super) fn run_machine_loop(
 pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
     match (pat, val) {
         (
-            Pat::Wild(_)
-            | Pat::Var(_, _)
+            Pat::Wild
+            | Pat::Bind(_)
+            | Pat::EqVar(_)
             | Pat::Struct { .. }
-            | Pat::Bits(_, _)
-            | Pat::BigInt(_, _),
+            | Pat::Bits(_)
+            | Pat::BigInt(_),
             _,
         )
-        | (Pat::None(_), Val::None) => true,
-        (Pat::At(_, p, _), v) => pat_quick_matches(p, v),
-        (Pat::Or(p1, p2, _), v) => pat_quick_matches(p1, v) || pat_quick_matches(p2, v),
-        (Pat::Bool(b1, _), Val::Bool(b2)) => b1 == b2,
-        (Pat::Int(n, _), Val::Z(m)) => *m == (*n).into(),
-        (Pat::Int(n, _), Val::Int(_, m)) => n == m,
-        (Pat::Int(n, _), Val::U256(u)) => KayoU256::from_i128(*n) == Some(*u),
-        (Pat::Str(s1, _), Val::Str(s2)) => s1 == s2,
-        (Pat::Some(p, _), Val::Some(v))
-        | (Pat::Ok(p, _), Val::Ok(v))
-        | (Pat::Err(p, _), Val::Err(v)) => pat_quick_matches(p, v),
-        (Pat::Tuple(p1, p2, _), Val::Tuple(v1, v2)) => {
+        | (Pat::None, Val::None) => true,
+        (Pat::At(_, p), v) => pat_quick_matches(p, v),
+        (Pat::Or(p1, p2), v) => pat_quick_matches(p1, v) || pat_quick_matches(p2, v),
+        (Pat::Bool(b1), Val::Bool(b2)) => b1 == b2,
+        (Pat::Int(n), Val::Z(m)) => *m == (*n).into(),
+        (Pat::Int(n), Val::Int(_, m)) => n == m,
+        (Pat::Int(n), Val::U256(u)) => KayoU256::from_i128(*n) == Some(*u),
+        (Pat::Str(s1), Val::Str(s2)) => s1 == s2,
+        (Pat::Some(p), Val::Some(v)) | (Pat::Ok(p), Val::Ok(v)) | (Pat::Err(p), Val::Err(v)) => {
+            pat_quick_matches(p, v)
+        }
+        (Pat::Tuple(p1, p2), Val::Tuple(v1, v2)) => {
             pat_quick_matches(p1, v1) && pat_quick_matches(p2, v2)
         }
         (
@@ -142,17 +142,17 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
                 && fps.iter().all(|fp| match fp {
                     FieldPat::Rest => true,
                     FieldPat::Named(f, p) => map.get(f).is_some_and(|v| pat_quick_matches(p, v)),
-                    FieldPat::Shorthand(f) => map.contains_key(f),
+                    FieldPat::Shorthand(f) => map.contains_key(&f.name_hint),
                 })
         }
-        (Pat::ListEmpty(_), Val::List(vs)) => vs.is_empty(),
-        (Pat::ListSingle(p, _), Val::List(vs)) => vs.len() == 1 && pat_quick_matches(p, &vs[0]),
+        (Pat::ListEmpty, Val::List(vs)) => vs.is_empty(),
+        (Pat::ListSingle(p), Val::List(vs)) => vs.len() == 1 && pat_quick_matches(p, &vs[0]),
         (Pat::ListCons { head, tail, .. }, Val::List(vs)) => {
             !vs.is_empty()
                 && pat_quick_matches(head, &vs[0])
                 && match tail.as_ref() {
-                    Pat::ListEmpty(_) => vs.len() == 1,
-                    Pat::ListSingle(p, _) => vs.len() == 2 && pat_quick_matches(p, &vs[1]),
+                    Pat::ListEmpty => vs.len() == 1,
+                    Pat::ListSingle(p) => vs.len() == 2 && pat_quick_matches(p, &vs[1]),
                     Pat::ListCons { head: h2, .. } => {
                         vs.len() >= 2 && pat_quick_matches(h2, &vs[1])
                     }
@@ -237,7 +237,7 @@ pub(super) fn invoke_input_rule(
     }
     let mut init_env = Env::new();
     for ((pname, pty), arg_v) in params.into_iter().zip(arg_vals) {
-        init_env.insert(pname.clone(), coerce_type(pty, arg_v));
+        init_env.insert(rule.inputs[pname], coerce_type(pty, arg_v));
     }
     let rule_world = with_mode(w, 1);
     match try_one_rule(m, rule, tapes, cur_st, init_env, &rule_world) {
@@ -281,14 +281,20 @@ pub(super) fn eval_next_state(
 }
 
 pub(super) fn eval_state_expr(
-    se: &StateExpr,
+    se: &Expr,
     machine: &CoreMachine,
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
     match se {
-        StateExpr::Unit(s) => EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), Vec::new())),
-        StateExpr::Tuple(s, es) => {
+        Expr::QualCall {
+            op: s, args: None, ..
+        } => EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), Vec::new())),
+        Expr::QualCall {
+            op: s,
+            args: Some(es),
+            ..
+        } => {
             let mut vs = Vec::with_capacity(es.len());
             for (e, ty) in es.iter().zip(machine.state_tuple(s)) {
                 match eval_expr(e, w, env) {
@@ -298,7 +304,9 @@ pub(super) fn eval_state_expr(
             }
             EvalFlow::Ok(Val::Ctor(machine.name.clone(), s.clone(), vs))
         }
-        StateExpr::Struct(s, fields) => {
+        Expr::CtorStruct {
+            variant: s, fields, ..
+        } => {
             let mut fm = BTreeMap::new();
             for (k, e) in fields {
                 match eval_expr(e, w, env) {
@@ -314,17 +322,20 @@ pub(super) fn eval_state_expr(
             }
             EvalFlow::Ok(Val::CtorStruct(machine.name.clone(), s.clone(), fm))
         }
-        StateExpr::If {
+        Expr::If {
             cond,
-            then_st,
-            else_st,
+            then_br: then_st,
+            else_br: else_st,
+            ..
         } => match eval_expr(cond, w, env) {
             EvalFlow::Ok(Val::Bool(true)) => eval_state_expr(then_st, machine, w, env),
             EvalFlow::Ok(Val::Bool(false)) => eval_state_expr(else_st, machine, w, env),
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
-        StateExpr::Match { scrutinee, arms } => {
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
             let sv = match eval_expr(scrutinee, w, env) {
                 EvalFlow::Ok(v) => v,
                 other => return other,
@@ -338,6 +349,7 @@ pub(super) fn eval_state_expr(
             }
             EvalFlow::Refused("non-exhaustive-match".to_owned())
         }
+        _ => unreachable!("invalid state expression"),
     }
 }
 
@@ -371,7 +383,10 @@ pub(super) fn try_one_rule(
         env = e2;
     }
 
-    let mut scope = tapes.clone();
+    let mut scope = Env::new();
+    for (n, v) in tapes {
+        scope.insert(rule.inputs[n], v.clone());
+    }
     scope.extend(env);
     scope.extend(state);
     scope.extend(init_env);
@@ -380,13 +395,13 @@ pub(super) fn try_one_rule(
     let mut emitted = Val::None;
     for wc in &rule.where_clauses {
         match wc {
-            WhereClause::Requires(cond, _) => match eval_expr(cond, world, &env) {
+            WhereClause::Requires(cond) => match eval_expr(cond, world, &env) {
                 EvalFlow::Ok(Val::Bool(true)) => {}
                 EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 _ => return StepFlow::Refused("requires-non-bool".to_owned()),
             },
-            WhereClause::Let(pat, expr, _) => match eval_expr(expr, world, &env) {
+            WhereClause::Let(pat, expr) => match eval_expr(expr, world, &env) {
                 EvalFlow::Ok(val) => {
                     let Some(e2) = match_pat(pat, &val, &Env::new()) else {
                         return StepFlow::Stuck;
@@ -397,7 +412,7 @@ pub(super) fn try_one_rule(
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("where-let-error".to_owned()),
             },
-            WhereClause::Emit(ev_expr, _) => match eval_expr(ev_expr, world, &env) {
+            WhereClause::Emit(ev_expr) => match eval_expr(ev_expr, world, &env) {
                 EvalFlow::Ok(val) => emitted = Val::Some(Box::new(val)),
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),

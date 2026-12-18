@@ -9,10 +9,10 @@
 //!   reference oracles (`wasmtime`, `rustc`, `expected`, `command` JSONL adapter).
 //! - In-memory `MUTATIONS.toml` patching and killer-first mutation campaign grading.
 
+pub(crate) mod artifacts;
 pub mod evm_driver;
 pub mod mir_driver;
 mod source;
-pub(crate) mod artifacts;
 pub use source::source_corpus_files;
 pub use source::{Domain, SourceProjection};
 mod wasm_component;
@@ -26,13 +26,11 @@ use crate::lang::compare::{
 };
 use crate::lang::core_eval::eval_program;
 use crate::lang::core_ir::CoreProgram;
-use crate::lang::hillclimb::{
-    MutationKillReport, generate_core_mutants, generate_surface_mutants,
-};
+use crate::lang::hillclimb::{MutationKillReport, generate_core_mutants, generate_surface_mutants};
+use crate::lang::load_program_with_overrides;
 use crate::lang::parser::parse_program;
 use crate::lang::project::{KayoManifest, load_project_with_overrides};
 use crate::lang::span::LangError;
-use crate::lang::load_program_with_overrides;
 use kayo_hooks::WasmHookRuntime;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -427,6 +425,9 @@ impl KayoFlowMutationReport {
 
 /// Loaded `.kayo` spec project + compiled Wasm Component hooks ready for vector execution.
 pub struct LoadedFlowSpec {
+    // All vectors share the checked specification. Preserve individual diagnostics
+    // by falling back to separate elaboration if any vector fails in the batch.
+    vector_tests: std::sync::OnceLock<BTreeMap<String, crate::lang::core_ir::TestDecl>>,
     /// Root directory containing `FLOW.toml`.
     pub flow_dir: PathBuf,
     /// Resolved `[spec] entry` path.
@@ -440,6 +441,35 @@ pub struct LoadedFlowSpec {
 }
 
 impl LoadedFlowSpec {
+    fn lower_vectors(&self) -> Result<BTreeMap<String, crate::lang::core_ir::TestDecl>, LangError> {
+        let mut program = self.base_program.clone();
+        program.tests.clear();
+        let mut ids = Vec::new();
+        for v in self
+            .vectors
+            .iter()
+            .flat_map(|(_, vs)| vs)
+            .filter(|v| !v.kayo_test_src.is_empty())
+        {
+            let Some(mut test) = parse_program(&v.kayo_test_src)?.tests.into_iter().next() else {
+                continue;
+            };
+            // Drivers may use the same local name in multiple source fragments.
+            ids.push((v.id.clone(), test.name.clone()));
+            test.name = format!("__vector_{}", ids.len());
+            program.tests.push(test);
+        }
+        let core = check_and_elaborate(&program)?;
+        Ok(ids
+            .into_iter()
+            .zip(core.tests)
+            .map(|((id, name), mut t)| {
+                t.name = name;
+                (id, t)
+            })
+            .collect())
+    }
+
     /// Source fragments shared by the audit cards and the review ledger.
     #[must_use]
     pub fn self_test_sources(&self) -> Vec<(String, PathBuf, String)> {
@@ -509,6 +539,7 @@ pub fn prepare_kayo_flow(
     Ok((
         manifest,
         LoadedFlowSpec {
+            vector_tests: std::sync::OnceLock::new(),
             flow_dir,
             entry_path,
             base_program,
@@ -574,7 +605,10 @@ pub fn run_kayo_flow(
     )
 }
 
-#[expect(clippy::too_many_lines, reason="collects per-projection batches and restores source order")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "collects per-projection batches and restores source order"
+)]
 pub(crate) fn run_cached(
     manifest_path: &Path,
     legs_override: Option<&[CompareLeg]>,
@@ -590,7 +624,7 @@ pub(crate) fn run_cached(
     // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
     // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
     let mut flat_meta = Vec::new();
-    let mut resolved_tests: Vec<Result<crate::lang::ast::TestDecl, String>> = Vec::new();
+    let mut resolved_tests: Vec<Result<crate::lang::core_ir::TestDecl, String>> = Vec::new();
     for (entry, vecs) in &loaded.vectors {
         for v in vecs {
             let selected = manifest
@@ -603,7 +637,8 @@ pub(crate) fn run_cached(
                 entry.waive.is_some(),
                 selected,
             ));
-            resolved_tests.push(resolve_vector_test(&base_core, v).map_err(|e| e.to_string()));
+            resolved_tests
+                .push(resolve_vector_test(&loaded, &base_core, v).map_err(|e| e.to_string()));
         }
     }
 
@@ -763,7 +798,9 @@ pub fn run_kayo_flow_mutations(
     let mut does_not_hold = 0_usize;
 
     for slot in slots {
-        let entry = slot.into_inner().ok_or_else(||source::error("missing mutation outcome".into()))?;
+        let entry = slot
+            .into_inner()
+            .ok_or_else(|| source::error("missing mutation outcome".into()))?;
 
         match entry.status.as_str() {
             "killed" | "static_refused" => killed += 1,
@@ -804,7 +841,10 @@ fn mutation_priority(
     }
 }
 
-#[expect(clippy::too_many_lines, reason="orders candidate projections and records the first distinguishing observation")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "orders candidate projections and records the first distinguishing observation"
+)]
 fn eval_single_mutation(
     m: &KayoFlowMutationInput,
     loaded: &LoadedFlowSpec,
@@ -880,6 +920,7 @@ fn eval_single_mutation(
             .get(mut_leg.as_str())
             .or(base_case.oracle.as_ref());
         let res = eval_single_vector(
+            loaded,
             &patched_core,
             &loaded.wasm_hooks,
             &[mut_leg],
@@ -950,6 +991,7 @@ pub(crate) fn resolve_legs(
 }
 
 fn eval_single_vector(
+    loaded: &LoadedFlowSpec,
     base_core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
     legs: &[CompareLeg],
@@ -958,7 +1000,7 @@ fn eval_single_vector(
     waived: bool,
 ) -> KayoFlowCaseReport {
     let started = Instant::now();
-    let core = match build_vector_core(base_core, vec) {
+    let core = match build_vector_core(loaded, base_core, vec) {
         Ok(c) => c,
         Err(err) => {
             return KayoFlowCaseReport {
@@ -989,9 +1031,10 @@ fn eval_single_vector(
 }
 
 fn resolve_vector_test(
+    loaded: &LoadedFlowSpec,
     base_core: &CoreProgram,
     vec: &PreparedVector,
-) -> Result<crate::lang::ast::TestDecl, LangError> {
+) -> Result<crate::lang::core_ir::TestDecl, LangError> {
     if vec.kayo_test_src.is_empty() {
         base_core
             .tests
@@ -1003,11 +1046,24 @@ fn resolve_vector_test(
                 detail: format!("test `{}` not found in spec", vec.test_name),
             })
     } else {
+        if let Some(test) = loaded
+            .vector_tests
+            .get_or_init(|| loaded.lower_vectors().unwrap_or_default())
+            .get(&vec.id)
+        {
+            return Ok(test.clone());
+        }
         let parsed = parse_program(&vec.kayo_test_src)?;
-        parsed.tests.into_iter().next().ok_or_else(|| LangError::Backend {
-            backend: "flow",
-            detail: format!("vector `{}` produced no test block", vec.id),
-        })
+        let mut program = loaded.base_program.clone();
+        program.tests = parsed.tests;
+        check_and_elaborate(&program)?
+            .tests
+            .into_iter()
+            .next()
+            .ok_or_else(|| LangError::Backend {
+                backend: "flow",
+                detail: format!("vector `{}` produced no test block", vec.id),
+            })
     }
 }
 
@@ -1084,23 +1140,13 @@ pub fn grade_vector_leg_outcomes(
     }
 }
 
-fn build_vector_core(base_core: &CoreProgram, vec: &PreparedVector) -> Result<CoreProgram, LangError> {
+fn build_vector_core(
+    loaded: &LoadedFlowSpec,
+    base_core: &CoreProgram,
+    vec: &PreparedVector,
+) -> Result<CoreProgram, LangError> {
     let mut core = base_core.clone();
-    if vec.kayo_test_src.is_empty() {
-        let chosen = base_core
-            .tests
-            .iter()
-            .find(|t| t.name == vec.test_name)
-            .cloned()
-            .ok_or_else(|| LangError::Backend {
-                backend: "flow",
-                detail: format!("test `{}` not found in spec", vec.test_name),
-            })?;
-        core.tests = vec![chosen];
-    } else {
-        let parsed = parse_program(&vec.kayo_test_src)?;
-        core.tests = parsed.tests;
-    }
+    core.tests = vec![resolve_vector_test(loaded, base_core, vec)?];
     Ok(core)
 }
 
@@ -1129,12 +1175,12 @@ fn project_source_outcome(out: &CanonicalOutcome) -> String {
         CanonicalOutcome::NotRun { reason } => format!("not-run:{reason}"),
         CanonicalOutcome::NotApplicable => "not-applicable".to_owned(),
         CanonicalOutcome::Finished { value } => {
-            if let Some(inner) = unwrap_ctor_str(value, "Ok")
-                .or_else(|| unwrap_result_str(value, "ok"))
+            if let Some(inner) =
+                unwrap_ctor_str(value, "Ok").or_else(|| unwrap_result_str(value, "ok"))
             {
                 format!("ok:{inner}")
-            } else if let Some(code) = unwrap_ctor_str(value, "Refused")
-                .or_else(|| unwrap_result_str(value, "err"))
+            } else if let Some(code) =
+                unwrap_ctor_str(value, "Refused").or_else(|| unwrap_result_str(value, "err"))
             {
                 format!("refused:{code}")
             } else if let Some(s) = unwrap_plain_str(value) {
@@ -1286,16 +1332,10 @@ fn prepare_vectors_for_entry(
                 projection: VectorProjection::SourceOutcome,
             }]
         }
-        "wasm" => wasm_driver::prepare_wast_vectors(
-            &entry.id,
-            vec_path,
-            oracle.kind == "wasmtime",
-        )?,
-        "mir" => mir_driver::prepare_mir_vectors(
-            &entry.id,
-            vec_path,
-            oracle.kind == "rustc",
-        )?,
+        "wasm" => {
+            wasm_driver::prepare_wast_vectors(&entry.id, vec_path, oracle.kind == "wasmtime")?
+        }
+        "mir" => mir_driver::prepare_mir_vectors(&entry.id, vec_path, oracle.kind == "rustc")?,
         "evm" => evm_driver::prepare_evm_json_vectors(&entry.id, vec_path)?,
         other => {
             return Err(LangError::Backend {
@@ -1378,10 +1418,12 @@ pub fn invoke_external_jsonl_oracle(
     })?;
     let mut reader = BufReader::new(stdout);
     let mut resp_line = String::new();
-    let _ = reader.read_line(&mut resp_line).map_err(|e| LangError::Backend {
-        backend: "oracle",
-        detail: e.to_string(),
-    })?;
+    let _ = reader
+        .read_line(&mut resp_line)
+        .map_err(|e| LangError::Backend {
+            backend: "oracle",
+            detail: e.to_string(),
+        })?;
     let status = child.wait().map_err(|e| LangError::Backend {
         backend: "oracle",
         detail: e.to_string(),
@@ -1514,7 +1556,7 @@ pub fn collect_flow_spec_coverage(
     let mut cov = FlowSpecCoverage::default();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
-            if let Ok(core) = build_vector_core(base_core, v) {
+            if let Ok(core) = build_vector_core(loaded, base_core, v) {
                 let (_, r_hits, f_hits, g_hits) =
                     crate::lang::core_eval::eval_program_with_grammar_coverage(
                         &core,
@@ -1613,6 +1655,7 @@ pub fn run_spec_ast_mutations_against_flow(
             };
             let base_val = bc.legs.get("core-eval").or(bc.oracle.as_ref());
             let res = eval_single_vector(
+                loaded,
                 &mutated_core,
                 &loaded.wasm_hooks,
                 &[CompareLeg::CoreEval],
@@ -1667,8 +1710,16 @@ mod tests {
     #[test]
     fn pinned_expect_is_graded_even_when_oracle_and_spec_agree() {
         let wrong = graded("finished:int(1)", Some("finished:int(2)"), "int(1)");
-        assert!(!wrong.holds, "oracle and spec agree on a value that differs from the `expect` pin");
-        assert!(wrong.detail.as_deref().is_some_and(|d| d.contains("pinned expect")));
+        assert!(
+            !wrong.holds,
+            "oracle and spec agree on a value that differs from the `expect` pin"
+        );
+        assert!(
+            wrong
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("pinned expect"))
+        );
 
         assert!(graded("finished:int(2)", Some("finished:int(2)"), "int(2)").holds);
         assert!(graded("finished:int(1)", None, "int(1)").holds);

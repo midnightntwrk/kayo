@@ -7,7 +7,7 @@ use super::{
     DataItem, collect_named_types, emit_lean_variant, lean_canon_binders, lean_ident, lean_type,
     lean_type_app, lean_type_params,
 };
-use crate::lang::ast::{TypeExpr, VariantKind};
+use crate::lang::core_ir::{TypeExpr, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 

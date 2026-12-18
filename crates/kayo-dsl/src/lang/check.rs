@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 //! Single-pass static validator and elaborator from surface [`Program`] to sealed [`CoreProgram`].
 
+use super::stage::{
+    StageGrammar as CoreGrammar, StageGrammarRule as CoreGrammarRule, StageMachine as CoreMachine,
+    StageNonTerm as CoreNonTerm,
+};
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
     AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, GrammarDeclBlock, GrammarItemDecl,
@@ -9,12 +13,10 @@ use crate::lang::ast::{
     TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
-    SubmachineContext, check_fn_linearity, desugar_expr,
-    elaborate_hierarchical_machine, rewrite_submachine_inits,
+    SubmachineContext, check_fn_linearity, elaborate_hierarchical_machine, rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
-    CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram,
-    CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth,
+    CoreModule, CoreProgram, CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth,
 };
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,7 +78,11 @@ fn collect_prepass(program: &Program) -> PrePass {
 ///
 /// Returns [`LangError::Refusal`] with the exact canonical Stage-0 refusal code on any static
 /// violation.
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "top-level single-pass elaborator dispatch")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "top-level single-pass elaborator dispatch"
+)]
 pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
     let pre = collect_prepass(program);
     let (typed, unresolved) = super::typecheck::check_recovering(program)?;
@@ -93,7 +99,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
 
     let mut structs: Vec<StructDecl> = Vec::new();
     let mut enums: Vec<EnumDecl> = Vec::new();
-    let mut consts: Vec<CoreConst> = Vec::new();
+
     let mut hooks = Vec::new();
     let mut fns: Vec<FnDecl> = Vec::new();
     let mut mappings: Vec<MappingDecl> = Vec::new();
@@ -104,7 +110,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     let mut synthesized_machines: BTreeSet<String> = BTreeSet::new();
     let mut synthesized_pools: BTreeSet<String> = BTreeSet::new();
     let mut synthesized_handlers: BTreeSet<String> = BTreeSet::new();
-    let mut fresh_counter: usize = 0;
+
     let mut laws: Vec<LawDecl> = Vec::new();
     let mut queries = Vec::new();
     let mut tape_groups: BTreeMap<String, Vec<CoreTape>> = BTreeMap::new();
@@ -112,6 +118,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     let mut decl_modules = program.decl_modules.clone();
 
     for item in &program.items {
+        let mut fresh_counter = 0;
         match item {
             TopItem::Import { .. } => {}
             TopItem::Struct(s) => structs.push(s.clone()),
@@ -133,19 +140,9 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 effect_map.insert(h.name.clone(), h.clone());
                 hooks.push(h.clone());
             }
-            TopItem::Const {
-                name,
-                ty,
-                value,
-                span,
-            } => {
+            TopItem::Const { value, span, .. } => {
                 check_world1_expr(value, &pre.world2_names, &pre.decl_hooks, None, *span)?;
                 check_fn_linearity(&[], value, struct_linearity, decls)?;
-                consts.push(CoreConst {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    value: desugar_expr(value, &mut fresh_counter),
-                });
             }
             TopItem::Fn(f) => {
                 check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
@@ -159,12 +156,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                     struct_linearity,
                     decls,
                 )?;
-                let mut f_clean = f.as_ref().clone();
-                f_clean.body = desugar_expr(&f_clean.body, &mut fresh_counter);
-                if let Some(req) = f_clean.requires {
-                    f_clean.requires = Some(desugar_expr(&req, &mut fresh_counter));
-                }
-                fns.push(f_clean);
+                fns.push(f.as_ref().clone());
             }
             TopItem::TapesGroup { name, decls, .. } => {
                 tape_groups.insert(name.clone(), expand_tape_decls(decls, &tape_groups)?);
@@ -232,33 +224,34 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                         decl_modules.insert((Ns::Value, f.name.clone()), owner.clone());
                     }
                 }
-                desugar_machine_rules(&mut sealed, &mut fresh_counter);
+
                 machine_map.insert(sealed.name.clone(), sealed.clone());
                 machines.push(sealed);
             }
             TopItem::Law(l) => {
                 validate_law(l, &machine_map)?;
                 check_law_resources(l)?;
-                laws.push(desugar_law(l, &mut fresh_counter));
+                laws.push(l.clone());
             }
             TopItem::Query(q) => {
                 check_fn_linearity(&q.params, &q.body, struct_linearity, decls)?;
                 let mut q_clean = q.clone();
                 let rewritten = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
-                q_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
+                q_clean.body = rewritten;
                 queries.push(q_clean);
             }
         }
     }
 
-    typed.check_coverage(&super::usefulness::enum_sigs(&enums, &machines))?;
+    let signatures = super::usefulness::stage_sigs(&enums, &machines);
+    typed.check_coverage(&signatures)?;
 
     let mut tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
         check_fn_linearity(&[], &t.body, struct_linearity, decls)?;
         let mut t_clean = t.clone();
         let rewritten = rewrite_submachine_inits(&t.body, &machine_map, typed.types());
-        t_clean.body = desugar_expr(&rewritten, &mut fresh_counter);
+        t_clean.body = rewritten;
         tests.push(t_clean);
     }
 
@@ -285,35 +278,51 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             .collect()
     };
 
-    let mut core = CoreProgram {
-        types: typed.types().codegen.clone(),
-        smt: super::smt_ir::Plan::default(),
-        semantic_digest: String::new(),
-        structs,
-        enums,
-        consts,
-        hooks,
-        fns,
-        mappings,
-        grammars,
-        machines,
-        laws,
-        queries,
+    let mut items: Vec<_> = program
+        .items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i,
+                TopItem::Const { .. }
+                    | TopItem::Grammar(_)
+                    | TopItem::TokensGroup { .. }
+                    | TopItem::TapesGroup { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    items.extend(structs.into_iter().map(TopItem::Struct));
+    items.extend(enums.into_iter().map(TopItem::Enum));
+    items.extend(hooks.into_iter().map(TopItem::Effect));
+    items.extend(fns.into_iter().map(|f| TopItem::Fn(Box::new(f))));
+    items.extend(machines.into_iter().map(CoreMachine::into_item));
+    items.extend(laws.into_iter().map(TopItem::Law));
+    items.extend(queries.into_iter().map(TopItem::Query));
+    let stage = Program {
+        items,
         tests,
-        tape_groups,
-        overlaps: super::core_ir::OverlapSummary::default(),
-        modules,
+        modules: Vec::new(),
         decl_modules,
         pub_decls: program.pub_decls.clone(),
-        fn_effects: BTreeMap::new(),
-        fn_recursion: BTreeMap::new(),
     };
+    let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
+    if let Some(e) = error {
+        return Err(e);
+    }
+    let mut core = super::lower::lower_to_core(
+        &checked,
+        &signatures,
+        &grammars,
+        &mappings,
+        tape_groups,
+        modules,
+    )?;
+    super::lower::verify_core(&core)?;
     super::analyze::world2_order(&core)?;
-    desugar_tuple_field_indices_in_core(&mut core)?;
     core.semantic_digest = core.compute_world1_digest();
-    crate::lang::analyze::analyze_core_program(&mut core);
-    // Lower while TypeTable still refers to the original resolved nodes.
-    (core.smt, core.overlaps) = super::smt_ir::Plan::lower(&typed, &core);
+    super::analyze::analyze_core_program(&mut core);
+    (core.smt, core.overlaps) = super::smt_ir::Plan::lower(&core);
     Ok(core)
 }
 
@@ -826,9 +835,10 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
         Pat::None(_) => Expr::None(sp),
         Pat::Ok(p, _) => Expr::Ok(Box::new(pat_to_expr(p, sp)), sp),
         Pat::Err(p, _) => Expr::Err(Box::new(pat_to_expr(p, sp)), sp),
-        Pat::Tuple(a, b, _) => Expr::Tuple(
+        Pat::Tuple(a, b, flat, _) => Expr::Tuple(
             Box::new(pat_to_expr(a, sp)),
             Box::new(pat_to_expr(b, sp)),
+            *flat,
             sp,
         ),
         Pat::Ctor {
@@ -1021,8 +1031,7 @@ fn seal_machine(
         }
     }
 
-    let tape_map: BTreeMap<String, &CoreTape> =
-        tapes.iter().map(|t| (t.name.clone(), t)).collect();
+    let tape_map: BTreeMap<String, &CoreTape> = tapes.iter().map(|t| (t.name.clone(), t)).collect();
     let state_names: BTreeSet<String> = states.iter().map(|s| s.name.clone()).collect();
     let terminal_states: BTreeSet<String> = states
         .iter()
@@ -1080,7 +1089,10 @@ fn apply_machine_rule(rules: &mut Vec<RuleDecl>, r: &RuleDecl) -> Result<(), Lan
 }
 
 #[expect(clippy::too_many_arguments, reason = "rule validation context")]
-#[expect(clippy::too_many_lines, reason = "validates sealed machine rule diffs, states, params, and where clauses")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates sealed machine rule diffs, states, params, and where clauses"
+)]
 fn validate_sealed_rule(
     machine_name: &str,
     rule: &RuleDecl,
@@ -1144,7 +1156,10 @@ fn validate_sealed_rule(
             return Err(LangError::refusal(
                 "shadowed-tape",
                 rule.span,
-                format!("rule `{}` parameter `{pname}` shadows tape `{pname}`", rule.name),
+                format!(
+                    "rule `{}` parameter `{pname}` shadows tape `{pname}`",
+                    rule.name
+                ),
             ));
         }
     }
@@ -1267,105 +1282,6 @@ fn validate_state_expr(
     }
 }
 
-fn desugar_state_expr(se: &StateExpr, counter: &mut usize) -> StateExpr {
-    match se {
-        StateExpr::Unit(s) => StateExpr::Unit(s.clone()),
-        StateExpr::Tuple(s, args) => StateExpr::Tuple(
-            s.clone(),
-            args.iter().map(|a| desugar_expr(a, counter)).collect(),
-        ),
-        StateExpr::Struct(s, fields) => StateExpr::Struct(
-            s.clone(),
-            fields
-                .iter()
-                .map(|(k, v)| (k.clone(), desugar_expr(v, counter)))
-                .collect(),
-        ),
-        StateExpr::If {
-            cond,
-            then_st,
-            else_st,
-        } => StateExpr::If {
-            cond: Box::new(desugar_expr(cond, counter)),
-            then_st: Box::new(desugar_state_expr(then_st, counter)),
-            else_st: Box::new(desugar_state_expr(else_st, counter)),
-        },
-        StateExpr::Match { scrutinee, arms } => StateExpr::Match {
-            scrutinee: Box::new(desugar_expr(scrutinee, counter)),
-            arms: arms
-                .iter()
-                .map(|(p, st)| (p.clone(), desugar_state_expr(st, counter)))
-                .collect(),
-        },
-    }
-}
-
-fn desugar_machine_rules(m: &mut CoreMachine, counter: &mut usize) {
-    for r in &mut m.rules {
-        if let Some(st) = &mut r.state_trans {
-            st.to = desugar_state_expr(&st.to, counter);
-        }
-        for d in &mut r.diffs {
-            if let Some(a) = &d.after {
-                d.after = Some(desugar_expr(a, counter));
-            }
-        }
-        for wc in &mut r.where_clauses {
-            match wc {
-                WhereClause::Requires(e, _) | WhereClause::Emit(e, _) | WhereClause::Let(_, e, _) => {
-                    *e = desugar_expr(e, counter);
-                }
-            }
-        }
-        if let Some(re) = &r.ret_expr {
-            r.ret_expr = Some(desugar_expr(re, counter));
-        }
-    }
-}
-
-fn desugar_law(l: &LawDecl, counter: &mut usize) -> LawDecl {
-    let body = match &l.body {
-        LawBody::Expr(e) => LawBody::Expr(desugar_expr(e, counter)),
-        LawBody::ForallVal { params, body } => LawBody::ForallVal {
-            params: params.clone(),
-            body: desugar_expr(body, counter),
-        },
-        LawBody::Steps {
-            s1,
-            s2,
-            machine,
-            kind,
-            body,
-        } => LawBody::Steps {
-            s1: s1.clone(),
-            s2: s2.clone(),
-            machine: machine.clone(),
-            kind: kind.clone(),
-            body: desugar_expr(body, counter),
-        },
-        LawBody::Runs {
-            first,
-            mid,
-            last,
-            machine,
-            kind,
-            body,
-        } => LawBody::Runs {
-            first: first.clone(),
-            mid: mid.clone(),
-            last: last.clone(),
-            machine: machine.clone(),
-            kind: kind.clone(),
-            body: desugar_expr(body, counter),
-        },
-    };
-    LawDecl {
-        name: l.name.clone(),
-        body,
-        span: l.span,
-    }
-}
-
 fn check_rule_expr(
     e: &Expr,
     allowed_hooks: &BTreeSet<String>,
@@ -1424,7 +1340,10 @@ fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "enforces World-1 isolation across all Expr variants")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "enforces World-1 isolation across all Expr variants"
+)]
 fn check_world1_expr(
     expr: &Expr,
     world2_names: &BTreeSet<String>,
@@ -1476,10 +1395,24 @@ fn check_world1_expr(
             }
             Ok(())
         }
-        Expr::Tuple(a, b, sp)
-        | Expr::Binary { lhs: a, rhs: b, span: sp, .. }
-        | Expr::ListCons { head: a, tail: b, span: sp }
-        | Expr::Let { value: a, body: b, span: sp, .. } => {
+        Expr::Tuple(a, b, _, sp)
+        | Expr::Binary {
+            lhs: a,
+            rhs: b,
+            span: sp,
+            ..
+        }
+        | Expr::ListCons {
+            head: a,
+            tail: b,
+            span: sp,
+        }
+        | Expr::Let {
+            value: a,
+            body: b,
+            span: sp,
+            ..
+        } => {
             check(a, *sp)?;
             check(b, *sp)
         }
@@ -1488,17 +1421,42 @@ fn check_world1_expr(
         | Expr::Some(pred, span)
         | Expr::Ok(pred, span)
         | Expr::Err(pred, span)
-        | Expr::Field { base: pred, span, .. }
+        | Expr::Field {
+            base: pred, span, ..
+        }
         | Expr::Try(pred, span)
-        | Expr::Unary { expr: pred, span, .. }
-        | Expr::IsPat { expr: pred, span, .. } => check(pred, *span),
-        Expr::MethodCall { base, args, span, .. } => {
+        | Expr::Unary {
+            expr: pred, span, ..
+        }
+        | Expr::IsPat {
+            expr: pred, span, ..
+        } => check(pred, *span),
+        Expr::MethodCall {
+            base, args, span, ..
+        } => {
             check(base, *span)?;
             args.iter().try_for_each(|a| check(a, *span))
         }
-        Expr::ListFold { list: a, init: b, body: c, span, .. }
-        | Expr::If { cond: a, then_br: b, else_br: c, span }
-        | Expr::TemporalMatch { trace: a, then_br: b, else_br: c, span, .. } => {
+        Expr::ListFold {
+            list: a,
+            init: b,
+            body: c,
+            span,
+            ..
+        }
+        | Expr::If {
+            cond: a,
+            then_br: b,
+            else_br: c,
+            span,
+        }
+        | Expr::TemporalMatch {
+            trace: a,
+            then_br: b,
+            else_br: c,
+            span,
+            ..
+        } => {
             check(a, *span)?;
             check(b, *span)?;
             check(c, *span)
@@ -1506,7 +1464,9 @@ fn check_world1_expr(
         Expr::CtorStruct { fields, span, .. } => {
             fields.iter().try_for_each(|(_, v)| check(v, *span))
         }
-        Expr::StructLit { base, fields, span, .. } => {
+        Expr::StructLit {
+            base, fields, span, ..
+        } => {
             if let Some(b) = base {
                 check(b, *span)?;
             }
@@ -1520,7 +1480,11 @@ fn check_world1_expr(
             }
             Ok(())
         }
-        Expr::Match { scrutinee, arms, span } => {
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => {
             check(scrutinee, *span)?;
             arms.iter().try_for_each(|(_, b)| check(b, *span))
         }
@@ -1540,9 +1504,7 @@ fn check_world1_expr(
         | Expr::Bool(_, _)
         | Expr::Str(_, _)
         | Expr::Var(_, _)
-        | Expr::None(_) => {
-            Ok(())
-        }
+        | Expr::None(_) => Ok(()),
     }
 }
 
@@ -1568,18 +1530,27 @@ fn check_no_result_try_in_rule(
             }
             check_no_result_try_in_rule(inner, fn_ret_types)
         }
-        Expr::Tuple(a, b, _)
+        Expr::Tuple(a, b, _, _)
         | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Let { value: a, body: b, .. } => {
+        | Expr::Let {
+            value: a, body: b, ..
+        } => {
             check_no_result_try_in_rule(a, fn_ret_types)?;
             check_no_result_try_in_rule(b, fn_ret_types)
         }
-        Expr::If { cond, then_br, else_br, .. } => {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
             check_no_result_try_in_rule(cond, fn_ret_types)?;
             check_no_result_try_in_rule(then_br, fn_ret_types)?;
             check_no_result_try_in_rule(else_br, fn_ret_types)
         }
-        Expr::Match { scrutinee, arms, .. } => {
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
             check_no_result_try_in_rule(scrutinee, fn_ret_types)?;
             for (_, b) in arms {
                 check_no_result_try_in_rule(b, fn_ret_types)?;
@@ -1635,375 +1606,6 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
     match se {
         StateExpr::Unit(s) | StateExpr::Tuple(s, _) | StateExpr::Struct(s, _) => s,
         StateExpr::If { then_st, .. } => state_expr_name(then_st),
-        StateExpr::Match { arms, .. } => arms
-            .first()
-            .map_or("", |(_, st)| state_expr_name(st)),
-    }
-}
-
-pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
-    // 1. Different typestate `From` states => disjoint
-    if let (Some(sa), Some(sb)) = (&a.state_trans, &b.state_trans)
-        && state_pat_name(&sa.from) != state_pat_name(&sb.from)
-    {
-        return true;
-    }
-    // 2. Shared tape with disjoint head patterns (bool, int, str, ctor, empty vs cons list)
-    for da in &a.diffs {
-        if let Some(db) = b.diffs.iter().find(|d| d.tape == da.tape)
-            && pats_disjoint(&da.pat, &db.pat)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
-    match (a, b) {
-        (Pat::Int(x, _), Pat::Int(y, _)) => x != y,
-        (Pat::BigInt(x, _), Pat::BigInt(y, _)) | (Pat::Str(x, _), Pat::Str(y, _)) => x != y,
-        (Pat::Int(x, _), Pat::BigInt(y, _)) | (Pat::BigInt(y, _), Pat::Int(x, _)) => {
-            x.to_string() != *y
-        }
-        (Pat::Bool(x, _), Pat::Bool(y, _)) => x != y,
-        (Pat::Some(_, _), Pat::None(_))
-        | (Pat::None(_), Pat::Some(_, _))
-        | (Pat::Ok(_, _), Pat::Err(_, _))
-        | (Pat::Err(_, _), Pat::Ok(_, _))
-        | (Pat::ListEmpty(_), Pat::ListSingle(_, _) | Pat::ListCons { .. })
-        | (Pat::ListSingle(_, _) | Pat::ListCons { .. }, Pat::ListEmpty(_)) => true,
-        (
-            Pat::Ctor {
-                enum_name: e1,
-                variant: v1,
-                ..
-            },
-            Pat::Ctor {
-                enum_name: e2,
-                variant: v2,
-                ..
-            },
-        )
-        | (
-            Pat::CtorStruct {
-                enum_name: e1,
-                variant: v1,
-                ..
-            },
-            Pat::CtorStruct {
-                enum_name: e2,
-                variant: v2,
-                ..
-            },
-        ) => e1 == e2 && v1 != v2,
-        (
-            Pat::ListCons {
-                head: h1,
-                tail: t1,
-                ..
-            },
-            Pat::ListCons {
-                head: h2,
-                tail: t2,
-                ..
-            },
-        ) => pats_disjoint(h1, h2) || pats_disjoint(t1, t2),
-        _ => false,
-    }
-}
-
-/// Desugar `.0`/`.1`/`.2`/... tuple projections on right-nested N-ary tuples `(A, B, C)`
-/// into exact binary `.1`/`.0` projection chains so every backend (`CoreEval`, `NativeLayer`,
-/// `SymbolicLayer`, `LeanLayer`, Z3) handles arbitrary-arity tuple indexing identically.
-fn desugar_tuple_field_indices_in_core(core: &mut CoreProgram) -> Result<(), LangError> {
-    let tctx = crate::lang::backend::native::types::TypeCtx::from_core(core);
-    let empty = BTreeMap::new();
-    for c in &mut core.consts {
-        desugar_tuple_idx_expr(&mut c.value, &tctx, &empty)?;
-    }
-    for f in &mut core.fns {
-        let mut locals = BTreeMap::new();
-        for p in &f.params {
-            locals.insert(p.name.clone(), p.ty.clone());
-        }
-        if let Some(req) = &mut f.requires {
-            desugar_tuple_idx_expr(req, &tctx, &locals)?;
-        }
-        if let Some(dec) = &mut f.decreases {
-            desugar_tuple_idx_expr(dec, &tctx, &locals)?;
-        }
-        desugar_tuple_idx_expr(&mut f.body, &tctx, &locals)?;
-    }
-    for m in &mut core.machines {
-        let tape_tys: BTreeMap<String, TypeExpr> = m
-            .tapes
-            .iter()
-            .map(|t| (t.name.clone(), t.ty.clone()))
-            .collect();
-        for r in &mut m.rules {
-            let mut locals = tape_tys.clone();
-            if let Some((pname, pty)) = &r.input {
-                locals.insert(pname.clone(), pty.clone());
-            }
-            for (pname, pty) in &r.extra_inputs {
-                locals.insert(pname.clone(), pty.clone());
-            }
-            for d in &r.diffs {
-                if let Some(tty) = tape_tys.get(&d.tape) {
-                    tctx.bind_pat_types(&d.pat, tty, &mut locals);
-                }
-            }
-            for wc in &mut r.where_clauses {
-                match wc {
-                    WhereClause::Requires(e, _) | WhereClause::Emit(e, _) => {
-                        desugar_tuple_idx_expr(e, &tctx, &locals)?;
-                    }
-                    WhereClause::Let(p, e, _) => {
-                        desugar_tuple_idx_expr(e, &tctx, &locals)?;
-                        if let Some(ty) = tctx.infer_expr(e, &locals) {
-                            tctx.bind_pat_types(p, &ty, &mut locals);
-                        }
-                    }
-                }
-            }
-            for d in &mut r.diffs {
-                if let Some(after) = &mut d.after {
-                    desugar_tuple_idx_expr(after, &tctx, &locals)?;
-                }
-            }
-            if let Some(ret) = &mut r.ret_expr {
-                desugar_tuple_idx_expr(ret, &tctx, &locals)?;
-            }
-            if let Some(st) = &mut r.state_trans {
-                desugar_tuple_idx_state_expr(&mut st.to, &tctx, &locals)?;
-            }
-        }
-    }
-    for l in &mut core.laws {
-        let mut locals = BTreeMap::new();
-        match &mut l.body {
-            LawBody::ForallVal { params, body } => {
-                for p in params {
-                    locals.insert(p.name.clone(), p.ty.clone());
-                }
-                desugar_tuple_idx_expr(body, &tctx, &locals)?;
-            }
-            LawBody::Expr(body) | LawBody::Steps { body, .. } | LawBody::Runs { body, .. } => {
-                desugar_tuple_idx_expr(body, &tctx, &locals)?;
-            }
-        }
-    }
-    for q in &mut core.queries {
-        let mut locals = BTreeMap::new();
-        for p in &q.params {
-            locals.insert(p.name.clone(), p.ty.clone());
-        }
-        desugar_tuple_idx_expr(&mut q.body, &tctx, &locals)?;
-    }
-    for t in &mut core.tests {
-        desugar_tuple_idx_expr(&mut t.body, &tctx, &empty)?;
-    }
-    Ok(())
-}
-
-fn desugar_tuple_idx_state_expr(
-    st: &mut StateExpr,
-    tctx: &crate::lang::backend::native::types::TypeCtx,
-    locals: &BTreeMap<String, TypeExpr>,
-) -> Result<(), LangError> {
-    match st {
-        StateExpr::Unit(_) => Ok(()),
-        StateExpr::Tuple(_, es) => {
-            for e in es {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        StateExpr::Struct(_, fs) => {
-            for (_, e) in fs {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        StateExpr::If {
-            cond,
-            then_st,
-            else_st,
-        } => {
-            desugar_tuple_idx_expr(cond, tctx, locals)?;
-            desugar_tuple_idx_state_expr(then_st, tctx, locals)?;
-            desugar_tuple_idx_state_expr(else_st, tctx, locals)
-        }
-        StateExpr::Match { scrutinee, arms } => {
-            desugar_tuple_idx_expr(scrutinee, tctx, locals)?;
-            let sty = tctx.infer_expr(scrutinee, locals);
-            for (pat, arm_st) in arms {
-                let mut l2 = locals.clone();
-                if let Some(ref t) = sty {
-                    tctx.bind_pat_types(pat, t, &mut l2);
-                }
-                desugar_tuple_idx_state_expr(arm_st, tctx, &l2)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-#[expect(clippy::too_many_lines, reason = "desugars N-ary tuple field indices across all Expr variants")]
-fn desugar_tuple_idx_expr(
-    expr: &mut Expr,
-    tctx: &crate::lang::backend::native::types::TypeCtx,
-    locals: &BTreeMap<String, TypeExpr>,
-) -> Result<(), LangError> {
-    match expr {
-        Expr::Field { base, field, span } => {
-            desugar_tuple_idx_expr(base, tctx, locals)?;
-            if let Ok(idx) = field.parse::<usize>()
-                && let Some(base_ty) = tctx.infer_expr(base, locals)
-                && matches!(base_ty, TypeExpr::Tuple(..))
-            {
-                let Some((_, path)) = base_ty.tuple_elem_path(idx) else {
-                    return Err(LangError::refusal(
-                        "tuple-index-out-of-bounds",
-                        *span,
-                        format!("tuple index `.{idx}` is out of bounds for tuple type"),
-                    ));
-                };
-                if path.len() > 1 {
-                    let sp = *span;
-                    let mut cur = std::mem::replace(base.as_mut(), Expr::Unit(sp));
-                    for step in path {
-                        cur = Expr::Field {
-                            base: Box::new(cur),
-                            field: step.to_owned(),
-                            span: sp,
-                        };
-                    }
-                    *expr = cur;
-                }
-            }
-            Ok(())
-        }
-        Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } | Expr::ListCons { head: a, tail: b, .. } => {
-            desugar_tuple_idx_expr(a, tctx, locals)?;
-            desugar_tuple_idx_expr(b, tctx, locals)
-        }
-        Expr::Unary { expr: x, .. }
-        | Expr::Some(x, _)
-        | Expr::Ok(x, _)
-        | Expr::Err(x, _)
-        | Expr::Try(x, _)
-        | Expr::IsPat { expr: x, .. }
-        | Expr::Discard(x, _) => desugar_tuple_idx_expr(x, tctx, locals),
-        Expr::Let {
-            pat,
-            ty,
-            value,
-            body,
-            ..
-        } => {
-            desugar_tuple_idx_expr(value, tctx, locals)?;
-            let mut inner = locals.clone();
-            if let Some(val_ty) = ty.as_deref().cloned().or_else(|| tctx.infer_expr(value, locals)) {
-                tctx.bind_pat_types(pat, &val_ty, &mut inner);
-            }
-            desugar_tuple_idx_expr(body, tctx, &inner)
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            desugar_tuple_idx_expr(cond, tctx, locals)?;
-            desugar_tuple_idx_expr(then_br, tctx, locals)?;
-            desugar_tuple_idx_expr(else_br, tctx, locals)
-        }
-        Expr::Assert { cond, rest, .. } => {
-            desugar_tuple_idx_expr(cond, tctx, locals)?;
-            if let Some(r) = rest {
-                desugar_tuple_idx_expr(r, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            desugar_tuple_idx_expr(scrutinee, tctx, locals)?;
-            let scr_ty = tctx.infer_expr(scrutinee, locals);
-            for (pat, body) in arms {
-                let mut inner = locals.clone();
-                if let Some(st) = &scr_ty {
-                    tctx.bind_pat_types(pat, st, &mut inner);
-                }
-                desugar_tuple_idx_expr(body, tctx, &inner)?;
-            }
-            Ok(())
-        }
-        Expr::List(es, _) | Expr::Call { args: es, .. } | Expr::QualCall { args: Some(es), .. } => {
-            for e in es {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::MethodCall { base, args, .. } => {
-            desugar_tuple_idx_expr(base, tctx, locals)?;
-            for e in args {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                desugar_tuple_idx_expr(b, tctx, locals)?;
-            }
-            for (_, e) in fields {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::CtorStruct { fields, .. } | Expr::MachineInit { fields, .. } => {
-            for (_, e) in fields {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::ListFold {
-            list,
-            init,
-            acc_var,
-            elem_var,
-            body,
-            ..
-        } => {
-            desugar_tuple_idx_expr(list, tctx, locals)?;
-            desugar_tuple_idx_expr(init, tctx, locals)?;
-            let mut inner = locals.clone();
-            if let Some(ity) = tctx.infer_expr(init, locals) {
-                inner.insert(acc_var.clone(), ity);
-            }
-            if let Some(TypeExpr::List(ety)) = tctx.infer_expr(list, locals) {
-                inner.insert(elem_var.clone(), *ety);
-            }
-            desugar_tuple_idx_expr(body, tctx, &inner)
-        }
-        Expr::MachineRun {
-            fields,
-            handle_arms,
-            ..
-        } => {
-            for (_, e) in fields {
-                desugar_tuple_idx_expr(e, tctx, locals)?;
-            }
-            for arm in handle_arms {
-                desugar_tuple_idx_expr(&mut arm.arg, tctx, locals)?;
-            }
-            Ok(())
-        }
-        Expr::Forall { pred, .. } | Expr::Exists { pred, .. } => {
-            desugar_tuple_idx_expr(pred, tctx, locals)
-        }
-        _ => Ok(()),
+        StateExpr::Match { arms, .. } => arms.first().map_or("", |(_, st)| state_expr_name(st)),
     }
 }

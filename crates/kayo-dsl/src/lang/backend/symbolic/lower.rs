@@ -15,11 +15,11 @@
 
 use super::kdsl::{KSort, Unit};
 use super::prelude::{and_all, rf};
-use crate::lang::ast::{
+use crate::lang::core_ir::CoreProgram;
+use crate::lang::core_ir::{
     BinOp, BitField, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat, QueryClause,
     QueryDecl, TypeExpr, UnOp, VariantKind,
 };
-use crate::lang::core_ir::CoreProgram;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -207,6 +207,7 @@ pub struct Lowerer<'a> {
     pub u: Unit,
     /// Emission profile.
     pub profile: KoreProfile,
+    declaration: usize,
     seq: usize,
     err: Option<String>,
     hook_pairs: BTreeSet<(String, String)>,
@@ -225,18 +226,18 @@ pub struct Lowerer<'a> {
 
 fn walk_pat_names(p: &Pat, out: &mut BTreeSet<String>) {
     match p {
-        Pat::Var(x, _) => {
-            out.insert(x.clone());
+        Pat::Bind(x) | Pat::EqVar(x) => {
+            out.insert(x.name_hint.clone());
         }
-        Pat::At(x, q, _) => {
-            out.insert(x.clone());
+        Pat::At(x, q) => {
+            out.insert(x.name_hint.clone());
             walk_pat_names(q, out);
         }
-        Pat::Or(a, b, _) | Pat::Tuple(a, b, _) => {
+        Pat::Or(a, b) | Pat::Tuple(a, b) => {
             walk_pat_names(a, out);
             walk_pat_names(b, out);
         }
-        Pat::Some(q, _) | Pat::Ok(q, _) | Pat::Err(q, _) | Pat::ListSingle(q, _) => {
+        Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::ListSingle(q) => {
             walk_pat_names(q, out);
         }
         Pat::Ctor { args, .. } => {
@@ -249,16 +250,16 @@ fn walk_pat_names(p: &Pat, out: &mut BTreeSet<String>) {
                 match f {
                     FieldPat::Named(_, q) => walk_pat_names(q, out),
                     FieldPat::Shorthand(n) => {
-                        out.insert(n.clone());
+                        out.insert(n.name_hint.clone());
                     }
                     FieldPat::Rest => {}
                 }
             }
         }
-        Pat::Bits(bfs, _) => {
+        Pat::Bits(bfs) => {
             for bf in bfs {
                 if let BitField::Var { name, .. } = bf {
-                    out.insert(name.clone());
+                    out.insert(name.name_hint.clone());
                 }
             }
         }
@@ -266,13 +267,13 @@ fn walk_pat_names(p: &Pat, out: &mut BTreeSet<String>) {
             walk_pat_names(head, out);
             walk_pat_names(tail, out);
         }
-        Pat::Wild(_)
+        Pat::Wild
         | Pat::Int(..)
         | Pat::BigInt(..)
         | Pat::Bool(..)
         | Pat::Str(..)
-        | Pat::None(_)
-        | Pat::ListEmpty(_) => {}
+        | Pat::None
+        | Pat::ListEmpty => {}
     }
 }
 
@@ -301,30 +302,26 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
-        | Expr::Lambda { .. }
-        | Expr::HandleEffect { .. } => {}
+        | Expr::Const(..) => {}
         Expr::Var(x, _) => {
-            out.insert(x.clone());
+            out.insert(x.name_hint.clone());
         }
         Expr::Tuple(a, b, _) => {
             walk_mentions(a, out);
             walk_mentions(b, out);
         }
-        Expr::Forall {
-            var, list_id, pred, ..
-        }
-        | Expr::Exists {
+        Expr::Quantifier {
             var, list_id, pred, ..
         } => {
-            out.insert(var.clone());
-            out.insert(list_id.clone());
+            out.insert(var.name_hint.clone());
+            out.insert(list_id.name_hint.clone());
             walk_mentions(pred, out);
         }
         Expr::Some(a, _)
         | Expr::Ok(a, _)
         | Expr::Err(a, _)
-        | Expr::Try(a, _)
-        | Expr::Discard(a, _) => walk_mentions(a, out),
+        | Expr::Coerce { value: a, .. }
+        | Expr::Try(a, _, _) => walk_mentions(a, out),
         Expr::MachineInit {
             fields, hook_binds, ..
         } => {
@@ -357,8 +354,8 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
         } => {
             walk_mentions(list, out);
             walk_mentions(init, out);
-            out.insert(acc_var.clone());
-            out.insert(elem_var.clone());
+            out.insert(acc_var.name_hint.clone());
+            out.insert(elem_var.name_hint.clone());
             walk_mentions(body, out);
         }
         Expr::QualCall { args, .. } => {
@@ -443,20 +440,20 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
             ..
         } => {
             walk_mentions(trace, out);
-            out.insert(s1.clone());
-            out.insert(mid.clone());
-            out.insert(s2.clone());
+            out.insert(s1.name_hint.clone());
+            out.insert(mid.name_hint.clone());
+            out.insert(s2.name_hint.clone());
             for c in clauses {
                 match c {
-                    QueryClause::Requires(x, _) => walk_mentions(x, out),
+                    QueryClause::Requires(x) => walk_mentions(x, out),
                     QueryClause::RequiresForall {
                         var, list_id, pred, ..
                     } => {
-                        out.insert(var.clone());
-                        out.insert(list_id.clone());
+                        out.insert(var.name_hint.clone());
+                        out.insert(list_id.name_hint.clone());
                         walk_mentions(pred, out);
                     }
-                    QueryClause::Let(p, x, _) => {
+                    QueryClause::Let(p, x) => {
                         walk_pat_names(p, out);
                         walk_mentions(x, out);
                     }
@@ -492,153 +489,7 @@ fn collect_hook_pairs_expr(e: &Expr, out: &mut BTreeSet<(String, String)>) {
     for_each_child(e, &mut |c| collect_hook_pairs_expr(c, out));
 }
 
-/// Visit the direct sub-expressions of `e`.
-pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    match e {
-        Expr::Unit(_)
-        | Expr::Int(..)
-        | Expr::BigInt(..)
-        | Expr::Bool(..)
-        | Expr::Str(..)
-        | Expr::None(_)
-        | Expr::Var(..)
-        | Expr::Lambda { .. }
-        | Expr::HandleEffect { .. } => {}
-        Expr::Tuple(a, b, _) => {
-            f(a);
-            f(b);
-        }
-        Expr::Forall { pred, .. } | Expr::Exists { pred, .. } => f(pred),
-        Expr::Some(a, _)
-        | Expr::Ok(a, _)
-        | Expr::Err(a, _)
-        | Expr::Try(a, _)
-        | Expr::Discard(a, _) => f(a),
-        Expr::MachineInit {
-            fields, hook_binds, ..
-        } => {
-            for (_, x) in fields {
-                f(x);
-            }
-            for hb in hook_binds {
-                for a in &hb.args {
-                    f(a);
-                }
-                f(&hb.result);
-            }
-        }
-        Expr::MachineRun {
-            fields,
-            handle_arms,
-            hook_binds,
-            ..
-        } => {
-            for (_, x) in fields {
-                f(x);
-            }
-            for a in handle_arms {
-                f(&a.arg);
-            }
-            for hb in hook_binds {
-                for a in &hb.args {
-                    f(a);
-                }
-                f(&hb.result);
-            }
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            f(list);
-            f(init);
-            f(body);
-        }
-        Expr::QualCall { args, .. } => {
-            for a in args.iter().flatten() {
-                f(a);
-            }
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, x) in fields {
-                f(x);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                f(b);
-            }
-            for (_, x) in fields {
-                f(x);
-            }
-        }
-        Expr::List(es, _) | Expr::Call { args: es, .. } => {
-            for a in es {
-                f(a);
-            }
-        }
-        Expr::ListCons { head, tail, .. } => {
-            f(head);
-            f(tail);
-        }
-        Expr::MethodCall { base, args, .. } => {
-            f(base);
-            for a in args {
-                f(a);
-            }
-        }
-        Expr::Field { base, .. } => f(base),
-        Expr::Assert { cond, rest, .. } => {
-            f(cond);
-            if let Some(r) = rest {
-                f(r);
-            }
-        }
-        Expr::Let { value, body, .. } => {
-            f(value);
-            f(body);
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            f(cond);
-            f(then_br);
-            f(else_br);
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            f(scrutinee);
-            for (_, b) in arms {
-                f(b);
-            }
-        }
-        Expr::TemporalMatch {
-            trace,
-            clauses,
-            then_br,
-            else_br,
-            ..
-        } => {
-            f(trace);
-            for c in clauses {
-                match c {
-                    QueryClause::Requires(x, _) | QueryClause::Let(_, x, _) => f(x),
-                    QueryClause::RequiresForall { pred, .. } => f(pred),
-                }
-            }
-            f(then_br);
-            f(else_br);
-        }
-        Expr::Unary { expr, .. } | Expr::IsPat { expr, .. } => f(expr),
-        Expr::Binary { lhs, rhs, .. } => {
-            f(lhs);
-            f(rhs);
-        }
-    }
-}
+use crate::lang::core_ir::for_each_child;
 
 fn binop_fn(op: BinOp) -> &'static str {
     match op {
@@ -746,6 +597,7 @@ impl<'a> Lowerer<'a> {
             core,
             u: Unit::importing(prelude),
             profile,
+            declaration: 0,
             seq: 0,
             err: None,
             hook_pairs,
@@ -770,10 +622,19 @@ impl<'a> Lowerer<'a> {
         self.err.as_ref()
     }
 
-    /// Fresh site number.
-    pub fn fresh(&mut self) -> usize {
+    pub(super) fn begin_declaration(&mut self) {
+        self.declaration += 1;
+        self.seq = 0;
+    }
+    /// Unique symbol suffix with a declaration-local site number.
+    pub fn fresh(&mut self) -> String {
         self.seq += 1;
-        self.seq
+        let id = self.seq;
+        if self.declaration == 1 {
+            id.to_string()
+        } else {
+            format!("{}x{id}", self.declaration)
+        }
     }
 
     /// Declare a `SortVal`-valued defined function.
@@ -954,11 +815,15 @@ impl<'a> Lowerer<'a> {
     pub fn ex(&mut self, e: &Expr, cx: &Cx) -> String {
         match e {
             Expr::Unit(_) => "VUnit()".to_owned(),
-            Expr::Int(n, _) => self.number(e, n),
-            Expr::BigInt(n, _) => self.number(e, n),
+            Expr::Int(n, _) => Self::number(e, n),
+            Expr::BigInt(n, _) => Self::number(e, n),
             Expr::Bool(b, _) => format!("VBool({b})"),
             Expr::Str(s, _) => format!("VStr({})", lit_str(s)),
             Expr::Var(x, _) => self.var(x, cx),
+            Expr::Const(x, _) => self.const_term(x, cx).unwrap_or_else(|| "Unbound()".into()),
+            Expr::Coerce { value, ns, op, .. } => {
+                self.qual_call(ns, op, Some(std::slice::from_ref(value.as_ref())), true, cx)
+            }
             Expr::Tuple(a, b, _) => {
                 let (a, b) = (self.ex(a, cx), self.ex(b, cx));
                 format!("WTuple({a}, {b})")
@@ -967,9 +832,6 @@ impl<'a> Lowerer<'a> {
             Expr::None(_) => "VNone()".to_owned(),
             Expr::Ok(a, _) => format!("WOk({})", self.ex(a, cx)),
             Expr::Err(a, _) => format!("WErr({})", self.ex(a, cx)),
-            Expr::Discard(a, _) => self.ex(a, cx),
-            Expr::Lambda { .. } => rf("undesugared-lambda"),
-            Expr::HandleEffect { .. } => rf("undesugared-handle-effect"),
             Expr::List(es, _) => {
                 if es.is_empty() {
                     "VList(LNil())".to_owned()
@@ -982,7 +844,7 @@ impl<'a> Lowerer<'a> {
                 let (h, t) = (self.ex(head, cx), self.ex(tail, cx));
                 format!("WCons({h}, {t})")
             }
-            Expr::Try(a, _) => {
+            Expr::Try(a, _, _) => {
                 let f = if cx.mode == 1 { "Try1" } else { "Try0" };
                 format!("{f}({})", self.ex(a, cx))
             }
@@ -1001,7 +863,21 @@ impl<'a> Lowerer<'a> {
                 ..
             } => self.if_expr(cond, then_br, else_br, cx),
             Expr::Assert { cond, rest, .. } => self.assert_expr(cond, rest.as_deref(), cx),
-            Expr::QualCall { ns, op, args, .. } => self.qual_call(ns, op, args.as_deref(), cx),
+            Expr::QualCall {
+                ns,
+                op,
+                builtin,
+                args,
+                ..
+            } => self.qual_call(
+                ns,
+                op,
+                args.as_deref(),
+                builtin
+                    .and_then(crate::lang::core_ir::BuiltinOp::width)
+                    .is_some(),
+                cx,
+            ),
             Expr::Call { callee, args, .. } => self.call(callee, args, cx),
             Expr::Field { base, field, .. } => {
                 if field == "last"
@@ -1039,11 +915,19 @@ impl<'a> Lowerer<'a> {
                 body,
                 ..
             } => self.fold(list, init, acc_var, elem_var, body, cx),
-            Expr::Forall {
-                var, list_id, pred, ..
+            Expr::Quantifier {
+                universal: true,
+                var,
+                list_id,
+                pred,
+                ..
             } => self.quantifier(true, var, list_id, pred, cx),
-            Expr::Exists {
-                var, list_id, pred, ..
+            Expr::Quantifier {
+                universal: false,
+                var,
+                list_id,
+                pred,
+                ..
             } => self.quantifier(false, var, list_id, pred, cx),
             Expr::TemporalMatch {
                 trace,
@@ -1108,9 +992,9 @@ impl<'a> Lowerer<'a> {
 
     // Tag literals before they enter generic containers. Waiting for a
     // subsequent arithmetic operand loses the width after a projection.
-    fn number(&self, e: &Expr, n: impl std::fmt::Display) -> String {
+    fn number(e: &Expr, n: impl std::fmt::Display) -> String {
         use crate::lang::core_ir::IntWidth;
-        let width = IntWidth::from_type(self.core.types.get(e).unwrap_or(&TypeExpr::Int));
+        let width = IntWidth::from_type(&e.ty().repr().unwrap_or(TypeExpr::Int));
         if width == IntWidth::U256 {
             format!("VU256({n})")
         } else {
@@ -1211,11 +1095,18 @@ impl<'a> Lowerer<'a> {
             && !self.hook_pairs.contains(&(ns.to_owned(), op.to_owned()))
     }
 
-    fn qual_call(&mut self, ns: &str, op: &str, args: Option<&[Expr]>, cx: &Cx) -> String {
+    fn qual_call(
+        &mut self,
+        ns: &str,
+        op: &str,
+        args: Option<&[Expr]>,
+        numeric: bool,
+        cx: &Cx,
+    ) -> String {
         let Some(args) = args else {
             return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
         };
-        let numeric = crate::lang::core_ir::IntWidth::from_namespace(ns).is_some();
+
         let items: Vec<String> = args
             .iter()
             .map(|a| {
@@ -1388,27 +1279,6 @@ impl<'a> Lowerer<'a> {
         v
     }
 
-    pub(crate) fn bind_name(
-        &mut self,
-        x: &str,
-        mut st: Alt,
-        outer: &BTreeSet<String>,
-    ) -> (Alt, String) {
-        if outer.contains(x) {
-            let v = self.fresh_var(&mut st, "p", KSort::Val);
-            st.eqs.push((v.clone(), uv(x)));
-            return (st, v);
-        }
-        if let Some(prev) = st.bound(x).cloned() {
-            let v = self.fresh_var(&mut st, "p", KSort::Val);
-            st.eqs.push((v.clone(), prev));
-            return (st, v);
-        }
-        let v = self.fresh_var(&mut st, "p", KSort::Val);
-        st.binds.push((x.to_owned(), v.clone()));
-        (st, v)
-    }
-
     pub(crate) fn bind_term(x: &str, term: &str, mut st: Alt, outer: &BTreeSet<String>) -> Alt {
         if outer.contains(x) {
             st.eqs.push((term.to_owned(), uv(x)));
@@ -1427,12 +1297,12 @@ impl<'a> Lowerer<'a> {
     /// Compile pattern `p` against one scrutinee position, threading `st`.
     pub fn pat(&mut self, p: &Pat, st: Alt, outer: &BTreeSet<String>) -> Vec<(Alt, String)> {
         let mut out = match p {
-            Pat::Wild(_) => {
+            Pat::Wild => {
                 let mut st = st;
                 let v = self.fresh_var(&mut st, "p", KSort::Val);
                 vec![(st, v)]
             }
-            Pat::Int(n, _) => {
+            Pat::Int(n) => {
                 let mut a = st.clone();
                 let w = self.fresh_var(&mut a, "w", KSort::Int);
                 let mut v = vec![(a, format!("VInt({w}, {n})"))];
@@ -1441,7 +1311,7 @@ impl<'a> Lowerer<'a> {
                 }
                 v
             }
-            Pat::BigInt(u, _) => {
+            Pat::BigInt(u) => {
                 let s = u;
                 let mut v = vec![(st.clone(), format!("VU256({s})"))];
                 {
@@ -1451,27 +1321,34 @@ impl<'a> Lowerer<'a> {
                 }
                 v
             }
-            Pat::Bool(b, _) => vec![(st, format!("VBool({b})"))],
-            Pat::Str(s, _) => vec![(st, format!("VStr({})", lit_str(s)))],
-            Pat::None(_) => vec![(st, "VNone()".to_owned())],
-            Pat::Var(x, _) => {
-                let (st, v) = self.bind_name(x, st, outer);
+            Pat::Bool(b) => vec![(st, format!("VBool({b})"))],
+            Pat::Str(s) => vec![(st, format!("VStr({})", lit_str(s)))],
+            Pat::None => vec![(st, "VNone()".to_owned())],
+            Pat::Bind(x) | Pat::EqVar(x) => {
+                let mut st = st;
+                let v = self.fresh_var(&mut st, "p", KSort::Val);
+                if matches!(p, Pat::EqVar(_)) {
+                    let prev = st.bound(x).cloned().unwrap_or_else(|| uv(x));
+                    st.eqs.push((v.clone(), prev));
+                } else {
+                    st.binds.push((x.name_hint.clone(), v.clone()));
+                }
                 vec![(st, v)]
             }
-            Pat::At(x, q, _) => self
+            Pat::At(x, q) => self
                 .pat(q, st, outer)
                 .into_iter()
                 .map(|(s, t)| (Self::bind_term(x, &t, s, outer), t))
                 .collect(),
-            Pat::Or(a, b, _) => {
+            Pat::Or(a, b) => {
                 let mut v = self.pat(a, st.clone(), outer);
                 v.extend(self.pat(b, st, outer));
                 v
             }
-            Pat::Some(q, _) => self.wrap1(q, st, outer, "VSome"),
-            Pat::Ok(q, _) => self.wrap1(q, st, outer, "VOk"),
-            Pat::Err(q, _) => self.wrap1(q, st, outer, "VErr"),
-            Pat::Tuple(a, b, _) => {
+            Pat::Some(q) => self.wrap1(q, st, outer, "VSome"),
+            Pat::Ok(q) => self.wrap1(q, st, outer, "VOk"),
+            Pat::Err(q) => self.wrap1(q, st, outer, "VErr"),
+            Pat::Tuple(a, b) => {
                 let mut out = Vec::new();
                 for (s1, t1) in self.pat(a, st, outer) {
                     for (s2, t2) in self.pat(b, s1, outer) {
@@ -1549,7 +1426,8 @@ impl<'a> Lowerer<'a> {
                         let wanted: Vec<&String> = fields
                             .iter()
                             .filter_map(|f| match f {
-                                FieldPat::Named(k, _) | FieldPat::Shorthand(k) => Some(k),
+                                FieldPat::Named(k, _) => Some(k),
+                                FieldPat::Shorthand(k) => Some(&k.name_hint),
                                 FieldPat::Rest => None,
                             })
                             .collect();
@@ -1585,7 +1463,7 @@ impl<'a> Lowerer<'a> {
                 }
                 out
             }
-            Pat::Bits(bfs, _) => {
+            Pat::Bits(bfs) => {
                 let mut st = st;
                 let w = self.fresh_var(&mut st, "w", KSort::Int);
                 let n = self.fresh_var(&mut st, "n", KSort::Int);
@@ -1616,7 +1494,7 @@ impl<'a> Lowerer<'a> {
                 }
                 vec![(st, format!("VInt({w}, {n})"))]
             }
-            Pat::ListEmpty(_) | Pat::ListSingle(..) | Pat::ListCons { .. } => self
+            Pat::ListEmpty | Pat::ListSingle(..) | Pat::ListCons { .. } => self
                 .list_tail(p, st, outer)
                 .into_iter()
                 .map(|(s, t)| (s, format!("VList({t})")))
@@ -1636,29 +1514,29 @@ impl<'a> Lowerer<'a> {
     /// Compile `p` as a pattern on the *chain* inside a `VList`.
     fn list_tail(&mut self, p: &Pat, st: Alt, outer: &BTreeSet<String>) -> Vec<(Alt, String)> {
         match p {
-            Pat::Wild(_) => {
+            Pat::Wild => {
                 let mut st = st;
                 let r = self.fresh_var(&mut st, "r", KSort::Val);
                 vec![(st, r)]
             }
-            Pat::Var(x, _) => {
+            Pat::Bind(x) | Pat::EqVar(x) => {
                 let mut st = st;
                 let r = self.fresh_var(&mut st, "r", KSort::Val);
                 let st = Self::bind_term(x, &format!("VList({r})"), st, outer);
                 vec![(st, r)]
             }
-            Pat::At(x, q, _) => self
+            Pat::At(x, q) => self
                 .list_tail(q, st, outer)
                 .into_iter()
                 .map(|(s, t)| (Self::bind_term(x, &format!("VList({t})"), s, outer), t))
                 .collect(),
-            Pat::Or(a, b, _) => {
+            Pat::Or(a, b) => {
                 let mut v = self.list_tail(a, st.clone(), outer);
                 v.extend(self.list_tail(b, st, outer));
                 v
             }
-            Pat::ListEmpty(_) => vec![(st, "LNil()".to_owned())],
-            Pat::ListSingle(q, _) => self
+            Pat::ListEmpty => vec![(st, "LNil()".to_owned())],
+            Pat::ListSingle(q) => self
                 .pat(q, st, outer)
                 .into_iter()
                 .map(|(s, t)| (s, format!("LCons({t}, LNil())")))
@@ -1688,10 +1566,7 @@ impl<'a> Lowerer<'a> {
             let (k, sub) = match fp {
                 FieldPat::Rest => continue,
                 FieldPat::Named(k, q) => (k.clone(), q.clone()),
-                FieldPat::Shorthand(k) => (
-                    k.clone(),
-                    Pat::Var(k.clone(), crate::lang::span::Span::new(0, 0, 0, 0)),
-                ),
+                FieldPat::Shorthand(k) => (k.name_hint.clone(), Pat::Bind(k.clone())),
             };
             if !keys.contains(&k) {
                 return Vec::new();
@@ -2123,15 +1998,15 @@ impl<'a> Lowerer<'a> {
         let mut m = BTreeSet::new();
         for c in clauses {
             match c {
-                QueryClause::Requires(x, _) => walk_mentions(x, &mut m),
+                QueryClause::Requires(x) => walk_mentions(x, &mut m),
                 QueryClause::RequiresForall {
                     var, list_id, pred, ..
                 } => {
-                    m.insert(var.clone());
-                    m.insert(list_id.clone());
+                    m.insert(var.name_hint.clone());
+                    m.insert(list_id.name_hint.clone());
                     walk_mentions(pred, &mut m);
                 }
-                QueryClause::Let(p, x, _) => {
+                QueryClause::Let(p, x) => {
                     walk_pat_names(p, &mut m);
                     walk_mentions(x, &mut m);
                 }
@@ -2168,7 +2043,7 @@ impl<'a> Lowerer<'a> {
             ..lcx.clone()
         };
         let cont = format!("{tj}(a, LCons(b, macc), r, ri, {tail})");
-        let found = self.clauses(clauses, 0, then_br, &pcx, &cont, &allc, cx, n);
+        let found = self.clauses(clauses, 0, then_br, &pcx, &cont, &allc, cx, &n);
         let mut map = BTreeMap::new();
         map.insert(uv(s1), "a".to_owned());
         map.insert(uv(mid), "VList(LRev(macc, LNil()))".to_owned());
@@ -2209,7 +2084,7 @@ impl<'a> Lowerer<'a> {
         cont: &str,
         allc: &[String],
         cx: &Cx,
-        site: usize,
+        site: &str,
     ) -> String {
         if i == cs.len() {
             return self.ex(then_br, pcx);
@@ -2226,7 +2101,7 @@ impl<'a> Lowerer<'a> {
         sig.extend(vec![KSort::Val; extra.len() + scope_vars.len()]);
         sig.extend(Self::internals(cx).into_iter().map(|(_, s)| s));
         match &cs[i] {
-            QueryClause::Requires(e, _) => {
+            QueryClause::Requires(e) => {
                 let v = self.ex(e, pcx);
                 let rest = self.clauses(cs, i + 1, then_br, pcx, cont, allc, cx, site);
                 self.sym(&k, &sig);
@@ -2242,11 +2117,12 @@ impl<'a> Lowerer<'a> {
                 } else {
                     "VNone()".to_owned()
                 };
-                let q = Expr::Forall {
+                let q = Expr::Quantifier {
+                    universal: true,
                     var: var.clone(),
                     list_id: list_id.clone(),
                     pred: Box::new(pred.clone()),
-                    span: crate::lang::span::Span::new(0, 0, 0, 0),
+                    result_ty: crate::lang::core_ir::CoreTy::Bool,
                 };
                 let v = if pcx.has(list_id) {
                     self.ex(&q, pcx)
@@ -2259,7 +2135,7 @@ impl<'a> Lowerer<'a> {
                 self.eq(&format!("{k}(v, {tail}) => {cont} @owise"));
                 format!("{k}({v}, {tail})")
             }
-            QueryClause::Let(p, e, _) => {
+            QueryClause::Let(p, e) => {
                 let v = self.ex(e, pcx);
                 let outer: BTreeSet<String> = pcx.scope.iter().cloned().collect();
                 let alts = self.pats(&[p], &outer);
@@ -2377,6 +2253,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lower a function declaration.
     pub fn lower_fn(&mut self, f: &FnDecl) {
+        self.begin_declaration();
         let fname = Self::fn_sym(&f.name);
         let params: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
         let pvars: Vec<String> = params.iter().map(|p| uv(p)).collect();
@@ -2539,6 +2416,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lower a query declaration.
     pub fn lower_query(&mut self, q: &QueryDecl) {
+        self.begin_declaration();
         let name = Self::sym_name("Q", &q.name);
         let np = q.params.len();
         let pvars: Vec<String> = q.params.iter().map(|p| uv(&p.name)).collect();
@@ -2568,6 +2446,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lower a law declaration (callable from mode 2 with an argument list).
     pub fn lower_law(&mut self, l: &LawDecl) {
+        self.begin_declaration();
         let name = Self::sym_name("Law", &l.name);
         self.sym(&name, &[KSort::Val, KSort::Int, KSort::Val]);
         self.eq(&format!("{name}(h, d, Abr(x)) => Abr(x) @10"));
@@ -2664,6 +2543,7 @@ impl<'a> Lowerer<'a> {
     pub fn lower_consts(&mut self) {
         let consts = self.core.consts.clone();
         for (i, c) in consts.iter().enumerate() {
+            self.begin_declaration();
             let name = Self::sym_name("Const", &c.name);
             self.sym(&name, &[]);
             let mut cx = Cx::new(0);
@@ -2711,6 +2591,7 @@ impl<'a> Lowerer<'a> {
         let mut entries: Vec<(String, String, String)> = Vec::new();
         let cx = Cx::new(2);
         for t in &tests {
+            self.begin_declaration();
             let mut map = BTreeMap::new();
             map.insert("h".to_owned(), "HNil()".to_owned());
             map.insert("d".to_owned(), "0".to_owned());

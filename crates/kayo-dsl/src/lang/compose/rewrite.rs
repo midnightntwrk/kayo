@@ -2,7 +2,7 @@
 //! World-2 (`test`, `query`, `law`) sub-machine & `Pool<M>` expression rewriting.
 
 use crate::lang::ast::{Expr, TypeExpr, VariantKind};
-use crate::lang::core_ir::CoreMachine;
+use crate::lang::stage::StageMachine as CoreMachine;
 use crate::lang::span::Span;
 use crate::lang::typed_ir::TypeTable;
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ struct Rewrite<'a> {
 /// `Pool::entries(...)` inside World-2 `test`, `query`, and `law` expressions.
 /// The expression must belong to the source program checked to produce `types`.
 #[must_use]
-pub fn rewrite_submachine_inits(
+pub(crate) fn rewrite_submachine_inits(
     expr: &Expr,
     machines: &BTreeMap<String, CoreMachine>,
     types: &TypeTable,
@@ -234,9 +234,9 @@ fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<
             else_br: Box::new(rewrite_expr(else_br, expected_ty, machines)),
             span: *span,
         },
-        Expr::Tuple(a, b, span) => Expr::Tuple(
+        Expr::Tuple(a, b, flat, span) => Expr::Tuple(
             Box::new(rewrite_expr(a, None, machines)),
-            Box::new(rewrite_expr(b, None, machines)),
+            Box::new(rewrite_expr(b, None, machines)), *flat,
             *span,
         ),
         Expr::Binary { op, lhs, rhs, span } => Expr::Binary {

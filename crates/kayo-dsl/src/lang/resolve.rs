@@ -981,7 +981,7 @@ impl NameResolver<'_> {
                 }
                 Ok(())
             }
-            Expr::Tuple(a, b, _)
+            Expr::Tuple(a, b, _, _)
             | Expr::Binary { lhs: a, rhs: b, .. }
             | Expr::ListCons {
                 head: a, tail: b, ..

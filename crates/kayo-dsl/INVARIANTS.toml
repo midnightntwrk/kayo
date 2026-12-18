@@ -35,15 +35,13 @@ Every top-level declaration kind — including `machine`, `effect`, `query`, `ta
 [[invariant]]
 id = "INV-TYPE-01"
 area = "typechecker"
-title = "Single bidirectional TypeChecker producing TypedCoreIr"
+title = "One checked core for execution, code generation and proof planning"
 normative = """
-The bidirectional source checker in `src/lang/typecheck.rs` records expression, pattern, binding and callback types in the `TypedProgram` type table before desugaring.
-Accepted calls must resolve to declared callables, supported primitives or valid methods on the receiver.
-Entries may contain type parameters, unconstrained components of empty containers or discarded joins. Contextual numeric types alone do not establish runtime operand widths.
-Usefulness, resource linearity and SMT lowering must consume the verified expression, callback and pattern types before the borrowed program expires.
-Native and Lean must share the verified types of unchanged concrete source expressions. The sealed program indexes them by expression content including spans and discards ambiguous entries.
-The shared Native and Lean emission context uses `lowered_type` when the concrete source index has no entry, including for literals, locals, ambiguous copies, synthetic or rewritten expressions and unresolved polymorphic components.
-Symbolic lowering uses tagged values and sealed signatures. SMT must decline arithmetic when it cannot establish the runtime representation.
+The bidirectional checker records expression, binding, callback and pattern types for the resolved surface program. Usefulness and resource checks run before its borrowed table expires.
+After Stage 0 seals machines and synthesizes functions, resolution and type checking run again over the elaborated program, including mapping and handler helpers.
+Lowering consumes the second type table by node identity. It records a CoreTy on every CoreExpr and resolves pattern equality, builtin operations, tuple projections and higher-order combinators before verification.
+CoreEval, Native, Symbolic, Lean, Tooling and SMT lowering consume CoreProgram. They must not recover expression types from source coordinates or hashes of syntax.
+Type parameters and unconstrained components of empty containers can remain abstract. SMT must decline arithmetic when it cannot establish the runtime representation.
 Ill-typed programs (such as `match 1 { true => 1, false => 0 }`, conflicting `if`/`match`/list branch types, wrong tuple/constructor arity, or nonexistent struct fields) must be rejected statically during type-checking.
 """
 
@@ -107,9 +105,11 @@ Every Z3 `Unknown` law must emit a compilable Lean 4.37.0 theorem obligation stu
 [[invariant]]
 id = "INV-AST-01"
 area = "compiler-hygiene"
-title = "No wildcard catch-all arms on core IR enums"
+title = "Exhaustive lowering to a span-free executable IR"
 normative = """
-Compiler static passes (`NameResolver`, `TypeChecker`, `usefulness`, `linearity`, `SmtIr` lowering, `SymbolicLayer`, `LeanLayer`) must match exhaustively over `TypedDecl`, `TypedExpr`, and `TypedPat` without catch-all `_ =>` fallbacks that silently accept unhandled variants.
+Surface expressions and patterns stay in parsing, resolution, checking and Stage 0 elaboration. CoreProgram contains no diagnostic spans or surface expression or pattern nodes.
+Lowering and direct-child traversal must cover every variant explicitly. Restricted consumers must decline unsupported nodes rather than silently treating them as successful.
+A binder identity is local to its enclosing declaration. Formatting and comment edits must preserve serialized core bytes and the World 1 semantic digest. Fresh names generated for one declaration must be independent of earlier function bodies.
 """
 
 [[invariant]]

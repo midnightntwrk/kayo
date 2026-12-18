@@ -19,16 +19,16 @@ mod prelude;
 mod project;
 pub use project::TOOLCHAIN;
 
-use crate::lang::ast::DeclNamespace as Ns;
-use crate::lang::ast::{
-    EnumDecl, FnDecl, LawBody, LawDecl, MappingDecl, Pat, QueryDecl, StructDecl, TypeExpr,
-    VariantDecl, VariantKind,
-};
 use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad, lean_int_lit};
 use crate::lang::backend::lean::grammar::emit_lean_grammar;
 use crate::lang::backend::lean::machine::emit_lean_machine;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
+use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{CoreConst, CoreMachine, CoreProgram};
+use crate::lang::core_ir::{
+    EnumDecl, FnDecl, LawBody, LawDecl, MappingDecl, Pat, QueryDecl, StructDecl, TypeExpr,
+    VariantDecl, VariantKind,
+};
 use crate::lang::span::LangError;
 use functions::{TypeCtx, emit_lean_fns_topo};
 use project::Project;
@@ -153,7 +153,7 @@ fn emit_lean_spec(core: &CoreProgram) -> Result<String, LangError> {
 /// Returns [`LangError::Backend`] if the zero-`sorry`/zero-`axiom`/zero-`unsafe` contract fails.
 pub fn emit_batch_lean_spec(
     core: &CoreProgram,
-    tests: &[&crate::lang::ast::TestDecl],
+    tests: &[&crate::lang::core_ir::TestDecl],
 ) -> Result<String, LangError> {
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
@@ -456,7 +456,7 @@ fn emit_lean_hooks(out: &mut String, core: &CoreProgram) {
     }
 }
 
-fn lean_hook_key_type(params: &[crate::lang::ast::Param]) -> String {
+fn lean_hook_key_type(params: &[crate::lang::core_ir::Param]) -> String {
     match params {
         [] => "Unit".to_owned(),
         [p] => lean_type(&p.ty),
@@ -531,7 +531,7 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
     let all_unit_exact = m.arms.iter().all(|a| {
         matches!(
             (&a.lhs, &a.rhs),
-            (Pat::Int(_, _), Pat::Ctor { args, .. }) if args.is_empty()
+            (Pat::Int(_), Pat::Ctor { args, .. }) if args.is_empty()
         )
     });
     if !all_unit_exact {
@@ -543,7 +543,7 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
     out.push_str("  match raw with\n");
     for arm in &m.arms {
         if let (
-            Pat::Int(n, _),
+            Pat::Int(n),
             Pat::Ctor {
                 enum_name, variant, ..
             },
@@ -562,7 +562,7 @@ fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
     out.push_str("  match val with\n");
     for arm in &m.arms {
         if let (
-            Pat::Int(n, _),
+            Pat::Int(n),
             Pat::Ctor {
                 enum_name, variant, ..
             },
@@ -740,191 +740,18 @@ fn visit_machine_topo<'a>(
     }
 }
 
-fn collect_expr_vars(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) {
-    use crate::lang::ast::Expr;
-    match expr {
-        Expr::Var(x, _) => {
-            out.insert(x.clone());
-        }
-        Expr::Unary { expr: e, .. }
-        | Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Try(e, _)
-        | Expr::Field { base: e, .. } => {
-            collect_expr_vars(e, out);
-        }
-        Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Tuple(a, b, _)
-        | Expr::ListCons {
-            head: a, tail: b, ..
-        } => {
-            collect_expr_vars(a, out);
-            collect_expr_vars(b, out);
-        }
-        Expr::List(es, _) | Expr::Call { args: es, .. } => {
-            for e in es {
-                collect_expr_vars(e, out);
-            }
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            collect_expr_vars(cond, out);
-            collect_expr_vars(then_br, out);
-            collect_expr_vars(else_br, out);
-        }
-        _ => {}
+fn collect_expr_vars(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<String>) {
+    if let Some(name) = expr.reference() {
+        out.insert(name.to_owned());
     }
+    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_vars(child, out));
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive expression dependency traversal"
-)]
-fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) {
-    use crate::lang::ast::{Expr, QueryClause};
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            out.insert(callee.clone());
-            for a in args {
-                collect_expr_callees(a, out);
-            }
-        }
-        Expr::QualCall {
-            args: Some(args), ..
-        }
-        | Expr::List(args, _) => {
-            for a in args {
-                collect_expr_callees(a, out);
-            }
-        }
-        Expr::Unary { expr: e, .. }
-        | Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Discard(e, _)
-        | Expr::Lambda { body: e, .. }
-        | Expr::Try(e, _)
-        | Expr::Field { base: e, .. }
-        | Expr::IsPat { expr: e, .. } => collect_expr_callees(e, out),
-        Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Tuple(a, b, _)
-        | Expr::ListCons {
-            head: a, tail: b, ..
-        }
-        | Expr::Let {
-            value: a, body: b, ..
-        } => {
-            collect_expr_callees(a, out);
-            collect_expr_callees(b, out);
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            collect_expr_callees(cond, out);
-            collect_expr_callees(then_br, out);
-            collect_expr_callees(else_br, out);
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_expr_callees(scrutinee, out);
-            for (_, a) in arms {
-                collect_expr_callees(a, out);
-            }
-        }
-        Expr::Assert { cond, rest, .. } => {
-            collect_expr_callees(cond, out);
-            if let Some(r) = rest {
-                collect_expr_callees(r, out);
-            }
-        }
-        Expr::StructLit { base, fields, .. } => {
-            if let Some(b) = base {
-                collect_expr_callees(b, out);
-            }
-            for (_, e) in fields {
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::CtorStruct { fields, .. } => {
-            for (_, e) in fields {
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::ListFold {
-            list, init, body, ..
-        } => {
-            collect_expr_callees(list, out);
-            collect_expr_callees(init, out);
-            collect_expr_callees(body, out);
-        }
-        Expr::Forall { pred, .. } | Expr::Exists { pred, .. } => collect_expr_callees(pred, out),
-        Expr::MachineInit {
-            fields, hook_binds, ..
-        }
-        | Expr::MachineRun {
-            fields, hook_binds, ..
-        } => {
-            for (_, value) in fields {
-                collect_expr_callees(value, out);
-            }
-            for bind in hook_binds {
-                for e in bind.args.iter().chain(std::iter::once(&bind.result)) {
-                    collect_expr_callees(e, out);
-                }
-            }
-            if let Expr::MachineRun { handle_arms, .. } = expr {
-                for arm in handle_arms {
-                    collect_expr_callees(&arm.arg, out);
-                }
-            }
-        }
-        Expr::MethodCall { base, args, .. } => {
-            collect_expr_callees(base, out);
-            for a in args {
-                collect_expr_callees(a, out);
-            }
-        }
-        Expr::HandleEffect { expr, handlers, .. } => {
-            collect_expr_callees(expr, out);
-            for (_, h) in handlers {
-                collect_expr_callees(h, out);
-            }
-        }
-        Expr::TemporalMatch {
-            trace,
-            clauses,
-            then_br,
-            else_br,
-            ..
-        } => {
-            for e in [trace, then_br, else_br] {
-                collect_expr_callees(e, out);
-            }
-            for clause in clauses {
-                let (QueryClause::Let(_, e, _)
-                | QueryClause::Requires(e, _)
-                | QueryClause::RequiresForall { pred: e, .. }) = clause;
-                collect_expr_callees(e, out);
-            }
-        }
-        Expr::Unit(_)
-        | Expr::Int(..)
-        | Expr::BigInt(..)
-        | Expr::Bool(..)
-        | Expr::Str(..)
-        | Expr::Var(..)
-        | Expr::None(_)
-        | Expr::QualCall { args: None, .. } => {}
+fn collect_expr_callees(expr: &crate::lang::core_ir::Expr, out: &mut BTreeSet<String>) {
+    if let crate::lang::core_ir::Expr::Call { callee, .. } = expr {
+        out.insert(callee.clone());
     }
+    crate::lang::core_ir::for_each_child(expr, &mut |child| collect_expr_callees(child, out));
 }
 
 pub(super) fn emit_lean_variant(out: &mut String, v: &VariantDecl, owner: &str, tps: &[String]) {

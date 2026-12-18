@@ -5,24 +5,24 @@
 
 mod linearity;
 mod rewrite;
-mod soac;
+
 mod synth;
-pub(crate) use synth::state_pat_to_pat;
+pub(crate) use synth::specialization_name;
+
 mod typestate;
 
 pub(crate) use linearity::{
-    check_body_linearity, check_fn_linearity, check_machine_linearity, collect_pat_binders,
-    data_linearities,
+    check_body_linearity, check_fn_linearity, check_machine_linearity, data_linearities,
 };
 pub use linearity::{compute_struct_linearities, type_linearity};
-pub use rewrite::rewrite_submachine_inits;
-pub use soac::desugar_expr;
+pub(crate) use rewrite::rewrite_submachine_inits;
+
 pub(crate) use typestate::elaborate_hierarchical_machine;
 
 use crate::lang::ast::{
     EnumDecl, Expr, FnDecl, HookDecl, Pat, RuleDecl, StructDecl, TypeExpr, WhereClause,
 };
-use crate::lang::core_ir::CoreMachine;
+use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Classification of a tape or local variable inside a hierarchical `machine`.
@@ -99,7 +99,7 @@ pub fn rule_is_guarded(r: &RuleDecl) -> bool {
 pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
     match p {
         Pat::Wild(_) | Pat::Var(_, _) => true,
-        Pat::Tuple(a, b, _) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
+        Pat::Tuple(a, b, _, _) => pat_is_irrefutable(a) && pat_is_irrefutable(b),
         Pat::At(_, inner, _) => pat_is_irrefutable(inner),
         Pat::Struct { fields, .. } => fields.iter().all(|f| match f {
             crate::lang::ast::FieldPat::Named(_, sub) => pat_is_irrefutable(sub),
@@ -112,11 +112,11 @@ pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
 fn expr_contains_try(e: &Expr) -> bool {
     match e {
         Expr::Try(_, _) => true,
-        Expr::Tuple(a, b, _)
+        Expr::Tuple(a, b, _, _)
         | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => {
-            expr_contains_try(a) || expr_contains_try(b)
-        }
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        } => expr_contains_try(a) || expr_contains_try(b),
         Expr::Unary { expr: x, .. }
         | Expr::Some(x, _)
         | Expr::Ok(x, _)
@@ -134,9 +134,11 @@ fn expr_contains_try(e: &Expr) -> bool {
         Expr::Match {
             scrutinee, arms, ..
         } => expr_contains_try(scrutinee) || arms.iter().any(|(_, b)| expr_contains_try(b)),
-        Expr::Call { args, .. } | Expr::List(args, _) | Expr::QualCall { args: Some(args), .. } => {
-            args.iter().any(expr_contains_try)
-        }
+        Expr::Call { args, .. }
+        | Expr::List(args, _)
+        | Expr::QualCall {
+            args: Some(args), ..
+        } => args.iter().any(expr_contains_try),
         Expr::MethodCall { base, args, .. } => {
             expr_contains_try(base) || args.iter().any(expr_contains_try)
         }

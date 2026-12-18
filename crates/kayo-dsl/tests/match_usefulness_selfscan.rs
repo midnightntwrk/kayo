@@ -51,7 +51,9 @@ fn targets() -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             p.extension().is_some_and(|e| e == "kayo")
-                && !p.file_name().is_some_and(|n| n.to_string_lossy().contains("-refuse-"))
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains("-refuse-"))
         })
         .collect();
     cases.sort();
@@ -76,14 +78,19 @@ fn usefulness_checker_has_no_false_refusals_on_spec_and_positive_corpus() {
         scanned += 1;
         match check_and_elaborate(&program) {
             Ok(core) => {
-                if let Err(e) = check_program_matches(&program, &enum_sigs(&core.enums, &core.machines)) {
+                if let Err(e) =
+                    check_program_matches(&program, &enum_sigs(&core.enums, &core.machines))
+                {
                     refusals.push(format!("{}: {e}", path.display()));
                 }
             }
             Err(e) => refusals.push(format!("{}: elaboration: {e}", path.display())),
         }
     }
-    assert!(scanned >= 50, "expected the spec, self-hosting specs and corpus, scanned {scanned}");
+    assert!(
+        scanned >= 50,
+        "expected the spec, self-hosting specs and corpus, scanned {scanned}"
+    );
     assert!(
         refusals.is_empty(),
         "{} false refusal(s):\n{}",
@@ -100,10 +107,16 @@ fn spec_matches_report_redundant_arms_as_metadata_only() {
     let sigs = enum_sigs(&core.enums, &core.machines);
     let mut matches = 0_usize;
     let mut redundant = 0_usize;
-    for f in &core.fns {
+    for item in &program.items {
+        let kayo_dsl::lang::ast::TopItem::Fn(f) = item else {
+            continue;
+        };
         let mut stack = vec![&f.body];
         while let Some(e) = stack.pop() {
-            if let Expr::Match { scrutinee, arms, .. } = e {
+            if let Expr::Match {
+                scrutinee, arms, ..
+            } = e
+            {
                 matches += 1;
                 let cov = analyze_match(arms, &sigs);
                 redundant += cov.redundant_arms.len();
@@ -115,6 +128,11 @@ fn spec_matches_report_redundant_arms_as_metadata_only() {
             }
         }
     }
-    eprintln!("spec: {matches} top-level/let-nested matches, {redundant} redundant arm(s) (hygiene metadata)");
-    assert!(matches > 100, "expected many matches in the spec, found {matches}");
+    eprintln!(
+        "spec: {matches} top-level/let-nested matches, {redundant} redundant arm(s) (hygiene metadata)"
+    );
+    assert!(
+        matches > 100,
+        "expected many matches in the spec, found {matches}"
+    );
 }

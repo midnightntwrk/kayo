@@ -88,6 +88,39 @@ pub struct DiagnosticDoc {
 
 /// Complete compiler-owned catalog of canonical static and runtime refusal codes.
 pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
+    // --- Lowering and core verification ---
+    DiagnosticDoc {
+        code: "duplicate-core-function",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "Two elaborated functions have the same name",
+        explanation: "The executable program needs a unique name for each source function and each helper synthesized for a mapping or machine.",
+        how_to_fix: "Check for a declaration that conflicts with a generated helper. If both names were generated, report the conflicting declarations as a compiler bug.",
+    },
+    DiagnosticDoc {
+        code: "invalid-core",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A lowered expression violates a core invariant",
+        explanation: "Core verification found an inconsistent type, operation, projection or binder after type checking. This indicates a compiler bug.",
+        how_to_fix: "Report the verifier detail and the smallest source program that reproduces it.",
+    },
+    DiagnosticDoc {
+        code: "unbound-quantifier-list",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A quantifier has no local binding for its input list",
+        explanation: "List quantifiers refer to the identity of a list parameter or a binding in the surrounding scope.",
+        how_to_fix: "Bind the list with a local `let` before the quantifier and use that name after `in`.",
+    },
+    DiagnosticDoc {
+        code: "unlowered-expression",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "An effect handler or lambda remained after elaboration",
+        explanation: "A handler must specialize a machine operation and a callback must belong to a supported collection operation. Neither can be evaluated as a standalone value.",
+        how_to_fix: "Use the handler in a machine rule or pass the callback directly to a supported combinator.",
+    },
     // --- Patterns, Types & Mappings ---
     DiagnosticDoc {
         code: "bits-width-mismatch",

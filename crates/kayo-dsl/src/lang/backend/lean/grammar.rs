@@ -2,9 +2,9 @@
 //! Total LALR(1) parser, token matcher, and syntax highlighter emission for `LeanLayer` (`A4`).
 
 use super::lean_type;
-use crate::lang::ast::{GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::backend::lean::expr::lean_str_lit;
 use crate::lang::core_ir::CoreGrammar;
+use crate::lang::core_ir::{GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
     cached_lalr1_table,

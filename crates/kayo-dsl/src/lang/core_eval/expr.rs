@@ -12,30 +12,54 @@ use super::{
     CallDepthGuard, Env, EvalFlow, MAX_CALL_DEPTH, StepFlow, Val, World, eval_hook_binds,
     with_hooks, with_mode,
 };
-use crate::lang::ast::{
-    BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp,
+use crate::lang::core_ir::{
+    BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp, VarId,
 };
 
 use crate::lang::grammar_lr::lex_grammar_source;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+#[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
 pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
     match expr {
         Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
         Expr::Int(n, _) => EvalFlow::Ok(coerce_type(
-            w.program.types.get(expr).unwrap_or(&TypeExpr::Int),
+            &expr.ty().repr().unwrap_or(TypeExpr::Int),
             Val::Z((*n).into()),
         )),
         Expr::BigInt(n, _) => EvalFlow::Ok(coerce_type(
-            w.program.types.get(expr).unwrap_or(&TypeExpr::Int),
+            &expr.ty().repr().unwrap_or(TypeExpr::Int),
             Val::Z(n.parse().expect("validated numeral")),
         )),
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
         Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
+        Expr::Const(n, _) => w
+            .consts
+            .get(n)
+            .cloned()
+            .map_or_else(|| EvalFlow::Refused("unbound-var".into()), EvalFlow::Ok),
+        Expr::Coerce {
+            value,
+            src,
+            ns,
+            op,
+            result_ty,
+        } => {
+            let crate::lang::core_ir::CoreTy::Int(dst) = result_ty else {
+                unreachable!("verified integer conversion")
+            };
+            eval_qual_call_expr(
+                ns,
+                op,
+                Some(crate::lang::core_ir::BuiltinOp::IntCast(*src, *dst)),
+                Some(std::slice::from_ref(value.as_ref())),
+                w,
+                env,
+            )
+        }
         Expr::Var(x, _) => env
-            .get(x)
-            .or_else(|| w.consts.get(x))
+            .get(x.id)
             .cloned()
             .map_or_else(|| EvalFlow::Refused("unbound-var".to_owned()), EvalFlow::Ok),
         Expr::Some(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Some(Box::new(v))),
@@ -43,49 +67,102 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         Expr::Ok(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Ok(Box::new(v))),
         Expr::Err(e, _) => map_ok(eval_expr(e, w, env), |v| Val::Err(Box::new(v))),
         Expr::Tuple(a, b, _) => eval_tuple(a, b, w, env),
-        Expr::Forall { var, list_id, pred, .. } => {
-            eval_quantifier(true, var, list_id, pred, expr.span(), w, env)
-        }
-        Expr::Exists { var, list_id, pred, .. } => {
-            eval_quantifier(false, var, list_id, pred, expr.span(), w, env)
-        }
-        Expr::MachineInit { machine, fields, hook_binds, .. } => {
-            eval_machine_init(machine, fields, hook_binds, w, env)
-        }
-        Expr::MachineRun { machine, fields, handle_arms, hook_binds, .. } => {
-            eval_machine_run(machine, fields, handle_arms, hook_binds, w, env)
-        }
-        Expr::MethodCall { base, method, args, .. } => eval_method_call(base, method, args, w, env),
-        Expr::ListFold { list, init, acc_var, elem_var, body, .. } => {
-            eval_list_fold(list, init, acc_var, elem_var, body, w, env)
-        }
+        Expr::Quantifier {
+            universal: true,
+            var,
+            list_id,
+            pred,
+            ..
+        } => eval_quantifier(true, var, list_id, pred, w, env),
+        Expr::Quantifier {
+            universal: false,
+            var,
+            list_id,
+            pred,
+            ..
+        } => eval_quantifier(false, var, list_id, pred, w, env),
+        Expr::MachineInit {
+            machine,
+            fields,
+            hook_binds,
+            ..
+        } => eval_machine_init(machine, fields, hook_binds, w, env),
+        Expr::MachineRun {
+            machine,
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } => eval_machine_run(machine, fields, handle_arms, hook_binds, w, env),
+        Expr::MethodCall {
+            base, method, args, ..
+        } => eval_method_call(base, method, args, w, env),
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            ..
+        } => eval_list_fold(list, init, acc_var, elem_var, body, w, env),
         Expr::Assert { cond, rest, .. } => eval_assert(cond, rest.as_deref(), w, env),
-        Expr::QualCall { ns, op, args, .. } => eval_qual_call_expr(ns, op, args.as_deref(), w, env),
-        Expr::CtorStruct { enum_name, variant, fields, .. } => {
-            eval_ctor_struct(enum_name, variant, fields, w, env)
-        }
-        Expr::StructLit { name, base, fields, .. } => {
-            eval_struct_lit(name, base.as_deref(), fields, w, env)
-        }
+        Expr::QualCall {
+            ns,
+            op,
+            builtin,
+            args,
+            ..
+        } => eval_qual_call_expr(ns, op, *builtin, args.as_deref(), w, env),
+        Expr::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            ..
+        } => eval_ctor_struct(enum_name, variant, fields, w, env),
+        Expr::StructLit {
+            name, base, fields, ..
+        } => eval_struct_lit(name, base.as_deref(), fields, w, env),
         Expr::List(es, _) => eval_list_lit(es, w, env),
         Expr::ListCons { head, tail, .. } => eval_list_cons(head, tail, w, env),
         Expr::Field { base, field, .. } => eval_field(base, field, w, env),
-        Expr::Try(e, _) => eval_try(e, w, env),
-        Expr::Let { pat, ty, value, body, .. } => eval_let(pat, ty.as_deref(), value, body, w, env),
-        Expr::If { cond, then_br, else_br, .. } => match eval_expr(cond, w, env) {
+        Expr::Try(e, _, _) => eval_try(e, w, env),
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            ..
+        } => eval_let(pat, ty.as_deref(), value, body, w, env),
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => match eval_expr(cond, w, env) {
             EvalFlow::Ok(Val::Bool(true)) => eval_expr(then_br, w, env),
             EvalFlow::Ok(Val::Bool(false)) => eval_expr(else_br, w, env),
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
-        Expr::Match { scrutinee, arms, .. } => eval_match(scrutinee, arms, w, env),
-        Expr::TemporalMatch { trace, s1, mid, s2, clauses, then_br, else_br, .. } => {
-            eval_temporal_match(trace, s1, mid, s2, clauses, then_br, else_br, w, env)
-        }
-        Expr::Call { callee, args, .. } => eval_call_expr(callee, args, w, env),
-        Expr::Discard(inner, _) => eval_expr(inner, w, env),
-        Expr::Lambda { .. } => EvalFlow::Refused("undesugared-lambda".to_owned()),
-        Expr::HandleEffect { .. } => EvalFlow::Refused("undesugared-handle-effect".to_owned()),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => eval_match(scrutinee, arms, w, env),
+        Expr::TemporalMatch {
+            trace,
+            s1,
+            mid,
+            s2,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => eval_temporal_match(trace, s1, mid, s2, clauses, then_br, else_br, w, env),
+        Expr::Call {
+            callee,
+            builtin,
+            args,
+            ..
+        } => eval_call_expr(callee, *builtin, args, w, env),
         Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
@@ -117,34 +194,47 @@ pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &Env) -> EvalFl
         EvalFlow::Ok(v) => v,
         other => return other,
     };
-    map_ok(eval_expr(b, w, env), |v2| Val::Tuple(Box::new(v1), Box::new(v2)))
+    map_ok(eval_expr(b, w, env), |v2| {
+        Val::Tuple(Box::new(v1), Box::new(v2))
+    })
 }
 
 pub(super) fn eval_quantifier(
     is_forall: bool,
-    var: &str,
-    list_id: &str,
+    var: &VarId,
+    list_id: &VarId,
     pred: &Expr,
-    span: crate::lang::span::Span,
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
-    let list_v = match eval_expr(&Expr::Var(list_id.to_owned(), span), w, env) {
+    let list_v = match eval_expr(
+        &Expr::Var(list_id.clone(), crate::lang::core_ir::CoreTy::Unknown),
+        w,
+        env,
+    ) {
         EvalFlow::Ok(v) => v,
         other => return other,
     };
     let Val::List(elems) = list_v else {
-        let code = if is_forall { "forall-non-list" } else { "exists-non-list" };
+        let code = if is_forall {
+            "forall-non-list"
+        } else {
+            "exists-non-list"
+        };
         return EvalFlow::Refused(code.to_owned());
     };
     for el in elems {
         let mut e2 = env.clone();
-        e2.insert(var.to_owned(), el);
+        e2.insert(var.id, el);
         match eval_expr(pred, w, &e2) {
             EvalFlow::Ok(Val::Bool(b)) if b != is_forall => return EvalFlow::Ok(Val::Bool(b)),
             EvalFlow::Ok(Val::Bool(_)) => {}
             EvalFlow::Ok(_) => {
-                let code = if is_forall { "forall-non-bool" } else { "exists-non-bool" };
+                let code = if is_forall {
+                    "forall-non-bool"
+                } else {
+                    "exists-non-bool"
+                };
                 return EvalFlow::Refused(code.to_owned());
             }
             other => return other,
@@ -156,7 +246,7 @@ pub(super) fn eval_quantifier(
 pub(super) fn eval_machine_init(
     machine: &str,
     fields: &[(String, Expr)],
-    hook_binds: &[crate::lang::ast::HookBind],
+    hook_binds: &[crate::lang::core_ir::HookBind],
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
@@ -188,7 +278,7 @@ pub(super) fn eval_machine_run_last(
     machine: &str,
     fields: &[(String, Expr)],
     handle_arms: &[HandleArm],
-    hook_binds: &[crate::lang::ast::HookBind],
+    hook_binds: &[crate::lang::core_ir::HookBind],
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
@@ -246,7 +336,7 @@ pub(super) fn eval_machine_run(
     machine: &str,
     fields: &[(String, Expr)],
     handle_arms: &[HandleArm],
-    hook_binds: &[crate::lang::ast::HookBind],
+    hook_binds: &[crate::lang::core_ir::HookBind],
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
@@ -299,7 +389,13 @@ pub(super) fn eval_method_call(
     let Val::List(mut trace) = base_v else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
-    let Some(Val::Step { machine, tapes, state, .. }) = trace.last().cloned() else {
+    let Some(Val::Step {
+        machine,
+        tapes,
+        state,
+        ..
+    }) = trace.last().cloned()
+    else {
         return EvalFlow::Refused("invalid-trace-method".to_owned());
     };
     let Some(&m) = w.machines.get(&machine) else {
@@ -326,8 +422,8 @@ pub(super) fn eval_method_call(
 pub(super) fn eval_list_fold(
     list: &Expr,
     init: &Expr,
-    acc_var: &str,
-    elem_var: &str,
+    acc_var: &VarId,
+    elem_var: &VarId,
     body: &Expr,
     w: &World<'_>,
     env: &Env,
@@ -345,8 +441,8 @@ pub(super) fn eval_list_fold(
     };
     for el in elems {
         let mut e2 = env.clone();
-        e2.insert(acc_var.to_owned(), acc);
-        e2.insert(elem_var.to_owned(), el);
+        e2.insert(acc_var.id, acc);
+        e2.insert(elem_var.id, el);
         acc = match eval_expr(body, w, &e2) {
             EvalFlow::Ok(v) => v,
             other => return other,
@@ -369,6 +465,7 @@ pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: 
 pub(super) fn eval_qual_call_expr(
     ns: &str,
     op: &str,
+    builtin: Option<crate::lang::core_ir::BuiltinOp>,
     args: Option<&[Expr]>,
     w: &World<'_>,
     env: &Env,
@@ -383,7 +480,7 @@ pub(super) fn eval_qual_call_expr(
             other => return other,
         }
     }
-    eval_qual_call(ns, op, vals, w)
+    eval_qual_call(ns, op, builtin, vals, w)
 }
 
 pub(super) fn eval_ctor_struct(
@@ -400,7 +497,7 @@ pub(super) fn eval_ctor_struct(
         .find(|e| e.name == enum_name)
         .and_then(|e| e.variants.iter().find(|v| v.name == variant))
         .and_then(|v| match &v.kind {
-            crate::lang::ast::VariantKind::Struct(fs) => Some(fs.as_slice()),
+            crate::lang::core_ir::VariantKind::Struct(fs) => Some(fs.as_slice()),
             _ => None,
         });
     let mut map = BTreeMap::new();
@@ -415,7 +512,11 @@ pub(super) fn eval_ctor_struct(
             other => return other,
         }
     }
-    EvalFlow::Ok(Val::CtorStruct(enum_name.to_owned(), variant.to_owned(), map))
+    EvalFlow::Ok(Val::CtorStruct(
+        enum_name.to_owned(),
+        variant.to_owned(),
+        map,
+    ))
 }
 
 pub(super) fn eval_struct_lit(
@@ -590,7 +691,12 @@ pub(super) fn eval_let(
     }
 }
 
-pub(super) fn eval_match(scrutinee: &Expr, arms: &[(Pat, Expr)], w: &World<'_>, env: &Env) -> EvalFlow {
+pub(super) fn eval_match(
+    scrutinee: &Expr,
+    arms: &[(Pat, Expr)],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
     let v = match eval_expr(scrutinee, w, env) {
         EvalFlow::Ok(v) => v,
         other => return other,
@@ -608,9 +714,9 @@ pub(super) fn eval_match(scrutinee: &Expr, arms: &[(Pat, Expr)], w: &World<'_>, 
 #[expect(clippy::too_many_arguments, reason = "temporal match AST fields")]
 pub(super) fn eval_temporal_match(
     trace: &Expr,
-    s1: &str,
-    mid: &str,
-    s2: &str,
+    s1: &VarId,
+    mid: &VarId,
+    s2: &VarId,
     clauses: &[QueryClause],
     then_br: &Expr,
     else_br: &Expr,
@@ -627,9 +733,9 @@ pub(super) fn eval_temporal_match(
     for i in 0..steps.len() {
         for j in (i + 1)..steps.len() {
             let mut e2 = env.clone();
-            e2.insert(s1.to_owned(), steps[i].clone());
-            e2.insert(mid.to_owned(), Val::List(steps[(i + 1)..j].to_vec()));
-            e2.insert(s2.to_owned(), steps[j].clone());
+            e2.insert(s1.id, steps[i].clone());
+            e2.insert(mid.id, Val::List(steps[(i + 1)..j].to_vec()));
+            e2.insert(s2.id, steps[j].clone());
             if let Some(e3) = eval_query_clauses(clauses, &e2, w) {
                 return eval_expr(then_br, w, &e3);
             }
@@ -638,8 +744,17 @@ pub(super) fn eval_temporal_match(
     eval_expr(else_br, w, env)
 }
 
-#[expect(clippy::too_many_lines, reason = "dispatches grammar, CST, Span, query, and user function calls")]
-pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &Env) -> EvalFlow {
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatches grammar, CST, Span, query, and user function calls"
+)]
+pub(super) fn eval_call_expr(
+    callee: &str,
+    builtin: Option<crate::lang::core_ir::BuiltinOp>,
+    args: &[Expr],
+    w: &World<'_>,
+    env: &Env,
+) -> EvalFlow {
     let mut vals = Vec::with_capacity(args.len());
     for a in args {
         match eval_expr(a, w, env) {
@@ -718,7 +833,10 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
     {
         return match vals.as_slice() {
             [ast_val] => {
-                if matches!(g.source_kind, crate::lang::core_ir::GrammarSourceKind::Bytes) {
+                if matches!(
+                    g.source_kind,
+                    crate::lang::core_ir::GrammarSourceKind::Bytes
+                ) {
                     match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
                         Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
                         None => EvalFlow::Refused("unparse-failed".to_owned()),
@@ -738,7 +856,7 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
             _ => EvalFlow::Refused("unparse-failed".to_owned()),
         };
     }
-    if callee == crate::lang::resolve::SPAN_OF {
+    if builtin == Some(crate::lang::core_ir::BuiltinOp::SpanOf) {
         return match vals.as_slice() {
             [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
                 Some(sp) => EvalFlow::Ok(sp.clone()),
@@ -763,8 +881,8 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
         return match vals.as_slice() {
             [Val::Str(src)] => {
                 if let Some(mname) = g.scanner_machine() {
-                    let toks = super::grammar_ddg::run_world1_scanner(mname, src, w)
-                        .unwrap_or_default();
+                    let toks =
+                        super::grammar_ddg::run_world1_scanner(mname, src, w).unwrap_or_default();
                     EvalFlow::Ok(Val::List(toks))
                 } else {
                     let lexed = lex_grammar_source(g, src)
@@ -813,7 +931,7 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
         }
         let mut qenv = Env::new();
         for (p, v) in q.params.iter().zip(vals) {
-            qenv.insert(p.name.clone(), coerce_type(&p.ty, v));
+            qenv.insert(p.id, coerce_type(&p.ty, v));
         }
         return finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &qenv));
     }
@@ -860,7 +978,12 @@ pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env:
     }
 }
 
-pub(super) fn eval_call_fn(f: &FnDecl, args: Vec<Val>, caller_env: &Env, w: &World<'_>) -> EvalFlow {
+pub(super) fn eval_call_fn(
+    f: &FnDecl,
+    args: Vec<Val>,
+    caller_env: &Env,
+    w: &World<'_>,
+) -> EvalFlow {
     let cur_depth = w.call_depth.get();
     if cur_depth >= MAX_CALL_DEPTH {
         return EvalFlow::Refused("call-depth-exceeded".to_owned());
@@ -870,7 +993,7 @@ pub(super) fn eval_call_fn(f: &FnDecl, args: Vec<Val>, caller_env: &Env, w: &Wor
 
     let mut fenv = Env::new();
     for (p, v) in f.params.iter().zip(args) {
-        fenv.insert(p.name.clone(), coerce_type(&p.ty, v));
+        fenv.insert(p.id, coerce_type(&p.ty, v));
     }
     let owned_world;
     let fn_world: &World<'_> = if w.mode == 0 {
@@ -903,13 +1026,14 @@ pub(super) fn eval_call_fn(f: &FnDecl, args: Vec<Val>, caller_env: &Env, w: &Wor
         if m.negative() {
             return EvalFlow::Refused("decreases-negative".to_owned());
         }
-        let mkey = format!("__measure_{}", f.name);
-        if let Some(Val::Z(prev_m)) = caller_env.get(&mkey)
+
+        if let Some((name, prev_m)) = &caller_env.measure
+            && name == &f.name
             && m >= *prev_m
         {
             return EvalFlow::Refused("decreases-not-decreasing".to_owned());
         }
-        fenv.insert(mkey, Val::Z(m));
+        fenv.measure = Some((f.name.clone(), m));
     }
     finish_fn_call(&f.ret_ty, eval_expr(&f.body, fn_world, &fenv))
 }
@@ -929,7 +1053,7 @@ pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> Eva
         LawBody::ForallVal { params, body } => {
             let mut env = Env::new();
             for (p, v) in params.iter().zip(args) {
-                env.insert(p.name.clone(), coerce_type(&p.ty, v));
+                env.insert(p.id, coerce_type(&p.ty, v));
             }
             eval_expr(body, w, &env)
         }
@@ -939,8 +1063,8 @@ pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> Eva
             };
             for pair in steps.windows(2) {
                 let mut env = Env::new();
-                env.insert(s1.clone(), pair[0].clone());
-                env.insert(s2.clone(), pair[1].clone());
+                env.insert(law.inputs[s1], pair[0].clone());
+                env.insert(law.inputs[s2], pair[1].clone());
                 match eval_expr(body, w, &env) {
                     EvalFlow::Ok(Val::Bool(true)) => {}
                     EvalFlow::Ok(Val::Bool(false)) => return EvalFlow::Ok(Val::Bool(false)),
@@ -964,11 +1088,14 @@ pub(super) fn eval_call_law(law: &LawDecl, args: Vec<Val>, w: &World<'_>) -> Eva
                 return EvalFlow::Ok(Val::Bool(true));
             }
             let mut env = Env::new();
-            env.insert(first.clone(), steps[0].clone());
+            env.insert(law.inputs[first], steps[0].clone());
             if let Some(mname) = mid {
-                env.insert(mname.clone(), Val::List(steps[1..steps.len() - 1].to_vec()));
+                env.insert(
+                    law.inputs[mname],
+                    Val::List(steps[1..steps.len() - 1].to_vec()),
+                );
             }
-            env.insert(last.clone(), steps[steps.len() - 1].clone());
+            env.insert(law.inputs[last], steps[steps.len() - 1].clone());
             eval_expr(body, w, &env)
         }
     }

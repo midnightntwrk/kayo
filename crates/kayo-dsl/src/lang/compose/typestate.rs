@@ -9,12 +9,11 @@ use super::synth::{
     ensure_machine_synthesized, ensure_pool_synthesized,
 };
 use super::{SubmachineContext, TapeKind, rule_is_guarded};
-use crate::lang::ast::{
-    Expr, FieldPat, Pat, RuleDecl, StateExpr, TypeExpr, WhereClause,
-};
+use crate::lang::ast::{Expr, FieldPat, Pat, RuleDecl, StateExpr, TypeExpr, WhereClause};
 use crate::lang::check::state_pat_name;
-use crate::lang::core_ir::{CoreMachine, CoreTape};
+use crate::lang::core_ir::CoreTape;
 use crate::lang::span::{LangError, Span};
+use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Tracks variable kinds (`SubMachine`, `PoolSubMachine`, `OptSubMachine`, tuples, etc.)
@@ -101,7 +100,10 @@ fn initial_sub_state(mname: &str, ctx: &SubmachineContext<'_>) -> Option<BTreeSe
 
 /// Validate and lower a sealed [`CoreMachine`] that may hold sub-machines, `Map<K, M>`,
 /// `Pool<M>`, pure sub-machine calls, or `handle ... with Eff => h` expressions.
-#[expect(clippy::too_many_lines, reason = "per-parent-state fixed-point typestate + pure lowering")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "per-parent-state fixed-point typestate + pure lowering"
+)]
 pub(crate) fn elaborate_hierarchical_machine(
     machine: &mut CoreMachine,
     span: Span,
@@ -125,11 +127,8 @@ pub(crate) fn elaborate_hierarchical_machine(
     }
 
     // Check if any rule contains HandleEffect or Pool:: calls even without sub-machine tapes
-    let rules_need_lowering = has_hierarchy
-        || machine
-            .rules
-            .iter()
-            .any(rule_uses_submachine_constructs);
+    let rules_need_lowering =
+        has_hierarchy || machine.rules.iter().any(rule_uses_submachine_constructs);
 
     if !rules_need_lowering {
         return Ok(false);
@@ -216,6 +215,7 @@ pub(crate) fn elaborate_hierarchical_machine(
     // Ensure any unreachable-state rules (e.g. error tests with unreachable states) are still
     // checked/lowered with conservative all-states entry!
     for (idx, rule) in machine.rules.iter().enumerate() {
+        *ctx.fresh_counter = 0;
         let from_st = rule
             .state_trans
             .as_ref()
@@ -252,7 +252,9 @@ fn slot_key_dummy() -> String {
 
 fn rule_uses_submachine_constructs(r: &RuleDecl) -> bool {
     let check_e = |e: &Expr| expr_uses_submachine_constructs(e);
-    r.diffs.iter().any(|d| d.after.as_ref().is_some_and(check_e))
+    r.diffs
+        .iter()
+        .any(|d| d.after.as_ref().is_some_and(check_e))
         || r.where_clauses.iter().any(|wc| match wc {
             WhereClause::Requires(e, _) | WhereClause::Emit(e, _) | WhereClause::Let(_, e, _) => {
                 check_e(e)
@@ -266,11 +268,11 @@ fn expr_uses_submachine_constructs(e: &Expr) -> bool {
         Expr::HandleEffect { .. } => true,
         Expr::QualCall { ns, .. } if ns == "Pool" => true,
         Expr::QualCall { ns, op, .. } if ns == "Map" && op == "map_step" => true,
-        Expr::Tuple(a, b, _)
+        Expr::Tuple(a, b, _, _)
         | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::ListCons { head: a, tail: b, .. } => {
-            expr_uses_submachine_constructs(a) || expr_uses_submachine_constructs(b)
-        }
+        | Expr::ListCons {
+            head: a, tail: b, ..
+        } => expr_uses_submachine_constructs(a) || expr_uses_submachine_constructs(b),
         Expr::Unary { expr: x, .. }
         | Expr::Some(x, _)
         | Expr::Ok(x, _)
@@ -298,11 +300,14 @@ fn expr_uses_submachine_constructs(e: &Expr) -> bool {
             expr_uses_submachine_constructs(scrutinee)
                 || arms.iter().any(|(_, b)| expr_uses_submachine_constructs(b))
         }
-        Expr::Call { args, .. } | Expr::List(args, _) | Expr::QualCall { args: Some(args), .. } => {
-            args.iter().any(expr_uses_submachine_constructs)
-        }
+        Expr::Call { args, .. }
+        | Expr::List(args, _)
+        | Expr::QualCall {
+            args: Some(args), ..
+        } => args.iter().any(expr_uses_submachine_constructs),
         Expr::MethodCall { base, args, .. } => {
-            expr_uses_submachine_constructs(base) || args.iter().any(expr_uses_submachine_constructs)
+            expr_uses_submachine_constructs(base)
+                || args.iter().any(expr_uses_submachine_constructs)
         }
         Expr::Lambda { body, .. } => expr_uses_submachine_constructs(body),
         Expr::ListFold {
@@ -314,11 +319,13 @@ fn expr_uses_submachine_constructs(e: &Expr) -> bool {
         }
         Expr::StructLit { base, fields, .. } => {
             base.as_deref().is_some_and(expr_uses_submachine_constructs)
-                || fields.iter().any(|(_, v)| expr_uses_submachine_constructs(v))
+                || fields
+                    .iter()
+                    .any(|(_, v)| expr_uses_submachine_constructs(v))
         }
-        Expr::CtorStruct { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_uses_submachine_constructs(v))
-        }
+        Expr::CtorStruct { fields, .. } => fields
+            .iter()
+            .any(|(_, v)| expr_uses_submachine_constructs(v)),
         _ => false,
     }
 }
@@ -569,7 +576,7 @@ fn flatten_tuple_ty(ty: &TypeExpr, out: &mut Vec<TypeExpr>) {
 
 fn flatten_tuple_pat<'a>(pat: &'a Pat, expected_len: usize, out: &mut Vec<&'a Pat>) {
     if expected_len > 1
-        && let Pat::Tuple(a, b, _) = pat
+        && let Pat::Tuple(a, b, _, _) = pat
     {
         out.push(a.as_ref());
         flatten_tuple_pat(b.as_ref(), expected_len - 1, out);
@@ -625,12 +632,20 @@ fn bind_pat_env(
         }
         Pat::Some(inner, _) => match kind {
             TapeKind::OptSubMachine(mname) => {
-                let st = elem_states
-                    .first()
-                    .cloned()
-                    .flatten()
-                    .or_else(|| ctx.machines.get(mname).filter(|m| !m.states.is_empty()).map(all_machine_states));
-                bind_pat_env(inner, &TapeKind::SubMachine(mname.clone()), st, &[], env, ctx);
+                let st = elem_states.first().cloned().flatten().or_else(|| {
+                    ctx.machines
+                        .get(mname)
+                        .filter(|m| !m.states.is_empty())
+                        .map(all_machine_states)
+                });
+                bind_pat_env(
+                    inner,
+                    &TapeKind::SubMachine(mname.clone()),
+                    st,
+                    &[],
+                    env,
+                    ctx,
+                );
             }
             TapeKind::OptTuple(ks) => {
                 bind_pat_env(
@@ -701,7 +716,11 @@ fn lower_state_expr(
     }
 }
 
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "checks typestate/encapsulation and lowers pure sub-machine expressions")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "checks typestate/encapsulation and lowers pure sub-machine expressions"
+)]
 fn lower_expr(
     expr: &Expr,
     expected: Option<&TapeKind>,
@@ -867,10 +886,7 @@ fn lower_expr(
             span,
         } => {
             let Expr::MethodCall {
-                base,
-                method,
-                args,
-                ..
+                base, method, args, ..
             } = inner.as_ref()
             else {
                 return Err(LangError::refusal(
@@ -943,7 +959,9 @@ fn lower_expr(
             Ok(LoweredExpr {
                 expr: Expr::Let {
                     pat: pat.clone(),
-                    ty: ty.clone().map(|t| Box::new(lower_type_for_submachines(&t, ctx))),
+                    ty: ty
+                        .clone()
+                        .map(|t| Box::new(lower_type_for_submachines(&t, ctx))),
                     value: Box::new(lv.expr),
                     body: Box::new(lb.expr),
                     span: *span,
@@ -989,12 +1007,12 @@ fn lower_expr(
             })
         }
 
-        Expr::Tuple(a, b, span) => {
+        Expr::Tuple(a, b, flat, span) => {
             let la = lower_expr(a, None, env, ctx)?;
             let lb = lower_expr(b, None, env, ctx)?;
             let mut ks = vec![la.kind.clone()];
             let mut sts = vec![la.state.clone()];
-            let right_is_tail = matches!(b.as_ref(), Expr::Tuple(_, _, end) if end.end == span.end);
+            let right_is_tail = *flat;
             if right_is_tail && let TapeKind::Tuple(mut rks) = lb.kind {
                 ks.append(&mut rks);
                 if lb.elem_states.is_empty() {
@@ -1012,7 +1030,7 @@ fn lower_expr(
                 TapeKind::Plain(TypeExpr::Unit)
             };
             Ok(LoweredExpr {
-                expr: Expr::Tuple(Box::new(la.expr), Box::new(lb.expr), *span),
+                expr: Expr::Tuple(Box::new(la.expr), Box::new(lb.expr), *flat, *span),
                 kind,
                 state: None,
                 elem_states: sts,
@@ -1219,7 +1237,11 @@ fn lower_expr(
     }
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "validates typestate and lowers direct or effect-handled sub-machine call")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "validates typestate and lowers direct or effect-handled sub-machine call"
+)]
 fn lower_submachine_call(
     base_expr: &Expr,
     mname: &str,
@@ -1348,7 +1370,11 @@ fn lower_submachine_call(
         .as_ref()
         .is_some_and(|t| !matches!(t, TypeExpr::Unit));
     match (guarded, has_ret) {
-        (false, false) => Ok(LoweredExpr::submachine(call, mname.to_owned(), next_sub_state)),
+        (false, false) => Ok(LoweredExpr::submachine(
+            call,
+            mname.to_owned(),
+            next_sub_state,
+        )),
         (false, true) => Ok(LoweredExpr {
             expr: call,
             kind: TapeKind::Tuple(vec![
@@ -1376,7 +1402,11 @@ fn lower_submachine_call(
     }
 }
 
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "lowers Pool::* and Map::* sub-machine combinators")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "lowers Pool::* and Map::* sub-machine combinators"
+)]
 fn lower_qual_call(
     ns: &str,
     op: &str,
@@ -1592,6 +1622,7 @@ fn lower_qual_call(
                     pat: Pat::Tuple(
                         Box::new(Pat::Var(acc_m, span)),
                         Box::new(Pat::Var(acc_out.clone(), span)),
+                        false,
                         span,
                     ),
                     ty: None,
@@ -1600,6 +1631,7 @@ fn lower_qual_call(
                         pat: Pat::Tuple(
                             Box::new(Pat::Var(k_var.clone(), span)),
                             Box::new(Pat::Var(el_var, span)),
+                            false,
                             span,
                         ),
                         ty: None,
@@ -1608,6 +1640,7 @@ fn lower_qual_call(
                             pat: Pat::Tuple(
                                 Box::new(Pat::Var(next_el, span)),
                                 Box::new(Pat::Var(el_out.clone(), span)),
+                                false,
                                 span,
                             ),
                             ty: None,
@@ -1622,11 +1655,13 @@ fn lower_qual_call(
                                         Expr::Tuple(
                                             Box::new(Expr::Var(k_var, span)),
                                             Box::new(Expr::Var(el_out, span)),
+                                            false,
                                             span,
                                         ),
                                     ]),
                                     span,
                                 }),
+                                false,
                                 span,
                             )),
                             span,
@@ -1641,6 +1676,7 @@ fn lower_qual_call(
                     pat: Pat::Tuple(
                         Box::new(Pat::Var(acc_m, span)),
                         Box::new(Pat::Var(acc_out.clone(), span)),
+                        false,
                         span,
                     ),
                     ty: None,
@@ -1649,6 +1685,7 @@ fn lower_qual_call(
                         pat: Pat::Tuple(
                             Box::new(Pat::Var(k_var.clone(), span)),
                             Box::new(Pat::Var(el_var, span)),
+                            false,
                             span,
                         ),
                         ty: None,
@@ -1667,11 +1704,13 @@ fn lower_qual_call(
                                         Expr::Tuple(
                                             Box::new(Expr::Var(k_var, span)),
                                             Box::new(Expr::Unit(span)),
+                                            false,
                                             span,
                                         ),
                                     ]),
                                     span,
                                 }),
+                                false,
                                 span,
                             )),
                             span,
@@ -1707,6 +1746,7 @@ fn lower_qual_call(
                         span,
                     }),
                     Box::new(Expr::List(Vec::new(), span)),
+                    false,
                     span,
                 )),
                 acc_var,
@@ -1726,6 +1766,7 @@ fn lower_qual_call(
                         pat: Pat::Tuple(
                             Box::new(Pat::Var(res_m.clone(), span)),
                             Box::new(Pat::Var(res_l.clone(), span)),
+                            false,
                             span,
                         ),
                         ty: None,
@@ -1738,6 +1779,7 @@ fn lower_qual_call(
                                 span,
                             }),
                             Box::new(Expr::Var(res_l, span)),
+                            false,
                             span,
                         )),
                         span,
@@ -1884,7 +1926,14 @@ fn lower_match(
     let mut merged_kind = TapeKind::Plain(TypeExpr::Unit);
     for (pat, body) in arms {
         let mut arm_env = env.clone();
-        bind_pat_env(pat, &ls.kind, ls.state.clone(), &ls.elem_states, &mut arm_env, ctx);
+        bind_pat_env(
+            pat,
+            &ls.kind,
+            ls.state.clone(),
+            &ls.elem_states,
+            &mut arm_env,
+            ctx,
+        );
         let lb = lower_expr(body, expected, &arm_env, ctx)?;
         if let Some(st) = lb.state {
             merged_state.get_or_insert_with(BTreeSet::new).extend(st);

@@ -5,8 +5,8 @@
 //! `semantics/kayo-lang/spec/check.kayo` so the Rust and self-hosted checkers agree.
 
 use crate::lang::ast::{BitField, EnumDecl, Expr, FieldPat, Pat, Program};
-use crate::lang::core_ir::CoreMachine;
 use crate::lang::span::LangError;
+use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Enum signatures: enum name to variant names in declaration order.
@@ -146,20 +146,30 @@ pub fn expand_or(p: &Pat) -> Vec<Pat> {
             .into_iter()
             .map(|q| Pat::At(x.clone(), Box::new(q), *sp))
             .collect(),
-        Pat::Some(inner, sp) => expand_or(inner).into_iter().map(|q| Pat::Some(Box::new(q), *sp)).collect(),
-        Pat::Ok(inner, sp) => expand_or(inner).into_iter().map(|q| Pat::Ok(Box::new(q), *sp)).collect(),
-        Pat::Err(inner, sp) => expand_or(inner).into_iter().map(|q| Pat::Err(Box::new(q), *sp)).collect(),
+        Pat::Some(inner, sp) => expand_or(inner)
+            .into_iter()
+            .map(|q| Pat::Some(Box::new(q), *sp))
+            .collect(),
+        Pat::Ok(inner, sp) => expand_or(inner)
+            .into_iter()
+            .map(|q| Pat::Ok(Box::new(q), *sp))
+            .collect(),
+        Pat::Err(inner, sp) => expand_or(inner)
+            .into_iter()
+            .map(|q| Pat::Err(Box::new(q), *sp))
+            .collect(),
         Pat::ListSingle(inner, sp) => expand_or(inner)
             .into_iter()
             .map(|q| Pat::ListSingle(Box::new(q), *sp))
             .collect(),
-        Pat::Tuple(a, b, sp) => {
+        Pat::Tuple(a, b, flat, sp) => {
             let bs = expand_or(b);
             expand_or(a)
                 .into_iter()
                 .flat_map(|a2| {
-                    bs.iter()
-                        .map(move |b2| Pat::Tuple(Box::new(a2.clone()), Box::new(b2.clone()), *sp))
+                    bs.iter().map(move |b2| {
+                        Pat::Tuple(Box::new(a2.clone()), Box::new(b2.clone()), *flat, *sp)
+                    })
                 })
                 .collect()
         }
@@ -300,7 +310,7 @@ pub(crate) fn collect_binders(
         | Pat::ListSingle(inner, _) => {
             collect_binders(inner, out, opaque, visible)?;
         }
-        Pat::Tuple(a, b, _)
+        Pat::Tuple(a, b, _, _)
         | Pat::ListCons {
             head: a, tail: b, ..
         } => {
@@ -361,7 +371,9 @@ pub fn normalize_pat(p: &Pat) -> MPat {
         Pat::None(_) => ctor0("Option::None"),
         Pat::Ok(inner, _) => MPat::Ctor("Result::Ok".to_owned(), vec![normalize_pat(inner)]),
         Pat::Err(inner, _) => MPat::Ctor("Result::Err".to_owned(), vec![normalize_pat(inner)]),
-        Pat::Tuple(a, b, _) => MPat::Ctor(TUPLE.to_owned(), vec![normalize_pat(a), normalize_pat(b)]),
+        Pat::Tuple(a, b, _, _) => {
+            MPat::Ctor(TUPLE.to_owned(), vec![normalize_pat(a), normalize_pat(b)])
+        }
         Pat::Ctor {
             enum_name,
             variant,
@@ -385,10 +397,13 @@ pub fn normalize_pat(p: &Pat) -> MPat {
             normalize_fields(fields),
         ),
         Pat::ListEmpty(_) => ctor0(NIL),
-        Pat::ListSingle(inner, _) => MPat::Ctor(CONS.to_owned(), vec![normalize_pat(inner), ctor0(NIL)]),
-        Pat::ListCons { head, tail, .. } => {
-            MPat::Ctor(CONS.to_owned(), vec![normalize_pat(head), normalize_pat(tail)])
+        Pat::ListSingle(inner, _) => {
+            MPat::Ctor(CONS.to_owned(), vec![normalize_pat(inner), ctor0(NIL)])
         }
+        Pat::ListCons { head, tail, .. } => MPat::Ctor(
+            CONS.to_owned(),
+            vec![normalize_pat(head), normalize_pat(tail)],
+        ),
     }
 }
 
@@ -410,6 +425,87 @@ fn normalize_fields(fields: &[FieldPat]) -> Vec<(String, MPat)> {
         }
     }
     out.into_iter().collect()
+}
+
+// A consumer can receive a mutated CoreProgram. Recompute coverage from the
+// actual arms using the same pattern matrix as the surface checker.
+pub(crate) fn core_needs_fallback(
+    arms: &[(super::core_ir::Pat, super::core_ir::Expr)],
+    enums: &EnumSigs,
+) -> bool {
+    let mut rows = Vec::new();
+    for (pat, _) in arms {
+        for alt in super::core_ir::expand_or(pat) {
+            let Some(pat) = core_pattern(&alt) else {
+                return true;
+            };
+            rows.push(Row {
+                pats: vec![pat],
+                guarded: false,
+            });
+        }
+    }
+    match_in_domain(&rows, &[MPat::Wild], enums, None).is_some()
+}
+
+// A row containing an equality or bit guard cannot by itself cover a constructor.
+fn core_pattern(p: &super::core_ir::Pat) -> Option<MPat> {
+    use super::core_ir::{FieldPat as F, Pat as P};
+    fn fields(fs: &[F]) -> Option<Vec<(String, MPat)>> {
+        let mut out = BTreeMap::new();
+        for f in fs {
+            match f {
+                F::Named(n, p) => {
+                    out.insert(n.clone(), core_pattern(p)?);
+                }
+                F::Shorthand(v) => {
+                    out.insert(v.name_hint.clone(), MPat::Wild);
+                }
+                F::Rest => {}
+            }
+        }
+        Some(out.into_iter().collect())
+    }
+    Some(match p {
+        P::Wild | P::Bind(_) => MPat::Wild,
+        P::EqVar(_) | P::Bits(_) | P::Or(..) => return None,
+        P::At(_, p) => core_pattern(p)?,
+        P::Bool(b) => ctor0(if *b { "true" } else { "false" }),
+        P::Int(n) => ctor0(&format!("#lit:i:{n}")),
+        P::BigInt(n) => ctor0(&format!("#lit:i:{n}")),
+        P::Str(n) => ctor0(&format!("#lit:s:{n}")),
+        P::Some(p) => MPat::Ctor("Option::Some".into(), vec![core_pattern(p)?]),
+        P::None => ctor0("Option::None"),
+        P::Ok(p) => MPat::Ctor("Result::Ok".into(), vec![core_pattern(p)?]),
+        P::Err(p) => MPat::Ctor("Result::Err".into(), vec![core_pattern(p)?]),
+        P::Tuple(a, b) => MPat::Ctor(TUPLE.into(), vec![core_pattern(a)?, core_pattern(b)?]),
+        P::Ctor {
+            enum_name,
+            variant,
+            args,
+            ..
+        } => MPat::Ctor(
+            format!("{enum_name}::{variant}"),
+            args.iter().map(core_pattern).collect::<Option<_>>()?,
+        ),
+        P::CtorStruct {
+            enum_name,
+            variant,
+            fields: fs,
+            ..
+        } => {
+            let key = format!("{enum_name}::{variant}");
+            MPat::Ctor(key.clone(), vec![MPat::Rec(key, fields(fs)?)])
+        }
+        P::Struct { name, fields: fs } => {
+            MPat::Rec(name.clone().unwrap_or_else(|| ANON_REC.into()), fields(fs)?)
+        }
+        P::ListEmpty => ctor0(NIL),
+        P::ListSingle(p) => MPat::Ctor(CONS.into(), vec![core_pattern(p)?, ctor0(NIL)]),
+        P::ListCons { head, tail } => {
+            MPat::Ctor(CONS.into(), vec![core_pattern(head)?, core_pattern(tail)?])
+        }
+    })
 }
 
 fn family(name: &str, enums: &EnumSigs) -> Family {
@@ -487,7 +583,9 @@ fn sig_complete(hs: &[Head], enums: &EnumSigs, domain: Option<&Family>) -> bool 
         Family::Single => true,
         Family::Lit | Family::Unknown => false,
         Family::Bool | Family::Option | Family::Result | Family::List | Family::Enum(_) => {
-            family_ctors(&fam, enums).iter().all(|c| names.contains(c.as_str()))
+            family_ctors(&fam, enums)
+                .iter()
+                .all(|c| names.contains(c.as_str()))
         }
     }
 }
@@ -702,7 +800,10 @@ pub fn format_mpat(p: &MPat) -> String {
                 cur = &a2[1];
             }
             if elems.is_empty() {
-                return format!("({})", args.iter().map(format_mpat).collect::<Vec<_>>().join(", "));
+                return format!(
+                    "({})",
+                    args.iter().map(format_mpat).collect::<Vec<_>>().join(", ")
+                );
             }
             elems.push(format_mpat(cur));
             format!("({})", elems.join(", "))
@@ -732,7 +833,10 @@ pub fn format_mpat(p: &MPat) -> String {
             match args.as_slice() {
                 [] => c.clone(),
                 [MPat::Rec(k, fs)] if k == c => format_rec(c, fs),
-                _ => format!("{c}({})", args.iter().map(format_mpat).collect::<Vec<_>>().join(", ")),
+                _ => format!(
+                    "{c}({})",
+                    args.iter().map(format_mpat).collect::<Vec<_>>().join(", ")
+                ),
             }
         }
         MPat::Rec(k, fs) => format_rec(if k == ANON_REC { "" } else { k }, fs),
@@ -756,10 +860,37 @@ fn format_rec(name: &str, fs: &[(String, MPat)]) -> String {
 /// Build constructor signatures (variants in declaration order) from the final, post-`compose`
 /// enum list, plus the `states { .. }` of every stateful machine (matched as `M::State`).
 #[must_use]
-pub fn enum_sigs(enums: &[EnumDecl], machines: &[CoreMachine]) -> EnumSigs {
+pub(crate) fn stage_sigs(enums: &[EnumDecl], machines: &[CoreMachine]) -> EnumSigs {
     let mut sigs: EnumSigs = enums
         .iter()
-        .map(|e| (e.name.clone(), e.variants.iter().map(|v| v.name.clone()).collect()))
+        .map(|e| {
+            (
+                e.name.clone(),
+                e.variants.iter().map(|v| v.name.clone()).collect(),
+            )
+        })
+        .collect();
+    for m in machines.iter().filter(|m| !m.states.is_empty()) {
+        sigs.entry(m.name.clone())
+            .or_insert_with(|| m.states.iter().map(|v| v.name.clone()).collect());
+    }
+    sigs
+}
+
+/// Constructor families available in a sealed program.
+#[must_use]
+pub fn enum_sigs(
+    enums: &[super::core_ir::EnumDecl],
+    machines: &[super::core_ir::CoreMachine],
+) -> EnumSigs {
+    let mut sigs: EnumSigs = enums
+        .iter()
+        .map(|e| {
+            (
+                e.name.clone(),
+                e.variants.iter().map(|v| v.name.clone()).collect(),
+            )
+        })
         .collect();
     for m in machines.iter().filter(|m| !m.states.is_empty()) {
         sigs.entry(m.name.clone())
@@ -792,14 +923,27 @@ mod tests {
         for item in &prog.items {
             match item {
                 crate::lang::ast::TopItem::Enum(e) => {
-                    sigs.insert(e.name.clone(), e.variants.iter().map(|v| v.name.clone()).collect());
+                    sigs.insert(
+                        e.name.clone(),
+                        e.variants.iter().map(|v| v.name.clone()).collect(),
+                    );
                 }
                 crate::lang::ast::TopItem::Fn(f) => {
                     if let Expr::Match { arms, .. } = &f.body {
                         found = Some(arms.clone());
                     }
                 }
-                TopItem::Struct(_)|TopItem::Effect(_)|TopItem::Import{..}|TopItem::Const{..}|TopItem::Machine(_)|TopItem::Law(_)|TopItem::Mapping(_)|TopItem::Grammar(_)|TopItem::Query(_)|TopItem::TapesGroup{..}|TopItem::TokensGroup{..}=>{}
+                TopItem::Struct(_)
+                | TopItem::Effect(_)
+                | TopItem::Import { .. }
+                | TopItem::Const { .. }
+                | TopItem::Machine(_)
+                | TopItem::Law(_)
+                | TopItem::Mapping(_)
+                | TopItem::Grammar(_)
+                | TopItem::Query(_)
+                | TopItem::TapesGroup { .. }
+                | TopItem::TokensGroup { .. } => {}
             }
         }
         analyze_match(&found.expect("fn with match body"), &sigs)
@@ -820,14 +964,26 @@ mod tests {
                 "fn f(o: Option<U8>, b: Bool) -> U8 { match (o, b) { (Option::Some(x), true) => x, (Option::None, _) => 0 } }",
                 Some("(Option::Some(_), false)"),
             ),
-            ("fn f(p: (U8, U8)) -> Bool { match p { (x, x) => true } }", Some("(_, _)")),
+            (
+                "fn f(p: (U8, U8)) -> Bool { match p { (x, x) => true } }",
+                Some("(_, _)"),
+            ),
             (
                 "enum Color { Red, Green, Blue } fn f(c: Color) -> U8 { match c { Color::Red => 1, Color::Green => 2, Color::Purple => 3 } }",
                 Some("Color::Blue"),
             ),
-            ("fn f(b: Bool) -> U8 { match b { true => 1 } }", Some("false")),
-            ("fn f(n: U8) -> U8 { match n { 0 => 1, 1 => 2 } }", Some("_")),
-            ("fn f(xs: List<U8>) -> U8 { match xs { [] => 0, [h] => h } }", Some("[_, _, ..]")),
+            (
+                "fn f(b: Bool) -> U8 { match b { true => 1 } }",
+                Some("false"),
+            ),
+            (
+                "fn f(n: U8) -> U8 { match n { 0 => 1, 1 => 2 } }",
+                Some("_"),
+            ),
+            (
+                "fn f(xs: List<U8>) -> U8 { match xs { [] => 0, [h] => h } }",
+                Some("[_, _, ..]"),
+            ),
             (
                 "fn f(r: Result<U8, U8>) -> U8 { match r { Result::Ok(v) | Result::Err(v) => v } }",
                 None,
@@ -836,10 +992,22 @@ mod tests {
                 "enum Op { Push(U8), Pop, Dup(U8, U8) } fn f(o: Op) -> U8 { match o { Op::Push(0) | Op::Pop => 0, Op::Push(n) => n, Op::Dup(_, m) => m } }",
                 None,
             ),
-            ("fn f(t: (Bool, Bool)) -> U8 { match t { (true, true) => 3, (true, false) => 2, (false, true) => 1, (false, false) => 0 } }", None),
-            ("fn f(xs: List<U8>) -> U8 { match xs { [] => 0, [h] => h, [h, _, ..] => h + 1 } }", None),
-            ("struct P { x: U8, y: U8 } fn f(p: P) -> U8 { match p { P { x: 0, .. } => 0, P { x, y } => x + y } }", None),
-            ("fn f(p: (U8, U8)) -> Bool { match p { (x, x) => true, _ => false } }", None),
+            (
+                "fn f(t: (Bool, Bool)) -> U8 { match t { (true, true) => 3, (true, false) => 2, (false, true) => 1, (false, false) => 0 } }",
+                None,
+            ),
+            (
+                "fn f(xs: List<U8>) -> U8 { match xs { [] => 0, [h] => h, [h, _, ..] => h + 1 } }",
+                None,
+            ),
+            (
+                "struct P { x: U8, y: U8 } fn f(p: P) -> U8 { match p { P { x: 0, .. } => 0, P { x, y } => x + y } }",
+                None,
+            ),
+            (
+                "fn f(p: (U8, U8)) -> Bool { match p { (x, x) => true, _ => false } }",
+                None,
+            ),
             ("fn f(b: U8, a: U8) -> U8 { match b { a => a } }", None),
             (
                 "enum S { A { x: U8 }, B } fn f(s: S) -> U8 { match s { S::A { x } => x, S::B => 0 } }",

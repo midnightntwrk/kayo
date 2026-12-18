@@ -419,7 +419,7 @@ test go { same((1, 2)) }
             .iter_mut()
             .find(|f| f.name == name)
             .expect("fixture");
-        let kayo_dsl::lang::ast::Expr::Match { arms, .. } = &mut f.body else {
+        let kayo_dsl::lang::core_ir::Expr::Match { arms, .. } = &mut f.body else {
             panic!("expected match in {name}");
         };
         assert_eq!(arms.len(), 2);

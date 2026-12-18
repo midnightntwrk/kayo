@@ -5,12 +5,12 @@ use super::{
     VariantDecl, VariantKind, expr::lean_str_lit, lean_ident, lean_type,
 };
 use crate::lang::{
-    ast::{Expr, LawBody, TestDecl, TypeExpr, WhereClause},
     backend::{
         Backend, EmittedFile,
         symbolic::{SymbolicBackend, lower::esc},
     },
     core_eval::{EvalOutcome, Val, eval_program},
+    core_ir::{Expr, LawBody, TestDecl, TypeExpr, WhereClause},
 };
 use kayo_bundle::NullTelemetrySink;
 use kayo_kore::{Definition, Pattern, Sentence, Sort, parse_definition, parse_pattern};
@@ -88,7 +88,7 @@ fn driver(core: &CoreProgram, name: &str, run: Option<&Expr>) -> Result<CoreProg
         }
         TestDecl {
             name: "certify".into(),
-            span: run.span(),
+
             body: run.clone(),
             hook_binds: vec![],
         }
@@ -924,12 +924,22 @@ fn busmem_certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String> {
     let (name, cpu, bus) = (&m.name, &child.name, &handler.name);
     let cycle = lean_ident(&rule.name);
     let (specialization, method) = rule.where_clauses.iter().find_map(|clause| {
-        let WhereClause::Let(_, Expr::Call { callee, .. }, _) = clause else {
+        let WhereClause::Let(_, Expr::Call { callee, .. }) = clause else {
             return None;
         };
-        let method = callee
-            .strip_prefix(&format!("{cpu}__call_"))?
-            .strip_suffix(&format!("__handle_BusMem_{bus}"))?;
+        let method = child
+            .rules
+            .iter()
+            .find(|r| {
+                *callee
+                    == crate::lang::compose::specialization_name(
+                        cpu,
+                        &r.name,
+                        &[("BusMem".into(), bus.into())],
+                    )
+            })?
+            .name
+            .as_str();
         Some((callee, method))
     })?;
     let idx = child.rules.iter().position(|r| r.name == method)?;

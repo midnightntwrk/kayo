@@ -142,7 +142,7 @@ pub(crate) fn collect_pat_binders(
             };
             collect_pat_binders(p, inner, decls, visit);
         }
-        Pat::Tuple(a, b, _) => {
+        Pat::Tuple(a, b, _, _) => {
             let (x, y) = if let Some(TypeExpr::Tuple(x, y, ..)) = ty {
                 (Some(x.as_ref()), Some(y.as_ref()))
             } else {
@@ -409,7 +409,7 @@ pub(crate) fn check_body_linearity<'a>(
 }
 
 pub(crate) fn check_machine_linearity(
-    machine: &crate::lang::core_ir::CoreMachine,
+    machine: &crate::lang::stage::StageMachine,
     source: &crate::lang::ast::MachineDecl,
     struct_lin: &BTreeMap<String, Linearity>,
     decls: &Declarations<'_>,
@@ -643,7 +643,7 @@ pub(super) fn check_expr_lin(
                 ));
             }
         }
-        Expr::Tuple(a, b, _)
+        Expr::Tuple(a, b, _, _)
         | Expr::ListCons {
             head: a, tail: b, ..
         }

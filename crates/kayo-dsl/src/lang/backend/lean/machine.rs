@@ -3,11 +3,11 @@
 //! `step_sound` proofs, trace runners, and refinement projections for `LeanLayer` (`A4`).
 
 use super::TypeCtx;
-use crate::lang::ast::{RuleDecl, TypeExpr, VariantKind, WhereClause};
 use crate::lang::backend::lean::expr::{
     LeanEmitCtx, LeanMonad, bind_state_pat_types, emit_state_expr_lean, state_pat_to_pat,
 };
 use crate::lang::backend::lean::{emit_lean_variant, lean_ident, lean_type};
+use crate::lang::core_ir::{RuleDecl, TypeExpr, VariantKind, WhereClause};
 
 use crate::lang::core_ir::{CoreMachine, CoreProgram, CoreTape};
 use std::collections::{BTreeMap, BTreeSet};
@@ -301,7 +301,7 @@ fn emit_rule_params(
 fn emit_pat_then<F>(
     ectx: &mut LeanEmitCtx<'_>,
     val_var: &str,
-    pat: &crate::lang::ast::Pat,
+    pat: &crate::lang::core_ir::Pat,
     ty: Option<&TypeExpr>,
     bound: &mut BTreeSet<String>,
     cont: F,
@@ -320,7 +320,7 @@ fn emit_diffs_chain_lr(
     ectx: &mut LeanEmitCtx<'_>,
     m: &CoreMachine,
     r: &RuleDecl,
-    diffs: &[crate::lang::ast::TapeDiff],
+    diffs: &[crate::lang::core_ir::TapeDiff],
     bound: &mut BTreeSet<String>,
     ev_var: &str,
 ) -> String {
@@ -360,29 +360,33 @@ fn emit_where_chain_lr(
         return build_rule_commit(ectx, m, r, ev_var);
     };
     match first {
-        WhereClause::Requires(cond, _) => {
+        WhereClause::Requires(cond) => {
             let vc = ectx.fresh("wr");
             let ec = ectx.emit_expr(cond, Some(&TypeExpr::Bool));
             let next = emit_where_chain_lr(ectx, m, r, rest, ev_var);
             format!("(do let {vc} ← {ec}; if {vc} then {next} else KayoRule.propNone)")
         }
-        WhereClause::Let(pat, expr, _) => {
-            let vt = ectx.types.infer_expr(expr, &ectx.locals);
+        WhereClause::Let(pat, expr) => {
+            let vt = expr.ty().repr();
             let vv = ectx.fresh("wl");
             let ev = ectx.emit_expr(expr, None);
             if let Some(ref ty) = vt {
                 ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
             }
-            let matched = emit_pat_then(ectx, &vv, pat, vt.as_ref(), &mut BTreeSet::new(), |ec, _| {
-                emit_where_chain_lr(ec, m, r, rest, ev_var)
-            });
+            let matched = emit_pat_then(
+                ectx,
+                &vv,
+                pat,
+                vt.as_ref(),
+                &mut BTreeSet::new(),
+                |ec, _| emit_where_chain_lr(ec, m, r, rest, ev_var),
+            );
             format!("(do let {vv} ← {ev}; {matched})")
         }
-        WhereClause::Emit(ev, _) => {
+        WhereClause::Emit(ev) => {
             let ev_v = ectx.fresh("wev");
             let ee = ectx.emit_expr(ev, m.emits.as_ref());
-            let next =
-                emit_where_chain_lr(ectx, m, r, rest, &format!("(Option.some {ev_v})"));
+            let next = emit_where_chain_lr(ectx, m, r, rest, &format!("(Option.some {ev_v})"));
             format!("(do let {ev_v} ← {ee}; {next})")
         }
     }

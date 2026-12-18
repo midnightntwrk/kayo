@@ -3,11 +3,11 @@
 
 use super::{SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded};
 use crate::lang::ast::{
-    BinOp, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, Linearity, Param, Pat, RuleDecl,
-    StateExpr, StatePat, StructDecl, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
+    BinOp, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, Linearity, Param, Pat, RuleDecl, StateExpr,
+    StatePat, StructDecl, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
 };
-use crate::lang::core_ir::CoreMachine;
 use crate::lang::span::{LangError, Span};
+use crate::lang::stage::StageMachine as CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Build a right-nested N-ary `TypeExpr::Tuple` from 2+ element types (preserving `is_tail`).
@@ -24,8 +24,8 @@ pub(super) fn make_nary_tuple_ty(mut elems: Vec<TypeExpr>) -> TypeExpr {
 pub(super) fn make_nary_tuple_expr(mut elems: Vec<Expr>, sp: Span) -> Expr {
     assert!(elems.len() >= 2, "tuple needs >= 2 elements");
     let mut acc = elems.pop().expect("last elem");
-    while let Some(prev) = elems.pop() {
-        acc = Expr::Tuple(Box::new(prev), Box::new(acc), sp);
+    for (i, prev) in elems.into_iter().rev().enumerate() {
+        acc = Expr::Tuple(Box::new(prev), Box::new(acc), i != 0, sp);
     }
     acc
 }
@@ -34,8 +34,8 @@ pub(super) fn make_nary_tuple_expr(mut elems: Vec<Expr>, sp: Span) -> Expr {
 pub(super) fn make_nary_tuple_pat(mut elems: Vec<Pat>, sp: Span) -> Pat {
     assert!(elems.len() >= 2, "tuple needs >= 2 elements");
     let mut acc = elems.pop().expect("last elem");
-    while let Some(prev) = elems.pop() {
-        acc = Pat::Tuple(Box::new(prev), Box::new(acc), sp);
+    for (i, prev) in elems.into_iter().rev().enumerate() {
+        acc = Pat::Tuple(Box::new(prev), Box::new(acc), i != 0, sp);
     }
     acc
 }
@@ -110,7 +110,11 @@ pub(crate) fn classify_and_synthesize_tape(
 
 /// Synthesize `M__Inst`, `M__State`, `M__is_terminal`, pure callable rule helpers
 /// `M__call_<rule>`, `M__step_once`, and `M__call_run` for sub-machine `mname`.
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "sub-machine Stage-0 struct/enum/helper synthesis")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "sub-machine Stage-0 struct/enum/helper synthesis"
+)]
 pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContext<'_>) {
     if !ctx.synthesized_machines.insert(mname.to_owned()) {
         return;
@@ -160,7 +164,12 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     } else {
         let mut arms: Vec<(Pat, Expr)> = term_variants
             .iter()
-            .map(|v| (variant_wild_pat(&state_enum_name, v, sp), Expr::Bool(true, sp)))
+            .map(|v| {
+                (
+                    variant_wild_pat(&state_enum_name, v, sp),
+                    Expr::Bool(true, sp),
+                )
+            })
             .collect();
         arms.push((Pat::Wild(sp), Expr::Bool(false, sp)));
         Expr::Match {
@@ -331,7 +340,11 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
 /// 1. `sub_m` declares each handled `Eff` in its `[Eff, ...]` capability list (`unknown-effect`).
 /// 2. Each `handler_m` implements every `fn op(params) -> Ret` of `effect Eff` as an unguarded
 ///    callable rule with matching arity and types (`effect-handler-mismatch`).
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "one-shot effect state-threading synthesizer")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "one-shot effect state-threading synthesizer"
+)]
 pub(crate) fn ensure_effect_handled_rule_synthesized(
     sub_mname: &str,
     rule_name: &str,
@@ -432,16 +445,12 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         .as_ref()
         .is_some_and(|t| !matches!(t, TypeExpr::Unit));
 
-    let suffix = handlers
-        .iter()
-        .map(|(e, h)| format!("{e}_{h}"))
-        .collect::<Vec<_>>()
-        .join("__");
-    let fn_name = format!("{sub_mname}__call_{rule_name}__handle_{suffix}");
+    let fn_name = specialization_name(sub_mname, rule_name, handlers);
     if !ctx.synthesized_handlers.insert(fn_name.clone()) {
         return Ok((fn_name, guarded, has_ret));
     }
 
+    let saved = std::mem::take(ctx.fresh_counter);
     let sp = Span::default();
     let inst_name = format!("{sub_mname}__Inst");
     let state_enum_name = format!("{sub_mname}__State");
@@ -495,8 +504,7 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
     for wc in &rule.where_clauses {
         match wc {
             WhereClause::Requires(cond, wsp) => {
-                let (binds, new_cond) =
-                    thread_effects_expr(cond, &eff_to_handler, &mut cur_h, ctx);
+                let (binds, new_cond) = thread_effects_expr(cond, &eff_to_handler, &mut cur_h, ctx);
                 for (p, v) in binds {
                     threaded_where.push(WhereClause::Let(p, v, *wsp));
                 }
@@ -630,11 +638,16 @@ pub(crate) fn ensure_effect_handled_rule_synthesized(
         body: inner,
         span: sp,
     });
+    *ctx.fresh_counter = saved;
     Ok((fn_name, guarded, has_ret))
 }
 
 /// Thread one-shot effect handler state variables sequentially through an expression.
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "recursive pure state-threading across Expr variants")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "recursive pure state-threading across Expr variants"
+)]
 fn thread_effects_expr(
     expr: &Expr,
     eff_to_handler: &BTreeMap<String, (usize, String, BTreeMap<String, bool>)>,
@@ -673,6 +686,7 @@ fn thread_effects_expr(
                     Pat::Tuple(
                         Box::new(Pat::Var(next_h, *span)),
                         Box::new(Pat::Var(res_v.clone(), *span)),
+                        false,
                         *span,
                     ),
                     call,
@@ -708,11 +722,11 @@ fn thread_effects_expr(
                 },
             )
         }
-        Expr::Tuple(a, b, span) => {
+        Expr::Tuple(a, b, flat, span) => {
             let (mut b1, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
             let (mut b2, nb) = thread_effects_expr(b, eff_to_handler, cur_h, ctx);
             b1.append(&mut b2);
-            (b1, Expr::Tuple(Box::new(na), Box::new(nb), *span))
+            (b1, Expr::Tuple(Box::new(na), Box::new(nb), *flat, *span))
         }
         Expr::ListCons { head, tail, span } => {
             let (mut b1, nh) = thread_effects_expr(head, eff_to_handler, cur_h, ctx);
@@ -804,11 +818,7 @@ fn thread_effects_expr(
             let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
             (b, Expr::Try(Box::new(nx), *span))
         }
-        Expr::IsPat {
-            expr: x,
-            pat,
-            span,
-        } => {
+        Expr::IsPat { expr: x, pat, span } => {
             let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
             (
                 b,
@@ -1020,7 +1030,11 @@ fn wrap_let_binds(binds: Vec<(Pat, Expr)>, mut body: Expr, sp: Span) -> Expr {
     body
 }
 
-#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "Pool<M> struct and empty/spawn/prune helper synthesis")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "Pool<M> struct and empty/spawn/prune helper synthesis"
+)]
 pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'_>) {
     if !ctx.synthesized_pools.insert(mname.to_owned()) {
         return;
@@ -1166,6 +1180,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
             pat: Pat::Tuple(
                 Box::new(Pat::Var("__p_k".to_owned(), sp)),
                 Box::new(Pat::Var("__p_v".to_owned(), sp)),
+                false,
                 sp,
             ),
             ty: None,
@@ -1335,7 +1350,7 @@ fn build_rule_fn_body(
     };
     let ok_val = if has_ret {
         let ret_val = rule.ret_expr.clone().unwrap_or(Expr::Unit(sp));
-        Expr::Tuple(Box::new(next_inst), Box::new(ret_val), sp)
+        Expr::Tuple(Box::new(next_inst), Box::new(ret_val), false, sp)
     } else {
         next_inst
     };
@@ -1386,11 +1401,13 @@ fn build_rule_fn_body(
             if guarded {
                 Expr::None(sp)
             } else if has_ret {
-                let fb = default_expr_for_type(
-                    rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit),
+                let fb = default_expr_for_type(rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit), sp);
+                Expr::Tuple(
+                    Box::new(Expr::Var("__inst".to_owned(), sp)),
+                    Box::new(fb),
+                    false,
                     sp,
-                );
-                Expr::Tuple(Box::new(Expr::Var("__inst".to_owned(), sp)), Box::new(fb), sp)
+                )
             } else {
                 Expr::Var("__inst".to_owned(), sp)
             }
@@ -1543,15 +1560,7 @@ fn build_auto_rule_try_expr(
             WhereClause::Emit(_, _) => {}
         }
     }
-    wrap_rule_tape_and_state_binds(
-        m,
-        rule,
-        state_enum_name,
-        true,
-        inner,
-        || Expr::None(sp),
-        sp,
-    )
+    wrap_rule_tape_and_state_binds(m, rule, state_enum_name, true, inner, || Expr::None(sp), sp)
 }
 
 pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {
@@ -1573,9 +1582,10 @@ pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {
             args: Some(Vec::new()),
             span: sp,
         },
-        TypeExpr::Tuple(a, b, ..) => Expr::Tuple(
+        TypeExpr::Tuple(a, b, flat) => Expr::Tuple(
             Box::new(default_expr_for_type(a, sp)),
             Box::new(default_expr_for_type(b, sp)),
+            *flat,
             sp,
         ),
         _ => Expr::Unit(sp),
@@ -1588,5 +1598,37 @@ fn pool_index(n: i128, sp: Span) -> Expr {
         op: "to_u64".into(),
         args: Some(vec![Expr::Int(n, sp)]),
         span: sp,
+    }
+}
+
+pub(crate) fn specialization_name(
+    cpu: &str,
+    method: &str,
+    handlers: &[(String, String)],
+) -> String {
+    use std::fmt::Write;
+    let mut name = String::from("__handle");
+    for part in [cpu, method].into_iter().chain(
+        handlers
+            .iter()
+            .flat_map(|(effect, handler)| [effect.as_str(), handler.as_str()]),
+    ) {
+        write!(name, "_{}_{part}", part.len()).expect("writing to string");
+    }
+    name
+}
+
+#[cfg(test)]
+mod specialization_tests {
+    use super::specialization_name;
+    #[test]
+    fn underscores_do_not_erase_component_boundaries() {
+        let encode = |cpu, method, eff: &str, handler: &str| {
+            specialization_name(cpu, method, &[(eff.into(), handler.into())])
+        };
+        let original = encode("cpu_a", "read", "io_b", "bus");
+        assert_ne!(original, encode("cpu", "a_read", "io_b", "bus"));
+        assert_ne!(original, encode("cpu_a", "read", "io", "b_bus"));
+        assert_ne!(original, encode("cpu_a", "read_io", "b", "bus"));
     }
 }

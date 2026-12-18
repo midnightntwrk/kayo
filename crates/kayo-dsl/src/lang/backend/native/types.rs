@@ -2,14 +2,13 @@
 //! Static type context, recursive-enum box analysis, and Rust identifier/type formatting for
 //! `NativeLayer` (`A3`).
 
-use crate::lang::ast::{BinOp, Expr, FieldPat, Pat, TypeExpr, VariantKind};
 use crate::lang::core_ir::{CoreMachine, CoreProgram};
+use crate::lang::core_ir::{Expr, FieldPat, Pat, TypeExpr, VariantKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Type lookup table built once from a sealed [`CoreProgram`].
 #[derive(Debug, Clone)]
 pub struct TypeCtx {
-    verified: std::sync::Arc<crate::lang::typed_ir::CodegenTypes>,
     /// Constant types.
     pub(super) lazy: std::collections::BTreeSet<String>,
     /// Types of declared constants.
@@ -46,7 +45,6 @@ impl TypeCtx {
     #[must_use]
     pub fn from_core(core: &CoreProgram) -> Self {
         let mut ctx = Self {
-            verified: core.types.clone(),
             lazy: core
                 .consts
                 .iter()
@@ -73,8 +71,10 @@ impl TypeCtx {
         ctx.register_data_decls(core);
         for f in &core.fns {
             let pts = f.params.iter().map(|p| p.ty.clone()).collect();
-            ctx.fns
-                .insert(f.name.clone(), (pts, f.ret_ty.clone(), f.decreases.is_some()));
+            ctx.fns.insert(
+                f.name.clone(),
+                (pts, f.ret_ty.clone(), f.decreases.is_some()),
+            );
         }
         for q in &core.queries {
             let pts = q.params.iter().map(|p| p.ty.clone()).collect();
@@ -89,12 +89,12 @@ impl TypeCtx {
         }
         for l in &core.laws {
             let pts = match &l.body {
-                crate::lang::ast::LawBody::Expr(_) => Vec::new(),
-                crate::lang::ast::LawBody::ForallVal { params, .. } => {
+                crate::lang::core_ir::LawBody::Expr(_) => Vec::new(),
+                crate::lang::core_ir::LawBody::ForallVal { params, .. } => {
                     params.iter().map(|p| p.ty.clone()).collect()
                 }
-                crate::lang::ast::LawBody::Steps { machine, .. }
-                | crate::lang::ast::LawBody::Runs { machine, .. } => {
+                crate::lang::core_ir::LawBody::Steps { machine, .. }
+                | crate::lang::core_ir::LawBody::Runs { machine, .. } => {
                     vec![TypeExpr::Trace(Box::new(TypeExpr::Named(
                         machine.clone(),
                         Vec::new(),
@@ -154,7 +154,8 @@ impl TypeCtx {
                             }
                             fm.insert(f.name.clone(), f.ty.clone());
                         }
-                        self.enum_structs.insert((e.name.clone(), v.name.clone()), fm);
+                        self.enum_structs
+                            .insert((e.name.clone(), v.name.clone()), fm);
                     }
                 }
             }
@@ -195,14 +196,9 @@ impl TypeCtx {
         false
     }
 
-    pub(crate) fn comparison_types(
-        &self,
-        lhs: &Expr,
-        rhs: &Expr,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> (Option<TypeExpr>, Option<TypeExpr>) {
-        let lt = self.infer_expr(lhs, locals);
-        let rt = self.infer_expr(rhs, locals);
+    pub(crate) fn comparison_types(lhs: &Expr, rhs: &Expr) -> (Option<TypeExpr>, Option<TypeExpr>) {
+        let lt = lhs.ty().repr();
+        let rt = rhs.ty().repr();
         let operand = |expr: &Expr, ty: Option<TypeExpr>, other: &Option<TypeExpr>| {
             if let Expr::Int(n, _) = expr
                 && let Some(
@@ -225,464 +221,42 @@ impl TypeCtx {
         (operand(lhs, lt.clone(), &rt), operand(rhs, rt, &lt))
     }
 
-    /// Read verified source types before resolving target-specific representations.
-    #[must_use]
-    pub fn infer_expr(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
-        if let Some(ty) = self.verified.get(expr) {
-            return Some(ty.clone());
-        }
-        self.lowered_type(expr, locals)
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "representation of synthetic and unresolved polymorphic nodes"
-    )]
-    fn lowered_type(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
-        match expr {
-            Expr::Unit(_) => Some(TypeExpr::Unit),
-            Expr::Int(_, _) | Expr::BigInt(_, _) => Some(TypeExpr::Int),
-            Expr::Bool(_, _) | Expr::Forall { .. } | Expr::Exists { .. } | Expr::IsPat { .. } => {
-                Some(TypeExpr::Bool)
-            }
-            Expr::Str(_, _) => Some(TypeExpr::Str),
-            Expr::Var(x, _) => locals.get(x).or_else(|| self.consts.get(x)).cloned(),
-            Expr::Some(e, _) => self.infer_expr(e, locals).map(|t| TypeExpr::Option(Box::new(t))),
-            Expr::None(_)
-            | Expr::Lambda { .. }
-            | Expr::HandleEffect { .. }
-            | Expr::Ok(_, _)
-            | Expr::Err(_, _) => None,
-            Expr::Tuple(a, b, sp) => {
-                let more = matches!(b.as_ref(), Expr::Tuple(_, _, end) if end.end == sp.end);
-                Some(TypeExpr::Tuple(
-                    Box::new(self.infer_expr(a, locals)?),
-                    Box::new(self.infer_expr(b, locals)?),
-                    more,
-                ))
-            }
-            Expr::List(es, _) => es
-                .first()
-                .and_then(|e| self.infer_expr(e, locals))
-                .map(|t| TypeExpr::List(Box::new(t))),
-            Expr::ListCons { head, tail, .. } => self
-                .infer_expr(tail, locals)
-                .or_else(|| self.infer_expr(head, locals).map(|t| TypeExpr::List(Box::new(t)))),
-            Expr::StructLit { name, .. } => Some(TypeExpr::Named(name.clone(), Vec::new())),
-            Expr::CtorStruct { enum_name, .. } => {
-                Some(TypeExpr::Named(enum_name.clone(), Vec::new()))
-            }
-            Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. } => {
-                Some(TypeExpr::Trace(Box::new(TypeExpr::Named(
-                    machine.clone(),
-                    Vec::new(),
-                ))))
-            }
-            Expr::MethodCall { base, .. } => self.infer_expr(base, locals),
-            Expr::ListFold { list, init, elem_var, body, .. } => {
-                if let Some(t) = self.infer_expr(init, locals)
-                    && !matches!(t, TypeExpr::Int)
-                {
-                    Some(t)
-                } else {
-                    let mut l2 = locals.clone();
-                    if let Some(TypeExpr::List(et)) = self.infer_expr(list, locals) {
-                        l2.insert(elem_var.clone(), *et);
-                    }
-                    self.infer_expr(body, &l2)
-                        .or_else(|| self.infer_expr(init, locals))
-                }
-            }
-            Expr::Discard(inner, _) => self.infer_expr(inner, locals),
-            Expr::Assert { rest, .. } => rest
-                .as_deref()
-                .and_then(|r| self.infer_expr(r, locals))
-                .or(Some(TypeExpr::Bool)),
-            Expr::Try(e, _) => match self.infer_partial_result(e, locals)? {
-                PartialInferred::Known(TypeExpr::Option(inner) | TypeExpr::Result(inner, _)) => {
-                    Some(*inner)
-                }
-                PartialInferred::Known(other) => Some(other),
-                PartialInferred::ResultOk(inner) => Some(inner),
-                PartialInferred::ResultErr(_) => None,
-            },
-            Expr::Let { pat, ty, value, body, .. } => {
-                let mut l2 = locals.clone();
-                if let Some(vt) = ty.as_deref().cloned().or_else(|| self.infer_expr(value, locals)) {
-                    self.bind_pat_types(pat, &vt, &mut l2);
-                }
-                self.infer_expr(body, &l2)
-            }
-            Expr::If { then_br, else_br, .. } => {
-                let a = self.infer_partial_result(then_br, locals);
-                let b = self.infer_partial_result(else_br, locals);
-                merge_partial_inferred(a, b).and_then(PartialInferred::into_known)
-            }
-            Expr::Match { scrutinee, arms, .. } => {
-                let st = self.infer_expr(scrutinee, locals);
-                let mut acc: Option<PartialInferred> = None;
-                for (p, b) in arms {
-                    let mut l2 = locals.clone();
-                    if let Some(ref sty) = st {
-                        self.bind_pat_types(p, sty, &mut l2);
-                    }
-                    let cur = self.infer_partial_result(b, &l2);
-                    acc = merge_partial_inferred(acc, cur);
-                    if let Some(PartialInferred::Known(ref t)) = acc {
-                        return Some(t.clone());
-                    }
-                }
-                acc.and_then(PartialInferred::into_known)
-            }
-            Expr::TemporalMatch { then_br, else_br, .. } => self
-                .infer_expr(then_br, locals)
-                .or_else(|| self.infer_expr(else_br, locals)),
-            Expr::Unary { expr, .. } => self.infer_expr(expr, locals),
-            Expr::Binary { op, lhs, rhs, .. } => self.infer_binary(*op, lhs, rhs, locals),
-            Expr::Field { base, field, .. } => self.infer_field(base, field, locals),
-            Expr::QualCall { ns, op, args, .. } => self.infer_qual_call(ns, op, args.as_deref(), locals),
-            Expr::Call { callee, .. } => self.infer_call(callee),
-        }
-    }
-
-    fn infer_partial_result(
-        &self,
-        expr: &Expr,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<PartialInferred> {
-        match expr {
-            Expr::Ok(e, _) => self.infer_expr(e, locals).map(PartialInferred::ResultOk),
-            Expr::Err(e, _) => self.infer_expr(e, locals).map(PartialInferred::ResultErr),
-            _ => self.infer_expr(expr, locals).map(PartialInferred::Known),
-        }
-    }
-
-    fn infer_binary(
-        &self,
-        op: BinOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<TypeExpr> {
-        match op {
-            BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::And
-            | BinOp::Or
-            | BinOp::Implies => Some(TypeExpr::Bool),
-            BinOp::Concat => {
-                let lt = self.infer_expr(lhs, locals);
-                let rt = self.infer_expr(rhs, locals);
-                if matches!(lt, Some(TypeExpr::List(_))) {
-                    lt
-                } else if matches!(rt, Some(TypeExpr::List(_))) {
-                    rt
-                } else if matches!(lt, Some(TypeExpr::Bytes)) || matches!(rt, Some(TypeExpr::Bytes)) {
-                    Some(TypeExpr::Bytes)
-                } else {
-                    Some(TypeExpr::Str)
-                }
-            }
-            _ => {
-                let lt = self.infer_expr(lhs, locals);
-                let rt = self.infer_expr(rhs, locals);
-                match (lt, rt) {
-                    (Some(TypeExpr::Int), Some(r)) => Some(r),
-                    (Some(l), _) => Some(l),
-                    (None, r) => r,
-                }
-            }
-        }
-    }
-
-    fn infer_field(
-        &self,
-        base: &Expr,
-        field: &str,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<TypeExpr> {
-        let bt = self.infer_expr(base, locals)?;
-        match bt {
-            TypeExpr::Named(sname, _) => {
-                if let Some(mname) = sname.strip_suffix("__Step") {
-                    let m = self.machines.get(mname)?;
-                    return match field {
-                        "tapes" => Some(TypeExpr::Named(format!("{mname}Tapes"), Vec::new())),
-                        "state" => {
-                            if m.states.is_empty() {
-                                Some(TypeExpr::Unit)
-                            } else {
-                                Some(TypeExpr::Named(format!("{mname}State"), Vec::new()))
-                            }
-                        }
-                        "event" => m
-                            .emits
-                            .clone()
-                            .map(|e| TypeExpr::Option(Box::new(e)))
-                            .or_else(|| Some(TypeExpr::Option(Box::new(TypeExpr::Unit)))),
-                        _ => None,
-                    };
-                }
-                if let Some(mname) = sname.strip_suffix("Tapes")
-                    && let Some(m) = self.machines.get(mname)
-                {
-                    return m.tapes.iter().find(|t| t.name == field).map(|t| t.ty.clone());
-                }
-                self.structs.get(&sname)?.get(field).cloned()
-            }
-            TypeExpr::Trace(inner) => {
-                if matches!(field, "last" | "first")
-                    && let TypeExpr::Named(mname, _) = *inner
-                {
-                    return Some(TypeExpr::Named(format!("{mname}__Step"), Vec::new()));
-                }
-                None
-            }
-            ty @ TypeExpr::Tuple(..) if field.parse::<usize>().is_ok() => {
-                let idx = field.parse::<usize>().ok()?;
-                ty.tuple_elem_path(idx).map(|(t, _)| t.clone())
-            }
-            TypeExpr::List(inner) if matches!(field, "last" | "first") => Some(*inner),
-            _ => None,
-        }
-    }
-
-    fn infer_cast_and_bytes_qual(ns: &str, op: &str) -> Option<TypeExpr> {
-        match (ns, op) {
-            ("U8" | "U32" | "U64" | "U256", "to_u8") | ("Bytes", "get_or") => Some(TypeExpr::U8),
-            ("U8" | "U64", "to_u32") => Some(TypeExpr::U32),
-            ("U8" | "U16" | "U32" | "I64" | "U256" | "Int", "to_u64") | ("Bytes", "len") => {
-                Some(TypeExpr::U64)
-            }
-            ("U64", "to_i64") => Some(TypeExpr::I64),
-            ("U8" | "U64" | "Int", "to_u256")
-            | ("U256", "from_u64" | "from_int")
-            | ("Bytes", "to_u256_be") => Some(TypeExpr::U256),
-            ("U8" | "U16" | "U32" | "U64" | "I64" | "U256", "to_int") => Some(TypeExpr::Int),
-            ("Int" | "U8" | "U16" | "U32" | "U64" | "I64" | "U256", "to_str")
-            | ("U256", "to_hex") => Some(TypeExpr::Str),
-            ("U256", "from_hex") => Some(TypeExpr::Option(Box::new(TypeExpr::U256))),
-            (
-                "Bytes",
-                "empty" | "from_u8" | "from_list" | "zeros" | "slice" | "concat" | "from_u256_be",
-            ) => Some(TypeExpr::Bytes),
-            ("Bytes", "get") => Some(TypeExpr::Option(Box::new(TypeExpr::U8))),
-            _ => None,
-        }
-    }
-
-    #[expect(clippy::too_many_lines, reason = "exhaustive QualCall stdlib type inference for NativeLayer")]
-    fn infer_qual_call(
-        &self,
-        ns: &str,
-        op: &str,
-        args: Option<&[Expr]>,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<TypeExpr> {
-        if let Some(ty) = Self::infer_cast_and_bytes_qual(ns, op) {
-            return Some(ty);
-        }
-        if let Some(w) = width_ns_type(ns) {
-            return if op.starts_with("checked_") {
-                Some(TypeExpr::Option(Box::new(w)))
-            } else {
-                Some(w)
-            };
-        }
-        match (ns, op) {
-            ("Map" | "Set", "contains")
-            | ("List", "is_empty")
-            | ("Str", "starts_with" | "ends_with") => Some(TypeExpr::Bool),
-            ("Map" | "Set" | "List" | "Str", "len") => Some(TypeExpr::U64),
-            ("Map", "insert") => args
-                .and_then(|a| a.first())
-                .and_then(|e| self.infer_expr(e, locals))
-                .or_else(|| {
-                    let a = args?;
-                    let kt = self.infer_expr(a.get(1)?, locals)?;
-                    let vt = self.infer_expr(a.get(2)?, locals)?;
-                    if matches!(kt, TypeExpr::Int) || matches!(vt, TypeExpr::Int) {
-                        None
-                    } else {
-                        Some(TypeExpr::Map(Box::new(kt), Box::new(vt)))
-                    }
-                }),
-            ("Set", "insert") => args
-                .and_then(|a| a.first())
-                .and_then(|e| self.infer_expr(e, locals))
-                .or_else(|| {
-                    let a = args?;
-                    let et = self.infer_expr(a.get(1)?, locals)?;
-                    if matches!(et, TypeExpr::Int) {
-                        None
-                    } else {
-                        Some(TypeExpr::Set(Box::new(et)))
-                    }
-                }),
-            ("Map" | "Set", "remove") => {
-                args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-            }
-            ("Map", "get") => {
-                if let Some(TypeExpr::Map(_, v)) =
-                    args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-                {
-                    Some(TypeExpr::Option(v))
-                } else {
-                    None
-                }
-            }
-            ("Map", "entries") => {
-                if let Some(TypeExpr::Map(k, v)) =
-                    args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-                {
-                    Some(TypeExpr::List(Box::new(TypeExpr::pair(k, v))))
-                } else {
-                    None
-                }
-            }
-            ("Map", "get_or") => {
-                if let Some(TypeExpr::Map(_, v)) =
-                    args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-                {
-                    Some(*v)
-                } else {
-                    args.and_then(|a| a.get(2)).and_then(|e| self.infer_expr(e, locals))
-                }
-            }
-            ("List", "head" | "get") => {
-                if let Some(TypeExpr::List(t)) =
-                    args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-                {
-                    Some(TypeExpr::Option(t))
-                } else {
-                    None
-                }
-            }
-            ("List", "get_or") => {
-                if let Some(TypeExpr::List(t)) =
-                    args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-                {
-                    Some(*t)
-                } else {
-                    args.and_then(|a| a.get(2)).and_then(|e| self.infer_expr(e, locals))
-                }
-            }
-            ("List", "push") => args
-                .and_then(|a| a.first())
-                .and_then(|e| self.infer_expr(e, locals))
-                .or_else(|| {
-                    let a = args?;
-                    let et = self.infer_expr(a.get(1)?, locals)?;
-                    if matches!(et, TypeExpr::Int) {
-                        None
-                    } else {
-                        Some(TypeExpr::List(Box::new(et)))
-                    }
-                }),
-            ("List", "tail" | "concat" | "set" | "take" | "drop" | "reverse") => {
-                args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
-            }
-            ("Str", "concat" | "slice" | "unescape_lit") => Some(TypeExpr::Str),
-            ("Str", "strip_prefix" | "strip_suffix") => {
-                Some(TypeExpr::Option(Box::new(TypeExpr::Str)))
-            }
-            ("Str", "byte_at") => Some(TypeExpr::Option(Box::new(TypeExpr::U8))),
-            _ => {
-                if let Some((_, ret)) = self.hooks.get(&(ns.to_owned(), op.to_owned())) {
-                    return Some(ret.clone());
-                }
-                if self.enum_tuples.contains_key(&(ns.to_owned(), op.to_owned()))
-                    || self.enum_structs.contains_key(&(ns.to_owned(), op.to_owned()))
-                {
-                    return Some(TypeExpr::Named(ns.to_owned(), Vec::new()));
-                }
-                None
-            }
-        }
-    }
-
-    fn infer_call(&self, callee: &str) -> Option<TypeExpr> {
-        if let Some((_, ret, _)) = self.fns.get(callee) {
-            return Some(ret.clone());
-        }
-        if let Some((_, ret)) = self.queries.get(callee) {
-            return Some(ret.clone());
-        }
-        if self.laws.contains_key(callee) {
-            return Some(TypeExpr::Bool);
-        }
-        if let Some(g) = callee.strip_suffix("_parse_str")
-            && let Some(ast) = self.grammars.get(g)
-        {
-            return Some(TypeExpr::Option(Box::new(TypeExpr::Named(
-                ast.clone(),
-                Vec::new(),
-            ))));
-        }
-        if let Some(g) = callee.strip_suffix("_lex")
-            && self.grammars.contains_key(g)
-        {
-            return Some(TypeExpr::List(Box::new(TypeExpr::Str)));
-        }
-        if let Some(g) = callee.strip_suffix("_parse")
-            && let Some(ast) = self.grammars.get(g)
-        {
-            return Some(TypeExpr::Option(Box::new(TypeExpr::Named(
-                ast.clone(),
-                Vec::new(),
-            ))));
-        }
-        if let Some(g) = callee.strip_suffix("_highlight")
-            && self.grammars.contains_key(g)
-        {
-            return Some(TypeExpr::List(Box::new(TypeExpr::pair(
-                Box::new(TypeExpr::Str),
-                Box::new(TypeExpr::Str),
-            ))));
-        }
-        None
-    }
-
     /// Record local variable bindings introduced by matching `pat` against type `ty`.
     pub fn bind_pat_types(&self, pat: &Pat, ty: &TypeExpr, out: &mut BTreeMap<String, TypeExpr>) {
         match pat {
-            Pat::Var(x, _) => {
-                out.insert(x.clone(), ty.clone());
+            Pat::Bind(x) | Pat::EqVar(x) => {
+                out.insert(x.name_hint.clone(), ty.clone());
             }
-            Pat::At(x, inner, _) => {
-                out.insert(x.clone(), ty.clone());
+            Pat::At(x, inner) => {
+                out.insert(x.name_hint.clone(), ty.clone());
                 self.bind_pat_types(inner, ty, out);
             }
-            Pat::Or(p1, p2, _) => {
+            Pat::Or(p1, p2) => {
                 self.bind_pat_types(p1, ty, out);
                 self.bind_pat_types(p2, ty, out);
             }
-            Pat::Some(p, _) => {
+            Pat::Some(p) => {
                 if let TypeExpr::Option(inner) = ty {
                     self.bind_pat_types(p, inner, out);
                 }
             }
-            Pat::Ok(p, _) => {
+            Pat::Ok(p) => {
                 if let TypeExpr::Result(ok_t, _) = ty {
                     self.bind_pat_types(p, ok_t, out);
                 }
             }
-            Pat::Err(p, _) => {
+            Pat::Err(p) => {
                 if let TypeExpr::Result(_, err_t) = ty {
                     self.bind_pat_types(p, err_t, out);
                 }
             }
-            Pat::Tuple(p1, p2, _) => {
+            Pat::Tuple(p1, p2) => {
                 if let TypeExpr::Tuple(t1, t2, ..) = ty {
                     self.bind_pat_types(p1, t1, out);
                     self.bind_pat_types(p2, t2, out);
                 }
             }
-            Pat::ListSingle(p, _) => {
+            Pat::ListSingle(p) => {
                 if let TypeExpr::List(inner) = ty {
                     self.bind_pat_types(p, inner, out);
                 }
@@ -735,10 +309,10 @@ impl TypeCtx {
                     }
                 }
             }
-            Pat::Bits(bfs, _) => {
+            Pat::Bits(bfs) => {
                 for bf in bfs {
-                    if let crate::lang::ast::BitField::Var { name, .. } = bf {
-                        out.insert(name.clone(), TypeExpr::U8);
+                    if let crate::lang::core_ir::BitField::Var { name, .. } = bf {
+                        out.insert(name.name_hint.clone(), TypeExpr::U8);
                     }
                 }
             }
@@ -756,8 +330,8 @@ impl TypeCtx {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
-                    if let Some(ft) = fm.get(f) {
-                        out.insert(f.clone(), ft.clone());
+                    if let Some(ft) = fm.get(&f.name_hint) {
+                        out.insert(f.name_hint.clone(), ft.clone());
                     }
                 }
                 FieldPat::Named(f, p) => {
@@ -793,9 +367,7 @@ fn ty_references_named(ty: &TypeExpr, target: &str) -> bool {
         | TypeExpr::List(t)
         | TypeExpr::Set(t)
         | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t) => {
-            ty_references_named(t, target)
-        }
+        | TypeExpr::Pool(t) => ty_references_named(t, target),
         TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, ..) => {
             ty_references_named(a, target) || ty_references_named(b, target)
         }
@@ -904,41 +476,12 @@ pub fn rust_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
         Some(TypeExpr::I64) => format!("{n}i64"),
         Some(TypeExpr::U256) => {
             let u = crate::lang::u256::KayoU256::from_i128_mod(n);
-            format!("KayoU256([{}u64, {}u64, {}u64, {}u64])", u.0[0], u.0[1], u.0[2], u.0[3])
+            format!(
+                "KayoU256([{}u64, {}u64, {}u64, {}u64])",
+                u.0[0], u.0[1], u.0[2], u.0[3]
+            )
         }
         _ => format!("KayoInt::from_i128({n})"),
-    }
-}
-
-enum PartialInferred {
-    Known(TypeExpr),
-    ResultOk(TypeExpr),
-    ResultErr(TypeExpr),
-}
-
-impl PartialInferred {
-    fn into_known(self) -> Option<TypeExpr> {
-        match self {
-            Self::Known(t) => Some(t),
-            Self::ResultOk(_) | Self::ResultErr(_) => None,
-        }
-    }
-}
-
-fn merge_partial_inferred(
-    a: Option<PartialInferred>,
-    b: Option<PartialInferred>,
-) -> Option<PartialInferred> {
-    match (a, b) {
-        (Some(PartialInferred::Known(t)), _) | (_, Some(PartialInferred::Known(t))) => {
-            Some(PartialInferred::Known(t))
-        }
-        (Some(PartialInferred::ResultOk(ok)), Some(PartialInferred::ResultErr(err)))
-        | (Some(PartialInferred::ResultErr(err)), Some(PartialInferred::ResultOk(ok))) => {
-            Some(PartialInferred::Known(TypeExpr::Result(Box::new(ok), Box::new(err))))
-        }
-        (Some(x), _) => Some(x),
-        (None, y) => y,
     }
 }
 

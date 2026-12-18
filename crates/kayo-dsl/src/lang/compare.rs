@@ -6,7 +6,7 @@
 //! and separation between shared frontend static refusals and backend runtime execution so stubs
 //! never masquerade as passing tests.
 
-use crate::lang::ast::{TestDecl, TypeExpr};
+use crate::lang::core_ir::{TestDecl, TypeExpr};
 use crate::lang::backend::lean::{LeanBackend, emit_batch_lean_spec};
 use crate::lang::backend::native::{NativeBackend, emit_batch_native_lib};
 use crate::lang::backend::symbolic::decode::{Decoded, decode_final};
@@ -665,7 +665,7 @@ fn eval_core_symbolic_with_hooks(
     // Source drivers put an entire program in the test argument. Parsing it
     // costs simplifier polls proportional to its size, even for a single step.
     let input_bytes = core.tests.first().map_or(0, |test| {
-        test.span.end.saturating_sub(test.span.start).min(16_384) as u64
+        serde_json::to_vec(test).map_or(0, |bytes|bytes.len().min(16_384) as u64)
     });
     let budget = ExecutionBudget::default()
         .with_max_steps(20_000)

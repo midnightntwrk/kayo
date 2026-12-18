@@ -15,14 +15,13 @@
 use super::kdsl::{KSort, SymKind, Unit};
 use super::lower::{Alt, Arm, Cx, Lowerer, esc, lit_str, uv, wl};
 use super::prelude::rf;
-use crate::lang::ast::{
-    Expr, HandleArm, HookBind, Pat, RuleDecl, StateExpr, StatePat, TypeExpr, WhereClause,
-};
 use crate::lang::core_ir::CoreMachine;
-use crate::lang::span::Span;
+use crate::lang::core_ir::{
+    Expr, HandleArm, HookBind, Pat, RuleDecl, StatePat, TypeExpr, WhereClause,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
-const SP: Span = Span::new(0, 0, 0, 0);
 const EV: &str = "#ev";
 const TC: &str = "#tc";
 const SC: &str = "#sc";
@@ -33,19 +32,19 @@ fn state_pat(m: &str, sp: &StatePat) -> Pat {
             enum_name: m.to_owned(),
             variant: s.clone(),
             args: Vec::new(),
-            span: SP,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
         StatePat::Tuple(s, ps) => Pat::Ctor {
             enum_name: m.to_owned(),
             variant: s.clone(),
             args: ps.clone(),
-            span: SP,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
         StatePat::Struct(s, fps) => Pat::CtorStruct {
             enum_name: m.to_owned(),
             variant: s.clone(),
             fields: fps.clone(),
-            span: SP,
+            owner: crate::lang::core_ir::CtorOwner::MachineState,
         },
     }
 }
@@ -120,6 +119,7 @@ impl Lowerer<'_> {
     }
 
     fn lower_machine(&mut self, m: &CoreMachine) {
+        self.begin_declaration();
         for (i, r) in m.rules.iter().enumerate() {
             let sym = Self::rule_sym(&m.name, i);
             let inputs = if is_input(r) {
@@ -340,7 +340,7 @@ impl Lowerer<'_> {
         }
         let sp = match &r.state_trans {
             Some(st) => state_pat(&m.name, &st.from),
-            None => Pat::Wild(SP),
+            None => Pat::Wild,
         };
         let ps: Vec<_> = r.diffs.iter().map(|diff| &diff.pat).collect();
         let states = self.pats(&[&sp], &BTreeSet::new());
@@ -467,7 +467,7 @@ impl Lowerer<'_> {
         let mut sig = vec![KSort::Val];
         sig.extend(Self::tail_sorts(&caps, cx));
         match &r.where_clauses[i] {
-            WhereClause::Requires(c, _) => {
+            WhereClause::Requires(c) => {
                 let v = self.ex(c, cx);
                 let rest = self.where_chain(m, r, i + 1, cx);
                 let k = format!("Wr'{}", self.fresh());
@@ -484,7 +484,7 @@ impl Lowerer<'_> {
                 ));
                 format!("{k}({v}, {tail})")
             }
-            WhereClause::Emit(e, _) => {
+            WhereClause::Emit(e) => {
                 let v = self.ex(e, cx);
                 let rest = self.where_chain(m, r, i + 1, cx);
                 let mut map = BTreeMap::new();
@@ -503,7 +503,7 @@ impl Lowerer<'_> {
                 self.eq(&format!("{k}(v, {tail}) => {rest} @20"));
                 format!("{k}({v}, {tail})")
             }
-            WhereClause::Let(p, e, _) => {
+            WhereClause::Let(p, e) => {
                 let v = self.ex(e, cx);
                 let alts = self.pats(&[p], &BTreeSet::new());
                 let names = Self::alt_names(&alts);
@@ -538,11 +538,17 @@ impl Lowerer<'_> {
         }
     }
 
-    fn state_expr(&mut self, m: &CoreMachine, se: &StateExpr, cx: &Cx) -> String {
+    fn state_expr(&mut self, m: &CoreMachine, se: &Expr, cx: &Cx) -> String {
         let ml = lit_str(&m.name);
         match se {
-            StateExpr::Unit(s) => format!("VCtor({ml}, {}, LNil())", lit_str(s)),
-            StateExpr::Tuple(s, es) => {
+            Expr::QualCall {
+                op: s, args: None, ..
+            } => format!("VCtor({ml}, {}, LNil())", lit_str(s)),
+            Expr::QualCall {
+                op: s,
+                args: Some(es),
+                ..
+            } => {
                 let items: Vec<String> = es
                     .iter()
                     .zip(m.state_tuple(s))
@@ -553,7 +559,9 @@ impl Lowerer<'_> {
                     .collect();
                 format!("WCtor({ml}, {}, {})", lit_str(s), wl(&items))
             }
-            StateExpr::Struct(s, fields) => {
+            Expr::CtorStruct {
+                variant: s, fields, ..
+            } => {
                 let sl = lit_str(s);
                 let ml2 = ml.clone();
                 self.build_fields(
@@ -570,10 +578,11 @@ impl Lowerer<'_> {
                     cx,
                 )
             }
-            StateExpr::If {
+            Expr::If {
                 cond,
-                then_st,
-                else_st,
+                then_br: then_st,
+                else_br: else_st,
+                ..
             } => {
                 let c = self.ex(cond, cx);
                 let caps = cx.scope.clone();
@@ -591,7 +600,9 @@ impl Lowerer<'_> {
                     cx,
                 )
             }
-            StateExpr::Match { scrutinee, arms } => {
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
                 let v = self.ex(scrutinee, cx);
                 let caps = cx.scope.clone();
                 let mut out = Vec::new();
@@ -614,6 +625,7 @@ impl Lowerer<'_> {
                     None,
                 )
             }
+            _ => unreachable!("invalid state expression"),
         }
     }
 
