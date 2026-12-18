@@ -142,7 +142,7 @@ def printableDefinition (d : Definition) : Bool :=
   d.attrs.all printableApp && !d.modules.isEmpty && d.modules.all printableModule
 
 def printableRequest (x : Request) : Bool :=
-  printableDefinition x.definition && printable x.start && x.writtenCensus.isEmpty
+  printableDefinition x.definition && printable x.start && x.writtenCensus.isEmpty && decide (x.evalMode = .auto)
 
 theorem parseAll_of_run {α : Type} {p : Nat → P α} {x : α} {s : String} {ts : List Token}
     (tokens : lex s = .ok ts) (read : (p (ts.length + 1)).run ts = .ok (x, [])) :
@@ -218,8 +218,8 @@ theorem parse_request (x : Request) (ok : printableRequest x = true) :
     request (Printer.definition x.definition) x.root (Printer.pattern x.start) x.readings =
       .ok x := by
   cases x
-  simp only [printableRequest, Bool.and_eq_true, List.isEmpty_iff] at ok
-  obtain ⟨⟨hd,hp⟩,rfl⟩ := ok
+  simp only [printableRequest, Bool.and_eq_true, List.isEmpty_iff, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨hd,hp⟩,rfl⟩,rfl⟩ := ok
   rw [request, parse_definition _ hd, parse_pattern _ hp] <;> rfl
 
 theorem definition_injective {d e : Definition}

@@ -64,7 +64,7 @@ private def runCase (line : String) : IO String := do
   if mode == "default" then
     flags := "--fixed-defaults" :: flags
   let opts := CLI.options (flags ++ splitSep ',' readingsStr)
-  let (limit, readings, _) ← match opts with
+  let (limit, readings, _, evalMode) ← match opts with
     | .ok o => pure o
     | .error e =>
       let dt := (← IO.monoNanosNow) - t0
@@ -76,7 +76,7 @@ private def runCase (line : String) : IO String := do
       return s!"{cid}\texpect_parse_error\terror\t{sanitize e}\tfalse\t{dt / 1000}"
   let text ← CLI.readFile defPath
   let initial ← CLI.readFile startPath
-  let result := CLI.evaluate text root initial readings limit true
+  let result := CLI.evaluate text root initial readings limit true evalMode
   let dt := (← IO.monoNanosNow) - t0
   match result with
   | .error st msg =>

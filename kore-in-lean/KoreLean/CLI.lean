@@ -6,10 +6,11 @@ import KoreLean.Backend.Runtime
 
 namespace KoreLean.CLI
 
-def options (xs : List String) (execution : Bool := true) (strict : Bool := false) : Except String (Option Nat × Readings × Bool) := do
+def options (xs : List String) (execution : Bool := true) (strict : Bool := false) : Except String (Option Nat × Readings × Bool × EvalMode) := do
   let mut budget : Option Nat := some 10000
   let mut r : Readings := []
   let mut replay := false
+  let mut evalMode := EvalMode.auto
   let mut mode := Registry.Mode.explicitOnly
   for x in xs do
     if x == "--verify" then
@@ -19,6 +20,13 @@ def options (xs : List String) (execution : Bool := true) (strict : Bool := fals
       mode := .fixed
     else
       match x.splitOn "=" with
+      | ["--eval-mode", value] =>
+        unless execution do throw "--eval-mode is an execution option"
+        evalMode ← match value with
+          | "auto" => pure .auto
+          | "cbv" => pure .cbv
+          | "step" => pure .step
+          | _ => throw "expected auto, cbv or step for --eval-mode"
       | ["--budget", "ground"] =>
         unless execution do throw "--budget is an execution option"
         budget := none
@@ -33,7 +41,7 @@ def options (xs : List String) (execution : Bool := true) (strict : Bool := fals
       | _ => throw s!"expected parameter=reading, got '{x}'"
   let chosen ← if execution && !strict then pure (mode.expand Registry.parameters r.reverse)
     else Registry.prepare Registry.parameters mode r.reverse
-  return (budget, chosen, replay)
+  return (budget, chosen, replay, evalMode)
 
 def render := Printer.answer
 
@@ -50,7 +58,7 @@ inductive Result where
 /-- Shared by the interactive and batch front ends. Settlement and
     replay use the same prepared host and detector. -/
 def evaluate (text root initial : String) (readings : Readings) (limit : Option Nat)
-    (replay : Bool) : Result := Id.run do
+    (replay : Bool) (mode : EvalMode := .auto) : Result := Id.run do
   match Parser.RuleAliases.read text root initial readings with
   | .error e =>
     if e.startsWith "kk:" then return .answer (.refused e) (replay && replayRefusal text root initial readings e)
@@ -61,7 +69,8 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
     return .answer (.refused id) checked
   | .ok (.halted _ e) =>
     return .answer e (replay && Parser.RuleAliases.replay text root initial readings e)
-  | .ok (.accepted _ x) =>
+  | .ok (.accepted _ request) =>
+    let x := { request with evalMode := mode }
     if !Registry.accepts Registry.parameters x.readings then
       let r : Exec.Report := ⟨.unsupported "unsupported:readings-inadmissible", .inadmissible⟩
       return .answer r.answer (replay && Exec.verify Builtin.defaultHost x r)
@@ -71,6 +80,8 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
     let host := (Backend.runtimePlugin x cache).host
     if budget == 0 then
       let ctx := Exec.Context.make x host
+      if !ctx.info.equations.all (fun key es => es.all (·.head.name == key)) then
+        return .error "input_error" "inconsistent equation index"
       if (ctx.sig.result? x.start).isNone then return .error "input_error" "missing start sort"
       return .exhausted
     if let some e := Rulings.Structural.beforeSearch host x then

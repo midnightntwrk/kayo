@@ -10,7 +10,7 @@ inductive DefinitionSyntax : List Token → Definition → Prop where
 /-- The external request format has two KORE texts. The root and readings
     are supplied independently of the grammar and must be preserved exactly. -/
 def RequestSyntax (text root start : String) (r : Readings) (x : Request) : Prop :=
-  x.root = root ∧ x.readings = r ∧ x.writtenCensus = [] ∧
+  x.root = root ∧ x.readings = r ∧ x.writtenCensus = [] ∧ x.evalMode = .auto ∧
   (∃ ts, lex text = .ok ts ∧ DefinitionSyntax ts x.definition) ∧
   (∃ ts, lex start = .ok ts ∧ PatternSyntax ts x.start)
 
@@ -68,11 +68,11 @@ theorem parse_request_iff (text root start : String) (r : Readings) (x : Request
       | error _ => rw [second] at ok; contradiction
       | ok p =>
         rw [second] at ok
-        change (Except.ok (Request.mk d root p r []) : Except String _) = .ok x at ok
+        change (Except.ok (Request.mk d root p r [] .auto) : Except String _) = .ok x at ok
         rw [← Except.ok.inj ok]
-        exact ⟨rfl, rfl, rfl, definition_sound first, pattern_sound second⟩
+        exact ⟨rfl, rfl, rfl, rfl, definition_sound first, pattern_sound second⟩
   · cases x
-    rintro ⟨rfl, rfl, empty, defOK, patOK⟩
+    rintro ⟨rfl, rfl, empty, rfl, defOK, patOK⟩
     cases empty
     rw [request, (parse_definition_iff _ _).mpr defOK, (parse_pattern_iff _ _).mpr patOK] <;> rfl
 

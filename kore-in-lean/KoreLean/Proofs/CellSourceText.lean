@@ -20,7 +20,7 @@ theorem FromText.same_tokens {text root start : String} {rs : Readings} {x : Inp
     ∃ ts, Parser.Tokenizes text ts ∧ Parser.DefinitionSyntax ts x.request.definition ∧
       Parser.parseTokens (Parser.definitionBody (Parser.readPatWith Parser.Disjunction.build)) ts =
         .ok x.written := by
-  obtain ⟨ts, tok, body⟩ := h.source.1.2.2.2.1
+  obtain ⟨ts, tok, body⟩ := h.source.1.2.2.2.2.1
   have parsed := h.written
   unfold Parser.Disjunction.definition Parser.definitionWith Parser.parseAll at parsed
   rw [(Parser.lex_iff text ts).mpr tok] at parsed

@@ -1,5 +1,8 @@
 # Lean hardening audit
 
+See [C3 written fixed points](C3-FIXEDPOINT.md) for the follow-up on
+the P1 evaluator, including the 17 direct and lifted observations.
+
 Hardening passes C1–C3 were run on Lean 4.37.0 under `kore-in-lean/`. Ticket strings
 are unchanged.
 

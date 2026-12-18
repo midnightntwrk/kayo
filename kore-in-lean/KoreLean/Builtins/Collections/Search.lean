@@ -23,6 +23,49 @@ def unique (cmp : Pat → Pat → Option Bool) : Rows Pat → Option Bool
 def status (k : Kind) (cmp : Pat → Pat → Option Bool) (xs : Rows Pat) : Option Bool :=
   if k = .list then some true else unique cmp xs
 
+namespace KeyIndex
+
+variable {cmp : Pat → Pat → Option Bool}
+
+def distinct (index : KeyIndex cmp) : Std.HashSet String → Rows Pat → Bool
+  | _, [] => true
+  | seen, (p,_) :: xs =>
+    match index.key p with
+    | some x => !seen.contains x && index.distinct (seen.insert x) xs
+    | none => false
+
+private theorem miss (index : KeyIndex cmp) (p : Pat) (x : String) (hp : index.key p = some x)
+    (xs : Rows Pat) (seen : Std.HashSet String) (mem : x ∈ seen)
+    (ok : index.distinct seen xs = true) : find cmp p xs = some none := by
+  induction xs generalizing seen with
+  | nil => rfl
+  | cons e xs ih =>
+    obtain ⟨q,v⟩ := e
+    rw [distinct] at ok
+    split at ok
+    next y hy =>
+      obtain ⟨fresh,tail⟩ := Bool.and_eq_true_iff.mp ok
+      have ne : x ≠ y := by rintro rfl; simp [mem] at fresh
+      rw [find, index.apart p q x y hp hy ne]
+      exact ih _ (by simp [mem]) tail
+    · contradiction
+
+theorem unique_of_distinct (index : KeyIndex cmp) (xs : Rows Pat) (seen : Std.HashSet String)
+    (ok : index.distinct seen xs = true) : unique cmp xs = some true := by
+  induction xs generalizing seen with
+  | nil => rfl
+  | cons e xs ih =>
+    obtain ⟨p,v⟩ := e
+    rw [distinct] at ok
+    split at ok
+    next x hp =>
+      have tail := (Bool.and_eq_true_iff.mp ok).2
+      rw [unique, index.miss p x hp xs (seen.insert x) (by simp) tail]
+      exact ih _ tail
+    · contradiction
+
+end KeyIndex
+
 variable {M : Model} {ρ : Valuation M} {k : Kind} {r : Roles}
   {accept : Pat → Bool} {cmp : Pat → Pat → Option Bool}
 

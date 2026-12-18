@@ -102,7 +102,7 @@ structure KProgram where
   readings : Readings
 
 def KProgram.liftRequest (k : KProgram) (x : Request) : Request :=
-  ⟨k.definition, k.root, k.encode x, k.readings, []⟩
+  ⟨k.definition, k.root, k.encode x, k.readings, [], .auto⟩
 
 namespace Obligations
 

@@ -22,8 +22,8 @@ def projected (s : KSort) (h : Head) (x y : Var) (p : Pat) :=
 
 def projection (ctx : Context) (h : Head) (p q : Pat) (f : Formula) :=
   match f.body with
-  | .bin .imp _ _ (.cmp .eq s _ (.app _ [.var x,.var y]) _) =>
-    decide (x.isSet = false ∧ y.isSet = false ∧ x ≠ y ∧ x.ty = s ∧
+  | .bin .imp _ _ (.cmp .eq s _ (.app g [.var x,.var y]) _) =>
+    decide (g.name = h.name ∧ x.isSet = false ∧ y.isSet = false ∧ x ≠ y ∧ x.ty = s ∧
       p.closed = true ∧ ctx.singleton p = true ∧ Refute.vertex ctx s p = true ∧
       Refute.vertex ctx y.ty q = true ∧ ctx.statedAt s (projected s h x y p) = true)
   | _ => false

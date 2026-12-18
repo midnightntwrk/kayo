@@ -188,9 +188,33 @@ mutual
       cases ys <;> simp [sameList, ih, rest]
 end
 
-def sameShared (p q : Pat) := withPtrEq p q (fun _ => same p q) (same_iff p q).mpr
+@[inline] private def sharedCheck (p q : Pat) (next : Unit → {b : Bool // b = same p q}) :
+    {b : Bool // b = same p q} :=
+  ⟨withPtrEq p q (fun _ => (next ()).val)
+    (fun eq => (next ()).property.trans ((same_iff p q).mpr eq)), (next ()).property⟩
 
-@[csimp] theorem same_eq_shared : @same = @sameShared := rfl
+mutual
+  private def sameTree (p q : Pat) : {b : Bool // b = same p q} :=
+    sharedCheck p q fun _ =>
+      match p, q with
+      | .app f xs, .app g ys =>
+        ⟨f == g && (sameTrees xs ys).val, by rw [(sameTrees xs ys).property]; rfl⟩
+      | a, b => ⟨same a b, rfl⟩
+  termination_by structural p
+  private def sameTrees (xs ys : List Pat) : {b : Bool // b = sameList xs ys} :=
+    match xs, ys with
+    | a :: as', b :: bs =>
+      ⟨(sameTree a b).val && (sameTrees as' bs).val, by
+        rw [(sameTree a b).property, (sameTrees as' bs).property]; rfl⟩
+    | [], [] => ⟨true, rfl⟩
+    | [], _ :: _ | _ :: _, [] => ⟨false, rfl⟩
+  termination_by structural xs
+end
+
+def sameShared (p q : Pat) := (sameTree p q).val
+
+@[csimp] theorem same_eq_shared : @same = @sameShared :=
+  funext fun p => funext fun q => (sameTree p q).property.symm
 
 instance : BEq Pat := ⟨same⟩
 
@@ -271,6 +295,42 @@ def freeVars : Pat → List Var :=
     | _ => xs.flatten
 
 def closed (p : Pat) : Bool := p.freeVars.isEmpty
+
+mutual
+  private def closedTree : Pat → Bool
+    | .app _ ps => closedTrees ps
+    | .un _ _ p | .test _ _ _ p => closedTree p
+    | .bin _ _ a b | .cmp _ _ _ a b => closedTree a && closedTree b
+    | p => closed p
+
+  private def closedTrees : List Pat → Bool
+    | [] => true
+    | p :: ps => closedTree p && closedTrees ps
+end
+
+mutual
+  private theorem closedTree_eq (p : Pat) : closedTree p = closed p := by
+    cases p with
+    | app h ps => exact closedTrees_eq h ps
+    | un _ _ a | test _ _ _ a =>
+      simp [closedTree, closedTree_eq a, closed, freeVars, fold]
+    | bin _ _ a b | cmp _ _ _ a b =>
+      apply Bool.eq_iff_iff.mpr
+      simp [closedTree, closedTree_eq a, closedTree_eq b, closed, freeVars, fold]
+    | _ => rfl
+
+  private theorem closedTrees_eq (h : Head) (ps : List Pat) :
+      closedTrees ps = closed (.app h ps) := by
+    cases ps with
+    | nil => rfl
+    | cons p ps =>
+      rw [closedTrees, closedTree_eq p, closedTrees_eq h ps]
+      apply Bool.eq_iff_iff.mpr
+      simp [closed, freeVars, fold, foldList]
+end
+
+@[csimp] private theorem closed_eq_tree : @closed = @closedTree :=
+  funext fun p => (closedTree_eq p).symm
 
 mutual
   def finalForm : Pat → Bool

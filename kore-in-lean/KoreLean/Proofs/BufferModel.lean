@@ -16,7 +16,7 @@ def ss : List Sentence :=
    .symbol (symbol content.name [buf] str "BUFFER.toString")]
 
 def request : Request :=
-  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app content [.app append [.app empty [],.dv str "a"]],[],[]⟩
+  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app content [.app append [.app empty [],.dv str "a"]],[],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

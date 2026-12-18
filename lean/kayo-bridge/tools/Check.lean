@@ -16,7 +16,9 @@ private def sources : IO (Array Name) := do
     if parts.head? == some "KayoBridge" then
       modules := modules.push (String.intercalate "." parts).toName
   for m in [`KayoBridge, `KayoBridge.Encode, `KayoBridge.Machine, `KayoBridge.Model,
-      `KayoBridge.Trace, `KayoBridge.Examples, `KayoBridge.Certificates] do
+      `KayoBridge.Trace, `KayoBridge.Examples, `KayoBridge.Certificates, `KayoBridge.RuleSim,
+      `KayoBridge.EffectSim, `KayoBridge.Reference, `KayoBridge.GeneralSimExamples,
+      `KayoBridge.EqModel, `KayoBridge.EqSim, `KayoBridge.EqExamples] do
     unless modules.contains m do throw <| IO.userError s!"missing source for {m}"
   IO.println s!"Checked {count} source files, 0 forbidden tokens"
   return modules.qsort Name.lt
@@ -28,6 +30,7 @@ private def checkCore (modules : Array Name) : IO Unit := do
   let logic ← loadModules #[`KoreLean.Logic]
   let core ← loadModules (modules.filter fun m => !(`KayoBridge.Certificates).isPrefixOf m)
   let allowedModules := logic.header.moduleNames.filter ((`KoreLean).isPrefixOf ·)
+  if allowedModules.size > 72 then throw <| IO.userError "KORE logic closure exceeds 72 modules"
   for m in core.header.moduleNames do
     if (`KayoBridge.Certificates).isPrefixOf m then
       throw <| IO.userError s!"core imports {m}"
@@ -41,6 +44,7 @@ private def checkCore (modules : Array Name) : IO Unit := do
 private def audit (modules : Array Name) : CoreM Unit := do
   let env ← getEnv
   let mut names := #[]
+  let mut theorems := 0
   let mut count := 0
   for m in env.header.moduleNames, data in env.header.moduleData do
     unless (`KayoBridge).isPrefixOf m do continue
@@ -48,10 +52,11 @@ private def audit (modules : Array Name) : CoreM Unit := do
     count := count + 1
     names := names ++ data.constNames
     let thms ← exportedTheorems data.constNames
+    theorems := theorems + thms.size
     IO.println s!"{m}  {data.constNames.size} declarations, {thms.size} exported theorems"
   unless count == modules.size do throwError "incomplete module audit"
   let used ← checkAxioms names
-  IO.println s!"Checked {names.size} declarations in {count} modules, axioms {used}"
+  IO.println s!"Checked {names.size} declarations, {theorems} exported theorems in {count} modules, axioms {used}"
 
 def main : IO Unit := do
   let modules ← sources

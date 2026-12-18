@@ -362,3 +362,52 @@ endmodule []"#
     unless guardPat == (if mode == "applied-blocks" then .top s else .test .ceil s s p) do
       throw (IO.userError s!"wrong blocker {mode}")
   IO.println "stuck calls and both blocker readings checked"
+
+def evalModeChecks : IO Unit := do
+  let text ← IO.FS.readFile "tools/recursive.kore"
+  let start := "peel{}(" ++ String.join (List.replicate 40 "succ{}(") ++ "zero{}()" ++
+    String.ofList (List.replicate 41 ')')
+  let flags := ["functional-attribute-meaning=functional-axiom", "constructor-attribute-meaning=no-confusion"]
+  let (_,rs,_,mode) ← IO.ofExcept (CLI.options ("--eval-mode=cbv" :: flags))
+  let x ← IO.ofExcept (Parser.request text "RECURSIVE" start rs)
+  let host := Backend.runtime.host x
+  let ctx := Exec.Context.make { x with evalMode := mode } host
+  let zero := Pat.app ⟨"zero",[]⟩ []
+  unless ctx.info.equations.size == 1 && ctx.groundMode && ctx.normalize x.start == zero do
+    throw (IO.userError "single-head recursion did not reach zero")
+  let .answer (.finals [p]) true := CLI.evaluate text "RECURSIVE" start rs (some 2) true mode
+    | throw (IO.userError "single-head replay failed")
+  unless p == zero do throw (IO.userError "unexpected replay result")
+  let many : Exec.Equation.Index := (List.range 257).foldl (fun m i => m.insert (toString i) []) {}
+  let large := fun m => { ctx with info := { ctx.info with evalMode := m, equationTable := .mk fun _ => many } }
+  unless !(Exec.Context.make x host).groundMode && (large .auto).groundMode &&
+      (large .cbv).groundMode && !(large .step).groundMode do
+    throw (IO.userError "incorrect evaluation mode selection")
+  IO.println "evaluation modes and recursive replay checked"
+
+def collectionIndexChecks : IO Unit := do
+  let text := r#"[]
+module KEYS
+  sort K{} [hasDomainValues{}()]
+  sort SortKItem{} []
+  symbol wrap{}(K{}) : SortKItem{} [constructor{}(),functional{}(),injective{}()]
+endmodule []"#
+  let rs ← readings ["hookless-token-literal=distinct-elements"]
+  let .ok req := Parser.request text "KEYS" "X:K{}" rs | throw (IO.userError "bad token probe")
+  let sig := req.signature
+  let cache := Builtin.Equality.prepare sig rs
+  let reader := Builtin.Equality.nestedReader cache 1
+  let u : Builtin.Collections.Runtime :=
+    ⟨sig,rs,reader.accept sig rs,reader.compare sig rs,reader.index sig rs⟩
+  let row := fun x =>
+    let k := Pat.app ⟨"wrap",[]⟩ [.dv (.app "K" []) x]
+    (k,k)
+  let some index := u.index (row "a").1 | throw (IO.userError "missing token index")
+  let keys := ["a","b","c"].map row
+  let dup := keys ++ [row "b"]
+  let mixed := keys ++ [(.var ⟨"V",Builtin.Collections.item,false⟩,(row "b").1)]
+  unless index.distinct {} keys && !index.distinct {} dup && !index.distinct {} mixed &&
+      u.checkKeys .set keys == some true && u.checkKeys .map dup == some false &&
+      u.checkKeys .map mixed == none && u.checkKeys .list dup == some true do
+    throw (IO.userError "incorrect collection key classification")
+  IO.println "collection keys, duplicate and undecided comparisons checked"

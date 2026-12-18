@@ -931,12 +931,78 @@ variable {recur : List Pat → Pat → Pat} {done known : List Pat}
 
 def ReadyValues (ctx : Context) (known : List Pat) := ∀ p ∈ known, ctx.readyValue p = true
 
+theorem storedChild (prior : ReadyValues ctx known) {p : Pat}
+    (ok : known.any (ctx.storedChild p) = true) : ctx.readyValue p = true := by
+  obtain ⟨v,mem,hit⟩ := List.any_eq_true.mp ok
+  have hv := prior v mem
+  cases v <;> try contradiction
+  next h ps =>
+    obtain ⟨child,miss⟩ := Bool.and_eq_true_iff.mp hit
+    have entry := List.contains_iff_mem.mp child
+    simp only [Context.readyValue, Bool.and_eq_true, Context.singleton, Context.hostSingleton,
+      Option.isNone_iff_eq_none.mp miss, Bool.false_and, Bool.or_false] at hv
+    exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+      ⟨Pat.closed_app_children hv.1.1 p entry, List.all_eq_true.mp hv.1.2.2 p entry⟩,
+      ((Pat.every_app_iff _ _ _).mp hv.2).2 p entry⟩
+
+theorem reuseValue (prior : ReadyValues ctx known) (n : Nat) (p : Pat)
+    (ok : ctx.reuseValue known n p = true) : ctx.readyValue p = true := by
+  induction n generalizing p with
+  | zero =>
+    exact (Bool.or_eq_true_iff.mp ok).elim (fun mem => prior _ (List.contains_iff_mem.mp mem)) id
+  | succ n ih =>
+    cases p <;> simp only [Context.reuseValue, Bool.or_eq_true] at ok <;>
+      rcases ok with ((hit | child) | result) <;>
+      first | exact prior _ (List.contains_iff_mem.mp hit) | exact storedChild prior child | exact result | skip
+    case app.inr h ps =>
+      split at result
+      next good =>
+        have children := fun q hq => ih q (List.all_eq_true.mp result q hq)
+        simp only [Context.readyValue, Bool.and_eq_true] at children ⊢
+        refine ⟨⟨?_,?_⟩, (Pat.every_app_iff _ _ _).mpr
+          ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).2,
+            fun q hq => (children q hq).2⟩⟩
+        · rw [Pat.closed, List.isEmpty_iff, Pat.freeVars_app, List.eq_nil_iff_forall_not_mem]
+          intro x hx
+          obtain ⟨_,hm,hx⟩ := List.mem_flatten.mp hx
+          obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hm
+          rw [List.isEmpty_iff.mp (children q hq).1.1] at hx
+          exact List.not_mem_nil hx
+        · rw [Context.singleton]
+          exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr
+            ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).1,
+              List.all_eq_true.mpr fun q hq => (children q hq).1.2⟩))
+      · exact result
+
 theorem checkedValue (prior : ReadyValues ctx known) {p : Pat} (ok : ctx.checkedValue known p = true) :
     p.closed = true ∧ ctx.singleton p = true ∧ p.every (P1.nodeOK ctx.sig []) = true := by
-  have ready := (Bool.or_eq_true_iff.mp ok).elim
-    (fun mem => prior p (List.contains_iff_mem.mp mem)) id
+  have ready := reuseValue prior 2 p ok
   simp only [Context.readyValue,Bool.and_eq_true] at ready
   exact ⟨ready.1.1,ready.1.2,ready.2⟩
+
+private theorem groundLeaf (b : Basis ctx M) (safe : Preserves ctx.sig M check)
+    (sorted : ρ.Sorted ctx.sig KSort.var) {p : Pat} (hp : Checked ctx.sig [] t p)
+    (ok : isTop (check p) = true) : Included (M.carrier t) (M.denotes ρ p) := by
+  have rep := safe _ _ hp
+  rw [rep.meaning ρ sorted]
+  intro z hz
+  exact top_full (b.sorted sorted rep.checked) ok (by rw [KSort.subst_id]; exact hz)
+
+private theorem groundAll (b : Basis ctx M) (safe : Preserves ctx.sig M check)
+    (sorted : ρ.Sorted ctx.sig KSort.var) (p : Pat) (hp : Checked ctx.sig [] t p)
+    (ok : Context.groundAll check p = true) : Included (M.carrier t) (M.denotes ρ p) := by
+  cases p with
+  | bin op s p q =>
+    cases op with
+    | conj =>
+      have eq : s = t := Option.some.inj hp.1
+      subst s
+      rw [Context.groundAll, Bool.and_eq_true] at ok
+      exact fun _ hz => ⟨groundLeaf b safe sorted hp.binary.1 ok.1 _ hz,
+        groundAll b safe sorted q hp.binary.2 ok.2 _ hz⟩
+    | _ => exact groundLeaf b safe sorted hp ok
+  | _ => exact groundLeaf b safe sorted hp ok
+termination_by structural p
 
 /-- Proposals are untrusted. Check each binding, reconstruct the call and
     require the entire instantiated premise, including priority guards. -/
@@ -958,8 +1024,7 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
   have ready : ReadyValues ctx (env.map Prod.snd) := by
     intro p mem
     obtain ⟨pair,h,rfl⟩ := List.mem_map.mp mem
-    exact (Bool.or_eq_true_iff.mp (ok pair h).2).elim
-      (fun found => prior _ (List.contains_iff_mem.mp found)) id
+    exact reuseValue prior 2 _ (ok pair h).2
   refine ⟨ready,?_⟩
   have sub : Match.Substitution ctx env := by
     constructor <;> intro x v hv <;>
@@ -983,13 +1048,10 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
   obtain ⟨η,sη,assigned⟩ := sub.assign b sorted
   have prem : ∀ p, eqn.premise = some p → Included (M.carrier t) (M.denotes η p) := by
     intro p hp
-    rw [hp, Context.acceptPremise] at accepted
+    rw [hp, Context.groundPremise] at accepted
     have checked := TypedTerms.substitute sub.typed (premise p hp)
-    have rep := safe (env.map Prod.snd) ready t _ checked
-    rw [← assigned.denotes (bound.premise p hp), rep.meaning ρ sorted]
-    intro z hz
-    exact top_full (b.sorted sorted rep.checked) (Bool.and_eq_true_iff.mp accepted).2
-      (by rw [KSort.subst_id]; exact hz)
+    rw [← assigned.denotes (bound.premise p hp)]
+    exact groundAll b (safe _ ready) sorted _ checked (Bool.and_eq_true_iff.mp accepted).2
   have left := assigned.denotes bound.lhs
   rw [eq_of_beq same] at left
   exact left.trans ((valid η sη prem).trans (assigned.denotes bound.rhs).symm)
@@ -1128,7 +1190,7 @@ termination_by p
 /-- An exclusion can use the solver only in its exhaustive direction.
     Every valuation satisfying the memberships has to falsify the guard. -/
 theorem denyCase (b : Basis ctx M) (sep : Separates ctx M)
-    (safe : ∀ ds, Preserves ctx.sig M (recur ds)) {p : Pat}
+    (safe : ∀ ds, ReadyValues ctx ds → Preserves ctx.sig M (recur ds)) {p : Pat}
     (hp : Checked ctx.sig [] s p) (hit : ctx.denyCase recur cap p = some t) :
     Replaces ctx.sig M s p (.bot t) := by
   unfold Context.denyCase at hit
@@ -1160,7 +1222,13 @@ theorem denyCase (b : Basis ctx M) (sep : Separates ctx M)
           (fun g hg => memberships b sorted hp.binary.2 hr g (List.mem_filter.mp hg).1)
         have stuck := (Bool.and_eq_true_iff.mp (found env mem)).2
         have checked := TypedTerms.substitute (all.ok env mem).typed hp.binary.1
-        have rep := safe (env.map Prod.snd) _ _ checked
+        have ready : ReadyValues ctx (cond.freeVars.filterMap (fun x => env.lookup x)) := by
+          intro v hv
+          obtain ⟨x,_,hx⟩ := List.mem_filterMap.mp hv
+          obtain ⟨_,one,closed⟩ := (all.ok env mem).checked x v hx
+          exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨closed,one⟩,
+            ((all.ok env mem).typed x v hx).2⟩
+        have rep := safe _ ready _ _ checked
         have eq := fit.assigned.denotes (P1.binderKinds_of_nodes hp.binary.1.2)
         have h := (congrFun (eq.symm.trans (rep.meaning ρ sorted)) z).mp hc
         exact bot_empty stuck z h
@@ -1195,9 +1263,9 @@ theorem chooseBranch (b : Basis ctx M) (sep : Separates ctx M)
   · contradiction
 
 theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
-    (cap n : Nat) (ds : List Pat) (ready : ReadyValues ctx ds) :
-    Preserves ctx.sig M (ctx.groundEval cap n ds) := by
-  induction n generalizing ds with
+    (cap n : Nat) (parent : Option Head) (ds : List Pat) (ready : ReadyValues ctx ds) :
+    Preserves ctx.sig M (ctx.groundEval cap n parent ds) := by
+  induction n generalizing parent ds with
   | zero => exact fun _ _ hp => .refl hp
   | succ n ih =>
     intro s p hp
@@ -1205,12 +1273,18 @@ theorem groundEval (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
     split
     · exact .refl hp
     split
-    next _ hit => exact denyCase b sep (fun _ => ih ds ready) hp hit
+    next _ hit =>
+      refine denyCase b sep (fun vs rv => ih none (vs ++ ds) ?_) hp hit
+      exact fun p h => (List.mem_append.mp h).elim (rv p) (ready p)
     split
     next q hit =>
-      have rep := chooseBranch b sep (ih ds ready) hp hit
-      exact rep.trans (ih ds ready _ _ rep.checked)
-    · exact ((descend (ctx := ctx) (ih ds ready)).thenDo (groundRoot b sep eqs ready ih cap)) _ _ hp
+      have rep := chooseBranch b sep (ih none ds ready) hp hit
+      exact rep.trans (ih none ds ready _ _ rep.checked)
+    · have sub := descend (ctx := ctx) (ih (ctx.spineHead p) ds ready) _ _ hp
+      dsimp only
+      split
+      · exact sub
+      · exact sub.trans (groundRoot b sep eqs ready (ih none) cap _ _ sub.checked)
 
 theorem normalize (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M) :
     Preserves ctx.sig M ctx.normalize := by
@@ -1218,7 +1292,7 @@ theorem normalize (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx
   unfold Context.normalize
   split
   · split
-    · exact groundEval b sep eqs _ _ [] (by simp [ReadyValues]) _ _ hp
+    · exact groundEval b sep eqs _ _ none [] (by simp [ReadyValues]) _ _ hp
     · exact .refl hp
   split
   · exact .refl hp

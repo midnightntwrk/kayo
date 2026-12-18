@@ -70,7 +70,7 @@ theorem accepted {text root start : String} {r : Readings} {x : Request}
         rw [startCheck] at continueStart
         obtain ⟨p, normalStart, last⟩ := read_ok (p := starts.normalized) continueStart
         have ordinary := sharedStart.trans normalStart
-        change (Except.ok (finish ⟨d, root, p, r, []⟩) : Except String _) = .ok (.accepted x) at last
+        change (Except.ok (finish ⟨d, root, p, r, [], .auto⟩) : Except String _) = .ok (.accepted x) at last
         obtain ⟨eq, requestOK⟩ := finish_ok (Except.ok.inj last)
         subst x
         obtain ⟨valid, left⟩ := beforeStart_ok header

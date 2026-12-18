@@ -16,7 +16,7 @@ def edge (s t : KSort) : Formula :=
     [.app ⟨"subsort",[s,t]⟩ []]⟩
 def ss : List Sentence := [.sortDecl ⟨"A",[],false,[]⟩,.sortDecl ⟨"B",[],false,[]⟩,
   .symbol decl,.ax (edge a b),.ax (edge b a)]
-def request : Request := ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app (injection b a).head [.top b],[],[]⟩
+def request : Request := ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app (injection b a).head [.top b],[],[], .auto⟩
 abbrev sig := request.signature
 theorem source : sig = { Signature.ofSentences ss with
     writtenStart := sig.writtenStart, writtenCensus := sig.writtenCensus, predicateRequires := sig.predicateRequires } := by

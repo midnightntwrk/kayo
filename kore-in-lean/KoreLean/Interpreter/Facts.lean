@@ -144,6 +144,14 @@ def declarationIndex (sig : Signature) : Declarations :=
 def familyIndex (sig : Signature) : List (String × String) :=
   (sig.axioms.flatMap overloadPairs).eraseDups
 
+def indexedFamilies (sig : Signature) := sig.catalog.val.overloads
+
+@[csimp] theorem familyIndex_eq_indexed : @familyIndex = @indexedFamilies := by
+  funext sig
+  unfold indexedFamilies
+  rw [sig.catalog.property]
+  rfl
+
 def constructorMark (rs : Readings) (d : SymbolDecl) : Bool :=
   stableConstructor d || (bare d.attrs "constructor" && !bare d.attrs "function" &&
     selected rs Point.functionForm == some "exact-pattern")
@@ -198,6 +206,7 @@ def closure (edges : List (KSort × KSort)) : Memo (lower edges) :=
   Memo.build (edges.flatMap fun e => [e.1,e.2]).eraseDups (lower edges)
 
 structure Facts where
+  evalMode : EvalMode := .auto
   functions : Std.HashSet Head
   injections : Std.HashSet Head
   apart : Std.HashSet (Head × Head)
@@ -211,14 +220,14 @@ structure Facts where
   rigid : Bool
   clean : Bool
   plain : Std.HashMap String SymbolDecl
-  equations : Equation.Index
-  coercions : Std.HashMap String (List (String × Equation))
+  equationTable : Thunk Equation.Index
+  overloadTable : Thunk OverloadIndex
   unsettled : List KSort := []
   /-- A refutation is traced once without t401's scoped productions, to
       tell whether its route rests on them. -/
   scopedCasts : Bool := true
   oneSorts : List KSort := []
-  ties : List (Pat × Pat) := []
+  tieTable : Thunk (List (Pat × Pat)) := .mk fun _ => []
   /-- Whether any sentence can bound a carrier to one element. Only a
       gate on the search for such a bound, never evidence of one. -/
   collapsible : Bool := false
@@ -228,6 +237,10 @@ structure Facts where
       Only a gate on reading two instances of one, never evidence. -/
   twinned : Bool := false
   deriving Inhabited
+
+def Facts.equations (f : Facts) := f.equationTable.get
+def Facts.coercions (f : Facts) := f.overloadTable.get
+def Facts.ties (f : Facts) := f.tieTable.get
 
 /-- Keep the erratum plan shared, including when a text has aliases. -/
 def factBodies (sig : Signature) : List Pat :=
@@ -247,23 +260,22 @@ def collapseForm : Pat → Bool
 
 def facts (sig : Signature) (readings : Readings) : Facts :=
   let axioms := sig.axioms
-  let groups := EquationOrder.families sig
+  let groups := Thunk.mk fun _ => EquationOrder.families sig
   let bodies := factBodies sig
   let clean := unopposed sig
   let mode := selected readings Point.constructorMeaning
   let edges := (axioms.flatMap subPairs).eraseDups
-  let equations := Equation.semanticIndex sig readings groups
+  let equations := Thunk.mk fun _ => Equation.semanticIndex sig readings groups.get
   let covers := bodies.filterMap writtenCover?
   { functions := .ofList (bodies.filterMap writtenFunction?)
     injections := .ofList (bodies.filterMap writtenInjection?)
     apart := .ofList (bodies.filterMap writtenApart?)
     covers := covers
     checkGeneration := (sig.declarations.any (fun d => bare d.attrs "constructor" && hasAttr d.attrs "function") ||
-      ((!equations.isEmpty || !covers.isEmpty) &&
-      sig.sentences.any (fun
+      ((sig.sentences.any (fun
         | .symbol d => hasUnit d.attrs
         | .ax f => match f.body with | .app _ [] => asserted f | _ => false
-        | _ => false)))
+        | _ => false)) && (!covers.isEmpty || !equations.get.isEmpty)))
     oneSorts := bodies.filterMap writtenOneSort?
     collapsible := axioms.any (fun f => collapseForm f.body) ||
       (bodies.any fun p => (writtenOneSort? p).isSome || (writtenCover? p).any fun c =>
@@ -271,7 +283,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
         | [] => false
         | h :: hs => hs.all (· == h) && sig.profile? h == some ([], c.1))
     twinned := axioms.any fun f => f.params.length ≥ 2 && f.body matches .cmp .eq ..
-    ties := tieRules sig readings groups
+    tieTable := .mk fun _ => tieRules sig readings groups.get
     subsorts := edges
     direct := .ofList edges
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
@@ -279,8 +291,8 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
     overloads := familyIndex sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
-    equations := equations
-    coercions := buildOverloads sig readings groups
+    equationTable := equations
+    overloadTable := .mk fun _ => buildOverloads sig readings groups.get
     plain := declarationIndex sig }
 
 structure Context where
@@ -320,7 +332,7 @@ namespace Context
 
 def make (x : Request) (host : Builtin.Host) : Context :=
   let sig := x.signature
-  ⟨sig, x.readings, host, { facts sig x.readings with unsettled := Builtin.MInt.unsettled x }⟩
+  ⟨sig, x.readings, host, { facts sig x.readings with evalMode := x.evalMode, unsettled := Builtin.MInt.unsettled x }⟩
 
 def wordWidth? (ctx : Context) : KSort → Option Nat :=
   Builtin.MInt.agreedWidth? ctx.info.unsettled ctx.sig ctx.readings

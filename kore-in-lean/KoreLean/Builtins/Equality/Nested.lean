@@ -16,6 +16,42 @@ def nestedAtom (u : Runtime) (inner : Collections.Reader) (h : Head) (ps : List 
     | .singleton _ => true
     | _ => false
 
+private def payload (h : Head) (s : KSort) : Pat → Option String
+  | .app g [.dv t x] => if h == g && s == t then some x else none
+  | _ => none
+
+private theorem payload_eq {h : Head} {s : KSort} {p : Pat} {x : String}
+    (ok : payload h s p = some x) : p = .app h [.dv s x] := by
+  unfold payload at ok
+  split at ok
+  · split at ok
+    next same =>
+      obtain ⟨rfl, rfl⟩ := by simpa using same
+      cases ok
+      rfl
+    · contradiction
+  · contradiction
+
+private def tokenIndex (u : Runtime) : Collections.Indexer (Deep.compare u)
+  | .app h [.dv s _] =>
+    if valid : u.cache.injectiveEvidence h = true ∧ u.scalar.unrestricted h = true ∧
+        domainName? u.sig s = none ∧ Text.hookless u.sig s = true ∧
+        u.rs.contains (Text.tokenPoint.key, "distinct-elements") = true then
+      some ⟨payload h s, by
+        intro p q x y left right ne
+        rw [payload_eq left, payload_eq right]
+        obtain ⟨inj,free,hook,tok,sel⟩ := valid
+        have diff : (Pat.app h [.dv s x] == Pat.app h [.dv s y]) = false := by simp [ne]
+        have neq : u.agree (.app h [.dv s x]) (.app h [.dv s y]) = false := by
+          have miss : domainName? u.scalar.sig s = none := hook
+          simp [Runtime.agree, Runtime.agreeArgs, Exec.Context.scalar?, miss]
+          split <;> simp [Ne.symm ne]
+        have separate : u.apart (.app h [.dv s x]) (.app h [.dv s y]) = true := by
+          simp [Runtime.apart, Runtime.apartArgs, inj, free, Runtime.tokenApart, tok, List.contains_iff_mem.mp sel, ne]
+        simp [Deep.compare, diff, neq, Deep.apart, separate]⟩
+    else none
+  | _ => none
+
 def nestedReader (cache : Cache) : Nat → Collections.Reader
   | 0 => reader cache
   | n + 1 =>
@@ -25,6 +61,7 @@ def nestedReader (cache : Cache) : Nat → Collections.Reader
         sig.result? p == some item && p.every (P1.nodeOK sig []) &&
           Deep.singleWith u (nestedAtom u inner) p
       compare := fun sig rs => Deep.compare ⟨sig,rs,cache⟩
+      index := fun sig rs => tokenIndex ⟨sig,rs,cache⟩
       spec := fun sig c M => Laws cache sig c M ∧ Collections.Laws sig c M ∧ M.InjectionLaws sig }
 
 theorem nestedSpec (cache : Cache) (n : Nat) {sig : Signature} {c : Choice} {M : Model}

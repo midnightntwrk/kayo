@@ -16,7 +16,7 @@ def ss : List Sentence :=
 
 def request : Request :=
   ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app lk [.app el [.top item,.top item],.top item],
-    [(declaredSort.key,"hook-carries")],[]⟩
+    [(declaredSort.key,"hook-carries")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

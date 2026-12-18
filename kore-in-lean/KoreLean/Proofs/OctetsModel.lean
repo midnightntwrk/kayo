@@ -34,7 +34,7 @@ def payload : Pat := .app cat [block .left "76000",block .right "84000"]
 
 def request : Request :=
   ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app len [payload],
-    [(Point.cardinality.key,"one-value"),(addedValue.key,"described"),(padLength.key,"fewest")],[]⟩
+    [(Point.cardinality.key,"one-value"),(addedValue.key,"described"),(padLength.key,"fewest")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

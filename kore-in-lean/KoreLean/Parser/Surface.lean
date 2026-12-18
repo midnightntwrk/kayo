@@ -191,7 +191,7 @@ def surfaceCore (text root start : String) (r : Readings := []) :
   if let some stop := Surface.checkStart (Signature.ofModule d root) starts.written then
     return stop.result
   let p ← starts.normalized
-  return Surface.finish ⟨d, root, p, r, []⟩
+  return Surface.finish ⟨d, root, p, r, [], .auto⟩
 
 /-- Only lexical failures can be reclassified. A failed parse never
     becomes a successful request or enters the interpreter. -/

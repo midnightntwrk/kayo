@@ -31,7 +31,7 @@ inductive CoreRefusal (text root start : String) (r : Readings) (id : String) : 
       (initial : startViews start = .ok starts)
       (valid : ∀ c ∈ chains starts.written, ValidChain (Signature.ofModule d root) [] c)
       (pgm : starts.normalized = .ok p)
-      (first : P1.First (P1.requestChecks ⟨d, root, p, r, []⟩) id)
+      (first : P1.First (P1.requestChecks ⟨d, root, p, r, [], .auto⟩) id)
 
 private theorem refused_stop {stop : Stop} {id : String} (eq : stop.result = .refused id) :
     stop = .refused id := by
@@ -77,7 +77,7 @@ theorem refused (ok : surfaceCore text root start r = .ok (.refused id)) :
       | none =>
         rw [startCheck] at afterStart
         obtain ⟨p, pgm, last⟩ := read_ok (p := starts.normalized) afterStart
-        have eq : finish ⟨d, root, p, r, []⟩ = .refused id := Except.ok.inj last
+        have eq : finish ⟨d, root, p, r, [], .auto⟩ = .refused id := Except.ok.inj last
         exact .request got chainsOK normal passed initial
           ((checkStart_iff _ _).mp startCheck) pgm ((finish_refused_iff _ _).mp eq)
 
@@ -104,7 +104,7 @@ theorem CoreRefusal.run (h : CoreRefusal text root start r id) :
     have check := (checkDefinition_across_iff defs.written).mpr chainsOK
     have header := (beforeStart_none_iff defs.written d root).mpr passed
     have startCheck := (checkStart_iff (Signature.ofModule d root) starts.written).mpr valid
-    have last := (finish_refused_iff ⟨d, root, p, r, []⟩ id).mpr first
+    have last := (finish_refused_iff ⟨d, root, p, r, [], .auto⟩ id).mpr first
     simp only [surfaceCore, got, after_read, check, normal, header, initial, startCheck, pgm,
       last] <;> rfl
 

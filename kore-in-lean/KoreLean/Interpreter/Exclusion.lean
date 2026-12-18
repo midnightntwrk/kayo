@@ -232,7 +232,7 @@ def restrictBody? (sig : Signature) (rs : Readings) (groups : Families)
   | body@(.bin .imp t p q) => do
     let lhs ← lhs? body
     let f : Formula := ⟨params, body, attrs⟩
-    let tests ← exclusions? sig rs f lhs (groups.getD lhs.head.name [])
+    let tests ← exclusions? sig rs f lhs (groups.getD lhs.head.name .empty |>.members)
     let out := Pat.bin .imp t (.bin .conj t p tests) q
     guard (P1.patternOK sig params out)
     return ⟨params, out, attrs⟩

@@ -658,7 +658,11 @@ def collapse (ctx : Context) (p : Pat) :=
 
 /-- Large theories with thousands of compiled function equations benefit
     from evaluating individual ground calls before rebuilding their parents. -/
-def groundMode (ctx : Context) : Bool := decide (ctx.info.equations.size > 256)
+def groundMode (ctx : Context) : Bool :=
+  match ctx.info.evalMode with
+  | .auto => decide (ctx.info.equations.size > 256)
+  | .cbv => true
+  | .step => false
 
 def matchView (ctx : Context) (lhs src : Pat) : Pat :=
   if ctx.groundMode then
@@ -1496,10 +1500,17 @@ def hostMeet? (ctx : Context) (s : KSort) (p q : Pat) : Option Pat := do
     else none
   | _, _ => none
 
+def simplifyMeet (ctx : Context) : Pat → Pat
+  | .bin o s p q => ctx.simplifyRoot (.bin o s (ctx.simplifyMeet p) (ctx.simplifyMeet q))
+  | .test o a s p => ctx.simplifyRoot (.test o a s (ctx.simplifyMeet p))
+  | p => p
+
+def meetAnswer (ctx : Context) := if ctx.groundMode then ctx.simplifyMeet else ctx.simplify
+
 /-- The host finds no element of the collection in the pattern. -/
 def hostEmpty (ctx : Context) (p q : Pat) : Bool :=
   match ctx.sig.result? q with
-  | some s => q.closed && (ctx.hostMeet? s p q).any fun answer => isBot (ctx.simplify answer)
+  | some s => q.closed && (ctx.hostMeet? s p q).any fun answer => isBot (ctx.meetAnswer answer)
   | none => false
 
 mutual
@@ -2229,8 +2240,32 @@ def guessPremise (ctx : Context) (env : Bindings) : Pat → Option Bindings
 def readyValue (ctx : Context) (p : Pat) : Bool :=
   p.closed && ctx.singleton p && p.every (P1.nodeOK ctx.sig [])
 
+def storedChild (ctx : Context) (v : Pat) : Pat → Bool
+  | .app h ps => ps.contains v && (Builtin.call? ctx.sig h ps).isNone
+  | _ => false
+
+def reuseValue (ctx : Context) (known : List Pat) : Nat → Pat → Bool
+  | 0, p => known.contains p || ctx.readyValue p
+  | n+1, p => known.contains p || known.any (ctx.storedChild p) ||
+    match p with
+    | .app h ps =>
+      if ctx.functional h && P1.nodeOK ctx.sig [] p && (Builtin.call? ctx.sig h ps).isNone
+      then ps.all (ctx.reuseValue known n)
+      else ctx.readyValue p
+    | _ => ctx.readyValue p
+
 def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
-  known.contains p || ctx.readyValue p
+  ctx.reuseValue known 2 p
+
+def groundAll (check : Pat → Pat) : Pat → Bool
+  | .bin .conj _ p q => isTop (check p) && groundAll check q
+  | p => isTop (check p)
+
+def groundPremise (check : Pat → Pat) (cap : Nat) (env : Bindings) : Option Pat → Bool
+  | none => true
+  | some p =>
+    let q := p.subst KSort.var (fun x => env.lookup x)
+    q.fits cap && q.closed && groundAll check q
 
 def groundCall (ctx : Context) (known : List Pat) (check : List Pat → Pat → Pat) (cap : Nat)
     (h : Head) (args : List Pat) (eqn : Equation) : Option (List Pat × Pat) := do
@@ -2244,7 +2279,7 @@ def groundCall (ctx : Context) (known : List Pat) (check : List Pat → Pat → 
   let done := env.map Prod.snd
   -- An owise premise can repeat a large argument in every alternative.
   -- Bound this expansion separately from the right side.
-  guard (acceptPremise (check done) (cap * 8) env eqn.premise)
+  guard (groundPremise (check done) (cap * 8) env eqn.premise)
   let rhs := inst eqn.rhs
   guard (rhs.fits cap && rhs.closed)
   return (done,rhs)
@@ -2304,7 +2339,7 @@ def excluded (ctx : Context) (check : List Pat → Pat → Pat) (cap : Nat) (con
   !goals.isEmpty && goals.all ctx.goalOK &&
     (ctx.solve 512 [] goals).any fun outs => outs.all fun env =>
       let c := cond.subst KSort.var (fun x => env.lookup x)
-      c.fits cap && c.closed && isBot (check (env.map Prod.snd) c)
+      c.fits cap && c.closed && isBot (check (cond.freeVars.filterMap (fun x => env.lookup x)) c)
 
 def denyCase (ctx : Context) (check : List Pat → Pat → Pat) (cap : Nat) : Pat → Option KSort
   | .bin .conj s a b => if ctx.excluded check cap a b then some s else none
@@ -2321,16 +2356,27 @@ def chooseBranch (ctx : Context) (f : Pat → Pat) : Pat → Option Pat
     else none
   | _ => none
 
-def groundEval (ctx : Context) (cap : Nat) : Nat → List Pat → Pat → Pat
-  | 0, _, p => p
-  | n + 1, done, p =>
+def spineHead (ctx : Context) : Pat → Option Head
+  | .app h [_,_] =>
+    match (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) with
+    | some "LIST.concat" | some "MAP.concat" | some "SET.concat" => some h
+    | _ => none
+  | _ => none
+
+def groundEval (ctx : Context) (cap : Nat) : Nat → Option Head → List Pat → Pat → Pat
+  | 0, _, _, p => p
+  | n + 1, parent, done, p =>
     if done.contains p then p
-    else match ctx.denyCase (fun _ => ctx.groundEval cap n done) cap p with
+    else match ctx.denyCase (fun vs => ctx.groundEval cap n none (vs ++ done)) cap p with
     | some s => .bot s
     | none =>
-      match ctx.chooseBranch (ctx.groundEval cap n done) p with
-      | some q => ctx.groundEval cap n done q
-      | none => ctx.groundRoot done (ctx.groundEval cap n) cap (descend (ctx.groundEval cap n done) p)
+      match ctx.chooseBranch (ctx.groundEval cap n none done) p with
+      | some q => ctx.groundEval cap n none done q
+      | none =>
+        let spine := ctx.spineHead p
+        let q := descend (ctx.groundEval cap n spine done) p
+        if spine.isSome && spine == parent then q
+        else ctx.groundRoot done (ctx.groundEval cap n none) cap q
 
 /-- Stepping and replay share one policy. Exhaustion leaves a pattern,
     never a negative conclusion about applicability. A reduction cut off
@@ -2339,7 +2385,7 @@ def normalize (ctx : Context) (p : Pat) : Pat :=
   if ctx.groundMode then
     if p.closed then
       let n := p.nodeCount
-      ctx.groundEval (n + 150000) (min 5000 (1200 + n / 10)) [] p
+      ctx.groundEval (n + 150000) (min 5000 (1200 + n / 10)) none [] p
     else p
   else if ctx.plainLiteral p then p else
     let r := ctx.normalizeWith {} p

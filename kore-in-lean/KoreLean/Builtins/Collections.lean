@@ -73,7 +73,7 @@ theorem run_correct {u : Runtime} {choice : Choice} (b : Basis u choice M ρ c) 
 end Runtime
 
 def host (reader : Reader) : Host := fun sig rs c =>
-  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs⟩
+  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs, reader.index sig rs⟩
   if c.key.startsWith "LIST." then u.run .list c
   else if c.key.startsWith "SET." then u.run .set c
   else if c.key.startsWith "MAP." then u.run .map c
@@ -86,7 +86,7 @@ theorem plugin_sound {reader : Reader} (sound : reader.Sound) : (plugin reader).
   intro sig rs choice ext M sorted spec h ps c ok ρ typed
   change Laws sig choice M ∧ reader.spec sig choice M at spec
   obtain ⟨atoms⟩ := sound sig rs choice ext M sorted spec.2 ρ typed
-  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs⟩
+  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs, reader.index sig rs⟩
   have b : Basis u choice M ρ c :=
     ⟨spec.1, ext, atoms, CheckedCall.of_call spec.1.index ok⟩
   change CorrectResult M ρ c (host reader sig rs c)

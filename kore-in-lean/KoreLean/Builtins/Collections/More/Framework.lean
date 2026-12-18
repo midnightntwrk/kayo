@@ -33,7 +33,7 @@ theorem withRole_correct (b : Basis u choice M ρ c) {s : KSort} {use : Roles �
 def input (u : Runtime) (k : Kind) (r : Roles) (p : Pat) (use : Rows Pat → Result) : Result :=
   match read k r u.accept p with
   | none => .unknown
-  | some xs => if status k u.cmp xs = some true then use xs else .unknown
+  | some xs => if u.checkKeys k xs = some true then use xs else .unknown
 
 theorem input_correct (b : Basis u choice M ρ c) (g : Library u.sig M k r)
     {p : Pat} {use : Rows Pat → Result}
@@ -60,7 +60,7 @@ theorem input_correct (b : Basis u choice M ρ c) (g : Library u.sig M k r)
     Neither case gives evidence of an empty operation. -/
 def emit (u : Runtime) (k : Kind) (r : Roles) (xs : Rows Pat) : Result :=
   if xs.all (fun p => decide (u.accept p.1 = true ∧ u.accept p.2 = true ∧
-      (k ≠ .map → p.1 = p.2))) = true ∧ status k u.cmp xs = some true then
+      (k ≠ .map → p.1 = p.2))) = true ∧ u.checkKeys k xs = some true then
     .value (write k r xs)
   else .unknown
 
