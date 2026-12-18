@@ -68,6 +68,11 @@ pub(super) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
             state_expr_targets(then_st, out);
             state_expr_targets(else_st, out);
         }
+        StateExpr::Match { arms, .. } => {
+            for (_, st) in arms {
+                state_expr_targets(st, out);
+            }
+        }
     }
 }
 
@@ -673,6 +678,26 @@ fn lower_state_expr(
             then_st: Box::new(lower_state_expr(then_st, env, ctx)?),
             else_st: Box::new(lower_state_expr(else_st, env, ctx)?),
         }),
+        StateExpr::Match { scrutinee, arms } => {
+            let ns = lower_expr(scrutinee, None, env, ctx)?;
+            let mut narms = Vec::with_capacity(arms.len());
+            for (pat, arm_st) in arms {
+                let mut aenv = env.clone();
+                bind_pat_env(
+                    pat,
+                    &ns.kind,
+                    ns.state.clone(),
+                    &ns.elem_states,
+                    &mut aenv,
+                    ctx,
+                );
+                narms.push((pat.clone(), lower_state_expr(arm_st, &aenv, ctx)?));
+            }
+            Ok(StateExpr::Match {
+                scrutinee: Box::new(ns.expr),
+                arms: narms,
+            })
+        }
     }
 }
 

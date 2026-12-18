@@ -725,6 +725,13 @@ pub enum StateExpr {
         /// Target state when `cond` is false.
         else_st: Box<StateExpr>,
     },
+    /// Pattern-matching target state `match scrutinee { Pat => StateA, ... }`.
+    Match {
+        /// Scrutinee expression (may reference rule `where` bindings & tapes).
+        scrutinee: Box<Expr>,
+        /// Exhaustive pattern -> target-state arms.
+        arms: Vec<(Pat, StateExpr)>,
+    },
 }
 
 /// Explicit rule state transition `: From -> To`.

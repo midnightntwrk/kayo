@@ -159,6 +159,7 @@ grammar KayoLang : KayoLex <-> KProgram {
         "{" ds:KTapeDiffList "}" <-> KRuleBody::Plain(ds);
         ":" from:KStatePat "->" Ident(to) "(" args:KExprList ")" "{" ds:KTapeDiffList "}" <-> KRuleBody::TransTuple(from, to, args, ds);
         ":" from:KStatePat "->" "if" c:KCondExpr "{" t:KStateExpr "}" "else" "{" f:KStateExpr "}" "{" ds:KTapeDiffList "}" <-> KRuleBody::TransIf(from, c, t, f, ds);
+        ":" from:KStatePat "->" "match" scr:KCondExpr "{" arms:KStateMatchArmList "}" "{" ds:KTapeDiffList "}" <-> KRuleBody::TransMatch(from, scr, arms, ds);
         ":" from:KStatePat "->" Ident(to) "{" first:KTapeOrInitList "}" tail:KRuleSecondBrace <-> KRuleBody::TransBrace(from, to, first, tail);
     }
 
@@ -191,6 +192,16 @@ grammar KayoLang : KayoLex <-> KProgram {
         Ident(n) "(" args:KExprList ")" <-> KStateExpr::Tuple(n, args);
         Ident(n) "{" fs:KFieldInitList "}" <-> KStateExpr::Struct(n, fs);
         "if" c:KCondExpr "{" t:KStateExpr "}" "else" "{" f:KStateExpr "}" <-> KStateExpr::If(c, t, f);
+        "match" scr:KCondExpr "{" arms:KStateMatchArmList "}" <-> KStateExpr::Match(scr, arms);
+    }
+
+    KStateMatchArm {
+        p:KPat "=>" st:KStateExpr <-> KStateMatchArm::Arm(p, st);
+    }
+
+    KStateMatchArmList {
+        a:KStateMatchArm <-> KStateMatchArmList::Single(a);
+        a:KStateMatchArm "," rest:KStateMatchArmList <-> KStateMatchArmList::Cons(a, rest);
     }
 
     KTapeDiff {

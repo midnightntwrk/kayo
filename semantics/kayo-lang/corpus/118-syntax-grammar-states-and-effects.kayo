@@ -97,14 +97,14 @@ machine Job {
         terminal DoneS { code: Int },
     }
     rule start : Idle -> Step(1) { n: _ => 1 }
-    rule peek : Step(k) -> Idle { n: _ } where { requires k > 10; }
+    rule peek : Step(k) -> Idle { n: _ } where { requires k > 10 && k <= 20; }
+    rule dispatch : Step(k) -> match k { 0 => Idle, m => DoneT(m) } { n: _ } where { requires k > 20; }
     rule resume(v: Int) : Step(k) -> if k == 0 {
         DoneT(v)
     } else {
-        if k == 1 {
-            DoneS { code: v }
-        } else {
-            Step(k + 1)
+        match k {
+            1 => DoneS { code: v },
+            _ => if k == 2 { DoneT(v) } else { Step(k + 1) }
         }
     } { n: cur => cur + v } where { requires k <= 10; }
 }

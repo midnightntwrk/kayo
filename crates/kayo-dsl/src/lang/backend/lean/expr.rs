@@ -2722,6 +2722,7 @@ pub(super) fn bind_state_pat_types(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "lowers unit, tuple, struct, if, and match target state expressions to Lean 4")]
 pub(super) fn emit_state_expr_lean(
     ectx: &mut LeanEmitCtx<'_>,
     m: &crate::lang::core_ir::CoreMachine,
@@ -2788,6 +2789,86 @@ pub(super) fn emit_state_expr_lean(
             let et = emit_state_expr_lean(ectx, m, then_st);
             let ee = emit_state_expr_lean(ectx, m, else_st);
             format!("(do let {vc} ← {ec}; if {vc} then {et} else {ee})")
+        }
+        StateExpr::Match { scrutinee, arms } => {
+            let sty = ectx.types.infer_expr(scrutinee, &ectx.locals);
+            let es = ectx.emit_expr(scrutinee, None);
+            let (v, bind) = if let Expr::Var(n, _) = scrutinee.as_ref() {
+                (lean_ident(n), false)
+            } else {
+                (ectx.fresh("st_scrut"), true)
+            };
+            let dummy_arms: Vec<(Pat, Expr)> = arms
+                .iter()
+                .map(|(p, _)| (p.clone(), Expr::Unit(crate::Span::default())))
+                .collect();
+            let cov = crate::lang::usefulness::analyze_match(&dummy_arms, &ectx.types.enums);
+            let mut branches = Vec::new();
+            let mut guarded = false;
+            for (pat, arm_st) in arms {
+                let saved = ectx.locals.clone();
+                if let Some(ty) = &sty {
+                    ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
+                }
+                let body = emit_state_expr_lean(ectx, m, arm_st);
+                ectx.locals = saved;
+                let pattern = crate::lang::usefulness::expand_or(pat)
+                    .iter()
+                    .map(|alt| LeanEmitCtx::native_pat(ectx.types, alt, &mut BTreeSet::new()))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|ps| ps.join(" | "));
+                guarded |= pattern.is_none();
+                branches.push((pat, pattern, body));
+            }
+            let fail = "(KayoLift.kRefuse \"non-exhaustive-match\")";
+            let term = if guarded {
+                let mut tail = fail.to_owned();
+                for (p, pattern, body) in branches.into_iter().rev() {
+                    if let Some(pat) = pattern {
+                        tail = if matches!(p, Pat::Wild(_) | Pat::Var(..)) {
+                            format!("(match {v} with | {pat} => {body})")
+                        } else {
+                            format!("(match {v} with | {pat} => {body} | _ => {tail})")
+                        };
+                    } else {
+                        let next = ectx.fresh("next");
+                        let mut bound = BTreeSet::new();
+                        let step = ectx.emit_pat_cps(
+                            &v,
+                            p,
+                            sty.as_ref(),
+                            &mut bound,
+                            &body,
+                            &format!("({next} ())"),
+                        );
+                        if step.contains(&next) {
+                            let mt = ectx.monad_type();
+                            tail =
+                                format!("(let {next} : Unit → {mt} _ := fun _ => {tail}; {step})");
+                        } else {
+                            tail = step;
+                        }
+                    }
+                }
+                ectx.needs_res |= tail.contains(fail);
+                tail
+            } else {
+                let mut result = format!("(match {v} with");
+                for (_, p, body) in branches {
+                    let _ = write!(result, " | {} => {body}", p.unwrap_or_default());
+                }
+                if cov.needs_fallback {
+                    ectx.needs_res = true;
+                    let _ = write!(result, " | _ => {fail}");
+                }
+                result.push(')');
+                result
+            };
+            if bind {
+                format!("(do let {v} ← {es}; {term})")
+            } else {
+                term
+            }
         }
     }
 }

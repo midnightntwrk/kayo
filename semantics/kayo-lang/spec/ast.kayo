@@ -104,6 +104,7 @@ pub enum KRuleBody {
     Plain(KTapeDiffList),
     TransTuple(KStatePat, Str, KExprList, KTapeDiffList),
     TransIf(KStatePat, KCondExpr, KStateExpr, KStateExpr, KTapeDiffList),
+    TransMatch(KStatePat, KCondExpr, KStateMatchArmList, KTapeDiffList),
     TransBrace(KStatePat, Str, KTapeOrInitList, KRuleSecondBrace),
 }
 
@@ -136,6 +137,16 @@ pub enum KStateExpr {
     Tuple(Str, KExprList),
     Struct(Str, KFieldInitList),
     If(KCondExpr, KStateExpr, KStateExpr),
+    Match(KCondExpr, KStateMatchArmList),
+}
+
+pub enum KStateMatchArm {
+    Arm(KPat, KStateExpr),
+}
+
+pub enum KStateMatchArmList {
+    Single(KStateMatchArm),
+    Cons(KStateMatchArm, KStateMatchArmList),
 }
 
 pub enum KTapeDiff {

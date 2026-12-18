@@ -2278,6 +2278,17 @@ impl MatchCx<'_> {
                 self.state_expr(then_st)?;
                 self.state_expr(else_st)
             }
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(scrutinee)?;
+                let pats: Vec<&Pat> = arms.iter().map(|(p, _)| p).collect();
+                self.arms(&pats, scrutinee.span(), scrutinee)?;
+                for (p, st) in arms {
+                    let mut arm = self.clone();
+                    arm.bind_typed(p, self.inferred(scrutinee).as_ref())?;
+                    arm.state_expr(st)?;
+                }
+                Ok(())
+            }
         }
     }
 

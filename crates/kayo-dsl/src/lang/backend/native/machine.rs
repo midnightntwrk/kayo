@@ -402,6 +402,35 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
             let e = emit_state_expr(mn, m, else_st, ectx);
             format!("if {c} {{ {t} }} else {{ {e} }}")
         }
+        StateExpr::Match { scrutinee, arms } => {
+            let st_ty = ectx.types.infer_expr(scrutinee, &ectx.locals);
+            let s_expr = ectx.emit_expr(scrutinee, None);
+            let s_var = ectx.fresh("st_scrut");
+            let m_lbl = ectx.fresh("st_match");
+            let mut out = format!("'{m_lbl}: {{ let {s_var} = {s_expr}; ");
+            for (i, (pat, arm_st)) in arms.iter().enumerate() {
+                let a_lbl = format!("{m_lbl}_a{i}");
+                let saved = ectx.locals.clone();
+                if let Some(ref ty) = st_ty {
+                    ectx.types.bind_pat_types(pat, ty, &mut ectx.locals);
+                }
+                let mut pat_code = String::new();
+                let mut bound = BTreeSet::new();
+                ectx.emit_pat_check(
+                    &mut pat_code,
+                    &s_var,
+                    pat,
+                    st_ty.as_ref(),
+                    &mut bound,
+                    &format!("break '{a_lbl}"),
+                );
+                let arm_code = emit_state_expr(mn, m, arm_st, ectx);
+                ectx.locals = saved;
+                let _ = write!(out, "'{a_lbl}: {{ {pat_code} break '{m_lbl} ({arm_code}); }} ");
+            }
+            out.push_str("return Err(\"non-exhaustive-match\"); }");
+            out
+        }
     }
 }
 
@@ -659,7 +688,7 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
             continue;
         }
         if let (Some((pname, pty)), Some(st)) = (&r.input, &r.state_trans) {
-            if matches!(st.to, StateExpr::If { .. }) {
+            if matches!(st.to, StateExpr::If { .. } | StateExpr::Match { .. }) {
                 continue;
             }
             let from_s = state_pat_name(&st.from);

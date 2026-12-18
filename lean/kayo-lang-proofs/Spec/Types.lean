@@ -972,11 +972,19 @@ def __kayo_eq_KRuleSecondBrace (x y : KRuleSecondBrace) : Bool :=
   | .Diffs a0, .Diffs b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KRuleSecondBrace := ⟨__kayo_eq_KRuleSecondBrace⟩
+mutual
 inductive KStateExpr where
   | Unit : String → KStateExpr
   | Tuple : String → KExprList → KStateExpr
   | Struct : String → KFieldInitList → KStateExpr
   | If : KCondExpr → KStateExpr → KStateExpr → KStateExpr
+  | Match : KCondExpr → KStateMatchArmList → KStateExpr
+inductive KStateMatchArm where
+  | Arm : KPat → KStateExpr → KStateMatchArm
+inductive KStateMatchArmList where
+  | Single : KStateMatchArm → KStateMatchArmList
+  | Cons : KStateMatchArm → KStateMatchArmList → KStateMatchArmList
+end
 mutual
 def __kayo_canon_KStateExpr (x : KStateExpr) : String :=
   match x with
@@ -984,10 +992,24 @@ def __kayo_canon_KStateExpr (x : KStateExpr) : String :=
   | .Tuple a0 a1 => "ctor(KStateExpr::Tuple(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Struct a0 a1 => "ctor(KStateExpr::Struct(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .If a0 a1 a2 => "ctor(KStateExpr::If(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KStateExpr a1), (__kayo_canon_KStateExpr a2)] ++ "))"
+  | .Match a0 a1 => "ctor(KStateExpr::Match(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KStateMatchArmList a1)] ++ "))"
+termination_by structural x
+def __kayo_canon_KStateMatchArm (x : KStateMatchArm) : String :=
+  match x with
+  | .Arm a0 a1 => "ctor(KStateMatchArm::Arm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KStateExpr a1)] ++ "))"
+termination_by structural x
+def __kayo_canon_KStateMatchArmList (x : KStateMatchArmList) : String :=
+  match x with
+  | .Single a0 => "ctor(KStateMatchArmList::Single(" ++ String.intercalate ", " [(__kayo_canon_KStateMatchArm a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KStateMatchArmList::Cons(" ++ String.intercalate ", " [(__kayo_canon_KStateMatchArm a0), (__kayo_canon_KStateMatchArmList a1)] ++ "))"
 termination_by structural x
 end
 instance : KayoCanon KStateExpr := ⟨__kayo_canon_KStateExpr⟩
 instance : Repr KStateExpr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+instance : KayoCanon KStateMatchArm := ⟨__kayo_canon_KStateMatchArm⟩
+instance : Repr KStateMatchArm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+instance : KayoCanon KStateMatchArmList := ⟨__kayo_canon_KStateMatchArmList⟩
+instance : Repr KStateMatchArmList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
 def __kayo_eq_KStateExpr (x y : KStateExpr) : Bool :=
   match x, y with
@@ -995,10 +1017,23 @@ def __kayo_eq_KStateExpr (x y : KStateExpr) : Bool :=
   | .Tuple a0 a1, .Tuple b0 b1 => (a0 == b0) && (a1 == b1)
   | .Struct a0 a1, .Struct b0 b1 => (a0 == b0) && (a1 == b1)
   | .If a0 a1 a2, .If b0 b1 b2 => (a0 == b0) && (__kayo_eq_KStateExpr a1 b1) && (__kayo_eq_KStateExpr a2 b2)
+  | .Match a0 a1, .Match b0 b1 => (a0 == b0) && (__kayo_eq_KStateMatchArmList a1 b1)
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_KStateMatchArm (x y : KStateMatchArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1, .Arm b0 b1 => (a0 == b0) && (__kayo_eq_KStateExpr a1 b1)
+termination_by structural x
+def __kayo_eq_KStateMatchArmList (x y : KStateMatchArmList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (__kayo_eq_KStateMatchArm a0 b0)
+  | .Cons a0 a1, .Cons b0 b1 => (__kayo_eq_KStateMatchArm a0 b0) && (__kayo_eq_KStateMatchArmList a1 b1)
   | _, _ => false
 termination_by structural x
 end
 instance : BEq KStateExpr := ⟨__kayo_eq_KStateExpr⟩
+instance : BEq KStateMatchArm := ⟨__kayo_eq_KStateMatchArm⟩
+instance : BEq KStateMatchArmList := ⟨__kayo_eq_KStateMatchArmList⟩
 inductive KTapeOrInit where
   | ReadOrInit : String → KExpr → KTapeOrInit
   | ReadWild : String → KTapeOrInit
@@ -1048,12 +1083,14 @@ inductive KRuleBody where
   | Plain : KTapeDiffList → KRuleBody
   | TransTuple : KStatePat → String → KExprList → KTapeDiffList → KRuleBody
   | TransIf : KStatePat → KCondExpr → KStateExpr → KStateExpr → KTapeDiffList → KRuleBody
+  | TransMatch : KStatePat → KCondExpr → KStateMatchArmList → KTapeDiffList → KRuleBody
   | TransBrace : KStatePat → String → KTapeOrInitList → KRuleSecondBrace → KRuleBody
 def __kayo_canon_KRuleBody (x : KRuleBody) : String :=
   match x with
   | .Plain a0 => "ctor(KRuleBody::Plain(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .TransTuple a0 a1 a2 a3 => "ctor(KRuleBody::TransTuple(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .TransIf a0 a1 a2 a3 a4 => "ctor(KRuleBody::TransIf(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
+  | .TransMatch a0 a1 a2 a3 => "ctor(KRuleBody::TransMatch(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .TransBrace a0 a1 a2 a3 => "ctor(KRuleBody::TransBrace(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
 instance : KayoCanon KRuleBody := ⟨__kayo_canon_KRuleBody⟩
 instance : Repr KRuleBody where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
@@ -1062,6 +1099,7 @@ def __kayo_eq_KRuleBody (x y : KRuleBody) : Bool :=
   | .Plain a0, .Plain b0 => (a0 == b0)
   | .TransTuple a0 a1 a2 a3, .TransTuple b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .TransIf a0 a1 a2 a3 a4, .TransIf b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
+  | .TransMatch a0 a1 a2 a3, .TransMatch b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .TransBrace a0 a1 a2 a3, .TransBrace b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | _, _ => false
 instance : BEq KRuleBody := ⟨__kayo_eq_KRuleBody⟩

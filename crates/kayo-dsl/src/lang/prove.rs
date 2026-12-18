@@ -244,6 +244,60 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
     })
 }
 
+/// Registry of uninterpreted pure function declarations & opaque string-literal handles
+/// collected during rule-disjointness encoding (`check_rule_pair_disjoint_z3` only).
+///
+/// Soundness invariant:
+/// - `Z3Outcome::Unsat` is mathematically sound whether `used_uf` is `true` or `false`
+///   (if no interpretation of pure functions satisfies `guard_A ∧ guard_B`, the real functions
+///   cannot either).
+/// - `Z3Outcome::Sat` when `used_uf == true` MUST be reported as `OverlapZ3Status::Unknown`,
+///   NEVER as `OverlapZ3Status::Overlapping` (prevents spurious counterexamples).
+#[derive(Default)]
+struct UfState {
+    decls: BTreeMap<String, (Vec<&'static str>, &'static str)>,
+    str_lits: BTreeMap<String, String>,
+    used_uf: bool,
+}
+
+impl UfState {
+    fn register_fn(
+        &mut self,
+        sym: String,
+        param_sorts: Vec<&'static str>,
+        ret_sort: &'static str,
+    ) {
+        self.used_uf = true;
+        self.decls.entry(sym).or_insert((param_sorts, ret_sort));
+    }
+
+    fn intern_str_lit(&mut self, s: &str) -> String {
+        self.used_uf = true;
+        if let Some(existing) = self.str_lits.get(s) {
+            return existing.clone();
+        }
+        let id = self.str_lits.len();
+        let sym = format!("uf_str_lit_{id}");
+        self.str_lits.insert(s.to_owned(), sym.clone());
+        sym
+    }
+
+    fn emit_decls(&self) -> String {
+        let mut out = String::new();
+        for (sym, (params, ret)) in &self.decls {
+            let _ = writeln!(out, "(declare-fun {sym} ({}) {ret})", params.join(" "));
+        }
+        for sym in self.str_lits.values() {
+            let _ = writeln!(out, "(declare-const {sym} Int)");
+        }
+        if self.str_lits.len() >= 2 {
+            let all: Vec<&str> = self.str_lits.values().map(String::as_str).collect();
+            let _ = writeln!(out, "(assert (distinct {}))", all.join(" "));
+        }
+        out
+    }
+}
+
 /// Variable and step-state bindings used during SMT-LIB2 encoding.
 #[derive(Clone, Default)]
 struct SmtEnv {
@@ -254,6 +308,8 @@ struct SmtEnv {
     /// Known tape types for resolving `s.tapes.<name>`.
     tape_tys: BTreeMap<String, TypeExpr>,
     hooks: BTreeMap<String, crate::lang::ast::HookFnSig>,
+    /// Optional pure-function UF registry (enabled strictly in `check_rule_pair_disjoint_z3`).
+    uf: Option<std::rc::Rc<std::cell::RefCell<UfState>>>,
 }
 
 impl SmtEnv {
@@ -266,6 +322,16 @@ impl SmtEnv {
             }
         }
         env
+    }
+
+    fn new_with_uf(core: &CoreProgram) -> Self {
+        let mut env = Self::new(core);
+        env.uf = Some(std::rc::Rc::new(std::cell::RefCell::new(UfState::default())));
+        env
+    }
+
+    fn allow_uf(&self) -> bool {
+        self.uf.is_some()
     }
 
     fn bound(&self, name: &str) -> bool {
@@ -288,8 +354,19 @@ impl SmtEnv {
     fn globals(&self) -> Self {
         Self {
             hooks: self.hooks.clone(),
+            uf: self.uf.clone(),
             ..Self::default()
         }
+    }
+}
+
+fn smt_sort_with_uf(ty: &TypeExpr, allow_uf: bool) -> Result<&'static str, ()> {
+    if let Ok(s) = smt_sort(ty) {
+        Ok(s)
+    } else if allow_uf {
+        Ok("Int")
+    } else {
+        Err(())
     }
 }
 
@@ -546,9 +623,10 @@ fn declare_machine_tapes(
     machine: &CoreMachine,
     with_post: bool,
 ) {
+    let allow_uf = env.allow_uf();
     for tape in &machine.tapes {
         env.tape_tys.insert(tape.name.clone(), tape.ty.clone());
-        let Ok(sort) = smt_sort(&tape.ty) else {
+        let Ok(sort) = smt_sort_with_uf(&tape.ty, allow_uf) else {
             continue;
         };
         let pre = format!("pre_{}", tape.name);
@@ -646,13 +724,22 @@ fn encode_rule_pre_and_post(
         let Some(tape) = machine.tapes.iter().find(|t| t.name == diff.tape) else {
             return false;
         };
+        let pre_sym = format!("pre_{}", tape.name);
         if smt_sort(&tape.ty).is_err() {
+            if local_env.allow_uf() && matches!(diff.pat, Pat::Var(..) | Pat::Wild(_)) {
+                if !bind_pat_smt(smt, &mut local_env, &diff.pat, &pre_sym, &tape.ty) {
+                    return false;
+                }
+                if let Some(after) = &diff.after {
+                    mutated_tapes.insert(tape.name.clone(), after);
+                }
+                continue;
+            }
             if can_omit_binding(&diff.pat, &local_env, consts) {
                 continue;
             }
             return false;
         }
-        let pre_sym = format!("pre_{}", tape.name);
         if !bind_pat_smt(smt, &mut local_env, &diff.pat, &pre_sym, &tape.ty) {
             return false;
         }
@@ -829,7 +916,7 @@ fn bind_let_expr_smt(
         return false;
     };
     let ty = val_smt.ty;
-    let Ok(sort) = smt_sort(&ty) else {
+    let Ok(sort) = smt_sort_with_uf(&ty, scope.allow_uf()) else {
         return false;
     };
     let tmp = format!("{local_prefix}let_{}", *let_idx);
@@ -858,8 +945,13 @@ fn bind_pat_smt(
         Pat::Wild(_) => true,
         Pat::Var(name, _) => {
             if let Some((existing, previous)) = env.vars.get(name) {
-                if smt_sort(previous).is_err() {
+                if smt_sort_with_uf(previous, env.allow_uf()).is_err() {
                     return false;
+                }
+                if smt_sort(previous).is_err()
+                    && let Some(uf) = &env.uf
+                {
+                    uf.borrow_mut().used_uf = true;
                 }
                 let _ = writeln!(smt, "(assert (= {existing} {scrutinee_smt}))");
             } else {
@@ -921,24 +1013,33 @@ fn check_rule_pair_disjoint_z3(
     fns: &BTreeMap<&str, &FnDecl>,
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
 ) -> Result<OverlapProofEntry, LangError> {
-    let mut smt = init_smt_preamble(core);
-    let mut base_env = SmtEnv::new(core);
-    declare_machine_tapes(&mut smt, &mut base_env, machine, false);
+    let preamble = init_smt_preamble(core);
+    let mut body_smt = String::new();
+    let mut base_env = SmtEnv::new_with_uf(core);
+    declare_machine_tapes(&mut body_smt, &mut base_env, machine, false);
 
     let mut env_a = base_env.clone();
-    let mut env_b = base_env;
-    let ok_a = encode_rule_pre_and_post(&mut smt, &mut env_a, machine, a, "a_", false, fns, consts);
-    let ok_b = encode_rule_pre_and_post(&mut smt, &mut env_b, machine, b, "b_", false, fns, consts);
+    let mut env_b = base_env.clone();
+    let ok_a = encode_rule_pre_and_post(&mut body_smt, &mut env_a, machine, a, "a_", false, fns, consts);
+    let ok_b = encode_rule_pre_and_post(&mut body_smt, &mut env_b, machine, b, "b_", false, fns, consts);
     if !ok_a || !ok_b {
         return Ok(OverlapProofEntry {
             machine: machine.name.clone(),
             rule_a: a.name.clone(),
             rule_b: b.name.clone(),
             status: OverlapZ3Status::Unknown,
-            detail: Some("rule patterns/guards outside QF_NIA/LIA SMT fragment".to_owned()),
+            detail: Some("rule patterns/guards outside SMT fragment".to_owned()),
         });
     }
 
+    let (uf_decls, used_uf) = base_env.uf.as_ref().map_or((String::new(), false), |u| {
+        let st = u.borrow();
+        (st.emit_decls(), st.used_uf)
+    });
+    let mut smt = String::with_capacity(preamble.len() + uf_decls.len() + body_smt.len() + 32);
+    smt.push_str(&preamble);
+    smt.push_str(&uf_decls);
+    smt.push_str(&body_smt);
     smt.push_str("(check-sat)\n(get-model)\n");
     match run_z3(&smt)? {
         Z3Outcome::Unsat => Ok(OverlapProofEntry {
@@ -946,14 +1047,27 @@ fn check_rule_pair_disjoint_z3(
             rule_a: a.name.clone(),
             rule_b: b.name.clone(),
             status: OverlapZ3Status::Disjoint,
-            detail: Some("Z3 proved guards mutually unsatisfiable".to_owned()),
+            detail: Some(if used_uf {
+                "Z3 proved guards mutually unsatisfiable (pure-function UF)".to_owned()
+            } else {
+                "Z3 proved guards mutually unsatisfiable".to_owned()
+            }),
         }),
-        Z3Outcome::Sat(model) => Ok(OverlapProofEntry {
+        Z3Outcome::Sat(model) if !used_uf => Ok(OverlapProofEntry {
             machine: machine.name.clone(),
             rule_a: a.name.clone(),
             rule_b: b.name.clone(),
             status: OverlapZ3Status::Overlapping,
             detail: Some(format!("overlap witness: {model}")),
+        }),
+        Z3Outcome::Sat(_) => Ok(OverlapProofEntry {
+            machine: machine.name.clone(),
+            rule_a: a.name.clone(),
+            rule_b: b.name.clone(),
+            status: OverlapZ3Status::Unknown,
+            detail: Some(
+                "pure-function UF found non-exact model; exact overlap unconfirmed".to_owned(),
+            ),
         }),
         Z3Outcome::Unknown(other) => Ok(OverlapProofEntry {
             machine: machine.name.clone(),
@@ -1245,7 +1359,7 @@ impl Term {
         Ok(self)
     }
 
-    fn binary(self, op: BinOp, rhs: Self, depth: usize) -> Result<Self, ()> {
+    fn binary(self, op: BinOp, rhs: Self, depth: usize, allow_uf: bool) -> Result<Self, ()> {
         let (l, r) = (&self.value, &rhs.value);
         let defined = match op {
             BinOp::And | BinOp::Implies => {
@@ -1276,8 +1390,13 @@ impl Term {
             };
             return Self { value, ty, defined }.checked();
         }
-        if smt_sort(&self.ty)? != smt_sort(&rhs.ty)?
-            || (self.ty != rhs.ty && (self.ty == TypeExpr::U256 || rhs.ty == TypeExpr::U256))
+        let opaque_eq = allow_uf
+            && matches!(op, BinOp::Eq | BinOp::Ne)
+            && self.ty == rhs.ty
+            && smt_sort(&self.ty).is_err();
+        if !opaque_eq
+            && (smt_sort(&self.ty)? != smt_sort(&rhs.ty)?
+                || (self.ty != rhs.ty && (self.ty == TypeExpr::U256 || rhs.ty == TypeExpr::U256)))
         {
             return Err(());
         }
@@ -1329,9 +1448,14 @@ fn encode_expr(
         Expr::Int(n, _) => Ok(Term::atom(fmt_smt_int(*n), TypeExpr::Int)),
         Expr::BigInt(u, _) => Ok(Term::atom(u.to_dec_string(), TypeExpr::U256)),
         Expr::Bool(b, _) => Ok(Term::atom(b.to_string(), TypeExpr::Bool)),
+        Expr::Str(s, _) => {
+            let uf = env.uf.as_ref().ok_or(())?;
+            let sym = uf.borrow_mut().intern_str_lit(s);
+            Ok(Term::atom(sym, TypeExpr::Str))
+        }
         Expr::Var(name, _) => {
             if let Some((sym, ty)) = env.vars.get(name) {
-                smt_sort(ty)?;
+                smt_sort_with_uf(ty, env.allow_uf())?;
                 Ok(Term::atom(sym.clone(), ty.clone()))
             } else {
                 let (value, ty) = consts.get(name.as_str()).ok_or(())?;
@@ -1368,7 +1492,9 @@ fn encode_expr(
                 _ => Err(()),
             }
         }
-        Expr::Binary { op, lhs, rhs, .. } => encode(lhs)?.binary(*op, encode(rhs)?, depth),
+        Expr::Binary { op, lhs, rhs, .. } => {
+            encode(lhs)?.binary(*op, encode(rhs)?, depth, env.allow_uf())
+        }
         Expr::If {
             cond,
             then_br,
@@ -1412,25 +1538,62 @@ fn encode_expr(
         }
         Expr::Call { callee, args, .. } => {
             let f = fns.get(callee.as_str()).ok_or(())?;
-            if f.params.len() != args.len() || f.decreases.is_some() {
+            if f.params.len() != args.len() {
                 return Err(());
             }
-            let mut bindings = Vec::new();
-            let mut requirements = Vec::new();
-            let mut sub = env.globals();
+            let mut arg_terms = Vec::with_capacity(args.len());
             for (p, a) in f.params.iter().zip(args) {
-                let arg = encode(a)?.coerce(&p.ty)?;
-                let sym = format!("fn_{}_{}_{depth}", callee, p.name);
-                bindings.push(format!("({sym} {})", arg.value));
-                requirements.push(arg.defined);
-                sub.vars.insert(p.name.clone(), (sym, p.ty.clone()));
+                arg_terms.push(encode(a)?.coerce(&p.ty)?);
             }
-            let mut body = encode_expr(&f.body, &sub, fns, consts, depth + 1)?.coerce(&f.ret_ty)?;
-            if let Some(req) = &f.requires {
-                let pre = encode_expr(req, &sub, fns, consts, depth + 1)?.proposition()?;
-                body.defined = format!("(and {pre} {})", body.defined);
+            // 1. Try exact body inlining first (so non-recursive helpers like `is_digit` inline to exact ranges!)
+            if f.decreases.is_none() {
+                let mut bindings = Vec::new();
+                let mut requirements = Vec::new();
+                let mut sub = env.globals();
+                for (p, arg) in f.params.iter().zip(&arg_terms) {
+                    let sym = format!("fn_{}_{}_{depth}", callee, p.name);
+                    bindings.push(format!("({sym} {})", arg.value));
+                    requirements.push(arg.defined.clone());
+                    sub.vars.insert(p.name.clone(), (sym, p.ty.clone()));
+                }
+                if let Ok(mut body) =
+                    encode_expr(&f.body, &sub, fns, consts, depth + 1).and_then(|b| b.coerce(&f.ret_ty))
+                {
+                    if let Some(req) = &f.requires {
+                        if let Ok(pre) =
+                            encode_expr(req, &sub, fns, consts, depth + 1).and_then(Term::proposition)
+                        {
+                            body.defined = format!("(and {pre} {})", body.defined);
+                            return Ok(body.bind(&bindings, &requirements));
+                        }
+                    } else {
+                        return Ok(body.bind(&bindings, &requirements));
+                    }
+                }
             }
-            Ok(body.bind(&bindings, &requirements))
+            // 2. Sound fallback for rule-disjointness only: abstract pure `fn` via uninterpreted function
+            let uf = env.uf.as_ref().ok_or(())?;
+            let ret_sort = smt_sort_with_uf(&f.ret_ty, true)?;
+            let mut param_sorts = Vec::with_capacity(f.params.len());
+            let mut values = Vec::with_capacity(arg_terms.len());
+            let mut reqs = vec!["true".to_owned()];
+            for (p, arg) in f.params.iter().zip(arg_terms) {
+                param_sorts.push(smt_sort_with_uf(&p.ty, true)?);
+                values.push(arg.value);
+                reqs.push(arg.defined);
+            }
+            let sym = format!("uf_fn_{callee}");
+            uf.borrow_mut().register_fn(sym.clone(), param_sorts, ret_sort);
+            let value = if values.is_empty() {
+                sym
+            } else {
+                format!("({sym} {})", values.join(" "))
+            };
+            Ok(Term {
+                value,
+                ty: f.ret_ty.clone(),
+                defined: format!("(and {})", reqs.join(" ")),
+            })
         }
         Expr::QualCall { ns, op, args, .. } => {
             let args = args
@@ -1475,6 +1638,41 @@ fn encode_qualified(ns: &str, op: &str, args: Vec<Term>, env: &SmtEnv) -> Result
             defined: format!("(and {})", requirements.join(" ")),
         });
     }
+    if matches!(ns, "U8" | "U16" | "U32" | "U64" | "I64")
+        && op == "to_int"
+        && let [a] = args.as_slice()
+    {
+        return Ok(Term {
+            value: a.value.clone(),
+            ty: TypeExpr::Int,
+            defined: a.defined.clone(),
+        });
+    }
+    if let Some(uf) = &env.uf
+        && let Some(ret_ty) = pure_stdlib_uf_ret_ty(ns, op, args.len())
+    {
+        let ret_sort = smt_sort_with_uf(&ret_ty, true)?;
+        let mut param_sorts = Vec::with_capacity(args.len());
+        let mut values = Vec::with_capacity(args.len());
+        let mut reqs = vec!["true".to_owned()];
+        for arg in args {
+            param_sorts.push(smt_sort_with_uf(&arg.ty, true)?);
+            values.push(arg.value);
+            reqs.push(arg.defined);
+        }
+        let sym = format!("uf_std_{ns}_{op}");
+        uf.borrow_mut().register_fn(sym.clone(), param_sorts, ret_sort);
+        let value = if values.is_empty() {
+            sym
+        } else {
+            format!("({sym} {})", values.join(" "))
+        };
+        return Ok(Term {
+            value,
+            ty: ret_ty,
+            defined: format!("(and {})", reqs.join(" ")),
+        });
+    }
     let ty = match ns {
         "U8" => TypeExpr::U8,
         "U16" => TypeExpr::U16,
@@ -1504,6 +1702,20 @@ fn encode_qualified(ns: &str, op: &str, args: Vec<Term>, env: &SmtEnv) -> Result
         ty,
         defined: format!("(and {} {})", a.defined, b.defined),
     })
+}
+
+fn pure_stdlib_uf_ret_ty(ns: &str, op: &str, arity: usize) -> Option<TypeExpr> {
+    match (ns, op, arity) {
+        ("Str" | "List" | "Bytes", "len", 1) => Some(TypeExpr::U64),
+        ("Str", "slice", 3) | ("Str", "concat", 2) => Some(TypeExpr::Str),
+        ("Str", "starts_with" | "ends_with", 2)
+        | ("Map" | "Set", "contains", 2) => Some(TypeExpr::Bool),
+        ("Str", "byte_at", 2) | ("Bytes", "get", 2) => {
+            Some(TypeExpr::Option(Box::new(TypeExpr::U8)))
+        }
+        ("Bytes", "get_or", 3) => Some(TypeExpr::U8),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

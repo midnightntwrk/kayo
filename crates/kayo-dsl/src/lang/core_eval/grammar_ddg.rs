@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::expr::{eval_call_fn, eval_expr};
 use super::grammar::{get_or_build_lr_table, match_token_spec_contextual, reduce_lr_prod};
-use super::machine::{init_machine_state, invoke_input_rule, try_auto_rules};
+use super::machine::{init_machine_state, try_auto_rules};
 use super::{Env, EvalFlow, StepFlow, Val, World};
 use crate::lang::ast::{
     BinOp, ByteReadKind, Expr, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr,
@@ -21,8 +21,9 @@ use crate::lang::grammar_lr::{
 // Tier B: World-1 Scanner Machine + Static LR(1) Driver (T09)
 // =============================================================================
 
-/// Execute a pure World-1 scanner `machine` (`states { Scanning, Ready(Tok), terminal Eof }`
-/// + `take() -> Tok`) on `src`, returning the produced `List<Tok>` token stream.
+/// Execute a pure World-1 scanner `machine` (`tapes { src: Str, ..., tokens: List<Tok> }`
+/// and `states { ..., terminal Eof }`, no `emits`) on `src`, returning the accumulated
+/// `tokens` list iff the scanner reaches `terminal Eof` (fail-closed on any stuck state!).
 pub(super) fn run_world1_scanner(
     mname: &str,
     src: &str,
@@ -30,7 +31,6 @@ pub(super) fn run_world1_scanner(
 ) -> Option<Vec<Val>> {
     let m = *w.machines.get(mname)?;
     let (mut cur_tapes, mut cur_st) = init_scanner_step(m, src, w);
-    let mut toks = Vec::new();
     let max_steps = 100_000usize;
 
     for _ in 0..max_steps {
@@ -39,25 +39,12 @@ pub(super) fn run_world1_scanner(
             _ => None,
         };
         if state_variant == Some("Eof") {
-            return Some(toks);
-        }
-        if state_variant == Some("Ready") {
-            // Pull token via World-1 `take() -> Tok` rule (never World-2 `emits`!)
-            let tok_val = match &cur_st {
-                Val::Ctor(_, _, args) if !args.is_empty() => args[0].clone(),
-                _ => Val::Unit,
+            return match cur_tapes.get("tokens") {
+                Some(Val::List(ts)) => Some(ts.clone()),
+                _ => None,
             };
-            match invoke_input_rule(m, "take", Vec::new(), &cur_tapes, &cur_st, w) {
-                StepFlow::Stepped(sr) => {
-                    toks.push(tok_val);
-                    cur_tapes = sr.tapes;
-                    cur_st = sr.state;
-                    continue;
-                }
-                _ => return None,
-            }
         }
-        // Autonomous scanning step (`Scanning -> Ready(tok) | Eof`)
+        // Autonomous scanning step (fail-closed: getting stuck in a non-Eof state returns `None`)
         match try_auto_rules(m, &cur_tapes, &cur_st, w) {
             StepFlow::Stepped(sr) => {
                 cur_tapes = sr.tapes;
