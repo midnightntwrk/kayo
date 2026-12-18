@@ -1061,7 +1061,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
             name: pool_name.clone(),
             base: None,
             fields: vec![
-                ("next_id".to_owned(), Expr::Int(0, sp)),
+                ("next_id".to_owned(), pool_index(0, sp)),
                 (
                     "items".to_owned(),
                     Expr::QualCall {
@@ -1091,7 +1091,7 @@ pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'
                         field: "next_id".to_owned(),
                         span: sp,
                     }),
-                    rhs: Box::new(Expr::Int(1, sp)),
+                    rhs: Box::new(pool_index(1, sp)),
                     span: sp,
                 },
             ),
@@ -1579,5 +1579,14 @@ pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {
             sp,
         ),
         _ => Expr::Unit(sp),
+    }
+}
+
+fn pool_index(n: i128, sp: Span) -> Expr {
+    Expr::QualCall {
+        ns: "Int".into(),
+        op: "to_u64".into(),
+        args: Some(vec![Expr::Int(n, sp)]),
+        span: sp,
     }
 }

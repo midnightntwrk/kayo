@@ -26,14 +26,7 @@ use stdlib::coerce_type;
 pub(crate) use stdlib::mask_width;
 
 pub(crate) fn ordered_entries(m: &BTreeMap<Val, Val>) -> Vec<(&Val, &Val)> {
-    let mut entries = m.iter().collect::<Vec<_>>();
-    entries.sort_by(|(a, _), (b, _)| match (a, b) {
-        (Val::Int(_, x), Val::Int(_, y)) => x.cmp(y),
-        (Val::Int(_, x), Val::U256(y)) => KayoU256::from_i128(*x).cmp(&Some(*y)),
-        (Val::U256(x), Val::Int(_, y)) => Some(*x).cmp(&KayoU256::from_i128(*y)),
-        _ => a.cmp(b),
-    });
-    entries
+    m.iter().collect()
 }
 
 /// Runtime value in `core_eval`.
@@ -43,7 +36,9 @@ pub enum Val {
     Unit,
     /// `Bool`
     Bool(bool),
-    /// Fixed-width (<=64 bit) or checked 128-bit `Int`.
+    /// Unbounded mathematical integer.
+    Z(kayo_native_rt::KayoInt),
+    /// Fixed-width integer up to 64 bits.
     Int(IntWidth, i128),
     /// Exact unsigned 256-bit integer (`U256`).
     U256(KayoU256),

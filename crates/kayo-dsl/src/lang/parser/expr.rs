@@ -228,6 +228,16 @@ impl Parser {
                 self.bump();
                 let e = self.parse_bp(21)?;
                 let end = e.span();
+                if let Expr::Int(n, _) = e
+                    && n >= 0
+                {
+                    return Ok(Expr::Int(-n, sp.merge(end)));
+                }
+                if let Expr::BigInt(ref n, _) = e
+                    && *n == i128::MIN.unsigned_abs().to_string()
+                {
+                    return Ok(Expr::Int(i128::MIN, sp.merge(end)));
+                }
                 Ok(Expr::Unary {
                     op: UnOp::Neg,
                     expr: Box::new(e),

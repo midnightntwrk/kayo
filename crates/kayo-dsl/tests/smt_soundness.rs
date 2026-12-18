@@ -23,23 +23,45 @@ const BOUNDARIES: [i128; 11] = [
 ];
 
 fn fixture(width: &str, k: i128) -> String {
-    let wrap = if width == "Int" { "U64" } else { width };
     let op =
         ["wrapping_add", "wrapping_sub", "wrapping_mul"][usize::try_from(k % 3).expect("index")];
+    let (reduce, inverse) = if width == "Int" {
+        (
+            format!(
+                "a {} bias",
+                ["+", "-", "*"][usize::try_from(k % 3).expect("index")]
+            ),
+            "(x + bias) - bias == x".to_owned(),
+        )
+    } else {
+        (
+            format!("{width}::{op}(a, bias)"),
+            format!(
+                "{width}::wrapping_sub({width}::wrapping_add(x, bias), bias) == {width}::wrapping_add(0, x)"
+            ),
+        )
+    };
+    let narrow = match width {
+        "U8" => "x",
+        "U64" => "U64::to_u8(x)",
+        "I64" => "U64::to_u8(I64::to_u64(x))",
+        "U256" => "U256::to_u8(x)",
+        _ => "U64::to_u8(Int::to_u64(x))",
+    };
     let mut src = format!(
         r"
-const bias: Int = {k};
+const bias: {width} = {k};
 const x: Int = -7;
 const v: Int = 999;
-fn reduce(a: {width}) -> {width} {{ {wrap}::{op}(a, bias) }}
-law inverse: forall x: {width}. {wrap}::wrapping_sub({wrap}::wrapping_add(x, bias), bias) == {wrap}::wrapping_add(0, x);
-law mask: forall x: {width}. {{ let x: U8 = x; let x: Int = x; x < 256 && x + bias >= bias }};
+fn reduce(a: {width}) -> {width} {{ {reduce} }}
+law inverse: forall x: {width}. {inverse};
+law mask: forall x: {width}. {{ let x: U8 = {narrow}; let x: Int = U8::to_int(x); x < 256 && x + {k} >= {k} }};
 law truncating: forall x: {width}. {width}::trunc_div(x, {k}) * {k} + {width}::trunc_rem(x, {k}) == x;
 law euclidean: forall x: {width}. x % {k} >= 0 && x % {k} < {k};
 law division: forall x: {width}. (x / {k}) * {k} + x % {k} == x;
 law branch: forall x: {width}. if x < {k} {{ x != {k} }} else {{ x >= {k} }};
 law lexical: forall x: {width}. match x {{ {k} => x == bias, v => v == x }};
-law false_mask: forall x: {width}. {{ let x: U8 = x; x < {k} }};
+law false_mask: forall x: {width}. {{ let x: U8 = {narrow}; x < {k} }};
 machine Sample {{
   tapes {{ x: {width} }}
   states {{ Start, Ready {{ v: {width} }}, terminal Done }}
@@ -52,10 +74,12 @@ law false_step: forall [s,t] in Sample::steps. t.tapes.x == {k};
 "
     );
     for (i, n) in BOUNDARIES.iter().enumerate() {
-        let n = if *n == i128::MIN {
-            format!("(0 - {} - 1)", i128::MAX)
-        } else {
-            n.to_string()
+        let n = match width {
+            "U8" => format!("U64::to_u8(Int::to_u64({n}))"),
+            "U64" => format!("Int::to_u64({n})"),
+            "I64" => format!("U64::to_i64(Int::to_u64({n}))"),
+            "U256" => format!("U256::from_int({n})"),
+            _ => n.to_string(),
         };
         for law in [
             "inverse",
@@ -112,15 +136,8 @@ fn every_proved_law_holds_at_runtime() {
                     }
                     witnessed |= result == &EvalOutcome::Finished(Val::Bool(false));
                 }
-                if law.name == "division"
-                    && matches!(width, "Int" | "I64")
-                    && !k.unsigned_abs().is_power_of_two()
-                {
-                    let min = if width == "Int" {
-                        i128::MIN
-                    } else {
-                        i128::from(i64::MIN)
-                    };
+                if law.name == "division" && width == "I64" && !k.unsigned_abs().is_power_of_two() {
+                    let min = i128::from(i64::MIN);
                     let i = BOUNDARIES
                         .iter()
                         .position(|n| *n == min)
@@ -145,7 +162,7 @@ fn every_proved_law_holds_at_runtime() {
             refuted += report.refuted;
         }
     }
-    assert_eq!((proved, refuted, checked), (462, 138, 5082));
+    assert_eq!((proved, refuted, checked), (471, 129, 5181));
     eprintln!("{proved} proved, {refuted} refuted, {checked} concrete checks of proved laws");
 }
 
@@ -215,17 +232,18 @@ fn host_int_domain_at_law_and_step_boundaries() {
     let core = elaborate_spec(source).expect("typed laws");
     let tests = core.tests.iter().collect::<Vec<_>>();
     let results = eval_tests_batch_with_wasm_hooks(&core, &tests, &BTreeMap::new());
-    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(true)); 3]);
+    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(false)); 3]);
     if z3_available() {
         let report = prove_core_laws_with_z3(&core).expect("Z3");
-        assert_eq!(report.proved, 2);
+        assert_eq!(report.refuted, 2);
     }
 }
 
 #[test]
-fn explicit_and_implicit_signed_narrowing_have_the_same_counterexample() {
+fn explicit_widening_preserves_u256_and_implicit_conversion_is_rejected() {
+    assert!(elaborate_spec("fn narrow(x: U256) -> Int { x }").is_err());
     let source = "
-        fn narrow(x: U256) -> Int { x }
+        fn narrow(x: U256) -> Int { U256::to_int(x) }
         law conversion: forall x: U256. narrow(x) == U256::to_int(x);
         law nonnegative: forall x: U256. narrow(x) >= 0;
         test witness { nonnegative(170141183460469231731687303715884105728) }
@@ -233,11 +251,11 @@ fn explicit_and_implicit_signed_narrowing_have_the_same_counterexample() {
     let core = elaborate_spec(source).expect("typed conversion");
     let tests = core.tests.iter().collect::<Vec<_>>();
     let results = eval_tests_batch_with_wasm_hooks(&core, &tests, &BTreeMap::new());
-    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(false))]);
+    assert_eq!(results, vec![EvalOutcome::Finished(Val::Bool(true))]);
     if z3_available() {
         let report = prove_core_laws_with_z3(&core).expect("Z3");
         assert_eq!(report.laws[0].status, LawProofStatus::Proved);
-        assert_eq!(report.laws[1].status, LawProofStatus::Refuted);
+        assert_eq!(report.laws[1].status, LawProofStatus::Proved);
     }
 }
 
@@ -287,7 +305,7 @@ fn wrong_conversion_source_never_reaches_z3() {
     }
     if z3_available() {
         let core = elaborate_spec(
-            "law low: U8::to_int(258) == 2; law signed: I64::to_int(18446744073709551615) == -1;",
+            "law low: U8::to_int(U64::to_u8(258)) == 2; law signed: I64::to_int(U64::to_i64(18446744073709551615)) == -1;",
         )
         .expect("literal conversions");
         assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 2);

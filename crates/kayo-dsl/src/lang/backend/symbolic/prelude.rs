@@ -21,10 +21,6 @@ pub const M256: &str =
 /// `2^256 - 1`.
 pub const MAX256: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
-/// `i128::MAX`.
-pub const I128MAX: &str = "170141183460469231731687303715884105727";
-const P127: &str = "170141183460469231731687303715884105728";
-const P128: &str = "340282366920938463463374607431768211456";
 /// `2^64`.
 pub const P64: &str = "18446744073709551616";
 const P63: &str = "9223372036854775808";
@@ -57,8 +53,7 @@ pub const fn bounds(w: u8) -> Option<(&'static str, &'static str)> {
         2 => Some(("0", U32MAX)),
         3 => Some(("0", U64MAX)),
         4 => Some(("-9223372036854775808", "9223372036854775807")),
-        5 => Some(("0", I128MAX)),
-        W_INT => Some(("-170141183460469231731687303715884105728", I128MAX)),
+        5 => Some(("0", MAX256)),
         _ => None,
     }
 }
@@ -521,6 +516,7 @@ fn arithmetic(p: &mut P) {
             checked(p, op, &lhs, w, &format!("{hook}(a, b)"));
         }
     }
+    p.l("CheckedOptQuotient(6, q) => VSome(VInt(6, q)) @20");
     for w in 0..=W_INT {
         checked(p, "CheckedQuotient", &format!("{w}, q"), w, "q");
         if let Some((lo, hi)) = bounds(w) {
@@ -555,31 +551,19 @@ fn arithmetic(p: &mut P) {
         }
     }
     for w in 0..=W_INT {
-        let wrap = |x: &str| {
-            if w >= 5 {
-                format!("IntSub(IntEMod(IntAdd({x}, {P127}), {P128}), {P127})")
-            } else {
-                x.to_owned()
+        // A count at least 64 shifts out every bit, except for sign extension.
+        // Clamp before calling the unbounded hook to avoid huge intermediates.
+        for (op, hook) in [("BShl", "IntShl"), ("BShr", "IntShr")] {
+            let lhs = format!("{op}(VInt({w}, a), VInt(w2, b))");
+            for (count, guard) in [
+                ("0", "IntLt(b, 0)"),
+                ("b", "BoolAnd(IntGe(b, 0), IntLt(b, 64))"),
+                ("64", "IntGe(b, 64)"),
+            ] {
+                let value = mask(w, &format!("{hook}(a, {count})"));
+                p.l(format!("{lhs} => VInt({w}, {value}) @20 if {guard}"));
             }
-        };
-        let ok = format!("BoolAnd(IntGe(b, 0), IntLe(b, {U32MAX}))");
-        let bad = format!("BoolOr(IntLt(b, 0), IntGt(b, {U32MAX}))");
-        p.l(format!(
-            "BShl(VInt({w}, a), VInt(w2, b)) => VInt({w}, {}) @20 if {ok}",
-            mask(w, &wrap("IntShl(a, IntEMod(b, 128))"))
-        ));
-        p.l(format!(
-            "BShl(VInt({w}, a), VInt(w2, b)) => VInt({w}, {}) @20 if {bad}",
-            mask(w, "a")
-        ));
-        p.l(format!(
-            "BShr(VInt({w}, a), VInt(w2, b)) => VInt({w}, {}) @20 if {ok}",
-            mask(w, "IntShr(a, IntEMod(b, 128))")
-        ));
-        p.l(format!(
-            "BShr(VInt({w}, a), VInt(w2, b)) => VInt({w}, {}) @20 if {bad}",
-            mask(w, "a")
-        ));
+        }
     }
     for (op, hook) in [
         ("BLt", "IntLt"),
@@ -729,26 +713,10 @@ fn wrappers(p: &mut P) {
     p.l("Field(VList(LCons(h, t)), \"last\") => LLast(LCons(h, t)) @20");
     p.l("Field(VList(LCons(h, t)), \"first\") => h @20");
     p.l(format!("Field(v, f) => {} @owise", rf("missing-field")));
-    let unroll = 6;
-    for n in 1..=unroll {
-        let mut cells = String::from("r");
-        for i in (1..=n).rev() {
-            cells = format!("FCons(k{i}, v{i}, {cells})");
-        }
-        let mut conds: Vec<String> = (1..n).map(|i| format!("StrNe(k{i}, f)")).collect();
-        conds.push(format!("StrEq(k{n}, f)"));
-        p.l(format!(
-            "FGet({cells}, f) => v{n} @20 if {}",
-            and_all(&conds)
-        ));
-        if n == unroll {
-            let all_ne: Vec<String> = (1..=n).map(|i| format!("StrNe(k{i}, f)")).collect();
-            p.l(format!(
-                "FGet({cells}, f) => FGet(r, f) @20 if {}",
-                and_all(&all_ne)
-            ));
-        }
-    }
+    // A shallow pattern lets the CBV evaluator reuse the tail by pointer.
+    // Unrolling repeats the prefix comparisons and traverses large fields.
+    p.l("FGet(FCons(k, v, r), f) => v @20 if StrEq(k, f)");
+    p.l("FGet(FCons(k, v, r), f) => FGet(r, f) @20 if StrNe(k, f)");
     p.l(format!("FGet(m, f) => {} @owise", rf("missing-field")));
     p.l("FPut(FNil(), k, v) => FCons(k, v, FNil()) @20");
     p.l("FPut(FCons(k1, v1, r), k, v) => FPutK(CmpS(k, k1), k1, v1, r, k, v) @20");
@@ -1081,19 +1049,12 @@ fn strings(p: &mut P) {
     p.l(format!("FromHexK(v) => VNone() @20 if IntGt(v, {MAX256})"));
 }
 
-fn signed_int(x: &str) -> String {
-    format!("IntSub(IntEMod(IntAdd({x}, {P127}), {P128}), {P127})")
-}
-
 fn coercions_and_hooks(p: &mut P) {
     p.l("Co(t, Abr(x)) => Abr(x) @10");
     p.l(format!(
         "Co(TyU256(), VInt(w, n)) => VU256(IntEMod(n, {M256})) @20"
     ));
-    p.l(format!(
-        "Co(TyInt(), VU256(u)) => VInt(6, {}) @20",
-        signed_int("u")
-    ));
+    p.l("Co(TyInt(), VU256(u)) => VInt(6, u) @20");
     for w in 0..5u8 {
         p.l(format!(
             "Co(TyW({w}), VInt(w2, n)) => VInt({w}, {}) @20",
@@ -1529,14 +1490,7 @@ fn qual_call_eqs(p: &mut P) {
             &format!("VInt(3, IntEMod({v}, {P64}))"),
             None,
         );
-        qc(
-            p,
-            "U256",
-            "to_int",
-            &[pat],
-            &format!("VInt(6, {})", signed_int(v)),
-            None,
-        );
+        qc(p, "U256", "to_int", &[pat], &format!("VInt(6, {v})"), None);
     }
 
     for (w, ns) in ["U8", "U16", "U32", "U64", "I64"].iter().enumerate() {

@@ -93,6 +93,27 @@ fn all_valid_specs_compile_across_all_4_backends() {
 }
 
 #[test]
+fn native_cargo_builds_exact_integer_library_offline() {
+    let src = include_str!("../../../semantics/kayo-lang/corpus/128-exact-integers.kayo");
+    let compiled = compile_spec(src).expect("compile unbounded arithmetic");
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("src")).expect("create src");
+    for file in compiled.native.files {
+        fs::write(dir.path().join(file.path), file.contents).expect("write emitted crate");
+    }
+    let result = Command::new("cargo")
+        .args(["build", "--offline"])
+        .current_dir(dir.path())
+        .output()
+        .expect("cargo build");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
 fn a3_native_generated_rust_compiles_with_rustc() {
     let root = repo_root();
     let targets = [
@@ -142,7 +163,8 @@ fn a3_native_generated_rust_compiles_with_rustc() {
         let rlib_path = tmp_dir.join(format!("libspec_{idx}.rlib"));
         fs::write(&rs_path, &lib_rs.contents).expect("write rs");
 
-        let out = Command::new("rustc")
+        let out = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+            .expect("runtime")
             .args([
                 "--edition=2024",
                 "--crate-type=lib",
@@ -274,7 +296,8 @@ fn a3_native_generated_rust_executes_with_runtime_parity() {
         let rs_path = tmp_dir.join(format!("{crate_name}.rs"));
         let rlib_path = tmp_dir.join(format!("lib{crate_name}.rlib"));
         fs::write(&rs_path, &lib_rs.contents).expect("write generated rs");
-        let out = Command::new("rustc")
+        let out = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+            .expect("runtime")
             .args([
                 "--edition=2024",
                 "--crate-type=lib",
@@ -334,7 +357,8 @@ fn main() {
     )
     .expect("write driver.rs");
 
-    let build = Command::new("rustc")
+    let build = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+        .expect("runtime")
         .args(["--edition=2024", "-o"])
         .arg(&driver_bin)
         .args(&extern_args)

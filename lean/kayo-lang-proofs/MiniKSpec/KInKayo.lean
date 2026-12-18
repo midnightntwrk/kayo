@@ -82,7 +82,7 @@ def termCount : Nat := 6
 def table : ByteArray := "0006000008100005000600000810000609000909000000001100111100000000010000160000000000001816000000000006000008100009000600000810001007000707000000000500051600000000".toUTF8
 def symbols := (["=>", "+"] : List String).map String.toList
 def literals : List (String × Nat) := [("+", 3), ("=>", 2), ("rule", 1)]
-def tokens : List (Nat × (String → Option Value)) := [(4, fun t => if __kayo_tok_match_MiniK "[0-9]" t then (kayoParseIntTok (t.replace "_" "")).bind (fun n => if n < 170141183460469231731687303715884105728 then some (.t4 (n)) else none) else none), (5, fun t => if __kayo_tok_match_MiniK "[a-zA-Z_]" t then some (.t5 t) else none)]
+def tokens : List (Nat × (String → Option Value)) := [(4, fun t => if __kayo_tok_match_MiniK "[0-9]" t then (kayoParseIntTok (t.replace "_" "")).map (fun n => .t4 n) else none), (5, fun t => if __kayo_tok_match_MiniK "[a-zA-Z_]" t then some (.t5 t) else none)]
 def reduce0 (xs : List Value) : Option Value := do
   xs.head?
 def reduce1 (xs : List Value) : Option Value := do

@@ -29,7 +29,7 @@ pub enum IntWidth {
     I64,
     /// Unsigned 256-bit.
     U256,
-    /// Signed 128-bit integer with checked arithmetic.
+    /// Unbounded mathematical integer.
     Int,
 }
 

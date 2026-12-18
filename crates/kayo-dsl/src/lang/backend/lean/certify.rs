@@ -215,6 +215,7 @@ fn literal(core: &CoreProgram, value: &Val) -> Result<String, LangError> {
     Ok(match value {
         Val::Unit => "()".into(),
         Val::Bool(v) => v.to_string(),
+        Val::Z(v) => v.to_string(),
         Val::Int(_, v) => v.to_string(),
         Val::U256(v) => v.to_dec_string(),
         Val::Str(v) => lean_str_lit(v),

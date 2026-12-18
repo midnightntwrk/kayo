@@ -445,17 +445,17 @@ fn wide_numeric_boundaries() {
         r"
 fn take(x: U16) -> U16 { x }
 fn narrow(n: U256) -> (U8, (U16, (U32, (U64, I64)))) {
-    let a: U8 = n;
-    let b: U32 = n;
-    let c: U64 = n;
-    let d: I64 = n;
-    (a, (take(n), (b, (c, d))))
+    let a: U8 = U256::to_u8(n);
+    let c: U64 = U256::to_u64(n);
+    let b: U32 = U64::to_u32(c);
+    let d: I64 = U64::to_i64(c);
+    (a, (take(65535), (b, (c, d))))
 }
-fn mixed(n: U256, i: Int) -> (Bool, Bool) { (n == i, i != n) }
-fn shifts(n: U256, i: Int) -> (U256, U256) { (n << i, n >> i) }
+fn mixed(n: U256, i: Int) -> (Bool, Bool) { (U256::to_int(n) == i, i != U256::to_int(n)) }
+fn shifts(n: U256, i: U256) -> (U256, U256) { (n << i, n >> i) }
 fn quotient(a: I64, b: I64) -> I64 { a / b }
 test wide {
-    let m = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+    let m: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
     (narrow(m), (mixed(m, 0 - 1), (shifts(m, 256), (shifts(m, 18446744073709551616), (I64::checked_div(1, 0), quotient(0 - 7, 3))))))
 }
 ",

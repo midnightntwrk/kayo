@@ -626,7 +626,7 @@ impl Lowerer<'_> {
         let mut afters: Vec<(String, String)> = Vec::new();
         for dff in &r.diffs {
             if let Some(a) = &dff.after {
-                let v = self.ex(a, cx);
+                let v = self.contextual_operand(a, cx);
                 let ty = tps
                     .iter()
                     .find(|(n, _)| *n == dff.tape)

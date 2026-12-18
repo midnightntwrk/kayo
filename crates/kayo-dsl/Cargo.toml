@@ -8,6 +8,7 @@ repository.workspace = true
 description = "kayo-lang executable semantics compiler with CoreEval, Native, Symbolic KORE, Lean 4, and Tooling backends"
 
 [dependencies]
+kayo-native-rt.workspace = true
 annotate-snippets = { workspace = true }
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }

@@ -126,7 +126,7 @@ impl TypeCtx {
         };
         types.refine_pure_functions(core);
         // Keep the pure equations used by mathematical proofs. Runtime calls use
-        // checked definitions when Int overflow makes these equations fallible.
+        // checked definitions for partial operations such as division by zero.
         types.math_pure.clone_from(&types.pure);
         types.mathematical = false;
         types.refine_pure_functions(core);

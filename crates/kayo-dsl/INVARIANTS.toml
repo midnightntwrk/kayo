@@ -78,16 +78,17 @@ Repeating collection callbacks must not capture outer non-copyable resources.
 [[invariant]]
 id = "INV-ARITH-01"
 area = "arithmetic"
-title = "Unified checked 128-bit host Int and directional refusal codes"
+title = "Mathematical Int and checked fixed widths"
 normative = """
-Host `Int` arithmetic must use checked signed 128-bit bounds (`i128::MIN..=i128::MAX`) across all five execution backends (`core-eval`, `native`, `symbolic`, `kore-lean`, `lean`) and the self-hosted evaluator.
-A conversion from `U256` to `Int` must retain the low 128 bits interpreted as two's complement, including `U256::to_int`, constants, annotated bindings, function and law parameters, results, state payloads, machine inputs and tape writes.
-Conversion must always produce an `Int` in this domain. SmtIr must constrain inputs to this domain and encode narrowing explicitly.
-Any arithmetic operation whose exact mathematical result exceeds the upper bound must refuse with `"int-overflow"`.
-Any arithmetic operation whose exact mathematical result falls below the lower bound must refuse with `"int-underflow"`.
+`Int` denotes all mathematical integers across CoreEval, Native, Symbolic, kore-lean, Lean, SmtIr and the self-hosted evaluator.
+Addition, subtraction, multiplication and negation on `Int` must be exact.
+`U256::to_int` must preserve every bit and yield a nonnegative value.
+Cross-width operations require explicit casts. Integer literals must fit their inferred width.
+Only fixed widths support bitwise operators. Map keys and set elements must each have a single type.
+Fixed-width arithmetic must refuse results above the maximum with "int-overflow" and below the minimum with "int-underflow" unless an explicit wrapping, saturating or optional operation applies.
 Division and remainder must use Euclidean semantics, with `0 <= a % b < |b|` for nonzero `b`.
 Explicit `trunc_div` and `trunc_rem` must truncate toward zero.
-Both families must refuse zero divisors with `"div-by-zero"` and quotient overflow with `"int-overflow"`.
+Both families must refuse zero divisors with `"div-by-zero"` and fixed-width quotient overflow with `"int-overflow"`.
 The Euclidean `checked_div` and `checked_rem` must return `None` instead of refusing on invalid results. The remainder of `MIN` by `-1` is zero.
 """
 

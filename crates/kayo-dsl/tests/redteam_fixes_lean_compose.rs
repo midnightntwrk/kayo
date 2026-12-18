@@ -104,8 +104,8 @@ fn round2_int_predicates() {
     let core = elaborate_spec("machine Byte { tapes { x: Int } rule stay { x: v => v } }")
         .expect("integer");
     let cfg = MetaConfig {
-        invariant: Some("x + 1 > 0".into()),
-        final_predicate: Some("-x > 0".into()),
+        invariant: Some(format!("x + 1 <= {}", i128::MAX)),
+        final_predicate: Some(format!("-x <= {}", i128::MAX)),
         ..MetaConfig::default()
     };
     let meta = emit_meta(&core, "Byte", MetaKind::InvariantProgress, &cfg).expect("predicate");
@@ -157,7 +157,7 @@ fn check_meta(core: &kayo_dsl::lang::core_ir::CoreProgram, meta: &str, examples:
 #[test]
 fn signed_bits_and_shifts() {
     check(
-        "fn bits(x: Int, u: U8) -> (Int, U8) { (x & 1, u << 8) } test bitops { bits(-1, 1) }",
+        "fn bits(x: I64, u: U8) -> (I64, U8) { (x & 1, u << 8) } test bitops { bits(-1, 1) }",
         "tuple(int(1), int(0))",
         ARITH,
     );
@@ -166,7 +166,7 @@ fn signed_bits_and_shifts() {
 #[test]
 fn wrapping_int_operands() {
     check(
-        "fn wrap(a: Int, b: Int) -> U64 { U64::wrapping_add(a, b) }
+        "fn wrap(a: Int, b: Int) -> U64 { U64::wrapping_add(Int::to_u64(a), Int::to_u64(b)) }
          test t { (wrap(18446744073709551615, 1), wrap(-2, 1)) }",
         "tuple(int(0), int(18446744073709551615))",
         ARITH,
@@ -276,9 +276,8 @@ fn round2_int_boundaries() {
             }
             assert_eq!(
                 evaluate_leg(leg, &src),
-                CanonicalOutcome::Refused {
-                    phase: kayo_dsl::lang::compare::RefusalPhase::Runtime,
-                    code: "int-overflow".into()
+                CanonicalOutcome::Finished {
+                    value: "int(170141183460469231731687303715884105728)".into()
                 },
                 "{leg:?} {body}"
             );
@@ -362,29 +361,44 @@ fn round3_directional_arithmetic() {
         ("U8", "y - x", "1", "int-underflow"),
         ("I64", "x * y", "-2", "int-underflow"),
         ("U16", "x + y", "1", "int-overflow"),
-        ("U32", "(-x - 1) - y", "1", "int-underflow"),
+        ("U32", "y - x", "1", "int-underflow"),
         ("U64", "y * x", "2", "int-overflow"),
         ("I64", "(-x - 1) / y", "-1", "int-overflow"),
         ("Int", "-(-x - 1)", "0", "int-overflow"),
     ] {
+        let max = match width {
+            "I64" => i128::from(i64::MAX),
+            "U64" => i128::from(u64::MAX),
+            "U32" => i128::from(u32::MAX),
+            "U16" => i128::from(u16::MAX),
+            "U8" => i128::from(u8::MAX),
+            _ => i128::MAX,
+        };
         let src = format!(
-            "fn f(x: Int, y: {width}) -> Int {{ {expr} }} test t {{ f({}, {y}) }}",
-            i128::MAX
+            "fn f(x: {width}, y: {width}) -> {width} {{ {expr} }} test t {{ f({max}, {y}) }}"
         );
+        let expected = if width == "Int" {
+            let n = match expr {
+                "x * y" => "-340282366920938463463374607431768211454",
+                "(-x - 1) + y" => "-170141183460469231731687303715884105729",
+                _ => "170141183460469231731687303715884105728",
+            };
+            CanonicalOutcome::Finished {
+                value: format!("int({n})"),
+            }
+        } else {
+            CanonicalOutcome::Refused {
+                phase: kayo_dsl::lang::compare::RefusalPhase::Runtime,
+                code: code.into(),
+            }
+        };
         for leg in CompareLeg::CANONICAL {
             if leg == CompareLeg::KoreLean
                 && kayo_dsl::lang::compare::resolve_kore_lean_binary().is_none()
             {
                 continue;
             }
-            assert_eq!(
-                evaluate_leg(leg, &src),
-                CanonicalOutcome::Refused {
-                    phase: kayo_dsl::lang::compare::RefusalPhase::Runtime,
-                    code: code.into(),
-                },
-                "{leg:?} {src}"
-            );
+            assert_eq!(evaluate_leg(leg, &src), expected, "{leg:?} {src}");
         }
     }
 }

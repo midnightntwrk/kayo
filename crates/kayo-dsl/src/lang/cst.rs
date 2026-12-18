@@ -51,19 +51,19 @@ impl NodeSpan {
         let mut fields = BTreeMap::new();
         fields.insert(
             "start".to_owned(),
-            Val::Int(IntWidth::Int, i128::try_from(self.start).unwrap_or(0)),
+            Val::Int(IntWidth::U64, i128::try_from(self.start).unwrap_or(0)),
         );
         fields.insert(
             "end".to_owned(),
-            Val::Int(IntWidth::Int, i128::try_from(self.end).unwrap_or(0)),
+            Val::Int(IntWidth::U64, i128::try_from(self.end).unwrap_or(0)),
         );
         fields.insert(
             "line".to_owned(),
-            Val::Int(IntWidth::Int, i128::try_from(self.line).unwrap_or(1)),
+            Val::Int(IntWidth::U64, i128::try_from(self.line).unwrap_or(1)),
         );
         fields.insert(
             "col".to_owned(),
-            Val::Int(IntWidth::Int, i128::try_from(self.col).unwrap_or(1)),
+            Val::Int(IntWidth::U64, i128::try_from(self.col).unwrap_or(1)),
         );
         Val::Struct("Span".to_owned(), fields)
     }
@@ -146,6 +146,11 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
                         return Val::Str(text.to_owned());
                     }
                     let clean: String = hex.chars().filter(|&c| c != '_').collect();
+                    if spec.ty == TypeExpr::Int
+                        && let Some(n) = kayo_native_rt::KayoInt::from_str_radix(&clean, 16)
+                    {
+                        return Val::Z(n);
+                    }
                     if let Ok(n) = i128::from_str_radix(&clean, 16) {
                         return Val::Int(IntWidth::from_type(&spec.ty), n);
                     }
@@ -161,6 +166,11 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
                         | TypeExpr::U256
                 ) {
                     let clean: String = text.chars().filter(|&c| c != '_').collect();
+                    if spec.ty == TypeExpr::Int
+                        && let Ok(n) = clean.parse()
+                    {
+                        return Val::Z(n);
+                    }
                     if let Ok(n) = clean.parse::<i128>() {
                         return Val::Int(IntWidth::from_type(&spec.ty), n);
                     }
@@ -174,7 +184,10 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
 /// Parse `src` with `g` using the Van Wyk Context-Aware `LR(1)` automaton, returning a lossless
 /// [`CstTree`] preserving all trivia and recording exact [`NodeSpan`]s for every reduced AST node.
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "context-aware LR(1) shift-reduce CST & span recorder")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "context-aware LR(1) shift-reduce CST & span recorder"
+)]
 pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
     let table = cached_lalr1_table(g);
     let mut state_stack: Vec<usize> = vec![0];
@@ -213,14 +226,14 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                 let children: Vec<(Val, usize, usize)> = val_stack.drain(start_idx..).collect();
                 state_stack.truncate(state_stack.len() - pop_n);
 
-                let (span_start, span_end) =
-                    if let (Some((_, s, _)), Some((_, _, e))) = (children.first(), children.last())
-                    {
-                        (*s, *e)
-                    } else {
-                        let p = skip_grammar_trivia(src, byte_pos);
-                        (p, p)
-                    };
+                let (span_start, span_end) = if let (Some((_, s, _)), Some((_, _, e))) =
+                    (children.first(), children.last())
+                {
+                    (*s, *e)
+                } else {
+                    let p = skip_grammar_trivia(src, byte_pos);
+                    (p, p)
+                };
 
                 let reduced = match &prod.action {
                     CfgAction::Accept => {
@@ -279,7 +292,8 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                             }
                         };
                         fired_productions.push(format!("grammar::{}::{}", g.name, prod.label));
-                        node_spans.push((val.clone(), NodeSpan::from_bytes(src, span_start, span_end)));
+                        node_spans
+                            .push((val.clone(), NodeSpan::from_bytes(src, span_start, span_end)));
                         val
                     }
                 };
@@ -316,11 +330,8 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
 #[must_use]
 pub fn unparse_ast(g: &CoreGrammar, ast: &Val) -> Option<String> {
     let start_nt = g.nonterms.first()?;
-    let nt_map: BTreeMap<&str, &CoreNonTerm> = g
-        .nonterms
-        .iter()
-        .map(|nt| (nt.name.as_str(), nt))
-        .collect();
+    let nt_map: BTreeMap<&str, &CoreNonTerm> =
+        g.nonterms.iter().map(|nt| (nt.name.as_str(), nt)).collect();
     let mut toks = Vec::new();
     unparse_nt(g, &nt_map, start_nt, ast, None, &mut toks)?;
     Some(join_tokens_safely(&toks))
@@ -374,7 +385,10 @@ fn needs_parens(rule: &CoreGrammarRule, parent: Option<ParentPrec>) -> bool {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "recursive precedence-aware AST-to-token unparser across all EBNF forms")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "recursive precedence-aware AST-to-token unparser across all EBNF forms"
+)]
 fn unparse_nt(
     g: &CoreGrammar,
     nt_map: &BTreeMap<&str, &CoreNonTerm>,
@@ -386,10 +400,11 @@ fn unparse_nt(
     // 1. Try direct constructor rules (`Ctor` / `UnitCtor`) in this nonterminal first.
     for rule in &nt.rules {
         let bindings = match (&rule.rhs, val) {
-            (
-                GrammarRhs::UnitCtor { enum_name, variant },
-                Val::Ctor(ve, vv, vargs),
-            ) if ve == enum_name && vv == variant && vargs.is_empty() => BTreeMap::new(),
+            (GrammarRhs::UnitCtor { enum_name, variant }, Val::Ctor(ve, vv, vargs))
+                if ve == enum_name && vv == variant && vargs.is_empty() =>
+            {
+                BTreeMap::new()
+            }
             (
                 GrammarRhs::Ctor {
                     enum_name,
@@ -619,6 +634,8 @@ fn unparse_typed_item(
 fn unparse_token_val(g: &CoreGrammar, tok_name: &str, val: &Val) -> Option<String> {
     let spec = g.tokens.iter().find(|t| t.name == tok_name);
     match val {
+        Val::Z(n) if spec.is_some_and(|s| s.pattern.starts_with("0x")) => Some(format!("0x{n:x}")),
+        Val::Z(n) => Some(n.to_string()),
         Val::Int(_, n) => {
             if let Some(sp) = spec
                 && sp.pattern.starts_with("0x")

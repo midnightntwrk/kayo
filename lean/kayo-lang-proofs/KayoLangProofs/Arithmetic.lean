@@ -146,19 +146,25 @@ theorem u256_checked_mul (a b : KayoU256) :
 
 theorem u256_checked_int (n : Int) :
     __kayo_fn_checked_int .U256 n =
-      if 0 ≤ n then .ok (.U256Val (kayoIntToU256 n)) else .error "int-underflow" := by
-  change (if decide (n ≥ 0) then Except.ok (KVal.U256Val (kayoIntToU256 n))
+      if 0 ≤ n then
+        if n ≤ (KAYO_U256_MAX : Int) then .ok (.U256Val (kayoIntToU256 n))
+        else .error "int-overflow"
+      else .error "int-underflow" := by
+  change (if decide (n ≥ 0) then
+      if decide (n ≤ (KAYO_U256_MAX : Int)) then Except.ok (KVal.U256Val (kayoIntToU256 n))
+      else .error "int-overflow"
     else .error "int-underflow") = _
   simp only [decide_eq_true_eq]
 
 theorem u256_checked_bounds (n : Int) (u : KayoU256)
     (ok : __kayo_fn_checked_int .U256 n = .ok (.U256Val u)) :
-    0 ≤ n ∧ u.val ≤ KAYO_U256_MAX := by
+    0 ≤ n ∧ n ≤ (KAYO_U256_MAX : Int) ∧ u.val ≤ KAYO_U256_MAX := by
   rw [u256_checked_int] at ok
+  split at ok <;> try contradiction
   split at ok
   · simp only [Except.ok.injEq, KVal.U256Val.injEq] at ok
     subst u
-    refine ⟨by assumption, Nat.le_of_lt_succ ?_⟩
+    refine ⟨by assumption, by assumption, Nat.le_of_lt_succ ?_⟩
     change ((n % (KAYO_U256_MOD : Int) + KAYO_U256_MOD) % KAYO_U256_MOD).toNat < KAYO_U256_MOD
     have pos : (0 : Int) < KAYO_U256_MOD := by decide
     have hi := Int.emod_lt_of_pos (n % (KAYO_U256_MOD : Int) + KAYO_U256_MOD) pos

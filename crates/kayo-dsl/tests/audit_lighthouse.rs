@@ -386,7 +386,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "checks")
         .expect("checks axis");
-    assert_eq!(checks.passed, 122);
+    assert_eq!(checks.passed, 128);
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
@@ -395,7 +395,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.subjects.len(), 6);
     assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 66);
+    assert_eq!(report.subjects[0].runtime_holds, 67);
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -479,7 +479,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.proofs.grammars[0].class, GrammarClass::Lr1);
     assert!(report.proofs.grammars[0].proved_unambiguous);
 
-    assert_eq!(report.cases.len(), 124);
+    assert_eq!(report.cases.len(), 130);
     assert!(
         report.coverage.static_refusal_codes.len() >= 38,
         "expected >= 38 static refusal codes"
@@ -1479,12 +1479,12 @@ test cst_and_unparse_laws {
     assert_eq!(
         res,
         EvalOutcome::Finished(Val::Tuple(
-            Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 0)),
+            Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 0)),
             Box::new(Val::Tuple(
-                Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 2)),
+                Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 2)),
                 Box::new(Val::Tuple(
-                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 5)),
-                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 7)),
+                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 5)),
+                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::U64, 7)),
                 )),
             )),
         )),
@@ -1524,14 +1524,14 @@ enum PyProg {
     Prog(List<PyStmt>),
 }
 
-fn byte_or(s: Str, i: Int) -> Int {
+fn byte_or(s: Str, i: U64) -> Int {
     match Str::byte_at(s, i) {
         Option::Some(b) => U8::to_int(b),
         Option::None => 0,
     }
 }
 
-fn count_spaces(s: Str, i: Int) -> Int {
+fn count_spaces(s: Str, i: U64) -> U64 {
     if i < Str::len(s) && byte_or(s, i) == 32 {
         count_spaces(s, i + 1)
     } else {
@@ -1547,7 +1547,7 @@ fn is_ident_cont(b: Int) -> Bool {
     is_ident_start(b) || (b >= 48 && b <= 57)
 }
 
-fn scan_ident_end(s: Str, i: Int) -> Int {
+fn scan_ident_end(s: Str, i: U64) -> U64 {
     if i < Str::len(s) && is_ident_cont(byte_or(s, i)) {
         scan_ident_end(s, i + 1)
     } else {
@@ -1555,13 +1555,13 @@ fn scan_ident_end(s: Str, i: Int) -> Int {
     }
 }
 
-fn peek_top(xs: List<Int>) -> Int {
-    let n = U64::to_int(List::len(xs));
+fn peek_top(xs: List<U64>) -> U64 {
+    let n = List::len(xs);
     if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
 }
 
-fn pop_top(xs: List<Int>) -> List<Int> {
-    let n = U64::to_int(List::len(xs));
+fn pop_top(xs: List<U64>) -> List<U64> {
+    let n = List::len(xs);
     if n <= 1 { xs } else { List::take(xs, n - 1) }
 }
 
@@ -1576,7 +1576,7 @@ fn classify_word(w: Str) -> PyTok {
 }
 
 machine PyIndentScanner {
-    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool, tokens: List<PyTok> }
+    tapes { src: Str, pos: U64, indents: List<U64>, at_bol: Bool, tokens: List<PyTok> }
 
     states { Scanning, terminal Eof }
 
@@ -1775,11 +1775,11 @@ test t { 0 }
     let multimode_src = r#"
 enum MT { Word(Str), Quoted(Str) }
 enum MDoc { Doc(List<MT>) }
-fn byte_at_or(s: Str, i: Int) -> Int {
+fn byte_at_or(s: Str, i: U64) -> Int {
     match Str::byte_at(s, i) { Option::Some(b) => U8::to_int(b), Option::None => 0 }
 }
 machine ModeScanner {
-    tapes { src: Str, pos: Int, buf: Str, tokens: List<MT> }
+    tapes { src: Str, pos: U64, buf: Str, tokens: List<MT> }
     states { InCode, InString, terminal Eof }
     rule code_ws: InCode -> InCode { src: s, pos: p => p + 1 } where {
         requires p < Str::len(s) && byte_at_or(s, p) == 32;
@@ -1867,7 +1867,7 @@ grammar RawStrGrammar : RawLex <-> RawStr {
     RawStr {
         "r" hs:Hash* "\"" body:RawBody(List::len(hs)) <-> RawStr::Lit(body);
     }
-    RawBody(n: Int) -> Str {
+    RawBody(n: U64) -> Str {
         "\"" end_hs:Hash* <-> Str::empty()
             where { requires List::len(end_hs) == n; };
         c:AnyChar rest:RawBody(n) <-> Str::concat(c, rest);

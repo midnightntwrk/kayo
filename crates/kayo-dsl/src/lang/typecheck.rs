@@ -65,7 +65,7 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
     let xs = || list(a());
     let m = || map(a(), b());
     let p = || pool(a());
-    let n = Int(W::Int);
+    let n = Int(W::U64);
     let index = Int(W::U64);
     macro_rules! sig { (($($arg:expr),*) -> $out:expr) => {fun(vec![$($arg),*], $out)} }
     Some(match (ns, op) {
@@ -120,7 +120,8 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
             sig!((p(), sig!((index.clone(), a()) -> update(a(), b()))) -> pair(p(), list(pair(index, b()))))
         }
         ("Bytes", "empty") => sig!(() -> Bytes),
-        ("Bytes", "from_u8" | "zeros") => sig!((n) -> Bytes),
+        ("Bytes", "from_u8") => sig!((Int(W::U8)) -> Bytes),
+        ("Bytes", "zeros") => sig!((n) -> Bytes),
         ("Bytes", "from_list") => sig!((list(Int(W::U8))) -> Bytes),
         ("Bytes", "to_u256_be") => sig!((Bytes) -> Int(W::U256)),
         ("Bytes", "from_u256_be") => sig!((Int(W::U256)) -> Bytes),
@@ -257,8 +258,6 @@ impl Unifier {
                 return Ok(v.clone());
             }
             (Ty::Discarded, _) | (_, Ty::Discarded) => return Ok(Ty::Discarded),
-            (Ty::Int(W::Int), Ty::Int(_)) => return Ok(b),
-            (Ty::Int(_), Ty::Int(W::Int)) => return Ok(a),
             (Ty::Trace(x), Ty::Trace(y)) if self.bases.get(x) == Some(y) => return Ok(a),
             (Ty::Trace(m), Ty::List(elem)) | (Ty::List(elem), Ty::Trace(m)) => {
                 self.unify(Ty::Step(m.clone()), *elem.clone(), sp, code)?;
@@ -344,6 +343,7 @@ pub(super) fn check_recovering(
         u: Unifier::default(),
         table: TypeTable::default(),
         codegen: vec![],
+        numeric_patterns: vec![],
         matches: vec![],
         unresolved: None,
         effect_scope: None,
@@ -361,6 +361,7 @@ pub(super) fn check_recovering(
     let TypeChecker {
         mut table,
         codegen,
+        numeric_patterns,
         mut u,
         unresolved,
         matches,
@@ -394,10 +395,7 @@ pub(super) fn check_recovering(
     {
         u.normalize(t);
     }
-    let mut types = super::typed_ir::CodegenTypes::default();
-    for (e, t) in codegen {
-        types.insert(e, u.resolve(t));
-    }
+    let types = resolve_numeric_types(&mut u, numeric_patterns, codegen)?;
     table.codegen = types.into();
     decls.types = table;
     Ok((
@@ -412,12 +410,69 @@ pub(super) fn check_recovering(
     ))
 }
 
+fn resolve_numeric_types(
+    u: &mut Unifier,
+    numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
+    codegen: Vec<(&Expr, Ty)>,
+) -> Checked<super::typed_ir::CodegenTypes> {
+    for (ty, span, number) in numeric_patterns {
+        if let Ty::Int(width) = u.resolve(ty) {
+            check_integer_literal(&number, width, span)?;
+        }
+    }
+    let mut types = super::typed_ir::CodegenTypes::default();
+    for (e, t) in codegen {
+        let resolved = u.resolve(t);
+        if let Ty::Int(w) = resolved {
+            match e {
+                Expr::Int(n, sp) => check_integer_literal(&(*n).into(), w, *sp)?,
+                Expr::BigInt(n, sp) if w != W::Int => check_integer_literal(
+                    &n.parse().map_err(|()| mismatch(*sp, "invalid integer"))?,
+                    w,
+                    *sp,
+                )?,
+                Expr::Binary {
+                    op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                    ..
+                } if w == W::Int => {
+                    return Err(mismatch(
+                        e.span(),
+                        "bitwise operators require fixed-width integers",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        types.insert(e, resolved);
+    }
+    Ok(types)
+}
+
+fn check_integer_literal(n: &kayo_native_rt::KayoInt, width: W, span: Span) -> Checked<()> {
+    use kayo_native_rt::KayoInt;
+    let fits = match (width, n) {
+        (W::Int, _) => true,
+        (W::U256, _) => n.checked_words().is_some(),
+        (_, KayoInt::Small(v)) => super::core_eval::mask_width(width, *v) == *v,
+        (_, KayoInt::Big(_)) => false,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(mismatch(
+            span,
+            format!("integer literal {n} outside {width:?}"),
+        ))
+    }
+}
+
 struct TypeChecker<'a, 'd> {
     resources: &'d BTreeMap<String, super::ast::Linearity>,
     d: &'d Declarations<'a>,
     u: Unifier,
     table: TypeTable,
     codegen: Vec<(&'a Expr, Ty)>,
+    numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
     effect_scope: Option<&'a str>,
@@ -916,7 +971,17 @@ impl<'a> TypeChecker<'a, '_> {
                 }
             }
             Pat::Int(_, sp) | Pat::BigInt(_, sp) | Pat::Bits(_, sp) => {
-                self.u.unify(t, Ty::Int(W::Int), *sp, code)?;
+                let numeric = self.u.literal();
+                let ty = self.u.unify(t, numeric, *sp, code)?;
+                match p {
+                    Pat::Int(n, _) => self.numeric_patterns.push((ty, *sp, (*n).into())),
+                    Pat::BigInt(n, _) => self.numeric_patterns.push((
+                        ty,
+                        *sp,
+                        n.parse().map_err(|()| mismatch(*sp, "invalid integer"))?,
+                    )),
+                    _ => {}
+                }
                 if let Pat::Bits(bs, _) = p {
                     for b in bs {
                         if let BitField::Var { name, span, .. } = b {
@@ -1126,7 +1191,7 @@ impl<'a> TypeChecker<'a, '_> {
             Ty::Cst(_) if n == "text" => Ty::Str,
             Ty::Cst(_) if n == "span" => Ty::Struct("Span".into(), vec![]),
             Ty::Struct(s, _) if s == "Span" && matches!(n, "start" | "end" | "line" | "col") => {
-                Ty::Int(W::Int)
+                Ty::Int(W::U64)
             }
             Ty::Struct(s, ts) => {
                 let ds = self.d.records.get(s.as_str()).ok_or_else(unknown)?;
@@ -1174,9 +1239,7 @@ impl<'a> TypeChecker<'a, '_> {
                 format!("expected {} arguments, found {}", ps.len(), args.len()),
             ));
         }
-        if let Some(t) = expected
-            && !matches!((&*r, &t), (Ty::Int(_) | Ty::Var(_), Ty::Int(_)))
-        {
+        if let Some(t) = expected {
             self.u.unify(*r.clone(), t, sp, "type-mismatch")?;
         }
         for (e, t) in args.iter().zip(ps) {
@@ -1290,13 +1353,11 @@ impl<'a> TypeChecker<'a, '_> {
             | B::BitOr
             | B::BitXor
             | B::Shl
-            | B::Shr => Some(Ty::Int(W::Int)),
+            | B::Shr => Some(self.u.literal()),
         };
         let x = self.expr(a, scope, want.clone())?;
         let y = self.expr(b, scope, want)?;
-        if matches!(op, B::Shl | B::Shr) {
-            return Ok(x);
-        }
+
         let t = self.u.unify(x, y, sp, "type-mismatch")?;
         Ok(
             if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge) {
@@ -1325,11 +1386,7 @@ impl<'a> TypeChecker<'a, '_> {
         let mut t = self.synth(e, scope, expected.clone())?;
         self.codegen.push((e, t.clone()));
         if let Some(want) = expected {
-            t = if matches!((&t,&want),(Ty::Int(_),Ty::Int(w)) if *w!=W::Int) {
-                want
-            } else {
-                self.u.unify(t, want, e.span(), "type-mismatch")?
-            };
+            t = self.u.unify(t, want, e.span(), "type-mismatch")?;
         }
         self.table.expressions.insert(id(e), t.clone());
         Ok(t)
@@ -1344,8 +1401,7 @@ impl<'a> TypeChecker<'a, '_> {
         Ok(match e {
             Expr::Unit(_) => Ty::Unit,
             Expr::Bool(..) => Ty::Bool,
-            Expr::Int(..) => self.u.literal(),
-            Expr::BigInt(..) => Ty::Int(W::U256),
+            Expr::Int(..) | Expr::BigInt(..) => self.u.literal(),
             Expr::Str(..) => Ty::Str,
             Expr::Var(n, _) => self.lookup(n, scope, sp)?,
             Expr::Tuple(a, b, _) => {
@@ -1465,45 +1521,7 @@ impl<'a> TypeChecker<'a, '_> {
                 if args.is_none() && signature(ns, op, 0).is_some() {
                     return Err(mismatch(sp, format!("expected arguments for {ns}::{op}")));
                 }
-                let mut sig = self.qualified(ns, op, es.len(), sp)?;
-                // Numeric key equality is by value. An inferred map must be
-                // able to hold an Int key even if its first key was smaller.
-                if ns == "Map"
-                    && op == "insert"
-                    && let [_, key, _] = es
-                    && let Some(Ty::Fn(ps, _)) = &mut sig
-                {
-                    let input = self.u.fresh();
-                    ps[1] = input.clone();
-                    let result = self.apply(sig, es, scope, expected, sp)?;
-                    let Ty::Map(k, v) = result else {
-                        return Err(mismatch(sp, "expected map"));
-                    };
-                    let actual = self.u.resolve(input);
-                    let widen = matches!(*k, Ty::Int(w) if !matches!(w, W::Int | W::U256)
-                        && (actual == Ty::Int(W::Int)
-                            || matches!(key, Expr::Int(n, _) if super::core_eval::mask_width(w, *n) != *n)));
-                    self.u.unify(*k.clone(), actual, sp, "type-mismatch")?;
-                    return Ok(if widen {
-                        map(Ty::Int(W::Int), *v)
-                    } else {
-                        Ty::Map(k, v)
-                    });
-                }
-                if let Some((src, dst)) = W::conversion(ns, op)
-                    && let [arg] = es
-                {
-                    let actual = self.expr(arg, scope, None)?;
-                    let source = self.ty(&src);
-                    if matches!(actual,Ty::Int(w) if w != W::Int) && actual != source {
-                        return Err(mismatch(
-                            sp,
-                            format!("{ns}::{op} expects {source:?}, found {actual:?}"),
-                        ));
-                    }
-                    self.u.unify(actual, source, sp, "type-mismatch")?;
-                    return Ok(self.ty(&dst));
-                }
+                let sig = self.qualified(ns, op, es.len(), sp)?;
                 self.apply(sig, es, scope, expected, sp)?
             }
             Expr::Call { callee, args, .. } => {
@@ -1638,14 +1656,17 @@ impl<'a> TypeChecker<'a, '_> {
                 self.expr(x, scope, None)?;
                 Ty::Unit
             }
-            Expr::Unary { expr, op, .. } => self.expr(
-                expr,
-                scope,
-                Some(match op {
-                    UnOp::Not => Ty::Bool,
-                    UnOp::Neg => Ty::Int(W::Int),
-                }),
-            )?,
+            Expr::Unary { expr, op, .. } => {
+                let numeric = self.u.literal();
+                self.expr(
+                    expr,
+                    scope,
+                    Some(match op {
+                        UnOp::Not => Ty::Bool,
+                        UnOp::Neg => numeric,
+                    }),
+                )?
+            }
             Expr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs, scope, sp)?,
             Expr::Exists {
                 var, list_id, pred, ..

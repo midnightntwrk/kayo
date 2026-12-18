@@ -20,9 +20,14 @@ pub(super) fn encode_wasm_guest_args(args: &[Val]) -> Result<Vec<u8>, String> {
     payload.extend_from_slice(&arg_count.to_le_bytes());
     for a in args {
         match a {
-            Val::Int(_, n) => {
-                let dec = n.to_string();
-                let len = u32::try_from(dec.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
+            Val::Int(..) | Val::Z(_) => {
+                let dec = match a {
+                    Val::Int(_, n) => n.to_string(),
+                    Val::Z(n) => n.to_string(),
+                    _ => unreachable!(),
+                };
+                let len =
+                    u32::try_from(dec.len()).map_err(|_| "wasm-hook-arg-too-large".to_owned())?;
                 payload.push(1u8);
                 payload.extend_from_slice(&len.to_le_bytes());
                 payload.extend_from_slice(dec.as_bytes());
@@ -135,6 +140,7 @@ pub(crate) fn val_to_component_val(v: &Val, expected: Option<&TypeExpr>) -> Resu
                 .map_err(|_| "wasm-component-i64-range".to_owned())?;
             Ok(ComponentVal::S64(s))
         }
+        (Val::Z(n), _) => Ok(ComponentVal::String(n.to_string())),
         (Val::Int(_, n), _) => Ok(ComponentVal::String(n.to_string())),
         (Val::None, _) => Ok(ComponentVal::Option(None)),
         (Val::Some(inner), _) => {
@@ -258,9 +264,9 @@ pub(crate) fn component_val_to_val(cv: &ComponentVal, ret_ty: &TypeExpr) -> Resu
             | TypeExpr::U32
             | TypeExpr::U64
             | TypeExpr::I64 => s
-                .parse::<i128>()
-                .map(|n| coerce_type(ret_ty, Val::Int(IntWidth::Int, n)))
-                .map_err(|_| "wasm-component-bad-int".to_owned()),
+                .parse::<kayo_native_rt::KayoInt>()
+                .map(|n| coerce_type(ret_ty, Val::Z(n)))
+                .map_err(|()| "wasm-component-bad-int".to_owned()),
             _ => Ok(Val::Str(s.clone())),
         },
         ComponentVal::Option(opt) => match opt {
@@ -414,8 +420,8 @@ pub(super) fn decode_wasm_guest_resp(out: &[u8], ret_ty: &TypeExpr) -> EvalFlow 
                     return EvalFlow::Refused("wasm-hook-bad-u256".to_owned());
                 };
                 EvalFlow::Ok(Val::U256(u))
-            } else if let Ok(n) = dec.parse::<i128>() {
-                EvalFlow::Ok(coerce_type(ret_ty, Val::Int(IntWidth::Int, n)))
+            } else if let Ok(n) = dec.parse::<kayo_native_rt::KayoInt>() {
+                EvalFlow::Ok(coerce_type(ret_ty, Val::Z(n)))
             } else if let Some(u) = KayoU256::from_str_radix(dec, 10) {
                 EvalFlow::Ok(Val::U256(u))
             } else {

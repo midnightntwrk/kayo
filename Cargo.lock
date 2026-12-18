@@ -824,6 +824,7 @@ dependencies = [
  "kayo-bundle",
  "kayo-hooks",
  "kayo-kore",
+ "kayo-native-rt",
  "kayo-symbolic",
  "serde",
  "serde_json",
@@ -899,6 +900,10 @@ dependencies = [
  "thiserror",
  "toml",
 ]
+
+[[package]]
+name = "kayo-native-rt"
+version = "0.1.0"
 
 [[package]]
 name = "kayo-symbolic"

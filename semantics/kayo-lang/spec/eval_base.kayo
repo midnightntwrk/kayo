@@ -69,7 +69,10 @@ pub fn mask_width(w: KWidth, n: Int) -> Int {
 pub fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
     match w {
         KWidth::Int => Result::Ok(KVal::Int(KWidth::Int, n)),
-        KWidth::U256 => if n >= 0 { Result::Ok(KVal::U256Val(U256::from_int(n))) } else { Result::Err("int-underflow") },
+        KWidth::U256 => if n >= 0 {
+            if n <= 115792089237316195423570985008687907853269984665640564039457584007913129639935 { Result::Ok(KVal::U256Val(U256::from_int(n))) }
+            else { Result::Err("int-overflow") }
+        } else { Result::Err("int-underflow") },
         KWidth::I64 => {
             let mn = width_min(KWidth::I64);
             let mx = width_max(KWidth::I64);
@@ -85,54 +88,22 @@ pub fn checked_int(w: KWidth, n: Int) -> Result<KVal, Str> {
     }
 }
 
-fn host_mul_overflows(a: Int, b: Int) -> Bool {
-    let mx = 170141183460469231731687303715884105727;
-    let mn = 0 - mx - 1;
-    if a == 0 || b == 0 { false }
-    else if a > 0 {
-        if b > 0 { a > mx / b }
-        else if b == -1 { false }
-        else { a > Int::trunc_div(mn, b) }
-    } else if b > 0 {
-        if b == 1 { false } else { a < Int::trunc_div(mn, b) }
-    } else if a == mn || b == mn { true }
-    else { (0 - a) > mx / (0 - b) }
-}
-
-fn host_div_overflows(a: Int, b: Int) -> Bool {
-    let mn = 0 - 170141183460469231731687303715884105727 - 1;
-    a == mn && b == -1
-}
-
 pub fn checked_mul_int(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
-    if host_mul_overflows(a, b) {
-        if (a < 0) != (b < 0) { Result::Err("int-underflow") } else { Result::Err("int-overflow") }
-    } else { checked_int(w, a * b) }
+    checked_int(w, a * b)
 }
 
-// Low 64 bits of a product past the host range, via `U256`.
 pub fn wrapping_mul_int(w: KWidth, a: Int, b: Int) -> Int {
-    if host_mul_overflows(a, b) {
-        let ua = U256::from_int(euclid_mod(a, 18446744073709551616));
-        let ub = U256::from_int(euclid_mod(b, 18446744073709551616));
-        mask_width(w, U64::to_int(U256::to_u64(U256::wrapping_mul(ua, ub))))
-    } else {
-        mask_width(w, a * b)
-    }
+    mask_width(w, a * b)
 }
 
 pub fn saturating_mul_int(w: KWidth, a: Int, b: Int) -> KVal {
-    if host_mul_overflows(a, b) {
-        saturating_int(w, if (a < 0) != (b < 0) { width_min(w) } else { width_max(w) })
-    } else {
-        saturating_int(w, a * b)
-    }
+    saturating_int(w, a * b)
 }
 
 pub fn saturating_int(w: KWidth, n: Int) -> KVal {
     match w {
         KWidth::Int => KVal::Int(KWidth::Int, n),
-        KWidth::U256 => KVal::U256Val(U256::from_int(clamp_int(n, 0, n))),
+        KWidth::U256 => KVal::U256Val(U256::from_int(clamp_int(n, 0, 115792089237316195423570985008687907853269984665640564039457584007913129639935))),
         _ => KVal::Int(w, clamp_int(n, width_min(w), width_max(w))),
     }
 }
@@ -141,8 +112,6 @@ pub fn saturating_int(w: KWidth, n: Int) -> KVal {
 pub fn checked_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
         Result::Err("div-by-zero")
-    } else if host_div_overflows(a, b) {
-        Result::Err("int-overflow")
     } else {
         checked_int(w, a / b)
     }
@@ -161,8 +130,6 @@ pub fn checked_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
 pub fn checked_trunc_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
         Result::Err("div-by-zero")
-    } else if host_div_overflows(a, b) {
-        Result::Err("int-overflow")
     } else {
         checked_int(w, Int::trunc_div(a, b))
     }
@@ -211,6 +178,18 @@ pub fn coerce_val_type(ty: KType, v: KVal) -> KVal {
             [ok_t, _] => KVal::OkVal(coerce_val_type(ok_t, inner)),
             _ => KVal::OkVal(inner),
         },
+        (KType::Generic("Map", ts), KVal::Map(m)) => match type_list_vec(ts) {
+            [kt, vt] => KVal::Map(Map::entries(m) |> List::fold(Map::empty(), |acc, pair| match pair {
+                (k, x) => Map::insert(acc, coerce_val_type(kt, k), coerce_val_type(vt, x)),
+            })),
+            _ => v,
+        },
+        (KType::Generic("Set", ts), KVal::Set(s)) => match type_list_vec(ts) {
+            [et] => KVal::Set(Map::entries(s) |> List::fold(Map::empty(), |acc, pair| match pair {
+                (k, _) => Map::insert(acc, coerce_val_type(et, k), true),
+            })),
+            _ => v,
+        },
         (KType::Generic("List", ts), KVal::List(xs)) => match type_list_vec(ts) {
             [et] => KVal::List(xs |> List::map(|x| coerce_val_type(et, x))),
             _ => KVal::List(xs),
@@ -234,11 +213,10 @@ fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
 }
 
 // Narrowing keeps the low 64 bits, then masks to the target width.
-fn narrow_u256(w: KWidth, u: U256) -> KVal {
+pub fn narrow_u256(w: KWidth, u: U256) -> KVal {
     KVal::Int(w, mask_width(w, U64::to_int(U256::to_u64(u))))
 }
 
-// Interpret the low 128 bits as a signed host Int at every U256 conversion.
 pub fn u256_to_int_val(u: U256) -> KVal {
     KVal::Int(KWidth::Int, U256::to_int(u))
 }
@@ -278,8 +256,8 @@ pub fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::Bool(x), KVal::Bool(y)) => x == y,
         (KVal::Int(_, x), KVal::Int(_, y)) => x == y,
         (KVal::U256Val(x), KVal::U256Val(y)) => x == y,
-        (KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && x == U256::from_int(y),
-        (KVal::Int(_, x), KVal::U256Val(y)) => x >= 0 && U256::from_int(x) == y,
+        (KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && U256::to_int(x) == y,
+        (KVal::Int(_, x), KVal::U256Val(y)) => x >= 0 && x == U256::to_int(y),
         (KVal::Str(x), KVal::Str(y)) => x == y,
         (KVal::Bytes(x), KVal::Bytes(y)) => x == y,
         (KVal::NoneVal, KVal::NoneVal) => true,
@@ -341,11 +319,8 @@ pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
             Option::Some(v) => if v == n { Option::Some(env) } else { Option::None },
             Option::None => Option::None,
         },
-        KPat::DecLit(n) => if vals_eq(KVal::U256Val(n), val) { Option::Some(env) } else { Option::None },
-        KPat::HexLit(h) => match (U256::from_hex(h), val_to_u256(val)) {
-            (Option::Some(a), Option::Some(b)) => if a == b { Option::Some(env) } else { Option::None },
-            _ => Option::None,
-        },
+        KPat::DecLit(n) => if vals_eq(KVal::Int(KWidth::Int, n), val) { Option::Some(env) } else { Option::None },
+        KPat::HexLit(h) => if val_to_int(val) == Option::Some(hex_integer(h)) { Option::Some(env) } else { Option::None },
         KPat::StrLit(s) => match val {
             KVal::Str(vs) => if vs == Str::unescape_lit(s) { Option::Some(env) } else { Option::None },
             _ => Option::None,
@@ -508,10 +483,9 @@ fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, env: Map
 
 // --- Mapping Codec Reconstruction & Execution (`*_decode`, `*_encode`) ---
 
-pub fn decimal_value(n: U256, w: KWidth) -> KVal {
-    if w == KWidth::U256 || n > U256::from_int(170141183460469231731687303715884105727) {
-        KVal::U256Val(n)
-    } else { KVal::Int(w, U256::to_int(n)) }
+pub fn decimal_value(n: Int, w: KWidth) -> KVal {
+    if w == KWidth::U256 { KVal::U256Val(U256::from_int(n)) }
+    else { KVal::Int(w, n) }
 }
 
 fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {

@@ -557,7 +557,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
     let _ = writeln!(out, "enum {val_enum} {{");
     out.push_str("    Unit,\n");
     out.push_str("    Str(String),\n");
-    out.push_str("    Int(i128),\n    Wide(KayoU256),\n");
+    out.push_str("    Int(KayoInt),\n    Wide(KayoU256),\n");
     out.push_str("    Opt(Option<Box<Self>>),\n");
     out.push_str("    List(Vec<Self>),\n");
     for ty in &unique_ast_tys {
@@ -827,19 +827,19 @@ fn emit_lr_unpack(
             format!("match {expr} {{ {val_enum}::Int(n) => n, _ => return Ok(None) }}")
         }
         TypeExpr::U8 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n as u8, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u8, _ => return Ok(None) }}")
         }
         TypeExpr::U16 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n as u16, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u16, _ => return Ok(None) }}")
         }
         TypeExpr::U32 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n as u32, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u32, _ => return Ok(None) }}")
         }
         TypeExpr::U64 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n as u64, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u64, _ => return Ok(None) }}")
         }
         TypeExpr::I64 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n as i64, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as i64, _ => return Ok(None) }}")
         }
         TypeExpr::Option(inner) => {
             let sub = emit_lr_unpack(val_enum, "*__o", inner, None, nonterms);
@@ -892,7 +892,7 @@ fn lr_ast_variant(ty: &str) -> String {
 fn grammar_ast_rust_type(ty: &str) -> String {
     match ty {
         "Str" => "String".to_owned(),
-        "Int" => "i128".to_owned(),
+        "Int" => "KayoInt".to_owned(),
         "Bool" => "bool".to_owned(),
         "U8" => "u8".to_owned(),
         "U16" => "u16".to_owned(),
@@ -914,7 +914,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let ast = &g.ast_ty;
     let _ = writeln!(
         out,
-        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_cst(src: String) -> Result<Option<Cst<{ast}>>, &'static str> {{\n    let Some(ast) = __kayo_fn_{gname}_parse_str(src.clone())? else {{ return Ok(None); }};\n    let b = src.as_bytes();\n    let mut start = 0usize;\n    while start < b.len() {{\n        if b[start].is_ascii_whitespace() {{ start += 1; continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'/' {{ start += 2; while start < b.len() && b[start] != b'\\n' {{ start += 1; }} continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'*' {{ start += 2; while start + 1 < b.len() && !(b[start] == b'*' && b[start + 1] == b'/') {{ start += 1; }} start = (start + 2).min(b.len()); continue; }}\n        break;\n    }}\n    let end = src.rfind(|c: char| !c.is_ascii_whitespace()).map_or(start, |i| i + src[i..].chars().next().map_or(0, char::len_utf8));\n    let (line, col) = __kayo_line_col_at(&src, start);\n    Ok(Some(Cst {{ ast, span: Span {{ start: start as i128, end: end as i128, line, col }}, text: src }}))\n}}\n"
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_cst(src: String) -> Result<Option<Cst<{ast}>>, &'static str> {{\n    let Some(ast) = __kayo_fn_{gname}_parse_str(src.clone())? else {{ return Ok(None); }};\n    let b = src.as_bytes();\n    let mut start = 0usize;\n    while start < b.len() {{\n        if b[start].is_ascii_whitespace() {{ start += 1; continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'/' {{ start += 2; while start < b.len() && b[start] != b'\\n' {{ start += 1; }} continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'*' {{ start += 2; while start + 1 < b.len() && !(b[start] == b'*' && b[start + 1] == b'/') {{ start += 1; }} start = (start + 2).min(b.len()); continue; }}\n        break;\n    }}\n    let end = src.rfind(|c: char| !c.is_ascii_whitespace()).map_or(start, |i| i + src[i..].chars().next().map_or(0, char::len_utf8));\n    let (line, col) = __kayo_line_col_at(&src, start);\n    Ok(Some(Cst {{ ast, span: Span {{ start: start as u64, end: end as u64, line, col }}, text: src }}))\n}}\n"
     );
     let _ = writeln!(
         out,

@@ -178,6 +178,13 @@ pub fn val(p: &Pattern) -> R<Val> {
         },
         ("LblVInt", [w, n]) => {
             let w = width(int(w)?)?;
+            if w == IntWidth::Int {
+                let s = dv(n, "SortInt")?;
+                return s
+                    .parse()
+                    .map(Val::Z)
+                    .map_err(|()| Decoded::Malformed(format!("bad-int:{s}")));
+            }
             let n = int(n)?;
             let valid = match w {
                 IntWidth::U8 => u8::try_from(n).is_ok(),

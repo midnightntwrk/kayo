@@ -271,8 +271,8 @@ id = "match-in-call-arg-unchecked"
 misunderstanding = "`match` inside call arguments is not statically checked"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "                Result::Err(\"query-in-where\")\n            } else {\n                check_exprs_static(expr_list_vec(args), env, in_world1, in_rule, has_emits, allowed_hooks)"
-  replace = "                Result::Err(\"query-in-where\")\n            } else {\n                Result::Ok(())"
+  find = "                check_exprs_static(es, env, in_world1, in_rule, has_emits, allowed_hooks)\n            }\n        },\n        KExpr::Pipe"
+  replace = "                Result::Ok(())\n            }\n        },\n        KExpr::Pipe"
 
 [[mutation]]
 id = "match-var-equality-with-scope"
@@ -459,12 +459,12 @@ misunderstanding = "`U256::saturating_sub` wraps below zero"
   replace = "(Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(KVal::U256Val(U256::wrapping_sub(x, y)))),"
 
 [[mutation]]
-id = "u256-neg-int-eq-wraps"
-misunderstanding = "`U256 == -1` compares against 2^256-1"
+id = "u256-to-int-truncates"
+misunderstanding = "`U256::to_int` truncates to signed 64 bits before comparison"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "(KVal::U256Val(x), KVal::Int(_, y)) => y >= 0 && x == U256::from_int(y),"
-  replace = "(KVal::U256Val(x), KVal::Int(_, y)) => x == U256::from_int(y),"
+  find = "    KVal::Int(KWidth::Int, U256::to_int(u))"
+  replace = "    KVal::Int(KWidth::Int, I64::to_int(U64::to_i64(U256::to_u64(u))))"
 
 [[mutation]]
 id = "i64-div-overflow-wraps"
@@ -479,32 +479,32 @@ id = "u256-shift-count-truncated"
 misunderstanding = "a `U256` shift count of 2^64 or more is truncated to its low 64 bits"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << U256::to_u64(b) })) }"
-  replace = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(a << U256::to_u64(b))) }"
+  find = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << b })) }"
+  replace = "else if op == \"<<\" { EvalFlow::Ok(KVal::U256Val(a << U256::from_u64(U256::to_u64(b)))) }"
 
 [[mutation]]
 id = "u256-narrowing-ignored"
-misunderstanding = "a `U256` value passed where `U8` is expected keeps its full width"
-  [[mutation.edit]]
-  file = "eval_base.kayo"
-  find = "        (KType::U8, KVal::U256Val(u)) => narrow_u256(KWidth::U8, u),"
-  replace = "        (KType::U8, KVal::U256Val(u)) => KVal::U256Val(u),"
-
-[[mutation]]
-id = "u64-wrapping-mul-host-overflow"
-misunderstanding = "`U64::wrapping_mul` multiplies on the 128-bit host `Int` and refuses instead of keeping the low 64 bits"
+misunderstanding = "`U256::to_u8` ignores the requested narrowing"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "Option::Some(EvalFlow::Ok(KVal::Int(w, wrapping_mul_int(w, x, y))))"
-  replace = "Option::Some(EvalFlow::Ok(KVal::Int(w, mask_width(w, x * y))))"
+  find = "Option::Some(u) => Option::Some(EvalFlow::Ok(narrow_u256(KWidth::U8, u))),"
+  replace = "Option::Some(u) => Option::Some(EvalFlow::Ok(KVal::U256Val(u))),"
 
 [[mutation]]
-id = "u64-checked-mul-host-overflow"
-misunderstanding = "`U64::checked_mul` multiplies on the 128-bit host `Int` and refuses instead of returning `None`"
+id = "u64-wrapping-mul-unmasked"
+misunderstanding = "Wrapping multiplication retains the full product"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if host_mul_overflows(a, b) {\n        if (a < 0) != (b < 0) { Result::Err(\"int-underflow\") } else { Result::Err(\"int-overflow\") }\n    } else { checked_int(w, a * b) }"
-  replace = "checked_int(w, a * b)"
+  find = "mask_width(w, a * b)"
+  replace = "a * b"
+
+[[mutation]]
+id = "u64-checked-mul-wraps"
+misunderstanding = "Checked multiplication masks overflow before testing the bounds"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "checked_int(w, a * b)"
+  replace = "checked_int(w, mask_width(w, a * b))"
 
 [[mutation]]
 id = "pub-decl-dropped"

@@ -881,7 +881,7 @@ fn pat_to_expr(pat: &Pat, sp: Span) -> Expr {
                     BitField::Lit { width, .. } | BitField::Var { width, .. } => *width,
                 })
                 .sum();
-            encode_bit_fields(bfs, total, sp)
+            encode_bit_fields(bfs, total, total, sp)
         }
         _ => Expr::Int(0, sp),
     }
@@ -899,12 +899,25 @@ fn field_pats_to_inits(fps: &[FieldPat], sp: Span) -> Vec<(String, Expr)> {
     out
 }
 
-fn encode_bit_fields(bfs: &[BitField], rem: u32, sp: Span) -> Expr {
+fn encode_bit_fields(bfs: &[BitField], rem: u32, total: u32, sp: Span) -> Expr {
+    let literal = |n| Expr::Let {
+        pat: Pat::Var("__bits".into(), sp),
+        ty: Some(Box::new(match total {
+            8 => TypeExpr::U8,
+            16 => TypeExpr::U16,
+            32 => TypeExpr::U32,
+            _ => TypeExpr::U64,
+        })),
+        value: Box::new(Expr::Int(n, sp)),
+        body: Box::new(Expr::Var("__bits".into(), sp)),
+        span: sp,
+    };
+
     if bfs.is_empty() {
-        return Expr::Int(0, sp);
+        return literal(0);
     }
     let (val_expr, w) = match &bfs[0] {
-        BitField::Lit { value, width, .. } => (Expr::Int(*value, sp), *width),
+        BitField::Lit { value, width, .. } => (literal(*value), *width),
         BitField::Var { name, width, .. } => (Expr::Var(name.clone(), sp), *width),
     };
     let mask = (1i128 << w) - 1;
@@ -912,16 +925,16 @@ fn encode_bit_fields(bfs: &[BitField], rem: u32, sp: Span) -> Expr {
     let masked = Expr::Binary {
         op: BinOp::BitAnd,
         lhs: Box::new(val_expr),
-        rhs: Box::new(Expr::Int(mask, sp)),
+        rhs: Box::new(literal(mask)),
         span: sp,
     };
     let shifted = Expr::Binary {
         op: BinOp::Shl,
         lhs: Box::new(masked),
-        rhs: Box::new(Expr::Int(i128::from(shift), sp)),
+        rhs: Box::new(literal(i128::from(shift))),
         span: sp,
     };
-    let rest = encode_bit_fields(&bfs[1..], shift, sp);
+    let rest = encode_bit_fields(&bfs[1..], shift, total, sp);
     Expr::Binary {
         op: BinOp::BitOr,
         lhs: Box::new(shifted),
@@ -1649,12 +1662,11 @@ pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
 fn pats_disjoint(a: &Pat, b: &Pat) -> bool {
     match (a, b) {
         (Pat::Int(x, _), Pat::Int(y, _)) => x != y,
-        (Pat::BigInt(x, _), Pat::BigInt(y, _)) => x != y,
+        (Pat::BigInt(x, _), Pat::BigInt(y, _)) | (Pat::Str(x, _), Pat::Str(y, _)) => x != y,
         (Pat::Int(x, _), Pat::BigInt(y, _)) | (Pat::BigInt(y, _), Pat::Int(x, _)) => {
-            crate::lang::u256::KayoU256::from_i128(*x) != Some(*y)
+            x.to_string() != *y
         }
         (Pat::Bool(x, _), Pat::Bool(y, _)) => x != y,
-        (Pat::Str(x, _), Pat::Str(y, _)) => x != y,
         (Pat::Some(_, _), Pat::None(_))
         | (Pat::None(_), Pat::Some(_, _))
         | (Pat::Ok(_, _), Pat::Err(_, _))

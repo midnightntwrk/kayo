@@ -26,12 +26,24 @@ pub(super) fn eval_qual_call(ns: &str, op: &str, args: Vec<Val>, w: &World<'_>) 
     }
 
     if ns == "Int"
-        && matches!(op, "checked_div" | "checked_rem" | "trunc_div" | "trunc_rem")
-        && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
+        && matches!(
+            op,
+            "checked_div" | "checked_rem" | "trunc_div" | "trunc_rem"
+        )
+        && let [Val::Z(a), Val::Z(b)] = args.as_slice()
     {
-        return eval_width_op(IntWidth::Int, op, *a, *b);
+        let result = match op {
+            "checked_div" => a.clone().checked_div_euclid(b.clone()),
+            "checked_rem" => a.clone().checked_rem_euclid(b.clone()),
+            "trunc_div" => a.clone().trunc_div(b.clone()),
+            _ => a.clone().trunc_rem(b.clone()),
+        };
+        return if op.starts_with("checked") {
+            EvalFlow::Ok(result.map_or(Val::None, |v| Val::Some(Box::new(Val::Z(v)))))
+        } else {
+            z_result(result)
+        };
     }
-
     if let Some(width) = IntWidth::from_namespace(ns)
         && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
     {
@@ -72,22 +84,20 @@ pub(super) fn eval_collection_qual(ns: &str, op: &str, args: &[Val]) -> Option<E
         ("Map", "empty", []) => EvalFlow::Ok(Val::Map(Arc::new(BTreeMap::new()))),
         ("Map", "insert", [Val::Map(m), k, v]) => {
             let mut m2 = (**m).clone();
-            let norm_k = normalize_map_key(m, k);
-            m2.insert(norm_k, v.clone());
+            m2.insert(k.clone(), v.clone());
             EvalFlow::Ok(Val::Map(Arc::new(m2)))
         }
-        ("Map", "get", [Val::Map(m), k]) => match map_lookup(m, k) {
+        ("Map", "get", [Val::Map(m), k]) => match m.get(k) {
             Some(v) => EvalFlow::Ok(Val::Some(Box::new(v.clone()))),
             None => EvalFlow::Ok(Val::None),
         },
         ("Map", "get_or", [Val::Map(m), k, def]) => {
-            EvalFlow::Ok(map_lookup(m, k).cloned().unwrap_or_else(|| def.clone()))
+            EvalFlow::Ok(m.get(k).cloned().unwrap_or_else(|| def.clone()))
         }
-        ("Map", "contains", [Val::Map(m), k]) => EvalFlow::Ok(Val::Bool(map_lookup(m, k).is_some())),
+        ("Map", "contains", [Val::Map(m), k]) => EvalFlow::Ok(Val::Bool(m.contains_key(k))),
         ("Map", "remove", [Val::Map(m), k]) => {
             let mut m2 = (**m).clone();
-            let norm_k = normalize_map_key(m, k);
-            m2.remove(&norm_k);
+            m2.remove(k);
             EvalFlow::Ok(Val::Map(Arc::new(m2)))
         }
         ("Map", "entries", [Val::Map(m)]) => {
@@ -100,12 +110,10 @@ pub(super) fn eval_collection_qual(ns: &str, op: &str, args: &[Val]) -> Option<E
         ("Set", "empty", []) => EvalFlow::Ok(Val::Set(BTreeSet::new())),
         ("Set", "insert", [Val::Set(s), v]) => {
             let mut s2 = s.clone();
-            s2.insert(normalize_set_elem(s, v));
+            s2.insert(v.clone());
             EvalFlow::Ok(Val::Set(s2))
         }
-        ("Set", "contains", [Val::Set(s), v]) => {
-            EvalFlow::Ok(Val::Bool(s.contains(v) || s.iter().any(|x| val_eq(x, v))))
-        }
+        ("Set", "contains", [Val::Set(s), v]) => EvalFlow::Ok(Val::Bool(s.contains(v))),
         ("List", "len", [Val::List(vs)]) => EvalFlow::Ok(Val::Int(IntWidth::U64, vs.len() as i128)),
         ("List", "push", [Val::List(vs), v]) => {
             let mut v2 = vs.clone();
@@ -219,6 +227,7 @@ pub(super) fn eval_str_and_num_qual(ns: &str, op: &str, args: &[Val]) -> Option<
             }
             EvalFlow::Ok(Val::Str(out))
         }
+        ("Int", "to_str", [Val::Z(n)]) => EvalFlow::Ok(Val::Str(n.to_string())),
         ("Int" | "U8" | "U16" | "U32" | "U64" | "I64", "to_str", [Val::Int(_, n)]) => {
             EvalFlow::Ok(Val::Str(n.to_string()))
         }
@@ -290,7 +299,7 @@ pub(super) fn eval_bytes_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFl
 
 pub(super) fn eval_cast_qual(ns: &str, op: &str, args: &[Val]) -> Option<EvalFlow> {
     let (src, dst) = IntWidth::conversion(ns, op)?;
-    let [v @ (Val::Int(..) | Val::U256(_))] = args else {
+    let [v @ (Val::Z(_) | Val::Int(..) | Val::U256(_))] = args else {
         return None;
     };
     Some(EvalFlow::Ok(coerce_type(
@@ -339,29 +348,9 @@ pub(super) fn eval_u256_width_op(op: &str, a: KayoU256, b: KayoU256) -> EvalFlow
     }
 }
 
-pub(super) fn map_lookup<'a>(m: &'a BTreeMap<Val, Val>, k: &Val) -> Option<&'a Val> {
-    if let Some(v) = m.get(k) {
-        return Some(v);
-    }
-    m.iter().find(|(mk, _)| val_eq(mk, k)).map(|(_, v)| v)
-}
-
-pub(super) fn normalize_map_key(m: &BTreeMap<Val, Val>, k: &Val) -> Val {
-    if let Some((existing, _)) = m.iter().find(|(mk, _)| val_eq(mk, k)) {
-        return existing.clone();
-    }
-    k.clone()
-}
-
-pub(super) fn normalize_set_elem(s: &BTreeSet<Val>, v: &Val) -> Val {
-    if let Some(existing) = s.iter().find(|x| val_eq(x, v)) {
-        return existing.clone();
-    }
-    v.clone()
-}
-
 pub(super) fn val_as_usize(v: &Val) -> Option<usize> {
     match v {
+        Val::Z(n) => usize::try_from(i128::try_from(n.clone()).ok()?).ok(),
         Val::Int(_, n) => usize::try_from(*n).ok(),
         Val::U256(u) => usize::try_from(u.to_u128()?).ok(),
         _ => None,
@@ -379,6 +368,7 @@ pub(super) fn val_to_u8(v: &Val) -> Option<u8> {
 pub(super) fn val_as_u256(v: &Val) -> Option<KayoU256> {
     match v {
         Val::U256(u) => Some(*u),
+        Val::Z(n) => Some(KayoU256(n.words())),
         Val::Int(_, n) => Some(KayoU256::from_i128_mod(*n)),
         _ => None,
     }
@@ -501,9 +491,18 @@ pub(super) fn saturate_int(w: IntWidth, n: i128) -> i128 {
 
 pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
     match (ty, val) {
+        (TypeExpr::Int, Val::Int(_, n)) => Val::Z(n.into()),
+        (TypeExpr::U256, Val::Z(n)) => Val::U256(KayoU256(n.words())),
+        (
+            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64,
+            Val::Z(n),
+        ) => {
+            let w = IntWidth::from_type(ty);
+            Val::Int(w, mask_width(w, i128::from(n.low())))
+        }
         (TypeExpr::U256, Val::Int(_, n)) => Val::U256(KayoU256::from_i128_mod(n)),
         (TypeExpr::U256, Val::U256(u)) => Val::U256(u),
-        (TypeExpr::Int, Val::U256(u)) => Val::Int(IntWidth::Int, u.low_i128()),
+        (TypeExpr::Int, Val::U256(u)) => Val::Z(kayo_native_rt::KayoInt::from_words(u.0)),
         (_, Val::U256(u))
             if matches!(
                 ty,
@@ -531,11 +530,31 @@ pub(super) fn coerce_type(ty: &TypeExpr, val: Val) -> Val {
     }
 }
 
+fn z_result(n: Option<kayo_native_rt::KayoInt>) -> EvalFlow {
+    n.map_or_else(
+        || EvalFlow::Refused("div-by-zero".into()),
+        |v| EvalFlow::Ok(Val::Z(v)),
+    )
+}
 pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
     if matches!(v1, Val::U256(_)) || matches!(v2, Val::U256(_)) {
         return apply_u256_binop(op, &v1, &v2);
     }
     match (op, v1, v2) {
+        (op, Val::Z(a), Val::Z(b)) => EvalFlow::Ok(match op {
+            BinOp::Add => Val::Z(a + b),
+            BinOp::Sub => Val::Z(a - b),
+            BinOp::Mul => Val::Z(a * b),
+            BinOp::Div => return z_result(a.checked_div_euclid(b)),
+            BinOp::Rem => return z_result(a.checked_rem_euclid(b)),
+            BinOp::Lt => Val::Bool(a < b),
+            BinOp::Gt => Val::Bool(a > b),
+            BinOp::Le => Val::Bool(a <= b),
+            BinOp::Ge => Val::Bool(a >= b),
+            BinOp::Eq => Val::Bool(a == b),
+            BinOp::Ne => Val::Bool(a != b),
+            _ => return EvalFlow::Refused("type-mismatch-binop".into()),
+        }),
         (BinOp::Add, Val::Int(w1, a), Val::Int(w2, b)) => {
             checked_host_int(w1.binary(w2), a.checked_add(b), b < 0)
         }
@@ -574,11 +593,11 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
             EvalFlow::Ok(Val::Int(w, mask_width(w, a ^ b)))
         }
         (BinOp::Shl, Val::Int(w1, a), Val::Int(_, b)) => {
-            let sh = u32::try_from(b).unwrap_or(0);
+            let sh = u32::try_from(b.clamp(0, 64)).unwrap_or(64);
             EvalFlow::Ok(Val::Int(w1, mask_width(w1, a.wrapping_shl(sh))))
         }
         (BinOp::Shr, Val::Int(w1, a), Val::Int(_, b)) => {
-            let sh = u32::try_from(b).unwrap_or(0);
+            let sh = u32::try_from(b.clamp(0, 64)).unwrap_or(64);
             EvalFlow::Ok(Val::Int(w1, mask_width(w1, a.wrapping_shr(sh))))
         }
         (BinOp::Concat, Val::List(mut a), Val::List(b)) => {
@@ -654,23 +673,16 @@ pub(super) fn apply_u256_binop(op: BinOp, v1: &Val, v2: &Val) -> EvalFlow {
 
 pub(super) fn val_eq(a: &Val, b: &Val) -> bool {
     match (a, b) {
-        (Val::Int(_, x), Val::Int(_, y)) => x == y,
+        (Val::Z(x), Val::Z(y)) => x == y,
+        (Val::Int(left, x), Val::Int(right, y)) => left == right && x == y,
         (Val::U256(x), Val::U256(y)) => x == y,
-        (Val::U256(x), Val::Int(_, y)) | (Val::Int(_, y), Val::U256(x)) => {
-            KayoU256::from_i128(*y) == Some(*x)
-        }
         (Val::Map(xs), Val::Map(ys)) => {
             xs.len() == ys.len()
                 && xs
                     .iter()
-                    .all(|(k, x)| map_lookup(ys, k).is_some_and(|y| val_eq(x, y)))
+                    .all(|(k, x)| ys.get(k).is_some_and(|y| val_eq(x, y)))
         }
-        (Val::Set(xs), Val::Set(ys)) => {
-            xs.len() == ys.len()
-                && xs
-                    .iter()
-                    .all(|x| ys.contains(x) || ys.iter().any(|y| val_eq(x, y)))
-        }
+        (Val::Set(xs), Val::Set(ys)) => xs.len() == ys.len() && xs.iter().all(|x| ys.contains(x)),
         (Val::Bytes(x), Val::Bytes(y)) => x == y,
         (Val::Tuple(a1, a2), Val::Tuple(b1, b2)) => val_eq(a1, b1) && val_eq(a2, b2),
         (Val::Some(x), Val::Some(y)) | (Val::Ok(x), Val::Ok(y)) | (Val::Err(x), Val::Err(y)) => {

@@ -73,7 +73,7 @@ law kayo_mask_idempotent_u8:
 
 law kayo_mask_matches_wrapping_u64:
     forall a: Int, b: Int . (a >= 0 && a <= 18446744073709551615 && b >= 0 && b <= 18446744073709551615)
-        ==> (euclid_mod(a + b, 18446744073709551616) == U64::wrapping_add(a, b));
+        ==> (euclid_mod(a + b, 18446744073709551616) == U64::to_int(U64::wrapping_add(Int::to_u64(a), Int::to_u64(b))));
 
 law kayo_div_rem_reconstruct_u64:
     forall a: Int, b: Int . (a >= 0 && a <= 18446744073709551615 && b > 0 && b <= 18446744073709551615)

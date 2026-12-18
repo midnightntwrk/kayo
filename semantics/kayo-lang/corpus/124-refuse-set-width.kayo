@@ -1,0 +1,1 @@
+test refuse_set_width { let x: U16 = 1; let y: U32 = 2; Set::insert(Set::insert(Set::empty(), x), y) }

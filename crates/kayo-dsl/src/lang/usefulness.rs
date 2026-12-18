@@ -355,7 +355,7 @@ pub fn normalize_pat(p: &Pat) -> MPat {
         Pat::At(_, inner, _) => normalize_pat(inner),
         Pat::Bool(b, _) => ctor0(if *b { "true" } else { "false" }),
         Pat::Int(n, _) => ctor0(&format!("#lit:i:{n}")),
-        Pat::BigInt(u, _) => ctor0(&format!("#lit:i:{}", u.to_dec_string())),
+        Pat::BigInt(u, _) => ctor0(&format!("#lit:i:{u}")),
         Pat::Str(s, _) => ctor0(&format!("#lit:s:{s}")),
         Pat::Some(inner, _) => MPat::Ctor("Option::Some".to_owned(), vec![normalize_pat(inner)]),
         Pat::None(_) => ctor0("Option::None"),

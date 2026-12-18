@@ -81,8 +81,10 @@ fn init_scanner_step(
     for t in &m.tapes {
         let val = if t.name == "src" && matches!(t.ty, TypeExpr::Str) {
             Val::Str(src.to_owned())
-        } else if t.name == "indents" && matches!(t.ty, TypeExpr::List(_)) {
-            Val::List(vec![Val::Int(IntWidth::Int, 0)])
+        } else if t.name == "indents"
+            && let TypeExpr::List(item) = &t.ty
+        {
+            Val::List(vec![default_tape_val(item)])
         } else if t.name == "at_bol" && matches!(t.ty, TypeExpr::Bool) {
             Val::Bool(true)
         } else {
@@ -96,12 +98,10 @@ fn init_scanner_step(
 fn default_tape_val(ty: &TypeExpr) -> Val {
     match ty {
         TypeExpr::Bool => Val::Bool(false),
-        TypeExpr::U8
-        | TypeExpr::U16
-        | TypeExpr::U32
-        | TypeExpr::U64
-        | TypeExpr::I64
-        | TypeExpr::Int => Val::Int(IntWidth::from_type(ty), 0),
+        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 => {
+            Val::Int(IntWidth::from_type(ty), 0)
+        }
+        TypeExpr::Int => Val::Z(0.into()),
         TypeExpr::Str => Val::Str(String::new()),
         TypeExpr::Bytes => Val::Bytes(Arc::new(Vec::new())),
         TypeExpr::List(_) => Val::List(Vec::new()),
@@ -569,11 +569,11 @@ impl<'a> DdgCtx<'a, '_> {
             }
             ByteReadKind::Take => {
                 let expr = len_expr?;
-                let EvalFlow::Ok(Val::Int(_, n)) = eval_expr(expr, self.w, env) else {
+                let EvalFlow::Ok(value) = eval_expr(expr, self.w, env) else {
                     return None;
                 };
-                let n = usize::try_from(n).ok()?;
-                let s = bytes.get(pos..pos + n)?;
+                let n = super::stdlib::val_as_usize(&value)?;
+                let s = bytes.get(pos..pos.checked_add(n)?)?;
                 Some((Val::Bytes(Arc::new(s.to_vec())), pos + n))
             }
         }
@@ -699,7 +699,7 @@ fn unparse_ddg_bytes_nt(
                 && let Some(Val::Bytes(bs)) = bindings.get(var)
             {
                 let n = i128::try_from(bs.len()).ok()?;
-                bindings.insert(len_var.clone(), Val::Int(IntWidth::Int, n));
+                bindings.insert(len_var.clone(), Val::Int(IntWidth::U64, n));
             }
         }
         // 2. Solve implicit equality variables from trailing `where { requires lhs == rhs; }`!
@@ -839,6 +839,7 @@ fn unparse_ddg_str_nt(
                     };
                     match v {
                         Val::Str(s) => trial.push_str(s),
+                        Val::Z(n) => trial.push_str(&n.to_string()),
                         Val::Int(_, n) => trial.push_str(&n.to_string()),
                         _ => {
                             ok = false;
@@ -873,6 +874,10 @@ fn unparse_ddg_str_nt(
                         match elem {
                             Val::Str(s) => {
                                 dst.push_str(s);
+                                Some(())
+                            }
+                            Val::Z(n) => {
+                                dst.push_str(&n.to_string());
                                 Some(())
                             }
                             Val::Int(_, n) => {

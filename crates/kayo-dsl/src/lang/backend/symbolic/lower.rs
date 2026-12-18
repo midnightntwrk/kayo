@@ -954,8 +954,8 @@ impl<'a> Lowerer<'a> {
     pub fn ex(&mut self, e: &Expr, cx: &Cx) -> String {
         match e {
             Expr::Unit(_) => "VUnit()".to_owned(),
-            Expr::Int(n, _) => format!("VInt(6, {n})"),
-            Expr::BigInt(u, _) => format!("VU256({})", u.to_dec_string()),
+            Expr::Int(n, _) => self.number(e, n),
+            Expr::BigInt(n, _) => self.number(e, n),
             Expr::Bool(b, _) => format!("VBool({b})"),
             Expr::Str(s, _) => format!("VStr({})", lit_str(s)),
             Expr::Var(x, _) => self.var(x, cx),
@@ -1106,6 +1106,27 @@ impl<'a> Lowerer<'a> {
         m
     }
 
+    // Tag literals before they enter generic containers. Waiting for a
+    // subsequent arithmetic operand loses the width after a projection.
+    fn number(&self, e: &Expr, n: impl std::fmt::Display) -> String {
+        use crate::lang::core_ir::IntWidth;
+        let width = IntWidth::from_type(self.core.types.get(e).unwrap_or(&TypeExpr::Int));
+        if width == IntWidth::U256 {
+            format!("VU256({n})")
+        } else {
+            format!("VInt({}, {n})", width as u8)
+        }
+    }
+
+    // Preserve the literal form of certified equations when the enclosing
+    // operation already supplies the tag (a tape write, numeric call, or right operand).
+    pub(super) fn contextual_operand(&mut self, e: &Expr, cx: &Cx) -> String {
+        match e {
+            Expr::Int(n, _) => format!("VInt(6, {n})"),
+            _ => self.ex(e, cx),
+        }
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, cx: &Cx) -> String {
         let l = self.ex(lhs, cx);
         match op {
@@ -1138,7 +1159,7 @@ impl<'a> Lowerer<'a> {
                 self.branch("SC", &l, &cases, &rf(code), &caps, cx)
             }
             _ => {
-                let r = self.ex(rhs, cx);
+                let r = self.contextual_operand(rhs, cx);
                 format!("{}({l}, {r})", binop_fn(op))
             }
         }
@@ -1194,7 +1215,17 @@ impl<'a> Lowerer<'a> {
         let Some(args) = args else {
             return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
         };
-        let items: Vec<String> = args.iter().map(|a| self.ex(a, cx)).collect();
+        let numeric = crate::lang::core_ir::IntWidth::from_namespace(ns).is_some();
+        let items: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if numeric {
+                    self.contextual_operand(a, cx)
+                } else {
+                    self.ex(a, cx)
+                }
+            })
+            .collect();
         if self.plain_ctor(ns, op) {
             if items.is_empty() {
                 return format!("VCtor({}, {}, LNil())", lit_str(ns), lit_str(op));
@@ -1411,9 +1442,9 @@ impl<'a> Lowerer<'a> {
                 v
             }
             Pat::BigInt(u, _) => {
-                let s = u.to_dec_string();
+                let s = u;
                 let mut v = vec![(st.clone(), format!("VU256({s})"))];
-                if u.to_i128().is_some() {
+                {
                     let mut a = st;
                     let w = self.fresh_var(&mut a, "w", KSort::Int);
                     v.push((a, format!("VInt({w}, {s})")));

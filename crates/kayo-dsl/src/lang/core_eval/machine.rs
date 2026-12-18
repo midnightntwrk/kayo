@@ -104,6 +104,7 @@ pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
         (Pat::At(_, p, _), v) => pat_quick_matches(p, v),
         (Pat::Or(p1, p2, _), v) => pat_quick_matches(p1, v) || pat_quick_matches(p2, v),
         (Pat::Bool(b1, _), Val::Bool(b2)) => b1 == b2,
+        (Pat::Int(n, _), Val::Z(m)) => *m == (*n).into(),
         (Pat::Int(n, _), Val::Int(_, m)) => n == m,
         (Pat::Int(n, _), Val::U256(u)) => KayoU256::from_i128(*n) == Some(*u),
         (Pat::Str(s1, _), Val::Str(s2)) => s1 == s2,

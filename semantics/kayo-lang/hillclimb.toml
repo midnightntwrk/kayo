@@ -557,6 +557,35 @@ file = "corpus/122-refuse-u256-div-by-zero.kayo"
 expect = "refused:div-by-zero"
 
 
+[[program]]
+id = "123-refuse-map-key-width"
+file = "corpus/123-refuse-map-key-width.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "124-refuse-set-width"
+file = "corpus/124-refuse-set-width.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "125-refuse-mixed-add"
+file = "corpus/125-refuse-mixed-add.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "126-refuse-int-bitwise"
+file = "corpus/126-refuse-int-bitwise.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "127-refuse-literal-width"
+file = "corpus/127-refuse-literal-width.kayo"
+expect = "refused:type-mismatch"
+
+[[program]]
+id = "128-exact-integers"
+file = "corpus/128-exact-integers.kayo"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -597,7 +626,7 @@ cases = ["48-refuse-non-exhaustive-match", "102-refuse-match-in-call-arg", "103-
 
 [[property]]
 name = "int-overflow-refusals-equivalent"
-description = "Checked-by-default overflow on U64, I64, U256 `+`, `I64::MIN / -1` and host-range `U64` `*` refuses with one code"
+description = "Checked-by-default overflow on U64, I64, U256 `+`, `I64::MIN / -1` and out-of-range `U64` `*` refuses with one code"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["61-refuse-u64-overflow", "62-refuse-i64-overflow", "109-refuse-u256-add-overflow", "111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]

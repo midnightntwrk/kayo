@@ -192,9 +192,7 @@ fn list_contains_str(xs: List<Str>, target: Str) -> Bool {
 fn expr_to_pat(e: KExpr) -> KPat {
     match e {
         KExpr::Var(x) => KPat::Var(x),
-        KExpr::IntLit(n) => if n <= U256::from_int(170141183460469231731687303715884105727) {
-            KPat::IntLit(U256::to_int(n))
-        } else { KPat::DecLit(n) },
+        KExpr::IntLit(n) => KPat::IntLit(n),
         KExpr::HexLit(s) => KPat::HexLit(s),
         KExpr::BoolTrue => KPat::BoolTrue,
         KExpr::BoolFalse => KPat::BoolFalse,
@@ -456,4 +454,99 @@ fn format_pool_item(v: KVal) -> Str {
 
 fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
     join_strs(entries |> List::map(|p| match p { (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v) }), ", ")
+}
+
+// The grammar has already validated the token. Accumulate in Z, including
+// for literals too large for any of the fixed-width conversion intrinsics.
+fn hex_integer(text: Str) -> Int {
+    hex_integer_loop(text, 2, 0)
+}
+
+fn hex_integer_loop(text: Str, pos: U64, acc: Int) -> Int {
+    match Str::byte_at(text, pos) {
+        Option::None => acc,
+        Option::Some(95) => hex_integer_loop(text, pos + 1, acc),
+        Option::Some(byte) => {
+            let c = U8::to_int(byte);
+            let digit = if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 };
+            hex_integer_loop(text, pos + 1, acc * 16 + digit)
+        },
+    }
+}
+
+// Resolve literal operands before arithmetic so intermediate results obey
+// the declared width, including overflow and the width of left shifts.
+fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
+    match expected {
+        Option::None => e,
+        Option::Some(t) => match e {
+            KExpr::Block(b) => KExpr::Block(resolve_return(b, t)),
+            KExpr::If(c, yes, no) => KExpr::If(c, resolve_return(yes, t), match no {
+                Option::Some(other) => Option::Some(resolve_literals(other, expected)),
+                Option::None => Option::None,
+            }),
+            _ => match (t, e) {
+                (KType::Generic("Map", KTypeList::Cons(kt, KTypeList::Single(vt))),
+                 KExpr::QualCall("Map", "insert", KExprList::Cons(m, KExprList::Cons(k, KExprList::Single(v))))) =>
+                    KExpr::QualCall("Map", "insert", KExprList::Cons(resolve_literals(m, expected),
+                        KExprList::Cons(resolve_literals(k, Option::Some(kt)), KExprList::Single(resolve_literals(v, Option::Some(vt)))))),
+                (KType::Generic("Set", KTypeList::Single(et)), KExpr::QualCall("Set", "insert", KExprList::Cons(s, KExprList::Single(x)))) =>
+                    KExpr::QualCall("Set", "insert", KExprList::Cons(resolve_literals(s, expected), KExprList::Single(resolve_literals(x, Option::Some(et))))),
+                (KType::Generic("List", KTypeList::Single(et)), KExpr::List(xs)) =>
+                    KExpr::List(resolve_list_literals(xs, et)),
+                _ => match t {
+                    KType::U8 | KType::U16 | KType::U32 | KType::U64 | KType::I64 | KType::U256 => fixed_literals(e, t),
+                    _ => e,
+                },
+            },
+        },
+    }
+}
+
+fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
+    match xs {
+        KListElemList::Single(KListElem::Expr(x)) =>
+            KListElemList::Single(KListElem::Expr(resolve_literals(x, Option::Some(t)))),
+        KListElemList::Cons(x, rest) => {
+            let head = match x {
+                KListElem::Expr(e) => KListElem::Expr(resolve_literals(e, Option::Some(t))),
+                KListElem::Spread(_) => x,
+            };
+            KListElemList::Cons(head, resolve_list_literals(rest, t))
+        },
+        _ => xs,
+    }
+}
+
+fn fixed_literals(e: KExpr, t: KType) -> KExpr {
+    match e {
+        KExpr::IntLit(n) => KExpr::FixedLit(t, n),
+        KExpr::HexLit(h) => KExpr::FixedLit(t, hex_integer(h)),
+        KExpr::Neg(KExpr::IntLit(n)) => KExpr::FixedLit(t, -n),
+        KExpr::Neg(KExpr::HexLit(h)) => KExpr::FixedLit(t, -hex_integer(h)),
+        KExpr::Add(a, b) => KExpr::Add(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Sub(a, b) => KExpr::Sub(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Mul(a, b) => KExpr::Mul(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Div(a, b) => KExpr::Div(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Rem(a, b) => KExpr::Rem(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::BitAnd(a, b) => KExpr::BitAnd(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::BitOr(a, b) => KExpr::BitOr(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::BitXor(a, b) => KExpr::BitXor(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Shl(a, b) => KExpr::Shl(fixed_literals(a, t), fixed_literals(b, t)),
+        KExpr::Shr(a, b) => KExpr::Shr(fixed_literals(a, t), fixed_literals(b, t)),
+        _ => e,
+    }
+}
+
+fn resolve_return(b: KBlock, ty: KType) -> KBlock {
+    match b {
+        KBlock::Tail(e) => KBlock::Tail(resolve_literals(e, Option::Some(ty))),
+        KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::None, value), KBlock::Tail(KExpr::Var(result))) =>
+            if n == result {
+                KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::Some(ty), value), KBlock::Tail(KExpr::Var(result)))
+            } else { b },
+        KBlock::StmtSeq(stmt, rest) => KBlock::StmtSeq(stmt, resolve_return(rest, ty)),
+        KBlock::ExprSeq(e, rest) => KBlock::ExprSeq(e, resolve_return(rest, ty)),
+        KBlock::Empty => b,
+    }
 }

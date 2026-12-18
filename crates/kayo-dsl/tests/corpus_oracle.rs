@@ -205,7 +205,7 @@ fn corpus_06_to_09_recursion_collections_and_mappings_match_oracle() {
 fn corpus_10_to_21_grammars_machines_and_queries_match_oracle() {
     // 10: grammar parse + precedence + unary disambiguation + brackets + highlight
     let v10 = assert_finished("semantics/kayo-lang/corpus/10-grammar-parse-and-highlight.kayo");
-    let lit = |n: i128| Val::Ctor("Arith".into(), "Lit".into(), vec![Val::Int(IntWidth::Int, n)]);
+    let lit = |n: i128| Val::Ctor("Arith".into(), "Lit".into(), vec![Val::Z(n.into())]);
     let var = |s: &str| Val::Ctor("Arith".into(), "Var".into(), vec![Val::Str(s.into())]);
     let neg = |a: Val| Val::Ctor("Arith".into(), "Neg".into(), vec![a]);
     let mul = |a: Val, b: Val| Val::Ctor("Arith".into(), "Mul".into(), vec![a, b]);
@@ -391,7 +391,7 @@ fn corpus_flagships_typestate_and_stage1_k_in_kayo_match_oracle() {
                 "axiom{} \\rewrites{SortInt{}}(Lbl'_Plus_'{}(X:SortInt{}, \\dv{SortInt{}}(\"0\")), X:SortInt{})".into()
             )])),
             Box::new(Val::Tuple(
-                Box::new(Val::Ctor("KAst".into(), "Lit".into(), vec![Val::Int(IntWidth::Int, 7)])),
+                Box::new(Val::Ctor("KAst".into(), "Lit".into(), vec![Val::Z(7.into())])),
                 Box::new(Val::List(vec![
                     tok_pair("rule", "keyword"),
                     tok_pair("X", "ident"),
@@ -480,11 +480,11 @@ fn world2_isolation_digest_and_extra_static_checks() {
                     "E".into(),
                     "Add".into(),
                     vec![
-                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Int(IntWidth::Int, 10)]),
-                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Int(IntWidth::Int, 3)]),
+                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(10.into())]),
+                        Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(3.into())]),
                     ],
                 ),
-                Val::Ctor("E".into(), "Lit".into(), vec![Val::Int(IntWidth::Int, 2)]),
+                Val::Ctor("E".into(), "Lit".into(), vec![Val::Z(2.into())]),
             ],
         ))))
     );

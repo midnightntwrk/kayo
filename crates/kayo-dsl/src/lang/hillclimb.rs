@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEG_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -328,7 +327,7 @@ fn run_negative_rustc(
     let neg_path = dir.join("neg.rs");
     let neg_bin = dir.join("neg");
     fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
-    let build_lib = Command::new("rustc")
+    let build_lib = super::compare::native_rustc(dir)?
         .args([
             "--edition=2024",
             "--crate-type=lib",
@@ -349,7 +348,7 @@ fn run_negative_rustc(
         "fn check(s: spec::{machine}{first_state}) {{ let _ = s.{wrong_rule}(0); }}\nfn main() {{}}\n"
     );
     fs::write(&neg_path, neg_src).map_err(|e| e.to_string())?;
-    let build_neg = Command::new("rustc")
+    let build_neg = super::compare::native_rustc(dir)?
         .args(["--edition=2024", "-o"])
         .arg(&neg_bin)
         .arg("--extern")

@@ -331,6 +331,7 @@ impl CompareReport {
 pub fn canonicalize_val(val: &Val) -> String {
     match val {
         Val::Unit => "unit".to_owned(),
+        Val::Z(n) => format!("int({n})"),
         Val::Int(_, n) => format!("int({n})"),
         Val::U256(u) => format!("int({})", u.to_dec_string()),
         Val::Bytes(bs) => {
@@ -950,28 +951,33 @@ fn eval_core_kore_lean_batch(
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
     };
-    // Independent invocations share only the immutable definition. Keep the
-    // default serial for memory-constrained hosts. Join in source order so
-    // scheduling never changes the association between a vector and its result.
     let jobs = std::env::var("KAYO_KORE_LEAN_JOBS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(1)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, 8);
     let run = |i| run_kore_lean(&bin, &def, &format!("LblTest{i}{{}}()"), &dir, timeout);
-    let mut out = Vec::with_capacity(tests.len());
-    for start in (0..tests.len()).step_by(jobs) {
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (start..(start + jobs).min(tests.len()))
-                .map(|i| scope.spawn(move || run(i)))
-                .collect();
-            for worker in workers {
-                out.push(worker.join().unwrap_or_else(|_| CanonicalOutcome::Error {
-                    message: "kore-lean worker panicked".into(),
-                }));
-            }
-        });
-    }
+    // Let idle workers pick up the next case even when a large case is still
+    // running. Collect in declaration order so reports remain deterministic.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<_> = (0..tests.len())
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(tests.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(slot) = slots.get(i) else { break };
+                    slot.get_or_init(|| run(i));
+                }
+            });
+        }
+    });
+    let out = slots
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("every case assigned"))
+        .collect();
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -1060,6 +1066,52 @@ fn run_native_crate_and_parse(
     outcome
 }
 
+/// Configure rustc for an emitted spec or its driver. Compile the host runtime
+/// once per process and keep the rlib in the caller's temporary build directory.
+///
+/// # Errors
+/// Returns the compiler diagnostic or IO error if the runtime cannot be built.
+pub fn native_rustc(dir: &Path) -> Result<Command, String> {
+    static RUNTIME: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+    let bytes = RUNTIME
+        .get_or_init(|| {
+            let build = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let input = build.path().join("lib.rs");
+            let output = build.path().join("libkayo_native_rt.rlib");
+            fs::write(&input, include_str!("../../../kayo-native-rt/src/lib.rs"))
+                .map_err(|e| e.to_string())?;
+            let result = Command::new("rustc")
+                .args([
+                    "--edition=2024",
+                    "--crate-type=rlib",
+                    "--crate-name=kayo_native_rt",
+                    "-O",
+                    "-o",
+                ])
+                .arg(&output)
+                .arg(&input)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+            }
+            fs::read(output).map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let lib = dir.join("libkayo_native_rt.rlib");
+    if !lib.exists() {
+        fs::write(&lib, bytes).map_err(|e| e.to_string())?;
+    }
+    let mut command = Command::new("rustc");
+    command
+        .arg("--extern")
+        .arg(format!("kayo_native_rt={}", lib.display()))
+        .arg("-L")
+        .arg(format!("dependency={}", dir.display()));
+    Ok(command)
+}
+
 fn compile_and_exec_native(
     dir: &Path,
     lib_src: &str,
@@ -1075,7 +1127,12 @@ fn compile_and_exec_native(
             message: format!("write spec.rs: {e}"),
         };
     }
-    let build_lib = Command::new("rustc")
+    let Ok(mut command) = native_rustc(dir) else {
+        return CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
+        };
+    };
+    let build_lib = command
         .args([
             "--edition=2024",
             "--crate-type=lib",
@@ -1110,7 +1167,12 @@ fn compile_and_exec_native(
             message: format!("write driver.rs: {e}"),
         };
     }
-    let build_bin = Command::new("rustc")
+    let Ok(mut command) = native_rustc(dir) else {
+        return CanonicalOutcome::NotRun {
+            reason: missing_tool("rustc"),
+        };
+    };
+    let build_bin = command
         .args(["--edition=2024", "-o"])
         .arg(&bin_path)
         .arg("--extern")
@@ -1266,7 +1328,7 @@ fn compile_native_batch_binary(
     fs::write(&lib_path, lib_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write spec.rs: {e}"),
     })?;
-    let mut lib_cmd = Command::new("rustc");
+    let mut lib_cmd = native_rustc(dir).map_err(|message| CanonicalOutcome::Error { message })?;
     lib_cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name=spec"]);
     if optimize {
         lib_cmd.arg("-O");
@@ -1295,7 +1357,7 @@ fn compile_native_batch_binary(
     fs::write(&driver_path, driver_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write driver.rs: {e}"),
     })?;
-    let mut bin_cmd = Command::new("rustc");
+    let mut bin_cmd = native_rustc(dir).map_err(|message| CanonicalOutcome::Error { message })?;
     bin_cmd.arg("--edition=2024");
     if optimize {
         bin_cmd.arg("-O");
@@ -1682,8 +1744,9 @@ fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
             "false" => Some(Val::Bool(false)),
             _ => None,
         },
+        TypeExpr::Int => raw.parse().ok().map(Val::Z),
         TypeExpr::U256 => KayoU256::from_str_radix(raw, 10).map(Val::U256),
-        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 | TypeExpr::Int => {
+        TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64 => {
             let n = raw.parse::<i128>().ok()?;
             Some(Val::Int(IntWidth::from_type(ty), n))
         }
@@ -1699,6 +1762,7 @@ fn parse_wire_val(raw: &str, ty: &TypeExpr) -> Option<Val> {
 fn format_wire_val(v: &Val) -> String {
     match v {
         Val::Bool(b) => b.to_string(),
+        Val::Z(n) => n.to_string(),
         Val::Int(_, n) => n.to_string(),
         Val::U256(u) => u.to_dec_string(),
         Val::Str(s) => s.clone(),
@@ -1761,8 +1825,8 @@ fn invoke_runtime_val(
             payload.extend_from_slice(&u32::try_from(args.len()).ok()?.to_le_bytes());
             for a in args {
                 match a {
-                    Val::Int(_, n) => {
-                        let d = n.to_string();
+                    Val::Z(_) | Val::Int(_, _) => {
+                        let d = format_wire_val(a);
                         payload.push(1u8);
                         payload.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
                         payload.extend_from_slice(d.as_bytes());
@@ -1868,6 +1932,11 @@ fn build_symbolic_external_hooks(
                             };
                             Val::U256(u)
                         }
+                        (ExternalHookValue::Int(si), TypeExpr::Int) => Val::Z(
+                            si.to_string()
+                                .parse()
+                                .map_err(|()| "invalid integer".to_owned())?,
+                        ),
                         (ExternalHookValue::Int(si), ty) => {
                             let Ok(n) = si.to_string().parse::<i128>() else {
                                 return Err("invalid int argument".to_owned());
@@ -1898,6 +1967,10 @@ fn build_symbolic_external_hooks(
                             .map_err(|e| format!("u256 to SmallInt failed: {e}"))?;
                         ExternalHookValue::Int(si)
                     }
+                    Val::Z(n) => ExternalHookValue::Int(
+                        SmallInt::parse_radix(&n.to_string(), 10)
+                            .map_err(|e| format!("int to SmallInt failed: {e}"))?,
+                    ),
                     Val::Int(_, n) => {
                         let si = SmallInt::parse_radix(&n.to_string(), 10)
                             .map_err(|e| format!("int to SmallInt failed: {e}"))?;

@@ -54,7 +54,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 122, "expected 122 corpus files");
+    assert_eq!(files.len(), 128, "expected 128 corpus files");
 
     // Also verify true metacircular self-parsing: KayoLang parses all of its own spec files!
     let spec_dir = repo_root().join("semantics/kayo-lang/spec");
@@ -320,7 +320,8 @@ fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Pa
     let driver_bin = tmp_dir.join("driver");
     fs::write(&lib_path, lib_rs_contents).expect("write lib.rs");
 
-    let rustc_lib = Command::new("rustc")
+    let rustc_lib = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+        .expect("runtime")
         .args([
             "--edition",
             "2021",
@@ -365,7 +366,8 @@ fn main() {
 }
 "#;
     fs::write(&driver_rs, driver_src).expect("write driver.rs");
-    let rustc_drv = Command::new("rustc")
+    let rustc_drv = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+        .expect("runtime")
         .args(["--edition", "2021", "-O"])
         .arg(&driver_rs)
         .arg("--extern")

@@ -1,0 +1,1 @@
+test refuse_int_bitwise { let x: Int = 3; x & 1 }

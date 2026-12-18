@@ -37,7 +37,7 @@ pub(super) struct LeanEmitCtx<'a> {
 }
 
 fn signed_int(v: &str) -> String {
-    format!("(((Int.ofNat {v}.val + 2^127) % 2^128) - 2^127)")
+    format!("(Int.ofNat {v}.val)")
 }
 
 impl<'a> LeanEmitCtx<'a> {
@@ -98,7 +98,10 @@ impl<'a> LeanEmitCtx<'a> {
     fn emit_typed(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
         match expr {
             Expr::Int(n, _) => format!("(pure {})", lean_int_lit(*n, expected)),
-            Expr::BigInt(u, _) => format!("(pure (({} : KayoU256)))", u.to_dec_string()),
+            Expr::BigInt(u, _) => format!(
+                "(pure (({u} : {})))",
+                lean_type(expected.unwrap_or(&TypeExpr::Int))
+            ),
             Expr::Bool(b, _) => format!("(pure {b})"),
             Expr::Str(s, _) => format!("(pure {})", lean_str_lit(s)),
             Expr::Var(name, _) => format!("(pure {})", lean_ident(name)),
@@ -171,8 +174,7 @@ impl<'a> LeanEmitCtx<'a> {
                 ..
             } => self.emit_ctor_struct(enum_name, variant, fields),
             Expr::QualCall { ns, op, args, .. } => {
-                let promoted = self.types.promoted_map(expr, &self.locals);
-                self.emit_qual_call(ns, op, args.as_deref(), promoted.as_ref().or(expected))
+                self.emit_qual_call(ns, op, args.as_deref(), expected)
             }
             Expr::Call { callee, args, .. } => self.emit_call(callee, args),
             Expr::Forall {
@@ -310,15 +312,6 @@ impl<'a> LeanEmitCtx<'a> {
         rhs: &Expr,
         expected: Option<&TypeExpr>,
     ) -> String {
-        if !self.types.mathematical
-            && matches!(
-                op,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-            )
-            && let Some(term) = self.mixed_int(op, lhs, rhs)
-        {
-            return term;
-        }
         match op {
             BinOp::And | BinOp::Or | BinOp::Implies => self.emit_short_circuit(op, lhs, rhs),
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
@@ -795,7 +788,7 @@ impl<'a> LeanEmitCtx<'a> {
             Pat::Str(s, _) => lean_str_lit(s),
             Pat::Int(n, _) if *n >= 0 => n.to_string(),
             Pat::Int(n, _) => format!("({n})"),
-            Pat::BigInt(n, _) => format!("(KayoU256.mk {})", n.to_dec_string()),
+            Pat::BigInt(n, _) => format!("({n})"),
             Pat::None(_) => "Option.none".to_owned(),
             Pat::Some(p, _) => format!("(Option.some {})", Self::native_pat(types, p, bound)?),
             Pat::Ok(p, _) => format!("(Except.ok {})", Self::native_pat(types, p, bound)?),
@@ -1144,48 +1137,12 @@ impl<'a> LeanEmitCtx<'a> {
         self.emit_expr(arg, expected)
     }
 
-    fn emit_checked_probe(&mut self, op: &str, args: &[Expr], key: &TypeExpr) -> String {
-        let m = self.emit_expr(&args[0], None);
-        let k = self.emit_expr(&args[1], Some(&TypeExpr::Int));
-        let vm = self.fresh("map");
-        let vk = self.fresh("key");
-        let (probe, valid) = if *key == TypeExpr::I64 {
-            (vk.clone(), format!("-(2^63) ≤ {vk} ∧ {vk} < 2^63"))
-        } else {
-            let p = format!("({}.ofNat {vk}.toNat)", lean_type(key));
-            let valid = format!("Int.ofNat {p}.toNat = {vk}");
-            (p, valid)
-        };
-        let action = if op == "get_or" {
-            let ty = self.types.infer_expr(&args[0], &self.locals);
-            let vt = match &ty {
-                Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
-                _ => None,
-            };
-            let d = self.emit_expr(&args[2], vt);
-            format!("let d ← {d}; pure (if {valid} then KayoMap.getOr {vm} {probe} d else d)")
-        } else {
-            let miss = match op {
-                "remove" => &vm,
-                "contains" => "false",
-                _ => "none",
-            };
-            format!("pure (if {valid} then KayoMap.{op} {vm} {probe} else {miss})")
-        };
-        format!("(do let {vm} ← {m}; let {vk} ← {k}; {action})")
-    }
-
     fn emit_map_builtin_qual(
         &mut self,
         op: &str,
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
-        if matches!(op, "get" | "get_or" | "remove" | "contains")
-            && let Some(key) = self.types.checked_map_probe(as_, &self.locals)
-        {
-            return Some(self.emit_checked_probe(op, as_, &key));
-        }
         let out = match op {
             "empty" => match expected {
                 Some(TypeExpr::Map(k, v)) => {
@@ -1206,19 +1163,7 @@ impl<'a> LeanEmitCtx<'a> {
                     _ => (None, None),
                 };
                 let (vm, vk, vv) = (self.fresh("m"), self.fresh("k"), self.fresh("v"));
-                let em = if self.types.widens_keys(&as_[0], mty.as_ref(), &self.locals) {
-                    let raw = self.emit_expr(&as_[0], None);
-                    if matches!(self.types.infer_expr(&as_[0], &self.locals), Some(TypeExpr::Map(k, _)) if *k == TypeExpr::I64)
-                    {
-                        raw
-                    } else {
-                        format!(
-                            "(do let m ← {raw}; pure (KayoMap.mk (m.entries.map fun p => (Int.ofNat (KayoInt.kToNat p.1), p.2))))"
-                        )
-                    }
-                } else {
-                    self.emit_expr(&as_[0], mty.as_ref())
-                };
+                let em = self.emit_expr(&as_[0], mty.as_ref());
                 let (ek, ev) = (
                     self.emit_numeric_arg(&as_[1], kt),
                     self.emit_expr(&as_[2], vt),
@@ -1544,6 +1489,9 @@ impl<'a> LeanEmitCtx<'a> {
                     "(do let {vw} ← {}; pure (KayoBytes.fromU256Be {vw}))",
                     self.emit_expr(&as_[0], Some(&TypeExpr::U256))
                 )
+            }
+            ("Int", "to_u64") if matches!(as_[0], Expr::Int(n, _) if u64::try_from(n).is_ok()) => {
+                self.emit_expr(&as_[0], Some(&TypeExpr::U64))
             }
             ("Int", "to_u64") => {
                 let vi = self.fresh("iv");
@@ -2249,8 +2197,8 @@ impl<'a> LeanEmitCtx<'a> {
                 lean_int_lit(*n, ty)
             ),
             Pat::BigInt(u, _) => format!(
-                "(if {val_var} == ({} : KayoU256) then {ok_k} else {fail_k})",
-                u.to_dec_string()
+                "(if {val_var} == ({u} : {}) then {ok_k} else {fail_k})",
+                lean_type(ty.unwrap_or(&TypeExpr::Int))
             ),
             Pat::Bool(b, _) => format!("(if {val_var} == {b} then {ok_k} else {fail_k})"),
             Pat::Str(s, _) => format!(
@@ -2613,72 +2561,6 @@ impl<'a> LeanEmitCtx<'a> {
             return fs.iter().map(|f| (f.name.clone(), f.ty.clone())).collect();
         }
         Vec::new()
-    }
-
-    fn mixed_int(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<String> {
-        let (width, int) = match (
-            self.types.infer_expr(lhs, &self.locals)?,
-            self.types.infer_expr(rhs, &self.locals)?,
-        ) {
-            (TypeExpr::Int, t) => (t, lhs),
-            (t, TypeExpr::Int) => (t, rhs),
-            _ => return None,
-        };
-        let max = match width {
-            TypeExpr::U8 => u64::from(u8::MAX),
-            TypeExpr::U16 => u64::from(u16::MAX),
-            TypeExpr::U32 => u64::from(u32::MAX),
-            TypeExpr::U64 => u64::MAX,
-            TypeExpr::I64 => i64::MAX.cast_unsigned(),
-            _ => return None,
-        };
-        if let Expr::Int(n, _) = int
-            && (0..=i128::from(max)).contains(n)
-        {
-            return None;
-        }
-        self.needs_res = true;
-        let left = self.fresh("left");
-        let right = self.fresh("right");
-        let checked = self.fresh("checked");
-        let left_expr = self.emit_expr(lhs, Some(&TypeExpr::Int));
-        let right_expr = self.emit_expr(rhs, Some(&TypeExpr::Int));
-        let val = match op {
-            BinOp::Add => format!("{left} + {right}"),
-            BinOp::Sub => format!("{left} - {right}"),
-            BinOp::Mul => format!("{left} * {right}"),
-            BinOp::Div => format!("({left} / {right})"),
-            BinOp::Rem => format!("({left} % {right})"),
-            _ => return None,
-        };
-        let div_guard = matches!(op, BinOp::Div | BinOp::Rem);
-        // Int and I64 share Lean's Int representation. Narrow only the result:
-        // coercing a nested Int operand to I64 early can reverse a refusal.
-        if width == TypeExpr::I64 {
-            let body = if div_guard {
-                format!(
-                    "if {right} == 0 then KayoLift.kRefuse \"div-by-zero\" else KayoLift.kLift (kayoCheckI64 ({val}))"
-                )
-            } else {
-                format!("KayoLift.kLift (kayoCheckI64 ({val}))")
-            };
-            return Some(format!(
-                "(do let {left} ← {left_expr}; let {right} ← {right_expr}; {body})"
-            ));
-        }
-        let ty = lean_type(&width);
-        let body = if div_guard {
-            format!(
-                "if {right} == 0 then KayoLift.kRefuse \"div-by-zero\" else (do let {checked} ← KayoLift.kLift (kayoCheckUnsigned ({val}) {max}); pure ({ty}.ofNat {checked}.toNat))"
-            )
-        } else {
-            format!(
-                "let {checked} ← KayoLift.kLift (kayoCheckUnsigned ({val}) {max}); pure ({ty}.ofNat {checked}.toNat)"
-            )
-        };
-        Some(format!(
-            "(do let {left} ← {left_expr}; let {right} ← {right_expr}; {body})"
-        ))
     }
 
     fn pick_arith_type(

@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct TypeCtx {
     verified: std::sync::Arc<crate::lang::typed_ir::CodegenTypes>,
     /// Constant types.
+    pub(super) lazy: std::collections::BTreeSet<String>,
+    /// Types of declared constants.
     pub consts: BTreeMap<String, TypeExpr>,
     /// Struct field maps: `struct_name -> field_name -> TypeExpr`.
     pub structs: BTreeMap<String, BTreeMap<String, TypeExpr>>,
@@ -45,6 +47,12 @@ impl TypeCtx {
     pub fn from_core(core: &CoreProgram) -> Self {
         let mut ctx = Self {
             verified: core.types.clone(),
+            lazy: core
+                .consts
+                .iter()
+                .filter(|c| c.ty == TypeExpr::Int && !matches!(c.value, Expr::Int(..)))
+                .map(|c| c.name.clone())
+                .collect(),
             consts: BTreeMap::new(),
             structs: BTreeMap::new(),
             enum_tuples: BTreeMap::new(),
@@ -187,64 +195,6 @@ impl TypeCtx {
         false
     }
 
-    // A wider probe cannot alias a key modulo the map's storage width.
-    pub(crate) fn checked_map_probe(
-        &self,
-        args: &[Expr],
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<TypeExpr> {
-        let TypeExpr::Map(k, _) = self.infer_expr(args.first()?, locals)? else {
-            return None;
-        };
-        if !matches!(
-            *k,
-            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
-        ) {
-            return None;
-        }
-        let key = args.get(1)?;
-        if let Expr::Int(n, _) = key {
-            let width = crate::lang::core_ir::IntWidth::from_type(&k);
-            if crate::lang::core_eval::mask_width(width, *n) == *n {
-                return None;
-            }
-        }
-        (self.infer_expr(key, locals)? == TypeExpr::Int).then_some(*k)
-    }
-
-    pub(crate) fn promoted_map(
-        &self,
-        expr: &Expr,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> Option<TypeExpr> {
-        let Expr::QualCall {
-            ns,
-            op,
-            args: Some(args),
-            ..
-        } = expr
-        else {
-            return None;
-        };
-        if ns != "Map" || op != "insert" {
-            return None;
-        }
-        let result = self.infer_expr(expr, locals)?;
-        self.widens_keys(args.first()?, Some(&result), locals)
-            .then_some(result)
-    }
-
-    pub(crate) fn widens_keys(
-        &self,
-        map: &Expr,
-        result: Option<&TypeExpr>,
-        locals: &BTreeMap<String, TypeExpr>,
-    ) -> bool {
-        matches!(result, Some(TypeExpr::Map(k, _)) if **k == TypeExpr::Int)
-            && matches!(self.infer_expr(map, locals), Some(TypeExpr::Map(k, _))
-                if matches!(*k, TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64))
-    }
-
     pub(crate) fn comparison_types(
         &self,
         lhs: &Expr,
@@ -291,8 +241,7 @@ impl TypeCtx {
     fn lowered_type(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
         match expr {
             Expr::Unit(_) => Some(TypeExpr::Unit),
-            Expr::Int(_, _) => Some(TypeExpr::Int),
-            Expr::BigInt(_, _) => Some(TypeExpr::U256),
+            Expr::Int(_, _) | Expr::BigInt(_, _) => Some(TypeExpr::Int),
             Expr::Bool(_, _) | Expr::Forall { .. } | Expr::Exists { .. } | Expr::IsPat { .. } => {
                 Some(TypeExpr::Bool)
             }
@@ -866,7 +815,7 @@ pub fn rust_type(ty: &TypeExpr) -> String {
         TypeExpr::U64 => "u64".to_owned(),
         TypeExpr::I64 => "i64".to_owned(),
         TypeExpr::U256 => "KayoU256".to_owned(),
-        TypeExpr::Int => "i128".to_owned(),
+        TypeExpr::Int => "KayoInt".to_owned(),
         TypeExpr::Str => "String".to_owned(),
         TypeExpr::Bytes => "KayoBytes".to_owned(),
         TypeExpr::Option(t) => format!("Option<{}>", rust_type(t)),
@@ -957,7 +906,7 @@ pub fn rust_int_lit(n: i128, ty: Option<&TypeExpr>) -> String {
             let u = crate::lang::u256::KayoU256::from_i128_mod(n);
             format!("KayoU256([{}u64, {}u64, {}u64, {}u64])", u.0[0], u.0[1], u.0[2], u.0[3])
         }
-        _ => n.to_string(),
+        _ => format!("KayoInt::from_i128({n})"),
     }
 }
 

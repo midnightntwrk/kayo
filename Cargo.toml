@@ -18,6 +18,7 @@ kayo-k-prelude = { path = "crates/kayo-k-prelude" }
 kayo-frontend = { path = "crates/kayo-frontend" }
 kayo-symbolic = { path = "crates/kayo-symbolic" }
 kayo-dsl = { path = "crates/kayo-dsl" }
+kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }
 kayo-kore-corpus = { path = "crates/kayo-kore-corpus" }
 

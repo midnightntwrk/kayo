@@ -20,7 +20,7 @@ use kayo_dsl::lang::backend::Backend as _;
 use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
 use kayo_dsl::lang::compile_spec;
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
-use kayo_dsl::lang::core_ir::IntWidth;
+
 use kayo_dsl::lang::hillclimb::generate_core_mutants;
 use kayo_frontend::{
     CompileOptions, CompiledWorkspace, Grammar, Lexer, OuterSentence, PatchOutcome, RulePatch,
@@ -496,7 +496,7 @@ fn generic_multi_sort_stateful_semantics_lowers_checks_and_mutates() {
     );
     assert_eq!(
         eval_program(&compiled.core),
-        EvalOutcome::Finished(Val::Int(IntWidth::Int, 22))
+        EvalOutcome::Finished(Val::Z(22.into()))
     );
 
     let kore_file = compiled
@@ -560,7 +560,7 @@ fn generic_multi_sort_stateful_semantics_lowers_checks_and_mutates() {
             .expect("mutant definition.kore");
         let mutated_def = parse_definition(&mutated_kore.contents).expect("parse mutant KORE");
         validate_definition(&mutated_def).expect("validate mutant KORE");
-        if eval_program(mutated) != EvalOutcome::Finished(Val::Int(IntWidth::Int, 22)) {
+        if eval_program(mutated) != EvalOutcome::Finished(Val::Z(22.into())) {
             killed += 1;
         }
     }

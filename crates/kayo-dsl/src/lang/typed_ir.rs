@@ -167,12 +167,7 @@ impl CodegenTypes {
     fn key(e: &Expr) -> Option<[u8; 32]> {
         if matches!(
             e,
-            Expr::Int(..)
-                | Expr::BigInt(..)
-                | Expr::Str(..)
-                | Expr::Bool(..)
-                | Expr::Unit(..)
-                | Expr::Var(..)
+            Expr::Str(..) | Expr::Bool(..) | Expr::Unit(..) | Expr::Var(..)
         ) {
             return None;
         }

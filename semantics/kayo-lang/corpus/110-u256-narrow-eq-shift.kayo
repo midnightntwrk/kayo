@@ -1,6 +1,5 @@
 // 110: `U256` narrowing to `U8`, equality with a negative `Int`, and over-wide shifts.
 const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-fn take_u8(x: U8) -> U8 { x }
 test u256_narrow_eq_shift {
-    (take_u8(U256::from_u64(300)), (U256_MAX == (0 - 1), U256::from_u64(1) << 18446744073709551616))
+    (U256::to_u8(U256::from_u64(300)), (U256::to_int(U256_MAX) == (0 - 1), U256::from_u64(1) << U256::from_int(18446744073709551616)))
 }

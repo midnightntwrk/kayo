@@ -15,7 +15,7 @@ use super::{
 use crate::lang::ast::{
     BinOp, Expr, FnDecl, HandleArm, LawBody, LawDecl, Pat, QueryClause, TypeExpr, UnOp,
 };
-use crate::lang::core_ir::IntWidth;
+
 use crate::lang::grammar_lr::lex_grammar_source;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -23,8 +23,14 @@ use std::rc::Rc;
 pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
     match expr {
         Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
-        Expr::Int(n, _) => EvalFlow::Ok(Val::Int(IntWidth::Int, *n)),
-        Expr::BigInt(n, _) => EvalFlow::Ok(Val::U256(*n)),
+        Expr::Int(n, _) => EvalFlow::Ok(coerce_type(
+            w.program.types.get(expr).unwrap_or(&TypeExpr::Int),
+            Val::Z((*n).into()),
+        )),
+        Expr::BigInt(n, _) => EvalFlow::Ok(coerce_type(
+            w.program.types.get(expr).unwrap_or(&TypeExpr::Int),
+            Val::Z(n.parse().expect("validated numeral")),
+        )),
         Expr::Bool(b, _) => EvalFlow::Ok(Val::Bool(*b)),
         Expr::Str(s, _) => EvalFlow::Ok(Val::Str(s.clone())),
         Expr::Var(x, _) => env
@@ -83,6 +89,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
+            (UnOp::Neg, EvalFlow::Ok(Val::Z(n))) => EvalFlow::Ok(Val::Z(-n)),
             (UnOp::Neg, EvalFlow::Ok(Val::Int(width, n))) => n.checked_neg().map_or_else(
                 || EvalFlow::Refused("int-overflow".to_owned()),
                 |v| checked_int(width, v),
@@ -886,21 +893,23 @@ pub(super) fn eval_call_fn(f: &FnDecl, args: Vec<Val>, caller_env: &Env, w: &Wor
             EvalFlow::Ok(v) => v,
             other => return other,
         };
-        let m: i128 = match mval {
-            Val::Int(_, n) => n,
-            Val::List(vs) => vs.len() as i128,
-            _ => -1,
+        let m = match mval {
+            Val::Z(n) => n,
+            Val::Int(_, n) => n.into(),
+            Val::U256(n) => kayo_native_rt::KayoInt::from_words(n.0),
+            Val::List(vs) => (vs.len() as i128).into(),
+            _ => (-1).into(),
         };
-        if m < 0 {
+        if m.negative() {
             return EvalFlow::Refused("decreases-negative".to_owned());
         }
         let mkey = format!("__measure_{}", f.name);
-        if let Some(Val::Int(_, prev_m)) = caller_env.get(&mkey)
+        if let Some(Val::Z(prev_m)) = caller_env.get(&mkey)
             && m >= *prev_m
         {
             return EvalFlow::Refused("decreases-not-decreasing".to_owned());
         }
-        fenv.insert(mkey, Val::Int(IntWidth::Int, m));
+        fenv.insert(mkey, Val::Z(m));
     }
     finish_fn_call(&f.ret_ty, eval_expr(&f.body, fn_world, &fenv))
 }

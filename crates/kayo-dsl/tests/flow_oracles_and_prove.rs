@@ -138,11 +138,12 @@ law false_claim: forall x: Int. x + 1 == x + 2;
     let report = prove_core_laws_with_z3(&core).expect("prove with z3");
 
     assert_eq!(report.total, 5, "{}", report.render_text());
-    assert_eq!(report.proved, 3, "{}", report.render_text());
-    assert_eq!(report.refuted, 2, "{}", report.render_text());
+    assert_eq!(report.proved, 4, "{}", report.render_text());
+    assert_eq!(report.refuted, 1, "{}", report.render_text());
     assert_eq!(report.unknown, 0, "{}", report.render_text());
 
-    for name in ["abs_nonneg", "false_claim"] {
+    {
+        let name = "false_claim";
         let law = report.laws.iter().find(|l| l.name == name).expect(name);
         assert_eq!(law.status, LawProofStatus::Refuted);
         assert!(law.detail.is_some());
@@ -165,7 +166,7 @@ fn z3_prove_machine_steps_inductive_laws_overlaps_and_bounds() {
 fn total(a: Int, b: Int) -> Int { a + b }
 law wide_conservation_and_progress:
     forall [s1, s2] in TokenBank::steps.
-        total(s1.tapes.alice, s1.tapes.bob) == total(s2.tapes.alice, s2.tapes.bob)
+        total(U64::to_int(s1.tapes.alice), U64::to_int(s1.tapes.bob)) == total(U64::to_int(s2.tapes.alice), U64::to_int(s2.tapes.bob))
         && s2.tapes.gas < s1.tapes.gas;
 ";
     let valid_core = elaborate_spec(&valid_src).expect("elaborate corpus 17");
@@ -339,7 +340,7 @@ fn z3_distinguishes_corpus_47_disjoint_guards_from_sum_overflow() {
 fn total(x: Int, y: Int) -> Int { x + y }
 law wide_sum_conserved:
     forall [s1, s2] in DisjointStepper::steps.
-        total(s1.tapes.x, s1.tapes.y) == total(s2.tapes.x, s2.tapes.y)
+        total(U64::to_int(s1.tapes.x), U64::to_int(s1.tapes.y)) == total(U64::to_int(s2.tapes.x), U64::to_int(s2.tapes.y))
         && s2.tapes.fuel < s1.tapes.fuel;
 ";
     let core = elaborate_spec(&src).expect("elaborate corpus 47");
@@ -410,7 +411,7 @@ fn z3_pure_function_uf_soundness_truth_table() {
         return;
     }
     let src = r"
-fn byte_or(s: Str, i: Int) -> Int {
+fn byte_or(s: Str, i: U64) -> Int {
     match Str::byte_at(s, i) {
         Option::Some(b) => U8::to_int(b),
         Option::None => 0,
@@ -421,7 +422,7 @@ fn is_ident_start(b: Int) -> Bool {
     (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
 }
 
-fn count_spaces(s: Str, i: Int) -> Int {
+fn count_spaces(s: Str, i: U64) -> U64 {
     if i < Str::len(s) && byte_or(s, i) == 32 {
         count_spaces(s, i + 1)
     } else {
@@ -429,13 +430,13 @@ fn count_spaces(s: Str, i: Int) -> Int {
     }
 }
 
-fn peek_top(xs: List<Int>) -> Int {
-    let n = U64::to_int(List::len(xs));
+fn peek_top(xs: List<U64>) -> U64 {
+    let n = List::len(xs);
     if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
 }
 
 machine UfDisjointScanner {
-    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool }
+    tapes { src: Str, pos: U64, indents: List<U64>, at_bol: Bool }
     states { Scanning, terminal Eof }
 
     rule bol_indent: Scanning -> Scanning { src: s, pos: p => next_i, indents: st, at_bol: true => false } where {
@@ -466,7 +467,7 @@ machine UfDisjointScanner {
 
 // Actually overlapping UF pair -> MUST return Unknown (NEVER Disjoint, NEVER spurious Overlapping!)
 machine UfNonDisjoint {
-    tapes { src: Str, pos: Int }
+    tapes { src: Str, pos: U64 }
     rule r1 { src: s, pos: p => p + 1 } where { requires byte_or(s, p) >= 50; }
     rule r2 { src: s, pos: p => p + 2 } where { requires byte_or(s, p) <= 60; }
 }

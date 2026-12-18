@@ -2,7 +2,7 @@
 //! Surface AST matching finalized `kayo-lang` (`docs/dsl-design.md` & `semantics/kayo-lang/spec/`).
 
 use crate::lang::span::Span;
-use crate::lang::u256::KayoU256;
+
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -897,8 +897,8 @@ pub enum Pat {
     Wild(Span),
     /// Integer literal (possibly negated).
     Int(i128, Span),
-    /// Large unsigned 256-bit integer literal (> `i128::MAX`).
-    BigInt(KayoU256, Span),
+    /// Canonical decimal integer outside the inline `i128` range.
+    BigInt(String, Span),
     /// Boolean literal.
     Bool(bool, Span),
     /// String literal.
@@ -1061,8 +1061,8 @@ pub enum Expr {
     Unit(Span),
     /// Integer literal.
     Int(i128, Span),
-    /// Large unsigned 256-bit integer literal (> `i128::MAX`).
-    BigInt(KayoU256, Span),
+    /// Canonical decimal integer outside the inline `i128` range.
+    BigInt(String, Span),
     /// Boolean literal.
     Bool(bool, Span),
     /// String literal.

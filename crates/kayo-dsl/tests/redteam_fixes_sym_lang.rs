@@ -150,7 +150,7 @@ fn bounded_and_widened_arithmetic_is_provable() {
     let src = "
         fn sum_int(a: Int, b: Int) -> Int { a + b }
         fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { n % m } }
-        law wide_sum: forall a: U64, b: U64. euclid_mod(sum_int(a, b), 18446744073709551616) == U64::wrapping_add(a, b);
+        law wide_sum: forall a: U64, b: U64. euclid_mod(sum_int(U64::to_int(a), U64::to_int(b)), 18446744073709551616) == U64::to_int(U64::wrapping_add(a, b));
         law safe_inc: forall x: U8. x < 255 ==> x + 1 > x;
         law rem_bound: forall a: U8, b: U8. b > 0 ==> (a % b < b);
         law safe_div: forall n: I64. n >= 0 ==> (n / -1 <= 0);
@@ -165,16 +165,23 @@ fn bounded_and_widened_arithmetic_is_provable() {
 }
 
 #[test]
-fn host_overflow_refutes_totality() {
+fn addition_is_total_beyond_host_range() {
     let src = format!(
         "law comm: forall x: Int, y: Int. x + y == y + x; test t {{ comm({},1) }}",
         i128::MAX
     );
     assert_eq!(
         eval_spec(&src).expect("evaluate addition"),
-        EvalOutcome::Refused("int-overflow".into())
+        EvalOutcome::Finished(Val::Bool(true))
     );
-    refuted(&src);
+    if z3_available() {
+        assert_eq!(
+            prove_core_laws_with_z3(&elaborate_spec(&src).expect("addition"))
+                .expect("Z3")
+                .proved,
+            1
+        );
+    }
 }
 
 fn wide_call(kind: &str) {
@@ -183,7 +190,7 @@ fn wide_call(kind: &str) {
         .collect::<Vec<_>>()
         .join(", ");
     let src = format!(
-        "fn inc(x: U8) -> U8 {{ x + 1 }} {kind} wide({params}) -> Int {{ 42 }} test t {{ wide(1,2,3,4,5,6,7,8,9,10,11,inc(255)) }}"
+        "fn inc(x: U8) -> U8 {{ x + 1 }} {kind} wide({params}) -> Int {{ 42 }} test t {{ wide(1,2,3,4,5,6,7,8,9,10,11,U8::to_int(inc(255))) }}"
     );
     both_run(
         &src,
@@ -210,7 +217,7 @@ fn wide_machine_call() {
         .collect::<Vec<_>>()
         .join(", ");
     let src = format!(
-        "fn inc(x: U8) -> U8 {{ x + 1 }} machine M {{ tapes {{ x: U8 }} rule wide({params}) {{ x: _ => 42, }} }} test t {{ M::init({{ x: 1 }}).wide(1,2,3,4,5,6,7,8,9,10,11,inc(255)).last.tapes.x }}"
+        "fn inc(x: U8) -> U8 {{ x + 1 }} machine M {{ tapes {{ x: U8 }} rule wide({params}) {{ x: _ => 42, }} }} test t {{ M::init({{ x: 1 }}).wide(1,2,3,4,5,6,7,8,9,10,11,U8::to_int(inc(255))).last.tapes.x }}"
     );
     both_run(
         &src,
@@ -294,10 +301,7 @@ fn private_references() {
 #[test]
 fn neg_min() {
     let src = format!("test t {{ -(0 - {} - 1) }}", i128::MAX);
-    assert_eq!(
-        eval_spec(&src).expect("evaluate negation"),
-        EvalOutcome::Refused("int-overflow".into())
-    );
+    all_evaluators(&src, Ok("int(170141183460469231731687303715884105728)"));
 }
 
 #[test]
@@ -343,7 +347,7 @@ fn invalid_ranges() {
 #[test]
 fn spec_wrapping_witness() {
     let src = "fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { ((n % m) + m) % m } }
-    law kayo_mask_matches_wrapping_u64: forall a: U64, b: U64 . euclid_mod(a + b, 18446744073709551616) == U64::wrapping_add(a, b);
+    law kayo_mask_matches_wrapping_u64: forall a: U64, b: U64 . euclid_mod(U64::to_int(a + b), 18446744073709551616) == U64::to_int(U64::wrapping_add(a, b));
     test witness { kayo_mask_matches_wrapping_u64(18446744073709551615,1) }";
     assert_eq!(
         eval_spec(src).expect("evaluate law"),
@@ -358,7 +362,10 @@ fn round2_step_law_scopes() {
         return;
     }
     for (binding, predicate) in [
-        ("let v = { let y: U8 = 256; y };", "t.tapes.x == 256"),
+        (
+            "let v = { let y: U8 = U64::to_u8(256); U8::to_int(y) };",
+            "t.tapes.x == 256",
+        ),
         ("let v = 2;", "t.tapes.x == v"),
         ("let v = old;", "t.tapes.x == old"),
     ] {
@@ -576,11 +583,17 @@ fn round4_smt_rebinding() {
         return;
     }
     for (rhs, clause) in [
-        ("{ let x: U8 = x; x + 1 }", ""),
-        ("x + 1", "where { let x = U8::wrapping_add(x, 0); }"),
         (
-            "x + 1",
-            "where { let (x, y) = (U8::wrapping_add(x, 0), 1); }",
+            "{ let x: U8 = U64::to_u8(Int::to_u64(x)); U8::to_int(x + 1) }",
+            "",
+        ),
+        (
+            "U8::to_int(x + 1)",
+            "where { let x = U8::wrapping_add(U64::to_u8(Int::to_u64(x)), 0); }",
+        ),
+        (
+            "U8::to_int(x + 1)",
+            "where { let (x, y) = (U8::wrapping_add(U64::to_u8(Int::to_u64(x)), 0), 1); }",
         ),
     ] {
         let src = format!(
@@ -778,46 +791,64 @@ fn round4_private_namespaces() {
 fn round4_signed_products() {
     let min = format!("(0 - {} - 1)", i128::MAX);
     for (a, b, width, result) in [
-        (i128::MAX.to_string(), -2, "Int", Err("int-underflow")),
-        (i128::MAX.to_string(), -2, "I64", Err("int-underflow")),
-        ((1_i128 << 126).to_string(), -2, "Int", Ok(i128::MIN)),
-        (min.clone(), 1, "Int", Ok(i128::MIN)),
-        (min.clone(), -1, "Int", Err("int-overflow")),
-        (min.clone(), 2, "Int", Err("int-underflow")),
-        (min, 0, "Int", Ok(0)),
-        (i128::MAX.to_string(), 2, "Int", Err("int-overflow")),
-        ((-(1_i128 << 126)).to_string(), 2, "Int", Ok(i128::MIN)),
+        (
+            i128::MAX.to_string(),
+            -2,
+            "Int",
+            "-340282366920938463463374607431768211454",
+        ),
+        (
+            i128::MAX.to_string(),
+            -2,
+            "I64",
+            "-340282366920938463463374607431768211454",
+        ),
+        (
+            (1_i128 << 126).to_string(),
+            -2,
+            "Int",
+            "-170141183460469231731687303715884105728",
+        ),
+        (
+            min.clone(),
+            1,
+            "Int",
+            "-170141183460469231731687303715884105728",
+        ),
+        (
+            min.clone(),
+            -1,
+            "Int",
+            "170141183460469231731687303715884105728",
+        ),
+        (
+            min.clone(),
+            2,
+            "Int",
+            "-340282366920938463463374607431768211456",
+        ),
+        (min, 0, "Int", "0"),
+        (
+            i128::MAX.to_string(),
+            2,
+            "Int",
+            "340282366920938463463374607431768211454",
+        ),
+        (
+            (-(1_i128 << 126)).to_string(),
+            2,
+            "Int",
+            "-170141183460469231731687303715884105728",
+        ),
     ] {
-        let src = format!("fn f(x: Int, y: {width}) -> Int {{ x * y }} test t {{ f({a}, {b}) }}");
-        let (expected, hosted) = match result {
-            Ok(v) => {
-                let value = format!("int({v})");
-                (
-                    CanonicalOutcome::Finished {
-                        value: value.clone(),
-                    },
-                    Val::Ok(Box::new(Val::Str(value))),
-                )
-            }
-            Err(code) => (
-                CanonicalOutcome::Refused {
-                    phase: RefusalPhase::Runtime,
-                    code: code.into(),
-                },
-                Val::Err(Box::new(Val::Str(code.into()))),
-            ),
+        let operand = if width == "Int" {
+            "y"
+        } else {
+            "I64::to_int(y)"
         };
-        let got = eval_fn_with_coverage(
-            spec(),
-            "eval_kayo_source",
-            vec![Val::Str(src.clone())],
-            &BTreeMap::new(),
-        )
-        .0;
-        assert_eq!(got, EvalOutcome::Finished(hosted), "{src}");
-        for leg in [CompareLeg::CoreEval, CompareLeg::Symbolic, CompareLeg::Lean] {
-            assert_eq!(evaluate_leg(leg, &src), expected, "{leg:?}: {src}");
-        }
+        let src =
+            format!("fn f(x: Int, y: {width}) -> Int {{ x * {operand} }} test t {{ f({a}, {b}) }}");
+        all_evaluators(&src, Ok(&format!("int({result})")));
     }
 }
 
@@ -849,10 +880,10 @@ fn round5_state_binders() {
         return;
     }
     for (prefix, rhs, clause, relation) in [
-        ("", "{ let v: U8 = 255; v + 1 }", "", "<= 255"),
+        ("", "{ let v: U8 = 255; U8::to_int(v + 1) }", "", "<= 255"),
         (
             "",
-            "v + 1",
+            "U8::to_int(v + 1)",
             "where { let v = U8::wrapping_add(255, 0); }",
             "<= 255",
         ),
@@ -902,7 +933,7 @@ fn round6_state_payload_width() {
         tapes { x: Int }
         states { Start, Ready { v: U8 }, terminal Done }
         rule begin() : Start -> Ready { v: 255 } { x: _ => 0 }
-        rule set() : Ready { v } -> Done { x: _ => v + 1 }
+        rule set() : Ready { v } -> Done { x: _ => U8::to_int(v + 1) }
     }
     law bad: forall [s,t] in M::steps. t.tapes.x <= 255;
     test w {
@@ -920,7 +951,8 @@ fn round6_state_payload_width() {
         ("U8", LawProofStatus::Unknown),
         ("Int", LawProofStatus::Refuted),
     ] {
-        let core = elaborate_spec(&src.replace("U8", ty)).expect("state payload");
+        let core = elaborate_spec(&src.replace("U8", ty).replace("Int::to_int(v + 1)", "v + 1"))
+            .expect("state payload");
         let report = prove_core_laws_with_z3(&core).expect("prove");
         assert_eq!(report.laws[0].status, expected, "{ty}");
     }
@@ -1245,7 +1277,7 @@ fn payload_width_all_evaluators() {
         tapes { x: Int }
         states { Start, Ready { v: U8 }, terminal Done }
         rule begin() : Start -> Ready { v: 255 } { x: _ => 0 }
-        rule set() : Ready { v } -> Done { x: _ => v + 1 }
+        rule set() : Ready { v } -> Done { x: _ => U8::to_int(v + 1) }
     }";
     let src = format!("{machine} test t {{ M::init({{x: 0}}).begin() }}");
     let EvalOutcome::Finished(Val::List(trace)) = eval_spec(&src).expect("trace") else {
@@ -1264,7 +1296,7 @@ fn payload_width_all_evaluators() {
     );
     let src = format!("{machine} test t {{ M::init({{x: 0}}).begin().set().last.tapes.x }}");
     all_evaluators(&src, Err("int-overflow"));
-    all_evaluators(&src.replace("v + 1", "U8::to_int(v)"), Ok("int(255)"));
+    all_evaluators(&src.replace("v + 1", "v"), Ok("int(255)"));
 }
 
 #[test]
@@ -1385,18 +1417,18 @@ fn reject_unknown_expression_names() {
 }
 
 #[test]
-fn host_int_narrowing_across_evaluators() {
+fn exact_int_across_evaluators() {
     for source in [
         "law bad: forall x: Int. x <= 170141183460469231731687303715884105727;
          test t { bad(170141183460469231731687303715884105728) }",
         "machine M { tapes { x: Int } rule put(n: Int) { x: _ => n } }
          test t { M::init({x: 0}).put(170141183460469231731687303715884105728).last.tapes.x <= 170141183460469231731687303715884105727 }",
     ] {
-        all_evaluators(source, Ok("bool(true)"));
+        all_evaluators(source, Ok("bool(false)"));
     }
     all_evaluators(
         "test t { U256::to_int(U256::from_int(0 - 1)) }",
-        Ok("int(-1)"),
+        Ok("int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"),
     );
 }
 
@@ -1451,25 +1483,25 @@ fn audit_r2_wide_positive() {
 fn audit_r2_wide_negative() {
     all_evaluators(
         "test t { let x: Int = -170141183460469231731687303715884105729; x }",
-        Err("neg-non-int"),
+        Ok("int(-170141183460469231731687303715884105729)"),
     );
 }
 
 #[test]
 fn audit_r2_numeric_keys() {
-    all_evaluators(
+    both_check(
         "test t { let ten: U8 = 10; let big: Int = 266;
          let m = Map::insert(Map::empty(), ten, 1);
          (Map::contains(m, big), Map::get_or(Map::remove(m, big), ten, 0)) }",
-        Ok("tuple(bool(false), int(1))"),
+        Some("type-mismatch"),
     );
-    all_evaluators(
+    both_check(
         "test t { let ten: U8 = 10; let big: Int = 266;
          let m = Map::insert(Map::empty(), ten, 1);
          Map::entries(Map::insert(m, big, 2)) }",
-        Ok("list([tuple(int(10), int(1)), tuple(int(266), int(2))])"),
+        Some("type-mismatch"),
     );
-    all_evaluators(
+    both_check(
         "test t {
         let ten: U8 = 10; let two: Int = 2; let wide: U256 = 2;
         let m = Map::insert(Map::empty(), ten, 1);
@@ -1478,17 +1510,15 @@ fn audit_r2_numeric_keys() {
         let b = Map::insert(a, two, 4);
         (Map::entries(n), Map::entries(b))
     }",
-        Ok(
-            "tuple(list([tuple(int(2), int(2)), tuple(int(10), int(1))]), list([tuple(int(2), int(4))]))",
-        ),
+        Some("type-mismatch"),
     );
 }
 
 #[test]
 fn audit_r2_source_width() {
-    all_evaluators(
+    both_check(
         "test t { (U8::to_int(258), I64::to_int(18446744073709551615)) }",
-        Ok("tuple(int(2), int(-1))"),
+        Some("type-mismatch"),
     );
 }
 
@@ -1496,7 +1526,7 @@ const GENERIC_U8: &str = "
     fn ident<T>(v: T) -> T { v }
     machine M {
         tapes { x: U8 }
-        rule a { x: _ => 2 } where { requires 256 % ident(x) == 256; }
+        rule a { x: _ => 2 } where { requires 256 % U8::to_int(ident(x)) == 256; }
         rule b { x: _ => 1 } where { requires x == 0; }
     }
     test t { M::run({x: 0}).last.tapes.x }";
@@ -1538,6 +1568,8 @@ fn audit_r3_generic_u8() {
 fn audit_r3_comparison_bounds() {
     for (ty, bound) in [("U8", "256"), ("I64", "9223372036854775808")] {
         let src = format!("law bound: forall x: {ty}. x < {bound}; test t {{ bound(0) }}");
+        both_check(&src, Some("type-mismatch"));
+        let src = src.replace("x <", &format!("{ty}::to_int(x) <"));
         if z3_available() {
             let core = elaborate_spec(&src).expect("bound");
             assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 1);
@@ -1583,6 +1615,8 @@ fn audit_r3_mixed_comparison_operators() {
     all_evaluators(
         "test t {
             let b: U8 = 0; let h: U16 = 0; let w: U32 = 0; let d: U64 = 0; let i: I64 = 0;
+            let b = U8::to_int(b); let h = U16::to_int(h); let w = U32::to_int(w);
+            let d = U64::to_int(d); let i = I64::to_int(i);
             b != 256 && !(256 == b) && h < 65536 && !(65536 <= h) &&
             4294967296 > w && !(w >= 4294967296) && d < 18446744073709551616 &&
             b > -1 && i > -9223372036854775809
@@ -1628,5 +1662,86 @@ fn audit_r3_conversion_sources() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn strict_numbers_and_homogeneous_collections() {
+    for op in ["&", "|", "^", "<<", ">>"] {
+        both_check(
+            &format!("fn f(n: Int) -> Int {{ n {op} 1 }}"),
+            Some("type-mismatch"),
+        );
+    }
+    for source in [
+        "fn g(m: Map<U64, Bool>) -> Bool { true } fn f(m: Map<U8, Bool>) -> Bool { g(m) }",
+        "fn f() -> Set<U8> { Set::insert(Set::empty(), 256) }",
+        "fn f() -> List<U8> { [256] }",
+        "fn f() -> U8 { if true { 256 } else { 0 } }",
+        "fn f() -> U8 { let x = 256; x }",
+        "fn f(x: U64, y: I64) -> Bool { x == y }",
+        "fn g(x: Int) -> Int { x } fn f(x: U8) -> Int { g(x) }",
+        "fn f(x: U8) -> U8 { x + (256 + 1) }",
+        "fn f(x: U8) -> Bool { match x { 256 => true, _ => false } }",
+        "fn f() -> U8 { 256 }",
+        "fn f(i: Int) -> U8 { List::get_or([1], i, 0) }",
+        "fn f(i: U64) -> Bytes { Bytes::from_u8(i) }",
+        "fn f(i: Int) -> Bool { let s: Set<U8> = Set::empty(); Set::contains(s, i) }",
+        "fn f(i: U64) -> Bool { let m: Map<U8, Bool> = Map::empty(); Map::contains(m, i) }",
+    ] {
+        both_check(source, Some("type-mismatch"));
+    }
+    both_check("fn f(x: U8) -> U8 { x + 1 }", None);
+    all_evaluators(
+        "test t { let n: U64 = 1; let i: I64 = -8; (n << 128, (n << 64, i >> 2)) }",
+        Ok("tuple(int(0), tuple(int(0), int(-2)))"),
+    );
+}
+
+#[test]
+fn exact_division_and_constants_beyond_u256() {
+    let spec = "const huge: Int = 115792089237316195423570985008687907853269984665640564039457584007913129639936;
+      test t { let n = 0 - huge - 1; (n % huge, (n / huge, (Int::trunc_rem(n, huge), Int::trunc_div(n, huge)))) }";
+    all_evaluators(
+        spec,
+        Ok(
+            "tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))",
+        ),
+    );
+}
+
+#[test]
+fn contextual_literal_arithmetic_uses_the_declared_width() {
+    let body = "test t { let x: U8 = 1 << 8; x }";
+    both_check(body, None);
+    all_evaluators(body, Ok("int(0)"));
+    all_evaluators(
+        "fn f() -> U8 { 255 + 1 } test t { f() }",
+        Err("int-overflow"),
+    );
+}
+
+#[test]
+fn smt_accepts_integers_above_u256() {
+    if !z3_available() {
+        return;
+    }
+    let source = "
+        law large: forall x: U256. U256::to_int(x) < 115792089237316195423570985008687907853269984665640564039457584007913129639936;
+        law exact: 115792089237316195423570985008687907853269984665640564039457584007913129639936 / 2 == 57896044618658097711785492504343953926634992332820282019728792003956564819968;
+        law unbounded: forall x: Int. x <= 115792089237316195423570985008687907853269984665640564039457584007913129639936;";
+    let report = prove_core_laws_with_z3(&elaborate_spec(source).expect("large laws")).expect("Z3");
+    assert_eq!((report.proved, report.refuted), (2, 1));
+}
+
+#[test]
+fn map_projections_keep_fixed_width_arithmetic() {
+    for src in [
+        "test t { let x: U8 = 255; let m = Map::insert(Map::empty(), x, 1);
+         match Map::entries(m) { [(k, v)] => k + 1, _ => 0 } }",
+        "test t { let x: U8 = 200; let m: Map<U8, U8> = Map::insert(Map::empty(), 200, 255);
+         Map::get_or(m, x, 0) + 1 }",
+    ] {
+        all_evaluators(src, Err("int-overflow"));
     }
 }

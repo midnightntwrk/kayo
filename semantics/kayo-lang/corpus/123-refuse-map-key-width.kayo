@@ -1,0 +1,1 @@
+test refuse_map_key_width { let x: U8 = 1; let y: U64 = 1; Map::get(Map::insert(Map::empty(), x, true), y) }

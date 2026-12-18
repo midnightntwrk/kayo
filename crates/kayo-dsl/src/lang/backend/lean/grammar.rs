@@ -261,16 +261,22 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
         let read = match spec.ty {
             TypeExpr::Str => format!("some (.t{i} t)"),
             TypeExpr::Unit => format!("some (.t{i} ())"),
+            TypeExpr::Int => {
+                format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .t{i} n)"#)
+            }
             _ => {
                 let n = match spec.ty {
                     TypeExpr::U256 => "kayoIntToU256 n".to_owned(),
                     TypeExpr::Int | TypeExpr::I64 => "n".to_owned(),
                     _ => format!("{}.ofNat n.toNat", lean_type(&spec.ty)),
                 };
-                let bound = if spec.ty == TypeExpr::U256 {
-                    "2^256"
-                } else {
-                    "170141183460469231731687303715884105728"
+                let bound = match spec.ty {
+                    TypeExpr::U256 => "2^256",
+                    TypeExpr::U8 => "2^8",
+                    TypeExpr::U16 => "2^16",
+                    TypeExpr::U32 => "2^32",
+                    TypeExpr::I64 => "2^63",
+                    _ => "2^64",
                 };
                 format!(
                     "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if n < {bound} then some (.t{i} ({n})) else none)"

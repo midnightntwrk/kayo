@@ -1,0 +1,1 @@
+test refuse_mixed_add { let a: Int = 3; let b: U64 = 2; a + b }

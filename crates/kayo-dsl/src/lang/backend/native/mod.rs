@@ -29,8 +29,11 @@ pub struct NativeBackend;
 
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        // The no_std library relies on its final host for allocation and
+        // panic handling. Only the standalone component wrapper is a cdylib.
         let cargo_toml = format!(
-            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\", \"cdylib\"]\n\n# Semantic digest: {}\n",
+            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\n\n# Semantic digest: {}\n",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../kayo-native-rt"),
             core.semantic_digest
         );
         let lib_rs = emit_lib_rs(core);
@@ -70,7 +73,8 @@ pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> B
         .to_owned();
 
     let cargo_toml = format!(
-        "[package]\nname = \"kayo-component-{pkg_slug}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nwit-bindgen = \"0.57.1\"\n\n[profile.release]\nopt-level = \"z\"\nlto = true\npanic = \"abort\"\n"
+        "[package]\nname = \"kayo-component-{pkg_slug}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\nwit-bindgen = \"0.57.1\"\n\n[profile.release]\nopt-level = \"z\"\nlto = true\npanic = \"abort\"\n",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../kayo-native-rt")
     );
 
     let mut lib_rs = String::new();
@@ -242,6 +246,14 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     for c in &core.consts {
         let mut ectx = EmitCtx::new(ctx, TryMode::None);
         let val = ectx.emit_expr(&c.value, Some(&c.ty));
+        if ctx.lazy.contains(&c.name) {
+            let _ = writeln!(
+                out,
+                "pub fn __kayo_const_{}()->Result<KayoInt,&'static str>{{Ok({val})}}",
+                c.name
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "pub const __kayo_const_{}: {} = {val};",
@@ -266,7 +278,7 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     if !core.grammars.is_empty() {
         if !core.structs.iter().any(|s| s.name == "Span") {
             out.push_str(
-                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: i128, pub end: i128, pub line: i128, pub col: i128 }\n",
+                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: u64, pub end: u64, pub line: u64, pub col: u64 }\n",
             );
         }
         if !core.structs.iter().any(|s| s.name == "Cst") {
@@ -275,7 +287,7 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
             );
         }
         out.push_str(
-            "#[allow(dead_code)]\nfn __kayo_line_col_at(src: &str, byte_offset: usize) -> (i128, i128) {\n    let clamped = byte_offset.min(src.len());\n    let mut line: i128 = 1;\n    let mut col: i128 = 1;\n    for (idx, ch) in src.char_indices() {\n        if idx >= clamped { break; }\n        if ch == '\\n' { line += 1; col = 1; } else { col += 1; }\n    }\n    (line, col)\n}\n\n",
+            "#[allow(dead_code)]\nfn __kayo_line_col_at(src: &str, byte_offset: usize) -> (u64, u64) {\n    let clamped = byte_offset.min(src.len());\n    let mut line: u64 = 1;\n    let mut col: u64 = 1;\n    for (idx, ch) in src.char_indices() {\n        if idx >= clamped { break; }\n        if ch == '\\n' { line += 1; col = 1; } else { col += 1; }\n    }\n    (line, col)\n}\n\n",
         );
     }
     for g in &core.grammars {
@@ -372,7 +384,7 @@ impl KayoCanon for u64 { fn kayo_canon(&self) -> String { format!("int({self})")
 impl KayoCanon for i32 { fn kayo_canon(&self) -> String { format!("int({self})") } }
 impl KayoCanon for i64 { fn kayo_canon(&self) -> String { format!("int({self})") } }
 impl KayoCanon for u128 { fn kayo_canon(&self) -> String { format!("int({self})") } }
-impl KayoCanon for i128 { fn kayo_canon(&self) -> String { format!("int({self})") } }
+impl KayoCanon for KayoInt { fn kayo_canon(&self) -> String { format!("int({self})") } }
 impl KayoCanon for String { fn kayo_canon(&self) -> String { format!("str({self:?})") } }
 impl<T: KayoCanon> KayoCanon for Box<T> { fn kayo_canon(&self) -> String { (**self).kayo_canon() } }
 impl<T: KayoCanon> KayoCanon for Option<T> {
@@ -415,21 +427,7 @@ impl<T: KayoCanon> KayoCanon for BTreeSet<T> {
     }
 }
 
-pub trait KayoMeasure {
-    fn kayo_measure(&self) -> i128;
-}
-impl KayoMeasure for u8 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for u16 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for u32 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for u64 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for i32 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for i64 { fn kayo_measure(&self) -> i128 { i128::from(*self) } }
-impl KayoMeasure for u128 { fn kayo_measure(&self) -> i128 { *self as i128 } }
-impl KayoMeasure for i128 { fn kayo_measure(&self) -> i128 { *self } }
-impl<T> KayoMeasure for Vec<T> { fn kayo_measure(&self) -> i128 { self.len() as i128 } }
-impl<A: KayoMeasure, B: KayoMeasure> KayoMeasure for (A, B) {
-    fn kayo_measure(&self) -> i128 { self.0.kayo_measure() + self.1.kayo_measure() }
-}
+pub use kayo_native_rt::{KayoInt,KayoMeasure};
 "#;
 
 const PRELUDE_INT_AND_HELPERS: &str = r#"
@@ -585,7 +583,7 @@ impl core::ops::BitAnd for KayoU256 { type Output = Self; fn bitand(self, r: Sel
 impl core::ops::BitOr for KayoU256 { type Output = Self; fn bitor(self, r: Self) -> Self { Self([self.0[0]|r.0[0], self.0[1]|r.0[1], self.0[2]|r.0[2], self.0[3]|r.0[3]]) } }
 impl core::ops::BitXor for KayoU256 { type Output = Self; fn bitxor(self, r: Self) -> Self { Self([self.0[0]^r.0[0], self.0[1]^r.0[1], self.0[2]^r.0[2], self.0[3]^r.0[3]]) } }
 impl KayoCanon for KayoU256 { fn kayo_canon(&self) -> String { format!("int({})", self.to_dec_string()) } }
-impl KayoMeasure for KayoU256 { fn kayo_measure(&self) -> i128 { self.to_i128() } }
+impl KayoMeasure for KayoU256 { fn kayo_measure(&self) -> KayoInt { KayoInt::from_words(self.0) } }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct KayoBytes(pub Vec<u8>);
@@ -605,7 +603,7 @@ impl KayoShiftCount for i64 { fn k_shift_u32(self) -> u32 { if self < 0 { 0 } el
 impl KayoShiftCount for i128 { fn k_shift_u32(self) -> u32 { if self < 0 { 0 } else if self > u32::MAX as i128 { u32::MAX } else { self as u32 } } }
 impl KayoShiftCount for KayoU256 { fn k_shift_u32(self) -> u32 { if self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 && self.0[0] <= u32::MAX as u64 { self.0[0] as u32 } else { u32::MAX } } }
 
-pub trait KayoInt: Copy + Ord {
+pub trait KayoArithmetic: Sized + Ord {
     fn k_add(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_sub(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_mul(self, rhs: Self) -> Result<Self, &'static str>;
@@ -616,10 +614,24 @@ pub trait KayoInt: Copy + Ord {
     fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_neg(self) -> Result<Self, &'static str>;
-    fn k_shl(self, sh: u32) -> Self;
+}
+impl KayoArithmetic for KayoInt {
+    fn k_add(self,rhs:Self)->Result<Self,&'static str>{Ok(self+rhs)}
+    fn k_sub(self,rhs:Self)->Result<Self,&'static str>{Ok(self-rhs)}
+    fn k_mul(self,rhs:Self)->Result<Self,&'static str>{Ok(self*rhs)}
+    fn k_neg(self)->Result<Self,&'static str>{Ok(-self)}
+    fn k_div(self,rhs:Self)->Result<Self,&'static str>{self.checked_div_euclid(rhs).ok_or("div-by-zero")}
+    fn k_rem(self,rhs:Self)->Result<Self,&'static str>{self.checked_rem_euclid(rhs).ok_or("div-by-zero")}
+    fn k_checked_div(self,rhs:Self)->Option<Self>{self.checked_div_euclid(rhs)}
+    fn k_checked_rem(self,rhs:Self)->Option<Self>{self.checked_rem_euclid(rhs)}
+    fn k_trunc_div(self,rhs:Self)->Result<Self,&'static str>{self.trunc_div(rhs).ok_or("div-by-zero")}
+    fn k_trunc_rem(self,rhs:Self)->Result<Self,&'static str>{self.trunc_rem(rhs).ok_or("div-by-zero")}
+}
+pub trait KayoShift {
+    fn k_shl(self, sh:u32)->Self;
     fn k_shr(self, sh: u32) -> Self;
 }
-impl KayoInt for KayoU256 {
+impl KayoArithmetic for KayoU256 {
     fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
     fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
     fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
@@ -630,12 +642,14 @@ impl KayoInt for KayoU256 {
     fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
     fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
     fn k_neg(self) -> Result<Self, &'static str> { Err("neg-non-int") }
+}
+impl KayoShift for KayoU256 {
     fn k_shl(self, sh: u32) -> Self { self.shl_bits(sh) }
     fn k_shr(self, sh: u32) -> Self { self.shr_bits(sh) }
 }
 macro_rules! __kayo_impl_unsigned {
     ($t:ty) => {
-        impl KayoInt for $t {
+        impl KayoArithmetic for $t {
             fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
             fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
             fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
@@ -646,14 +660,16 @@ macro_rules! __kayo_impl_unsigned {
             fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
             fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
             fn k_neg(self) -> Result<Self, &'static str> { if self == 0 { Ok(0) } else { Err("int-underflow") } }
-            fn k_shl(self, sh: u32) -> Self { self.wrapping_shl(sh) }
-            fn k_shr(self, sh: u32) -> Self { self.wrapping_shr(sh) }
+        }
+        impl KayoShift for $t {
+            fn k_shl(self, sh: u32) -> Self { self.checked_shl(sh).unwrap_or(0) }
+            fn k_shr(self, sh: u32) -> Self { self.checked_shr(sh).unwrap_or(0) }
         }
     };
 }
 macro_rules! __kayo_impl_signed {
     ($t:ty) => {
-        impl KayoInt for $t {
+        impl KayoArithmetic for $t {
             fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or(if rhs < 0 { "int-underflow" } else { "int-overflow" }) }
             fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or(if rhs > 0 { "int-underflow" } else { "int-overflow" }) }
             fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or(if (self < 0) != (rhs < 0) { "int-underflow" } else { "int-overflow" }) }
@@ -664,8 +680,10 @@ macro_rules! __kayo_impl_signed {
             fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { self.checked_div(rhs).ok_or("int-overflow") } }
             fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self.wrapping_rem(rhs)) } }
             fn k_neg(self) -> Result<Self, &'static str> { self.checked_neg().ok_or("int-overflow") }
-            fn k_shl(self, sh: u32) -> Self { self.wrapping_shl(sh) }
-            fn k_shr(self, sh: u32) -> Self { self.wrapping_shr(sh) }
+        }
+        impl KayoShift for $t {
+            fn k_shl(self, sh: u32) -> Self { self.checked_shl(sh).unwrap_or(0) }
+            fn k_shr(self, sh: u32) -> Self { self >> sh.min(<$t>::BITS - 1) }
         }
     };
 }
@@ -678,24 +696,24 @@ __kayo_impl_signed!(i32);
 __kayo_impl_signed!(i64);
 __kayo_impl_signed!(i128);
 
-fn __kayo_add<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_add(b) }
-fn __kayo_sub<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_sub(b) }
-fn __kayo_mul<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_mul(b) }
-fn __kayo_div<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_div(b) }
-fn __kayo_rem<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_rem(b) }
-fn __kayo_checked_div<T: KayoInt>(a: T, b: T) -> Option<T> { a.k_checked_div(b) }
-fn __kayo_checked_rem<T: KayoInt>(a: T, b: T) -> Option<T> { a.k_checked_rem(b) }
-fn __kayo_trunc_div<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_div(b) }
-fn __kayo_trunc_rem<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_rem(b) }
-fn __kayo_neg<T: KayoInt>(a: T) -> Result<T, &'static str> { a.k_neg() }
-fn __kayo_shl<T: KayoInt, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shl(b.k_shift_u32()) }
-fn __kayo_shr<T: KayoInt, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shr(b.k_shift_u32()) }
+fn __kayo_add<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_add(b) }
+fn __kayo_sub<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_sub(b) }
+fn __kayo_mul<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_mul(b) }
+fn __kayo_div<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_div(b) }
+fn __kayo_rem<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_rem(b) }
+fn __kayo_checked_div<T: KayoArithmetic>(a: T, b: T) -> Option<T> { a.k_checked_div(b) }
+fn __kayo_checked_rem<T: KayoArithmetic>(a: T, b: T) -> Option<T> { a.k_checked_rem(b) }
+fn __kayo_trunc_div<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_div(b) }
+fn __kayo_trunc_rem<T: KayoArithmetic>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_rem(b) }
+fn __kayo_neg<T: KayoArithmetic>(a: T) -> Result<T, &'static str> { a.k_neg() }
+fn __kayo_shl<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shl(b.k_shift_u32()) }
+fn __kayo_shr<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shr(b.k_shift_u32()) }
 
-fn __kayo_parse_int_tok(s: &str) -> Option<i128> {
+fn __kayo_parse_int_tok(s: &str) -> Option<KayoInt> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        i128::from_str_radix(hex, 16).ok()
+        KayoInt::from_str_radix(hex,16)
     } else {
-        s.parse::<i128>().ok()
+        s.parse::<KayoInt>().ok()
     }
 }
 
@@ -797,7 +815,7 @@ impl KayoHookWire for i64 {
     fn to_wire(&self) -> String { format!("{self}") }
     fn from_wire(s: &str) -> Option<Self> { s.parse().ok() }
 }
-impl KayoHookWire for i128 {
+impl KayoHookWire for KayoInt {
     fn to_wire(&self) -> String { format!("{self}") }
     fn from_wire(s: &str) -> Option<Self> { s.parse().ok() }
 }
@@ -1125,11 +1143,11 @@ fn emit_fn(out: &mut String, f: &FnDecl, ctx: &TypeCtx) {
     let mut extra_body = String::new();
     params.push("__kayo_hooks: &__KayoHooks".to_owned());
     if let Some(dec) = &f.decreases {
-        params.push("__kayo_prev_dec: Option<i128>".to_owned());
+        params.push("__kayo_prev_dec: Option<KayoInt>".to_owned());
         let d_expr = ectx.emit_expr(dec, None);
         let _ = writeln!(
             extra_body,
-            "    let __kayo_cur_dec: i128 = ({d_expr}).kayo_measure();\n    if let Some(__prev) = __kayo_prev_dec {{ if __kayo_cur_dec < 0 || __kayo_cur_dec >= __prev {{ return Err(\"decreases-not-decreasing\"); }} }}"
+            "    let __kayo_cur_dec: KayoInt = ({d_expr}).kayo_measure();\n    if let Some(__prev) = __kayo_prev_dec {{ if __kayo_cur_dec.negative() || __kayo_cur_dec >= __prev {{ return Err(\"decreases-not-decreasing\"); }} }}"
         );
         ectx.self_decreases = Some((f.name.clone(), "__kayo_cur_dec".to_owned()));
     }

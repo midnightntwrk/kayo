@@ -25,6 +25,18 @@ impl Parser {
                 self.bump();
                 Ok(Pat::Wild(sp))
             }
+            TokenKind::Minus if matches!(self.peek_at(1).kind, TokenKind::BigInt(_)) => {
+                self.bump();
+                let token = self.bump();
+                let TokenKind::BigInt(n) = token.kind else {
+                    unreachable!()
+                };
+                let span = sp.merge(token.span);
+                let signed = format!("-{n}");
+                Ok(signed
+                    .parse()
+                    .map_or_else(|_| Pat::BigInt(signed, span), |v| Pat::Int(v, span)))
+            }
             TokenKind::Int(_) | TokenKind::Minus => {
                 let (v, isp) = self.expect_int()?;
                 Ok(Pat::Int(v, isp))

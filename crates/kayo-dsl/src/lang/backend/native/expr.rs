@@ -39,6 +39,18 @@ pub struct EmitCtx<'a> {
     pub next_id: usize,
 }
 
+fn wide_literal(n: &str, ty: Option<&TypeExpr>) -> String {
+    if ty == Some(&TypeExpr::U256) {
+        let words = n
+            .parse::<kayo_native_rt::KayoInt>()
+            .expect("validated literal")
+            .words();
+        format!("KayoU256({words:?})")
+    } else {
+        format!(r#"{n:?}.parse::<KayoInt>().expect("validated literal")"#)
+    }
+}
+
 impl<'a> EmitCtx<'a> {
     /// Create a fresh emitter context.
     #[must_use]
@@ -62,19 +74,14 @@ impl<'a> EmitCtx<'a> {
 
     /// Emit a Rust expression evaluating `expr` with optional expected type `expected`.
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
-        if expected == Some(&TypeExpr::Int)
-            && self.types.infer_expr(expr, &self.locals) == Some(TypeExpr::U256)
-        {
-            return format!(
-                "({}).to_i128()",
-                self.emit_expr(expr, Some(&TypeExpr::U256))
-            );
-        }
         match expr {
-            Expr::Int(n, _) => rust_int_lit(*n, expected),
-            Expr::BigInt(u, _) => format!(
-                "KayoU256([{}u64, {}u64, {}u64, {}u64])",
-                u.0[0], u.0[1], u.0[2], u.0[3]
+            Expr::Int(n, _) => rust_int_lit(
+                *n,
+                expected.or(self.types.infer_expr(expr, &self.locals).as_ref()),
+            ),
+            Expr::BigInt(n, _) => wide_literal(
+                n,
+                expected.or(self.types.infer_expr(expr, &self.locals).as_ref()),
             ),
             Expr::Bool(b, _) => b.to_string(),
             Expr::Str(s, _) => format!("String::from({s:?})"),
@@ -114,9 +121,7 @@ impl<'a> EmitCtx<'a> {
             Expr::List(es, _) => self.emit_list(es, expected),
             Expr::ListCons { head, tail, .. } => self.emit_list_cons(head, tail, expected),
             Expr::Unary { op, expr, .. } => self.emit_unary(*op, expr, expected),
-            Expr::Binary { op, lhs, rhs, .. } => self
-                .emit_mixed_int(*op, lhs, rhs, expected)
-                .unwrap_or_else(|| self.emit_binary(*op, lhs, rhs, expected)),
+            Expr::Binary { op, lhs, rhs, .. } => self.emit_binary(*op, lhs, rhs, expected),
             Expr::Field { base, field, .. } => self.emit_field(base, field),
             Expr::Try(e, _) => self.emit_try(e),
             Expr::Let { pat, ty, value, body, .. } => {
@@ -135,8 +140,7 @@ impl<'a> EmitCtx<'a> {
                 self.emit_ctor_struct(enum_name, variant, fields)
             }
             Expr::QualCall { ns, op, args, .. } => {
-                let promoted = self.types.promoted_map(expr, &self.locals);
-                self.emit_qual_call(ns, op, args.as_deref(), promoted.as_ref().or(expected))
+                self.emit_qual_call(ns, op, args.as_deref(), expected)
             }
             Expr::Call { callee, args, .. } => self.emit_call(callee, args),
             Expr::Forall { var, list_id, pred, .. } => self.emit_quantifier(true, var, list_id, pred),
@@ -165,6 +169,9 @@ impl<'a> EmitCtx<'a> {
 
     fn emit_var(&self, name: &str) -> String {
         if !self.locals.contains_key(name) && self.types.consts.contains_key(name) {
+            if self.types.lazy.contains(name) {
+                return format!("__kayo_const_{name}()?");
+            }
             return format!("(__kayo_const_{name}).clone()");
         }
         format!("({}).clone()", rust_ident(name))
@@ -292,15 +299,7 @@ impl<'a> EmitCtx<'a> {
             BinOp::Shl | BinOp::Shr => {
                 let ty = self.pick_concrete_int(lhs, lhs, expected);
                 let l = self.emit_expr(lhs, ty.as_ref());
-                let r_ty = self.types.infer_expr(rhs, &self.locals);
-                let r_exp = match r_ty {
-                    Some(t) if is_int_type(&t) => Some(t),
-                    _ => Some(TypeExpr::U32),
-                };
-                let mut r = self.emit_expr(rhs, r_exp.as_ref());
-                if r_exp == Some(TypeExpr::Int) {
-                    r = format!("{{ let __kayo_sh: i128 = {r}; __kayo_sh }}");
-                }
+                let r = self.emit_expr(rhs, ty.as_ref());
                 let fname = if op == BinOp::Shl {
                     "__kayo_shl"
                 } else {
@@ -309,15 +308,6 @@ impl<'a> EmitCtx<'a> {
                 format!("{fname}({l}, {r})")
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                if matches!(op, BinOp::Eq | BinOp::Ne)
-                    && let Some(eq) = self.emit_u256_int_eq(lhs, rhs)
-                {
-                    return if op == BinOp::Eq {
-                        eq
-                    } else {
-                        format!("(!{eq})")
-                    };
-                }
                 let (l, r) = self.comparison_operands(lhs, rhs);
                 let sym = match op {
                     BinOp::Eq => "==",
@@ -373,58 +363,6 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
-    fn emit_mixed_int(
-        &mut self,
-        op: BinOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        expected: Option<&TypeExpr>,
-    ) -> Option<String> {
-        if matches!(
-            op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-        ) && let Some(ty) = self.mixed_width(lhs, rhs)
-        {
-            let op = match op {
-                BinOp::Add => "__kayo_add",
-                BinOp::Sub => "__kayo_sub",
-                BinOp::Mul => "__kayo_mul",
-                BinOp::Div => "__kayo_div",
-                BinOp::Rem => "__kayo_rem",
-                _ => unreachable!(),
-            };
-            let l = self.emit_expr(lhs, self.types.infer_expr(lhs, &self.locals).as_ref());
-            let r = self.emit_expr(rhs, self.types.infer_expr(rhs, &self.locals).as_ref());
-            let width = rust_type(&ty);
-            let result = rust_type(
-                expected
-                    .filter(|t| is_int_type(t) && **t != TypeExpr::U256)
-                    .unwrap_or(&ty),
-            );
-            return Some(format!(
-                r#"{{ let value = {op}(({l}) as i128, ({r}) as i128)?; {width}::try_from(value).map_err(|_| if value < 0 {{ "int-underflow" }} else {{ "int-overflow" }})? as {result} }}"#
-            ));
-        }
-        None
-    }
-
-    fn mixed_width(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
-        match (
-            self.types.infer_expr(lhs, &self.locals)?,
-            self.types.infer_expr(rhs, &self.locals)?,
-        ) {
-            (TypeExpr::Int, t) | (t, TypeExpr::Int)
-                if matches!(
-                    t,
-                    TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64
-                ) =>
-            {
-                Some(t)
-            }
-            _ => None,
-        }
-    }
-
     fn pick_concrete_int(
         &self,
         lhs: &Expr,
@@ -451,46 +389,8 @@ impl<'a> EmitCtx<'a> {
         None
     }
 
-    /// `U256 == Int` for a computed `Int`: a negative `Int` never equals a `U256`.
-    fn emit_u256_int_eq(&mut self, lhs: &Expr, rhs: &Expr) -> Option<String> {
-        let lt = self.types.infer_expr(lhs, &self.locals);
-        let rt = self.types.infer_expr(rhs, &self.locals);
-        let computed = |e: &Expr| !matches!(e, Expr::Int(..) | Expr::BigInt(..));
-        let (u, i) = match (lt, rt) {
-            (Some(TypeExpr::U256), Some(TypeExpr::Int)) if computed(rhs) => (lhs, rhs),
-            (Some(TypeExpr::Int), Some(TypeExpr::U256)) if computed(lhs) => (rhs, lhs),
-            _ => return None,
-        };
-        let u = self.emit_expr(u, Some(&TypeExpr::U256));
-        let i = self.emit_expr(i, Some(&TypeExpr::Int));
-        Some(format!(
-            "({{ let __kayo_i: i128 = {i}; __kayo_i >= 0 && ({u}) == KayoU256::from_i128(__kayo_i) }})"
-        ))
-    }
-
     fn comparison_operands(&mut self, lhs: &Expr, rhs: &Expr) -> (String, String) {
         let (lt, rt) = self.types.comparison_types(lhs, rhs, &self.locals);
-        if let (Some(l), Some(r)) = (&lt, &rt)
-            && l != r
-            && is_int_type(l)
-            && is_int_type(r)
-        {
-            let wide = *l == TypeExpr::U256 || *r == TypeExpr::U256;
-            let mut emit = |expr: &Expr, ty: &TypeExpr| {
-                let raw = self.emit_expr(expr, Some(ty));
-                let int = match ty {
-                    TypeExpr::U256 => return raw,
-                    TypeExpr::Int => format!("{{ let __kayo_i: i128 = {raw}; __kayo_i }}"),
-                    _ => format!("i128::from({raw})"),
-                };
-                if wide {
-                    format!("KayoU256::from_i128({int})")
-                } else {
-                    int
-                }
-            };
-            return (emit(lhs, l), emit(rhs, r));
-        }
         let ty = match (lt, rt) {
             (Some(TypeExpr::Int), Some(r)) => Some(r),
             (Some(l), _) => Some(l),
@@ -750,50 +650,8 @@ impl<'a> EmitCtx<'a> {
     }
 
     fn emit_numeric_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
-        if let Some(ty) = expected
-            && is_int_type(ty)
-            && *ty != TypeExpr::Int
-            && !matches!(arg, Expr::Int(..))
-            && self.types.infer_expr(arg, &self.locals) == Some(TypeExpr::Int)
-        {
-            let raw = self.emit_expr(arg, Some(&TypeExpr::Int));
-            return if *ty == TypeExpr::U256 {
-                format!("KayoU256::from_i128({raw})")
-            } else {
-                format!("(({raw}) as {})", rust_type(ty))
-            };
-        }
-        self.emit_arg_coerced(arg, expected)
+        self.emit_arg(arg, expected)
     }
-
-    fn emit_checked_probe(&mut self, op: &str, args: &[Expr], key: &TypeExpr) -> String {
-        let m = self.emit_expr(&args[0], None);
-        let k = self.emit_expr(&args[1], Some(&TypeExpr::Int));
-        let width = rust_type(key);
-        let probe = format!("{width}::try_from({k}).ok()");
-        let default = if op == "get_or" {
-            let ty = self.types.infer_expr(&args[0], &self.locals);
-            let vt = match &ty {
-                Some(TypeExpr::Map(_, v)) => Some(v.as_ref()),
-                _ => None,
-            };
-            format!(".unwrap_or({})", self.emit_expr(&args[2], vt))
-        } else {
-            String::new()
-        };
-        match op {
-            "remove" => format!(
-                "{{ let (mut map, key) = ({m}, {probe}); if let Some(k) = key {{ map.remove(&k); }} map }}"
-            ),
-            "contains" => format!(
-                "{{ let (map, key) = ({m}, {probe}); key.is_some_and(|k| map.contains_key(&k)) }}"
-            ),
-            _ => format!(
-                "{{ let (map, key) = ({m}, {probe}); key.and_then(|k| map.get(&k).cloned()) }}{default}"
-            ),
-        }
-    }
-
     fn emit_map_set_qual_call(
         &mut self,
         ns: &str,
@@ -801,12 +659,6 @@ impl<'a> EmitCtx<'a> {
         as_: &[Expr],
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
-        if ns == "Map"
-            && matches!(op, "get" | "get_or" | "remove" | "contains")
-            && let Some(key) = self.types.checked_map_probe(as_, &self.locals)
-        {
-            return Some(self.emit_checked_probe(op, as_, &key));
-        }
         let out = match (ns, op) {
             ("Map", "empty") => match expected {
                 Some(TypeExpr::Map(k, v)) => {
@@ -822,14 +674,7 @@ impl<'a> EmitCtx<'a> {
                     Some(TypeExpr::Map(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
                     _ => (None, None),
                 };
-                let m = if self.types.widens_keys(&as_[0], mty.as_ref(), &self.locals) {
-                    let raw = self.emit_expr(&as_[0], None);
-                    format!(
-                        "({raw}).into_iter().map(|(k, v)| (i128::from(k), v)).collect::<BTreeMap<_, _>>()"
-                    )
-                } else {
-                    self.emit_expr(&as_[0], mty.as_ref())
-                };
+                let m = self.emit_expr(&as_[0], mty.as_ref());
                 let k = self.emit_numeric_arg(&as_[1], kt);
                 let v = self.emit_expr(&as_[2], vt);
                 format!("__kayo_map_insert({m}, {k}, {v})")
@@ -1056,10 +901,11 @@ impl<'a> EmitCtx<'a> {
         if let Some((src, dst)) = IntWidth::conversion(ns, op) {
             let value = self.emit_numeric_arg(&as_[0], Some(&src));
             return Some(match (&src, &dst) {
-                (T::U256, T::Int) => format!("({value}).to_i128()"),
+                (T::U256, T::Int) => format!("KayoInt::from_words(({value}).0)"),
                 (T::U256, T::U64) => format!("({value}).to_u64()"),
                 (T::U256, T::U8) => format!("({value}).to_u8()"),
-                (T::Int, T::U256) => format!("KayoU256::from_i128({value})"),
+                (T::Int, T::U256) => format!("KayoU256(({value}).words())"),
+                (T::Int, T::U64) => format!("({value}).low()"),
                 (T::U8, T::U256) => format!("KayoU256::from_u64(u64::from({value}))"),
                 (T::U64, T::U256) => format!("KayoU256::from_u64({value})"),
                 (_, T::Int) | (T::U8, T::U32) | (T::U8 | T::U16 | T::U32, T::U64) => {
@@ -1141,14 +987,14 @@ impl<'a> EmitCtx<'a> {
             let mut rendered: Vec<String> = args
                 .iter()
                 .enumerate()
-                .map(|(i, a)| self.emit_arg_coerced(a, ptys.get(i)))
+                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
                 .collect();
             rendered.push("__kayo_hooks".to_owned());
             if has_dec {
                 if let Some((ref self_fn, ref mvar)) = self.self_decreases
                     && self_fn == callee
                 {
-                    rendered.push(format!("Some({mvar})"));
+                    rendered.push(format!("Some({mvar}.clone())"));
                 } else {
                     rendered.push("None".to_owned());
                 }
@@ -1159,7 +1005,7 @@ impl<'a> EmitCtx<'a> {
             let mut rendered: Vec<String> = args
                 .iter()
                 .enumerate()
-                .map(|(i, a)| self.emit_arg_coerced(a, ptys.get(i)))
+                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
                 .collect();
             rendered.push("__kayo_hooks".to_owned());
             return format!("__kayo_query_{}({})?", rust_ident(callee), rendered.join(", "));
@@ -1168,7 +1014,7 @@ impl<'a> EmitCtx<'a> {
             let mut rendered: Vec<String> = args
                 .iter()
                 .enumerate()
-                .map(|(i, a)| self.emit_arg_coerced(a, ptys.get(i)))
+                .map(|(i, a)| self.emit_arg(a, ptys.get(i)))
                 .collect();
             rendered.push("__kayo_hooks".to_owned());
             return format!("__kayo_law_{}({})?", rust_ident(callee), rendered.join(", "));
@@ -1184,10 +1030,10 @@ impl<'a> EmitCtx<'a> {
         format!("{}({})", rust_ident(callee), rendered.join(", "))
     }
 
-    fn emit_arg_coerced(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
+    fn emit_arg(&mut self, arg: &Expr, expected: Option<&TypeExpr>) -> String {
         let actual_ty = self.types.infer_expr(arg, &self.locals);
         let rendered = self.emit_expr(arg, expected);
-        // Project refined machine traces (`Trace<Child> -> Trace<Base>`) cleanly!
+        // Project a refined machine trace to its base trace.
         if let (Some(TypeExpr::Trace(exp_m)), Some(TypeExpr::Trace(act_m))) = (expected, &actual_ty)
             && let (TypeExpr::Named(base_name, _), TypeExpr::Named(child_name, _)) =
                 (exp_m.as_ref(), act_m.as_ref())
@@ -1200,27 +1046,6 @@ impl<'a> EmitCtx<'a> {
                 .is_some_and(|b| b == base_name)
         {
             return format!("({rendered}).into_base()");
-        }
-        if matches!(expected, Some(TypeExpr::Int))
-            && matches!(
-                actual_ty,
-                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64)
-            )
-        {
-            return format!("i128::from({rendered})");
-        }
-        if matches!(actual_ty, Some(TypeExpr::U256)) {
-            let narrow = match expected {
-                Some(TypeExpr::U8) => Some("u8"),
-                Some(TypeExpr::U16) => Some("u16"),
-                Some(TypeExpr::U32) => Some("u32"),
-                Some(TypeExpr::U64) => Some("u64"),
-                Some(TypeExpr::I64) => Some("i64"),
-                _ => None,
-            };
-            if let Some(rt) = narrow {
-                return format!("(({rendered}).to_u64() as {rt})");
-            }
         }
         rendered
     }
@@ -1567,10 +1392,7 @@ impl<'a> EmitCtx<'a> {
                 let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
             }
             Pat::BigInt(u, _) => {
-                let lit = format!(
-                    "KayoU256([{}u64, {}u64, {}u64, {}u64])",
-                    u.0[0], u.0[1], u.0[2], u.0[3]
-                );
+                let lit = wide_literal(u, ty);
                 let _ = write!(out, "if ({val_var}) != {lit} {{ {fail_stmt}; }} ");
             }
             Pat::Bool(b, _) => {
@@ -2005,7 +1827,7 @@ pub fn default_for_type(ty: &TypeExpr) -> String {
         TypeExpr::U64 => "0u64".to_owned(),
         TypeExpr::I64 => "0i64".to_owned(),
         TypeExpr::U256 => "KayoU256::ZERO".to_owned(),
-        TypeExpr::Int => "0i128".to_owned(),
+        TypeExpr::Int => "KayoInt::from_i128(0)".to_owned(),
         TypeExpr::Str => "String::new()".to_owned(),
         TypeExpr::Bytes => "KayoBytes(Vec::new())".to_owned(),
         TypeExpr::List(_) => "Vec::new()".to_owned(),

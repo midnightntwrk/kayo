@@ -1,0 +1,1 @@
+test refuse_literal_width { let x: U8 = 1; x < 256 }

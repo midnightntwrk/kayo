@@ -50,7 +50,7 @@ fn mask_smt(width: W, value: &str) -> String {
 
 fn range(w: W, x: &str) -> String {
     let (lo, hi) = match w {
-        W::Int => (fmt_smt_int(i128::MIN), i128::MAX.to_string()),
+        W::Int => return "true".into(),
         W::I64 => (fmt_smt_int(i64::MIN.into()), i64::MAX.to_string()),
         W::U256 => ("0".into(), U256_MAX_DEC.into()),
         W::U8 | W::U16 | W::U32 | W::U64 => (
@@ -91,7 +91,10 @@ impl Encoder {
         for (id, width) in &q.inputs {
             let x = format!("v{}", id.0);
             let bounds = width.map_or_else(|| format!("(<= 0 {x} 1)"), |w| range(w, &x));
-            let _ = writeln!(enc.text, "(declare-const {x} Int)\n(assert {bounds})");
+            let _ = writeln!(enc.text, "(declare-const {x} Int)");
+            if bounds != "true" {
+                let _ = writeln!(enc.text, "(assert {bounds})");
+            }
         }
         for guard in &q.guards {
             let g = enc.expr(guard, "true");
@@ -121,7 +124,9 @@ impl Encoder {
                 format!("(uf{id} {values})")
             }
             E::Var(id, _) => format!("v{}", id.0),
-            E::IntLit(n, _) => fmt_smt_int(*n),
+            E::IntLit(n, _) => n
+                .strip_prefix('-')
+                .map_or_else(|| n.clone(), |m| format!("(- {m})")),
             E::BoolLit(b) => b.to_string(),
             E::Not(a) => format!("(not {})", self.expr(a, path)),
             E::BoolBin(op, a, b) => {
@@ -156,13 +161,22 @@ impl Encoder {
                     SmtArithOp::Div
                     | SmtArithOp::Rem
                     | SmtArithOp::TruncDiv
-                    | SmtArithOp::TruncRem => format!("(and (distinct {rhs} 0) {bounds})"),
+                    | SmtArithOp::TruncRem => {
+                        if *w == W::Int {
+                            format!("(distinct {rhs} 0)")
+                        } else {
+                            format!("(and (distinct {rhs} 0) {bounds})")
+                        }
+                    }
                     SmtArithOp::Add | SmtArithOp::Sub | SmtArithOp::Mul => bounds,
                 };
                 match mode {
                     Mode::Wrapping => mask_smt(*w, &val),
                     Mode::Optional => format!("(ite {defined} (some {val}) none)"),
                     Mode::Checked => {
+                        if defined == "true" {
+                            return val;
+                        }
                         self.checks.push((
                             *w,
                             format!("{w:?}::{op:?}"),
@@ -176,13 +190,7 @@ impl Encoder {
                 // UF applications have unbounded SMT Int sort. Interpret the
                 // value at the declared source width before converting it.
                 let x = mask_smt(*src, &self.expr(a, path));
-                if (*src, *dst) == (W::U256, W::Int) {
-                    format!(
-                        "(- (mod (+ {x} 170141183460469231731687303715884105728) 340282366920938463463374607431768211456) 170141183460469231731687303715884105728)"
-                    )
-                } else {
-                    mask_smt(*dst, &x)
-                }
+                mask_smt(*dst, &x)
             }
             E::Ite(c, a, b) => {
                 let c = self.expr(c, path);

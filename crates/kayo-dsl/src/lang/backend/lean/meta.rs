@@ -189,10 +189,7 @@ fn predicate(m: &CoreMachine, src: &str) -> Result<(Expr, String), LangError> {
 
 fn guard_range(ty: &TypeExpr, term: &str, guards: &mut Vec<String>) -> Result<(), LangError> {
     let max = match ty {
-        TypeExpr::Int => {
-            guards.push(format!("({} ≤ {term} ∧ {term} ≤ {})", i128::MIN, i128::MAX));
-            return Ok(());
-        }
+        TypeExpr::Int => return Ok(()),
         TypeExpr::I64 => {
             guards.push(format!(
                 "(-9223372036854775808 ≤ {term} ∧ {term} ≤ 9223372036854775807)"
@@ -483,6 +480,7 @@ impl Search {
         let mut body = e.clone();
         for (k, v) in tapes {
             let expr = match v {
+                Val::Z(n) => Expr::BigInt(n.to_string(), span),
                 Val::Int(_, n) => Expr::Int(*n, span),
                 Val::Bool(b) => Expr::Bool(*b, span),
                 _ => return None,

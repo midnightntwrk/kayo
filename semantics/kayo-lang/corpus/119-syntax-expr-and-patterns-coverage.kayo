@@ -34,16 +34,16 @@ fn run_cond_ops(p: Pt, tup: (Int, Int)) -> Int {
     let c11 = if "a" ++ "b" == "ab" { 1 } else { 0 };
     let c12 = if 1 != 2 { 1 } else { 0 };
     let c13 = if 7 % 3 == 1 { 1 } else { 0 };
-    let c14 = if 3 & 1 == 1 { 1 } else { 0 };
+    let c14 = if Int::to_u64(3) & 1 == 1 { 1 } else { 0 };
     let c15 = if 2 * 3 == 6 { 1 } else { 0 };
     let c16 = if 1 + 2 == 3 { 1 } else { 0 };
     let c17 = if 5 - 2 == 3 { 1 } else { 0 };
     let c18 = if 6 / 2 == 3 { 1 } else { 0 };
-    let c19 = if 1 << 2 == 4 { 1 } else { 0 };
+    let c19 = if Int::to_u64(1) << 2 == 4 { 1 } else { 0 };
     let c20 = if false ==> true { 1 } else { 0 };
-    let c21 = if 8 >> 1 == 4 { 1 } else { 0 };
-    let c22 = if 3 ^ 1 == 2 { 1 } else { 0 };
-    let c23 = if 2 | 1 == 3 { 1 } else { 0 };
+    let c21 = if Int::to_u64(8) >> 1 == 4 { 1 } else { 0 };
+    let c22 = if Int::to_u64(3) ^ 1 == 2 { 1 } else { 0 };
+    let c23 = if Int::to_u64(2) | 1 == 3 { 1 } else { 0 };
     let c24 = if false || true { 1 } else { 0 };
     let c25 = if p.x == 1 { 1 } else { 0 };
     let c26 = if tup.0 == 1 { 1 } else { 0 };
@@ -60,7 +60,7 @@ test expr_and_patterns {
     let pt = new Pt { x: 1, y: 2 };
     let st_ok = match pt { Pt { x, y, } => x + y };
 
-    let bw = (3 ^ 1) + (2 | 1);
+    let bw = (Int::to_u64(3) ^ 1) + (Int::to_u64(2) | 1);
     let lor = false || true;
     let xs = [1, 2, 3];
     let has_two = (exists x in xs . x == 2);

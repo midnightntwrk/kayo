@@ -59,7 +59,7 @@ enum SmtOption {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SmtExpr {
     Var(SmtVarId, IntWidth),
-    IntLit(i128, IntWidth),
+    IntLit(String, IntWidth),
     BoolLit(bool),
     Not(Box<SmtExpr>),
     BoolBin(SmtBoolOp, Box<SmtExpr>, Box<SmtExpr>),
@@ -122,7 +122,7 @@ impl E {
     }
     fn variable(id: SmtVarId, w: Option<W>) -> Self {
         w.map_or_else(
-            || Self::Var(id, W::U8).equal(Self::IntLit(1, W::U8)),
+            || Self::Var(id, W::U8).equal(Self::IntLit("1".into(), W::U8)),
             |w| Self::Var(id, w),
         )
     }
@@ -133,8 +133,8 @@ impl E {
         } else {
             Self::Ite(
                 self.into(),
-                Self::IntLit(1, W::U8).into(),
-                Self::IntLit(0, W::U8).into(),
+                Self::IntLit("1".into(), W::U8).into(),
+                Self::IntLit("0".into(), W::U8).into(),
             )
         };
         Self::Let(id, width.unwrap_or(W::U8), v.into(), body.into())
@@ -395,7 +395,14 @@ impl<'a> Lower<'a> {
         let depth = depth + 1;
         let result = match expr {
             Expr::Str(s, _) => return self.application(format!("str:{s}"), vec![], Some(W::Int)),
-            Expr::Int(n, _) => E::IntLit(*n, W::Int),
+            Expr::BigInt(n, _) => E::IntLit(
+                n.clone(),
+                if let Ty::Int(w) = ty { *w } else { return None },
+            ),
+            Expr::Int(n, _) => E::IntLit(
+                n.to_string(),
+                if let Ty::Int(w) = ty { *w } else { return None },
+            ),
             Expr::Some(x, _) => {
                 if !numeric_option {
                     return None;
@@ -450,7 +457,7 @@ impl<'a> Lower<'a> {
                         if a.width() == Some(W::U256) {
                             return None;
                         }
-                        E::binary(BinOp::Sub, E::IntLit(0, W::Int), a)?
+                        E::binary(BinOp::Sub, E::IntLit("0".into(), W::Int), a)?
                     }
                 }
             }
@@ -626,8 +633,7 @@ impl<'a> Lower<'a> {
                 }
                 self.width_op(ns, op, args, env, depth)?
             }
-            Expr::BigInt(..)
-            | Expr::Unit(..)
+            Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Forall { .. }
             | Expr::Exists { .. }
@@ -681,10 +687,14 @@ impl<'a> Lower<'a> {
                     self.pattern(inner, v, bindings)?;
                 }
             }
+            Pat::BigInt(n, _) => self
+                .query
+                .guards
+                .push(v.expr()?.equal(E::IntLit(n.clone(), W::Int))),
             Pat::Int(n, _) => self
                 .query
                 .guards
-                .push(v.expr()?.equal(E::IntLit(*n, W::Int))),
+                .push(v.expr()?.equal(E::IntLit(n.to_string(), W::Int))),
             Pat::Bool(b, _) => self.query.guards.push(v.expr()?.equal(E::BoolLit(*b))),
             Pat::Wild(_) => {}
             Pat::Some(_, _) | Pat::None(_) => {
@@ -701,7 +711,6 @@ impl<'a> Lower<'a> {
                 }
             }
             Pat::Str(..)
-            | Pat::BigInt(..)
             | Pat::Or(..)
             | Pat::Ok(..)
             | Pat::Err(..)

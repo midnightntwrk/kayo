@@ -14,7 +14,7 @@
 
 use super::kdsl::KSort;
 use super::lower::{Cx, Lowerer, esc, lit_str, wl};
-use super::prelude::{I128MAX, MAX256, rf};
+use super::prelude::{MAX256, rf};
 use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, IntWidth};
 use crate::lang::grammar_lr::{CfgAction, LrAction, cached_lalr1_table};
@@ -60,6 +60,7 @@ sym LitAt(T, I, I, V) : I fn
 sym LitAtK(B, T, I, I, T, V) : I fn
 sym PrefAt(T, I, I, T) : B fn
 sym PrefAtK(B, T, I, T) : B fn
+sym GLexLits(V, I) : V fn
 sym GLex(T, V) : V fn
 sym GLexL(T, I, I, V, V) : V fn
 sym GLexA(B, T, I, I, V, V) : V fn
@@ -152,6 +153,7 @@ LitAtK(false, s, i, n, l, r) => LitAt(s, i, n, r) @20
 PrefAt(s, i, n, l) => PrefAtK(IntLe(IntAdd(i, StrLen(l)), n), s, i, l) @20
 PrefAtK(true, s, i, l) => StrEq(SafeSub(s, i, IntAdd(i, StrLen(l))), l) @20
 PrefAtK(false, s, i, l) => false @20
+GLexLits(tag, c) => LNil() @owise
 GLex(s, lits) => LRev(GLexL(s, 0, StrLen(s), lits, LNil()), LNil()) @20
 GLexL(s, i, n, lits, acc) => GLexA(IntGe(i, n), s, i, n, lits, acc) @20
 GLexA(true, s, i, n, lits, acc) => acc @20
@@ -167,9 +169,9 @@ GLexSl(c, d, s, i, n, lits, acc) => GLexD(IsDig(c), c, s, i, n, lits, acc) @owis
 GLexD(true, c, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(0, s, i, n), n, lits, acc) @20
 GLexD(false, c, s, i, n, lits, acc) => GLexI(IsIdS(c), c, s, i, n, lits, acc) @20
 GLexI(true, c, s, i, n, lits, acc) => GLexBang(SpanCls(1, s, i, n), s, i, n, lits, acc) @20
-GLexI(false, c, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, lits), c, s, i, n, lits, acc) @20
+GLexI(false, c, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, c)), c, s, i, n, lits, acc) @20
 GLexBang(j, s, i, n, lits, acc) => GLexBangK(IntEq(ChOr(s, j, n), 33), j, s, i, n, lits, acc) @20
-GLexBangK(true, j, s, i, n, lits, acc) => GLexPush(s, i, GLexBangM(StrIn(SafeSub(s, i, IntAdd(j, 1)), lits), j), n, lits, acc) @20
+GLexBangK(true, j, s, i, n, lits, acc) => GLexPush(s, i, GLexBangM(StrIn(SafeSub(s, i, IntAdd(j, 1)), GLexLits(lits, -1)), j), n, lits, acc) @20
 GLexBangK(false, j, s, i, n, lits, acc) => GLexPush(s, i, j, n, lits, acc) @20
 GLexBangM(true, j) => IntAdd(j, 1) @20
 GLexBangM(false, j) => j @20
@@ -220,7 +222,7 @@ LRAcc(LNil()) => VNone() @20
 "#,
     );
     let _ = writeln!(s, "TkInt(n, 5) => TkIntR(IntLe(n, {MAX256}), n, 5) @10");
-    let _ = writeln!(s, "TkInt(n, w) => TkIntR(IntLe(n, {I128MAX}), n, w) @20");
+    let _ = writeln!(s, "TkInt(n, w) => TkIntR(true, n, w) @20");
     s
 }
 
@@ -378,7 +380,28 @@ impl Lowerer<'_> {
             return name;
         }
         self.eq(&format!("{name}(Abr(x)) => Abr(x) @10"));
-        let lits = str_chain(&sym_lits(g));
+        // Index longest-first punctuation candidates by their leading byte.
+        // A single ASCII byte is already the lexer's fallback. The sentinel
+        // bucket is used only for identifiers followed by an exclamation mark.
+        let lits = format!("VStr({})", lit_str(&name));
+        if matches!(suffix, "_lex" | "_parse_str") {
+            let mut buckets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
+            for literal in sym_lits(g) {
+                if literal.len() > 1 {
+                    if literal.ends_with('!') {
+                        buckets.entry(-1).or_default().push(literal.clone());
+                    }
+                    let first = i32::from(literal.as_bytes()[0]);
+                    buckets.entry(first).or_default().push(literal);
+                }
+            }
+            for (first, candidates) in buckets {
+                self.eq(&format!(
+                    "GLexLits({lits}, {first}) => {} @20",
+                    str_chain(&candidates)
+                ));
+            }
+        }
         match suffix {
             "_lex" => {
                 self.eq(&format!(
@@ -851,62 +874,44 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Table-driven `parse_tokens_lr` over `cached_lalr1_table`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one equation family per LR table component"
-    )]
-    fn lr_parser(&mut self, g: &CoreGrammar) -> String {
-        let ge = esc(&g.name);
-        let lr = format!("LR'{ge}");
-        if !self.gsym(&lr, &[KSort::Val, KSort::Val, KSort::Val]) {
-            return lr;
+    /// Ground KORE evaluation searches equations linearly within a symbol.
+    /// Split large LR tables into smaller symbols indexed by state residue.
+    /// Each bucket still tests the complete state and token, so collisions
+    /// do not change classification or action selection.
+    fn lr_buckets(&mut self, name: &str, sorts: &[KSort], args: &str, count: usize) -> Vec<String> {
+        self.sym(name, sorts);
+        if count == 1 {
+            return vec![name.to_owned()];
         }
-        let table = cached_lalr1_table(g);
-        let cls = format!("LRC'{ge}");
-        let disp = format!("LRCD'{ge}");
-        let look = format!("LRL'{ge}");
-        let act = format!("LRA'{ge}");
-        let goto = format!("LRG'{ge}");
-        let push = format!("LRP'{ge}");
-        self.sym(&cls, &[KSort::Int, KSort::Str]);
-        self.sym(&disp, &[KSort::Int, KSort::Str]);
-        self.sym(&look, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
-        self.sym(
-            &act,
-            &[
-                KSort::Int,
-                KSort::Int,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-                KSort::Val,
-            ],
-        );
-        self.sym(&goto, &[KSort::Int, KSort::Int]);
-        self.sym(&push, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
-        for p in 0..table.cfg.prods.len() {
-            self.sym(
-                &format!("LRR'{ge}'{p}"),
-                &[KSort::Val, KSort::Val, KSort::Val],
-            );
-        }
+        let index = format!("{name}'Index");
+        let mut sig = vec![KSort::Int];
+        sig.extend_from_slice(sorts);
+        self.sym(&index, &sig);
         self.eq(&format!(
-            "{lr}(LCons(VInt(w, s), st), vs, LNil()) => {act}(s, 0, VUnit(), LCons(VInt(w, s), st), vs, LNil()) @20"
+            "{name}({args}) => {index}(IntEMod(s, {count}), {args}) @20"
         ));
-        self.eq(&format!(
-            "{lr}(LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) => {look}({cls}(s, t), LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) @20"
-        ));
-        self.eq(&format!("{lr}(st, vs, ts) => VNone() @owise"));
-        self.eq(&format!(
-            "{look}(VTuple(VInt(w, tid), v), LCons(VInt(w2, s), st), vs, ts) => {act}(s, tid, v, LCons(VInt(w2, s), st), vs, ts) @20"
-        ));
-        self.lr_split_tokens(g, &table, &look, &lr);
-        self.eq(&format!("{look}(x, st, vs, ts) => VNone() @owise"));
+        (0..count)
+            .map(|i| {
+                let bucket = format!("{name}'{i}");
+                self.sym(&bucket, sorts);
+                self.eq(&format!("{index}({i}, {args}) => {bucket}({args}) @20"));
+                bucket
+            })
+            .collect()
+    }
 
+    fn lr_classes(
+        &mut self,
+        g: &CoreGrammar,
+        table: &crate::lang::grammar_lr::LrTable,
+        ge: &str,
+        disp: &str,
+        classes: &[String],
+    ) {
         let specs: Vec<&CoreTokenSpec> = g.tokens.iter().filter(|t| !t.is_skip).collect();
         let mut chains: BTreeMap<Vec<(usize, usize)>, String> = BTreeMap::new();
         for (state, acts) in table.actions.iter().enumerate() {
+            let cls = &classes[state % classes.len()];
             for (lit, &tid) in &table.cfg.lit_to_term {
                 if acts.contains_key(&tid) {
                     self.eq(&format!(
@@ -952,10 +957,77 @@ impl Lowerer<'_> {
             }
             self.eq(&format!("{disp}({state}, t) => {chain_name}(t) @20"));
         }
-        self.eq(&format!("{cls}(s, t) => {disp}(s, t) @owise"));
+        for cls in classes {
+            self.eq(&format!("{cls}(s, t) => {disp}(s, t) @owise"));
+        }
         self.eq(&format!("{disp}(s, t) => VNone() @owise"));
+    }
+
+    /// Table-driven `parse_tokens_lr` over `cached_lalr1_table`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one equation family per LR table component"
+    )]
+    fn lr_parser(&mut self, g: &CoreGrammar) -> String {
+        let ge = esc(&g.name);
+        let lr = format!("LR'{ge}");
+        if !self.gsym(&lr, &[KSort::Val, KSort::Val, KSort::Val]) {
+            return lr;
+        }
+        let table = cached_lalr1_table(g);
+        let cls = format!("LRC'{ge}");
+        let disp = format!("LRCD'{ge}");
+        let look = format!("LRL'{ge}");
+        let act = format!("LRA'{ge}");
+        let goto = format!("LRG'{ge}");
+        let push = format!("LRP'{ge}");
+        let entries: usize = table.actions.iter().map(BTreeMap::len).sum();
+        let count = if entries < 256 {
+            1
+        } else {
+            entries.isqrt().min(64)
+        };
+        let classes = self.lr_buckets(&cls, &[KSort::Int, KSort::Str], "s, t", count);
+        self.sym(&disp, &[KSort::Int, KSort::Str]);
+        self.sym(&look, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
+        let actions = self.lr_buckets(
+            &act,
+            &[
+                KSort::Int,
+                KSort::Int,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+                KSort::Val,
+            ],
+            "s, tid, v, st, vs, ts",
+            count,
+        );
+        self.sym(&goto, &[KSort::Int, KSort::Int]);
+        self.sym(&push, &[KSort::Val, KSort::Val, KSort::Val, KSort::Val]);
+        for p in 0..table.cfg.prods.len() {
+            self.sym(
+                &format!("LRR'{ge}'{p}"),
+                &[KSort::Val, KSort::Val, KSort::Val],
+            );
+        }
+        self.eq(&format!(
+            "{lr}(LCons(VInt(w, s), st), vs, LNil()) => {act}(s, 0, VUnit(), LCons(VInt(w, s), st), vs, LNil()) @20"
+        ));
+        self.eq(&format!(
+            "{lr}(LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) => {look}({cls}(s, t), LCons(VInt(w, s), st), vs, LCons(VStr(t), ts)) @20"
+        ));
+        self.eq(&format!("{lr}(st, vs, ts) => VNone() @owise"));
+        self.eq(&format!(
+            "{look}(VTuple(VInt(w, tid), v), LCons(VInt(w2, s), st), vs, ts) => {act}(s, tid, v, LCons(VInt(w2, s), st), vs, ts) @20"
+        ));
+        self.lr_split_tokens(g, &table, &look, &lr);
+        self.eq(&format!("{look}(x, st, vs, ts) => VNone() @owise"));
+
+        self.lr_classes(g, &table, &ge, &disp, &classes);
 
         for (state, acts) in table.actions.iter().enumerate() {
+            let act = &actions[state % count];
             for (&tid, a) in acts {
                 let lhs = format!("{act}({state}, {tid}, v, st, vs, ts)");
                 match a {
@@ -972,7 +1044,9 @@ impl Lowerer<'_> {
                 }
             }
         }
-        self.eq(&format!("{act}(s, tid, v, st, vs, ts) => VNone() @owise"));
+        for act in actions {
+            self.eq(&format!("{act}(s, tid, v, st, vs, ts) => VNone() @owise"));
+        }
 
         for (state, gs) in table.gotos.iter().enumerate() {
             for (&nt, &ns) in gs {

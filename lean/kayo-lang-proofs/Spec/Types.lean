@@ -293,7 +293,7 @@ inductive KPat where
   | Wild : KPat
   | Var : String → KPat
   | IntLit : Int → KPat
-  | DecLit : KayoU256 → KPat
+  | DecLit : Int → KPat
   | HexLit : String → KPat
   | BoolTrue : KPat
   | BoolFalse : KPat
@@ -474,7 +474,8 @@ inductive KCondExpr where
   | Wrap : KExpr → KCondExpr
 inductive KExpr where
   | Unit : KExpr
-  | IntLit : KayoU256 → KExpr
+  | IntLit : Int → KExpr
+  | FixedLit : KType → Int → KExpr
   | HexLit : String → KExpr
   | BoolTrue : KExpr
   | BoolFalse : KExpr
@@ -580,6 +581,7 @@ def __kayo_canon_KExpr (x : KExpr) : String :=
   match x with
   | .Unit => "ctor(KExpr::Unit" ++ String.intercalate ", " [] ++ ")"
   | .IntLit a0 => "ctor(KExpr::IntLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .FixedLit a0 a1 => "ctor(KExpr::FixedLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .HexLit a0 => "ctor(KExpr::HexLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .BoolTrue => "ctor(KExpr::BoolTrue" ++ String.intercalate ", " [] ++ ")"
   | .BoolFalse => "ctor(KExpr::BoolFalse" ++ String.intercalate ", " [] ++ ")"
@@ -743,6 +745,7 @@ def __kayo_eq_KExpr (x y : KExpr) : Bool :=
   match x, y with
   | .Unit, .Unit => true
   | .IntLit a0, .IntLit b0 => (a0 == b0)
+  | .FixedLit a0 a1, .FixedLit b0 b1 => (a0 == b0) && (a1 == b1)
   | .HexLit a0, .HexLit b0 => (a0 == b0)
   | .BoolTrue, .BoolTrue => true
   | .BoolFalse, .BoolFalse => true
@@ -1306,17 +1309,18 @@ structure CheckEnv where
   effect_ops : (KayoMap String (List (String × UInt64)))
   queries : (KayoSet String)
   fns_ret : (KayoMap String KType)
+  fn_args : (KayoMap String (List KType))
   declared_machines : (KayoSet String)
   machine_items : (KayoMap String (List KMachineItem))
   machines : (KayoMap String CheckedMachine)
 def __kayo_canon_CheckEnv (x : CheckEnv) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a17)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a18)), ("machines: " ++ (KayoCanon.kCanon a19)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a18)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fn_args: " ++ (KayoCanon.kCanon a17)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a19)), ("machines: " ++ (KayoCanon.kCanon a20)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
 instance : KayoCanon CheckEnv := ⟨__kayo_canon_CheckEnv⟩
 instance : Repr CheckEnv where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_CheckEnv (x y : CheckEnv) : Bool :=
   match x, y with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19) && (a20 == b20)
 instance : BEq CheckEnv := ⟨__kayo_eq_CheckEnv⟩
 inductive KWidth where
   | U8 : KWidth

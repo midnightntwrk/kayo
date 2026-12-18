@@ -84,7 +84,7 @@ class KayoInt (α : Type) where
   kOfNat : Nat → α
 
 def kayoHostShift (sh : Nat) : Nat :=
-  if sh ≤ 4294967295 then sh % 128 else 0
+  min sh 64
 
 instance : KayoInt UInt8 where
   kAdd a b := let s := a.toNat + b.toNat; if s > 255 then .refused "int-overflow" else .ok (UInt8.ofNat s)
@@ -193,24 +193,22 @@ def kayoCheckUnsigned (x upper : Int) : KayoRes Int :=
   else if x > upper then .refused "int-overflow"
   else .ok x
 
-def kayoCheckInt (x : Int) : KayoRes Int :=
-  if x < -170141183460469231731687303715884105728 then .refused "int-underflow"
-  else if x > 170141183460469231731687303715884105727 then .refused "int-overflow"
-  else .ok x
+-- Compatibility name for proofs unfolding the checked arithmetic instance.
+def kayoCheckInt (x : Int) : KayoRes Int := .ok x
 
 instance : KayoInt Int where
   kAdd a b := kayoCheckInt (a + b)
   kSub a b := kayoCheckInt (a - b)
   kMul a b := kayoCheckInt (a * b)
-  kDiv a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a / b)
-  kRem a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a % b)
-  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a.tdiv b)
-  kTruncRem a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a.tmod b)
-  kNeg a := kayoCheckInt (-a)
-  kBitAnd a b := (BitVec.ofInt 128 a &&& BitVec.ofInt 128 b).toInt
-  kBitOr a b := (BitVec.ofInt 128 a ||| BitVec.ofInt 128 b).toInt
-  kBitXor a b := (BitVec.ofInt 128 a ^^^ BitVec.ofInt 128 b).toInt
-  kShl a sh := (BitVec.ofInt 128 a <<< kayoHostShift sh).toInt
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a.tdiv b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a.tmod b)
+  kNeg a := .ok (-a)
+  kBitAnd a b := (BitVec.ofInt 64 a &&& BitVec.ofInt 64 b).toInt
+  kBitOr a b := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toInt
+  kBitXor a b := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
+  kShl a sh := (BitVec.ofInt 64 a <<< kayoHostShift sh).toInt
   kShr a sh := a >>> kayoHostShift sh
   kToNat a := a.toNat
   kOfNat n := Int.ofNat n

@@ -2,7 +2,6 @@
 //! Byte-spanned lexer for finalized `kayo-lang` (`docs/dsl-design.md`).
 
 use crate::lang::span::{LangError, Span};
-use crate::lang::u256::KayoU256;
 
 /// Token kinds in finalized `kayo-lang`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,8 +11,8 @@ pub enum TokenKind {
     Ident(String),
     /// Non-negative integer literal fitting in `i128` (decimal or `0x...` hex).
     Int(i128),
-    /// Non-negative unsigned 256-bit integer literal exceeding `i128::MAX`.
-    BigInt(KayoU256),
+    /// Canonical decimal digits of a literal exceeding `i128::MAX`.
+    BigInt(String),
     /// String literal (unescaped contents).
     Str(String),
     /// `true` / `false`.
@@ -416,9 +415,9 @@ impl<'a> Lexer<'a> {
                     span,
                 });
             }
-            if let Some(big) = KayoU256::from_str_radix(&raw, 16) {
+            if let Some(big) = kayo_native_rt::KayoInt::from_str_radix(&raw, 16) {
                 return Ok(Token {
-                    kind: TokenKind::BigInt(big),
+                    kind: TokenKind::BigInt(big.to_string()),
                     span,
                 });
             }
@@ -442,9 +441,9 @@ impl<'a> Lexer<'a> {
                 span,
             });
         }
-        if let Some(big) = KayoU256::from_str_radix(&raw, 10) {
+        if let Some(big) = kayo_native_rt::KayoInt::from_str_radix(&raw, 10) {
             return Ok(Token {
-                kind: TokenKind::BigInt(big),
+                kind: TokenKind::BigInt(big.to_string()),
                 span,
             });
         }

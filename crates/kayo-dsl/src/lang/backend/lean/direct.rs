@@ -41,6 +41,7 @@ impl Direct<'_> {
             Expr::Unit(_) => "()".into(),
             Expr::Var(n, _) => lean_ident(n),
             Expr::Int(n, _) => n.to_string(),
+            Expr::BigInt(n, _) if self.arithmetic => n.clone(),
             Expr::Bool(b, _) => b.to_string(),
             Expr::Str(s, _) => lean_str_lit(s),
             Expr::None(_) => "Option.none".into(),

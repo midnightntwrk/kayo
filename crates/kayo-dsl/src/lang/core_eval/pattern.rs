@@ -16,9 +16,12 @@ pub(super) fn match_pat(pat: &Pat, val: &Val, env: &Env) -> Option<Env> {
     match (pat, val) {
         (Pat::Wild(_), _) | (Pat::None(_), Val::None) => Some(env.clone()),
         (Pat::Int(n, _), Val::Int(_, m)) => (*n == *m).then(|| env.clone()),
-        (Pat::Int(n, _), Val::U256(u)) => (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone()),
-        (Pat::BigInt(u, _), Val::U256(v)) => (*u == *v).then(|| env.clone()),
-        (Pat::BigInt(u, _), Val::Int(_, m)) => (KayoU256::from_i128(*m) == Some(*u)).then(|| env.clone()),
+        (Pat::Int(n, _), Val::U256(u)) => {
+            (KayoU256::from_i128(*n) == Some(*u)).then(|| env.clone())
+        }
+        (Pat::Int(n, _), Val::Z(m)) => (*m == (*n).into()).then(|| env.clone()),
+        (Pat::BigInt(u, _), Val::Z(m)) => (m.to_string() == *u).then(|| env.clone()),
+        (Pat::BigInt(u, _), Val::U256(m)) => (m.to_dec_string() == *u).then(|| env.clone()),
         (Pat::Bool(b1, _), Val::Bool(b2)) => (*b1 == *b2).then(|| env.clone()),
         (Pat::Str(s1, _), Val::Str(s2)) => (s1 == s2).then(|| env.clone()),
         (Pat::Var(x, _), v) => match_var(x, v, env),

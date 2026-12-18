@@ -1,0 +1,513 @@
+//! Exact integers shared by the evaluator and emitted native programs.
+#![no_std]
+extern crate alloc;
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::{
+    cmp::Ordering,
+    fmt,
+    ops::{Add, Mul, Neg, Sub},
+    str::FromStr,
+};
+
+/// A signed integer in canonical form.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KayoInt {
+    /// Values representable without allocation.
+    Small(i128),
+    /// Values outside the signed 128-bit range.
+    Big(Box<BigInt>),
+}
+
+/// Nonzero sign-magnitude integer with little-endian base 2^64 digits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BigInt {
+    negative: bool,
+    digits: Vec<u64>,
+}
+
+fn trim(d: &mut Vec<u64>) {
+    while d.last() == Some(&0) {
+        d.pop();
+    }
+}
+
+fn compare(a: &[u64], b: &[u64]) -> Ordering {
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+fn subtract(a: &mut Vec<u64>, b: &[u64]) {
+    let mut borrow = false;
+    for (i, x) in a.iter_mut().enumerate() {
+        let (v, first) = x.overflowing_sub(b.get(i).copied().unwrap_or(0));
+        (*x, borrow) = v.overflowing_sub(u64::from(borrow));
+        borrow |= first;
+    }
+    debug_assert!(!borrow);
+    trim(a);
+}
+
+impl KayoInt {
+    /// Construct an inline integer.
+    #[must_use]
+    pub const fn from_i128(v: i128) -> Self {
+        Self::Small(v)
+    }
+
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "the magnitude is checked against each signed limit"
+    )]
+    fn new(negative: bool, mut digits: Vec<u64>) -> Self {
+        trim(&mut digits);
+        if digits.len() <= 2 {
+            let n = u128::from(digits.first().copied().unwrap_or(0))
+                | (u128::from(digits.get(1).copied().unwrap_or(0)) << 64);
+            if n <= i128::MAX as u128 + u128::from(negative) {
+                return Self::Small(if negative {
+                    (n as i128).wrapping_neg()
+                } else {
+                    n as i128
+                });
+            }
+        }
+        Self::Big(Box::new(BigInt { negative, digits }))
+    }
+
+    /// Whether the integer is negative.
+    #[must_use]
+    pub fn negative(&self) -> bool {
+        match self {
+            Self::Small(n) => *n < 0,
+            Self::Big(n) => n.negative,
+        }
+    }
+
+    #[expect(clippy::cast_possible_truncation, reason = "split into two limbs")]
+    fn parts(self) -> (bool, Vec<u64>) {
+        match self {
+            Self::Small(n) => {
+                let v = n.unsigned_abs();
+                let mut d = vec![v as u64, (v >> 64) as u64];
+                trim(&mut d);
+                (n < 0, d)
+            }
+            Self::Big(n) => (n.negative, n.digits),
+        }
+    }
+
+    /// Construct from a full unsigned 256-bit value.
+    #[must_use]
+    pub fn from_words(words: [u64; 4]) -> Self {
+        Self::new(false, words.to_vec())
+    }
+
+    /// Low 256 bits in two's complement for explicit modular casts.
+    #[must_use]
+    pub fn words(&self) -> [u64; 4] {
+        let mut out = [0; 4];
+        let (negative, d) = self.clone().parts();
+        let count = d.len().min(4);
+        out[..count].copy_from_slice(&d[..count]);
+        if negative {
+            let mut carry = true;
+            for x in &mut out {
+                (*x, carry) = (!*x).overflowing_add(u64::from(carry));
+            }
+        }
+        out
+    }
+
+    /// Exact unsigned 256-bit conversion, rejecting either out-of-range direction.
+    #[must_use]
+    pub fn checked_words(&self) -> Option<[u64; 4]> {
+        (!self.negative() && !matches!(self, Self::Big(b) if b.digits.len() > 4))
+            .then(|| self.words())
+    }
+
+    /// Low word of a modular cast.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "modulo 2^64"
+    )]
+    pub fn low(&self) -> u64 {
+        match self {
+            Self::Small(n) => *n as u64,
+            Self::Big(b) if b.negative => b.digits[0].wrapping_neg(),
+            Self::Big(b) => b.digits[0],
+        }
+    }
+
+    /// Parse digits in bases 2 through 36 with an optional sign.
+    #[must_use]
+    pub fn from_str_radix(s: &str, radix: u32) -> Option<Self> {
+        let body = s.strip_prefix(['-', '+']).unwrap_or(s);
+        if body.is_empty() || !(2..=36).contains(&radix) {
+            return None;
+        }
+        let mut n = Self::Small(0);
+        for c in body.chars() {
+            n = n * Self::from(radix) + Self::from(c.to_digit(radix)?);
+        }
+        Some(if s.starts_with('-') { -n } else { n })
+    }
+
+    fn divide(self, rhs: Self, euclid: bool) -> Option<(Self, Self)> {
+        if rhs == Self::Small(0) {
+            return None;
+        }
+        if let (Self::Small(a), Self::Small(b)) = (&self, &rhs)
+            && let Some(q) = if euclid {
+                a.checked_div_euclid(*b)
+            } else {
+                a.checked_div(*b)
+            }
+        {
+            return Some((
+                Self::Small(q),
+                Self::Small(if euclid { a.rem_euclid(*b) } else { a % b }),
+            ));
+        }
+        let (na, a) = self.parts();
+        let (nb, b) = rhs.parts();
+        let mut q = vec![0; a.len()];
+        let mut r = Vec::new();
+        for i in (0..a.len() * 64).rev() {
+            let mut carry = (a[i / 64] >> (i % 64)) & 1;
+            for x in &mut r {
+                let top = *x >> 63;
+                *x = (*x << 1) | carry;
+                carry = top;
+            }
+            if carry != 0 {
+                r.push(carry);
+            }
+            if compare(&r, &b) != Ordering::Less {
+                subtract(&mut r, &b);
+                q[i / 64] |= 1 << (i % 64);
+            }
+        }
+        let q = Self::new(na != nb, q);
+        if euclid && na && !r.is_empty() {
+            let mut diff = b;
+            subtract(&mut diff, &r);
+            Some((
+                q + Self::Small(if nb { 1 } else { -1 }),
+                Self::new(false, diff),
+            ))
+        } else {
+            Some((q, Self::new(na, r)))
+        }
+    }
+
+    /// Euclidean quotient, undefined only at zero.
+    #[must_use]
+    pub fn checked_div_euclid(self, rhs: Self) -> Option<Self> {
+        self.divide(rhs, true).map(|p| p.0)
+    }
+    /// Nonnegative remainder, undefined only at zero.
+    #[must_use]
+    pub fn checked_rem_euclid(self, rhs: Self) -> Option<Self> {
+        self.divide(rhs, true).map(|p| p.1)
+    }
+    /// Quotient rounded toward zero.
+    #[must_use]
+    pub fn trunc_div(self, rhs: Self) -> Option<Self> {
+        self.divide(rhs, false).map(|p| p.0)
+    }
+    /// Remainder corresponding to truncation toward zero.
+    #[must_use]
+    pub fn trunc_rem(self, rhs: Self) -> Option<Self> {
+        self.divide(rhs, false).map(|p| p.1)
+    }
+}
+
+impl Default for KayoInt {
+    fn default() -> Self {
+        Self::Small(0)
+    }
+}
+impl FromStr for KayoInt {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        Self::from_str_radix(s, 10).ok_or(())
+    }
+}
+impl Ord for KayoInt {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Small(a), Self::Small(b)) => a.cmp(b),
+            (Self::Big(a), Self::Big(b)) => b.negative.cmp(&a.negative).then_with(|| {
+                if a.negative {
+                    compare(&b.digits, &a.digits)
+                } else {
+                    compare(&a.digits, &b.digits)
+                }
+            }),
+            (Self::Big(a), _) => {
+                if a.negative {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            }
+            (_, Self::Big(b)) => {
+                if b.negative {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
+            }
+        }
+    }
+}
+impl PartialOrd for KayoInt {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Neg for KayoInt {
+    type Output = Self;
+    fn neg(self) -> Self {
+        if let Self::Small(a) = self
+            && let Some(n) = a.checked_neg()
+        {
+            return Self::Small(n);
+        }
+        let (s, d) = self.parts();
+        Self::new(!s, d)
+    }
+}
+impl Add for KayoInt {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        if let (Self::Small(a), Self::Small(b)) = (&self, &rhs)
+            && let Some(n) = a.checked_add(*b)
+        {
+            return Self::Small(n);
+        }
+        let (mut sa, mut a) = self.parts();
+        let (mut sb, mut b) = rhs.parts();
+        if compare(&a, &b) == Ordering::Less {
+            core::mem::swap(&mut a, &mut b);
+            core::mem::swap(&mut sa, &mut sb);
+        }
+        if sa == sb {
+            let mut carry = false;
+            for (i, x) in a.iter_mut().enumerate() {
+                let (v, first) = x.overflowing_add(b.get(i).copied().unwrap_or(0));
+                (*x, carry) = v.overflowing_add(u64::from(carry));
+                carry |= first;
+            }
+            if carry {
+                a.push(1);
+            }
+        } else {
+            subtract(&mut a, &b);
+        }
+        Self::new(sa, a)
+    }
+}
+impl Sub for KayoInt {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        self + (-rhs)
+    }
+}
+impl Mul for KayoInt {
+    type Output = Self;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "split the product into low digit and carry"
+    )]
+    fn mul(self, rhs: Self) -> Self {
+        if let (Self::Small(a), Self::Small(b)) = (&self, &rhs)
+            && let Some(n) = a.checked_mul(*b)
+        {
+            return Self::Small(n);
+        }
+        let (sa, a) = self.parts();
+        let (sb, b) = rhs.parts();
+        let mut d = vec![0; a.len() + b.len()];
+        for (i, x) in a.iter().enumerate() {
+            let mut carry = 0;
+            for (j, y) in b.iter().enumerate() {
+                let p = u128::from(*x) * u128::from(*y) + u128::from(d[i + j]) + carry;
+                d[i + j] = p as u64;
+                carry = p >> 64;
+            }
+            d[i + b.len()] = carry as u64;
+        }
+        Self::new(sa != sb, d)
+    }
+}
+impl fmt::Display for KayoInt {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "quotient fits one digit and remainder is below ten"
+    )]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::Big(n) = self else {
+            if let Self::Small(v) = self {
+                return v.fmt(f);
+            }
+            unreachable!()
+        };
+        let mut d = n.digits.clone();
+        let mut buf = Vec::new();
+        while !d.is_empty() {
+            let mut rem = 0;
+            for x in d.iter_mut().rev() {
+                let p = (rem << 64) | u128::from(*x);
+                *x = (p / 10) as u64;
+                rem = p % 10;
+            }
+            buf.push(b'0' + rem as u8);
+            trim(&mut d);
+        }
+        buf.reverse();
+        f.pad_integral(
+            !n.negative,
+            "",
+            core::str::from_utf8(&buf).map_err(|_| fmt::Error)?,
+        )
+    }
+}
+
+/// Exact termination metric.
+pub trait KayoMeasure {
+    /// Numeric measure used to compare recursive calls.
+    fn kayo_measure(&self) -> KayoInt;
+}
+impl KayoMeasure for KayoInt {
+    fn kayo_measure(&self) -> Self {
+        self.clone()
+    }
+}
+impl<T> KayoMeasure for Vec<T> {
+    fn kayo_measure(&self) -> KayoInt {
+        KayoInt::Small(self.len() as i128)
+    }
+}
+impl<A: KayoMeasure, B: KayoMeasure> KayoMeasure for (A, B) {
+    fn kayo_measure(&self) -> KayoInt {
+        self.0.kayo_measure() + self.1.kayo_measure()
+    }
+}
+macro_rules! conversions {
+    ($($t:ty),*) => {$(
+        impl From<$t> for KayoInt {
+            fn from(n: $t) -> Self {
+                Self::Small(i128::from(n))
+            }
+        }
+        impl TryFrom<KayoInt> for $t {
+            type Error = ();
+            fn try_from(n: KayoInt) -> Result<Self, ()> {
+                match n {
+                    KayoInt::Small(v) => Self::try_from(v).map_err(|_| ()),
+                    KayoInt::Big(_) => Err(()),
+                }
+            }
+        }
+        impl KayoMeasure for $t {
+            fn kayo_measure(&self) -> KayoInt {
+                KayoInt::from(*self)
+            }
+        }
+    )*}
+}
+conversions!(u8, u16, u32, u64, i32, i64, i128);
+
+impl fmt::LowerHex for KayoInt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (negative, d) = self.clone().parts();
+        if negative {
+            f.write_str("-")?;
+        }
+        if f.alternate() {
+            f.write_str("0x")?;
+        }
+        let mut limbs = d.iter().rev();
+        write!(f, "{:x}", limbs.next().unwrap_or(&0))?;
+        for x in limbs {
+            write!(f, "{x:016x}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KayoInt as Z;
+    use alloc::{format, string::ToString};
+
+    #[test]
+    fn promotes_and_demotes_at_signed_boundaries() {
+        let max = Z::from(i128::MAX);
+        let min = Z::from(i128::MIN);
+        let positive = max.clone() + Z::from(1);
+        assert_eq!(positive, -min.clone());
+        assert_eq!(
+            min.clone().checked_div_euclid(Z::from(-1)),
+            Some(positive.clone())
+        );
+        assert_eq!(
+            min.clone().checked_rem_euclid(Z::from(-1)),
+            Some(Z::default())
+        );
+        assert_eq!(positive.clone() - Z::from(1), max);
+        assert_eq!(-positive, min);
+        assert_eq!(min.clone() - Z::from(1) + Z::from(1), min);
+        assert!(min.checked_div_euclid(Z::default()).is_none());
+        assert!(max.trunc_rem(Z::default()).is_none());
+    }
+
+    #[test]
+    fn full_width_conversion_products_and_parsing() {
+        let max = Z::from_words([u64::MAX; 4]);
+        let modulus = max.clone() + Z::from(1);
+        assert_eq!(max.checked_words(), Some([u64::MAX; 4]));
+        assert_eq!(modulus.checked_words(), None);
+        assert_eq!(Z::from(-1).words(), max.words());
+        assert_eq!(Z::from(-1).checked_words(), None);
+        assert_eq!(format!("{max:x}"), "f".repeat(64));
+        let square = max.clone() * max.clone();
+        assert_eq!(
+            square.clone().checked_div_euclid(max.clone()),
+            Some(max.clone())
+        );
+        assert_eq!(square.clone().checked_rem_euclid(modulus), Some(Z::from(1)));
+        for n in [square, -max, Z::from(i128::MIN), Z::default()] {
+            assert_eq!(n.to_string().parse::<Z>(), Ok(n.clone()));
+            assert_eq!(Z::from_str_radix(&format!("{n:x}"), 16), Some(n));
+        }
+        for invalid in ["", "-", "+", "1x", "++1"] {
+            assert!(invalid.parse::<Z>().is_err());
+        }
+    }
+
+    #[test]
+    fn signed_division_reconstructs_dividend() {
+        let wide = Z::from_words([1, 0, 0, u64::MAX]);
+        let dividend = wide.clone() * wide.clone() + Z::from(17);
+        for a in [dividend.clone(), -dividend] {
+            for b in [wide.clone(), -wide.clone(), Z::from(3), Z::from(-3)] {
+                for euclid in [false, true] {
+                    let (q, r) = a.clone().divide(b.clone(), euclid).expect("nonzero");
+                    assert_eq!(q * b.clone() + r.clone(), a);
+                    assert!(r < b.clone().max(-b.clone()) && r > b.clone().min(-b.clone()));
+                    if euclid {
+                        assert!(!r.negative());
+                    } else if r != Z::default() {
+                        assert_eq!(r.negative(), a.negative());
+                    }
+                }
+            }
+        }
+    }
+}

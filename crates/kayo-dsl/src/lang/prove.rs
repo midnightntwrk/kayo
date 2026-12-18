@@ -386,8 +386,8 @@ mod tests {
             law_status(
                 "law div_rem: forall a: Int, b: Int . (b != 0) ==> ((b * (a / b)) + (a % b) == a);"
             ),
-            LawProofStatus::Refuted,
-            "the host minimum divided by -1 overflows"
+            LawProofStatus::Proved,
+            "Euclidean reconstruction holds for every nonzero divisor"
         );
         assert_eq!(
             law_status(
@@ -413,9 +413,9 @@ mod tests {
         );
         assert_eq!(
             law_status(
-                "law euclidean_product_underflow: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
+                "law euclidean_product_unbounded: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
             ),
-            LawProofStatus::Refuted
+            LawProofStatus::Proved
         );
         assert_eq!(
             law_status(

@@ -109,6 +109,9 @@ pub(super) fn match_token_spec_contextual(spec: &CoreTokenSpec, tok: &str, block
             return Some(Val::Str(tok.to_owned()));
         }
         let clean: String = hex.chars().filter(|&c| c != '_').collect();
+        if spec.ty == TypeExpr::Int {
+            return kayo_native_rt::KayoInt::from_str_radix(&clean, 16).map(Val::Z);
+        }
         let n = i128::from_str_radix(&clean, 16).ok()?;
         return Some(Val::Int(IntWidth::from_type(&spec.ty), n));
     }
@@ -127,10 +130,10 @@ pub(super) fn match_token_spec_contextual(spec: &CoreTokenSpec, tok: &str, block
                 return None;
             }
             let clean: String = tok.chars().filter(|&c| c != '_').collect();
-            let raw = super::super::u256::KayoU256::from_str_radix(&clean, 10)?;
             if spec.ty == TypeExpr::Int {
-                return Some(Val::Int(IntWidth::Int, raw.to_i128()?));
+                return clean.parse().ok().map(Val::Z);
             }
+            let raw = super::super::u256::KayoU256::from_str_radix(&clean, 10)?;
             Some(super::stdlib::coerce_type(&spec.ty, Val::U256(raw)))
         }
         _ => {
@@ -534,6 +537,9 @@ pub(super) fn match_token_spec(spec: &CoreTokenSpec, g: &CoreGrammar, tok: &str)
             return None;
         }
         let clean: String = hex.chars().filter(|&c| c != '_').collect();
+        if spec.ty == TypeExpr::Int {
+            return kayo_native_rt::KayoInt::from_str_radix(&clean, 16).map(Val::Z);
+        }
         let n = i128::from_str_radix(&clean, 16).ok()?;
         return Some(Val::Int(IntWidth::from_type(&spec.ty), n));
     }
@@ -552,6 +558,9 @@ pub(super) fn match_token_spec(spec: &CoreTokenSpec, g: &CoreGrammar, tok: &str)
                 return None;
             }
             let clean: String = tok.chars().filter(|&c| c != '_').collect();
+            if spec.ty == TypeExpr::Int {
+                return clean.parse().ok().map(Val::Z);
+            }
             let n = clean.parse::<i128>().ok()?;
             Some(Val::Int(IntWidth::from_type(&spec.ty), n))
         }
