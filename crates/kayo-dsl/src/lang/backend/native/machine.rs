@@ -405,6 +405,7 @@ fn emit_state_expr(mn: &str, m: &CoreMachine, se: &StateExpr, ectx: &mut EmitCtx
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "emits trace struct, step helpers, refinement projection, and input methods")]
 fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     let init_st = m
@@ -444,11 +445,21 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => break,\n            }}\n        }}\n        Ok(self)\n    }}"
+        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => break,\n            }}\n        }}\n        Ok(self)\n    }}"
     );
+    let has_user_resume = m
+        .rules
+        .iter()
+        .any(|r| r.name == "resume" && (r.input.is_some() || r.has_input_parens));
+    if !has_user_resume {
+        let _ = writeln!(
+            out,
+            "    pub fn resume(self) -> Result<Self, &'static str> {{ self.__kayo_resume() }}"
+        );
+    }
     let _ = writeln!(
         out,
-        "    pub fn run_auto(tapes: {mn}Tapes, hooks: __KayoHooks) -> Result<Self, &'static str> {{\n        Self::init(tapes, hooks).resume()\n    }}"
+        "    pub fn run_auto(tapes: {mn}Tapes, hooks: __KayoHooks) -> Result<Self, &'static str> {{\n        Self::init(tapes, hooks).__kayo_resume()\n    }}"
     );
     let _ = writeln!(
         out,
@@ -506,14 +517,23 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     out.push_str("}\n\n");
 }
 
+fn typestate_handle_name(mn: &str, state_name: &str) -> String {
+    if matches!(state_name, "Step" | "Tapes" | "State" | "Trace" | "Yield") {
+        format!("{mn}StateHandle_{state_name}")
+    } else {
+        format!("{mn}{state_name}")
+    }
+}
+
 fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
     let mn = &m.name;
     if m.states.is_empty() {
         return;
     }
     for s in &m.states {
+        let hname = typestate_handle_name(mn, &s.name);
         out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
-        let _ = writeln!(out, "pub struct {mn}{} {{", s.name);
+        let _ = writeln!(out, "pub struct {hname} {{");
         let _ = writeln!(out, "    pub tapes: {mn}Tapes,");
         match &s.kind {
             VariantKind::Unit => {}
@@ -538,14 +558,16 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq)]\n");
     let _ = writeln!(out, "pub enum {mn}Yield {{");
     for s in &m.states {
-        let _ = writeln!(out, "    {}({mn}{}),", s.name, s.name);
+        let hname = typestate_handle_name(mn, &s.name);
+        let _ = writeln!(out, "    {}({hname}),", s.name);
     }
     out.push_str("}\n\n");
 
     if let Some(first) = m.states.first()
         && matches!(first.kind, VariantKind::Unit)
     {
-        let _ = writeln!(out, "impl {mn}{} {{", first.name);
+        let first_hname = typestate_handle_name(mn, &first.name);
+        let _ = writeln!(out, "impl {first_hname} {{");
         let _ = writeln!(
             out,
             "    pub const fn init(tapes: {mn}Tapes) -> Self {{ Self {{ tapes }} }}"
@@ -556,22 +578,22 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
             first.name
         );
         for s in &m.states {
+            let hname = typestate_handle_name(mn, &s.name);
             match &s.kind {
                 VariantKind::Unit => {
                     let _ = writeln!(
                         out,
-                        "            {mn}State::{} => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes }}),",
-                        s.name, s.name, s.name
+                        "            {mn}State::{} => {mn}Yield::{}({hname} {{ tapes: cur_tapes }}),",
+                        s.name, s.name
                     );
                 }
                 VariantKind::Tuple(ts) => {
                     let vs: Vec<String> = (0..ts.len()).map(|i| format!("field_{i}")).collect();
                     let _ = writeln!(
                         out,
-                        "            {mn}State::{}({}) => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes, {} }}),",
+                        "            {mn}State::{}({}) => {mn}Yield::{}({hname} {{ tapes: cur_tapes, {} }}),",
                         s.name,
                         vs.join(", "),
-                        s.name,
                         s.name,
                         vs.join(", ")
                     );
@@ -580,10 +602,9 @@ fn emit_typestate_handles(out: &mut String, m: &CoreMachine) {
                     let vs: Vec<String> = fs.iter().map(|f| rust_ident(&f.name)).collect();
                     let _ = writeln!(
                         out,
-                        "            {mn}State::{} {{ {} }} => {mn}Yield::{}({mn}{} {{ tapes: cur_tapes, {} }}),",
+                        "            {mn}State::{} {{ {} }} => {mn}Yield::{}({hname} {{ tapes: cur_tapes, {} }}),",
                         s.name,
                         vs.join(", "),
-                        s.name,
                         s.name,
                         vs.join(", ")
                     );
@@ -666,10 +687,12 @@ fn emit_typestate_input_methods(out: &mut String, m: &CoreMachine) {
                 };
                 let rn = rust_ident(&r.name);
                 let rp = rust_ident(pname);
-                let _ = writeln!(out, "impl {mn}{from_s} {{");
+                let from_h = typestate_handle_name(mn, from_s);
+                let to_h = typestate_handle_name(mn, to_s);
+                let _ = writeln!(out, "impl {from_h} {{");
                 let _ = writeln!(
                     out,
-                    "    pub fn {rn}(self, {rp}: {}) -> {mn}{to_s} {{\n        let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match __kayo_input_{mn}_{rn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {mn}{to_s} {{ tapes }}\n    }}\n}}\n",
+                    "    pub fn {rn}(self, {rp}: {}) -> {to_h} {{\n        let hooks = __KayoHooks::default();\n        let st = {from_state_ctor};\n        let tapes = match __kayo_input_{mn}_{rn}(&self.tapes, &st, {rp}, &hooks) {{\n            Ok(Some((nt, _, _))) => nt,\n            _ => self.tapes,\n        }};\n        {to_h} {{ tapes }}\n    }}\n}}\n",
                     rust_type(pty)
                 );
             }

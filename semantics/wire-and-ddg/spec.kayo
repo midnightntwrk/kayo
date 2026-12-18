@@ -1,0 +1,227 @@
+// Showcase Spec #3 (T12): Stratified Tier A LR(1) + Tier C Data-Dependent Text & Binary Wire Framing.
+//
+// Proves in a single Kayo 2.0 specification that:
+// 1. `HeaderExpr : CalcLex <-> HExpr` is strictly `LR(1)` (Tier A) with lossless CST & minimal-parens unparse.
+// 2. `XmlGrammar : XmlLex <-> XmlNode` enforces `<open>...</close>` matching via trailing `where { requires close == open; }`.
+// 3. `RawStrGrammar : RawLex <-> RawStr` parses Rust `r###"..."###` via parameterized `RawBody(n: Int)`.
+// 4. `TlvWire : Bytes <-> TlvFrame` unifies binary wire protocols with `mapping tlv_tag` + `Bytes::u16_be` + `Bytes::take(len)`
+//    and exact byte-for-byte `TlvWire_unparse_bytes` roundtrip!
+// 5. `hillclimb.toml` asserts `grammar_class = "lr1"` globally while explicitly overriding ONLY the 3 Tier C grammars.
+
+tokens CalcLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+
+enum HExpr {
+    Lit(Int),
+    Mul(HExpr, HExpr),
+    Add(HExpr, HExpr),
+}
+
+grammar HeaderExpr : CalcLex <-> HExpr {
+    HExpr {
+        "(" e ")" <-> e;
+        Num(n) <-> HExpr::Lit(n);
+        a "*" b <-> HExpr::Mul(a, b);
+        a "+" b <-> HExpr::Add(a, b);
+        precedence {
+            left HExpr::Mul;
+            left HExpr::Add;
+        }
+    }
+}
+
+tokens XmlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum XmlNode {
+    Elem(Str, List<XmlNode>),
+    Text(Str),
+}
+
+grammar XmlGrammar : XmlLex <-> XmlNode {
+    XmlNode {
+        "<" open:Ident ">" kids:XmlNode* "</" close:Ident ">" <-> XmlNode::Elem(open, kids)
+            where { requires close == open; };
+        t:Ident <-> XmlNode::Text(t);
+    }
+}
+
+tokens RawLex {
+    Hash : Str = "#",
+    AnyChar : Str = ".",
+}
+
+enum RawStr {
+    Lit(Str),
+}
+
+grammar RawStrGrammar : RawLex <-> RawStr {
+    RawStr {
+        "r" hs:Hash* "\"" body:RawBody(List::len(hs)) <-> RawStr::Lit(body);
+    }
+    RawBody(n: Int) -> Str {
+        "\"" end_hs:Hash* <-> Str::empty()
+            where { requires List::len(end_hs) == n; };
+        c:AnyChar rest:RawBody(n) <-> Str::concat(c, rest);
+    }
+}
+
+enum TlvTag {
+    Ping,
+    Data,
+}
+
+mapping tlv_tag : U8 <-> TlvTag {
+    0x01 <-> TlvTag::Ping,
+    0x02 <-> TlvTag::Data,
+}
+
+enum TlvFrame {
+    Frame(TlvTag, Bytes),
+}
+
+grammar TlvWire : Bytes <-> TlvFrame {
+    TlvFrame {
+        tag:tlv_tag len:Bytes::u16_be payload:Bytes::take(len) <-> TlvFrame::Frame(tag, payload);
+    }
+}
+
+fn eval_hexpr(e: HExpr) -> Int {
+    match e {
+        HExpr::Lit(n) => n,
+        HExpr::Add(a, b) => eval_hexpr(a) + eval_hexpr(b),
+        HExpr::Mul(a, b) => eval_hexpr(a) * eval_hexpr(b),
+    }
+}
+
+fn count_xml_nodes(n: XmlNode) -> Int {
+    match n {
+        XmlNode::Text(_) => 1,
+        XmlNode::Elem(_, kids) => 1 + count_xml_list(kids, 0),
+    }
+}
+
+fn count_xml_list(xs: List<XmlNode>, i: Int) -> Int {
+    if i >= U64::to_int(List::len(xs)) {
+        0
+    } else {
+        match List::get(xs, i) {
+            Option::Some(n) => count_xml_nodes(n) + count_xml_list(xs, i + 1),
+            Option::None => 0,
+        }
+    }
+}
+
+fn hex_nibble(b: Int) -> Option<Int> {
+    if b >= 48 && b <= 57 {
+        Option::Some(b - 48)
+    } else if b >= 97 && b <= 102 {
+        Option::Some(b - 87)
+    } else if b >= 65 && b <= 70 {
+        Option::Some(b - 55)
+    } else {
+        Option::None
+    }
+}
+
+fn parse_hex_bytes(s: Str, i: Int, acc: List<U8>) -> Option<Bytes> {
+    let n = U64::to_int(Str::len(s));
+    if i >= n {
+        Option::Some(Bytes::from_list(acc))
+    } else {
+        let b0 = match Str::byte_at(s, i) {
+            Option::Some(v) => U8::to_int(v),
+            Option::None => 0,
+        };
+        if b0 == 32 || b0 == 10 || b0 == 13 || b0 == 9 {
+            parse_hex_bytes(s, i + 1, acc)
+        } else if i + 1 >= n {
+            Option::None
+        } else {
+            let b1 = match Str::byte_at(s, i + 1) {
+                Option::Some(v) => U8::to_int(v),
+                Option::None => 0,
+            };
+            let hi = hex_nibble(b0)?;
+            let lo = hex_nibble(b1)?;
+            parse_hex_bytes(s, i + 2, List::push(acc, U64::to_u8(Int::to_u64(hi * 16 + lo))))
+        }
+    }
+}
+
+fn strip_trailing_nl(s: Str) -> Str {
+    match Str::strip_suffix(s, "\n") {
+        Option::Some(r) => strip_trailing_nl(r),
+        Option::None => s,
+    }
+}
+
+fn eval_source(raw: Str) -> Result<Str, Str> {
+    let src = strip_trailing_nl(raw);
+    match Str::strip_prefix(src, "expr:") {
+        Option::Some(body) => match HeaderExpr_parse_cst(body) {
+            Option::None => Result::Err("expr-parse-error"),
+            Option::Some(cst) => {
+                if HeaderExpr_unparse_cst(cst) != body {
+                    Result::Err("cst-not-lossless")
+                } else {
+                    let unp = HeaderExpr_unparse(cst.ast);
+                    if HeaderExpr_parse_str(unp) != Option::Some(cst.ast) {
+                        Result::Err("expr-unparse-mismatch")
+                    } else {
+                        Result::Ok(Int::to_str(eval_hexpr(cst.ast)))
+                    }
+                }
+            },
+        },
+        Option::None => match Str::strip_prefix(src, "xml:") {
+            Option::Some(body) => match XmlGrammar_parse_str(body) {
+                Option::None => Result::Err("xml-parse-error"),
+                Option::Some(node) => {
+                    let unp = XmlGrammar_unparse(node);
+                    if XmlGrammar_parse_str(unp) != Option::Some(node) {
+                        Result::Err("xml-unparse-mismatch")
+                    } else {
+                        Result::Ok(Int::to_str(count_xml_nodes(node)))
+                    }
+                },
+            },
+            Option::None => match Str::strip_prefix(src, "raw:") {
+                Option::Some(body) => match RawStrGrammar_parse_str(body) {
+                    Option::None => Result::Err("raw-parse-error"),
+                    Option::Some(RawStr::Lit(inner)) => Result::Ok(inner),
+                },
+                Option::None => match Str::strip_prefix(src, "tlv:") {
+                    Option::Some(hex) => match parse_hex_bytes(hex, 0, []) {
+                        Option::None => Result::Err("invalid-hex"),
+                        Option::Some(bs) => match TlvWire_parse_bytes(bs) {
+                            Option::None => Result::Err("tlv-parse-error"),
+                            Option::Some(frame) => {
+                                if TlvWire_unparse_bytes(frame) != bs {
+                                    Result::Err("tlv-roundtrip-mismatch")
+                                } else {
+                                    match frame {
+                                        TlvFrame::Frame(TlvTag::Ping, payload) => {
+                                            Result::Ok(Str::concat("ping:", Int::to_str(U64::to_int(Bytes::len(payload)))))
+                                        },
+                                        TlvFrame::Frame(TlvTag::Data, payload) => {
+                                            Result::Ok(Str::concat("data:", Int::to_str(U64::to_int(Bytes::len(payload)))))
+                                        },
+                                    }
+                                }
+                            },
+                        },
+                    },
+                    Option::None => Result::Err("unknown-prefix"),
+                },
+            },
+        },
+    }
+}
+
+law tlv_header_overhead: forall n: Int.
+    !(n >= 0 && n <= 65535) || (n + 3 >= 3 && n + 3 <= 65538);

@@ -657,6 +657,12 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
                     return EvalFlow::Ok(Val::None);
                 };
                 let text = crate::lang::cst::unparse_cst(&tree);
+                {
+                    let mut ghits = w.grammar_hits.borrow_mut();
+                    for prod_key in tree.fired_productions {
+                        *ghits.entry(prod_key).or_default() += 1;
+                    }
+                }
                 w.node_spans.borrow_mut().extend(tree.node_spans);
                 let mut fields = BTreeMap::new();
                 fields.insert("ast".to_owned(), tree.ast);

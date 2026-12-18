@@ -29,7 +29,8 @@ fn run_cond_ops(p: Pt, tup: (Int, Int)) -> Int {
     let c7 = if 0x10 == 16 { 1 } else { 0 };
     let c8 = if id_int(1) == 1 { 1 } else { 0 };
     let c9 = if Option::Some(1) == Option::Some(1) { 1 } else { 0 };
-    let c10 = if Option::None == Option::None { 1 } else { 0 };
+    let opt_none: Option<Int> = Option::None;
+    let c10 = if opt_none == Option::None { 1 } else { 0 };
     let c11 = if "a" ++ "b" == "ab" { 1 } else { 0 };
     let c12 = if 1 != 2 { 1 } else { 0 };
     let c13 = if 7 % 3 == 1 { 1 } else { 0 };

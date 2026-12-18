@@ -832,6 +832,18 @@ impl<'a> LeanEmitCtx<'a> {
         fields: &[(String, Expr)],
     ) -> String {
         let ftypes = self.types.structs.get(name).cloned();
+        let tparams: Vec<String> = self
+            .core
+            .structs
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.type_params.clone())
+            .unwrap_or_default();
+        let ty_annot = if tparams.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}{}", " _".repeat(tparams.len()))
+        };
         let mut lets = Vec::new();
         let base_var = base.map(|b| {
             let bv = self.fresh("sb");
@@ -841,15 +853,17 @@ impl<'a> LeanEmitCtx<'a> {
         });
         let mut assigns = Vec::with_capacity(fields.len());
         for (k, e) in fields {
-            let fty = ftypes.as_ref().and_then(|m| m.get(k));
+            let fty = ftypes.as_ref().and_then(|m| m.get(k)).filter(|ty| {
+                !matches!(ty, TypeExpr::Named(n, _) if tparams.iter().any(|tp| tp == n))
+            });
             let fv = self.fresh("sf");
             let ef = self.emit_expr(e, fty);
             lets.push(format!("let {fv} ← {ef}"));
             assigns.push(format!("{} := {fv}", lean_ident(k)));
         }
         let ctor = match base_var {
-            Some(bv) => format!("({{ {bv} with {} }} : {name})", assigns.join(", ")),
-            None => format!("({{ {} }} : {name})", assigns.join(", ")),
+            Some(bv) => format!("({{ {bv} with {} }} : {ty_annot})", assigns.join(", ")),
+            None => format!("({{ {} }} : {ty_annot})", assigns.join(", ")),
         };
         if lets.is_empty() {
             format!("(pure {ctor})")

@@ -283,42 +283,45 @@ pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContex
     });
 
     // 5. Autonomous run-to-quiescence helper `M__call_run(__inst: M__Inst) -> M__Inst`
+    //    (skip if the machine explicitly declared a user `rule run(...)`!)
     let run_fn_name = format!("{mname}__call_run");
-    let run_next_v = "__run_nxt".to_owned();
-    let run_body = Expr::Match {
-        scrutinee: Box::new(Expr::Call {
-            callee: format!("{mname}__step_once"),
-            args: vec![Expr::Var("__inst".to_owned(), sp)],
+    if !ctx.fns.iter().any(|f| f.name == run_fn_name) {
+        let run_next_v = "__run_nxt".to_owned();
+        let run_body = Expr::Match {
+            scrutinee: Box::new(Expr::Call {
+                callee: format!("{mname}__step_once"),
+                args: vec![Expr::Var("__inst".to_owned(), sp)],
+                span: sp,
+            }),
+            arms: vec![
+                (
+                    Pat::Some(Box::new(Pat::Var(run_next_v.clone(), sp)), sp),
+                    Expr::Call {
+                        callee: run_fn_name.clone(),
+                        args: vec![Expr::Var(run_next_v, sp)],
+                        span: sp,
+                    },
+                ),
+                (Pat::None(sp), Expr::Var("__inst".to_owned(), sp)),
+            ],
             span: sp,
-        }),
-        arms: vec![
-            (
-                Pat::Some(Box::new(Pat::Var(run_next_v.clone(), sp)), sp),
-                Expr::Call {
-                    callee: run_fn_name.clone(),
-                    args: vec![Expr::Var(run_next_v, sp)],
-                    span: sp,
-                },
-            ),
-            (Pat::None(sp), Expr::Var("__inst".to_owned(), sp)),
-        ],
-        span: sp,
-    };
-    ctx.fns.push(FnDecl {
-        name: run_fn_name,
-        type_params: Vec::new(),
-        is_partial: true,
-        decreases: None,
-        requires: None,
-        params: vec![Param {
-            name: "__inst".to_owned(),
-            ty: inst_ty.clone(),
+        };
+        ctx.fns.push(FnDecl {
+            name: run_fn_name,
+            type_params: Vec::new(),
+            is_partial: true,
+            decreases: None,
+            requires: None,
+            params: vec![Param {
+                name: "__inst".to_owned(),
+                ty: inst_ty.clone(),
+                span: sp,
+            }],
+            ret_ty: inst_ty,
+            body: run_body,
             span: sp,
-        }],
-        ret_ty: inst_ty,
-        body: run_body,
-        span: sp,
-    });
+        });
+    }
 }
 
 /// Synthesize a pure state-passing function for `handle sub.rule(args...) with Eff => handler_m`

@@ -388,19 +388,17 @@ pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
 }
 
 fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
-    match val {
-        KVal::NTuple(vs) => match_pat_list(ps, vs, env),
-        _ => match ps {
-            [p] => match_pat(p, val, env),
-            [p, rest @ ..] => match val {
-                KVal::Tuple(a, b) => {
-                    let e1 = match_pat(p, a, env)?;
-                    match_tuple_pat(rest, b, e1)
-                },
-                _ => Option::None,
+    match ps {
+        [p] => match_pat(p, val, env),
+        [p, rest @ ..] => match val {
+            KVal::Tuple(a, b) => {
+                let e1 = match_pat(p, a, env)?;
+                match_tuple_pat(rest, b, e1)
             },
-            [] => Option::None,
+            KVal::NTuple(vs) => match_pat_list(ps, vs, env),
+            _ => Option::None,
         },
+        [] => Option::None,
     }
 }
 

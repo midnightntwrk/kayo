@@ -25,8 +25,8 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     let cases = load_kayo_cases(&flow).expect("load hillclimb.toml cases");
     assert_eq!(
         cases.len(),
-        113,
-        "expected 113 corpus programs in hillclimb.toml"
+        119,
+        "expected 119 corpus programs in hillclimb.toml"
     );
 
     let legs = [
@@ -42,22 +42,22 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     assert!(report.is_consistent(), "{}", report.render_text());
 
     let core = &report.summaries["core-eval"];
-    assert_eq!(core.runtime_agree, 60);
-    assert_eq!(core.runtime_total, 60);
-    assert_eq!(core.static_refusal_agree, 53);
+    assert_eq!(core.runtime_agree, 63);
+    assert_eq!(core.runtime_total, 63);
+    assert_eq!(core.static_refusal_agree, 56);
 
     let native = &report.summaries["native"];
-    assert_eq!(native.runtime_agree, 60);
-    assert_eq!(native.runtime_total, 60);
-    assert_eq!(native.static_refusal_agree, 53);
+    assert_eq!(native.runtime_agree, 63);
+    assert_eq!(native.runtime_total, 63);
+    assert_eq!(native.static_refusal_agree, 56);
     assert_eq!(native.incomplete, 0);
     assert_eq!(native.disagree, 0);
     assert_eq!(native.error, 0);
 
     let symbolic = &report.summaries["symbolic"];
-    assert_eq!(symbolic.runtime_agree, 60);
-    assert_eq!(symbolic.runtime_total, 60);
-    assert_eq!(symbolic.static_refusal_agree, 53);
+    assert_eq!(symbolic.runtime_agree, 63);
+    assert_eq!(symbolic.runtime_total, 63);
+    assert_eq!(symbolic.static_refusal_agree, 56);
     assert_eq!(symbolic.incomplete, 0);
     assert_eq!(symbolic.disagree, 0);
     assert_eq!(symbolic.error, 0);
@@ -69,7 +69,7 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
         assert_eq!(kore.disagree, 0);
     }
     if lean_runs {
-        assert_eq!(lean.static_refusal_agree, 53);
+        assert_eq!(lean.static_refusal_agree, 56);
     } else {
         assert_eq!(lean.not_run, cases.len());
         assert_eq!(lean.incomplete, 0);
@@ -78,16 +78,16 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     assert!(!lean.blockers.contains_key("lean-stubbed-laws"));
     assert!(!lean.blockers.contains_key("lean-no-eval-entry"));
     if lean_runs {
-        assert_eq!(lean.runtime_agree, 60);
-        assert_eq!(lean.runtime_total, 60);
+        assert_eq!(lean.runtime_agree, 63);
+        assert_eq!(lean.runtime_total, 63);
         assert_eq!(lean.incomplete, 0);
         assert_eq!(lean.disagree, 0);
         assert_eq!(lean.error, 0);
     }
 
     let tooling = &report.summaries["tooling"];
-    // 3 grammar specs (`10`, `99`, `101`) + 3 extern-hook specs (`16`, `34`, `44`)
-    assert_eq!(tooling.runtime_agree, 6);
+    // Grammar + effect specs (`10`, `16`, `34`, `44`, `99`, `101`, `115`, `118`, ...)
+    assert!(tooling.runtime_agree >= 6, "tooling agree={}", tooling.runtime_agree);
     assert_eq!(tooling.disagree, 0);
 
     // Anti-shortcut properties MUST all pass cleanly

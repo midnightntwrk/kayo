@@ -1,0 +1,31 @@
+[[mutation]]
+id = "xml-drop-tag-match-guard"
+misunderstanding = "XmlGrammar accepts mismatched closing tags by dropping `requires close == open;`"
+  [[mutation.edit]]
+  file = "spec.kayo"
+  find = "where { requires close == open; };"
+  replace = ";"
+
+[[mutation]]
+id = "raw-str-weaken-closing-hashes"
+misunderstanding = "RawBody allows fewer closing `#` characters than opening `#` characters"
+  [[mutation.edit]]
+  file = "spec.kayo"
+  find = "where { requires List::len(end_hs) == n; };"
+  replace = "where { requires List::len(end_hs) <= n; };"
+
+[[mutation]]
+id = "tlv-wrong-endianness"
+misunderstanding = "TlvWire decodes length prefix as little-endian u16_le instead of network big-endian u16_be"
+  [[mutation.edit]]
+  file = "spec.kayo"
+  find = "len:Bytes::u16_be"
+  replace = "len:Bytes::u16_le"
+
+[[mutation]]
+id = "expr-swap-mul-and-add"
+misunderstanding = "HeaderExpr evaluator swaps Mul and Add semantics"
+  [[mutation.edit]]
+  file = "spec.kayo"
+  find = "HExpr::Mul(a, b) => eval_hexpr(a) * eval_hexpr(b),"
+  replace = "HExpr::Mul(a, b) => eval_hexpr(a) + eval_hexpr(b),"

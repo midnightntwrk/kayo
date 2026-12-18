@@ -117,6 +117,8 @@ pub struct CstTree {
     pub ast: Val,
     /// Automatic provenance side-table mapping every reduced AST node to its exact [`NodeSpan`].
     pub node_spans: Vec<(Val, NodeSpan)>,
+    /// User grammar production keys (`grammar::<G>::<label>`) reduced while building this CST.
+    pub fired_productions: Vec<String>,
 }
 
 /// Reconstruct the exact original source byte-for-byte from a [`CstTree`].
@@ -179,6 +181,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
     let mut val_stack: Vec<(Val, usize, usize)> = Vec::new();
     let mut tokens: Vec<CstToken> = Vec::new();
     let mut node_spans: Vec<(Val, NodeSpan)> = Vec::new();
+    let mut fired_productions: Vec<String> = Vec::new();
     let mut byte_pos = 0usize;
 
     loop {
@@ -231,6 +234,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                             root_span,
                             ast,
                             node_spans,
+                            fired_productions,
                         });
                     }
                     CfgAction::OptNone => Val::None,
@@ -274,6 +278,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                                 Val::Ctor(enum_name.clone(), variant.clone(), args)
                             }
                         };
+                        fired_productions.push(format!("grammar::{}::{}", g.name, prod.label));
                         node_spans.push((val.clone(), NodeSpan::from_bytes(src, span_start, span_end)));
                         val
                     }
@@ -295,6 +300,7 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                     root_span,
                     ast,
                     node_spans,
+                    fired_productions,
                 });
             }
             LrAction::NonAssocError => return None,

@@ -136,12 +136,13 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
         cases flow <;> try (cases cont)
         simp only [run_bind, run_request, run_pure, ok_bind] at cont
         obtain ⟨cv, _, next⟩ := bind_ok cont
-        obtain ⟨out, call, ret⟩ := bind_ok next
+        obtain ⟨pruned, _, next2⟩ := bind_ok next
+        obtain ⟨out, call, ret⟩ := bind_ok next2
         split at ret <;> try contradiction
         rw [run_pure] at ret
         cases ret
         obtain ⟨ne, rest⟩ := safe
-        exact (ih _ n rest call).trans (other_tape before k name cv ne)
+        exact (ih _ n rest call).trans (other_tape before k name pruned ne)
 
 theorem readonly_preserved (name : String) (ty : KType) (decls : KayoMap String (Bool × KType))
     (ctx : CheckEnv) (emits : Bool) (hooks : KayoSet String) (ds : List KTapeDiff)

@@ -1,0 +1,93 @@
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_source"
+legs = ["core-eval"]
+
+[oracle]
+kind = "expected"
+
+[hillclimb]
+title = "Wire & DDG Showcase (Tier A LR(1) + XML + Rust Raw Strings + TLV Bytes)"
+grammar_class = "lr1"
+grammar_class_overrides = { XmlGrammar = "data_dependent", RawStrGrammar = "data_dependent", TlvWire = "data_dependent" }
+min_grammar_coverage_pct = 100
+min_obligation_coverage_pct = 100
+
+[[program]]
+id = "01-expr-precedence-and-cst"
+file = "corpus/01-expr-precedence-and-cst.txt"
+expect = "ok:14"
+
+[[program]]
+id = "02-expr-parens-override"
+file = "corpus/02-expr-parens-override.txt"
+expect = "ok:14"
+
+[[program]]
+id = "03-xml-nested-roundtrip"
+file = "corpus/03-xml-nested-roundtrip.txt"
+expect = "ok:3"
+
+[[program]]
+id = "04-xml-refuse-mismatched-tag"
+file = "corpus/04-xml-refuse-mismatched-tag.txt"
+expect = "refused:xml-parse-error"
+
+[[program]]
+id = "05-raw-string-nested-quotes"
+file = "corpus/05-raw-string-nested-quotes.txt"
+expect = "ok:a \"b\"# c"
+
+[[program]]
+id = "06-raw-string-refuse-short-close"
+file = "corpus/06-raw-string-refuse-short-close.txt"
+expect = "refused:raw-parse-error"
+
+[[program]]
+id = "07-tlv-data-frame-roundtrip"
+file = "corpus/07-tlv-data-frame-roundtrip.txt"
+expect = "ok:data:3"
+
+[[program]]
+id = "08-tlv-ping-empty-roundtrip"
+file = "corpus/08-tlv-ping-empty-roundtrip.txt"
+expect = "ok:ping:0"
+
+[[program]]
+id = "09-tlv-refuse-truncated"
+file = "corpus/09-tlv-refuse-truncated.txt"
+expect = "refused:tlv-parse-error"
+
+[[obligation]]
+id = "tier-a:lr1-cst-roundtrip"
+category = "Tier A LR(1)"
+description = "HeaderExpr proved LR(1) with lossless CST and minimal-parens unparse roundtrip"
+cases = ["01-expr-precedence-and-cst", "02-expr-parens-override"]
+
+[[obligation]]
+id = "tier-c:xml-matching-tags"
+category = "Tier C Data-Dependent"
+description = "XmlGrammar accepts matching nested tags with unparse roundtrip and refuses mismatched tags"
+cases = ["03-xml-nested-roundtrip"]
+refusals = ["xml-parse-error"]
+
+[[obligation]]
+id = "tier-c:rust-raw-strings"
+category = "Tier C Data-Dependent"
+description = "RawStrGrammar parses r##\"...\"## via parameterized RawBody(n) and refuses short closing hashes"
+cases = ["05-raw-string-nested-quotes"]
+refusals = ["raw-parse-error"]
+
+[[obligation]]
+id = "tier-c:tlv-bytes-wire"
+category = "Tier C Binary Wire"
+description = "TlvWire composes mapping + Bytes::u16_be + Bytes::take(len) with byte-exact unparse_bytes roundtrip"
+cases = ["07-tlv-data-frame-roundtrip", "08-tlv-ping-empty-roundtrip"]
+refusals = ["tlv-parse-error"]
+
+[[property]]
+name = "expr-explicit-parens-equivalent"
+description = "Explicit precedence parentheses yield the same evaluated result as unparenthesized expression"
+relation = "equivalent_outputs"
+cases = ["01-expr-precedence-and-cst", "02-expr-parens-override"]

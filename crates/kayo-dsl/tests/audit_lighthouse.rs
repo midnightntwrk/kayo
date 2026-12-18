@@ -1952,3 +1952,106 @@ expect = "ok:expr"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn t12_showcase_specs_mini_python_and_wire_ddg_pass_full_hillclimb_gate() {
+    use kayo_dsl::lang::audit::grammar_analysis::GrammarClass;
+    use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
+
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Fast,
+        run_mutations: true,
+        mutation_cap: 8,
+        run_prove: true,
+        gate: true,
+        ..AuditOptions::default()
+    };
+
+    // Showcase Spec #2: `semantics/mini-python` (Tier B INDENT/DEDENT scanner + strictly LR(1) grammar)
+    let py_rep =
+        run_audit(&repo_root().join("semantics/mini-python"), &opts).expect("audit mini-python");
+    assert!(
+        py_rep.soundness_ok && py_rep.gate_ok,
+        "mini-python must pass --gate! soundness={:?} gate={:?}",
+        py_rep.soundness_failures,
+        py_rep.gate_failures
+    );
+    assert_eq!(py_rep.proofs.grammars.len(), 1);
+    assert_eq!(py_rep.proofs.grammars[0].grammar_name, "PyGrammar");
+    assert_eq!(py_rep.proofs.grammars[0].class, GrammarClass::Lr1);
+    assert_eq!(
+        py_rep.proofs.grammars[0].scanner_machine.as_deref(),
+        Some("PyIndentScanner")
+    );
+    assert!(py_rep.proofs.grammars[0].proved_unambiguous);
+    assert!(py_rep.proofs.laws_proved >= 1);
+    let py_cur = py_rep
+        .curated_mutations
+        .as_ref()
+        .expect("mini-python MUTATIONS.toml");
+    assert_eq!(
+        py_cur.killed, py_cur.total,
+        "all mini-python curated mutations must be killed; survived={:?}",
+        py_cur.survived
+    );
+    assert!(py_cur.total >= 4);
+    let py_gcov = py_rep
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-obligations")
+        .expect("mini-python grammar-obligations");
+    assert_eq!(py_gcov.passed, py_gcov.total);
+    assert!(py_gcov.total >= 9);
+    let py_html = render_audit_html(&py_rep, false);
+    assert!(py_html.contains("PyIndentScanner") && py_html.contains("PyGrammar"));
+
+    // Showcase Spec #3: `semantics/wire-and-ddg` (Tier A LR(1) + XML + Rust Raw Strings + TLV Bytes)
+    let wire_rep = run_audit(&repo_root().join("semantics/wire-and-ddg"), &opts)
+        .expect("audit wire-and-ddg");
+    assert!(
+        wire_rep.soundness_ok && wire_rep.gate_ok,
+        "wire-and-ddg must pass --gate! soundness={:?} gate={:?}",
+        wire_rep.soundness_failures,
+        wire_rep.gate_failures
+    );
+    assert_eq!(wire_rep.proofs.grammars.len(), 4);
+    let hdr = wire_rep
+        .proofs
+        .grammars
+        .iter()
+        .find(|g| g.grammar_name == "HeaderExpr")
+        .expect("HeaderExpr");
+    assert_eq!(hdr.class, GrammarClass::Lr1);
+    assert!(hdr.proved_unambiguous && hdr.meets_requirement);
+    for dd_name in ["XmlGrammar", "RawStrGrammar", "TlvWire"] {
+        let g = wire_rep
+            .proofs
+            .grammars
+            .iter()
+            .find(|g| g.grammar_name == dd_name)
+            .expect("Tier C grammar");
+        assert_eq!(g.class, GrammarClass::DataDependent);
+        assert!(g.meets_requirement, "{dd_name} must satisfy override");
+    }
+    assert!(wire_rep.proofs.laws_proved >= 1);
+    let wire_cur = wire_rep
+        .curated_mutations
+        .as_ref()
+        .expect("wire-and-ddg MUTATIONS.toml");
+    assert_eq!(
+        wire_cur.killed, wire_cur.total,
+        "all wire-and-ddg curated mutations must be killed; survived={:?}",
+        wire_cur.survived
+    );
+    assert!(wire_cur.total >= 4);
+    let wire_gcov = wire_rep
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-obligations")
+        .expect("wire-and-ddg grammar-obligations");
+    assert_eq!(wire_gcov.passed, wire_gcov.total);
+    assert!(wire_gcov.total >= 9);
+    let wire_html = render_audit_html(&wire_rep, false);
+    assert!(wire_html.contains("TlvWire") && wire_html.contains("HeaderExpr"));
+}
