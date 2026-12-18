@@ -510,10 +510,10 @@ pub(super) fn finalize_audit_report(
             }
         }
 
-        // Grammar Unambiguity / Class (`LL(1)` / `LR(1)` + bounded ambiguity witness)
+        // Grammar Unambiguity / Class (`LL(1)` / `LR(1)` / `GLR` / `Data-Dependent`)
         if !proofs.grammars.is_empty() {
-            let req = flow_meta.audit.grammar_class;
-            let strict_g = req != GrammarClassRequirement::Any;
+            let strict_g = flow_meta.audit.grammar_class != GrammarClassRequirement::Any
+                || !flow_meta.audit.grammar_class_overrides.is_empty();
             let g_ok = proofs
                 .grammars
                 .iter()
@@ -524,10 +524,22 @@ pub(super) fn finalize_audit_report(
                 .iter()
                 .filter(|g| !g.meets_requirement)
                 .count();
+            let g_waived = proofs
+                .grammars
+                .iter()
+                .filter(|g| {
+                    g.meets_requirement
+                        && !g.proved_unambiguous
+                        && matches!(
+                            g.required_class,
+                            GrammarClassRequirement::DataDependent | GrammarClassRequirement::Glr
+                        )
+                })
+                .count();
             let g_adv = proofs
                 .grammars
                 .len()
-                .saturating_sub(g_ok + g_fail);
+                .saturating_sub(g_ok + g_fail + g_waived);
             axes.push(AxisScore::build(
                 "proofs",
                 "grammar-unambiguity",
@@ -535,13 +547,13 @@ pub(super) fn finalize_audit_report(
                 strict_g,
                 g_ok,
                 g_fail,
-                0,
+                g_waived,
                 g_adv,
                 "proofs",
             ));
             if g_fail > 0 {
                 soundness_failures.push(format!(
-                    "Grammar class assertion `{req:?}` failed on {g_fail} grammar(s)"
+                    "Grammar class assertion failed on {g_fail} grammar(s)"
                 ));
             }
             for g in &proofs.grammars {
@@ -559,14 +571,19 @@ pub(super) fn finalize_audit_report(
                             .find(|c| c.id == g.case_id)
                             .map(|c| c.path.clone()),
                         summary: format!(
-                            "Grammar `{}` is {} (required `{req:?}`){wit}",
+                            "Grammar `{}` is {} (required `{}`){wit}",
                             g.grammar_name,
-                            g.class.label()
+                            g.class.label(),
+                            g.required_class.label()
                         ),
-                        action: "Add precedence/associativity or refactor ambiguous productions"
-                            .to_owned(),
+                        action: "Add precedence/associativity, refactor ambiguous productions, or declare an explicit `grammar_class_overrides` entry".to_owned(),
                     });
-                } else if !g.proved_unambiguous {
+                } else if !g.proved_unambiguous
+                    && !matches!(
+                        g.required_class,
+                        GrammarClassRequirement::DataDependent | GrammarClassRequirement::Glr
+                    )
+                {
                     let wit = g
                         .ambiguity_witness
                         .as_deref()
@@ -584,7 +601,7 @@ pub(super) fn finalize_audit_report(
                             g.grammar_name,
                             g.class.label()
                         ),
-                        action: "Declare precedence or keep advisory if GLR is intentional"
+                        action: "Declare precedence or set `grammar_class_overrides` if GLR/data-dependent is intentional"
                             .to_owned(),
                     });
                 }

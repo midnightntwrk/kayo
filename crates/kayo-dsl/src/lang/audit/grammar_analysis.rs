@@ -8,17 +8,31 @@ use serde::{Deserialize, Serialize};
 use crate::lang::core_ir::CoreGrammar;
 use crate::lang::grammar_lr::{cached_lalr1_table, find_ambiguity_witness_cfg};
 
-/// Optional grammar class assertion declared under `[audit]` in `FLOW.toml`.
+/// Optional grammar class assertion declared under `[hillclimb]` (or legacy `[audit]`)
+/// in `hillclimb.toml` — policy / verification assertion ONLY (never gates language features).
 ///
-/// Defaults to [`Self::Any`] (advisory reporting only, never fails `--gate`). Setting a stricter
-/// class causes `kayo dsl audit` to report a soundness failure if any grammar in the audited
-/// specification falls outside the asserted class.
+/// Forms the strict inclusion lattice `ll1 ⊂ lr1 ⊂ glr ⊂ data_dependent ⊂ any`:
+/// - `any`: advisory only, never fails `--gate`.
+/// - `data_dependent` (`data-dependent`): accepts Tier A (`ll1`/`lr1`/`glr`), Tier B, and Tier C
+///   data-dependent / binary `Bytes` grammars; still rejects proved-`Ambiguous` grammars.
+/// - `glr`: accepts context-free `ll1`, `lr1`, and `glr` grammars; rejects `Ambiguous` and
+///   Tier C `data_dependent` grammars.
+/// - `lr1` / `unambiguous`: requires mathematically proved unambiguity (`LL(1)` or `LR(1)` with
+///   zero unresolved conflicts & zero Tier A lexical clashes; for Tier B scanners, also requires
+///   Z3-proved scanner rule disjointness).
+/// - `ll1`: requires predictive `LL(1)`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrammarClassRequirement {
     /// Advisory only: classify every grammar and report conflicts/witnesses without failing.
     #[default]
     Any,
+    /// Accept Tier C data-dependent / binary grammars as well as context-free grammars
+    /// (still rejects proved-ambiguous skeletons).
+    #[serde(alias = "data-dependent")]
+    DataDependent,
+    /// Accept context-free grammars including GLR (rejects proved-ambiguous and Tier C).
+    Glr,
     /// Require every grammar to be proved unambiguous (`LL(1)` or precedence-resolved `LR(1)`).
     Unambiguous,
     /// Require every grammar to be `LR(1)` (with optional explicit `precedence`/`assoc` resolution).
@@ -33,6 +47,8 @@ impl GrammarClassRequirement {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Any => "any (advisory)",
+            Self::DataDependent => "data-dependent (Tier C)",
+            Self::Glr => "GLR",
             Self::Unambiguous => "unambiguous",
             Self::Lr1 => "LR(1)",
             Self::Ll1 => "LL(1)",
@@ -54,6 +70,9 @@ pub enum GrammarClass {
     /// Unresolved `LALR(1)` conflicts exist, and no ambiguity witness was found within the bound
     /// (requires GLR / Earley, or additional `precedence` disambiguation).
     GlrConflicts,
+    /// Tier C data-dependent grammar (`where` guards, parameterized nonterminals, or `Bytes`
+    /// length-prefixed wire framing). Not context-free `LR(1)`; parsed by memoized DDG engine.
+    DataDependent,
 }
 
 impl GrammarClass {
@@ -65,6 +84,7 @@ impl GrammarClass {
             Self::Lr1 => "LR(1) (unambiguous)",
             Self::Ambiguous => "Ambiguous (witness found)",
             Self::GlrConflicts => "GLR / unresolved conflicts",
+            Self::DataDependent => "Data-Dependent (Tier C)",
         }
     }
 
@@ -79,6 +99,15 @@ impl GrammarClass {
     pub const fn satisfies(self, req: GrammarClassRequirement) -> bool {
         match req {
             GrammarClassRequirement::Any => true,
+            GrammarClassRequirement::DataDependent => {
+                matches!(
+                    self,
+                    Self::Ll1 | Self::Lr1 | Self::GlrConflicts | Self::DataDependent
+                )
+            }
+            GrammarClassRequirement::Glr => {
+                matches!(self, Self::Ll1 | Self::Lr1 | Self::GlrConflicts)
+            }
             GrammarClassRequirement::Unambiguous | GrammarClassRequirement::Lr1 => {
                 matches!(self, Self::Ll1 | Self::Lr1)
             }
@@ -92,32 +121,79 @@ impl GrammarClass {
 pub struct GrammarProofRow {
     /// Case or specification identifier declaring the grammar.
     pub case_id: String,
-    /// Grammar name (`grammar <Name> -> <Ast>`).
+    /// Grammar name (`grammar <Name> : Source <-> Ast`).
     pub grammar_name: String,
     /// Formal class proved or refuted.
     pub class: GrammarClass,
-    /// `true` iff proved unambiguous (`LL(1)` or `LR(1)`).
+    /// Effective class requirement applied to this grammar (after `grammar_class_overrides`).
+    #[serde(default)]
+    pub required_class: GrammarClassRequirement,
+    /// `true` iff proved unambiguous (`LL(1)` or `LR(1)`, plus Z3-disjoint scanner for Tier B).
     pub proved_unambiguous: bool,
-    /// `true` iff `class` satisfies the `[audit] grammar_class` setting.
+    /// `true` iff `class` satisfies `required_class`.
     pub meets_requirement: bool,
     /// Number of productions in the grammar (across all nonterminals).
     pub rule_count: usize,
-    /// Number of `LALR(1)` automaton states constructed.
+    /// Number of `LALR(1)` automaton states constructed (`0` for Tier C data-dependent grammars).
     pub lr1_states: usize,
-    /// Unresolved shift/reduce or reduce/reduce conflicts (empty when `LL(1)` or `LR(1)`).
+    /// Unresolved shift/reduce, reduce/reduce, Tier A lexical clash, or Tier B scanner overlap diagnostics.
     pub conflicts: Vec<String>,
     /// Shortest concrete token string with >= 2 distinct derivations when proved ambiguous.
     pub ambiguity_witness: Option<String>,
+    /// Tier B World-1 scanner machine name when declared via `grammar G : Scanner <-> Ast`.
+    #[serde(default)]
+    pub scanner_machine: Option<String>,
+    /// Tier B joint proof status: `Some(true)` when Z3 proved scanner rule disjointness,
+    /// `Some(false)` when overlapping/inconclusive, `None` when not a Tier B scanner grammar.
+    #[serde(default)]
+    pub scanner_disjoint_proved: Option<bool>,
 }
 
-/// Analyze a single [`CoreGrammar`] (single- or multi-nonterminal) for `LL(1)`, `LALR(1)`/`LR(1)`
-/// unambiguity, and bounded ambiguity witnesses.
+/// Analyze a single [`CoreGrammar`] (Tier A context-aware, Tier B scanner-backed, or Tier C
+/// data-dependent / binary `Bytes`) for `LL(1)`, `LALR(1)`/`LR(1)` unambiguity, and bounded
+/// ambiguity witnesses.
 #[must_use]
 pub fn analyze_grammar(
     case_id: &str,
     grammar: &CoreGrammar,
     req: GrammarClassRequirement,
 ) -> GrammarProofRow {
+    let scanner_machine = grammar.scanner_machine().map(str::to_owned);
+    if grammar.is_data_dependent() {
+        let has_guards_or_params = grammar
+            .nonterms
+            .iter()
+            .any(|nt| !nt.params.is_empty() || nt.rules.iter().any(|r| r.guard.is_some()));
+        let mut ambiguity_witness = None;
+        let class = if has_guards_or_params {
+            GrammarClass::DataDependent
+        } else {
+            let table = cached_lalr1_table(grammar);
+            if !table.conflicts.is_empty()
+                && let Some(wit) = find_ambiguity_witness_cfg(&table.cfg, 6)
+            {
+                ambiguity_witness = Some(wit);
+                GrammarClass::Ambiguous
+            } else {
+                GrammarClass::DataDependent
+            }
+        };
+        return GrammarProofRow {
+            case_id: case_id.to_owned(),
+            grammar_name: grammar.name.clone(),
+            class,
+            required_class: req,
+            proved_unambiguous: false,
+            meets_requirement: class.satisfies(req),
+            rule_count: grammar.rules.len(),
+            lr1_states: 0,
+            conflicts: Vec::new(),
+            ambiguity_witness,
+            scanner_machine,
+            scanner_disjoint_proved: None,
+        };
+    }
+
     let table = cached_lalr1_table(grammar);
 
     let mut all_conflicts = table.conflicts.clone();
@@ -141,11 +217,14 @@ pub fn analyze_grammar(
         case_id: case_id.to_owned(),
         grammar_name: grammar.name.clone(),
         class,
+        required_class: req,
         proved_unambiguous: class.is_proved_unambiguous(),
         meets_requirement: class.satisfies(req),
         rule_count: grammar.rules.len(),
         lr1_states: table.state_count,
         conflicts: all_conflicts,
         ambiguity_witness,
+        scanner_machine,
+        scanner_disjoint_proved: None,
     }
 }

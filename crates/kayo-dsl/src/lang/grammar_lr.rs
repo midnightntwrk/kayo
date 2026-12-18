@@ -298,6 +298,24 @@ pub fn lower_to_cfg(grammar: &CoreGrammar) -> CfgGrammar {
                         rhs.push(CfgSym::Term(tid));
                         var_slots.insert(var.as_str(), slot);
                     }
+                    GrammarItem::TokVariant {
+                        enum_name,
+                        variant,
+                        vars,
+                    } => {
+                        let key = format!("{enum_name}::{variant}");
+                        let tid = intern_tok(&key, &mut terms, &mut tok_to_term);
+                        rhs.push(CfgSym::Term(tid));
+                        if let Some(first_var) = vars.first() {
+                            var_slots.insert(first_var.as_str(), slot);
+                        }
+                    }
+                    GrammarItem::ByteRead { var, kind, .. } => {
+                        let key = format!("Bytes::{kind:?}");
+                        let tid = intern_tok(&key, &mut terms, &mut tok_to_term);
+                        rhs.push(CfgSym::Term(tid));
+                        var_slots.insert(var.as_str(), slot);
+                    }
                     GrammarItem::NonTerm(var) => {
                         rhs.push(CfgSym::NonTerm(cur_nt));
                         var_slots.insert(var.as_str(), slot);
@@ -306,6 +324,7 @@ pub fn lower_to_cfg(grammar: &CoreGrammar) -> CfgGrammar {
                         var,
                         nonterm,
                         repeat,
+                        ..
                     } => {
                         let base_sym = if let Some(&target_nt) = nt_index.get(nonterm) {
                             CfgSym::NonTerm(target_nt)
@@ -589,6 +608,10 @@ pub fn format_rule_label(nt_name: &str, rule: &CoreGrammarRule) -> String {
         .map(|it| match it {
             GrammarItem::Lit(s) => format!("\"{s}\""),
             GrammarItem::TokCap { tok_name, .. } => tok_name.clone(),
+            GrammarItem::TokVariant {
+                enum_name, variant, ..
+            } => format!("{enum_name}::{variant}"),
+            GrammarItem::ByteRead { kind, .. } => format!("Bytes::{kind:?}"),
             GrammarItem::NonTerm(v) => v.clone(),
             GrammarItem::TypedNonTerm {
                 nonterm, repeat, ..
@@ -1520,6 +1543,36 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
             i += 1;
         }
         return Some(i);
+    }
+    // Single wildcard character `.` (any UTF-8 char except newline unless DOTALL; matches any char here)
+    if pat == "." {
+        return rest.chars().next().map(char::len_utf8);
+    }
+    // Negated character class `[^...]` or `[^...]+`
+    if let Some(inner) = pat.strip_prefix("[^") {
+        let (excluded, many) = if let Some(ex) = inner.strip_suffix("]+") {
+            (ex, true)
+        } else if let Some(ex) = inner.strip_suffix(']') {
+            (ex, false)
+        } else {
+            ("", false)
+        };
+        if !excluded.is_empty() {
+            let mut len = 0usize;
+            for ch in rest.chars() {
+                let forbidden = excluded.chars().any(|e| e == ch)
+                    || (excluded.contains("\\n") && ch == '\n')
+                    || (excluded.contains("\\\"") && ch == '"');
+                if forbidden {
+                    break;
+                }
+                len += ch.len_utf8();
+                if !many {
+                    break;
+                }
+            }
+            return (len > 0).then_some(len);
+        }
     }
     rest.starts_with(pat).then_some(pat.len())
 }

@@ -207,8 +207,10 @@ fn private_items(program: &Program) -> std::collections::BTreeMap<DeclKey, &str>
             Ns::Grammar => &[
                 "_parse",
                 "_parse_str",
+                "_parse_bytes",
                 "_parse_cst",
                 "_unparse",
+                "_unparse_bytes",
                 "_unparse_cst",
                 "_lex",
                 "_highlight",

@@ -116,6 +116,7 @@ pub(super) fn run_kayo_corpus_audit(
                         &core,
                         lean_ok,
                         flow_meta.audit.grammar_class,
+                        &flow_meta.audit.grammar_class_overrides,
                         &mut proofs,
                     );
                 }
@@ -544,6 +545,7 @@ pub(super) fn run_external_driver_audit(
             &base_core,
             lean_live_ok,
             flow_meta.audit.grammar_class,
+            &flow_meta.audit.grammar_class_overrides,
         )
     } else {
         ProofAuditSummary {

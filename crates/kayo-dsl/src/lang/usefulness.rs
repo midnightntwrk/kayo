@@ -942,7 +942,7 @@ impl<'a> PatternDecls<'a> {
                 }
                 TopItem::Grammar(g) => {
                     let ast_ty = TypeExpr::Named(g.ast_ty.clone(), vec![]);
-                    for suffix in ["parse", "parse_str"] {
+                    for suffix in ["parse", "parse_str", "parse_bytes"] {
                         this.returns.insert(
                             format!("{}_{suffix}", g.name),
                             TypeExpr::Option(Box::new(ast_ty.clone())),
@@ -955,8 +955,14 @@ impl<'a> PatternDecls<'a> {
                             vec![ast_ty],
                         ))),
                     );
+                    let unparse_ty = if g.source == "Bytes" {
+                        TypeExpr::Bytes
+                    } else {
+                        TypeExpr::Str
+                    };
+                    this.returns.insert(format!("{}_unparse", g.name), unparse_ty);
                     this.returns
-                        .insert(format!("{}_unparse", g.name), TypeExpr::Str);
+                        .insert(format!("{}_unparse_bytes", g.name), TypeExpr::Bytes);
                     this.returns
                         .insert(format!("{}_unparse_cst", g.name), TypeExpr::Str);
                 }

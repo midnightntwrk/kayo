@@ -11,7 +11,11 @@ use crate::lang::grammar_lr::{
 use std::sync::Arc;
 
 pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Val {
-    let parsed = if g.is_multi_nonterm() {
+    let parsed = if let Some(mname) = g.scanner_machine() {
+        super::grammar_ddg::parse_scanner_grammar_str(g, mname, src, w)
+    } else if g.is_data_dependent() {
+        super::grammar_ddg::parse_ddg_str(g, src, w)
+    } else if g.is_multi_nonterm() {
         parse_str_lr_context_aware(g, src, w)
     } else {
         let lexed: Vec<String> = lex_grammar_source(g, src);
@@ -22,6 +26,10 @@ pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Va
 }
 
 pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val {
+    if g.scanner_machine().is_some() {
+        let parsed = super::grammar_ddg::parse_val_tokens_lr(g, toks, w);
+        return parsed.map_or(Val::None, |v| Val::Some(Box::new(v)));
+    }
     let strs: Option<Vec<&str>> = toks
         .iter()
         .map(|v| match v {
@@ -199,7 +207,7 @@ pub(super) fn parse_str_lr_context_aware(
     }
 }
 
-fn reduce_lr_prod(
+pub(super) fn reduce_lr_prod(
     g: &CoreGrammar,
     prod: &crate::lang::grammar_lr::CfgProd,
     children: Vec<Val>,

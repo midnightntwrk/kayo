@@ -2,6 +2,7 @@
 //! Z3 formal law / overlap / bounds verification and Lean / grammar class proof collection.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
@@ -17,14 +18,57 @@ pub(super) fn collect_core_proofs(
     core: &crate::lang::core_ir::CoreProgram,
     lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
+    grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
     summary: &mut ProofAuditSummary,
 ) {
-    collect_lean_and_grammar_proofs(id, core, lean_live_ok, grammar_req, summary);
+    let grammar_start = summary.grammars.len();
+    collect_lean_and_grammar_proofs(
+        id,
+        core,
+        lean_live_ok,
+        grammar_req,
+        grammar_overrides,
+        summary,
+    );
     if summary.z3_available
         && (!core.laws.is_empty() || !core.machines.is_empty())
         && let Ok(rep) = prove_core_laws_with_z3(core)
     {
         fold_prove_report(id, &rep, summary);
+    }
+
+    // Tier B joint proof: verify every scanner-backed grammar's World-1 scanner machine has
+    // Z3-proved disjoint rules (if any pair overlaps or is inconclusive, flag the grammar!).
+    if summary.z3_available {
+        for g_row in &mut summary.grammars[grammar_start..] {
+            let Some(scanner_name) = g_row.scanner_machine.clone() else {
+                continue;
+            };
+            let mut bad_pairs = Vec::new();
+            for ov in &summary.overlaps {
+                if ov.case_id == id && ov.machine == scanner_name && ov.status != "disjoint" {
+                    bad_pairs.push(format!(
+                        "Tier B scanner `{scanner_name}` rule pair `{}` is {} ({})",
+                        ov.pair, ov.status, ov.detail
+                    ));
+                }
+            }
+            if bad_pairs.is_empty() {
+                g_row.scanner_disjoint_proved = Some(true);
+            } else {
+                g_row.scanner_disjoint_proved = Some(false);
+                g_row.conflicts.extend(bad_pairs);
+                g_row.proved_unambiguous = false;
+                if matches!(
+                    g_row.required_class,
+                    GrammarClassRequirement::Ll1
+                        | GrammarClassRequirement::Lr1
+                        | GrammarClassRequirement::Unambiguous
+                ) {
+                    g_row.meets_requirement = false;
+                }
+            }
+        }
     }
 }
 
@@ -33,12 +77,20 @@ pub(super) fn run_single_core_proof(
     core: &crate::lang::core_ir::CoreProgram,
     lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
+    grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
 ) -> ProofAuditSummary {
     let mut summary = ProofAuditSummary {
         z3_available: z3_available(),
         ..ProofAuditSummary::default()
     };
-    collect_core_proofs(label, core, lean_live_ok, grammar_req, &mut summary);
+    collect_core_proofs(
+        label,
+        core,
+        lean_live_ok,
+        grammar_req,
+        grammar_overrides,
+        &mut summary,
+    );
     summary
 }
 
@@ -47,11 +99,16 @@ pub(super) fn collect_lean_and_grammar_proofs(
     core: &crate::lang::core_ir::CoreProgram,
     lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
+    grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
     out: &mut ProofAuditSummary,
 ) {
     // 1. Formal grammar class & unambiguity analysis for every `grammar` block
     for g in &core.grammars {
-        out.grammars.push(analyze_grammar(case_id, g, grammar_req));
+        let eff_req = grammar_overrides
+            .get(&g.name)
+            .copied()
+            .unwrap_or(grammar_req);
+        out.grammars.push(analyze_grammar(case_id, g, eff_req));
     }
 
     // 2. Extract emitted Lean 4 `*_roundtrip` and `*_step_sound` zero-`sorry` theorems

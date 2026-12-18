@@ -1457,3 +1457,498 @@ test cst_and_unparse_laws {
         "expected exact byte spans (0..2) for `10` and (5..7) for `20`"
     );
 }
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "end-to-end Tier B Python INDENT/DEDENT scanner + LR(1) grammar test")]
+fn t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
+    use kayo_dsl::lang::audit::grammar_analysis::{
+        GrammarClass, GrammarClassRequirement, analyze_grammar,
+    };
+    use kayo_dsl::lang::check::check_and_elaborate;
+    use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
+    use kayo_dsl::lang::parser::parse_program;
+
+    // 1. Valid Tier B World-1 scanner machine (zero `emits`!) driving a strictly LR(1) grammar
+    let src = r#"
+enum PyTok {
+    Def,
+    Pass,
+    Colon,
+    Newline,
+    Indent,
+    Dedent,
+    Ident(Str),
+}
+
+enum PyStmt {
+    Pass,
+    Def(Str, List<PyStmt>),
+}
+
+enum PyProg {
+    Prog(List<PyStmt>),
+}
+
+fn count_spaces(s: Str, i: Int) -> Int {
+    if i < Str::len(s) && Str::slice(s, i, i + 1) == " " {
+        count_spaces(s, i + 1)
+    } else {
+        i
+    }
+}
+
+fn is_ident_start(b: Int) -> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+fn is_ident_cont(b: Int) -> Bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn byte_or(s: Str, i: Int) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+fn scan_ident_end(s: Str, i: Int) -> Int {
+    if i < Str::len(s) && is_ident_cont(byte_or(s, i)) {
+        scan_ident_end(s, i + 1)
+    } else {
+        i
+    }
+}
+
+fn peek_top(xs: List<Int>) -> Int {
+    let n = U64::to_int(List::len(xs));
+    if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
+}
+
+fn pop_top(xs: List<Int>) -> List<Int> {
+    let n = U64::to_int(List::len(xs));
+    if n <= 1 { xs } else { List::take(xs, n - 1) }
+}
+
+fn classify_word(w: Str) -> PyTok {
+    if w == "def" {
+        PyTok::Def
+    } else if w == "pass" {
+        PyTok::Pass
+    } else {
+        PyTok::Ident(w)
+    }
+}
+
+machine PyIndentScanner {
+    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool }
+
+    states { Scanning, Ready(PyTok), terminal Eof }
+
+    rule bol_indent: Scanning -> Ready(PyTok::Indent) {
+        src: s,
+        pos: p => count_spaces(s, p),
+        indents: st => List::push(st, count_spaces(s, p) - p),
+        at_bol: b => false,
+    } where {
+        requires b && p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
+        requires next_i - p > peek_top(st);
+    }
+
+    rule bol_dedent: Scanning -> Ready(PyTok::Dedent) {
+        src: s,
+        pos: p,
+        indents: st => pop_top(st),
+        at_bol: b,
+    } where {
+        requires b && p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
+        requires next_i - p < peek_top(st);
+    }
+
+    rule bol_same: Scanning -> Scanning {
+        src: s,
+        pos: p => count_spaces(s, p),
+        indents: st,
+        at_bol: b => false,
+    } where {
+        requires b && p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
+        requires next_i - p == peek_top(st);
+    }
+
+    rule bol_blank: Scanning -> Scanning {
+        src: s,
+        pos: p => count_spaces(s, p) + 1,
+        at_bol: b,
+    } where {
+        requires b && p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) == "\n";
+    }
+
+    rule skip_space: Scanning -> Scanning {
+        src: s,
+        pos: p => p + 1,
+        at_bol: b,
+    } where {
+        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == " ";
+    }
+
+    rule newline: Scanning -> Ready(PyTok::Newline) {
+        src: s,
+        pos: p => p + 1,
+        at_bol: b => true,
+    } where {
+        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == "\n";
+    }
+
+    rule colon: Scanning -> Ready(PyTok::Colon) {
+        src: s,
+        pos: p => p + 1,
+        at_bol: b,
+    } where {
+        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == ":";
+    }
+
+    rule word: Scanning -> Ready(classify_word(Str::slice(s, p, scan_ident_end(s, p + 1)))) {
+        src: s,
+        pos: p => scan_ident_end(s, p + 1),
+        at_bol: b,
+    } where {
+        requires !b && p < Str::len(s) && is_ident_start(byte_or(s, p));
+    }
+
+    rule eof_dedent: Scanning -> Ready(PyTok::Dedent) {
+        src: s,
+        pos: p,
+        indents: st => pop_top(st),
+    } where {
+        requires p >= Str::len(s) && List::len(st) > 1;
+    }
+
+    rule eof_done: Scanning -> Eof {
+        src: s,
+        pos: p,
+        indents: st,
+    } where {
+        requires p >= Str::len(s) && List::len(st) <= 1;
+    }
+
+    rule take() -> PyTok: Ready(tok) -> Scanning {} where { tok }
+}
+
+grammar PyGrammar : PyIndentScanner <-> PyProg {
+    PyProg {
+        stmts:PyStmt+ <-> PyProg::Prog(stmts);
+    }
+    PyStmt {
+        PyTok::Pass PyTok::Newline <-> PyStmt::Pass;
+        PyTok::Def PyTok::Ident(name) PyTok::Colon PyTok::Newline PyTok::Indent body:PyStmt+ PyTok::Dedent <-> PyStmt::Def(name, body);
+    }
+}
+
+test py_nested_blocks {
+    let prog = "def outer:\n  def inner:\n    pass\n  pass\npass\n";
+    let bad = "def broken:\npass\n";
+    (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad))
+}
+"#;
+    let prog = parse_program(src).expect("parse Tier B program");
+    let core = check_and_elaborate(&prog).expect("elaborate Tier B program");
+    let g_proof = analyze_grammar("t09", &core.grammars[0], GrammarClassRequirement::Lr1);
+    assert!(
+        g_proof.proved_unambiguous && g_proof.meets_requirement,
+        "PyGrammar must be proved strictly LR(1): {g_proof:?}"
+    );
+    assert_eq!(g_proof.class, GrammarClass::Lr1);
+    assert_eq!(g_proof.scanner_machine.as_deref(), Some("PyIndentScanner"));
+
+    let res = eval_program(&core);
+    let EvalOutcome::Finished(Val::Tuple(ok_val, bad_val)) = res else {
+        panic!("expected finished tuple, got {res:?}");
+    };
+    let ok_s = format!("{ok_val:?}");
+    assert!(
+        ok_s.contains("outer") && ok_s.contains("inner") && ok_s.contains("Pass"),
+        "expected nested PyStmt::Def(outer, [Def(inner, [Pass]), Pass]), got {ok_s}"
+    );
+    assert_eq!(*bad_val, Val::None, "unindented def body must fail to parse");
+
+    // 2. Negative test: scanner machine declaring World-2 `emits` MUST be refused!
+    let bad_scanner_src = r"
+enum Tok { A }
+enum Ev { Tick }
+enum Node { A }
+machine BadScanner emits Ev {
+    states { Scanning, Ready(Tok), terminal Eof }
+    rule done: Scanning -> Eof {}
+    rule take() -> Tok: Ready(t) -> Scanning {} where { t }
+}
+grammar BadG : BadScanner <-> Node {
+    Node { Tok::A <-> Node::A; }
+}
+test t { 0 }
+";
+    let bad_prog = parse_program(bad_scanner_src).expect("parse bad scanner");
+    let err = check_and_elaborate(&bad_prog).expect_err("scanner with emits must be refused");
+    assert!(
+        err.to_string().contains("invalid-scanner-machine"),
+        "expected invalid-scanner-machine refusal, got {err}"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "end-to-end Tier C XML, Rust raw strings, and TLV Bytes test")]
+fn t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
+    use kayo_dsl::lang::audit::grammar_analysis::{
+        GrammarClass, GrammarClassRequirement, analyze_grammar,
+    };
+    use kayo_dsl::lang::check::check_and_elaborate;
+    use kayo_dsl::lang::core_eval::eval_program;
+    use kayo_dsl::lang::parser::parse_program;
+
+    let src = r###"
+tokens XmlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum XmlNode {
+    Elem(Str, List<XmlNode>),
+    Text(Str),
+}
+
+grammar XmlGrammar : XmlLex <-> XmlNode {
+    XmlNode {
+        "<" open:Ident ">" kids:XmlNode* "</" close:Ident ">" <-> XmlNode::Elem(open, kids)
+            where { requires close == open; };
+        t:Ident <-> XmlNode::Text(t);
+    }
+}
+
+tokens RawLex {
+    Hash : Str = "#",
+    AnyChar : Str = ".",
+}
+
+enum RawStr {
+    Lit(Str),
+}
+
+grammar RawStrGrammar : RawLex <-> RawStr {
+    RawStr {
+        "r" hs:Hash* "\"" body:RawBody(List::len(hs)) <-> RawStr::Lit(body);
+    }
+    RawBody(n: Int) -> Str {
+        "\"" end_hs:Hash* <-> Str::empty()
+            where { requires List::len(end_hs) == n; };
+        c:AnyChar rest:RawBody(n) <-> Str::concat(c, rest);
+    }
+}
+
+enum TlvTag {
+    Ping,
+    Data,
+}
+
+mapping tlv_tag : U8 <-> TlvTag {
+    0x01 <-> TlvTag::Ping,
+    0x02 <-> TlvTag::Data,
+}
+
+enum TlvFrame {
+    Frame(TlvTag, Bytes),
+}
+
+grammar TlvWire : Bytes <-> TlvFrame {
+    TlvFrame {
+        tag:tlv_tag len:Bytes::u16_be payload:Bytes::take(len) <-> TlvFrame::Frame(tag, payload);
+    }
+}
+
+test tier_c_all_three {
+    // 1. XML matching tags + mismatched rejection + bidirectional unparse roundtrip
+    let xml_ok = XmlGrammar_parse_str("<a><b>hello</b></a>");
+    let xml_bad = XmlGrammar_parse_str("<a></b>");
+    let xml_rt = match xml_ok {
+        Option::Some(node) => XmlGrammar_parse_str(XmlGrammar_unparse(node)) == Option::Some(node),
+        Option::None => false,
+    };
+
+    // 2. Rust raw string r##"a "b"# c"## via parameterized RawBody(n)
+    let raw_ok = RawStrGrammar_parse_str("r##\"a \"b\"# c\"##");
+    let raw_bad = RawStrGrammar_parse_str("r##\"unclosed\"#");
+
+    // 3. TLV binary wire framing with mapping + u16_be + Bytes::take(len) + unparse_bytes roundtrip
+    let wire = Bytes::from_list([0x02, 0x00, 0x03, 0x41, 0x42, 0x43]);
+    let tlv_ok = TlvWire_parse_bytes(wire);
+    let tlv_bad = TlvWire_parse_bytes(Bytes::from_list([0x02, 0x00, 0x05, 0x41]));
+    let tlv_rt = match tlv_ok {
+        Option::Some(frame) => TlvWire_unparse_bytes(frame) == wire,
+        Option::None => false,
+    };
+
+    (xml_rt, xml_bad == Option::None, raw_ok, raw_bad == Option::None, tlv_rt, tlv_bad == Option::None)
+}
+"###;
+    let prog = parse_program(src).expect("parse Tier C program");
+    let core = check_and_elaborate(&prog).expect("elaborate Tier C program");
+    assert_eq!(core.grammars.len(), 3);
+    for g in &core.grammars {
+        let lr1_check = analyze_grammar("t10", g, GrammarClassRequirement::Lr1);
+        assert_eq!(lr1_check.class, GrammarClass::DataDependent);
+        assert!(
+            !lr1_check.meets_requirement,
+            "Tier C grammar `{}` must NOT satisfy LR(1)!",
+            g.name
+        );
+        let dd_check = analyze_grammar("t10", g, GrammarClassRequirement::DataDependent);
+        assert!(
+            dd_check.meets_requirement,
+            "Tier C grammar `{}` MUST satisfy DataDependent!",
+            g.name
+        );
+    }
+
+    let res = eval_program(&core);
+    let out_s = format!("{res:?}");
+    assert!(
+        out_s.contains("Ctor(\"RawStr\", \"Lit\", [Str(\"a \\\"b\\\"# c\")])"),
+        "expected parsed Rust raw string body, got {out_s}"
+    );
+    assert!(
+        !out_s.contains("Bool(false)"),
+        "all Tier C roundtrip & negative assertions must be true, got {out_s}"
+    );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "end-to-end T11 lattice and grammar_class_overrides gate test")]
+fn t11_grammar_class_lattice_and_per_grammar_overrides_enforced_by_gate() {
+    use kayo_dsl::lang::audit::grammar_analysis::{GrammarClass, GrammarClassRequirement};
+    use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
+
+    // 1. Verify strict lattice ordering: ll1 ⊂ lr1 ⊂ glr ⊂ data_dependent ⊂ any
+    assert!(GrammarClass::Ll1.satisfies(GrammarClassRequirement::Ll1));
+    assert!(!GrammarClass::Lr1.satisfies(GrammarClassRequirement::Ll1));
+    assert!(GrammarClass::Lr1.satisfies(GrammarClassRequirement::Lr1));
+    assert!(!GrammarClass::GlrConflicts.satisfies(GrammarClassRequirement::Lr1));
+    assert!(GrammarClass::GlrConflicts.satisfies(GrammarClassRequirement::Glr));
+    assert!(!GrammarClass::DataDependent.satisfies(GrammarClassRequirement::Glr));
+    assert!(GrammarClass::DataDependent.satisfies(GrammarClassRequirement::DataDependent));
+    assert!(!GrammarClass::Ambiguous.satisfies(GrammarClassRequirement::DataDependent));
+    assert!(GrammarClass::Ambiguous.satisfies(GrammarClassRequirement::Any));
+
+    // 2. End-to-end `hillclimb.toml` with global `grammar_class = "lr1"`:
+    //    - WITHOUT `grammar_class_overrides`: `XmlGrammar` fails `--gate`!
+    //    - WITH `grammar_class_overrides = { XmlGrammar = "data_dependent" }`: `--gate` PASSES!
+    let tmp = std::env::temp_dir().join(format!("kayo_t11_gate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("corpus")).expect("create corpus dir");
+
+    let spec = r#"
+tokens XmlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Ident : Str = "[a-zA-Z_]+",
+}
+enum XmlNode {
+    Elem(Str, List<XmlNode>),
+    Text(Str),
+}
+grammar XmlGrammar : XmlLex <-> XmlNode {
+    XmlNode {
+        "<" open:Ident ">" kids:XmlNode* "</" close:Ident ">" <-> XmlNode::Elem(open, kids)
+            where { requires close == open; };
+        t:Ident <-> XmlNode::Text(t);
+    }
+}
+tokens CalcLex {
+    #[skip] Ws = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+enum HExpr {
+    Lit(Int),
+    Add(HExpr, HExpr),
+}
+grammar HeaderExpr : CalcLex <-> HExpr {
+    HExpr {
+        Num(n) <-> HExpr::Lit(n);
+        a "+" b <-> HExpr::Add(a, b);
+        precedence { left HExpr::Add; }
+    }
+}
+fn run_case(src: Str) -> Result<Str, Str> {
+    match XmlGrammar_parse_str(src) {
+        Option::Some(_) => Result::Ok("xml"),
+        Option::None => match HeaderExpr_parse_str(src) {
+            Option::Some(_) => Result::Ok("expr"),
+            Option::None => Result::Err("parse-error"),
+        },
+    }
+}
+"#;
+    std::fs::write(tmp.join("spec.kayo"), spec).expect("write spec");
+    std::fs::write(tmp.join("corpus/01-xml.txt"), "<a>hi</a>").expect("write xml");
+    std::fs::write(tmp.join("corpus/02-expr.txt"), "1 + 2").expect("write expr");
+
+    let manifest_strict = r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "run_case"
+legs = ["core-eval"]
+
+[oracle]
+kind = "expected"
+
+[hillclimb]
+title = "T11 Strict LR1"
+grammar_class = "lr1"
+
+[[program]]
+id = "01-xml"
+file = "corpus/01-xml.txt"
+expect = "ok:xml"
+
+[[program]]
+id = "02-expr"
+file = "corpus/02-expr.txt"
+expect = "ok:expr"
+"#;
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_strict).expect("write strict manifest");
+
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Fast,
+        run_mutations: false,
+        run_prove: true,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let rep_fail = run_audit(&tmp, &opts).expect("audit strict lr1 without override");
+    assert!(
+        !rep_fail.soundness_ok && !rep_fail.gate_ok,
+        "XmlGrammar without override must fail grammar_class = \"lr1\""
+    );
+
+    let manifest_override = format!(
+        "{manifest_strict}\n"
+    ).replace(
+        "grammar_class = \"lr1\"",
+        "grammar_class = \"lr1\"\ngrammar_class_overrides = { XmlGrammar = \"data_dependent\" }",
+    );
+    std::fs::write(tmp.join("hillclimb.toml"), manifest_override).expect("write override manifest");
+
+    let rep_ok = run_audit(&tmp, &opts).expect("audit lr1 with XmlGrammar override");
+    assert!(
+        rep_ok.soundness_ok && rep_ok.gate_ok,
+        "XmlGrammar with explicit override must pass --gate! failures={:?}",
+        rep_ok.gate_failures
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

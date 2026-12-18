@@ -1602,6 +1602,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "renders grammar class & Tier B scanner proof table")]
 fn render_grammar_proofs_table(out: &mut String, report: &AuditReport) {
     if report.proofs.grammars.is_empty() {
         return;
@@ -1641,17 +1642,22 @@ fn render_grammar_proofs_table(out: &mut String, report: &AuditReport) {
         for g in &bad {
             let cls = if g.meets_requirement { "c-warn" } else { "c-fail" };
             let mut detail_parts = Vec::new();
+            detail_parts.push(format!("required: <code>{}</code>", esc(g.required_class.label())));
+            if let Some(sc) = &g.scanner_machine {
+                let sc_badge = match g.scanner_disjoint_proved {
+                    Some(true) => format!("Tier B scanner <code>{}</code> (Z3 disjoint)", esc(sc)),
+                    Some(false) => format!("Tier B scanner <code>{}</code> (<span class=\"c-fail\">overlap!</span>)", esc(sc)),
+                    None => format!("Tier B scanner <code>{}</code>", esc(sc)),
+                };
+                detail_parts.push(sc_badge);
+            }
             if let Some(wit) = &g.ambiguity_witness {
                 detail_parts.push(format!("ambiguous witness: <code>{}</code>", esc(wit)));
             }
             for c in g.conflicts.iter().take(3) {
                 detail_parts.push(esc(c));
             }
-            let detail = if detail_parts.is_empty() {
-                "<span class=\"muted\">0 conflicts</span>".to_owned()
-            } else {
-                detail_parts.join("<br/>")
-            };
+            let detail = detail_parts.join("<br/>");
             let cell = optional_code_cell(show_case, &g.case_id);
             let _ = writeln!(
                 out,
@@ -1666,13 +1672,21 @@ fn render_grammar_proofs_table(out: &mut String, report: &AuditReport) {
     }
     if !ok.is_empty() {
         let mut tbl = format!(
-            "  <table class=\"data-tbl\"><thead><tr>{case_hdr}<th>Grammar</th><th class=\"num\">Rules</th><th class=\"num\">LR(1) States</th><th>Class</th><th>Conflicts</th></tr></thead><tbody>\n"
+            "  <table class=\"data-tbl\"><thead><tr>{case_hdr}<th>Grammar</th><th class=\"num\">Rules</th><th class=\"num\">LR(1) States</th><th>Class</th><th>Notes</th></tr></thead><tbody>\n"
         );
         for g in &ok {
             let cell = optional_code_cell(show_case, &g.case_id);
+            let note = match (&g.scanner_machine, g.scanner_disjoint_proved) {
+                (Some(sc), Some(true)) => format!(
+                    "0 conflicts · Tier B scanner <code>{}</code> Z3-disjoint",
+                    esc(sc)
+                ),
+                (Some(sc), _) => format!("0 conflicts · Tier B scanner <code>{}</code>", esc(sc)),
+                (None, _) => "<span class=\"muted\">0 conflicts</span>".to_owned(),
+            };
             let _ = writeln!(
                 tbl,
-                "    <tr>{cell}<td><code>{}</code></td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td><td class=\"mono c-ok\">{}</td><td><span class=\"muted\">0 conflicts</span></td></tr>",
+                "    <tr>{cell}<td><code>{}</code></td><td class=\"num mono\">{}</td><td class=\"num mono\">{}</td><td class=\"mono c-ok\">{}</td><td>{note}</td></tr>",
                 esc(&g.grammar_name),
                 g.rule_count,
                 g.lr1_states,

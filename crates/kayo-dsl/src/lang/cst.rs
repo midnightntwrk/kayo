@@ -455,6 +455,7 @@ fn unparse_nt(
                     var,
                     nonterm,
                     repeat,
+                    ..
                 } => {
                     let Some(&arg_val) = bindings.get(var.as_str()) else {
                         ok = false;
@@ -465,6 +466,10 @@ fn unparse_nt(
                         ok = false;
                         break;
                     }
+                }
+                GrammarItem::TokVariant { .. } | GrammarItem::ByteRead { .. } => {
+                    ok = false;
+                    break;
                 }
             }
         }
@@ -507,6 +512,7 @@ fn unparse_nt(
                     var,
                     nonterm,
                     repeat,
+                    ..
                 } if var == bvar => {
                     if unparse_typed_item(g, nt_map, nonterm, repeat, val, &mut trial).is_none() {
                         ok = false;

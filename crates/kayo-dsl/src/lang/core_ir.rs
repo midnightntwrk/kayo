@@ -133,6 +133,8 @@ pub struct CoreGrammarRule {
     pub items: Vec<GrammarItem>,
     /// Target AST constructor or bracket variable.
     pub rhs: GrammarRhs,
+    /// Optional trailing data-dependent `where { requires ...; }` guard (Tier C).
+    pub guard: Option<Expr>,
 }
 
 /// Sealed nonterminal production group inside a [`CoreGrammar`].
@@ -140,6 +142,8 @@ pub struct CoreGrammarRule {
 pub struct CoreNonTerm {
     /// Nonterminal name (first nonterminal is the start symbol).
     pub name: String,
+    /// Optional data-dependent parameters (`Nt(n: Int)`).
+    pub params: Vec<crate::lang::ast::Param>,
     /// Target AST type produced by this nonterminal.
     pub ast_ty: String,
     /// Resolved productions sorted by descending precedence level.
@@ -178,17 +182,52 @@ pub struct CoreGrammar {
 }
 
 impl CoreGrammar {
-    /// Returns `true` when this grammar declares multiple nonterminals or typed EBNF references.
+    /// Returns `true` when this grammar declares multiple nonterminals, typed EBNF references,
+    /// or Tier B enum-variant terminals.
     #[must_use]
     pub fn is_multi_nonterm(&self) -> bool {
         self.nonterms.len() > 1
+            || matches!(self.source_kind, GrammarSourceKind::ScannerMachine(_))
             || self.nonterms.iter().any(|nt| {
                 nt.rules.iter().any(|r| {
-                    r.items
-                        .iter()
-                        .any(|it| matches!(it, GrammarItem::TypedNonTerm { .. }))
+                    r.items.iter().any(|it| {
+                        matches!(
+                            it,
+                            GrammarItem::TypedNonTerm { .. } | GrammarItem::TokVariant { .. }
+                        )
+                    })
                 })
             })
+    }
+
+    /// Returns `true` when this grammar uses Tier C data-dependent constructs:
+    /// `Bytes` source stream, trailing `where { requires ...; }` guards, parameterized
+    /// nonterminals, or `Bytes::*` stream reads.
+    #[must_use]
+    pub fn is_data_dependent(&self) -> bool {
+        matches!(self.source_kind, GrammarSourceKind::Bytes)
+            || self.nonterms.iter().any(|nt| {
+                !nt.params.is_empty()
+                    || nt.rules.iter().any(|r| {
+                        r.guard.is_some()
+                            || r.items.iter().any(|it| {
+                                matches!(it, GrammarItem::ByteRead { .. })
+                                    || matches!(
+                                        it,
+                                        GrammarItem::TypedNonTerm { args, .. } if !args.is_empty()
+                                    )
+                            })
+                    })
+            })
+    }
+
+    /// Returns the scanner `machine` name when this is a Tier B scanner-backed grammar.
+    #[must_use]
+    pub fn scanner_machine(&self) -> Option<&str> {
+        match &self.source_kind {
+            GrammarSourceKind::ScannerMachine(m) => Some(m.as_str()),
+            _ => None,
+        }
     }
 }
 

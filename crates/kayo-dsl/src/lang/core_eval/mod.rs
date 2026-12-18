@@ -4,6 +4,7 @@
 
 mod expr;
 mod grammar;
+mod grammar_ddg;
 mod machine;
 mod pattern;
 mod stdlib;
@@ -102,9 +103,9 @@ pub(super) enum EvalFlow {
 }
 
 pub(super) struct StepResult {
-    tapes: BTreeMap<String, Val>,
-    state: Val,
-    event: Val,
+    pub(super) tapes: BTreeMap<String, Val>,
+    pub(super) state: Val,
+    pub(super) event: Val,
 }
 
 pub(super) enum StepFlow {

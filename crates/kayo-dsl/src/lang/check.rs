@@ -23,6 +23,8 @@ struct PrePass {
     query_names: BTreeSet<String>,
     decl_hooks: BTreeSet<String>,
     machine_names: BTreeSet<String>,
+    mapping_names: BTreeSet<String>,
+    scanner_machines: BTreeMap<String, MachineDecl>,
     enum_variants: BTreeMap<String, BTreeSet<String>>,
     fn_ret_types: BTreeMap<String, TypeExpr>,
 }
@@ -32,6 +34,8 @@ fn collect_prepass(program: &Program) -> PrePass {
         query_names: BTreeSet::new(),
         decl_hooks: BTreeSet::new(),
         machine_names: BTreeSet::new(),
+        mapping_names: BTreeSet::new(),
+        scanner_machines: BTreeMap::new(),
         enum_variants: BTreeMap::new(),
         fn_ret_types: BTreeMap::new(),
     };
@@ -45,6 +49,10 @@ fn collect_prepass(program: &Program) -> PrePass {
             }
             TopItem::Machine(m) => {
                 pre.machine_names.insert(m.name.clone());
+                pre.scanner_machines.insert(m.name.clone(), m.clone());
+            }
+            TopItem::Mapping(m) => {
+                pre.mapping_names.insert(m.name.clone());
             }
             TopItem::Enum(e) => {
                 let vs = e.variants.iter().map(|v| v.name.clone()).collect();
@@ -196,7 +204,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 mappings.push(m.clone());
             }
             TopItem::Grammar(g) => {
-                grammars.push(seal_grammar(g, &token_groups, &pre.machine_names)?);
+                grammars.push(seal_grammar(g, &token_groups, &pre)?);
             }
             TopItem::Machine(m) => {
                 let owner = decl_modules.get(Ns::Machine, &m.name).cloned();
@@ -402,11 +410,11 @@ const fn default_type_scope(ty: &TypeExpr) -> &'static str {
 
 fn seal_grammar_rules(
     grammar_name: &str,
-    raw_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs)>,
+    raw_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs, Option<Expr>)>,
     prec_blocks: Vec<(Vec<crate::lang::ast::PrecLevel>, Span)>,
 ) -> Result<Vec<CoreGrammarRule>, LangError> {
     let mut declared_ctors: BTreeSet<(String, String)> = BTreeSet::new();
-    for (_, rhs) in &raw_rules {
+    for (_, rhs, _) in &raw_rules {
         match rhs {
             GrammarRhs::Ctor {
                 enum_name, variant, ..
@@ -441,7 +449,7 @@ fn seal_grammar_rules(
 
     let mut resolved: Vec<CoreGrammarRule> = raw_rules
         .into_iter()
-        .map(|(items, rhs)| {
+        .map(|(items, rhs, guard)| {
             let (level, assoc) = match &rhs {
                 GrammarRhs::Ctor {
                     enum_name, variant, ..
@@ -457,11 +465,63 @@ fn seal_grammar_rules(
                 assoc,
                 items,
                 rhs,
+                guard,
             }
         })
         .collect();
     resolved.sort_by_key(|a| std::cmp::Reverse(a.level));
     Ok(resolved)
+}
+
+fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> Result<(), LangError> {
+    if m.emits.is_some() {
+        return Err(LangError::refusal(
+            "invalid-scanner-machine",
+            span,
+            format!(
+                "Tier B scanner machine `{}` for grammar `{grammar_name}` must be pure World-1 (cannot declare `emits`)",
+                m.name
+            ),
+        ));
+    }
+    let mut has_scanning = false;
+    let mut has_ready = false;
+    let mut has_term_eof = false;
+    let mut has_take = false;
+    for item in &m.items {
+        match item {
+            MachineItem::States(vs, _) => {
+                for v in vs {
+                    if v.name == "Scanning" {
+                        has_scanning = true;
+                    }
+                    if v.name == "Ready"
+                        && matches!(&v.kind, crate::lang::ast::VariantKind::Tuple(ts) if ts.len() == 1)
+                    {
+                        has_ready = true;
+                    }
+                    if v.name == "Eof" && v.is_terminal {
+                        has_term_eof = true;
+                    }
+                }
+            }
+            MachineItem::Rule(r) if r.name == "take" && r.ret_ty.is_some() => {
+                has_take = true;
+            }
+            _ => {}
+        }
+    }
+    if !(has_scanning && has_ready && has_term_eof && has_take) {
+        return Err(LangError::refusal(
+            "invalid-scanner-machine",
+            span,
+            format!(
+                "Tier B scanner machine `{}` for grammar `{grammar_name}` must declare `states {{ Scanning, Ready(Tok), terminal Eof }}` and a `take() -> Tok` rule",
+                m.name
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[expect(
@@ -471,8 +531,9 @@ fn seal_grammar_rules(
 fn seal_grammar(
     g: &GrammarDeclBlock,
     token_groups: &BTreeMap<String, Vec<CoreTokenSpec>>,
-    machine_names: &BTreeSet<String>,
+    pre: &PrePass,
 ) -> Result<CoreGrammar, LangError> {
+    type NtBlockRef<'a> = (&'a str, &'a [Param], &'a str, &'a [GrammarItemDecl], Span);
     let mut tokens = Vec::new();
     let source_kind = match g.source.as_str() {
         "Str" => GrammarSourceKind::Str,
@@ -481,7 +542,8 @@ fn seal_grammar(
             if let Some(specs) = token_groups.get(other) {
                 tokens.extend(specs.iter().cloned());
                 GrammarSourceKind::TokensGroup(other.to_owned())
-            } else if machine_names.contains(other) {
+            } else if let Some(mdecl) = pre.scanner_machines.get(other) {
+                validate_tier_b_scanner(mdecl, &g.name, g.span)?;
                 GrammarSourceKind::ScannerMachine(other.to_owned())
             } else {
                 return Err(LangError::refusal(
@@ -495,26 +557,36 @@ fn seal_grammar(
             }
         }
     };
-    let mut top_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs)> = Vec::new();
+    let mut top_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs, Option<Expr>)> =
+        Vec::new();
     let mut top_precs = Vec::new();
-    let mut nt_blocks: Vec<(&str, &str, &[GrammarItemDecl], Span)> = Vec::new();
+    let mut nt_blocks: Vec<NtBlockRef<'_>> = Vec::new();
 
     for item in &g.items {
         match item {
             GrammarItemDecl::InlineToken(td) => tokens.push(token_decl_to_spec(td)),
-            GrammarItemDecl::Rule { items, rhs, .. } => {
-                top_rules.push((items.clone(), rhs.clone()));
+            GrammarItemDecl::Rule {
+                items, rhs, guard, ..
+            } => {
+                top_rules.push((items.clone(), rhs.clone(), guard.as_deref().cloned()));
             }
             GrammarItemDecl::Precedence { levels, span } => {
                 top_precs.push((levels.clone(), *span));
             }
             GrammarItemDecl::NonTermBlock {
                 name,
+                params,
                 ast_ty,
                 items,
                 span,
             } => {
-                nt_blocks.push((name.as_str(), ast_ty.as_str(), items.as_slice(), *span));
+                nt_blocks.push((
+                    name.as_str(),
+                    params.as_slice(),
+                    ast_ty.as_str(),
+                    items.as_slice(),
+                    *span,
+                ));
             }
         }
     }
@@ -534,6 +606,7 @@ fn seal_grammar(
         let resolved = seal_grammar_rules(&g.name, top_rules, top_precs)?;
         let nt = CoreNonTerm {
             name: g.name.clone(),
+            params: Vec::new(),
             ast_ty: g.ast_ty.clone(),
             rules: resolved.clone(),
         };
@@ -542,7 +615,7 @@ fn seal_grammar(
         let mut seen_nts = BTreeSet::new();
         let mut nonterms = Vec::with_capacity(nt_blocks.len());
         let mut flat_rules = Vec::new();
-        for (idx, (nt_name, ast_ty, items, span)) in nt_blocks.into_iter().enumerate() {
+        for (idx, (nt_name, params, ast_ty, items, span)) in nt_blocks.into_iter().enumerate() {
             if !seen_nts.insert(nt_name.to_owned()) {
                 return Err(LangError::refusal(
                     "duplicate-nonterminal",
@@ -564,8 +637,10 @@ fn seal_grammar(
             let mut prec_blocks = Vec::new();
             for it in items {
                 match it {
-                    GrammarItemDecl::Rule { items, rhs, .. } => {
-                        raw_rules.push((items.clone(), rhs.clone()));
+                    GrammarItemDecl::Rule {
+                        items, rhs, guard, ..
+                    } => {
+                        raw_rules.push((items.clone(), rhs.clone(), guard.as_deref().cloned()));
                     }
                     GrammarItemDecl::Precedence { levels, span } => {
                         prec_blocks.push((levels.clone(), *span));
@@ -577,11 +652,12 @@ fn seal_grammar(
             flat_rules.extend(resolved.iter().cloned());
             nonterms.push(CoreNonTerm {
                 name: nt_name.to_owned(),
+                params: params.to_vec(),
                 ast_ty: ast_ty.to_owned(),
                 rules: resolved,
             });
         }
-        // Validate every TypedNonTerm references either a declared nonterminal or a declared token.
+        // Validate every TypedNonTerm references a declared nonterminal, token, or mapping.
         let tok_names: BTreeSet<&str> = tokens.iter().map(|t| t.name.as_str()).collect();
         for nt in &nonterms {
             for r in &nt.rules {
@@ -589,12 +665,13 @@ fn seal_grammar(
                     if let crate::lang::ast::GrammarItem::TypedNonTerm { nonterm, .. } = it
                         && !seen_nts.contains(nonterm.as_str())
                         && !tok_names.contains(nonterm.as_str())
+                        && !pre.mapping_names.contains(nonterm.as_str())
                     {
                         return Err(LangError::refusal(
                             "unknown-nonterminal",
                             g.span,
                             format!(
-                                "unknown nonterminal or token `{nonterm}` referenced in `{}`::`{}`",
+                                "unknown nonterminal, token, or mapping `{nonterm}` referenced in `{}`::`{}`",
                                 g.name, nt.name
                             ),
                         ));

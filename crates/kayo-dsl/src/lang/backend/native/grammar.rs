@@ -445,7 +445,10 @@ fn emit_prefix_statements(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         let _ = write!(ok_cond, " && {v}.is_some()");
                         arg_vars.push(v);
                     }
-                    GrammarItem::TokCap { .. } | GrammarItem::TypedNonTerm { .. } => {}
+                    GrammarItem::TokCap { .. }
+                    | GrammarItem::TypedNonTerm { .. }
+                    | GrammarItem::TokVariant { .. }
+                    | GrammarItem::ByteRead { .. } => {}
                 }
             }
             let _ = writeln!(out, "        if {ok_cond} {{");
@@ -1023,6 +1026,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         var,
                         nonterm,
                         repeat,
+                        ..
                     } => {
                         let arg_idx = args.iter().position(|a| a == var);
                         let boxed = arg_idx
@@ -1071,6 +1075,9 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                             }
                         }
                     }
+                    GrammarItem::TokVariant { .. } | GrammarItem::ByteRead { .. } => {
+                        trial_code.push_str("        return false;\n");
+                    }
                 }
             }
             if let Some((_, close)) = delims {
@@ -1091,6 +1098,7 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
                         var,
                         nonterm,
                         repeat: GrammarRepeat::One,
+                        ..
                     },
                 ] = r.items.as_slice()
                 && var == bvar

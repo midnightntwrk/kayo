@@ -645,6 +645,12 @@ fn emit_ts_rule_body(
             GrammarItem::TokCap { tok_name, .. } => {
                 format!("$.tok_{}", tok_name.to_ascii_lowercase())
             }
+            GrammarItem::TokVariant { variant, .. } => {
+                format!("$.tok_{}", variant.to_ascii_lowercase())
+            }
+            GrammarItem::ByteRead { kind, .. } => {
+                format!("$.bytes_{}", format!("{kind:?}").to_ascii_lowercase())
+            }
             GrammarItem::NonTerm(_) => format!("$.{cur_nt_slug}"),
             GrammarItem::TypedNonTerm {
                 nonterm, repeat, ..
@@ -755,7 +761,19 @@ fn emit_unparse_table(g: &CoreGrammar) -> String {
                 GrammarItem::Lit(l) => format!("{l:?}"),
                 GrammarItem::TokCap { var, .. }
                 | GrammarItem::NonTerm(var)
-                | GrammarItem::TypedNonTerm { var, .. } => format!("{{{var}}}"),
+                | GrammarItem::TypedNonTerm { var, .. }
+                | GrammarItem::ByteRead { var, .. } => format!("{{{var}}}"),
+                GrammarItem::TokVariant {
+                    enum_name,
+                    variant,
+                    vars,
+                } => {
+                    if vars.is_empty() {
+                        format!("{enum_name}::{variant}")
+                    } else {
+                        format!("{enum_name}::{variant}({})", vars.join(", "))
+                    }
+                }
             })
             .collect::<Vec<_>>()
             .join(" ");

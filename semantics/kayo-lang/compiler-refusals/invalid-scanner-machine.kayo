@@ -1,0 +1,23 @@
+// Compiler refusal fixture: a Tier B scanner machine in `grammar G : BadScanner <-> Ast`
+// must declare World-1 `states { Scanning, Ready(Tok), terminal Eof }` and `take() -> Tok`.
+
+enum Tok {
+    Word(Str),
+}
+
+enum Ast {
+    One(Str),
+}
+
+machine BadScanner {
+    tapes { pos: Int }
+    rule tick { pos: p => p + 1 }
+}
+
+grammar G : BadScanner <-> Ast {
+    Ast {
+        Tok::Word(s) <-> Ast::One(s);
+    }
+}
+
+test t { 0 }

@@ -678,14 +678,50 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
             _ => EvalFlow::Refused("missing-field".to_owned()),
         };
     }
+    if let Some(gname) = callee.strip_suffix("_parse_bytes")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::Bytes(bs)] => {
+                let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
+                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+            }
+            _ => EvalFlow::Refused("grammar-parse-non-bytes".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_unparse_bytes")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [ast_val] => match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
+                Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
+                None => EvalFlow::Refused("unparse-failed".to_owned()),
+            },
+            _ => EvalFlow::Refused("unparse-failed".to_owned()),
+        };
+    }
     if let Some(gname) = callee.strip_suffix("_unparse")
         && let Some(&g) = w.grammars.get(gname)
     {
         return match vals.as_slice() {
-            [ast_val] => match crate::lang::cst::unparse_ast(g, ast_val) {
-                Some(s) => EvalFlow::Ok(Val::Str(s)),
-                None => EvalFlow::Refused("unparse-failed".to_owned()),
-            },
+            [ast_val] => {
+                if matches!(g.source_kind, crate::lang::core_ir::GrammarSourceKind::Bytes) {
+                    match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
+                        Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
+                        None => EvalFlow::Refused("unparse-failed".to_owned()),
+                    }
+                } else if g.is_data_dependent() {
+                    match super::grammar_ddg::unparse_ddg_str(g, ast_val, w) {
+                        Some(s) => EvalFlow::Ok(Val::Str(s)),
+                        None => EvalFlow::Refused("unparse-failed".to_owned()),
+                    }
+                } else {
+                    match crate::lang::cst::unparse_ast(g, ast_val) {
+                        Some(s) => EvalFlow::Ok(Val::Str(s)),
+                        None => EvalFlow::Refused("unparse-failed".to_owned()),
+                    }
+                }
+            }
             _ => EvalFlow::Refused("unparse-failed".to_owned()),
         };
     }
@@ -713,11 +749,17 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
     {
         return match vals.as_slice() {
             [Val::Str(src)] => {
-                let lexed = lex_grammar_source(g, src)
-                    .into_iter()
-                    .map(Val::Str)
-                    .collect();
-                EvalFlow::Ok(Val::List(lexed))
+                if let Some(mname) = g.scanner_machine() {
+                    let toks = super::grammar_ddg::run_world1_scanner(mname, src, w)
+                        .unwrap_or_default();
+                    EvalFlow::Ok(Val::List(toks))
+                } else {
+                    let lexed = lex_grammar_source(g, src)
+                        .into_iter()
+                        .map(Val::Str)
+                        .collect();
+                    EvalFlow::Ok(Val::List(lexed))
+                }
             }
             _ => EvalFlow::Refused("grammar-lex-non-str".to_owned()),
         };
@@ -726,6 +768,10 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
         && let Some(&g) = w.grammars.get(gname)
     {
         return match vals.as_slice() {
+            [Val::Bytes(bs)] => {
+                let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
+                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+            }
             [Val::List(toks)] => EvalFlow::Ok(grammar_parse(g, toks, w)),
             _ => EvalFlow::Refused("grammar-parse-non-list".to_owned()),
         };

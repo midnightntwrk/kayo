@@ -556,7 +556,24 @@ pub enum GrammarRepeat {
     Sep1(String),
 }
 
-/// Item on the LHS of a `syntax => AST;` grammar production.
+/// Built-in binary wire-stream read primitive inside `grammar G : Bytes <-> Ast` (`T10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ByteReadKind {
+    /// `Bytes::u8` (1 byte unsigned integer)
+    U8,
+    /// `Bytes::u16_be` (2-byte big-endian unsigned integer)
+    U16Be,
+    /// `Bytes::u16_le` (2-byte little-endian unsigned integer)
+    U16Le,
+    /// `Bytes::u32_be` (4-byte big-endian unsigned integer)
+    U32Be,
+    /// `Bytes::u32_le` (4-byte little-endian unsigned integer)
+    U32Le,
+    /// `Bytes::take(n)` (`n`-byte slice as `Bytes`)
+    Take,
+}
+
+/// Item on the LHS of a `syntax <-> AST;` grammar production.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum GrammarItem {
     /// Literal keyword/operator/delimiter string (e.g. `"+"`, `"("`, `"rule"`).
@@ -568,14 +585,35 @@ pub enum GrammarItem {
         /// Captured variable name.
         var: String,
     },
+    /// Enum-variant terminal matched from a World-1 scanner `machine` (`PyTok::Indent`, `PyTok::Ident(x)`).
+    TokVariant {
+        /// Token enum type name.
+        enum_name: String,
+        /// Token variant name.
+        variant: String,
+        /// Optional captured payload variable names.
+        vars: Vec<String>,
+    },
+    /// Built-in binary stream primitive in `grammar G : Bytes <-> Ast` (`len:Bytes::u16_be`, `payload:Bytes::take(len)`).
+    ByteRead {
+        /// Captured variable name.
+        var: String,
+        /// Stream read primitive kind.
+        kind: ByteReadKind,
+        /// Length expression for `ByteReadKind::Take`.
+        len_expr: Option<Box<Expr>>,
+    },
     /// Recursive nonterminal variable binding `a` (refers to the enclosing nonterminal).
     NonTerm(String),
-    /// Typed nonterminal (or token) reference with optional EBNF repetition (`x: Expr`, `ps: Param,*`).
+    /// Typed nonterminal, token, or `mapping` reference with optional call arguments and EBNF repetition
+    /// (`x:Expr`, `ps:{Param ","}*`, `body:RawBody(n)`, `tag:tlv_tag`).
     TypedNonTerm {
         /// Captured variable name.
         var: String,
-        /// Target nonterminal or token name.
+        /// Target nonterminal, token, or mapping name.
         nonterm: String,
+        /// Optional arguments passed to a parameterized nonterminal (`Nt(arg1, ...)`).
+        args: Vec<Expr>,
         /// Repetition qualifier.
         repeat: GrammarRepeat,
     },
@@ -616,20 +654,24 @@ pub enum GrammarItemDecl {
         /// Source span.
         span: Span,
     },
-    /// `items <-> rhs;`
+    /// `items <-> rhs [where { requires ...; }];`
     Rule {
         /// Concrete syntax items.
         items: Vec<GrammarItem>,
         /// Target AST constructor or bracket pass-through variable.
         rhs: GrammarRhs,
+        /// Optional trailing data-dependent `where { requires ...; }` guard (Tier C).
+        guard: Option<Box<Expr>>,
         /// Source span.
         span: Span,
     },
     /// Named nonterminal block inside a multi-nonterminal `grammar`:
-    /// `NtName { ... }` (when `NtName == AstTy`) or `NtName -> AstTy { ... }`.
+    /// `NtName [(params)] [-> AstTy] { ... }`.
     NonTermBlock {
         /// Nonterminal name.
         name: String,
+        /// Optional data-dependent nonterminal parameters (`RawBody(n: Int)`).
+        params: Vec<Param>,
         /// Target AST type produced by this nonterminal.
         ast_ty: String,
         /// Rules and optional `precedence { ... }` blocks for this nonterminal.

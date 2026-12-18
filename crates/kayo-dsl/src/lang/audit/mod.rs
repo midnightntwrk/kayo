@@ -60,10 +60,15 @@ pub struct AuditSettings {
     /// Fail `--gate` if Z3 reports any reachable checked-arithmetic overflow/underflow warning.
     #[serde(default)]
     pub fail_on_bounds_warnings: bool,
-    /// Optional grammar class assertion (`any`, `unambiguous`, `lr1`, `ll1`).
-    /// Advisory by default (`any`); setting `unambiguous`/`lr1`/`ll1` turns violations into failures.
+    /// Optional grammar class assertion (`any`, `data_dependent`, `glr`, `unambiguous`, `lr1`, `ll1`).
+    /// Advisory by default (`any`); policy/assertion ONLY (never gates language features).
     #[serde(default)]
     pub grammar_class: GrammarClassRequirement,
+    /// Per-grammar class overrides (`grammar_class_overrides = { XmlGrammar = "data_dependent" }`).
+    /// Policy/assertion ONLY — lets a spec assert `grammar_class = "lr1"` globally while explicitly
+    /// permitting specific named Tier C or GLR grammars.
+    #[serde(default)]
+    pub grammar_class_overrides: BTreeMap<String, GrammarClassRequirement>,
 }
 
 /// Metamorphic relation for user-declared `[[property]]` entries in `FLOW.toml`.
