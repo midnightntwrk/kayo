@@ -230,7 +230,7 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
                 ),
                 Z3Outcome::Sat(_) if pair.abstracted => (
                     OverlapZ3Status::Unknown,
-                    "inconclusive shared observations".into(),
+                    "inconclusive pure-function UF model".into(),
                 ),
                 Z3Outcome::Sat(model) => (
                     OverlapZ3Status::Overlapping,

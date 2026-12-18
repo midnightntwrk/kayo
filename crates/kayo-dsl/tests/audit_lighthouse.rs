@@ -1471,7 +1471,8 @@ fn t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
     use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
     use kayo_dsl::lang::parser::parse_program;
 
-    // 1. Valid Tier B World-1 scanner machine (zero `emits`!) driving a strictly LR(1) grammar
+    // 1. Valid Tier B World-1 scanner machine (`tokens: List<Tok>` + `terminal Eof`, zero `emits`!)
+    //    driving a strictly LR(1) grammar, plus fail-closed rejection on unrecognized chars (`@@@`).
     let src = r#"
 enum PyTok {
     Def,
@@ -1492,8 +1493,15 @@ enum PyProg {
     Prog(List<PyStmt>),
 }
 
+fn byte_or(s: Str, i: Int) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
 fn count_spaces(s: Str, i: Int) -> Int {
-    if i < Str::len(s) && Str::slice(s, i, i + 1) == " " {
+    if i < Str::len(s) && byte_or(s, i) == 32 {
         count_spaces(s, i + 1)
     } else {
         i
@@ -1506,13 +1514,6 @@ fn is_ident_start(b: Int) -> Bool {
 
 fn is_ident_cont(b: Int) -> Bool {
     is_ident_start(b) || (b >= 48 && b <= 57)
-}
-
-fn byte_or(s: Str, i: Int) -> Int {
-    match Str::byte_at(s, i) {
-        Option::Some(b) => U8::to_int(b),
-        Option::None => 0,
-    }
 }
 
 fn scan_ident_end(s: Str, i: Int) -> Int {
@@ -1544,92 +1545,96 @@ fn classify_word(w: Str) -> PyTok {
 }
 
 machine PyIndentScanner {
-    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool }
+    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool, tokens: List<PyTok> }
 
-    states { Scanning, Ready(PyTok), terminal Eof }
+    states { Scanning, terminal Eof }
 
-    rule bol_indent: Scanning -> Ready(PyTok::Indent) {
+    rule bol_indent: Scanning -> Scanning {
         src: s,
-        pos: p => count_spaces(s, p),
-        indents: st => List::push(st, count_spaces(s, p) - p),
-        at_bol: b => false,
+        pos: p => next_i,
+        indents: st => List::push(st, next_i - p),
+        at_bol: true => false,
+        tokens: ts => List::push(ts, PyTok::Indent),
     } where {
-        requires b && p < Str::len(s);
+        requires p < Str::len(s);
         let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
-        requires next_i - p > peek_top(st);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p > peek_top(st);
     }
 
-    rule bol_dedent: Scanning -> Ready(PyTok::Dedent) {
+    rule bol_dedent: Scanning -> Scanning {
         src: s,
         pos: p,
         indents: st => pop_top(st),
-        at_bol: b,
+        at_bol: true,
+        tokens: ts => List::push(ts, PyTok::Dedent),
     } where {
-        requires b && p < Str::len(s);
+        requires p < Str::len(s);
         let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
-        requires next_i - p < peek_top(st);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p < peek_top(st);
     }
 
     rule bol_same: Scanning -> Scanning {
         src: s,
-        pos: p => count_spaces(s, p),
+        pos: p => next_i,
         indents: st,
-        at_bol: b => false,
+        at_bol: true => false,
     } where {
-        requires b && p < Str::len(s);
+        requires p < Str::len(s);
         let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) != "\n";
-        requires next_i - p == peek_top(st);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p == peek_top(st);
     }
 
     rule bol_blank: Scanning -> Scanning {
         src: s,
-        pos: p => count_spaces(s, p) + 1,
-        at_bol: b,
+        pos: p => next_i + 1,
+        at_bol: true,
     } where {
-        requires b && p < Str::len(s);
+        requires p < Str::len(s);
         let next_i = count_spaces(s, p);
-        requires next_i < Str::len(s) && Str::slice(s, next_i, next_i + 1) == "\n";
+        requires next_i < Str::len(s) && byte_or(s, next_i) == 10;
     }
 
     rule skip_space: Scanning -> Scanning {
         src: s,
         pos: p => p + 1,
-        at_bol: b,
+        at_bol: false,
     } where {
-        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == " ";
+        requires p < Str::len(s) && byte_or(s, p) == 32;
     }
 
-    rule newline: Scanning -> Ready(PyTok::Newline) {
+    rule newline: Scanning -> Scanning {
         src: s,
         pos: p => p + 1,
-        at_bol: b => true,
+        at_bol: false => true,
+        tokens: ts => List::push(ts, PyTok::Newline),
     } where {
-        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == "\n";
+        requires p < Str::len(s) && byte_or(s, p) == 10;
     }
 
-    rule colon: Scanning -> Ready(PyTok::Colon) {
+    rule colon: Scanning -> Scanning {
         src: s,
         pos: p => p + 1,
-        at_bol: b,
+        at_bol: false,
+        tokens: ts => List::push(ts, PyTok::Colon),
     } where {
-        requires !b && p < Str::len(s) && Str::slice(s, p, p + 1) == ":";
+        requires p < Str::len(s) && byte_or(s, p) == 58;
     }
 
-    rule word: Scanning -> Ready(classify_word(Str::slice(s, p, scan_ident_end(s, p + 1)))) {
+    rule word: Scanning -> Scanning {
         src: s,
-        pos: p => scan_ident_end(s, p + 1),
-        at_bol: b,
+        pos: p => end_i,
+        at_bol: false,
+        tokens: ts => List::push(ts, classify_word(Str::slice(s, p, end_i))),
     } where {
-        requires !b && p < Str::len(s) && is_ident_start(byte_or(s, p));
+        requires p < Str::len(s) && is_ident_start(byte_or(s, p));
+        let end_i = scan_ident_end(s, p + 1);
     }
 
-    rule eof_dedent: Scanning -> Ready(PyTok::Dedent) {
+    rule eof_dedent: Scanning -> Scanning {
         src: s,
         pos: p,
         indents: st => pop_top(st),
+        tokens: ts => List::push(ts, PyTok::Dedent),
     } where {
         requires p >= Str::len(s) && List::len(st) > 1;
     }
@@ -1641,8 +1646,6 @@ machine PyIndentScanner {
     } where {
         requires p >= Str::len(s) && List::len(st) <= 1;
     }
-
-    rule take() -> PyTok: Ready(tok) -> Scanning {} where { tok }
 }
 
 grammar PyGrammar : PyIndentScanner <-> PyProg {
@@ -1657,8 +1660,9 @@ grammar PyGrammar : PyIndentScanner <-> PyProg {
 
 test py_nested_blocks {
     let prog = "def outer:\n  def inner:\n    pass\n  pass\npass\n";
-    let bad = "def broken:\npass\n";
-    (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad))
+    let bad_indent = "def broken:\npass\n";
+    let bad_char = "pass\n@@@\n";
+    (PyGrammar_parse_str(prog), PyGrammar_parse_str(bad_indent), PyGrammar_parse_str(bad_char))
 }
 "#;
     let prog = parse_program(src).expect("parse Tier B program");
@@ -1672,37 +1676,114 @@ test py_nested_blocks {
     assert_eq!(g_proof.scanner_machine.as_deref(), Some("PyIndentScanner"));
 
     let res = eval_program(&core);
-    let EvalOutcome::Finished(Val::Tuple(ok_val, bad_val)) = res else {
+    let EvalOutcome::Finished(Val::Tuple(ok_val, rest_pair)) = res else {
         panic!("expected finished tuple, got {res:?}");
+    };
+    let Val::Tuple(bad_indent_val, bad_char_val) = *rest_pair else {
+        panic!("expected nested pair, got {rest_pair:?}");
     };
     let ok_s = format!("{ok_val:?}");
     assert!(
         ok_s.contains("outer") && ok_s.contains("inner") && ok_s.contains("Pass"),
         "expected nested PyStmt::Def(outer, [Def(inner, [Pass]), Pass]), got {ok_s}"
     );
-    assert_eq!(*bad_val, Val::None, "unindented def body must fail to parse");
+    assert_eq!(*bad_indent_val, Val::None, "unindented def body must fail to parse");
+    assert_eq!(*bad_char_val, Val::None, "unrecognized @@@ must fail closed (never reach Eof)");
 
-    // 2. Negative test: scanner machine declaring World-2 `emits` MUST be refused!
-    let bad_scanner_src = r"
+    // 2. Negative tests: scanner machine with World-2 `emits` OR missing `tokens: List<Tok>` tape MUST be refused!
+    let bad_emits_src = r"
 enum Tok { A }
 enum Ev { Tick }
 enum Node { A }
 machine BadScanner emits Ev {
-    states { Scanning, Ready(Tok), terminal Eof }
+    tapes { src: Str, tokens: List<Tok> }
+    states { Scanning, terminal Eof }
     rule done: Scanning -> Eof {}
-    rule take() -> Tok: Ready(t) -> Scanning {} where { t }
 }
 grammar BadG : BadScanner <-> Node {
     Node { Tok::A <-> Node::A; }
 }
 test t { 0 }
 ";
-    let bad_prog = parse_program(bad_scanner_src).expect("parse bad scanner");
+    let bad_prog = parse_program(bad_emits_src).expect("parse bad emits scanner");
     let err = check_and_elaborate(&bad_prog).expect_err("scanner with emits must be refused");
     assert!(
         err.to_string().contains("invalid-scanner-machine"),
         "expected invalid-scanner-machine refusal, got {err}"
     );
+
+    let missing_tokens_src = r"
+enum Tok { A }
+enum Node { A }
+machine MissingTokensScanner {
+    tapes { src: Str }
+    states { Scanning, terminal Eof }
+    rule done: Scanning -> Eof {}
+}
+grammar MissingTokG : MissingTokensScanner <-> Node {
+    Node { Tok::A <-> Node::A; }
+}
+test t { 0 }
+";
+    let missing_prog = parse_program(missing_tokens_src).expect("parse missing tokens scanner");
+    let err2 = check_and_elaborate(&missing_prog).expect_err("scanner without tokens tape must be refused");
+    assert!(
+        err2.to_string().contains("invalid-scanner-machine"),
+        "expected invalid-scanner-machine refusal for missing tokens tape, got {err2}"
+    );
+
+    // 3. Multi-mode scanner (`InCode` <-> `InString`) works natively with ZERO extra plumbing!
+    let multimode_src = r#"
+enum MT { Word(Str), Quoted(Str) }
+enum MDoc { Doc(List<MT>) }
+fn byte_at_or(s: Str, i: Int) -> Int {
+    match Str::byte_at(s, i) { Option::Some(b) => U8::to_int(b), Option::None => 0 }
+}
+machine ModeScanner {
+    tapes { src: Str, pos: Int, buf: Str, tokens: List<MT> }
+    states { InCode, InString, terminal Eof }
+    rule code_ws: InCode -> InCode { src: s, pos: p => p + 1 } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 32;
+    }
+    rule open_str: InCode -> InString { src: s, pos: p => p + 1, buf: _ => "" } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 34;
+    }
+    rule code_ch: InCode -> InCode {
+        src: s, pos: p => p + 1, tokens: ts => List::push(ts, MT::Word(Str::slice(s, p, p + 1)))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) != 32 && byte_at_or(s, p) != 34;
+    }
+    rule close_str: InString -> InCode {
+        src: s, pos: p => p + 1, buf: b => "", tokens: ts => List::push(ts, MT::Quoted(b))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) == 34;
+    }
+    rule str_ch: InString -> InString {
+        src: s, pos: p => p + 1, buf: b => Str::concat(b, Str::slice(s, p, p + 1))
+    } where {
+        requires p < Str::len(s) && byte_at_or(s, p) != 34;
+    }
+    rule eof: InCode -> Eof { src: s, pos: p } where { requires p >= Str::len(s); }
+}
+grammar ModeG : ModeScanner <-> MDoc {
+    MDoc { xs:MT+ <-> MDoc::Doc(xs); }
+    MT { MT::Word(w) <-> MT::Word(w); MT::Quoted(q) <-> MT::Quoted(q); }
+}
+test multimode {
+    (ModeG_parse_str("a \"hi\" b"), ModeG_parse_str("a \"unterminated"))
+}
+"#;
+    let mm_core = check_and_elaborate(&parse_program(multimode_src).expect("parse multimode"))
+        .expect("elaborate multimode scanner");
+    let EvalOutcome::Finished(Val::Tuple(mm_ok, mm_bad)) = eval_program(&mm_core) else {
+        panic!("expected tuple from multimode scanner");
+    };
+    let mm_s = format!("{mm_ok:?}");
+    assert!(
+        mm_s.contains("Quoted") && mm_s.contains("hi") && mm_s.contains("Word"),
+        "expected multi-mode InCode/InString parse result, got {mm_s}"
+    );
+    assert_eq!(*mm_bad, Val::None, "unterminated string stuck in InString must fail closed");
 }
 
 #[test]
@@ -2006,7 +2087,35 @@ fn t12_showcase_specs_mini_python_and_wire_ddg_pass_full_hillclimb_gate() {
         Some("PyIndentScanner")
     );
     assert!(py_rep.proofs.grammars[0].proved_unambiguous);
+    assert_eq!(
+        py_rep.proofs.grammars[0].scanner_disjoint_proved,
+        Some(true),
+        "PyIndentScanner must be Z3-proved disjoint across all rule pairs: {:?}",
+        py_rep.proofs.overlaps
+    );
+    // 78 total pairs across 13 `Scanning` rules: 28 (`at_bol: true` vs `false`) are eliminated
+    // statically by literal tape pattern matching, and all 50 remaining pairs are proved `Disjoint`
+    // by live Z3 with sound pure-function UF (`found = 0`, `unknown = 0`)!
+    assert!(
+        py_rep.proofs.overlaps_disjoint >= 50
+            && py_rep.proofs.overlaps_found == 0
+            && py_rep.proofs.overlaps_unknown == 0,
+        "expected all 50 non-pattern-disjoint PyIndentScanner rule pairs proved disjoint via Z3 UF, got disjoint={} found={} unknown={}",
+        py_rep.proofs.overlaps_disjoint,
+        py_rep.proofs.overlaps_found,
+        py_rep.proofs.overlaps_unknown
+    );
     assert!(py_rep.proofs.laws_proved >= 1);
+    let py_rule_axis = py_rep
+        .axes
+        .iter()
+        .find(|a| a.key == "rule-obligations")
+        .expect("mini-python rule-obligations");
+    assert_eq!(
+        py_rule_axis.passed, py_rule_axis.total,
+        "mini-python must hit 100% of PyIndentScanner rules"
+    );
+    assert!(py_rule_axis.total >= 13);
     let py_cur = py_rep
         .curated_mutations
         .as_ref()

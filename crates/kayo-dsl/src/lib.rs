@@ -11,7 +11,10 @@ pub use browser::{
     check_kayo_source_json, run_kayo_snippet_json, run_kayo_snippet_json_with_budget,
 };
 pub use lang::{
-    CompiledSpec, EmitReport, LangError, Span, build_spec_component_bytes, compile_path,
-    compile_project_or_path, compile_spec, elaborate_spec, emit_editor_bundles_for_path,
-    emit_spec_path_to_dir, emit_wit_for_path, eval_spec,
+    CompiledSpec, DIAGNOSTIC_CATALOG, DiagnosticCategory, DiagnosticContext, DiagnosticDoc,
+    DiagnosticLabel, DiagnosticPhase, EmitReport, LangError, Span, StructuredDiagnostic,
+    all_diagnostics, build_spec_component_bytes, compile_path, compile_project_or_path,
+    compile_spec, elaborate_spec, emit_editor_bundles_for_path, emit_spec_path_to_dir,
+    emit_wit_for_path, eval_spec, lookup_diagnostic, render_lang_error, static_refusal_codes,
+    suggest_similar_codes,
 };

@@ -12,6 +12,7 @@ pub mod compose;
 pub mod core_eval;
 pub mod core_ir;
 pub mod cst;
+pub mod diagnostics;
 pub mod flow;
 pub mod grammar_lr;
 pub mod hillclimb;
@@ -37,7 +38,12 @@ use check::check_and_elaborate;
 use core_eval::{EvalOutcome, eval_program};
 use core_ir::CoreProgram;
 use parser::parse_program;
-pub use span::{LangError, Span};
+pub use diagnostics::{
+    DIAGNOSTIC_CATALOG, DiagnosticCategory, DiagnosticDoc, DiagnosticPhase, StructuredDiagnostic,
+    all_diagnostics, lookup_diagnostic, render_lang_error, static_refusal_codes,
+    suggest_similar_codes,
+};
+pub use span::{DiagnosticContext, DiagnosticLabel, LangError, Span};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -62,8 +68,8 @@ pub struct CompiledSpec {
 ///
 /// Returns [`LangError`] on parse or static validation failure.
 pub fn elaborate_spec(source: &str) -> Result<CoreProgram, LangError> {
-    let program = parse_program(source)?;
-    check_and_elaborate(&program)
+    let program = parse_program(source).map_err(|e| e.with_source_text(source))?;
+    check_and_elaborate(&program).map_err(|e| e.with_source_text(source))
 }
 
 /// Parse, validate, elaborate, and evaluate a `.kayo` source string using [`core_eval`].
@@ -93,9 +99,45 @@ pub fn compile_spec(source: &str) -> Result<CompiledSpec, LangError> {
 ///
 /// Returns [`LangError`] on I/O, parse, validation, or backend failure.
 pub fn compile_path(entry: &Path) -> Result<CompiledSpec, LangError> {
-    let merged = load_program_with_imports(entry)?;
-    let core = check_and_elaborate(&merged)?;
+    let (_, core) = load_and_elaborate_with_overrides(entry, &std::collections::BTreeMap::new())?;
     compile_core(core)
+}
+
+/// Load a `.kayo` entry file with imports and elaborate it into a [`CoreProgram`], attaching
+/// exact source paths and snippets to any parse or static refusal [`LangError`].
+///
+/// # Errors
+///
+/// Returns [`LangError`] on filesystem, parse, or static validation failure.
+pub fn load_and_elaborate_with_overrides(
+    entry: &Path,
+    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+) -> Result<(Program, CoreProgram), LangError> {
+    let (program, loaded_sources) = load_program_and_sources(entry, overrides)?;
+    let core = check_and_elaborate(&program)
+        .map_err(|err| attach_matching_source(err, &loaded_sources))?;
+    Ok((program, core))
+}
+
+fn attach_matching_source(err: LangError, loaded_sources: &[(String, String)]) -> LangError {
+    if loaded_sources.is_empty() {
+        return err;
+    }
+    if loaded_sources.len() == 1 {
+        let (path, text) = &loaded_sources[0];
+        return err.with_source(path.clone(), text.clone());
+    }
+    if let Some(span) = err.span() {
+        let mut matches = loaded_sources
+            .iter()
+            .filter(|(_, text)| diagnostics::span_matches_source(text, span));
+        if let Some((path, text)) = matches.next()
+            && matches.next().is_none()
+        {
+            return err.with_source(path.clone(), text.clone());
+        }
+    }
+    err
 }
 
 fn compile_core(core: CoreProgram) -> Result<CompiledSpec, LangError> {
@@ -132,19 +174,32 @@ pub fn load_program_with_overrides(
     entry: &Path,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<Program, LangError> {
+    let (program, _) = load_program_and_sources(entry, overrides)?;
+    Ok(program)
+}
+
+fn load_program_and_sources(
+    entry: &Path,
+    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+) -> Result<(Program, Vec<(String, String)>), LangError> {
     let mut visited = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut merged_items = Vec::new();
     let mut modules = Vec::new();
     let mut decl_modules = DeclModules::default();
     let mut pub_decls = BTreeSet::new();
+    let mut loaded_sources: Vec<(String, String)> = Vec::new();
     let base_dir = entry.parent().unwrap_or_else(|| Path::new("."));
     let src = read_kayo_with_overrides(entry, overrides)?;
-    let root = parse_program(&src)?;
+    let entry_display = entry.display().to_string();
+    let root = parse_program(&src).map_err(|e| e.with_source(entry_display.clone(), src.clone()))?;
+    loaded_sources.push((entry_display.clone(), src.clone()));
     let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
     let root_imports = collect_imports(
         &root,
+        &entry_display,
+        &src,
         base_dir,
         &mut visiting,
         &mut visited,
@@ -152,6 +207,7 @@ pub fn load_program_with_overrides(
         &mut modules,
         &mut decl_modules,
         &mut pub_decls,
+        &mut loaded_sources,
         overrides,
     )?;
     visiting.remove(&root_canon);
@@ -175,13 +231,16 @@ pub fn load_program_with_overrides(
         items,
         exports: root.pub_decls,
     });
-    Ok(Program {
-        items: merged_items,
-        tests: root.tests,
-        modules,
-        decl_modules,
-        pub_decls,
-    })
+    Ok((
+        Program {
+            items: merged_items,
+            tests: root.tests,
+            modules,
+            decl_modules,
+            pub_decls,
+        },
+        loaded_sources,
+    ))
 }
 
 fn read_kayo_with_overrides(
@@ -213,6 +272,8 @@ fn read_kayo_with_overrides(
 )]
 fn collect_imports(
     program: &Program,
+    current_path: &str,
+    current_src: &str,
     base_dir: &Path,
     visiting: &mut BTreeSet<std::path::PathBuf>,
     visited: &mut BTreeSet<std::path::PathBuf>,
@@ -220,6 +281,7 @@ fn collect_imports(
     out_modules: &mut Vec<ModuleInfo>,
     decl_modules: &mut DeclModules,
     pub_decls: &mut BTreeSet<DeclKey>,
+    loaded_sources: &mut Vec<(String, String)>,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<Vec<String>, LangError> {
     let mut direct_imports = Vec::new();
@@ -240,15 +302,21 @@ fn collect_imports(
                     "import-cycle",
                     *span,
                     format!("circular module import involving `{module}`"),
-                ));
+                )
+                .with_source(current_path, current_src));
             }
             if !visited.contains(&canon) {
                 visiting.insert(canon.clone());
                 let src = read_kayo_with_overrides(&mod_path, overrides)?;
-                let sub = parse_program(&src)?;
+                let mod_display = mod_path.display().to_string();
+                let sub = parse_program(&src)
+                    .map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
+                loaded_sources.push((mod_display.clone(), src.clone()));
                 let sub_dir = mod_path.parent().unwrap_or(base_dir);
                 let sub_imports = collect_imports(
                     &sub,
+                    &mod_display,
+                    &src,
                     sub_dir,
                     visiting,
                     visited,
@@ -256,6 +324,7 @@ fn collect_imports(
                     out_modules,
                     decl_modules,
                     pub_decls,
+                    loaded_sources,
                     overrides,
                 )?;
                 visiting.remove(&canon);
@@ -274,7 +343,7 @@ fn collect_imports(
                 });
             }
             if let Some(target) = out_modules.iter().find(|m| &m.id == module) {
-                resolve::check_import(target, names, *span)?;
+                resolve::check_import(target, names, *span).map_err(|e| e.with_source(current_path, current_src))?;
             }
         }
     }
@@ -372,8 +441,7 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
     } else {
         input.to_path_buf()
     };
-    let merged = load_program_with_imports(&entry)?;
-    let core = check_and_elaborate(&merged)?;
+    let (_, core) = load_and_elaborate_with_overrides(&entry, &std::collections::BTreeMap::new())?;
     let stem = entry.file_stem().and_then(|s| s.to_str());
     Ok(backend::tooling::emit_wit_package(&core, stem))
 }
@@ -395,11 +463,8 @@ pub fn elaborate_project_or_path(input: &Path) -> Result<CoreProgram, LangError>
     } else {
         input.to_path_buf()
     };
-    let source = std::fs::read_to_string(&entry).map_err(|e| LangError::Io {
-        context: entry.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    elaborate_spec(&source)
+    let (_, core) = load_and_elaborate_with_overrides(&entry, &std::collections::BTreeMap::new())?;
+    Ok(core)
 }
 
 /// Generate generic VS Code + Neovim Tree-sitter editor extension bundles for every `grammar`

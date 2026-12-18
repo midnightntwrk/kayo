@@ -8,6 +8,7 @@ mod bench;
 pub mod certify_cmd;
 pub mod corpus_tools;
 pub mod daemon;
+pub mod explain_cmd;
 pub mod lean_cmd;
 pub mod migrate;
 pub mod oracle;
@@ -53,8 +54,8 @@ use kayo_dsl::lang::hillclimb::{
 use kayo_dsl::lang::project::load_project;
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
-    LangError, build_spec_component_bytes, compile_project_or_path, emit_editor_bundles_for_path,
-    emit_spec_path_to_dir, emit_wit_for_path,
+    LangError, Span, build_spec_component_bytes, compile_project_or_path,
+    emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
 };
 use kayo_frontend::{
     CompileOptions, CompiledWorkspace, FrontendError, SourceFile, load_sources_from_disk,
@@ -1211,6 +1212,8 @@ pub enum Command {
     Review(Box<ReviewArgs>),
     /// Fast check of a `hillclimb.toml` (or `FLOW.toml`) manifest against expectations and optional `--mutations`.
     Check(Box<CheckArgs>),
+    /// Explain a canonical Kayo diagnostic refusal code (or `--list` all registered codes).
+    Explain(explain_cmd::ExplainArgs),
     /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
     Run(Box<RunArgs>),
     /// Build specification artifacts (`--target all|wit|editor|wasm-component`).
@@ -1477,6 +1480,18 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
+            if let CliError::Lang(lang_err) = &err {
+                if cli.json {
+                    if let Ok(json) = serde_json::to_string_pretty(&lang_err.to_diagnostic()) {
+                        eprintln!("{json}");
+                        return ExitCode::FAILURE;
+                    }
+                } else {
+                    let styled = io::IsTerminal::is_terminal(&io::stderr());
+                    eprintln!("{}", render_lang_error(lang_err, styled));
+                    return ExitCode::FAILURE;
+                }
+            }
             eprintln!("kayo error: {err}");
             ExitCode::FAILURE
         }
@@ -1544,6 +1559,11 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         }
         Command::Check(args) => {
             let (clean, rendered) = run_check(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Explain(args) => {
+            let (clean, rendered) = explain_cmd::run(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1809,16 +1829,18 @@ fn run_compile_kayo(args: &CompileArgs, json_output: bool) -> Result<String, Cli
         .map(|ov| format!("unresolved rule overlap: {ov}"))
         .collect();
     if !warnings.is_empty() && !args.allow_incomplete {
-        return Err(LangError::Refusal {
-            code: "unresolved-rule-overlap",
-            line: 1,
-            col: 1,
-            message: format!(
+        let mut err = LangError::refusal(
+            "unresolved-rule-overlap",
+            Span::new(0, 0, 1, 1),
+            format!(
                 "spec failed static overlap checks ({}; pass `--allow-incomplete` to compile anyway)",
                 warnings.join("; ")
             ),
+        );
+        for w in &warnings {
+            err = err.with_note(w.clone());
         }
-        .into());
+        return Err(err.into());
     }
 
     let kore_file = compiled

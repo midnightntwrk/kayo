@@ -69,6 +69,10 @@ pub struct AuditSettings {
     /// permitting specific named Tier C or GLR grammars.
     #[serde(default)]
     pub grammar_class_overrides: BTreeMap<String, GrammarClassRequirement>,
+    /// Require every static refusal code registered in `DIAGNOSTIC_CATALOG` to be exercised by at
+    /// least one corpus case in this `hillclimb.toml`.
+    #[serde(default)]
+    pub require_compiler_diagnostics: bool,
 }
 
 /// Metamorphic relation for user-declared `[[property]]` entries in `FLOW.toml`.
@@ -845,7 +849,13 @@ pub fn run_audit(target: &Path, opts: &AuditOptions) -> Result<AuditReport, Lang
     }
 }
 
-pub(super) fn load_flow_audit_metadata(target: &Path) -> Result<FlowAuditMetadata, LangError> {
+/// Parse `[hillclimb]`, `[[obligation]]`, `[[group]]`, `[[projection]]`, and `[[property]]`
+/// metadata from a `hillclimb.toml` (or `FLOW.toml`) manifest.
+///
+/// # Errors
+///
+/// Returns [`LangError::Io`] if the file cannot be read or contains malformed TOML.
+pub fn load_flow_audit_metadata(target: &Path) -> Result<FlowAuditMetadata, LangError> {
     if target.extension().and_then(|s| s.to_str()) != Some("toml") {
         return Ok(FlowAuditMetadata::default());
     }

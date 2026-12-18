@@ -1,6 +1,6 @@
 //! Encode closed queries only. Checks carry their path condition so an untaken
 //! branch cannot invalidate a law or hide a counterexample.
-use super::{E, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtDivOp, W};
+use super::{E, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtDivOp, W};
 use std::fmt::Write as _;
 const U256_MAX_DEC: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
@@ -71,6 +71,21 @@ impl Encoder {
             text: "(set-logic ALL)\n(set-option :timeout 5000)\n".into(),
             checks: vec![],
         };
+        let sort = |w: &Option<W>| if w.is_some() { "Int" } else { "Bool" };
+        for (id, (_, args, ret)) in q.functions.iter().enumerate() {
+            let params = args.iter().map(sort).collect::<Vec<_>>().join(" ");
+            let _ = writeln!(enc.text, "(declare-fun uf{id} ({params}) {})", sort(ret));
+        }
+        let strings = q
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, ..))| name.starts_with("str:"))
+            .map(|(id, _)| format!("uf{id}"))
+            .collect::<Vec<_>>();
+        if strings.len() > 1 {
+            let _ = writeln!(enc.text, "(assert (distinct {}))", strings.join(" "));
+        }
         for (id, width) in &q.inputs {
             let x = format!("v{}", id.0);
             let bounds = width.map_or_else(|| format!("(<= 0 {x} 1)"), |w| range(w, &x));
@@ -92,6 +107,17 @@ impl Encoder {
 
     fn expr(&mut self, e: &E, path: &str) -> String {
         match e {
+            E::Apply(id, _, args) => {
+                if args.is_empty() {
+                    return format!("uf{id}");
+                }
+                let values = args
+                    .iter()
+                    .map(|a| self.expr(a, path))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("(uf{id} {values})")
+            }
             E::Var(id, _) => format!("v{}", id.0),
             E::IntLit(n, _) => fmt_smt_int(*n),
             E::BoolLit(b) => b.to_string(),
@@ -117,14 +143,14 @@ impl Encoder {
                 };
                 format!("({op} {} {})", self.expr(a, path), self.expr(b, path))
             }
-            E::CheckedArith(op, w, a, b) | E::WrapArith(op, w, a, b) => {
+            E::Arith(mode, op, w, a, b) => {
                 let symbol = match op {
                     SmtArithOp::Add => "+",
                     SmtArithOp::Sub => "-",
                     SmtArithOp::Mul => "*",
                 };
                 let val = format!("({symbol} {} {})", self.expr(a, path), self.expr(b, path));
-                if matches!(e, E::WrapArith(..)) {
+                if *mode == Mode::Wrapping {
                     return mask_smt(*w, &val);
                 }
                 self.checks.push((
@@ -219,7 +245,10 @@ impl Query {
         for (target, e) in &self.updates {
             enc.expr(e, "true");
             if target.is_some()
-                && matches!(e, E::CheckedArith(..) | E::TotalDivRem(SmtDivOp::Div, ..))
+                && matches!(
+                    e,
+                    E::Arith(Mode::Checked, ..) | E::TotalDivRem(SmtDivOp::Div, ..)
+                )
             {
                 enc.checks.pop();
             }

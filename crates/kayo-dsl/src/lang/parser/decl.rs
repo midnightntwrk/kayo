@@ -715,6 +715,28 @@ impl Parser {
                 else_st: Box::new(else_st),
             });
         }
+        if self.eat(&TokenKind::KwMatch) {
+            let prev_nsb = self.no_struct_brace;
+            self.no_struct_brace = true;
+            let scrutinee = self.parse_expr()?;
+            self.no_struct_brace = prev_nsb;
+            self.expect(&TokenKind::LBrace, "`{`")?;
+            let mut arms = Vec::new();
+            while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+                let pat = self.parse_pat()?;
+                self.expect(&TokenKind::FatArrow, "`=>`")?;
+                let st = self.parse_state_expr_in(true)?;
+                arms.push((pat, st));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBrace, "`}`")?;
+            return Ok(StateExpr::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            });
+        }
         let (name, _) = self.expect_ident()?;
         if self.eat(&TokenKind::LParen) {
             let mut es = Vec::new();

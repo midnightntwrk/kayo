@@ -1503,6 +1503,25 @@ fn coerce_payload(args: List<KVal>, tys: List<KType>) -> List<KVal> {
     }
 }
 
+fn eval_state_match_arms(
+    arms: KStateMatchArmList,
+    sv: KVal,
+    sm: SealedMachine,
+    w: EvalWorld,
+    env: Map<Str, KVal>,
+) -> EvalFlow {
+    match arms {
+        KStateMatchArmList::Single(KStateMatchArm::Arm(p, st)) => match match_pat(p, sv, env) {
+            Option::Some(env2) => eval_state_expr(st, sm, w, env2),
+            Option::None => EvalFlow::Refused("non-exhaustive-match"),
+        },
+        KStateMatchArmList::Cons(KStateMatchArm::Arm(p, st), rest) => match match_pat(p, sv, env) {
+            Option::Some(env2) => eval_state_expr(st, sm, w, env2),
+            Option::None => eval_state_match_arms(rest, sv, sm, w, env),
+        },
+    }
+}
+
 fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match se {
         KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.name, sn, [])),
@@ -1526,6 +1545,10 @@ fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str
             EvalFlow::Ok(KVal::Bool(true)) => eval_state_expr(t, sm, w, env),
             EvalFlow::Ok(KVal::Bool(false)) => eval_state_expr(f, sm, w, env),
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool"),
+            other => other,
+        },
+        KStateExpr::Match(KCondExpr::Wrap(scr), arms) => match eval_expr(scr, w, env) {
+            EvalFlow::Ok(sv) => eval_state_match_arms(arms, sv, sm, w, env),
             other => other,
         },
     }

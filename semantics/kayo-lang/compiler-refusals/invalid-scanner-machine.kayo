@@ -1,5 +1,5 @@
 // Compiler refusal fixture: a Tier B scanner machine in `grammar G : BadScanner <-> Ast`
-// must declare World-1 `states { Scanning, Ready(Tok), terminal Eof }` and `take() -> Tok`.
+// must declare `tapes { src: Str, ..., tokens: List<Tok> }` and `states { ..., terminal Eof }` (no `emits`).
 
 enum Tok {
     Word(Str),

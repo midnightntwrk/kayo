@@ -402,3 +402,123 @@ fn external_semantics_flow_manifests_hold() {
         );
     }
 }
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "tests all rows of the Z3 pure-function UF soundness truth table")]
+fn z3_pure_function_uf_soundness_truth_table() {
+    if !z3_available() {
+        return;
+    }
+    let src = r"
+fn byte_or(s: Str, i: Int) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+fn is_ident_start(b: Int) -> Bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+fn count_spaces(s: Str, i: Int) -> Int {
+    if i < Str::len(s) && byte_or(s, i) == 32 {
+        count_spaces(s, i + 1)
+    } else {
+        i
+    }
+}
+
+fn peek_top(xs: List<Int>) -> Int {
+    let n = U64::to_int(List::len(xs));
+    if n <= 0 { 0 } else { List::get_or(xs, n - 1, 0) }
+}
+
+machine UfDisjointScanner {
+    tapes { src: Str, pos: Int, indents: List<Int>, at_bol: Bool }
+    states { Scanning, terminal Eof }
+
+    rule bol_indent: Scanning -> Scanning { src: s, pos: p => next_i, indents: st, at_bol: true => false } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p > peek_top(st);
+    }
+    rule bol_dedent: Scanning -> Scanning { src: s, pos: p, indents: st, at_bol: true } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) != 10 && next_i - p < peek_top(st);
+    }
+    rule bol_blank: Scanning -> Scanning { src: s, pos: p => next_i + 1, at_bol: true } where {
+        requires p < Str::len(s);
+        let next_i = count_spaces(s, p);
+        requires next_i < Str::len(s) && byte_or(s, next_i) == 10;
+    }
+    rule colon: Scanning -> Scanning { src: s, pos: p => p + 1, at_bol: false } where {
+        requires p < Str::len(s) && byte_or(s, p) == 58;
+    }
+    rule word: Scanning -> Scanning { src: s, pos: p => p + 1, at_bol: false } where {
+        requires p < Str::len(s) && is_ident_start(byte_or(s, p));
+    }
+    rule eof_done: Scanning -> Eof { src: s, pos: p } where {
+        requires p >= Str::len(s);
+    }
+}
+
+// Actually overlapping UF pair -> MUST return Unknown (NEVER Disjoint, NEVER spurious Overlapping!)
+machine UfNonDisjoint {
+    tapes { src: Str, pos: Int }
+    rule r1 { src: s, pos: p => p + 1 } where { requires byte_or(s, p) >= 50; }
+    rule r2 { src: s, pos: p => p + 2 } where { requires byte_or(s, p) <= 60; }
+}
+
+// Exact pure-Int overlapping pair -> MUST still return Overlapping!
+machine ExactOverlap {
+    tapes { x: Int }
+    rule a { x: v => v + 1 } where { requires v >= 0; }
+    rule b { x: v => v + 2 } where { requires v <= 10; }
+}
+
+test t { 0 }
+";
+    let core = elaborate_spec(src).expect("elaborate UF truth table spec");
+    let report = prove_core_laws_with_z3(&core).expect("run z3");
+
+    let scanner_ovs: Vec<_> = report
+        .overlaps
+        .iter()
+        .filter(|o| o.machine == "UfDisjointScanner")
+        .collect();
+    assert!(
+        !scanner_ovs.is_empty(),
+        "expected Z3 overlap checks on UfDisjointScanner"
+    );
+    assert!(
+        scanner_ovs
+            .iter()
+            .all(|o| o.status == OverlapZ3Status::Disjoint),
+        "every UfDisjointScanner rule pair must be proved Disjoint via UF:\n{}",
+        report.render_text()
+    );
+
+    let uf_overlap = report
+        .overlaps
+        .iter()
+        .find(|o| o.machine == "UfNonDisjoint")
+        .expect("UfNonDisjoint pair");
+    assert_eq!(
+        uf_overlap.status,
+        OverlapZ3Status::Unknown,
+        "SAT under UF must return Unknown (never Disjoint, never fake Overlapping)"
+    );
+
+    let exact_overlap = report
+        .overlaps
+        .iter()
+        .find(|o| o.machine == "ExactOverlap")
+        .expect("ExactOverlap pair");
+    assert_eq!(
+        exact_overlap.status,
+        OverlapZ3Status::Overlapping,
+        "exact pure-Int overlap must still report Overlapping"
+    );
+}

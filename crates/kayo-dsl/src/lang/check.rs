@@ -197,7 +197,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                 mappings.push(m.clone());
             }
             TopItem::Grammar(g) => {
-                grammars.push(seal_grammar(g, &token_groups, &pre)?);
+                grammars.push(seal_grammar(g, &token_groups, &tape_groups, &pre)?);
             }
             TopItem::Machine(m) => {
                 let owner = decl_modules.get(Ns::Machine, &m.name).cloned();
@@ -465,7 +465,12 @@ fn seal_grammar_rules(
     Ok(resolved)
 }
 
-fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> Result<(), LangError> {
+fn validate_tier_b_scanner(
+    m: &MachineDecl,
+    grammar_name: &str,
+    tape_groups: &BTreeMap<String, Vec<CoreTape>>,
+    span: Span,
+) -> Result<(), LangError> {
     if m.emits.is_some() {
         return Err(LangError::refusal(
             "invalid-scanner-machine",
@@ -476,46 +481,40 @@ fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> R
             ),
         ));
     }
-    let mut has_scanning = false;
-    let mut has_ready = false;
+    let mut has_src_str = false;
+    let mut has_tokens_list = false;
+    let mut has_non_term_start = false;
     let mut has_term_eof = false;
-    let mut has_take = false;
-    let mut token_tape = false;
     for item in &m.items {
         match item {
-            MachineItem::States(vs, _) => {
-                for v in vs {
-                    if v.name == "Scanning" {
-                        has_scanning = true;
+            MachineItem::Tapes(decls, _) => {
+                for t in expand_tape_decls(decls, tape_groups)? {
+                    if t.name == "src" && matches!(t.ty, TypeExpr::Str) {
+                        has_src_str = true;
                     }
-                    if v.name == "Ready"
-                        && matches!(&v.kind, crate::lang::ast::VariantKind::Tuple(ts) if ts.len() == 1)
-                    {
-                        has_ready = true;
-                    }
-                    if v.name == "Eof" && v.is_terminal {
-                        has_term_eof = true;
+                    if t.name == "tokens" && matches!(t.ty, TypeExpr::List(_)) {
+                        has_tokens_list = true;
                     }
                 }
             }
-            MachineItem::Tapes(ts, _) => {
-                token_tape |= ts.iter().any(|t| matches!(t,
-                    TapeDecl::Field { name, ty: TypeExpr::List(elem), readonly: false, .. }
-                    if name == "tokens" && matches!(elem.as_ref(), TypeExpr::Named(..))
-                ));
-            }
-            MachineItem::Rule(r) if r.name == "take" && r.ret_ty.is_some() => {
-                has_take = true;
+            MachineItem::States(vs, _) => {
+                for v in vs {
+                    if v.name == "Eof" && v.is_terminal {
+                        has_term_eof = true;
+                    } else if !v.is_terminal {
+                        has_non_term_start = true;
+                    }
+                }
             }
             _ => {}
         }
     }
-    if !(has_scanning && has_term_eof && (if has_ready { has_take } else { token_tape })) {
+    if !(has_src_str && has_tokens_list && has_non_term_start && has_term_eof) {
         return Err(LangError::refusal(
             "invalid-scanner-machine",
             span,
             format!(
-                "Tier B scanner machine `{}` for grammar `{grammar_name}` requires Scanning, terminal Eof and either tokens: List<Tok> or Ready(Tok) with take() -> Tok",
+                "Tier B scanner machine `{}` for grammar `{grammar_name}` must declare `tapes {{ src: Str, ..., tokens: List<Tok> }}` and a `states {{ ..., terminal Eof }}` block (pure World-1, no `emits`)",
                 m.name
             ),
         ));
@@ -530,6 +529,7 @@ fn validate_tier_b_scanner(m: &MachineDecl, grammar_name: &str, span: Span) -> R
 fn seal_grammar(
     g: &GrammarDeclBlock,
     token_groups: &BTreeMap<String, Vec<CoreTokenSpec>>,
+    tape_groups: &BTreeMap<String, Vec<CoreTape>>,
     pre: &PrePass,
 ) -> Result<CoreGrammar, LangError> {
     type NtBlockRef<'a> = (&'a str, &'a [Param], &'a str, &'a [GrammarItemDecl], Span);
@@ -542,7 +542,7 @@ fn seal_grammar(
                 tokens.extend(specs.iter().cloned());
                 GrammarSourceKind::TokensGroup(other.to_owned())
             } else if let Some(mdecl) = pre.scanner_machines.get(other) {
-                validate_tier_b_scanner(mdecl, &g.name, g.span)?;
+                validate_tier_b_scanner(mdecl, &g.name, tape_groups, g.span)?;
                 GrammarSourceKind::ScannerMachine(other.to_owned())
             } else {
                 return Err(LangError::refusal(
@@ -1236,6 +1236,13 @@ fn validate_state_expr(
             validate_state_expr(then_st, rule_name, sp, state_names, allowed_hooks, pre)?;
             validate_state_expr(else_st, rule_name, sp, state_names, allowed_hooks, pre)
         }
+        StateExpr::Match { scrutinee, arms } => {
+            check_rule_expr(scrutinee, allowed_hooks, sp, pre)?;
+            for (_, st) in arms {
+                validate_state_expr(st, rule_name, sp, state_names, allowed_hooks, pre)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1261,6 +1268,13 @@ fn desugar_state_expr(se: &StateExpr, counter: &mut usize) -> StateExpr {
             cond: Box::new(desugar_expr(cond, counter)),
             then_st: Box::new(desugar_state_expr(then_st, counter)),
             else_st: Box::new(desugar_state_expr(else_st, counter)),
+        },
+        StateExpr::Match { scrutinee, arms } => StateExpr::Match {
+            scrutinee: Box::new(desugar_expr(scrutinee, counter)),
+            arms: arms
+                .iter()
+                .map(|(p, st)| (p.clone(), desugar_state_expr(st, counter)))
+                .collect(),
         },
     }
 }
@@ -1593,6 +1607,9 @@ pub fn state_expr_name(se: &StateExpr) -> &str {
     match se {
         StateExpr::Unit(s) | StateExpr::Tuple(s, _) | StateExpr::Struct(s, _) => s,
         StateExpr::If { then_st, .. } => state_expr_name(then_st),
+        StateExpr::Match { arms, .. } => arms
+            .first()
+            .map_or("", |(_, st)| state_expr_name(st)),
     }
 }
 
@@ -1790,6 +1807,18 @@ fn desugar_tuple_idx_state_expr(
             desugar_tuple_idx_expr(cond, tctx, locals)?;
             desugar_tuple_idx_state_expr(then_st, tctx, locals)?;
             desugar_tuple_idx_state_expr(else_st, tctx, locals)
+        }
+        StateExpr::Match { scrutinee, arms } => {
+            desugar_tuple_idx_expr(scrutinee, tctx, locals)?;
+            let sty = tctx.infer_expr(scrutinee, locals);
+            for (pat, arm_st) in arms {
+                let mut l2 = locals.clone();
+                if let Some(ref t) = sty {
+                    tctx.bind_pat_types(pat, t, &mut l2);
+                }
+                desugar_tuple_idx_state_expr(arm_st, tctx, &l2)?;
+            }
+            Ok(())
         }
     }
 }

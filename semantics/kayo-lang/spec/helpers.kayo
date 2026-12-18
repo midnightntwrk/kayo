@@ -279,6 +279,7 @@ fn rule_body_diffs(rb: KRuleBody) -> List<KTapeDiff> {
         KRuleBody::Plain(ds) => tape_diff_list_vec(ds),
         KRuleBody::TransTuple(_, _, _, ds) => tape_diff_list_vec(ds),
         KRuleBody::TransIf(_, _, _, _, ds) => tape_diff_list_vec(ds),
+        KRuleBody::TransMatch(_, _, _, ds) => tape_diff_list_vec(ds),
         KRuleBody::TransBrace(_, _, first, tail) => match tail {
             KRuleSecondBrace::None => tape_or_inits_to_diffs(tape_or_init_list_vec(first)),
             KRuleSecondBrace::Diffs(ds) => tape_diff_list_vec(ds),
@@ -291,6 +292,7 @@ fn rule_body_trans(rb: KRuleBody) -> Option<(KStatePat, KStateExpr)> {
         KRuleBody::Plain(_) => Option::None,
         KRuleBody::TransTuple(from, to, args, _) => Option::Some((from, KStateExpr::Tuple(to, args))),
         KRuleBody::TransIf(from, c, t, f, _) => Option::Some((from, KStateExpr::If(c, t, f))),
+        KRuleBody::TransMatch(from, scr, arms, _) => Option::Some((from, KStateExpr::Match(scr, arms))),
         KRuleBody::TransBrace(from, to, first, tail) => match tail {
             KRuleSecondBrace::None => Option::Some((from, KStateExpr::Unit(to))),
             KRuleSecondBrace::Diffs(_) => Option::Some((from, KStateExpr::Struct(to, vec_to_field_init_list(tape_or_inits_to_field_inits(tape_or_init_list_vec(first)))))),

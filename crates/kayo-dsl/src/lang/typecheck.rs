@@ -764,6 +764,20 @@ impl<'a> TypeChecker<'a, '_> {
                     return Err(mismatch(sp, "unexpected state fields"));
                 }
             }
+            StateExpr::Match { scrutinee, arms } => {
+                let t = self.expr(scrutinee, scope, None)?;
+                let mut rows = vec![];
+                for (p, st) in arms {
+                    let mut inner = scope.clone();
+                    self.uncertain = false;
+                    self.bind(p, t.clone(), &mut inner)?;
+                    if !self.uncertain {
+                        rows.push(p);
+                    }
+                    self.state(m, st, &inner, sp)?;
+                }
+                self.matches.push((scrutinee.span(), rows));
+            }
             StateExpr::If {
                 cond,
                 then_st,

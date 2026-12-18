@@ -1295,6 +1295,14 @@ pub(super) fn state_expr_to_expr(enum_name: &str, se: &StateExpr, sp: Span) -> E
             else_br: Box::new(state_expr_to_expr(enum_name, else_st, sp)),
             span: sp,
         },
+        StateExpr::Match { scrutinee, arms } => Expr::Match {
+            scrutinee: scrutinee.clone(),
+            arms: arms
+                .iter()
+                .map(|(p, st)| (p.clone(), state_expr_to_expr(enum_name, st, sp)))
+                .collect(),
+            span: sp,
+        },
     }
 }
 

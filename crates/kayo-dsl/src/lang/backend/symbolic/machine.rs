@@ -578,6 +578,29 @@ impl Lowerer<'_> {
                     cx,
                 )
             }
+            StateExpr::Match { scrutinee, arms } => {
+                let v = self.ex(scrutinee, cx);
+                let caps = cx.scope.clone();
+                let mut out = Vec::new();
+                for (p, arm_st) in arms {
+                    let alts = self.pats(&[p], &BTreeSet::new());
+                    let names = Self::alt_names(&alts);
+                    let body = self.state_expr(m, arm_st, &cx.with(&names));
+                    out.push(Arm { alts, body, names });
+                }
+                let fail = rf("non-exhaustive-match");
+                self.dispatch(
+                    "SMt",
+                    &[KSort::Val],
+                    &[v],
+                    &out,
+                    &|_| fail.clone(),
+                    &caps,
+                    cx,
+                    &Self::abr_pre(),
+                    None,
+                )
+            }
         }
     }
 

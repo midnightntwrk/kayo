@@ -39,7 +39,11 @@ enum SmtArithOp {
     Sub,
     Mul,
 }
-type SmtWrapOp = SmtArithOp;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Checked,
+    Wrapping,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SmtDivOp {
     Div,
@@ -54,8 +58,8 @@ enum SmtExpr {
     Not(Box<SmtExpr>),
     BoolBin(SmtBoolOp, Box<SmtExpr>, Box<SmtExpr>),
     Cmp(SmtCmpOp, Box<SmtExpr>, Box<SmtExpr>),
-    CheckedArith(SmtArithOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
-    WrapArith(SmtWrapOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
+    Arith(Mode, SmtArithOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
+    Apply(usize, Option<W>, Vec<SmtExpr>),
     TotalDivRem(SmtDivOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
     Coerce(IntWidth, IntWidth, Box<SmtExpr>),
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
@@ -87,10 +91,10 @@ impl E {
         match self {
             Self::Var(_, w)
             | Self::IntLit(_, w)
-            | Self::CheckedArith(_, w, ..)
-            | Self::WrapArith(_, w, ..)
+            | Self::Arith(_, _, w, ..)
             | Self::TotalDivRem(_, w, ..)
             | Self::Coerce(_, w, _) => Some(*w),
+            Self::Apply(_, w, _) => *w,
             Self::BoolLit(_) | Self::Not(_) | Self::BoolBin(..) | Self::Cmp(..) => None,
             Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.width(),
         }
@@ -141,9 +145,9 @@ impl E {
         let width = a.width().zip(b.width()).map(|(l, r)| l.binary(r));
         let (a, b) = (a.into(), b.into());
         Some(match op {
-            B::Add => Self::CheckedArith(SmtArithOp::Add, width?, a, b),
-            B::Sub => Self::CheckedArith(SmtArithOp::Sub, width?, a, b),
-            B::Mul => Self::CheckedArith(SmtArithOp::Mul, width?, a, b),
+            B::Add => Self::Arith(Mode::Checked, SmtArithOp::Add, width?, a, b),
+            B::Sub => Self::Arith(Mode::Checked, SmtArithOp::Sub, width?, a, b),
+            B::Mul => Self::Arith(Mode::Checked, SmtArithOp::Mul, width?, a, b),
             B::Div => Self::TotalDivRem(SmtDivOp::Div, width?, a, b),
             B::Rem => Self::TotalDivRem(SmtDivOp::Rem, width?, a, b),
             B::Eq => Self::Cmp(SmtCmpOp::Eq, a, b),
@@ -162,6 +166,7 @@ impl E {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Query {
+    functions: Vec<(String, Vec<Option<W>>, Option<W>)>,
     inputs: Vec<(SmtVarId, Option<W>)>,
     guards: Vec<E>,
     updates: Vec<(Option<E>, E)>,
@@ -209,7 +214,6 @@ impl Binding {
 
 struct Observations<'a> {
     effects: &'a BTreeMap<String, FnEffects>,
-    values: Vec<(String, Vec<Binding>, E)>,
 }
 
 struct Lower<'a> {
@@ -249,8 +253,17 @@ impl<'a> Lower<'a> {
             .collect()
     }
 
-    // A shared observation ranges over *all* possible results on identical pre-state
-    // arguments. Only unsatisfiability can discharge a guard pair with such inputs.
+    fn application(&mut self, name: String, args: Vec<E>, width: Option<W>) -> Option<E> {
+        self.observations.as_ref()?;
+        let sig = (name, args.iter().map(E::width).collect(), width);
+        let functions = &mut self.query.functions;
+        let id = functions.iter().position(|f| *f == sig).unwrap_or_else(|| {
+            functions.push(sig);
+            functions.len() - 1
+        });
+        Some(E::Apply(id, width, args))
+    }
+
     fn observe(
         &mut self,
         name: String,
@@ -260,38 +273,44 @@ impl<'a> Lower<'a> {
         depth: usize,
     ) -> Option<E> {
         self.observations.as_ref()?;
-        let mut inputs = Vec::new();
-        for arg in args {
-            if let Expr::Var(n, _) = arg
-                && let Some(t @ Binding::Tape(_)) = env.get(n)
-            {
-                inputs.push(t.clone());
-            } else {
-                inputs.push(Binding::Scalar(self.lower_to_smt_ir(
-                    arg,
-                    env,
-                    depth + 1,
-                )?));
-            }
-        }
-        if !inputs.iter().any(|x| matches!(x, Binding::Tape(_))) {
+        let inputs = args
+            .iter()
+            .map(|arg| self.lower_to_smt_ir(arg, env, depth + 1))
+            .collect::<Option<Vec<_>>>()?;
+        self.application(name, inputs, scalar(ret).unwrap_or(Some(W::Int)))
+    }
+
+    fn inline(
+        &mut self,
+        f: &super::ast::FnDecl,
+        args: &[Expr],
+        env: &Scope,
+        depth: usize,
+    ) -> Option<E> {
+        if f.decreases.is_some()
+            || f.requires.is_some()
+            || f.params.iter().any(|p| scalar(&p.ty).is_err())
+        {
             return None;
         }
-        if let Some((_, _, e)) = self
-            .observations
-            .as_ref()?
-            .values
-            .iter()
-            .find(|(n, a, _)| *n == name && *a == inputs)
-        {
-            return Some(e.clone());
+        let mut scope = Scope::new();
+        let mut bindings = Vec::new();
+        for (p, arg) in f.params.iter().zip(args) {
+            let val = self.lower_to_smt_ir(arg, env, depth)?.coerce(&p.ty)?;
+            let id = self.fresh();
+            scope.insert(
+                p.name.clone(),
+                Binding::Scalar(E::variable(id, val.width())),
+            );
+            bindings.push((id, val));
         }
-        let result = self.input(ret)?;
-        self.observations
-            .as_mut()?
-            .values
-            .push((name, inputs, result.clone()));
-        Some(result)
+        let mut body = self
+            .lower_to_smt_ir(&f.body, &scope, depth)?
+            .coerce(&f.ret_ty)?;
+        for (id, val) in bindings.into_iter().rev() {
+            body = val.bind(id, body);
+        }
+        Some(body)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -302,15 +321,19 @@ impl<'a> Lower<'a> {
         self.fuel = self.fuel.checked_sub(1)?;
         let d = &self.typed.decls;
         let ty = self.typed.types().expr(expr)?;
-        if !matches!(ty, Ty::Int(_) | Ty::Bool) {
+        if self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
             return None;
         }
         let depth = depth + 1;
         let result = match expr {
+            Expr::Str(s, _) => return self.application(format!("str:{s}"), vec![], Some(W::Int)),
             Expr::Int(n, _) => E::IntLit(*n, W::Int),
             Expr::Bool(v, _) => E::BoolLit(*v),
             Expr::Var(n, _) => {
                 if let Some(v) = env.get(n) {
+                    if let Binding::Tape(t) = v {
+                        return self.application(format!("tape:{t}"), vec![], Some(W::Int));
+                    }
                     v.expr()?
                 } else {
                     self.lower_to_smt_ir(d.constant_values.get(n.as_str())?, &Scope::new(), depth)?
@@ -422,42 +445,42 @@ impl<'a> Lower<'a> {
             }
             Expr::Call { callee, args, .. } => {
                 let f = *d.functions.get(callee.as_str())?;
-                if f.params.len() != args.len()
-                    || f.is_partial
-                    || f.decreases.is_some()
-                    || f.requires.is_some()
-                {
+                if f.params.len() != args.len() || f.is_partial {
                     return None;
                 }
-                if f.params.iter().any(|p| scalar(&p.ty).is_err()) {
-                    if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
-                        return None;
-                    }
-                    return self.observe(callee.clone(), args, &f.ret_ty, env, depth);
+                if let Some(body) = self.inline(f, args, env, depth) {
+                    return Some(body);
                 }
-                let mut scope = Scope::new();
-                let mut bindings = Vec::new();
-                for (p, arg) in f.params.iter().zip(args) {
-                    let val = self.lower_to_smt_ir(arg, env, depth)?.coerce(&p.ty)?;
-                    let id = self.fresh();
-                    scope.insert(
-                        p.name.clone(),
-                        Binding::Scalar(E::variable(id, val.width())),
-                    );
-                    bindings.push((id, val));
+                if self.observations.as_ref()?.effects.get(callee)?.uses_hooks {
+                    return None;
                 }
-                let mut body = self
-                    .lower_to_smt_ir(&f.body, &scope, depth)?
-                    .coerce(&f.ret_ty)?;
-                for (id, val) in bindings.into_iter().rev() {
-                    body = val.bind(id, body);
-                }
-                body
+                return self.observe(format!("fn:{callee}"), args, &f.ret_ty, env, depth);
             }
             Expr::QualCall { ns, op, args, .. } => {
                 let args = args.as_deref()?;
-                if matches!(ns.as_str(), "Str" | "List") && op == "len" {
-                    return self.observe(format!("{ns}::len"), args, &TypeExpr::U64, env, depth);
+                if matches!(
+                    (ns.as_str(), op.as_str()),
+                    ("Str" | "List" | "Bytes", "len")
+                        | (
+                            "Str",
+                            "slice" | "concat" | "starts_with" | "ends_with" | "byte_at"
+                        )
+                        | ("Map" | "Set", "contains")
+                        | ("Bytes", "get" | "get_or")
+                ) {
+                    return self.observe(
+                        format!("std:{ns}::{op}"),
+                        args,
+                        &ty.surface(),
+                        env,
+                        depth,
+                    );
+                }
+                if op == "to_int"
+                    && matches!(ns.as_str(), "U8" | "U16" | "U32" | "U64" | "I64")
+                    && let [a] = args
+                {
+                    return self.lower_to_smt_ir(a, env, depth)?.coerce(&TypeExpr::Int);
                 }
                 let w = W::from_namespace(ns)?;
                 let [a, b] = args else { return None };
@@ -467,19 +490,18 @@ impl<'a> Lower<'a> {
                     return None;
                 }
                 let op = if op == "wrapping_add" {
-                    SmtWrapOp::Add
+                    SmtArithOp::Add
                 } else if op == "wrapping_sub" {
-                    SmtWrapOp::Sub
+                    SmtArithOp::Sub
                 } else if op == "wrapping_mul" {
-                    SmtWrapOp::Mul
+                    SmtArithOp::Mul
                 } else {
                     return None;
                 };
-                E::WrapArith(op, w, a.into(), b.into())
+                E::Arith(Mode::Wrapping, op, w, a.into(), b.into())
             }
             Expr::BigInt(..)
             | Expr::Unit(..)
-            | Expr::Str(..)
             | Expr::Tuple(..)
             | Expr::Forall { .. }
             | Expr::Exists { .. }
@@ -503,7 +525,7 @@ impl<'a> Lower<'a> {
             | Expr::Lambda { .. }
             | Expr::HandleEffect { .. } => return None,
         };
-        (result.width().is_some() == matches!(ty, Ty::Int(_))).then_some(result)
+        (result.width().is_some() != matches!(ty, Ty::Bool)).then_some(result)
     }
 
     fn tapes(&mut self, m: &CoreMachine) -> Option<Scope> {
@@ -632,6 +654,11 @@ impl<'a> Lower<'a> {
                 WhereClause::Let(p, e, _) => {
                     let value = self.lower_to_smt_ir(e, &scope, 0)?;
                     let mut bindings = Scope::new();
+                    if scalar(&self.typed.types().surface(e)?).is_err() {
+                        self.pattern(p, &Binding::Scalar(value), &mut bindings)?;
+                        scope.extend(bindings);
+                        continue;
+                    }
                     let id = self.fresh();
                     self.query.inputs.push((id, value.width()));
                     let var = E::variable(id, value.width());
@@ -672,7 +699,7 @@ impl<'a> Lower<'a> {
                     add(e, &m.state_fields(n).iter().find(|f| f.name == *k)?.ty)?;
                 }
             }
-            StateExpr::If { .. } => return None,
+            StateExpr::If { .. } | StateExpr::Match { .. } => return None,
         }
         Some(())
     }
@@ -849,7 +876,6 @@ impl Plan {
                     let mut c = Lower::new(typed);
                     c.observations = Some(Observations {
                         effects: &core.fn_effects,
-                        values: vec![],
                     });
                     let result = (|| {
                         let pre = c.tapes(m)?;
@@ -864,7 +890,7 @@ impl Plan {
                     overlaps
                         .unresolved
                         .push(format!("{}: {} <-> {}", m.name, r.name, s.name));
-                    let abstracted = c.observations.is_some_and(|o| !o.values.is_empty());
+                    let abstracted = !c.query.functions.is_empty();
                     plan.pairs.push(Pair {
                         machine: m.name.clone(),
                         a: r.name.clone(),

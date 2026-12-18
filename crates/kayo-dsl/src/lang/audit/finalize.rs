@@ -282,6 +282,44 @@ pub(super) fn finalize_audit_report(
         }
     }
 
+    if flow_meta.audit.require_compiler_diagnostics {
+        let mut diag_hit = 0usize;
+        let mut diag_miss = Vec::new();
+        for code in crate::lang::diagnostics::static_refusal_codes() {
+            let observed = coverage
+                .static_refusal_codes
+                .get(code)
+                .or_else(|| coverage.runtime_refusal_codes.get(code))
+                .is_some_and(|cases| !cases.is_empty());
+            if observed {
+                diag_hit += 1;
+            } else {
+                diag_miss.push(code);
+            }
+        }
+        axes.push(AxisScore::build(
+            "coverage",
+            "compiler-diagnostics",
+            "Compiler Diagnostics (DIAGNOSTIC_CATALOG)",
+            false,
+            diag_hit,
+            0,
+            0,
+            diag_miss.len(),
+            "coverage",
+        ));
+        for code in &diag_miss {
+            gaps.push(GapItem {
+                severity: GapSeverity::Coverage,
+                axis: "compiler-diagnostics".to_owned(),
+                id: format!("diagnostic:{code}"),
+                file: Some(target.clone()),
+                summary: format!("Registered static diagnostic `{code}` is not exercised by any corpus case"),
+                action: format!("Add a refusing corpus case exercising `{code}` (see `kayo explain {code}`)"),
+            });
+        }
+    }
+
     // --- Section 2b: Mutant Kills (measures corpus strength alongside Coverage) ---
     if let Some(cur) = &curated_mutations
         && cur.executed
@@ -808,6 +846,16 @@ pub(super) fn finalize_audit_report(
         gate_failures.push(format!(
             "Z3 reported {} arithmetic bounds warning(s)",
             proofs.bounds_warnings.len()
+        ));
+    }
+
+    if th.require_compiler_diagnostics
+        && let Some(ax) = axes.iter().find(|a| a.key == "compiler-diagnostics")
+        && ax.uncovered > 0
+    {
+        gate_failures.push(format!(
+            "Compiler diagnostic coverage {} ({}/{}) has {} uncovered static refusal code(s)",
+            ax.pct_display, ax.passed, ax.total, ax.uncovered
         ));
     }
 

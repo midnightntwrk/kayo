@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Source byte spans and structured diagnostics for `kayo-lang`.
 
+use crate::lang::diagnostics::{StructuredDiagnostic, render_lang_error};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -39,6 +40,41 @@ impl Span {
             col: self.col,
         }
     }
+
+    /// Return `true` when this span points to a real source location (non-zero line or byte span).
+    #[must_use]
+    pub const fn is_real(self) -> bool {
+        self.line > 0 || self.end > self.start
+    }
+}
+
+/// Secondary source annotation attached to a [`LangError`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiagnosticLabel {
+    /// Source span highlighted by this secondary annotation.
+    pub span: Span,
+    /// Optional file path when this annotation points to a different file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Concise label text shown at the span.
+    pub message: String,
+}
+
+/// Rich source context and structured metadata attached to a [`LangError`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiagnosticContext {
+    /// Full byte + line/column primary span.
+    pub span: Span,
+    /// Source file path or logical origin (e.g. `"spec/check.kayo"`).
+    pub source_path: Option<String>,
+    /// Source file text backing snippet rendering.
+    pub source_text: Option<String>,
+    /// Secondary related spans (e.g. prior move site, conflicting rule).
+    pub labels: Vec<DiagnosticLabel>,
+    /// Additional diagnostic notes or solver/exhaustiveness witnesses.
+    pub notes: Vec<String>,
+    /// Explicit help hint overriding or supplementing catalog guidance.
+    pub help: Option<String>,
 }
 
 /// Unified diagnostic error for `kayo-lang` parsing, static checking, elaboration, and backends.
@@ -53,6 +89,8 @@ pub enum LangError {
         span_col: u32,
         /// Human-readable error message.
         message: String,
+        /// Rich span, source, label, and note context.
+        context: Box<DiagnosticContext>,
     },
     /// Static semantic refusal (carries the exact canonical Stage-0 refusal code).
     #[error("[{code}] at {line}:{col}: {message}")]
@@ -65,6 +103,8 @@ pub enum LangError {
         col: u32,
         /// Human-readable explanation.
         message: String,
+        /// Rich span, source, label, and note context.
+        context: Box<DiagnosticContext>,
     },
     /// I/O or multi-file module resolution failure.
     #[error("io error ({context}): {detail}")]
@@ -92,6 +132,10 @@ impl LangError {
             span_line: span.line,
             span_col: span.col,
             message: message.into(),
+            context: Box::new(DiagnosticContext {
+                span,
+                ..DiagnosticContext::default()
+            }),
         }
     }
 
@@ -103,6 +147,10 @@ impl LangError {
             line: span.line,
             col: span.col,
             message: message.into(),
+            context: Box::new(DiagnosticContext {
+                span,
+                ..DiagnosticContext::default()
+            }),
         }
     }
 
@@ -113,5 +161,107 @@ impl LangError {
             Self::Refusal { code, .. } => Some(code),
             _ => None,
         }
+    }
+
+    /// Return the primary [`Span`] when present.
+    #[must_use]
+    pub fn span(&self) -> Option<Span> {
+        self.context().map(|c| c.span).filter(|s| s.is_real())
+    }
+
+    /// Return the attached source path, if any.
+    #[must_use]
+    pub fn source_path(&self) -> Option<&str> {
+        self.context().and_then(|c| c.source_path.as_deref())
+    }
+
+    /// Return the rich [`DiagnosticContext`] for parse or refusal errors.
+    #[must_use]
+    pub fn context(&self) -> Option<&DiagnosticContext> {
+        match self {
+            Self::Parse { context, .. } | Self::Refusal { context, .. } => Some(context),
+            Self::Io { .. } | Self::Backend { .. } => None,
+        }
+    }
+
+    fn context_mut(&mut self) -> Option<&mut DiagnosticContext> {
+        match self {
+            Self::Parse { context, .. } | Self::Refusal { context, .. } => Some(context),
+            Self::Io { .. } | Self::Backend { .. } => None,
+        }
+    }
+
+    /// Attach a source path and source text if none has been attached yet.
+    #[must_use]
+    pub fn with_source(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {
+        if let Some(ctx) = self.context_mut() {
+            if ctx.source_path.is_none() {
+                ctx.source_path = Some(path.into());
+            }
+            if ctx.source_text.is_none() {
+                ctx.source_text = Some(text.into());
+            }
+        }
+        self
+    }
+
+    /// Attach inline source text if none has been attached yet.
+    #[must_use]
+    pub fn with_source_text(mut self, text: impl Into<String>) -> Self {
+        if let Some(ctx) = self.context_mut()
+            && ctx.source_text.is_none()
+        {
+            ctx.source_text = Some(text.into());
+        }
+        self
+    }
+
+    /// Attach a secondary span label to this diagnostic.
+    #[must_use]
+    pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Self {
+        if let Some(ctx) = self.context_mut() {
+            ctx.labels.push(DiagnosticLabel {
+                span,
+                path: None,
+                message: message.into(),
+            });
+        }
+        self
+    }
+
+    /// Attach a note or counterexample witness line to this diagnostic.
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        if let Some(ctx) = self.context_mut() {
+            ctx.notes.push(note.into());
+        }
+        self
+    }
+
+    /// Attach an explicit help hint to this diagnostic.
+    #[must_use]
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        if let Some(ctx) = self.context_mut() {
+            ctx.help = Some(help.into());
+        }
+        self
+    }
+
+    /// Convert this error into a machine-readable [`StructuredDiagnostic`] suitable for `--json`.
+    #[must_use]
+    pub fn to_diagnostic(&self) -> StructuredDiagnostic {
+        StructuredDiagnostic::from_lang_error(self)
+    }
+
+    /// Render a plain-text (non-ANSI) source-annotated diagnostic via `annotate-snippets`.
+    #[must_use]
+    pub fn render_plain(&self) -> String {
+        render_lang_error(self, false)
+    }
+
+    /// Render an ANSI-styled source-annotated diagnostic via `annotate-snippets`.
+    #[must_use]
+    pub fn render_styled(&self) -> String {
+        render_lang_error(self, true)
     }
 }

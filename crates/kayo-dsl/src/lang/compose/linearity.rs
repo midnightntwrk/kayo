@@ -503,6 +503,21 @@ fn check_state(
                 check_expr_lin(x, env, ctx)?;
             }
         }
+        StateExpr::Match { scrutinee, arms } => {
+            let (lin, ty) = check_expr_lin(scrutinee, env, ctx)?;
+            let outer = env.vars.keys().cloned().collect();
+            let mut branches = Vec::with_capacity(arms.len());
+            for (pat, st) in arms {
+                let mut branch = env.clone();
+                branch.check_binding(pat, sp)?;
+                branch.bind_pat_typed(pat, ty.as_ref(), lin, ctx.struct_lin, ctx.decls)?;
+                check_state(st, &mut branch, ctx, sp)?;
+                branch.ensure_all_consumed_since(&outer, sp)?;
+                branch.vars.retain(|k, _| outer.contains(k));
+                branches.push(branch);
+            }
+            reconcile_branch_envs(env, &branches, sp)?;
+        }
         StateExpr::If {
             cond,
             then_st,

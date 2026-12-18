@@ -154,7 +154,9 @@ impl<'a> Declarations<'a> {
                 TopItem::Query(q) => {
                     this.queries.insert(&q.name, q);
                 }
-                TopItem::Const { name, ty, value, .. } => {
+                TopItem::Const {
+                    name, ty, value, ..
+                } => {
                     this.constants.insert(name, ty);
                     this.constant_values.insert(name, value);
                 }
@@ -848,6 +850,15 @@ impl NameResolver<'_> {
             StateExpr::Unit(_) => Ok(()),
             StateExpr::Tuple(_, es) => self.all(es),
             StateExpr::Struct(_, fs) => self.all(fs.iter().map(|(_, e)| e)),
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(scrutinee)?;
+                for (p, st) in arms {
+                    let mut arm = self.clone();
+                    arm.bind(p)?;
+                    arm.state_expr(st)?;
+                }
+                Ok(())
+            }
             StateExpr::If {
                 cond,
                 then_st,

@@ -2837,10 +2837,20 @@ fn state_pat_name(sp: KStatePat) -> Str {
     }
 }
 
+fn state_match_arms_targets(arms: KStateMatchArmList) -> List<Str> {
+    match arms {
+        KStateMatchArmList::Single(KStateMatchArm::Arm(_, st)) => state_expr_targets(st),
+        KStateMatchArmList::Cons(KStateMatchArm::Arm(_, st), rest) => {
+            List::concat(state_expr_targets(st), state_match_arms_targets(rest))
+        },
+    }
+}
+
 fn state_expr_targets(se: KStateExpr) -> List<Str> {
     match se {
         KStateExpr::Unit(n) | KStateExpr::Tuple(n, _) | KStateExpr::Struct(n, _) => [n],
         KStateExpr::If(_, t, f) => List::concat(state_expr_targets(t), state_expr_targets(f)),
+        KStateExpr::Match(_, arms) => state_match_arms_targets(arms),
     }
 }
 
@@ -2953,12 +2963,27 @@ fn collect_terminal_states(vs: List<KVariantDecl>, acc: Set<Str>) -> Set<Str> {
     }
 }
 
+fn state_match_arms_value(arms: KStateMatchArmList) -> KMatchArmList {
+    match arms {
+        KStateMatchArmList::Single(KStateMatchArm::Arm(p, st)) => {
+            KMatchArmList::Single(KMatchArm::Arm(p, Option::None, state_value(st)))
+        },
+        KStateMatchArmList::Cons(KStateMatchArm::Arm(p, st), rest) => {
+            KMatchArmList::Cons(
+                KMatchArm::Arm(p, Option::None, state_value(st)),
+                state_match_arms_value(rest),
+            )
+        },
+    }
+}
+
 fn state_value(s: KStateExpr) -> KExpr {
     match s {
         KStateExpr::Unit(_) => KExpr::Unit,
         KStateExpr::Tuple(_, es) => KExpr::Call("#state", es),
         KStateExpr::Struct(_, fs) => KExpr::StructLit("#state", fs),
         KStateExpr::If(c, t, f) => KExpr::If(c, KBlock::Tail(state_value(t)), Option::Some(state_value(f))),
+        KStateExpr::Match(scr, arms) => KExpr::Match(scr, state_match_arms_value(arms)),
     }
 }
 
@@ -3797,6 +3822,16 @@ fn check_hier_diffs_after(
     }
 }
 
+fn check_hier_state_arms(arms: KStateMatchArmList, env: CheckEnv, vars: Map<Str, SubValShape>) -> Result<Unit, Str> {
+    match arms {
+        KStateMatchArmList::Single(KStateMatchArm::Arm(_, st)) => check_hier_state_expr(st, env, vars),
+        KStateMatchArmList::Cons(KStateMatchArm::Arm(_, st), rest) => {
+            let _ = check_hier_state_expr(st, env, vars)?;
+            check_hier_state_arms(rest, env, vars)
+        },
+    }
+}
+
 fn check_hier_state_expr(se: KStateExpr, env: CheckEnv, vars: Map<Str, SubValShape>) -> Result<Unit, Str> {
     match se {
         KStateExpr::Unit(_) => Result::Ok(()),
@@ -3806,6 +3841,10 @@ fn check_hier_state_expr(se: KStateExpr, env: CheckEnv, vars: Map<Str, SubValSha
             let _ = check_hier_expr(c, env, vars)?;
             let _ = check_hier_state_expr(t, env, vars)?;
             check_hier_state_expr(f, env, vars)
+        },
+        KStateExpr::Match(KCondExpr::Wrap(scr), arms) => {
+            let _ = check_hier_expr(scr, env, vars)?;
+            check_hier_state_arms(arms, env, vars)
         },
     }
 }

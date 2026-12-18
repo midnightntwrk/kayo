@@ -323,6 +323,18 @@ pub(super) fn eval_state_expr(
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
+        StateExpr::Match { scrutinee, arms } => {
+            let sv = match eval_expr(scrutinee, w, env) {
+                EvalFlow::Ok(v) => v,
+                other => return other,
+            };
+            for (pat, st) in arms {
+                if let Some(arm_env) = match_pat(pat, &sv, env) {
+                    return eval_state_expr(st, machine, w, &arm_env);
+                }
+            }
+            EvalFlow::Refused("non-exhaustive-match".to_owned())
+        }
     }
 }
 
