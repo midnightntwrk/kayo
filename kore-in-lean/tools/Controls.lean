@@ -15,7 +15,7 @@ import KoreLean.Proofs.Models.Effects
 open KoreLean
 
 def readings (flags : List String) : IO Readings := do
-  let .ok (_,rs,_) := CLI.options ("--fixed-defaults" :: flags) | throw (IO.userError "invalid flags")
+  let .ok (_,rs,_,_) := CLI.options ("--fixed-defaults" :: flags) | throw (IO.userError "invalid flags")
   unless Registry.accepts Registry.parameters rs do throw (IO.userError "inadmissible readings")
   return rs
 

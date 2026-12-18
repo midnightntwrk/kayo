@@ -27,7 +27,7 @@ def ss : List Sentence :=
 def request : Request :=
   ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app d [.app j [.dv t "3"]],
     [(UnaryTerms.point.key,"terms-only"),(Point.finiteTerms.key,"generated"),
-     (Point.constructorMeaning.key,"constructors-unless-equated")],[]⟩
+     (Point.constructorMeaning.key,"constructors-unless-equated")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

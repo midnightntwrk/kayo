@@ -658,7 +658,11 @@ def collapse (ctx : Context) (p : Pat) :=
 
 /-- Large theories with thousands of compiled function equations benefit
     from evaluating individual ground calls before rebuilding their parents. -/
-def groundMode (ctx : Context) : Bool := decide (ctx.info.equations.size > 256)
+def groundMode (ctx : Context) : Bool :=
+  match ctx.info.evalMode with
+  | .auto => decide (ctx.info.equations.size > 256)
+  | .cbv => true
+  | .step => false
 
 def matchView (ctx : Context) (lhs src : Pat) : Pat :=
   if ctx.groundMode then
@@ -2232,6 +2236,16 @@ def readyValue (ctx : Context) (p : Pat) : Bool :=
 def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
   known.contains p || ctx.readyValue p
 
+def groundAll (check : Pat → Pat) : Pat → Bool
+  | .bin .conj _ p q => isTop (check p) && groundAll check q
+  | p => isTop (check p)
+
+def groundPremise (check : Pat → Pat) (cap : Nat) (env : Bindings) : Option Pat → Bool
+  | none => true
+  | some p =>
+    let q := p.subst KSort.var (fun x => env.lookup x)
+    q.fits cap && q.closed && groundAll check q
+
 def groundCall (ctx : Context) (known : List Pat) (check : List Pat → Pat → Pat) (cap : Nat)
     (h : Head) (args : List Pat) (eqn : Equation) : Option (List Pat × Pat) := do
   guard (h == eqn.head)
@@ -2244,7 +2258,7 @@ def groundCall (ctx : Context) (known : List Pat) (check : List Pat → Pat → 
   let done := env.map Prod.snd
   -- An owise premise can repeat a large argument in every alternative.
   -- Bound this expansion separately from the right side.
-  guard (acceptPremise (check done) (cap * 8) env eqn.premise)
+  guard (groundPremise (check done) (cap * 8) env eqn.premise)
   let rhs := inst eqn.rhs
   guard (rhs.fits cap && rhs.closed)
   return (done,rhs)

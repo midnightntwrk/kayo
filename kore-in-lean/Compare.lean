@@ -81,9 +81,9 @@ def launch (p : Program) (timed : Bool) (line : String) : IO Pending := do
   let start ← CLI.readFile startFile
   let some n := budget.toNat? | throw (IO.userError "invalid budget")
   let flags := if options.isEmpty then [] else options.splitOn ","
-  let (_,rs,_) ← IO.ofExcept (CLI.options flags true true)
+  let (_,rs,_,mode) ← IO.ofExcept (CLI.options flags true true)
   let actual := Registry.Mode.fixed.expand Registry.parameters rs
-  let direct := CLI.evaluate text root start actual (some n) true
+  let direct := CLI.evaluate text root start actual (some n) true mode
   let base := [("id",toJson id)]
   let input := Written.read text root start ids rs
   let search := input.bind (prepare p)

@@ -938,6 +938,30 @@ theorem checkedValue (prior : ReadyValues ctx known) {p : Pat} (ok : ctx.checked
   simp only [Context.readyValue,Bool.and_eq_true] at ready
   exact ⟨ready.1.1,ready.1.2,ready.2⟩
 
+private theorem groundLeaf (b : Basis ctx M) (safe : Preserves ctx.sig M check)
+    (sorted : ρ.Sorted ctx.sig KSort.var) {p : Pat} (hp : Checked ctx.sig [] t p)
+    (ok : isTop (check p) = true) : Included (M.carrier t) (M.denotes ρ p) := by
+  have rep := safe _ _ hp
+  rw [rep.meaning ρ sorted]
+  intro z hz
+  exact top_full (b.sorted sorted rep.checked) ok (by rw [KSort.subst_id]; exact hz)
+
+private theorem groundAll (b : Basis ctx M) (safe : Preserves ctx.sig M check)
+    (sorted : ρ.Sorted ctx.sig KSort.var) (p : Pat) (hp : Checked ctx.sig [] t p)
+    (ok : Context.groundAll check p = true) : Included (M.carrier t) (M.denotes ρ p) := by
+  cases p with
+  | bin op s p q =>
+    cases op with
+    | conj =>
+      have eq : s = t := Option.some.inj hp.1
+      subst s
+      rw [Context.groundAll, Bool.and_eq_true] at ok
+      exact fun _ hz => ⟨groundLeaf b safe sorted hp.binary.1 ok.1 _ hz,
+        groundAll b safe sorted q hp.binary.2 ok.2 _ hz⟩
+    | _ => exact groundLeaf b safe sorted hp ok
+  | _ => exact groundLeaf b safe sorted hp ok
+termination_by structural p
+
 /-- Proposals are untrusted. Check each binding, reconstruct the call and
     require the entire instantiated premise, including priority guards. -/
 theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
@@ -983,13 +1007,10 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known)
   obtain ⟨η,sη,assigned⟩ := sub.assign b sorted
   have prem : ∀ p, eqn.premise = some p → Included (M.carrier t) (M.denotes η p) := by
     intro p hp
-    rw [hp, Context.acceptPremise] at accepted
+    rw [hp, Context.groundPremise] at accepted
     have checked := TypedTerms.substitute sub.typed (premise p hp)
-    have rep := safe (env.map Prod.snd) ready t _ checked
-    rw [← assigned.denotes (bound.premise p hp), rep.meaning ρ sorted]
-    intro z hz
-    exact top_full (b.sorted sorted rep.checked) (Bool.and_eq_true_iff.mp accepted).2
-      (by rw [KSort.subst_id]; exact hz)
+    rw [← assigned.denotes (bound.premise p hp)]
+    exact groundAll b (safe _ ready) sorted _ checked (Bool.and_eq_true_iff.mp accepted).2
   have left := assigned.denotes bound.lhs
   rw [eq_of_beq same] at left
   exact left.trans ((valid η sη prem).trans (assigned.denotes bound.rhs).symm)

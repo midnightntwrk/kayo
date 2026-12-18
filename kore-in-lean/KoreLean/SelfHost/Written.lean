@@ -109,7 +109,7 @@ def encode (i : Input) : Pat :=
     (pattern i.start) (ident i.root) (pattern i.hypotheses)]
 
 def lift (d : Definition) (outer : Readings) (i : Input) : Request :=
-  ⟨d, "KORE-NATIVE", encode i, outer, []⟩
+  ⟨d, "KORE-NATIVE", encode i, outer, [], .auto⟩
 
 theorem literal (raw : String) :
     pattern (.lit raw) = inj "KoreString" "KorePattern" (stringToken raw) := rfl

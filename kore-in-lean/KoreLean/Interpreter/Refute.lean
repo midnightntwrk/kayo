@@ -40,14 +40,35 @@ def written (x : Request) (b : Bounds := {}) : List Pat :=
       Pat.closed).eraseDups
   else []
 
+private def queryHash : Pat → UInt64 := Pat.fold fun p children =>
+  let seed := match p with
+    | .app h _ => hash h
+    | .var v => hash v.name
+    | .dv s t => mixHash (hash s) (hash t)
+    | _ => hash p.ctorIdx
+  children.foldl mixHash seed
+
+local instance : Hashable Pat := ⟨queryHash⟩
+
+private def distinctQueries (ps : List Pat) : List Pat := Id.run do
+  if ps.length ≤ 48 then return ps.eraseDups
+  let mut seen : Std.HashSet Pat := {}
+  let mut out := []
+  for p in ps do
+    unless seen.contains p do
+      seen := seen.insert p
+      out := p :: out
+  return out.reverse
+
 /-- The applications that assertions write with element variables. -/
 def schematic (sig : Signature) : List Pat :=
   let plan := CellErratum.plan sig
-  (sig.axioms.flatMap fun f =>
+  let raw := sig.axioms.flatMap fun f =>
     if asserted f && plan.retained f then
       (Conflict.applications f.body).filter fun p =>
         !p.closed && p.freeVars.all fun v => !v.isSet && v.ty.ground
-    else []).eraseDups
+    else []
+  distinctQueries raw
 
 def assignments (pool : KSort → List Pat) : List Var → List (List (Var × Pat))
   | [] => [[]]
@@ -100,19 +121,23 @@ def expand (sig : Signature) (open_ terms : List Pat) (most room : Nat) : Option
 /-- Ground instances of the written laws at the text's own closed terms
     and tokens, or at its closed terms alone where the tokens are too many.
     A schema with a variable no term fits has no instance and is not expanded. -/
-def instantiated (x : Request) (closed : List Pat) (b : Bounds := {}) : List Pat :=
-  let sig := x.signature
-  let open_ := schematic sig
-  if open_.length ≤ b.schemas then
+def instantiateQueries (x : Request) (closed open_ : List Pat) (b : Bounds) : List Pat :=
+  if !open_.isEmpty && open_.length ≤ b.schemas then
+    let sig := x.signature
     let terms := (closed ++ constants sig).eraseDups
     match expand sig open_ (terms ++ tokens x).eraseDups b.wideTerms b.wideInstances with
     | some found => found
     | none => (expand sig open_ terms b.terms b.instances).getD []
   else []
 
+def instantiated (x : Request) (closed : List Pat) (b : Bounds := {}) : List Pat :=
+  instantiateQueries x closed (schematic x.signature) b
+
 def queries (x : Request) : List Pat :=
   let closed := written x
-  (closed ++ instantiated x closed ++ schematic x.signature).eraseDups
+  let open_ := schematic x.signature
+  if closed.isEmpty && open_.length > ({} : Bounds).schemas then open_ else
+    distinctQueries (closed ++ instantiateQueries x closed open_ {} ++ open_)
 
 def findings (ctx : Context) (qs : List Pat) : List Finding :=
   qs.filterMap fun p => (Conflict.inspect ctx p).map (Finding.mk p)
@@ -281,6 +306,8 @@ def premiseTests (ctx : Context) (sig : Signature) (t : KSort) (room : Nat)
     at a fixed sort is also read at each written term of that sort. -/
 def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
   let sig := x.signature
+  let plan := CellErratum.plan sig
+  if !sig.axioms.any plan.fact then [] else
   match sig.result? x.start with
   | none => []
   | some t =>
@@ -291,7 +318,6 @@ def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance 
       let matchesSort := fun p => sig.result? p == some s
       let plain := terms.filter matchesSort
       if plain.isEmpty then extra.filter matchesSort else plain
-    let plan := CellErratum.plan sig
     let laws := sig.axioms.filterMap fun f =>
       if plan.fact f then
         let body := opened (f.body.instantiate fun _ => t)
@@ -315,6 +341,8 @@ def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance 
     application the text writes with variables. -/
 def reached (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
   let sig := x.signature
+  let plan := CellErratum.plan sig
+  if !sig.axioms.any plan.fact then [] else
   match sig.result? x.start with
   | none => []
   | some t =>
@@ -322,7 +350,6 @@ def reached (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
     let plain := (closed ++ constants sig).eraseDups
     let more := (instantiated x closed).filter fun q =>
       q.closed && !plain.contains q && ctx.inhabited q
-    let plan := CellErratum.plan sig
     let found := sig.axioms.flatMap fun f =>
       match f.params, opened f.body, sig.result? f.body with
       | [], .bin .disj .., some s =>

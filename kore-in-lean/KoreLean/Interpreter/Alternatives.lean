@@ -25,6 +25,7 @@ def one (ctx : Context) (h : Head) (ps : List Pat) (cap : Nat)
     definedness evidence. A hook may be undefined on the very same input. -/
 def alternatives (ctx : Context) (h : Head) (ps : List Pat) : List Pat :=
   let raw := Pat.app h ps
+  if !raw.closed && ctx.groundMode then [raw] else
   let cap := raw.nodeCount + ({} : Limits).extraNodes
   let peers := match ctx.info.equations[h.name]? with
     | none => []

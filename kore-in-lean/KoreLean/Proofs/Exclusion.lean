@@ -37,7 +37,7 @@ theorem excluded {gs : List Formula} (listed : g ∈ gs)
       · exact ih member earlier pass.2
 
 theorem exclusions_clear (ext : ExtendsReadings c rs) (key : lhs? f.body = some lhs)
-    (built : exclusions? sig rs f lhs ((families sig).getD lhs.head.name []) = some tests)
+    (built : exclusions? sig rs f lhs ((families sig).getD lhs.head.name .empty |>.members) = some tests)
     (pass : M.denote σ ρ tests z) :
     ¬ Suppressed sig c (rank policy unstated c) M f σ ρ z := by
   rintro ⟨l, ⟨observed, _⟩, g, member, sibling, ⟨other, active, _⟩, lt,
@@ -46,7 +46,7 @@ theorem exclusions_clear (ext : ExtendsReadings c rs) (key : lhs? f.body = some 
   subst l
   have names := congrArg Head.name head
   change sibling.head.name = lhs.head.name at names
-  have listed : g ∈ (families sig).getD lhs.head.name [] := by
+  have listed : g ∈ ((families sig).getD lhs.head.name .empty).members := by
     rw [← names]
     exact enters member other
   have needed : noEarlier rs f g ≠ true :=

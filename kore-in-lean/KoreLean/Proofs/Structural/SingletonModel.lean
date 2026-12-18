@@ -20,7 +20,7 @@ def ss : List Sentence :=
    .symbol (symbol put.name [num] bag "SET.element")]
 
 def request : Request :=
-  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app conv [.app el [.dv item "1"]],[(declaredSort.key,"hook-carries")],[]⟩
+  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app conv [.app el [.dv item "1"]],[(declaredSort.key,"hook-carries")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

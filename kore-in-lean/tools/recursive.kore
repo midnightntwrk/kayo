@@ -1,0 +1,9 @@
+[]
+module RECURSIVE
+  sort Nat{} []
+  symbol zero{}() : Nat{} [constructor{}(), functional{}()]
+  symbol succ{}(Nat{}) : Nat{} [constructor{}(), functional{}()]
+  symbol peel{}(Nat{}) : Nat{} [function{}()]
+  axiom{R} \equals{Nat{}, R}(peel{}(zero{}()), zero{}()) []
+  axiom{R} \equals{Nat{}, R}(peel{}(succ{}(X:Nat{})), peel{}(X:Nat{})) []
+endmodule []

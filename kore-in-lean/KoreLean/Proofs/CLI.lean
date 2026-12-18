@@ -92,22 +92,24 @@ private theorem confirmed {x : Request} {text : String} {r : Report} (valid : P1
     | graph => exact graph priority rules ok
     | _ => simp [confirm,verify,good] at ok
 
-inductive Sound (priority : Choice → Formula → Option Nat) (rules : Judgments) (text root initial : String) (rs : Readings) : End → Prop where
+inductive SoundFor (mode : EvalMode) (priority : Choice → Formula → Option Nat) (rules : Judgments) (text root initial : String) (rs : Readings) : End → Prop where
   | lexical {id} (read : surfaceRequest text root initial rs = .error id)
-      (entry : id.startsWith "kk:" = true) : Sound priority rules text root initial rs (.refused id)
+      (entry : id.startsWith "kk:" = true) : SoundFor mode priority rules text root initial rs (.refused id)
   | refused {id} (reason : Refusal .useLiteralEntry text root initial rs id) :
-      Sound priority rules text root initial rs (.refused id)
+      SoundFor mode priority rules text root initial rs (.refused id)
   | halted {x e} (src : SourceRequest text root initial rs x) (valid : P1.Answerable x)
       (cause : e = RuleAliases.ticket ∨ e = Builtin.Outside.ticket ∨
         ∃ id z y, e = .refused id ∧ Alias.eliminate? (RuleAliases.theoryInput text x) = some z ∧
-          Alias.expandRules? z = some y ∧ P1.refusal y = some id) : Sound priority rules text root initial rs e
+          Alias.expandRules? z = some y ∧ P1.refusal y = some id) : SoundFor mode priority rules text root initial rs e
   | accepted {x y e} (src : SourceRequest text root initial rs x) (valid : P1.Answerable y)
       (meaning : (RuleAliases.written text x).meaning = some y)
-      (result : Classified priority rules y e) : Sound priority rules text root initial rs e
+      (result : Classified priority rules { y with evalMode := mode } e) : SoundFor mode priority rules text root initial rs e
+
+abbrev Sound := SoundFor .auto
 
 theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Option Nat}
-    {replay : Bool} {e : End} (ok : evaluate text root initial rs limit replay = .answer e true) :
-    Sound priority rules text root initial rs e := by
+    {replay : Bool} {mode : EvalMode} {e : End} (ok : evaluate text root initial rs limit replay mode = .answer e true) :
+    SoundFor mode priority rules text root initial rs e := by
   unfold evaluate at ok
   simp only [Id.run,pure] at ok
   split at ok
@@ -124,7 +126,7 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
   · contradiction
   next id read =>
     cases Result.answer.inj ok |>.1
-    apply Sound.refused
+    apply SoundFor.refused
     apply (surfaceRequest_refused_iff _ _ _ _ _).mp
     unfold RuleAliases.read at read
     split at read
@@ -140,15 +142,17 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
     exact .halted src hx cause
   next x y read =>
     have src := RuleAliases.source read
-    have valid := src.2.2.2.2
-    apply Sound.accepted src.1 valid (RuleAliases.meaning read)
+    have valid : P1.Answerable { y with evalMode := mode } := src.2.2.2.2
+    apply SoundFor.accepted (y := y) src.1 valid (RuleAliases.meaning read)
     split at ok
     · rw [← (Result.answer.inj ok).1]
       exact .inl Registry.Issuable.reading
     split at ok
     case h_2 => contradiction
     split at ok
-    · split at ok <;> contradiction
+    · split at ok
+      · cases ok
+      · split at ok <;> cases ok
     split at ok
     · rw [← (Result.answer.inj ok).1]
       exact .inl (Structural.replay_sound (std := Split.std Registry.parameters priority)
@@ -156,6 +160,6 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
     split at ok
     case h_2 => contradiction
     rw [← (Result.answer.inj ok).1]
-    exact confirmed priority rules valid (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
+    exact confirmed priority rules (x := { y with evalMode := mode }) valid (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
 
 end KoreLean.CLI

@@ -17,7 +17,7 @@ private def render : ModelCheck.Finding → String
       Printer.pattern q
 
 def main (args : List String) : IO UInt32 := CLI.command "kore-lean-model" args do
-  let (text, root, initial, _, rs, _, json) ← CLI.inputs "kore-lean-model" args false
+  let (text, root, initial, _, rs, _, json, _) ← CLI.inputs "kore-lean-model" args false
   let report ← IO.ofExcept (ModelCheck.read text root initial rs)
   let result := (report.decision.map fun r => render r.val).getD "P3 unknown"
   if json then

@@ -45,7 +45,7 @@ theorem projection_sound (f : Collapse.Facts ctx M ρ)
   unfold projection at hit
   split at hit
   next _ _ s _ _ x y _ _ =>
-    obtain ⟨ex,ey,ne,tx,closed,one,l,r,law⟩ := of_decide_eq_true hit
+    obtain ⟨_,ex,ey,ne,tx,closed,one,l,r,law⟩ := of_decide_eq_true hit
     obtain ⟨i,hi⟩ := f.b.single ρ f.sorted _ (Refute.checkedAt_sound
       (Bool.and_eq_true_iff.mp l).1).2 one
     have pi := (hi i).mpr rfl

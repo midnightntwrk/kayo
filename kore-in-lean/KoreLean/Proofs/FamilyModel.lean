@@ -20,7 +20,7 @@ def equation : Formula :=
 def ss : List Sentence := [.sortDecl ⟨"A",[],false,[]⟩,.sortDecl ⟨"B",[],false,[]⟩,
   .symbol decl,.symbol (prod p a),.symbol (prod g b),.ax sub,.ax equation]
 def request : Request := ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app p [.top a],
-  [(Point.overload.key,"overload-equal"),(Point.uncovered.key,"meet-closed-family")],[]⟩
+  [(Point.overload.key,"overload-equal"),(Point.uncovered.key,"meet-closed-family")],[], .auto⟩
 abbrev sig := request.signature
 theorem source : sig = { Signature.ofSentences ss with
     writtenStart := sig.writtenStart, writtenCensus := sig.writtenCensus, predicateRequires := sig.predicateRequires } := by

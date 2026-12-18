@@ -21,7 +21,7 @@ def offForm (f : Formula) : Bool :=
   | p => !p.every (!isRule ·)
 
 def priority (text : String) (x : Request) : Bool :=
-  x.signature.axioms.any marked &&
+  x.signature.axioms.any marked && text.contains "\\rewrites" &&
     match Parser.Verbatim.definition text with
     | .error _ => false
     | .ok d => (Signature.ofModule d x.root).axioms.any offForm

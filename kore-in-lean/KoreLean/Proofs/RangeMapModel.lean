@@ -53,7 +53,7 @@ def ss : List Sentence :=
 def request : Request :=
   ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",.app keys [.app rm.unit []],[
     (adjacency.key,"merged"),(improper.key,"empty-range-no-value"),
-    (Collections.declaredSort.key,"hook-carries")],[]⟩
+    (Collections.declaredSort.key,"hook-carries")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

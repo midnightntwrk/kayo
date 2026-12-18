@@ -29,6 +29,31 @@ p = subprocess.run([".lake/build/bin/kore-lean-model", *inputs, "--json", "--fix
                    text=True, capture_output=True)
 assert p.returncode in (0, 3) and json.loads(p.stdout)["p3"] in ("yes", "no", "unknown")
 with tempfile.TemporaryDirectory() as tmp:
+    start = Path(tmp) / "start.kore"
+    call = "peel{}(" + "succ{}(" * 40 + "zero{}()" + ")" * 41
+    start.write_text(call)
+    tiny = ("tools/recursive.kore", "RECURSIVE", start, "--json",
+            "functional-attribute-meaning=functional-axiom", "constructor-attribute-meaning=no-confusion")
+    for replay in ([], ["--verify"]):
+        assert json.loads(run(main, *tiny, "--eval-mode=cbv", *replay).stdout) == {"finals": ["zero{}()"]}
+    for mode in ([], ["--eval-mode=auto"], ["--eval-mode=step"]):
+        assert json.loads(run(main, *tiny, *mode, "--verify").stdout) == {"finals": [call]}
+    assert "--eval-mode" in run(main, *tiny, "--eval-mode=other", status=2).stderr
+    assert "--eval-mode" in run(model, *tiny, "--eval-mode=cbv", status=2).stderr
+    table = Path(tmp) / "priority.kore"
+    table.write_text(r"""[]
+module PRIORITY
+  hooked-sort I{} [hook{}("INT.Int"), hasDomainValues{}()]
+  symbol lookup{}(I{}) : I{} [function{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{I{},R}(lookup{}(X:I{}), \dv{I{}}("-1"))) [owise{}()]
+""" + "\n".join(
+        r'  axiom{R} \implies{R}(\top{R}(), \equals{I{},R}(lookup{}(\dv{I{}}("%d")), \dv{I{}}("1"))) [priority{}("20")]' % i
+        for i in range(1210)
+    ) + "\nendmodule []")
+    for key, expected in [(1209, 1), (1210, -1)]:
+        start.write_text(r'lookup{}(\dv{I{}}("%d"))' % key)
+        result = run(main, table, "PRIORITY", start, "--eval-mode=cbv", "--verify", "--json")
+        assert json.loads(result.stdout) == {"finals": [r'\dv{I{}}("%d")' % expected]}
     path = Path(tmp) / "alias.kore"
     path.write_text("[] module M sort S{} [] alias bad{}() : S{} where X:S{} := X:S{} [] endmodule []")
     entry = "kk:t419-alias-sentence"

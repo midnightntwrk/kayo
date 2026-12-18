@@ -9,7 +9,7 @@ def width : SortDecl := ⟨"W",[],false,[]⟩
 def ss := [Sentence.sortDecl family,.sortDecl width]
 def request : Request := ⟨⟨[],[⟨"D",ss,[]⟩]⟩,"D",
   .bin .disj word (.dv word "1p8") (.dv word "0p16"),
-  [(MInt.conflict.key,"marks-width"),(MInt.widthPoint.key,"by-name")],[]⟩
+  [(MInt.conflict.key,"marks-width"),(MInt.widthPoint.key,"by-name")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

@@ -31,14 +31,14 @@ theorem accepted {text start : String} {x : Request}
     (aliases : x.definition.modules.all (fun m => m.sentences.all Surface.aliasArgs) = true)
     (decl : Surface.checkDefinition x.definition = none)
     (entry : Surface.checkStart x.signature x.start = none)
-    (fresh : x.writtenCensus = [] := by rfl) :
+    (fresh : x.writtenCensus = [] := by rfl) (mode : x.evalMode = .auto := by rfl) :
     surfaceRequest text x.root start x.readings = .ok (.accepted x) := by
   obtain ⟨written, normalized⟩ := Surface.definitionViews_ok body
   obtain ⟨raw, parsed⟩ := Surface.startViews_ok initial
   apply Surface.complete _ valid
   · exact ⟨⟨_, written, fun m hm => List.all_eq_true.mp (List.all_eq_true.mp aliases m hm),
       Surface.checkDefinition_across decl⟩, _, raw, (Surface.checkStart_iff _ _).mp entry⟩
-  · exact ⟨rfl, rfl, fresh, (definition_source_iff _ _).mp normalized,
+  · exact ⟨rfl, rfl, fresh, mode, (definition_source_iff _ _).mp normalized,
       (pattern_source_iff _ _).mp parsed⟩
 
 end KoreLean.Proofs.SourceProof

@@ -9,7 +9,7 @@ def usage (name : String) : String :=
     | "kore-lean-compare" => "DEFINITION_FILE [--batch-ms N]\nRead TSV cases on stdin (id, definition file, module, start file, READINGS, assignments, budget). Emit JSON lines."
     | "kore-lean-corpus" => "[BATCH_TSV]\nRead tab-separated cases from the file or stdin. Each row specifies its budget and is replayed."
     | "kore-lean-model" => "DEFINITION_FILE MODULE START_FILE [--json] [--fixed-defaults] [parameter=reading ...]"
-    | _ => "DEFINITION_FILE MODULE START_FILE [--budget=N|ground] [--verify] [--json] [--fixed-defaults] [parameter=reading ...]\nDefault --budget=10000. Zero validates and indexes without search. Use --list-readings for allowed assignments."
+    | _ => "DEFINITION_FILE MODULE START_FILE [--budget=N|ground] [--eval-mode=auto|cbv|step] [--verify] [--json] [--fixed-defaults] [parameter=reading ...]\nDefault --budget=10000. Zero validates and indexes without search. Use --list-readings for allowed assignments."
   s!"usage: {name} {args}\nOptions: -h, --help, --version\nExit codes: 0 classified answer or successful command, 2 CLI/input/I/O error, 3 budget exhausted or P3 unknown, 4 replay failed."
 
 def readFile (path : String) : IO String := do
@@ -27,12 +27,12 @@ def command (name : String) (args : List String) (run : IO UInt32) : IO UInt32 :
     return 2
 
 def inputs (name : String) (args : List String) (execution : Bool) :
-    IO (String × String × String × Option Nat × Readings × Bool × Bool) := do
+    IO (String × String × String × Option Nat × Readings × Bool × Bool × EvalMode) := do
   let json := args.contains "--json"
   let file :: root :: start :: flags := args.filter (· != "--json")
     | throw (IO.userError (usage name))
-  let (limit, rs, verify) ← IO.ofExcept (options flags execution true)
-  return (← readFile file, root, ← readFile start, limit, rs, verify, json)
+  let (limit, rs, verify, mode) ← IO.ofExcept (options flags execution true)
+  return (← readFile file, root, ← readFile start, limit, rs, verify, json, mode)
 
 def jsonAnswer (e : End) : Json :=
   let field := match e with
