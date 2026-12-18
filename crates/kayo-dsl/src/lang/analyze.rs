@@ -6,7 +6,6 @@ use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
 use crate::lang::core_ir::{CoreProgram, FnEffects, RecursionClass};
-use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Populate `fn_effects`, `fn_recursion`, and per-module BLAKE3 digests on `core`.
@@ -794,77 +793,27 @@ fn tarjan_scc(nodes: &[String], graph: &BTreeMap<String, BTreeSet<String>>) -> V
 }
 
 fn compute_module_digests(core: &mut CoreProgram) {
+    let table = crate::lang::core_hash::compute_digest_table(core);
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     for m in &mut core.modules {
-        #[derive(Serialize)]
-        struct ModView<'a> {
-            id: &'a str,
-            import_digests: Vec<(&'a str, &'a str)>,
-            structs: Vec<&'a crate::lang::core_ir::StructDecl>,
-            enums: Vec<&'a crate::lang::core_ir::EnumDecl>,
-            consts: Vec<&'a crate::lang::core_ir::CoreConst>,
-            fns: Vec<&'a FnDecl>,
-            machines: Vec<&'a crate::lang::core_ir::CoreMachine>,
-            grammars: Vec<&'a crate::lang::core_ir::CoreGrammar>,
-            mappings: Vec<&'a crate::lang::core_ir::MappingDecl>,
-            laws: Vec<&'a crate::lang::core_ir::LawDecl>,
-        }
-        let owns = |ns, name: &str| {
+        let owns = |ns: Ns, name: &str| {
             core.decl_modules
                 .get(ns, name)
                 .map_or(m.id == "main", |owner| owner == &m.id)
         };
-        let import_digests = m
+        let import_digests: Vec<(&str, &str)> = m
             .imports
             .iter()
             .map(|imp| (imp.as_str(), digests.get(imp).map_or("", String::as_str)))
             .collect();
-        let view = ModView {
-            id: &m.id,
-            import_digests,
-            structs: core
-                .structs
-                .iter()
-                .filter(|d| owns(Ns::Type, &d.name))
-                .collect(),
-            enums: core
-                .enums
-                .iter()
-                .filter(|d| owns(Ns::Type, &d.name))
-                .collect(),
-            consts: core
-                .consts
-                .iter()
-                .filter(|d| owns(Ns::Constant, &d.name))
-                .collect(),
-            fns: core
-                .fns
-                .iter()
-                .filter(|d| owns(Ns::Value, &d.name))
-                .collect(),
-            machines: core
-                .machines
-                .iter()
-                .filter(|d| owns(Ns::Machine, &d.name))
-                .collect(),
-            grammars: core
-                .grammars
-                .iter()
-                .filter(|d| owns(Ns::Grammar, &d.name))
-                .collect(),
-            mappings: core
-                .mappings
-                .iter()
-                .filter(|d| owns(Ns::Mapping, &d.name))
-                .collect(),
-            laws: core
-                .laws
-                .iter()
-                .filter(|d| owns(Ns::Law, &d.name))
-                .collect(),
-        };
-        let bytes = serde_json::to_vec(&view).unwrap_or_default();
-        let hex = blake3::hash(&bytes).to_hex().to_string();
+        let owned_defs: Vec<(crate::lang::core_ir::DeclKey, kayo_kore::ContentDigest)> = table
+            .defs
+            .iter()
+            .filter(|((ns, name), _)| owns(*ns, name))
+            .map(|(key, def)| (key.clone(), def.transitive))
+            .collect();
+        let hex = crate::lang::core_hash::canon_module_digest(&m.id, &import_digests, &owned_defs)
+            .to_string();
         digests.insert(m.id.clone(), hex.clone());
         m.digest = hex;
     }

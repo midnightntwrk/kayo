@@ -201,4 +201,47 @@ mod tests {
         assert!(cache.get_blob(&leaf).expect("leaf survives GC").is_some());
         assert!(cache.get_blob(&orphan).expect("orphan swept").is_none());
     }
+
+    #[test]
+    fn eval_program_cached_persists_witness_and_depset_across_cas_gc() {
+        use kayo_dsl::lang::depset::eval_program_cached;
+        use kayo_dsl::lang::elaborate_spec;
+
+        let dir = tempdir().expect("create tempdir");
+        let cas_path = dir.path().join("cas");
+        let cache = CasArtifactCache::open(&cas_path).expect("open cas adapter");
+        let tc = ToolchainId::dev();
+
+        let base_src = r"
+fn hot(x: Int) -> Int { x + 1 }
+fn cold(x: Int) -> Int { x + 100 }
+fn entry(x: Int) -> Int { if (x > 0) { hot(x) } else { cold(x) } }
+test positive { entry(5) }
+";
+        let base = elaborate_spec(base_src).expect("base");
+        let first =
+            eval_program_cached(&base, &cache, &tc, "cli-cas/positive").expect("first cached eval");
+        assert!(!first.cache_hit);
+
+        let orphan = cache
+            .put_blob(CacheArtifactKind::LalrTable, 1, &[], b"unreachable")
+            .expect("put orphan");
+        let gc = cache
+            .store()
+            .gc(&[])
+            .expect("GC keeps OutcomeRecord + DepSet");
+        assert_eq!(gc.kept_entries, 2);
+        assert_eq!(gc.swept_entries, 1);
+        assert!(cache.get_blob(&orphan).expect("check orphan").is_none());
+
+        // Re-open CAS from disk and verify dead-branch Spec-EMI edit hits the persisted witness.
+        let reopened = CasArtifactCache::open(&cas_path).expect("reopen cas adapter");
+        let dead_branch_mut =
+            elaborate_spec(&base_src.replace("x + 100", "x * 555")).expect("mutated");
+        assert_ne!(base.semantic_digest, dead_branch_mut.semantic_digest);
+        let hit = eval_program_cached(&dead_branch_mut, &reopened, &tc, "cli-cas/positive")
+            .expect("reopened Spec-EMI hit");
+        assert!(hit.cache_hit);
+        assert_eq!(hit.witness.outcome_summary, first.witness.outcome_summary);
+    }
 }

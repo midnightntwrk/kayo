@@ -380,38 +380,17 @@ pub struct CoreProgram {
 }
 
 impl CoreProgram {
-    /// Compute the deterministic World-1 BLAKE3 semantic digest (cache-isolated from World-2
-    /// `queries` and `tests`!).
+    /// Compute the per-declaration Merkle-SCC digest table for this sealed [`CoreProgram`].
+    #[must_use]
+    pub fn digest_table(&self) -> super::core_hash::CoreDigestTable {
+        super::core_hash::compute_digest_table(self)
+    }
+
+    /// Compute the deterministic, alpha-invariant, order-independent World-1 BLAKE3 semantic
+    /// digest (cache-isolated from World-2 `queries` and `tests`!).
     #[must_use]
     pub fn compute_world1_digest(&self) -> String {
-        #[derive(Serialize)]
-        struct World1View<'a> {
-            structs: &'a [StructDecl],
-            enums: &'a [EnumDecl],
-            consts: &'a [CoreConst],
-            hooks: &'a [HookDecl],
-            fns: &'a [FnDecl],
-            mappings: &'a [MappingDecl],
-            grammars: &'a [CoreGrammar],
-            machines: &'a [CoreMachine],
-            laws: &'a [LawDecl],
-        }
-        let view = World1View {
-            structs: &self.structs,
-            enums: &self.enums,
-            consts: &self.consts,
-            hooks: &self.hooks,
-            fns: &self.fns,
-            mappings: &self.mappings,
-            grammars: &self.grammars,
-            machines: &self.machines,
-            laws: &self.laws,
-        };
-        let bytes = serde_json::to_vec(&view).unwrap_or_default();
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kayo-lang:v3:world1-core-ir");
-        hasher.update(&bytes);
-        hasher.finalize().to_hex().to_string()
+        self.digest_table().world1_digest.to_string()
     }
 }
 

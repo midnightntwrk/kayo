@@ -40,10 +40,26 @@ impl CanonSink {
     /// Creates a new [`CanonSink`] seeded with `domain` and [`CANON_SURFACE_VERSION`].
     #[must_use]
     pub fn new(domain: &[u8]) -> Self {
+        Self::with_version(domain, CANON_SURFACE_VERSION)
+    }
+
+    /// Creates a new [`CanonSink`] seeded with `domain` and an explicit schema `version`.
+    #[must_use]
+    pub fn with_version(domain: &[u8], version: u32) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(domain);
-        hasher.update(&CANON_SURFACE_VERSION.to_le_bytes());
+        hasher.update(&version.to_le_bytes());
         Self { hasher }
+    }
+
+    /// Writes raw length-prefixed bytes.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        update_len_prefixed(&mut self.hasher, bytes);
+    }
+
+    /// Writes a fixed 32-byte [`ContentDigest`].
+    pub fn write_digest(&mut self, digest: &ContentDigest) {
+        self.hasher.update(digest.as_bytes());
     }
 
     /// Writes a 1-byte variant/structure tag.

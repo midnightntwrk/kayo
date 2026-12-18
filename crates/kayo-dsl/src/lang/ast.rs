@@ -3,7 +3,7 @@
 
 use crate::lang::span::Span;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Source module provenance recorded during multi-file `.kayo` loading.
@@ -22,7 +22,7 @@ pub struct ModuleInfo {
 }
 
 /// Declaration namespaces used by module resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DeclNamespace {
     /// Constants referenced without a call.
     Constant,
