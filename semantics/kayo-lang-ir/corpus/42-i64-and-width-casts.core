@@ -1,0 +1,4 @@
+core1
+fn signed_step false [] [(0 I64) (1 I64)] I64 _ _ (I64 if (Bool binary Lt Comparison (I64 var 0) (I64 var 1)) (I64 binary Add I64 (I64 var 0) (I64 var 1)) (I64 binary Sub I64 (I64 var 1) (I64 var 0)))
+fn signed_and_casts false [] [(0 U8) (1 U16) (2 U32)] [Pair I64 [Pair U64 U256]] _ _ ([Pair I64 [Pair U64 U256]] let (bind 3) Unknown (I64 call signed_step (I64 num -10) (I64 num 25)) ([Pair I64 [Pair U64 U256]] let (bind 4) Unknown (U64 binary Add U64 (U64 binary Add U64 (U64 coerce U8 (U8 var 0)) (U64 coerce U16 (U16 var 1))) (U64 coerce U32 (U32 var 2))) ([Pair I64 [Pair U64 U256]] let (bind 5) Unknown (U256 coerce U64 (U64 var 4)) ([Pair I64 [Pair U64 U256]] pair (I64 var 3) ([Pair U64 U256] pair (U64 var 4) (U256 var 5))))))
+test i64_and_width_casts ([Pair I64 [Pair U64 U256]] call signed_and_casts (U8 num 7) (U16 num 300) (U32 num 1000))

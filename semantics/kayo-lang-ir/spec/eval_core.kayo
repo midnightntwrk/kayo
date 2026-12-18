@@ -1,0 +1,564 @@
+import core_ast::{CoreProgram};
+
+enum Exit { Fault(Str), Return(CoreVal) }
+struct Env { locals: Map<Int, CoreVal>, measure: Option<(Str, Int)> }
+struct World { constants: Map<Str, CoreVal>, functions: Map<Str, CoreFn> }
+
+fn empty_env() -> Env {
+    new Env { locals: Map::empty(), measure: Option::None }
+}
+fn bind(env: Env, v: VarId, x: CoreVal) -> Env {
+    let VarId::Id(i) = v;
+    new Env { ..env, locals: Map::insert(env.locals, i, x) }
+}
+fn lookup(env: Env, v: VarId) -> Option<CoreVal> {
+    let VarId::Id(i) = v;
+    Map::get(env.locals, i)
+}
+fn need(o: Option<CoreVal>, code: Str) -> Result<CoreVal, Exit> {
+    match o {
+        Option::Some(x) => Result::Ok(x),
+        Option::None => Result::Err(Exit::Fault(code)),
+    }
+}
+fn number(n: Signed) -> Int {
+    match n { Signed::Positive(x) => x, Signed::Negative(x) => 0 - x }
+}
+fn width(t: CoreTy) -> Str {
+    match t { CoreTy::Atom(w) => w, _ => "Unknown" }
+}
+fn modulus(w: Str) -> Int {
+    match w {
+        "U8" => 256,
+        "U16" => 65536,
+        "U32" => 4294967296,
+        "I64" | "U64" => 18446744073709551616,
+        "U256" => 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+        _ => 0,
+    }
+}
+fn lower(w: Str) -> Int { if w == "I64" { -9223372036854775808 } else { 0 } }
+pub fn residue(n: Int, lo: Int, m: Int) -> Int {
+    if m == 0 { n } else { lo + (n - lo) % m }
+}
+fn cast(w: Str, n: Int) -> CoreVal {
+    CoreVal::Num(w, residue(n, lower(w), modulus(w)))
+}
+fn annotate(t: CoreTy, v: CoreVal) -> CoreVal {
+    match (t, v) {
+        (CoreTy::Atom(w), CoreVal::Num(_, n)) => if w == "Unknown" { v } else { cast(w, n) },
+        (CoreTy::App("Pair", [a, b]), CoreVal::Pair(x, y)) => CoreVal::Pair(annotate(a, x), annotate(b, y)),
+        (CoreTy::App("List", [a]), CoreVal::Seq(xs)) => CoreVal::Seq(xs |> List::map(|x| annotate(a, x))),
+        (CoreTy::App("Option", [a]), CoreVal::Opt(Option::Some(x))) => CoreVal::Opt(Option::Some(annotate(a, x))),
+        (CoreTy::App("Result", [a, _]), CoreVal::Outcome(Result::Ok(x))) => CoreVal::Outcome(Result::Ok(annotate(a, x))),
+        (CoreTy::App("Result", [_, b]), CoreVal::Outcome(Result::Err(x))) => CoreVal::Outcome(Result::Err(annotate(b, x))),
+        _ => v,
+    }
+}
+fn convert(src: Str, dst: Str, v: CoreVal) -> Result<CoreVal, Exit> {
+    let CoreVal::Num(_, n) = v;
+    let CoreVal::Num(_, x) = cast(src, n);
+    Result::Ok(cast(dst, x))
+}
+fn checked(w: Str, n: Int) -> Result<CoreVal, Exit> {
+    let lo = lower(w);
+    let m = modulus(w);
+    if m != 0 && n < lo { Result::Err(Exit::Fault("int-underflow")) }
+    else if m != 0 && n >= lo + m { Result::Err(Exit::Fault("int-overflow")) }
+    else { Result::Ok(CoreVal::Num(w, n)) }
+}
+fn safe(w: Str, n: Int) -> CoreVal {
+    match checked(w, n) {
+        Result::Ok(x) => CoreVal::Opt(Option::Some(x)),
+        Result::Err(_) => CoreVal::Opt(Option::None),
+    }
+}
+fn saturate(w: Str, n: Int) -> CoreVal {
+    let lo = lower(w);
+    let hi = lo + modulus(w) - 1;
+    CoreVal::Num(w, if n < lo { lo } else if n > hi { hi } else { n })
+}
+fn bit_op(op: Str, w: Str, a: Int, b: Int) -> Result<CoreVal, Exit> {
+    let x = Int::to_u256(a);
+    let y = Int::to_u256(b);
+    let limit: Int = if w == "U256" { 256 } else { 64 };
+    let k = Int::to_u256(if b < 0 { 0 } else if b > limit { limit } else { b });
+    let bits = match op {
+        "BitAnd" => x & y,
+        "BitOr" => x | y,
+        "BitXor" => x ^ y,
+        "Shl" => x << k,
+        "Shr" => x >> k,
+        _ => x,
+    };
+    if op == "Shr" && a < 0 {
+        Result::Ok(cast(w, a / U256::to_int(U256::from_u64(1) << k)))
+    } else { Result::Ok(cast(w, U256::to_int(bits))) }
+}
+fn binary(op: Str, mode: Str, x: CoreVal, y: CoreVal) -> Result<CoreVal, Exit> {
+    match (op, x, y) {
+        ("Eq", _, _) => Result::Ok(CoreVal::Bool(x == y)),
+        ("Ne", _, _) => Result::Ok(CoreVal::Bool(x != y)),
+        ("Concat", CoreVal::Seq(a), CoreVal::Seq(b)) => Result::Ok(CoreVal::Seq(a ++ b)),
+        ("Concat", CoreVal::Raw(a), CoreVal::Raw(b)) => Result::Ok(CoreVal::Raw(a ++ b)),
+        ("Concat", CoreVal::Text(a), CoreVal::Text(b)) => Result::Ok(CoreVal::Text(a ++ b)),
+        (_, CoreVal::Num(_, a), CoreVal::Num(_, b)) => match op {
+            "Add" => checked(mode, a + b),
+            "Sub" => checked(mode, a - b),
+            "Mul" => checked(mode, a * b),
+            "Div" => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) } else { checked(mode, a / b) },
+            "Rem" => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) } else { checked(mode, a % b) },
+            "Lt" => Result::Ok(CoreVal::Bool(a < b)),
+            "Le" => Result::Ok(CoreVal::Bool(a <= b)),
+            "Gt" => Result::Ok(CoreVal::Bool(a > b)),
+            "Ge" => Result::Ok(CoreVal::Bool(a >= b)),
+            "Shl" | "Shr" | "BitAnd" | "BitOr" | "BitXor" => bit_op(op, mode, a, b),
+            _ => Result::Err(Exit::Fault("type-mismatch-binop")),
+        },
+        _ => Result::Err(Exit::Fault("type-mismatch-binop")),
+    }
+}
+
+fn index(v: CoreVal) -> U64 { let CoreVal::Num(_, n) = v; Int::to_u64(n) }
+fn byte(v: CoreVal) -> U8 { U64::to_u8(index(v)) }
+fn size(n: U64) -> CoreVal { CoreVal::Num("U64", U64::to_int(n)) }
+fn opt_byte(x: Option<U8>) -> CoreVal {
+    match x { Option::Some(b) => CoreVal::Opt(Option::Some(CoreVal::Num("U8", U8::to_int(b)))), Option::None => CoreVal::Opt(Option::None) }
+}
+fn opt_text(x: Option<Str>) -> CoreVal {
+    match x { Option::Some(s) => CoreVal::Opt(Option::Some(CoreVal::Text(s))), Option::None => CoreVal::Opt(Option::None) }
+}
+
+fn text_before(a: Str, b: Str, i: U64) -> Bool {
+    match (Str::byte_at(a, i), Str::byte_at(b, i)) {
+        (Option::Some(x), Option::Some(y)) => if x == y { text_before(a, b, i + 1) } else { x < y },
+        (Option::None, Option::Some(_)) => true,
+        _ => false,
+    }
+}
+fn bytes_before(a: Bytes, b: Bytes, i: U64) -> Bool {
+    match (Bytes::get(a, i), Bytes::get(b, i)) {
+        (Option::Some(x), Option::Some(y)) => if x == y { bytes_before(a, b, i + 1) } else { x < y },
+        (Option::None, Option::Some(_)) => true,
+        _ => false,
+    }
+}
+fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
+    match (xs, ys) {
+        ([a, xt @ ..], [b, yt @ ..]) => if a == b { lex_before(xt, yt) } else { before(a, b) },
+        ([], [_, ..]) => true,
+        _ => false,
+    }
+}
+fn before(a: CoreVal, b: CoreVal) -> Bool {
+    match (a, b) {
+        (CoreVal::Num(_, x), CoreVal::Num(_, y)) => x < y,
+        (CoreVal::Bool(x), CoreVal::Bool(y)) => !x && y,
+        (CoreVal::Text(x), CoreVal::Text(y)) => text_before(x, y, 0),
+        (CoreVal::Raw(x), CoreVal::Raw(y)) => bytes_before(x, y, 0),
+        (CoreVal::Opt(Option::Some(_)), CoreVal::Opt(Option::None)) => true,
+        (CoreVal::Outcome(Result::Ok(_)), CoreVal::Outcome(Result::Err(_))) => true,
+        (CoreVal::Opt(Option::Some(x)), CoreVal::Opt(Option::Some(y)))
+        | (CoreVal::Outcome(Result::Ok(x)), CoreVal::Outcome(Result::Ok(y)))
+        | (CoreVal::Outcome(Result::Err(x)), CoreVal::Outcome(Result::Err(y))) => before(x, y),
+        (CoreVal::Pair(x, u), CoreVal::Pair(y, v)) => if x == y { before(u, v) } else { before(x, y) },
+        (CoreVal::Seq(xs), CoreVal::Seq(ys)) => lex_before(xs, ys),
+        (CoreVal::Ctor(_, x, xs), CoreVal::Ctor(_, y, ys)) => if x == y { lex_before(xs, ys) } else { text_before(x, y, 0) },
+        (CoreVal::Ctor(_, _, _), CoreVal::Variant(_, _, _)) => true,
+        (CoreVal::Variant(_, x, xs), CoreVal::Variant(_, y, ys)) =>
+            if x == y { lex_before(field_values(xs), field_values(ys)) } else { text_before(x, y, 0) },
+        (CoreVal::Record(_, xs), CoreVal::Record(_, ys)) => lex_before(field_values(xs), field_values(ys)),
+        (CoreVal::Dict(xs), CoreVal::Dict(ys)) | (CoreVal::Keys(xs), CoreVal::Keys(ys)) =>
+            lex_before(entry_pairs(xs), entry_pairs(ys)),
+        _ => false,
+    }
+}
+fn field_values(m: Map<Str, CoreVal>) -> List<CoreVal> {
+    Map::entries(m) |> List::map(|p| p.1)
+}
+fn insert_entry(p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(CoreVal, CoreVal)> {
+    match xs {
+        [] => [p],
+        [head, rest @ ..] => if before(p.0, head.0) { [p, xs @ ..] } else { [head, insert_entry(p, rest) @ ..] },
+    }
+}
+fn ordered(m: Map<CoreVal, CoreVal>) -> List<(CoreVal, CoreVal)> {
+    List::fold(Map::entries(m), [], |xs, p| insert_entry(p, xs))
+}
+fn entry_pairs(m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
+    ordered(m) |> List::map(|p| CoreVal::Pair(p.0, p.1))
+}
+
+fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
+    let bad = Result::Err(Exit::Fault("invalid-builtin-arguments"));
+    match (op, args) {
+        (BuiltinOp::MapEmpty, []) => Result::Ok(CoreVal::Dict(Map::empty())),
+        (BuiltinOp::MapInsert, [CoreVal::Dict(m), k, v]) => Result::Ok(CoreVal::Dict(Map::insert(m, k, v))),
+        (BuiltinOp::MapGet, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Opt(Map::get(m, k))),
+        (BuiltinOp::MapGetOr, [CoreVal::Dict(m), k, d]) => Result::Ok(Map::get_or(m, k, d)),
+        (BuiltinOp::MapContains, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k))),
+        (BuiltinOp::MapRemove, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Dict(Map::remove(m, k))),
+        (BuiltinOp::MapEntries, [CoreVal::Dict(m)]) =>
+            Result::Ok(CoreVal::Seq(entry_pairs(m))),
+        (BuiltinOp::SetEmpty, []) => Result::Ok(CoreVal::Keys(Map::empty())),
+        (BuiltinOp::SetInsert, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Keys(Map::insert(m, k, CoreVal::Unit))),
+        (BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k))),
+        (BuiltinOp::ListLen, [CoreVal::Seq(xs)]) => Result::Ok(size(List::len(xs))),
+        (BuiltinOp::ListPush, [CoreVal::Seq(xs), x]) => Result::Ok(CoreVal::Seq(List::push(xs, x))),
+        (BuiltinOp::ListGet, [CoreVal::Seq(xs), i]) => Result::Ok(CoreVal::Opt(List::get(xs, index(i)))),
+        (BuiltinOp::ListGetOr, [CoreVal::Seq(xs), i, d]) => Result::Ok(List::get_or(xs, index(i), d)),
+        (BuiltinOp::ListSet, [CoreVal::Seq(xs), i, v]) => Result::Ok(CoreVal::Seq(List::set(xs, index(i), v))),
+        (BuiltinOp::ListTake, [CoreVal::Seq(xs), i]) => Result::Ok(CoreVal::Seq(List::take(xs, index(i)))),
+        (BuiltinOp::ListDrop, [CoreVal::Seq(xs), i]) => Result::Ok(CoreVal::Seq(List::drop(xs, index(i)))),
+        (BuiltinOp::ListReverse, [CoreVal::Seq(xs)]) => Result::Ok(CoreVal::Seq(List::reverse(xs))),
+        (BuiltinOp::ListConcat, [CoreVal::Seq(xs), CoreVal::Seq(ys)]) => Result::Ok(CoreVal::Seq(xs ++ ys)),
+        (BuiltinOp::StrLen, [CoreVal::Text(s)]) => Result::Ok(size(Str::len(s))),
+        (BuiltinOp::StrConcat, [CoreVal::Text(s), CoreVal::Text(t)]) => Result::Ok(CoreVal::Text(s ++ t)),
+        (BuiltinOp::StrStartsWith, [CoreVal::Text(s), CoreVal::Text(t)]) => Result::Ok(CoreVal::Bool(Str::starts_with(s, t))),
+        (BuiltinOp::StrEndsWith, [CoreVal::Text(s), CoreVal::Text(t)]) => Result::Ok(CoreVal::Bool(Str::ends_with(s, t))),
+        (BuiltinOp::StrStripPrefix, [CoreVal::Text(s), CoreVal::Text(t)]) => Result::Ok(opt_text(Str::strip_prefix(s, t))),
+        (BuiltinOp::StrStripSuffix, [CoreVal::Text(s), CoreVal::Text(t)]) => Result::Ok(opt_text(Str::strip_suffix(s, t))),
+        (BuiltinOp::StrSlice, [CoreVal::Text(s), i, j]) => Result::Ok(CoreVal::Text(Str::slice(s, index(i), index(j)))),
+        (BuiltinOp::StrByteAt, [CoreVal::Text(s), i]) => Result::Ok(opt_byte(Str::byte_at(s, index(i)))),
+        (BuiltinOp::StrUnescapeLit, [CoreVal::Text(s)]) => Result::Ok(CoreVal::Text(Str::unescape_lit(s))),
+        (BuiltinOp::BytesEmpty, []) => Result::Ok(CoreVal::Raw(Bytes::empty())),
+        (BuiltinOp::BytesFromU8, [x]) => Result::Ok(CoreVal::Raw(Bytes::from_u8(byte(x)))),
+        (BuiltinOp::BytesFromList, [CoreVal::Seq(xs)]) => Result::Ok(CoreVal::Raw(Bytes::from_list(xs |> List::map(|x| byte(x))))),
+        (BuiltinOp::BytesZeros, [n]) => Result::Ok(CoreVal::Raw(Bytes::zeros(index(n)))),
+        (BuiltinOp::BytesLen, [CoreVal::Raw(bs)]) => Result::Ok(size(Bytes::len(bs))),
+        (BuiltinOp::BytesGet, [CoreVal::Raw(bs), i]) => Result::Ok(opt_byte(Bytes::get(bs, index(i)))),
+        (BuiltinOp::BytesGetOr, [CoreVal::Raw(bs), i, d]) => Result::Ok(CoreVal::Num("U8", U8::to_int(Bytes::get_or(bs, index(i), byte(d))))),
+        (BuiltinOp::BytesSlice, [CoreVal::Raw(bs), i, n]) => Result::Ok(CoreVal::Raw(Bytes::slice(bs, index(i), index(n)))),
+        (BuiltinOp::BytesConcat, [CoreVal::Raw(a), CoreVal::Raw(b)]) => Result::Ok(CoreVal::Raw(a ++ b)),
+        (BuiltinOp::BytesToU256Be, [CoreVal::Raw(bs)]) => Result::Ok(CoreVal::Num("U256", U256::to_int(Bytes::to_u256_be(bs)))),
+        (BuiltinOp::BytesFromU256Be, [CoreVal::Num(_, n)]) => Result::Ok(CoreVal::Raw(Bytes::from_u256_be(Int::to_u256(n)))),
+        (BuiltinOp::U256ToHex, [CoreVal::Num(_, n)]) => Result::Ok(CoreVal::Text(U256::to_hex(Int::to_u256(n)))),
+        (BuiltinOp::U256FromHex, [CoreVal::Text(s)]) => Result::Ok(match U256::from_hex(s) {
+            Option::None => CoreVal::Opt(Option::None),
+            Option::Some(n) => CoreVal::Opt(Option::Some(CoreVal::Num("U256", U256::to_int(n)))),
+        }),
+        (BuiltinOp::IntToStr(_), [CoreVal::Num(_, n)]) => Result::Ok(CoreVal::Text(Int::to_str(n))),
+        (BuiltinOp::IntCast(a, b), [x]) => convert(a, b, x),
+        (_, [CoreVal::Num(_, a), CoreVal::Num(_, b)]) => match op {
+            BuiltinOp::IntWrappingAdd(w) => Result::Ok(cast(w, a + b)),
+            BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a - b)),
+            BuiltinOp::IntWrappingMul(w) => Result::Ok(cast(w, a * b)),
+            BuiltinOp::IntSaturatingAdd(w) => Result::Ok(saturate(w, a + b)),
+            BuiltinOp::IntSaturatingSub(w) => Result::Ok(saturate(w, a - b)),
+            BuiltinOp::IntSaturatingMul(w) => Result::Ok(saturate(w, a * b)),
+            BuiltinOp::IntCheckedAdd(w) => Result::Ok(safe(w, a + b)),
+            BuiltinOp::IntCheckedSub(w) => Result::Ok(safe(w, a - b)),
+            BuiltinOp::IntCheckedMul(w) => Result::Ok(safe(w, a * b)),
+            BuiltinOp::IntCheckedDiv(w) => Result::Ok(if b == 0 { CoreVal::Opt(Option::None) } else { safe(w, a / b) }),
+            BuiltinOp::IntCheckedRem(w) => Result::Ok(if b == 0 { CoreVal::Opt(Option::None) } else { safe(w, a % b) }),
+            BuiltinOp::IntTruncDiv(w) => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) } else { checked(w, Int::trunc_div(a, b)) },
+            BuiltinOp::IntTruncRem(w) => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) } else { checked(w, Int::trunc_rem(a, b)) },
+            _ => bad,
+        },
+        _ => bad,
+    }
+}
+
+fn patterns(ps: List<CorePat>, vs: List<CoreVal>, env: Env) -> Option<Env> {
+    match (ps, vs) {
+        ([], []) => Option::Some(env),
+        ([p, more @ ..], [x, xs @ ..]) => patterns(more, xs, accepts(p, x, env)?),
+        _ => Option::None,
+    }
+}
+fn fields_match(ps: List<FieldPat>, fs: Map<Str, CoreVal>, env: Env) -> Option<Env> {
+    match ps {
+        [] => Option::Some(env),
+        [FieldPat::Rest, rest @ ..] => fields_match(rest, fs, env),
+        [FieldPat::Field(k, p), rest @ ..] => fields_match(rest, fs, accepts(p, Map::get(fs, k)?, env)?),
+    }
+}
+fn bit_patterns(parts: List<BitPart>, n: Int, env: Env) -> Option<Env> {
+    match parts {
+        [] => Option::Some(env),
+        [part, rest @ ..] => {
+            let w = match part { BitPart::Lit(_, k) | BitPart::Take(_, k) => k };
+            let base = U256::to_int(U256::from_u64(1) << Int::to_u256(w));
+            let digit = n % base;
+            match part {
+                BitPart::Lit(x, _) => if digit == x { bit_patterns(rest, n / base, env) } else { Option::None },
+                BitPart::Take(v, _) => bit_patterns(rest, n / base, bind(env, v, CoreVal::Num("U8", digit))),
+            }
+        },
+    }
+}
+fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
+    let yes = Option::Some(env);
+    match (p, x) {
+        (CorePat::Wild, _) => yes,
+        (CorePat::Bind(v), _) => Option::Some(bind(env, v, x)),
+        (CorePat::EqVar(v), _) => if lookup(env, v)? == x { yes } else { Option::None },
+        (CorePat::At(v, sub), _) => accepts(sub, x, bind(env, v, x)),
+        (CorePat::Or(a, b), _) => match accepts(a, x, env) {
+            Option::None => accepts(b, x, env),
+            other => other,
+        },
+        (CorePat::Bits(parts), CoreVal::Num(w, n)) =>
+            if w == "Int" || w == "U256" { Option::None } else { bit_patterns(List::reverse(parts), n, env) },
+        (CorePat::Num(n), CoreVal::Num(_, i)) => if number(n) == i { yes } else { Option::None },
+        (CorePat::True, CoreVal::Bool(true)) | (CorePat::False, CoreVal::Bool(false)) => yes,
+        (CorePat::Text(s), CoreVal::Text(t)) => if Str::unescape_lit(s) == t { yes } else { Option::None },
+        (CorePat::Pair(a, b), CoreVal::Pair(l, r)) => accepts(b, r, accepts(a, l, env)?),
+        (CorePat::Some(a), CoreVal::Opt(Option::Some(v))) | (CorePat::Ok(a), CoreVal::Outcome(Result::Ok(v))) | (CorePat::Err(a), CoreVal::Outcome(Result::Err(v))) => accepts(a, v, env),
+        (CorePat::None, CoreVal::Opt(Option::None)) | (CorePat::Nil, CoreVal::Seq([])) => yes,
+        (CorePat::Single(a), CoreVal::Seq([v])) => accepts(a, v, env),
+        (CorePat::Cons(h, t), CoreVal::Seq([v, vs @ ..])) => accepts(t, CoreVal::Seq(vs), accepts(h, v, env)?),
+        (CorePat::Ctor(n, k, ps), CoreVal::Ctor(n, k, vs)) => patterns(ps, vs, env),
+        (CorePat::Variant(n, k, ps), CoreVal::Variant(n, k, fs)) => fields_match(ps, fs, env),
+        (CorePat::Record(n, ps), CoreVal::Record(m, fs)) => if n == "_" || n == m { fields_match(ps, fs, env) } else { Option::None },
+        _ => Option::None,
+    }
+}
+
+fn select(arms: List<Arm>, v: CoreVal, e: Env, w: World) -> Result<CoreVal, Exit> {
+    match arms {
+        [] => Result::Err(Exit::Fault("non-exhaustive-match")),
+        [Arm::Case(p, b), rest @ ..] => match accepts(p, v, e) {
+            Option::None => select(rest, v, e, w),
+            Option::Some(next) => eval(b, next, w),
+        },
+    }
+}
+fn arguments(xs: List<CoreExpr>, e: Env, w: World) -> Result<List<CoreVal>, Exit> {
+    match xs {
+        [] => Result::Ok([]),
+        [x, rest @ ..] => {
+            let v = eval(x, e, w)?;
+            Result::Ok([v, arguments(rest, e, w)? @ ..])
+        },
+    }
+}
+fn assign(fs: List<FieldExpr>, m: Map<Str, CoreVal>, e: Env, w: World) -> Result<Map<Str, CoreVal>, Exit> {
+    match fs {
+        [] => Result::Ok(m),
+        [FieldExpr::Field(k, x), rest @ ..] => assign(rest, Map::insert(m, k, eval(x, e, w)?), e, w),
+    }
+}
+fn project(v: CoreVal, k: Str) -> Result<CoreVal, Exit> {
+    let value = match (v, k) {
+        (CoreVal::Pair(x, _), "0") | (CoreVal::Pair(_, x), "1") => Option::Some(x),
+        (CoreVal::Seq([x, ..]), "first") => Option::Some(x),
+        (CoreVal::Seq([x, xs @ ..]), "last") => List::get([x, xs @ ..], List::len(xs)),
+        (CoreVal::Record(_, fs), _) | (CoreVal::Variant(_, _, fs), _) => Map::get(fs, k),
+        _ => Option::None,
+    };
+    need(value, "missing-field")
+}
+fn quantify(all: Bool, xs: List<CoreVal>, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+    match xs {
+        [] => Result::Ok(CoreVal::Bool(all)),
+        [x, rest @ ..] => {
+            let CoreVal::Bool(ok) = eval(b, bind(e, v, x), w)?;
+            if ok == all { quantify(all, rest, v, b, e, w) } else { Result::Ok(CoreVal::Bool(ok)) }
+        },
+    }
+}
+fn reduce(xs: List<CoreVal>, z: CoreVal, a: VarId, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+    match xs {
+        [] => Result::Ok(z),
+        [x, rest @ ..] => {
+            let next = eval(b, bind(bind(e, a, z), v, x), w)?;
+            reduce(rest, next, a, v, b, e, w)
+        },
+    }
+}
+fn params(ps: List<Param>, args: List<CoreVal>, env: Env) -> Result<Env, Exit> {
+    match (ps, args) {
+        ([], []) => Result::Ok(env),
+        ([Param::Arg(v, t), rest @ ..], [x, xs @ ..]) => params(rest, xs, bind(env, v, annotate(t, x))),
+        _ => Result::Err(Exit::Fault("arity-mismatch")),
+    }
+}
+fn finish(out: Result<CoreVal, Exit>) -> Result<CoreVal, Exit> {
+    match out { Result::Err(Exit::Return(v)) => Result::Ok(v), _ => out }
+}
+fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal, Exit> {
+    match Map::get(w.functions, n) {
+        Option::None => Result::Err(Exit::Fault("unknown-fn")),
+        Option::Some(CoreFn::Fn(_, _, _, ps, ty, pre, dec, body)) => {
+            let local = params(ps, args, empty_env())?;
+            let valid = match pre {
+                MaybeExpr::Absent => true,
+                MaybeExpr::Present(c) => eval(c, local, w)? == CoreVal::Bool(true),
+            };
+            if !valid { Result::Err(Exit::Fault("fn-requires-failed")) } else {
+                let measure = match dec {
+                    MaybeExpr::Absent => Result::Ok(Option::None),
+                    MaybeExpr::Present(d) => {
+                        let m = match eval(d, local, w)? {
+                            CoreVal::Num(_, i) => i,
+                            CoreVal::Seq(xs) => U64::to_int(List::len(xs)),
+                            _ => -1,
+                        };
+                        let smaller = match caller.measure {
+                            Option::Some((name, old)) => name != n || m < old,
+                            _ => true,
+                        };
+                        if m < 0 { Result::Err(Exit::Fault("decreases-negative")) }
+                        else if !smaller { Result::Err(Exit::Fault("decreases-not-decreasing")) }
+                        else { Result::Ok(Option::Some((n, m))) }
+                    },
+                };
+                let frame = new Env { ..local, measure: measure? };
+                Result::Ok(annotate(ty, finish(eval(body, frame, w))?))
+            }
+        },
+    }
+}
+
+fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+    let CoreExpr::Typed(t, node) = x;
+    match node {
+        Node::Unit => Result::Ok(CoreVal::Unit),
+        Node::True => Result::Ok(CoreVal::Bool(true)),
+        Node::False => Result::Ok(CoreVal::Bool(false)),
+        Node::Text(s) => Result::Ok(CoreVal::Text(Str::unescape_lit(s))),
+        Node::Num(n) => Result::Ok(annotate(t, CoreVal::Num("Int", number(n)))),
+        Node::Var(v) => need(lookup(e, v), "unbound-var"),
+        Node::Const(n) => need(Map::get(w.constants, n), "unbound-var"),
+        Node::Coerce(src, a) => convert(src, width(t), eval(a, e, w)?),
+        Node::Pair(a, b) => Result::Ok(CoreVal::Pair(eval(a, e, w)?, eval(b, e, w)?)),
+        Node::Some(a) => Result::Ok(CoreVal::Opt(Option::Some(eval(a, e, w)?))),
+        Node::None => Result::Ok(CoreVal::Opt(Option::None)),
+        Node::Ok(a) => Result::Ok(CoreVal::Outcome(Result::Ok(eval(a, e, w)?))),
+        Node::Err(a) => Result::Ok(CoreVal::Outcome(Result::Err(eval(a, e, w)?))),
+        Node::List(xs) => Result::Ok(CoreVal::Seq(arguments(xs, e, w)?)),
+        Node::Cons(h, tail) => {
+            let v = eval(h, e, w)?;
+            let CoreVal::Seq(xs) = eval(tail, e, w)?;
+            Result::Ok(CoreVal::Seq([v, xs @ ..]))
+        },
+        Node::Fold(xs, z, a, v, b) => {
+            let CoreVal::Seq(vs) = eval(xs, e, w)?;
+            reduce(vs, eval(z, e, w)?, a, v, b, e, w)
+        },
+        Node::Quant(q, v, list, b) => {
+            let CoreVal::Seq(xs) = need(lookup(e, list), "unbound-var")?;
+            quantify(q == "true", xs, v, b, e, w)
+        },
+        Node::Call(n, xs) => invoke(n, arguments(xs, e, w)?, e, w),
+        Node::Builtin(op, xs) => builtin(op, arguments(xs, e, w)?),
+        Node::Ctor(n, k, xs) => Result::Ok(CoreVal::Ctor(n, k, arguments(xs, e, w)?)),
+        Node::Variant(n, k, fs) => Result::Ok(CoreVal::Variant(n, k, assign(fs, Map::empty(), e, w)?)),
+        Node::Record(n, base, fs) => {
+            let m = match base {
+                MaybeExpr::Absent => Map::empty(),
+                MaybeExpr::Present(a) => { let CoreVal::Record(_, old) = eval(a, e, w)?; old },
+            };
+            Result::Ok(CoreVal::Record(n, assign(fs, m, e, w)?))
+        },
+        Node::Field(k, a) => project(eval(a, e, w)?, Str::unescape_lit(k)),
+        Node::Try(k, a) => {
+            let v = eval(a, e, w)?;
+            match (k, v) {
+                ("Option", CoreVal::Opt(Option::Some(y))) | ("Result", CoreVal::Outcome(Result::Ok(y))) => Result::Ok(y),
+                ("Option", CoreVal::Opt(Option::None)) | ("Result", CoreVal::Outcome(Result::Err(_))) => Result::Err(Exit::Return(v)),
+                _ => Result::Err(Exit::Fault("try-non-option-result")),
+            }
+        },
+        Node::Assert(c, b) => if eval(c, e, w)? == CoreVal::Bool(true) {
+            match b { MaybeExpr::Absent => Result::Ok(CoreVal::Bool(true)), MaybeExpr::Present(a) => eval(a, e, w) }
+        } else { Result::Err(Exit::Fault("assertion-failed")) },
+        Node::Let(p, ty, a, b) => match accepts(p, annotate(ty, eval(a, e, w)?), e) {
+            Option::Some(next) => eval(b, next, w),
+            Option::None => Result::Err(Exit::Fault("let-pattern-mismatch")),
+        },
+        Node::If(c, a, b) => if eval(c, e, w)? == CoreVal::Bool(true) { eval(a, e, w) } else { eval(b, e, w) },
+        Node::Match(a, arms) => select(arms, eval(a, e, w)?, e, w),
+        Node::Is(a, p) => Result::Ok(CoreVal::Bool(accepts(p, eval(a, e, w)?, empty_env()) != Option::None)),
+        Node::Unary(op, a) => match (op, eval(a, e, w)?) {
+            ("Not", CoreVal::Bool(b)) => Result::Ok(CoreVal::Bool(!b)),
+            ("Neg", CoreVal::Num(k, i)) => checked(k, 0 - i),
+            _ => Result::Err(Exit::Fault("invalid-unary")),
+        },
+        Node::Binary(op, mode, a, b) => {
+            let l = eval(a, e, w)?;
+            match (op, l) {
+                ("And", CoreVal::Bool(false)) => Result::Ok(l),
+                ("Or", CoreVal::Bool(true)) | ("Implies", CoreVal::Bool(false)) => Result::Ok(CoreVal::Bool(true)),
+                ("And", _) | ("Or", _) | ("Implies", _) => eval(b, e, w),
+                _ => binary(op, mode, l, eval(b, e, w)?),
+            }
+        },
+    }
+}
+fn execute(cs: List<CoreConst>, ts: List<CoreTest>, w: World) -> Result<CoreVal, Exit> {
+    match cs {
+        [CoreConst::Const(n, t, a), rest @ ..] => {
+            let v = annotate(t, eval(a, empty_env(), w)?);
+            execute(rest, ts, new World { ..w, constants: Map::insert(w.constants, n, v) })
+        },
+        [] => match ts {
+            [] => Result::Ok(CoreVal::Unit),
+            [CoreTest::Test(_, body), ..] => eval(body, empty_env(), w),
+        },
+    }
+}
+
+fn join(xs: List<Str>) -> Str {
+    List::fold(xs, "", |acc, s| if acc == "" { s } else { acc ++ ", " ++ s })
+}
+fn render_bytes(bs: Bytes, i: U64) -> Str {
+    match Bytes::get(bs, i) {
+        Option::None => "",
+        Option::Some(b) => (if i == 0 { "" } else { ", " }) ++ U8::to_str(b) ++ render_bytes(bs, i + 1),
+    }
+}
+fn escape(s: Str, start: U64, i: U64) -> Str {
+    if i >= Str::len(s) { Str::slice(s, start, i) } else {
+        let code = match Str::byte_at(s, i) {
+            Option::Some(34) => "\\\"",
+            Option::Some(92) => "\\\\",
+            Option::Some(10) => "\\n",
+            Option::Some(13) => "\\r",
+            Option::Some(9) => "\\t",
+            Option::Some(0) => "\\0",
+            _ => "",
+        };
+        if code == "" { escape(s, start, i + 1) }
+        else { Str::slice(s, start, i) ++ code ++ escape(s, i + 1, i + 1) }
+    }
+}
+fn render_fields(fs: Map<Str, CoreVal>) -> Str {
+    "{" ++ join(Map::entries(fs) |> List::map(|p| p.0 ++ ": " ++ render(p.1))) ++ "}"
+}
+fn render_list(xs: List<CoreVal>) -> Str {
+    join(xs |> List::map(|x| render(x)))
+}
+fn render(v: CoreVal) -> Str {
+    match v {
+        CoreVal::Unit => "unit",
+        CoreVal::Bool(b) => if b { "bool(true)" } else { "bool(false)" },
+        CoreVal::Num(_, n) => "int(" ++ Int::to_str(n) ++ ")",
+        CoreVal::Text(s) => "str(\"" ++ escape(s, 0, 0) ++ "\")",
+        CoreVal::Raw(bs) => "bytes([" ++ render_bytes(bs, 0) ++ "])",
+        CoreVal::Pair(a, b) => "tuple(" ++ render(a) ++ ", " ++ render(b) ++ ")",
+        CoreVal::Opt(Option::Some(x)) => "some(" ++ render(x) ++ ")",
+        CoreVal::Opt(Option::None) => "none",
+        CoreVal::Outcome(Result::Ok(x)) => "ok(" ++ render(x) ++ ")",
+        CoreVal::Outcome(Result::Err(x)) => "err(" ++ render(x) ++ ")",
+        CoreVal::Seq(xs) => "list([" ++ render_list(xs) ++ "])",
+        CoreVal::Dict(m) => "map({" ++ join(ordered(m) |> List::map(|p| render(p.0) ++ " => " ++ render(p.1))) ++ "})",
+        CoreVal::Keys(m) => "set({" ++ join(ordered(m) |> List::map(|p| render(p.0))) ++ "})",
+        CoreVal::Ctor(n, k, xs) => "ctor(" ++ n ++ "::" ++ k ++ (if xs == [] { "" } else { "(" ++ render_list(xs) ++ ")" }) ++ ")",
+        CoreVal::Record(n, fs) => "struct(" ++ n ++ render_fields(fs) ++ ")",
+        CoreVal::Variant(n, k, fs) => "ctor_struct(" ++ n ++ "::" ++ k ++ render_fields(fs) ++ ")",
+    }
+}
+pub fn eval_program(program: CoreProgram) -> Result<Str, Str> {
+    let CoreProgram::Program(_, cs, fs, ts) = program;
+    let fns: Map<Str, CoreFn> = List::fold(fs, Map::empty(), |m, f| {
+        let CoreFn::Fn(n, _, _, _, _, _, _, _) = f;
+        Map::insert(m, n, f)
+    });
+    let w = new World { constants: Map::empty(), functions: fns };
+    match execute(cs, ts, w) {
+        Result::Ok(v) | Result::Err(Exit::Return(v)) => Result::Ok(render(v)),
+        Result::Err(Exit::Fault(code)) => Result::Err(code),
+    }
+}

@@ -1234,7 +1234,7 @@ fn unescape_canonical_str(s: &str) -> String {
     out
 }
 
-fn escape_kayo_str_lit(s: &str) -> String {
+pub(super) fn escape_kayo_str_lit(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {

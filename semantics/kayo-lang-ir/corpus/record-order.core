@@ -1,0 +1,3 @@
+core1
+struct Key [] [(n Int)]
+test record_order ([Set [Struct Key]] let (bind 0) Unknown ([Struct Key] record Key _ (n (Int num 10))) ([Set [Struct Key]] let (bind 1) Unknown ([Struct Key] record Key _ (n (Int num 2))) ([Set [Struct Key]] builtin SetInsert ([Set [Struct Key]] builtin SetInsert ([Set [Struct Key]] builtin SetEmpty) ([Struct Key] var 0)) ([Struct Key] var 1))))

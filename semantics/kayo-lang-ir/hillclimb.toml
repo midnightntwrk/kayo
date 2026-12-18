@@ -1,0 +1,271 @@
+[spec]
+entry = "kayo.toml"
+driver = "source"
+eval = "eval_core_dump"
+legs = ["core-eval"]
+
+[oracle]
+kind = "expected"
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_core_dump"
+compare = ["result"]
+
+[hillclimb]
+title = "Pure Core IR"
+grammar_class = "lr1"
+min_grammar_coverage_pct = 100
+min_mutation_kill_pct = 80
+min_obligation_coverage_pct = 100
+require_signed_off = false
+fail_on_bounds_warnings = false
+
+[[program]]
+id = "01-wrapping-arith"
+file = "corpus/01-wrapping-arith.core"
+expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
+
+[[program]]
+id = "02-checked-euclid-div-rem"
+file = "corpus/02-checked-euclid-div-rem.core"
+expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
+
+[[program]]
+id = "03-adt-and-struct-update"
+file = "corpus/03-adt-and-struct-update.core"
+expect = "ok:tuple(int(35), int(36))"
+
+[[program]]
+id = "04-patterns-nonlinear-or-at"
+file = "corpus/04-patterns-nonlinear-or-at.core"
+expect = "ok:tuple(tuple(bool(true), bool(false)), tuple(int(1), int(17)))"
+
+[[program]]
+id = "05-try-option-result-fn"
+file = "corpus/05-try-option-result-fn.core"
+expect = "ok:tuple(tuple(ok(int(5)), err(str(\"underflow\"))), tuple(some(int(10)), none))"
+
+[[program]]
+id = "06-decreases-recursion"
+file = "corpus/06-decreases-recursion.core"
+expect = "ok:tuple(int(1024), tuple(int(12), int(8)))"
+
+[[program]]
+id = "07-collections-map-set-list"
+file = "corpus/07-collections-map-set-list.core"
+expect = "ok:tuple(some(int(99)), tuple(bool(true), int(140)))"
+
+[[program]]
+id = "29-refuse-decreases-violation"
+file = "corpus/29-refuse-decreases-violation.core"
+expect = "refused:decreases-not-decreasing"
+
+[[program]]
+id = "41-u256-arith-and-bytes"
+file = "corpus/41-u256-arith-and-bytes.core"
+expect = "ok:tuple(int(5), tuple(int(32), bytes([0, 0, 187])))"
+
+[[program]]
+id = "42-i64-and-width-casts"
+file = "corpus/42-i64-and-width-casts.core"
+expect = "ok:tuple(int(15), tuple(int(1307), int(1307)))"
+
+[[program]]
+id = "43-collections-extended-and-patterns"
+file = "corpus/43-collections-extended-and-patterns.core"
+expect = "ok:tuple(struct(Pair{x: int(60), y: int(42)}), tuple(list([int(7), int(61)]), int(77)))"
+
+[[program]]
+id = "45-fn-requires-and-checked-widths"
+file = "corpus/45-fn-requires-and-checked-widths.core"
+expect = "ok:tuple(int(110), tuple(int(45), int(50)))"
+
+[[program]]
+id = "61-refuse-u64-overflow"
+file = "corpus/61-refuse-u64-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "62-refuse-i64-overflow"
+file = "corpus/62-refuse-i64-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "100-str-and-u256-stdlib"
+file = "corpus/100-str-and-u256-stdlib.core"
+expect = "ok:tuple(tuple(some(str(\"kayo\")), tuple(none, tuple(some(str(\"hello\")), tuple(none, tuple(str(\"llo_k\"), tuple(some(int(104)), tuple(none, str(\"a\\nb\\tc\\\"\\\\\")))))))), tuple(list([str(\"255\"), str(\"1024\"), str(\"70000\"), str(\"9000000000\"), str(\"-42\"), str(\"-12345\")]), tuple(some(int(255)), tuple(some(int(4096)), tuple(none, tuple(none, tuple(none, tuple(str(\"255\"), tuple(str(\"00000000000000000000000000000000000000000000000000000000000000ff\"), str(\"0000000000000000000000000000000000000000000000000000000000000000\"))))))))))"
+
+[[program]]
+id = "106-match-exhaustive-structural"
+file = "corpus/106-match-exhaustive-structural.core"
+expect = "ok:tuple(tuple(int(0), int(9)), tuple(tuple(int(2), int(5)), tuple(tuple(int(5), int(8)), bool(false))))"
+
+[[program]]
+id = "107-match-var-shadow-binds"
+file = "corpus/107-match-var-shadow-binds.core"
+expect = "ok:int(2)"
+
+[[program]]
+id = "108-u256-checked-saturating-div"
+file = "corpus/108-u256-checked-saturating-div.core"
+expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(none, tuple(none, tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
+
+[[program]]
+id = "109-refuse-u256-add-overflow"
+file = "corpus/109-refuse-u256-add-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "110-u256-narrow-eq-shift"
+file = "corpus/110-u256-narrow-eq-shift.core"
+expect = "ok:tuple(int(44), tuple(bool(false), int(0)))"
+
+[[program]]
+id = "111-refuse-i64-div-overflow"
+file = "corpus/111-refuse-i64-div-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "112-refuse-u64-mul-overflow"
+file = "corpus/112-refuse-u64-mul-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "113-nary-tuples-and-pub"
+file = "corpus/113-nary-tuples-and-pub.core"
+expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple(str(\"line\"), tuple(int(7), bool(false))), tuple(int(1), int(9))))"
+
+[[program]]
+id = "114-nary-tuple-indexing"
+file = "corpus/114-nary-tuple-indexing.core"
+expect = "ok:tuple(int(11), tuple(bool(false), tuple(str(\"ok\"), int(9))))"
+
+[[program]]
+id = "120-refuse-div-by-zero"
+file = "corpus/120-refuse-div-by-zero.core"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "121-refuse-rem-by-zero"
+file = "corpus/121-refuse-rem-by-zero.core"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "122-refuse-u256-div-by-zero"
+file = "corpus/122-refuse-u256-div-by-zero.core"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "128-exact-integers"
+file = "corpus/128-exact-integers.core"
+expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639936), tuple(int(7), int(115792089237316195423570985008687907853269984665640564039457584007913129639929)))"
+
+[[program]]
+id = "129-widths-bytes-wide-calls"
+file = "corpus/129-widths-bytes-wide-calls.core"
+expect = "ok:tuple(tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187]))), tuple(tuple(int(1), int(0)), tuple(int(0), tuple(int(18446744073709551615), tuple(tuple(none, int(9223372036854775807)), tuple(int(13), tuple(int(170141183460469231731687303715884105728), int(170141183460469231731687303715884105728))))))))"
+
+[[program]]
+id = "133-refuse-wide-fn-overflow"
+file = "corpus/133-refuse-wide-fn-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "137-refuse-let-pattern-mismatch"
+file = "corpus/137-refuse-let-pattern-mismatch.core"
+expect = "refused:let-pattern-mismatch"
+
+[[program]]
+id = "138-refuse-let-pattern-mismatch"
+file = "corpus/138-refuse-let-pattern-mismatch.core"
+expect = "refused:let-pattern-mismatch"
+
+[[program]]
+id = "bit-pattern"
+file = "corpus/bit-pattern.core"
+expect = "ok:tuple(int(11), int(0))"
+
+[[program]]
+id = "operations"
+file = "corpus/operations.core"
+expect = "ok:tuple(unit, tuple(int(2), tuple(bool(true), tuple(map({int(1) => int(20), int(3) => int(10)}), tuple(set({int(1), int(3)}), tuple(bool(false), tuple(list([tuple(int(1), int(20)), tuple(int(3), int(10))]), tuple(int(2), tuple(some(int(1)), tuple(some(int(3)), str(\"ab\")))))))))))"
+
+[[program]]
+id = "ordered-keys"
+file = "corpus/ordered-keys.core"
+expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(map({some(int(2)) => int(3), none => int(7)}), tuple(set({ok(int(8)), err(str(\"no\"))}), tuple(set({int(2), int(10)}), tuple(set({str(\"a\"), str(\"z\")}), tuple(set({bytes([20]), bytes([100])}), tuple(map({tuple(int(3), int(1)) => bool(false), tuple(int(3), int(2)) => bool(true)}), set({list([int(1), int(2)]), list([int(1), int(3)])}))))))))"
+
+[[program]]
+id = "record-order"
+file = "corpus/record-order.core"
+expect = "ok:set({struct(Key{n: int(2)}), struct(Key{n: int(10)})})"
+
+[[program]]
+id = "shadow"
+file = "corpus/shadow.core"
+expect = "ok:tuple(int(9), tuple(int(14), int(16)))"
+
+[[program]]
+id = "underflow"
+file = "corpus/underflow.core"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "values"
+file = "corpus/values.core"
+expect = "ok:tuple(ctor(Value::Empty), tuple(ctor(Value::Scalar(int(-1))), tuple(ctor_struct(Value::Record{a: int(2), z: str(\"a\\t\\\"b\\\"\\n\")}), tuple(int(-2), tuple(int(-3), tuple(int(-4), tuple(int(-1), tuple(int(18446744073709551615), bool(false)))))))))"
+
+[[property]]
+name = "zero-divisors"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["120-refuse-div-by-zero", "121-refuse-rem-by-zero", "122-refuse-u256-div-by-zero"]
+
+[[property]]
+name = "overflow-across-widths"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["61-refuse-u64-overflow", "62-refuse-i64-overflow", "109-refuse-u256-add-overflow", "111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]
+
+[[property]]
+name = "checked-vs-refusing"
+projection = "result"
+relation = "distinct_outputs"
+cases = ["108-u256-checked-saturating-div", "109-refuse-u256-add-overflow"]
+
+[[obligation]]
+id = "binders"
+category = "Patterns"
+description = "Rebinding and nonlinear equality use numeric local identities"
+cases = ["04-patterns-nonlinear-or-at", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "shadow"]
+rules = ["fn::bind", "fn::lookup", "fn::accepts"]
+
+[[obligation]]
+id = "arithmetic"
+category = "Numbers"
+description = "Wrap, check and saturate computed integer results at the explicit width"
+cases = ["01-wrapping-arith", "02-checked-euclid-div-rem", "108-u256-checked-saturating-div", "128-exact-integers"]
+rules = ["fn::residue", "fn::safe", "fn::saturate", "fn::checked"]
+
+[[obligation]]
+id = "casts"
+category = "Numbers"
+description = "Coercions use both the source and destination width"
+cases = ["42-i64-and-width-casts", "110-u256-narrow-eq-shift", "129-widths-bytes-wide-calls"]
+rules = ["fn::convert"]
+
+[[obligation]]
+id = "calls"
+category = "Functions"
+description = "A fresh frame handles early returns and decreasing recursion"
+cases = ["05-try-option-result-fn", "06-decreases-recursion", "29-refuse-decreases-violation"]
+rules = ["fn::invoke", "fn::params", "fn::finish"]
+
+[[obligation]]
+id = "collections"
+category = "Data"
+description = "Evaluate list folds and quantifiers, and print ordered map and set entries"
+cases = ["07-collections-map-set-list", "operations", "ordered-keys", "record-order"]
+rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before", "fn::render"]

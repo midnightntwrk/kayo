@@ -1,0 +1,3 @@
+core1
+fn rem_u8 false [] [(0 U8) (1 U8)] U8 _ _ (U8 binary Rem U8 (U8 var 0) (U8 var 1))
+test refuse_rem_by_zero (U8 call rem_u8 (U8 num 42) (U8 num 0))

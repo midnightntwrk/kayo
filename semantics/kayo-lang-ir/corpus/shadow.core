@@ -1,0 +1,4 @@
+core1
+const x Int (Int num 9)
+fn shadow false [] [(0 Int)] Int _ _ (Int let (bind 1) Unknown (Int binary Add Int (Int var 0) (Int num 1)) (Int let (pair (bind 2) (eqvar 2)) Unknown ([Pair Int Int] pair (Int binary Add Int (Int var 1) (Int num 1)) (Int binary Add Int (Int var 1) (Int num 1))) (Int var 2)))
+test capture ([Pair Int [Pair Int Int]] let (bind 0) Unknown (Int const x) ([Pair Int [Pair Int Int]] let (bind 1) Unknown (Int call shadow (Int num 3)) ([Pair Int [Pair Int Int]] let (bind 2) Unknown (Int binary Add Int (Int var 1) (Int var 0)) ([Pair Int [Pair Int Int]] pair (Int var 0) ([Pair Int Int] pair (Int var 2) (Int call shadow (Int var 2)))))))

@@ -1,0 +1,3 @@
+core1
+fn q false [] [(0 I64) (1 I64)] I64 _ _ (I64 binary Div I64 (I64 var 0) (I64 var 1))
+test refuse_i64_div_overflow (I64 call q (I64 binary Sub I64 (I64 binary Sub I64 (I64 num 0) (I64 num 9223372036854775807)) (I64 num 1)) (I64 binary Sub I64 (I64 num 0) (I64 num 1)))

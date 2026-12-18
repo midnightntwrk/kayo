@@ -1,0 +1,10 @@
+core1
+struct P [] [(x U8) (y U8)]
+enum Op [] [(Push tuple U8) (Pop unit) (Dup tuple U8 U8)]
+fn a false [] [(0 [Named Op])] U8 _ _ (U8 match ([Enum Op] var 0) (or (ctor Op Push (num 0)) (ctor Op Pop)) (U8 num 0) (ctor Op Push (bind 1)) (U8 var 1) (ctor Op Dup (wild) (bind 2)) (U8 var 2))
+fn b false [] [(0 [Pair Bool Bool])] U8 _ _ (U8 match ([Pair Bool Bool] var 0) (pair (true) (true)) (U8 num 3) (pair (true) (false)) (U8 num 2) (pair (false) (true)) (U8 num 1) (pair (false) (false)) (U8 num 0))
+fn c false [] [(0 [List U8])] U8 _ _ (U8 match ([List U8] var 0) (nil) (U8 num 0) (single (bind 1)) (U8 var 1) (cons (bind 2) (cons (wild) (wild))) (U8 binary Add U8 (U8 var 2) (U8 num 1)))
+fn d false [] [(0 [Named P])] U8 _ _ (U8 match ([Struct P] var 0) (record P (x (num 0)) ..) (U8 num 0) (record P (x (bind 1)) (y (bind 2))) (U8 binary Add U8 (U8 var 1) (U8 var 2)))
+fn e false [] [(0 [Result U8 U8])] U8 _ _ (U8 match ([Result U8 U8] var 0) (or (ok (bind 1)) (err (bind 1))) (U8 var 1))
+fn f false [] [(0 [Pair U8 U8])] Bool _ _ (Bool match ([Pair U8 U8] var 0) (pair (bind 1) (eqvar 1)) (Bool true) (wild) (Bool false))
+test match_exhaustive_structural ([Pair [Pair U8 U8] [Pair [Pair U8 U8] [Pair [Pair U8 U8] Bool]]] pair ([Pair U8 U8] pair (U8 call a ([Enum Op] ctor Op Push (U8 num 0))) (U8 call a ([Enum Op] ctor Op Dup (U8 num 1) (U8 num 9)))) ([Pair [Pair U8 U8] [Pair [Pair U8 U8] Bool]] pair ([Pair U8 U8] pair (U8 call b ([Pair Bool Bool] pair (Bool true) (Bool false))) (U8 call c ([List U8] list (U8 num 4) (U8 num 5) (U8 num 6)))) ([Pair [Pair U8 U8] Bool] pair ([Pair U8 U8] pair (U8 call d ([Struct P] record P _ (x (U8 num 2)) (y (U8 num 3)))) (U8 call e ([Result U8 U8] err (U8 num 8)))) (Bool call f ([Pair U8 U8] pair (U8 num 1) (U8 num 2))))))

@@ -1,0 +1,5 @@
+core1
+struct Point [] [(x U64) (y U64)]
+enum Shape [] [(Origin unit) (Offset tuple U64) (Moved record (pt [Named Point]) (dx U64))]
+fn eval_shape false [] [(0 [Named Shape])] U64 _ _ (U64 match ([Enum Shape] var 0) (ctor Shape Origin) (U64 num 0) (ctor Shape Offset (bind 1)) (U64 var 1) (variant Shape Moved (pt (bind 2)) (dx (bind 3))) (U64 let (bind 4) Unknown ([Struct Point] record Point ([Struct Point] var 2) (x (U64 binary Add U64 (U64 field "x" ([Struct Point] var 2)) (U64 var 3)))) (U64 binary Add U64 (U64 field "x" ([Struct Point] var 4)) (U64 field "y" ([Struct Point] var 4)))))
+test adt_and_struct_update ([Pair U64 U64] pair (U64 call eval_shape ([Enum Shape] variant Shape Moved (pt ([Struct Point] record Point _ (x (U64 num 10)) (y (U64 num 20)))) (dx (U64 num 5)))) (U64 call eval_shape ([Enum Shape] ctor Shape Offset (U64 num 36))))

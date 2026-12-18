@@ -1,0 +1,7 @@
+core1
+const WRAP_BASE U8 (U8 num 250)
+fn checked_in_bounds false [] [(0 U8) (1 U8)] U8 _ _ (U8 binary Sub U8 (U8 binary Add U8 (U8 var 0) (U8 var 1)) (U8 num 2))
+fn wrap_add_u8 false [] [(0 U8) (1 U8)] U8 _ _ (U8 builtin IntWrappingAdd U8 (U8 var 0) (U8 var 1))
+fn wrap_sub_u8 false [] [(0 U8) (1 U8)] U8 _ _ (U8 builtin IntWrappingSub U8 (U8 var 0) (U8 var 1))
+fn wrap_mul_u8 false [] [(0 U8) (1 U8)] U8 _ _ (U8 builtin IntWrappingMul U8 (U8 var 0) (U8 var 1))
+test checked_and_wrapping_arith ([Pair U8 [Pair [Pair U8 [Pair U8 U8]] [Pair [Pair [Option U8] [Option U8]] U8]]] let (bind 0) Unknown (U8 call checked_in_bounds (U8 num 10) (U8 num 5)) ([Pair U8 [Pair [Pair U8 [Pair U8 U8]] [Pair [Pair [Option U8] [Option U8]] U8]]] let (bind 1) Unknown ([Pair U8 [Pair U8 U8]] pair (U8 call wrap_add_u8 (U8 const WRAP_BASE) (U8 num 10)) ([Pair U8 U8] pair (U8 call wrap_sub_u8 (U8 num 3) (U8 num 5)) (U8 call wrap_mul_u8 (U8 num 20) (U8 num 20)))) ([Pair U8 [Pair [Pair U8 [Pair U8 U8]] [Pair [Pair [Option U8] [Option U8]] U8]]] let (bind 2) Unknown ([Pair [Pair [Option U8] [Option U8]] U8] pair ([Pair [Option U8] [Option U8]] pair ([Option U8] builtin IntCheckedSub U8 (U8 num 10) (U8 num 3)) ([Option U8] builtin IntCheckedSub U8 (U8 num 3) (U8 num 5))) (U8 builtin IntSaturatingSub U8 (U8 num 3) (U8 num 5))) ([Pair U8 [Pair [Pair U8 [Pair U8 U8]] [Pair [Pair [Option U8] [Option U8]] U8]]] pair (U8 var 0) ([Pair [Pair U8 [Pair U8 U8]] [Pair [Pair [Option U8] [Option U8]] U8]] pair ([Pair U8 [Pair U8 U8]] var 1) ([Pair [Pair [Option U8] [Option U8]] U8] var 2))))))

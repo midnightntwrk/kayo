@@ -1211,9 +1211,22 @@ pub struct MigrateCorpusArgs {
     pub dry_run: bool,
 }
 
+/// Pure Core IR inspection.
+#[derive(Debug, Subcommand)]
+pub enum CoreCommand {
+    /// Print canonical typed core for a pure Kayo file.
+    Dump {
+        /// Input .kayo file.
+        file: PathBuf,
+    },
+}
+
 /// Top-level Kayo subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect the lowered pure core.
+    #[command(subcommand)]
+    Core(CoreCommand),
     /// Generate and optionally check a concrete machine trace bridge.
     Certify(certify_cmd::CertifyArgs),
     /// Emit, build, audit and freeze Lean proof projects.
@@ -1514,6 +1527,13 @@ fn main() -> ExitCode {
 #[expect(clippy::too_many_lines, reason = "one arm per top-level command")]
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
+        Command::Core(CoreCommand::Dump { file }) => {
+            let compiled = compile_project_or_path(file)?;
+            let dump = kayo_dsl::lang::core_dump::dump_pure_core(&compiled.core)
+                .map_err(|reason| CliError::InvalidArgument(format!("pure core dump: {reason}")))?;
+            print!("{dump}");
+            Ok(true)
+        }
         Command::Lean(cmd) => lean_cmd::run(cmd),
         Command::Certify(args) => certify_cmd::run(args),
         Command::Hillclimb(args) => {

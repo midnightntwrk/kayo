@@ -10,6 +10,7 @@ pub mod cache;
 pub mod check;
 pub mod compare;
 pub mod compose;
+pub mod core_dump;
 pub mod core_eval;
 pub mod core_ir;
 mod stage;

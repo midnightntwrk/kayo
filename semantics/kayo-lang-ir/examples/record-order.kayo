@@ -1,0 +1,6 @@
+struct Key { n: Int }
+test record_order {
+    let hi = new Key { n: 10 };
+    let lo = new Key { n: 2 };
+    Set::insert(Set::insert(Set::empty(), hi), lo)
+}

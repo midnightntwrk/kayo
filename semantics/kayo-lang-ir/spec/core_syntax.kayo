@@ -1,0 +1,187 @@
+import core_ast::{CoreProgram};
+
+tokens CoreLex {
+    #[skip] Ws = "[ \\t\\r\\n]+",
+    Quoted : Str = "\"(?:[^\"\\\\]|\\\\.)*\"",
+    Nat : Int = "[0-9]+",
+    Name : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+grammar CoreDump : CoreLex <-> CoreProgram {
+    CoreProgram {
+        "core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest* <-> CoreProgram::Program(ss, cs, fs, ts);
+    }
+    DataDecl {
+        "struct" Name(n) "[" ps:ParamName* "]" "[" fs:FieldTy* "]" <-> DataDecl::Struct(n, ps, fs);
+        "enum" Name(n) "[" ps:ParamName* "]" "[" vs:Variant* "]" <-> DataDecl::Enum(n, ps, vs);
+    }
+    ParamName {
+        Name(n) <-> ParamName::Name(n);
+    }
+    FieldTy {
+        "(" Name(n) t:CoreTy ")" <-> FieldTy::Field(n, t);
+    }
+    Variant {
+        "(" Name(n) "unit" ")" <-> Variant::Unit(n);
+        "(" Name(n) "tuple" ts:CoreTy* ")" <-> Variant::Tuple(n, ts);
+        "(" Name(n) "record" fs:FieldTy* ")" <-> Variant::Record(n, fs);
+    }
+    CoreConst {
+        "const" Name(n) t:CoreTy x:CoreExpr <-> CoreConst::Const(n, t, x);
+    }
+    CoreFn {
+        "fn" Name(n) Name(p) "[" ts:ParamName* "]" "[" ps:Param* "]" t:CoreTy r:MaybeExpr d:MaybeExpr b:CoreExpr <-> CoreFn::Fn(n, p, ts, ps, t, r, d, b);
+    }
+    Param {
+        "(" v:VarId t:CoreTy ")" <-> Param::Arg(v, t);
+    }
+    CoreTest {
+        "test" Name(n) b:CoreExpr <-> CoreTest::Test(n, b);
+    }
+    CoreTy {
+        Name(n) <-> CoreTy::Atom(n);
+        "[" Name(n) ts:CoreTy* "]" <-> CoreTy::App(n, ts);
+    }
+    Signed {
+        Nat(n) <-> Signed::Positive(n);
+        "-" Nat(n) <-> Signed::Negative(n);
+    }
+    VarId {
+        Nat(i) <-> VarId::Id(i);
+    }
+    MaybeExpr {
+        "_" <-> MaybeExpr::Absent;
+        x:CoreExpr <-> MaybeExpr::Present(x);
+    }
+    CoreExpr {
+        "(" t:CoreTy x:Node ")" <-> CoreExpr::Typed(t, x);
+    }
+    Node {
+        "unit" <-> Node::Unit;
+        "num" n:Signed <-> Node::Num(n);
+        "true" <-> Node::True;
+        "false" <-> Node::False;
+        "str" Quoted(s) <-> Node::Text(s);
+        "var" v:VarId <-> Node::Var(v);
+        "const" Name(n) <-> Node::Const(n);
+        "coerce" Name(w) x:CoreExpr <-> Node::Coerce(w, x);
+        "pair" a:CoreExpr b:CoreExpr <-> Node::Pair(a, b);
+        "some" x:CoreExpr <-> Node::Some(x);
+        "none" <-> Node::None;
+        "ok" x:CoreExpr <-> Node::Ok(x);
+        "err" x:CoreExpr <-> Node::Err(x);
+        "list" xs:CoreExpr* <-> Node::List(xs);
+        "cons" x:CoreExpr xs:CoreExpr <-> Node::Cons(x, xs);
+        "fold" xs:CoreExpr z:CoreExpr a:VarId v:VarId b:CoreExpr <-> Node::Fold(xs, z, a, v, b);
+        "quant" Name(q) v:VarId xs:VarId b:CoreExpr <-> Node::Quant(q, v, xs, b);
+        "builtin" op:BuiltinOp xs:CoreExpr* <-> Node::Builtin(op, xs);
+        "call" Name(n) xs:CoreExpr* <-> Node::Call(n, xs);
+        "ctor" Name(n) Name(k) xs:CoreExpr* <-> Node::Ctor(n, k, xs);
+        "variant" Name(n) Name(k) fs:FieldExpr* <-> Node::Variant(n, k, fs);
+        "record" Name(n) x:MaybeExpr fs:FieldExpr* <-> Node::Record(n, x, fs);
+        "field" Quoted(k) x:CoreExpr <-> Node::Field(k, x);
+        "try" Name(k) x:CoreExpr <-> Node::Try(k, x);
+        "assert" c:CoreExpr b:MaybeExpr <-> Node::Assert(c, b);
+        "let" p:CorePat t:CoreTy x:CoreExpr b:CoreExpr <-> Node::Let(p, t, x, b);
+        "if" c:CoreExpr a:CoreExpr b:CoreExpr <-> Node::If(c, a, b);
+        "match" x:CoreExpr arms:Arm* <-> Node::Match(x, arms);
+        "unary" Name(op) x:CoreExpr <-> Node::Unary(op, x);
+        "binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, a, b);
+        "is" x:CoreExpr p:CorePat <-> Node::Is(x, p);
+    }
+    FieldExpr {
+        "(" Name(k) x:CoreExpr ")" <-> FieldExpr::Field(k, x);
+    }
+    Arm {
+        p:CorePat b:CoreExpr <-> Arm::Case(p, b);
+    }
+    CorePat {
+        "(" "wild" ")" <-> CorePat::Wild;
+        "(" "num" n:Signed ")" <-> CorePat::Num(n);
+        "(" "true" ")" <-> CorePat::True;
+        "(" "false" ")" <-> CorePat::False;
+        "(" "str" Quoted(s) ")" <-> CorePat::Text(s);
+        "(" "bind" v:VarId ")" <-> CorePat::Bind(v);
+        "(" "eqvar" v:VarId ")" <-> CorePat::EqVar(v);
+        "(" "at" v:VarId p:CorePat ")" <-> CorePat::At(v, p);
+        "(" "or" a:CorePat b:CorePat ")" <-> CorePat::Or(a, b);
+        "(" "pair" a:CorePat b:CorePat ")" <-> CorePat::Pair(a, b);
+        "(" "some" p:CorePat ")" <-> CorePat::Some(p);
+        "(" "none" ")" <-> CorePat::None;
+        "(" "ok" p:CorePat ")" <-> CorePat::Ok(p);
+        "(" "err" p:CorePat ")" <-> CorePat::Err(p);
+        "(" "ctor" Name(n) Name(k) ps:CorePat* ")" <-> CorePat::Ctor(n, k, ps);
+        "(" "variant" Name(n) Name(k) fs:FieldPat* ")" <-> CorePat::Variant(n, k, fs);
+        "(" "record" Name(n) fs:FieldPat* ")" <-> CorePat::Record(n, fs);
+        "(" "bits" bs:BitPart* ")" <-> CorePat::Bits(bs);
+        "(" "nil" ")" <-> CorePat::Nil;
+        "(" "single" p:CorePat ")" <-> CorePat::Single(p);
+        "(" "cons" a:CorePat b:CorePat ")" <-> CorePat::Cons(a, b);
+    }
+    BitPart {
+        "lit" Nat(n) Nat(w) <-> BitPart::Lit(n, w);
+        "take" v:VarId Nat(w) <-> BitPart::Take(v, w);
+    }
+    FieldPat {
+        "(" Name(k) p:CorePat ")" <-> FieldPat::Field(k, p);
+        ".." <-> FieldPat::Rest;
+    }
+    BuiltinOp {
+        "MapEmpty" <-> BuiltinOp::MapEmpty;
+        "MapInsert" <-> BuiltinOp::MapInsert;
+        "MapGet" <-> BuiltinOp::MapGet;
+        "MapGetOr" <-> BuiltinOp::MapGetOr;
+        "MapContains" <-> BuiltinOp::MapContains;
+        "MapRemove" <-> BuiltinOp::MapRemove;
+        "MapEntries" <-> BuiltinOp::MapEntries;
+        "SetEmpty" <-> BuiltinOp::SetEmpty;
+        "SetInsert" <-> BuiltinOp::SetInsert;
+        "SetContains" <-> BuiltinOp::SetContains;
+        "ListLen" <-> BuiltinOp::ListLen;
+        "ListPush" <-> BuiltinOp::ListPush;
+        "ListGet" <-> BuiltinOp::ListGet;
+        "ListGetOr" <-> BuiltinOp::ListGetOr;
+        "ListSet" <-> BuiltinOp::ListSet;
+        "ListTake" <-> BuiltinOp::ListTake;
+        "ListDrop" <-> BuiltinOp::ListDrop;
+        "ListReverse" <-> BuiltinOp::ListReverse;
+        "ListConcat" <-> BuiltinOp::ListConcat;
+        "StrLen" <-> BuiltinOp::StrLen;
+        "StrConcat" <-> BuiltinOp::StrConcat;
+        "StrStartsWith" <-> BuiltinOp::StrStartsWith;
+        "StrEndsWith" <-> BuiltinOp::StrEndsWith;
+        "StrStripPrefix" <-> BuiltinOp::StrStripPrefix;
+        "StrStripSuffix" <-> BuiltinOp::StrStripSuffix;
+        "StrSlice" <-> BuiltinOp::StrSlice;
+        "StrByteAt" <-> BuiltinOp::StrByteAt;
+        "StrUnescapeLit" <-> BuiltinOp::StrUnescapeLit;
+        "BytesEmpty" <-> BuiltinOp::BytesEmpty;
+        "BytesFromU8" <-> BuiltinOp::BytesFromU8;
+        "BytesFromList" <-> BuiltinOp::BytesFromList;
+        "BytesZeros" <-> BuiltinOp::BytesZeros;
+        "BytesLen" <-> BuiltinOp::BytesLen;
+        "BytesGet" <-> BuiltinOp::BytesGet;
+        "BytesGetOr" <-> BuiltinOp::BytesGetOr;
+        "BytesSlice" <-> BuiltinOp::BytesSlice;
+        "BytesConcat" <-> BuiltinOp::BytesConcat;
+        "BytesToU256Be" <-> BuiltinOp::BytesToU256Be;
+        "BytesFromU256Be" <-> BuiltinOp::BytesFromU256Be;
+        "U256ToHex" <-> BuiltinOp::U256ToHex;
+        "U256FromHex" <-> BuiltinOp::U256FromHex;
+        "IntWrappingAdd" Name(w) <-> BuiltinOp::IntWrappingAdd(w);
+        "IntWrappingSub" Name(w) <-> BuiltinOp::IntWrappingSub(w);
+        "IntWrappingMul" Name(w) <-> BuiltinOp::IntWrappingMul(w);
+        "IntCheckedAdd" Name(w) <-> BuiltinOp::IntCheckedAdd(w);
+        "IntCheckedSub" Name(w) <-> BuiltinOp::IntCheckedSub(w);
+        "IntCheckedMul" Name(w) <-> BuiltinOp::IntCheckedMul(w);
+        "IntCheckedDiv" Name(w) <-> BuiltinOp::IntCheckedDiv(w);
+        "IntCheckedRem" Name(w) <-> BuiltinOp::IntCheckedRem(w);
+        "IntTruncDiv" Name(w) <-> BuiltinOp::IntTruncDiv(w);
+        "IntTruncRem" Name(w) <-> BuiltinOp::IntTruncRem(w);
+        "IntSaturatingAdd" Name(w) <-> BuiltinOp::IntSaturatingAdd(w);
+        "IntSaturatingSub" Name(w) <-> BuiltinOp::IntSaturatingSub(w);
+        "IntSaturatingMul" Name(w) <-> BuiltinOp::IntSaturatingMul(w);
+        "IntToStr" Name(w) <-> BuiltinOp::IntToStr(w);
+        "IntCast" Name(a) Name(b) <-> BuiltinOp::IntCast(a, b);
+    }
+}

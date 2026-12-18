@@ -1,0 +1,4 @@
+core1
+const MAX64 U64 (U64 num 18446744073709551615)
+fn boom false [] [] U64 _ _ (U64 binary Add U64 (U64 const MAX64) (U64 num 1))
+test refuse_u64_overflow (U64 call boom)

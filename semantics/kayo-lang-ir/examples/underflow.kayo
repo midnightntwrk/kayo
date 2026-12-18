@@ -1,0 +1,4 @@
+test underflow {
+    let zero: U8 = 0;
+    zero - 1
+}

@@ -1,0 +1,6 @@
+core1
+enum Tag [] [(A unit) (B unit) (C unit)]
+fn same_pair false [] [(0 [Pair U8 U8])] Bool _ _ (Bool match ([Pair U8 U8] var 0) (pair (bind 1) (eqvar 1)) (Bool true) (wild) (Bool false))
+fn classify false [] [(0 [Named Tag])] U8 _ _ (U8 match ([Enum Tag] var 0) (or (ctor Tag A) (ctor Tag B)) (U8 num 1) (ctor Tag C) (U8 num 2))
+fn bind_whole false [] [(0 [Option U8])] U8 _ _ (U8 match ([Option U8] var 0) (at 1 (some (bind 2))) (U8 if (Bool is ([Option U8] var 1) (some (num 7))) (U8 binary Add U8 (U8 var 2) (U8 num 10)) (U8 var 2)) (none) (U8 num 0))
+test patterns_nonlinear_or_at ([Pair [Pair Bool Bool] [Pair U8 U8]] pair ([Pair Bool Bool] pair (Bool call same_pair ([Pair U8 U8] pair (U8 num 5) (U8 num 5))) (Bool call same_pair ([Pair U8 U8] pair (U8 num 5) (U8 num 6)))) ([Pair U8 U8] pair (U8 call classify ([Enum Tag] ctor Tag B)) (U8 call bind_whole ([Option U8] some (U8 num 7)))))

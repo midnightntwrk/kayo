@@ -1,0 +1,9 @@
+enum Value { Empty, Scalar(Int), Record { z: Str, a: Int } }
+test values {
+    let n: I64 = -3;
+    let x: U64 = 18446744073709551615;
+    let y = U64::to_i64(x);
+    let skip = false && (1 / 0 == 0);
+    (Value::Empty, Value::Scalar(-1), Value::Record { z: "a\t\"b\"\n", a: 2 },
+        n >> 1, n | 1, n ^ 1, y, I64::to_u64(y), skip)
+}

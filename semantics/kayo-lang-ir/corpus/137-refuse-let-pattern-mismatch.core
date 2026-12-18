@@ -1,0 +1,2 @@
+core1
+test t (Int let (pair (bind 0) (eqvar 0)) Unknown ([Pair Int Int] pair (Int num 1) (Int num 2)) (Int var 0))

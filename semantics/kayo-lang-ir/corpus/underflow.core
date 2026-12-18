@@ -1,0 +1,2 @@
+core1
+test underflow (U8 let (bind 0) U8 (U8 num 0) (U8 binary Sub U8 (U8 var 0) (U8 num 1)))

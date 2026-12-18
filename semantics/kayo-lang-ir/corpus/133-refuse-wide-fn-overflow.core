@@ -1,0 +1,4 @@
+core1
+fn inc false [] [(0 U8)] U8 _ _ (U8 binary Add U8 (U8 var 0) (U8 num 1))
+fn wide false [] [(0 Int) (1 Int) (2 Int) (3 Int) (4 Int) (5 Int) (6 Int) (7 Int) (8 Int) (9 Int) (10 Int) (11 Int)] Int _ _ (Int num 42)
+test t (Int call wide (Int num 1) (Int num 2) (Int num 3) (Int num 4) (Int num 5) (Int num 6) (Int num 7) (Int num 8) (Int num 9) (Int num 10) (Int num 11) (Int coerce U8 (U8 call inc (U8 num 255))))

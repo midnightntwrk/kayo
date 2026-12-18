@@ -1,0 +1,4 @@
+core1
+fn safe_sub_u32 false [] [(0 U32) (1 U32)] U32 (Bool binary Ge Comparison (U32 var 0) (U32 var 1)) _ (U32 binary Sub U32 (U32 var 0) (U32 var 1))
+fn checked_widths false [] [(0 U16) (1 U32) (2 U64)] [Pair U16 [Pair U32 U64]] _ _ ([Pair U16 [Pair U32 U64]] pair (U16 binary Add U16 (U16 var 0) (U16 num 10)) ([Pair U32 U64] pair (U32 call safe_sub_u32 (U32 var 1) (U32 num 5)) (U64 binary Mul U64 (U64 var 2) (U64 num 2))))
+test fn_requires_and_checked_widths ([Pair U16 [Pair U32 U64]] call checked_widths (U16 num 100) (U32 num 50) (U64 num 25))

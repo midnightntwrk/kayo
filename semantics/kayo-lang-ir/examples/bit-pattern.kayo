@@ -1,0 +1,4 @@
+fn nibble(x: U8) -> U8 {
+    match x { bits![10:4, y:4] => y, _ => 0 }
+}
+test extract { (nibble(171), nibble(0)) }

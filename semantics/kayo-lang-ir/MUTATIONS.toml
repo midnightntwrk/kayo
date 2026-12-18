@@ -1,0 +1,47 @@
+[[mutation]]
+id = "wrong-var-id"
+misunderstanding = "Every variable refers to the first local"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "Map::get(env.locals, i)"
+replace = "Map::get(env.locals, 0)"
+
+[[mutation]]
+id = "eqvar-rebind"
+misunderstanding = "A repeated name introduces a new binding"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "if lookup(env, v)? == x { yes } else { Option::None }"
+replace = "Option::Some(bind(env, v, x))"
+
+[[mutation]]
+id = "coerce-identity"
+misunderstanding = "Explicit width conversion preserves all bits"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "Node::Coerce(src, a) => convert(src, width(t), eval(a, e, w)?),"
+replace = "Node::Coerce(src, a) => eval(a, e, w),"
+
+[[mutation]]
+id = "builtin-subtraction"
+misunderstanding = "Wrapping subtraction dispatches to addition"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a - b))"
+replace = "BuiltinOp::IntWrappingSub(w) => Result::Ok(cast(w, a + b))"
+
+[[mutation]]
+id = "checked-wrap"
+misunderstanding = "Overflow in a checked operation returns a wrapped value"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "Result::Err(_) => CoreVal::Opt(Option::None),"
+replace = "Result::Err(_) => CoreVal::Opt(Option::Some(cast(w, n))),"
+
+[[mutation]]
+id = "overflow-bound"
+misunderstanding = "The first integer above the maximum still fits"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "n >= lo + m"
+replace = "n > lo + m"

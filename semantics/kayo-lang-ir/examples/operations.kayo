@@ -1,0 +1,13 @@
+fn ident<T>(x: T) -> T { x }
+test operations {
+    let k: U8 = 3;
+    let m = Map::insert(Map::insert(Map::empty(), k, 10), 1, 20);
+    let s = Set::insert(Set::insert(Set::empty(), k), 1);
+    let xs: List<U8> = List::concat([1], [k]);
+    let buf = Bytes::concat(Bytes::from_list(xs), Bytes::empty());
+    let x = ident(k);
+    let x = U8::wrapping_add(x, 255);
+    let ok = (forall a in xs. a > 0) && (exists b in xs. b == 3);
+    ((), x, ok, m, s, Map::contains(m, x), Map::entries(m),
+        List::len(xs), List::get(xs, 0), Bytes::get(buf, 1), Str::concat("a", "b"))
+}

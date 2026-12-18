@@ -1,0 +1,4 @@
+core1
+const I64_MAX I64 (I64 num 9223372036854775807)
+fn boom false [] [] I64 _ _ (I64 binary Add I64 (I64 const I64_MAX) (I64 num 1))
+test refuse_i64_overflow (I64 call boom)
