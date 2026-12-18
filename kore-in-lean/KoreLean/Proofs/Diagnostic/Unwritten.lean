@@ -111,7 +111,7 @@ private theorem site_sound
     MissingRole x.signature s id ∧ p.closed = true ∧ p.binderKinds = true ∧
     ∀ w : Frame, w.Realizes std x → ∀ ρ : Valuation w.M, ρ.Sorted w.sig KSort.var →
       ∃ z, w.M.carrier s z ∧ Stated id s "empty" w z ∧ Value w.M ρ p z := by
-  unfold site at found
+  unfold site siteWith at found
   split at found
   next t make =>
     cases Option.some.inj found
@@ -144,7 +144,6 @@ private theorem site_sound
     unfold freeSite at found
     split at found
     next h q _ =>
-      dsimp only at found
       split at found
       next t result =>
         split at found

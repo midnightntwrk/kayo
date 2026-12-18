@@ -59,6 +59,31 @@ theorem hostMeet_meaning (b : Basis ctx M) (hit : ctx.hostMeet? s p q = some ans
     · cases hit
   · cases hit
 
+theorem simplifyMeet (b : Basis ctx M) (sep : Separates ctx M) :
+    Preserves ctx.sig M ctx.simplifyMeet := by
+  intro s p hp
+  cases p with
+  | bin op t p q =>
+    have eq : t = s := Option.some.inj hp.1
+    subst t
+    have rep := Replaces.binary op hp (simplifyMeet b sep _ p hp.binary.1)
+      (simplifyMeet b sep _ q hp.binary.2)
+    exact rep.trans (simplifyRoot b sep _ _ rep.checked)
+  | test op a t p =>
+    have eq : t = s := Option.some.inj hp.1
+    subst t
+    have rep := Replaces.test op hp (simplifyMeet b sep _ p hp.test)
+    exact rep.trans (simplifyRoot b sep _ _ rep.checked)
+  | _ => exact .refl hp
+termination_by structural _ p => p
+
+theorem meetAnswer (b : Basis ctx M) (sep : Separates ctx M) :
+    Preserves ctx.sig M ctx.meetAnswer := by
+  unfold Context.meetAnswer
+  split
+  · exact simplifyMeet b sep
+  · exact simplify b sep
+
 theorem hostEmpty_sound (b : Basis ctx M) (sep : Separates ctx M)
     (sorted : ρ.Sorted ctx.sig KSort.var) (check : ctx.hostEmpty p q = true) (z : M.Val)
     (l : M.denotes ρ p z) (r : M.denotes ρ q z) : False := by
@@ -72,8 +97,8 @@ theorem hostEmpty_sound (b : Basis ctx M) (sep : Separates ctx M)
       simp only [hit, Option.any_some] at found
       obtain ⟨checked, same⟩ := hostMeet_meaning b hit sorted
       have holds := (same z).mp ⟨l, r⟩
-      rw [(simplify b sep _ _ checked).meaning ρ sorted] at holds
-      cases shape : ctx.simplify answer with
+      rw [(meetAnswer b sep _ _ checked).meaning ρ sorted] at holds
+      cases shape : ctx.meetAnswer answer with
       | bot _ =>
         rw [shape] at holds
         exact holds

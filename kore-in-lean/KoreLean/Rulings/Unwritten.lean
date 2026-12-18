@@ -76,25 +76,26 @@ mutual
     | p :: ps => retained mono v p || retainedArgs mono v ps
 end
 
-def freeSite (x : Request) (alive : Pat → Bool) (p : Pat) : Option (KSort × String) :=
+def freeSite (sig : Signature) (rs : Readings) (alive : Pat → Bool) (p : Pat) : Option (KSort × String) :=
   match p with
   | .app h [q] =>
-    let sig := x.signature
     match sig.result? q with
     | some t =>
       if named sig h [t] World.k "FFI.free" = true ∧ h.sorts = [] ∧
           World.functionHead sig h = true ∧ World.domain sig = true ∧
-          (World.extension x.readings = true ∨ World.settled sig "FFI.free" [t] = true) ∧ World.writer sig = false ∧
+          (World.extension rs = true ∨ World.settled sig "FFI.free" [t] = true) ∧ World.writer sig = false ∧
           q.every (P1.nodeOK sig []) = true ∧ alive q = true ∧
           p.closed = true ∧ p.binderKinds = true then some (World.k,ffiFree)
       else none
     | none => none
   | _ => none
 
-def site (x : Request) (accept alive : Pat → Bool) (p : Pat) : Option (KSort × String) :=
-  match emptyMake x.signature accept p with
+def siteWith (sig : Signature) (rs : Readings) (accept alive : Pat → Bool) (p : Pat) : Option (KSort × String) :=
+  match emptyMake sig accept p with
   | some s => some (s,offRange)
-  | none => freeSite x alive p
+  | none => freeSite sig rs alive p
+
+def site (x : Request) := siteWith x.signature x.readings
 
 namespace Reading
 
@@ -111,10 +112,14 @@ def checked (x : Request) (accept alive : Pat → Bool) (fs : List Pat) (r : Rea
 
 end Reading
 
-def read (x : Request) (accept alive : Pat → Bool) (fs : List Pat) : Option Reading :=
+@[noinline] private def scan (sig : Signature) (rs : Readings) (accept alive : Pat → Bool)
+    (fs : List Pat) : Option Reading :=
   ((fs.flatMap calls).findSome? fun p =>
-    (site x accept alive p).map fun (s,id) =>
-      (⟨s, p, fs.map (swap p (.var (holder s))),id⟩ : Reading)).filter
+    (siteWith sig rs accept alive p).map fun (s,id) =>
+      (⟨s, p, fs.map (swap p (.var (holder s))),id⟩ : Reading))
+
+def read (x : Request) (accept alive : Pat → Bool) (fs : List Pat) : Option Reading :=
+  (scan x.signature x.readings accept alive fs).filter
     (Reading.checked x accept alive fs)
 
 def unwritten := "unsupported:coll-unwritten"

@@ -8,6 +8,7 @@ structure Runtime where
   rs : Readings
   accept : Pat → Bool
   cmp : Pat → Pat → Option Bool
+  index : Indexer cmp
 
 structure Basis (u : Runtime) (choice : Choice) (M : Model) (ρ : Valuation M) (c : Call) where
   laws : Laws u.sig choice M
@@ -22,6 +23,29 @@ theorem liftRows_length {α β : Type} (f : α → β) (xs : Rows α) :
 namespace Runtime
 
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
+
+def checkKeys (u : Runtime) (k : Kind) (xs : Rows Pat) := status k u.cmp xs
+
+def indexedKeys (u : Runtime) (k : Kind) (xs : Rows Pat) : Option Bool :=
+  if k = .list then some true else
+    match xs with
+    | (p,_) :: _ :: _ :: _ =>
+      if (u.index p).any (fun i => i.distinct {} xs) then some true else unique u.cmp xs
+    | _ => unique u.cmp xs
+
+@[csimp] theorem checkKeys_eq_indexed : @checkKeys = @indexedKeys := by
+  funext u k xs
+  unfold checkKeys status indexedKeys
+  split
+  · rfl
+  split
+  · split
+    next hit =>
+      simp only [Option.any_eq_true] at hit
+      obtain ⟨i,_,ok⟩ := hit
+      exact i.unique_of_distinct _ _ ok
+    · rfl
+  · rfl
 
 private def inOrder (a b : Pat × Pat) : Bool :=
   !PatternOrder.before (PatternOrder.key b.1) (PatternOrder.key a.1)
@@ -69,14 +93,14 @@ def normalize (u : Runtime) (k : Kind) (c : Call) : Result :=
     match read k r u.accept (.app c.op.head c.args) with
     | none => .unknown
     | some xs =>
-      match status k u.cmp xs with
+      match u.checkKeys k xs with
       | some false => .undefined
       | some true => .singleton (write k r (ordered k xs))
       | none => .value (write k r xs)
 
 theorem normalize_correct (b : Basis u choice M ρ c) (k : Kind) :
     CorrectResult M ρ c (u.normalize k c) := by
-  unfold normalize
+  unfold normalize checkKeys
   cases role : roles? u.sig k c.op.result with
   | none => exact True.intro
   | some r =>
@@ -104,7 +128,7 @@ def withRows (u : Runtime) (k : Kind) (s : KSort) (p : Pat) (use : Rows Pat → 
   | some r =>
     match read k r u.accept p with
     | none => .unknown
-    | some xs => if status k u.cmp xs = some true then use xs else .unknown
+    | some xs => if u.checkKeys k xs = some true then use xs else .unknown
 
 theorem withRows_correct (b : Basis u choice M ρ c) {k : Kind} {s : KSort} {p : Pat}
     {use : Rows Pat → Result}

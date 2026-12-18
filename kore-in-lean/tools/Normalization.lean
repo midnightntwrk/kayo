@@ -384,3 +384,30 @@ def evalModeChecks : IO Unit := do
       (large .cbv).groundMode && !(large .step).groundMode do
     throw (IO.userError "incorrect evaluation mode selection")
   IO.println "evaluation modes and recursive replay checked"
+
+def collectionIndexChecks : IO Unit := do
+  let text := r#"[]
+module KEYS
+  sort K{} [hasDomainValues{}()]
+  sort SortKItem{} []
+  symbol wrap{}(K{}) : SortKItem{} [constructor{}(),functional{}(),injective{}()]
+endmodule []"#
+  let rs ← readings ["hookless-token-literal=distinct-elements"]
+  let .ok req := Parser.request text "KEYS" "X:K{}" rs | throw (IO.userError "bad token probe")
+  let sig := req.signature
+  let cache := Builtin.Equality.prepare sig rs
+  let reader := Builtin.Equality.nestedReader cache 1
+  let u : Builtin.Collections.Runtime :=
+    ⟨sig,rs,reader.accept sig rs,reader.compare sig rs,reader.index sig rs⟩
+  let row := fun x =>
+    let k := Pat.app ⟨"wrap",[]⟩ [.dv (.app "K" []) x]
+    (k,k)
+  let some index := u.index (row "a").1 | throw (IO.userError "missing token index")
+  let keys := ["a","b","c"].map row
+  let dup := keys ++ [row "b"]
+  let mixed := keys ++ [(.var ⟨"V",Builtin.Collections.item,false⟩,(row "b").1)]
+  unless index.distinct {} keys && !index.distinct {} dup && !index.distinct {} mixed &&
+      u.checkKeys .set keys == some true && u.checkKeys .map dup == some false &&
+      u.checkKeys .map mixed == none && u.checkKeys .list dup == some true do
+    throw (IO.userError "incorrect collection key classification")
+  IO.println "collection keys, duplicate and undecided comparisons checked"

@@ -43,7 +43,7 @@ def observers : List (More.Entry Laws) :=
 
 def host (reader : Reader) (limit : Nat) : Host := fun sig rs =>
   fun c =>
-    let u : Runtime := ⟨sig,rs,reader.accept sig rs,reader.compare sig rs⟩
+    let u : Runtime := ⟨sig,rs,reader.accept sig rs,reader.compare sig rs, reader.index sig rs⟩
     match More.dispatch (entries limit) u c with
     | .unknown =>
       if c.key = "LIST.get" then Observers.project u c
@@ -60,7 +60,7 @@ theorem bounded_sound {reader : Reader} (sound : reader.Sound) (limit : Nat) :
   intro sig rs choice ext M sorted spec h ps c ok ρ typed
   change Laws sig choice M ∧ reader.spec sig choice M at spec
   obtain ⟨atoms⟩ := sound sig rs choice ext M sorted spec.2 ρ typed
-  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs⟩
+  let u : Runtime := ⟨sig, rs, reader.accept sig rs, reader.compare sig rs, reader.index sig rs⟩
   have b : Basis u choice M ρ c :=
     ⟨spec.1.basic, ext, atoms, CheckedCall.of_call spec.1.basic.index ok⟩
   have primary := More.dispatch_correct b spec.1 (entries limit)
