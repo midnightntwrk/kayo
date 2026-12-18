@@ -1,0 +1,1009 @@
+#![forbid(unsafe_code)]
+//! Compiler-owned diagnostic registry, structured JSON payload, and `annotate-snippets` renderer.
+//!
+//! The compiler owns canonical refusal codes, explanation prose, and remediation guidance here.
+//! `hillclimb.toml` corpora and obligation suites verify that every static diagnostic code is
+//! exercised and never rots.
+
+use crate::lang::span::{DiagnosticLabel, LangError, Span};
+use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
+use serde::Serialize;
+
+/// Stage at which a diagnostic refusal occurs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiagnosticPhase {
+    /// Enforced statically during parsing, elaboration, or proof checking.
+    Static,
+    /// Enforced dynamically during evaluation.
+    Runtime,
+}
+
+impl DiagnosticPhase {
+    /// Return the lowercase display label for this phase.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Runtime => "runtime",
+        }
+    }
+}
+
+/// Logical grouping of compiler diagnostics for `kayo explain --list` and structured output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiagnosticCategory {
+    /// Pattern matching, constructors, structs, tuples, and mappings.
+    PatternsAndTypes,
+    /// Linear and affine resource tracking.
+    Linearity,
+    /// State machines, tapes, rules, refinement, and typestates.
+    MachinesAndTypestates,
+    /// Algebraic effects, hooks, and handler wiring.
+    EffectsAndHooks,
+    /// Grammars, scanners, tokens, and precedence declarations.
+    GrammarsAndTokens,
+    /// Laws, queries, and World-1/World-2 isolation.
+    LawsAndIsolation,
+    /// Multi-file modules, imports, and visibility.
+    ModulesAndVisibility,
+    /// Runtime arithmetic, termination, preconditions, and execution checks.
+    RuntimeExecution,
+}
+
+impl DiagnosticCategory {
+    /// Return the human-readable heading for this category.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PatternsAndTypes => "Patterns, Types & Mappings",
+            Self::Linearity => "Linear & Affine Resources",
+            Self::MachinesAndTypestates => "Machines, Tapes & Typestates",
+            Self::EffectsAndHooks => "Effects & Hooks",
+            Self::GrammarsAndTokens => "Grammars & Tokens",
+            Self::LawsAndIsolation => "Laws, Queries & World Isolation",
+            Self::ModulesAndVisibility => "Modules & Visibility",
+            Self::RuntimeExecution => "Runtime Execution",
+        }
+    }
+}
+
+/// Compiler-owned documentation entry for a canonical refusal code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DiagnosticDoc {
+    /// Canonical kebab-case refusal code (e.g. `"readonly-tape-mutation"`).
+    pub code: &'static str,
+    /// Whether the refusal is enforced statically or at runtime.
+    pub phase: DiagnosticPhase,
+    /// Functional subsystem owning this diagnostic.
+    pub category: DiagnosticCategory,
+    /// Concise one-line summary of the invariant violated.
+    pub summary: &'static str,
+    /// Normative explanation of the language rule and why this refusal exists.
+    pub explanation: &'static str,
+    /// Actionable guidance for resolving the violation.
+    pub how_to_fix: &'static str,
+}
+
+/// Complete compiler-owned catalog of canonical static and runtime refusal codes.
+pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
+    // --- Patterns, Types & Mappings ---
+    DiagnosticDoc {
+        code: "bits-width-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Bitfield widths in a `bits!` mapping arm do not sum to the target integer width",
+        explanation: "A `bits!(...)` codec arm partitions a fixed-width integer into disjoint bit slices. The sum of all declared field bit widths must equal the exact width of the mapping's source integer type so encoding and decoding form a total bijection.",
+        how_to_fix: "Adjust the bit widths in the `bits!(...)` pattern so their sum matches the target width (for example 8 for `U8`, 16 for `U16`, or 32 for `U32`).",
+    },
+    DiagnosticDoc {
+        code: "ctor-arity-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Enum variant pattern supplies the wrong number of payload arguments",
+        explanation: "Every tuple-style enum variant pattern must supply the exact number of sub-patterns declared by that variant in its `enum` definition.",
+        how_to_fix: "Match the pattern's argument count to the variant declaration, using `_` for unused payload positions.",
+    },
+    DiagnosticDoc {
+        code: "duplicate-enum-variant",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "An `enum` declares two variants with the same name",
+        explanation: "Variant names within an `enum` must be unique so constructor dispatch, pattern matching, and Lean/KORE lowering remain unambiguous.",
+        how_to_fix: "Rename or remove the duplicate variant declaration.",
+    },
+    DiagnosticDoc {
+        code: "duplicate-pattern-field",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A struct pattern binds or matches the same field more than once",
+        explanation: "Each field in a struct pattern may appear at most once so field projection and resource consumption stay deterministic.",
+        how_to_fix: "Remove the repeated field from the struct pattern and combine constraints into a single sub-pattern or guard.",
+    },
+    DiagnosticDoc {
+        code: "invalid-ctor-pattern",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Pattern uses a constructor that does not exist or does not match the variant shape",
+        explanation: "Constructor patterns must reference a declared enum variant (or built-in `Option`/`Result` variant) using the matching syntax (unit, tuple, or struct variant).",
+        how_to_fix: "Check the enum and variant spelling and ensure unit, tuple, and struct variant forms match the declaration.",
+    },
+    DiagnosticDoc {
+        code: "non-exhaustive-mapping",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A `mapping` does not cover every variant of its target enum",
+        explanation: "Bidirectional `mapping` declarations must cover all declared variants (or provide a fallback arm) so encoding and decoding cannot silently miss a case.",
+        how_to_fix: "Add mapping arms for the uncovered enum variants.",
+    },
+    DiagnosticDoc {
+        code: "non-exhaustive-match",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A `match` expression does not cover all possible input shapes",
+        explanation: "Kayo checks pattern usefulness (Maranget exhaustiveness) statically so every reachable scrutinee value matches at least one unguarded arm. Guarded arms (`if ...`) do not contribute to exhaustiveness because guards may fail at runtime.",
+        how_to_fix: "Add arms for the missing pattern witness reported in the diagnostic message, or add an unguarded fallback arm.",
+    },
+    DiagnosticDoc {
+        code: "or-pat-binder-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Alternatives of an or-pattern (`p1 | p2`) bind different variable sets",
+        explanation: "Every branch of an or-pattern must bind the exact same set of variable names so the arm body sees a well-defined environment regardless of which alternative matched.",
+        how_to_fix: "Ensure every alternative in `|` binds identical variable names, or split the arm into separate match arms.",
+    },
+    DiagnosticDoc {
+        code: "tuple-arity-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Tuple pattern arity does not match the scrutinee tuple arity",
+        explanation: "A tuple pattern must have the exact same number of elements as the tuple value being matched.",
+        how_to_fix: "Adjust the tuple pattern to match the scrutinee's element count.",
+    },
+    DiagnosticDoc {
+        code: "tuple-index-out-of-bounds",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Tuple projection `.N` exceeds the tuple's statically known arity",
+        explanation: "Tuple projections are zero-indexed (`t.0`, `t.1`, ...) and must stay strictly less than the tuple's element count.",
+        how_to_fix: "Use a valid index `0 <= N < arity` for the tuple type.",
+    },
+    DiagnosticDoc {
+        code: "unknown-struct-field",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Struct pattern references a field not declared on that struct",
+        explanation: "Every named field in a struct pattern must exist on the referenced `struct` (or struct variant) declaration.",
+        how_to_fix: "Fix the field name spelling or update the struct definition.",
+    },
+    DiagnosticDoc {
+        code: "unknown-struct-pattern",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "Struct pattern references an undeclared struct or struct variant",
+        explanation: "The type name in a struct pattern must resolve to a declared `struct` or struct-shaped `enum` variant in scope.",
+        how_to_fix: "Import or declare the struct type, or correct its name in the pattern.",
+    },
+
+    // --- Linear & Affine Resources ---
+    DiagnosticDoc {
+        code: "affine-unconsumed",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "An `affine` value was neither consumed nor explicitly discarded before scope exit",
+        explanation: "Values of an `affine` struct type (or structs transitively containing an affine value) must be explicitly consumed or dropped with `discard(x)` on every control-flow path. Implicit scope-exit drops are refused so resource lifetimes stay explicit.",
+        how_to_fix: "Consume the value on all branches, return it, or explicitly call `discard(x)` on paths that do not consume it.",
+    },
+    DiagnosticDoc {
+        code: "linear-already-consumed",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A `linear` or `affine` resource was used after it had already been moved or consumed",
+        explanation: "Linear and affine resources cannot be duplicated. Once a binding is moved into a function call, constructor, destructuring `match`, or `discard(...)`, subsequent uses of the same binding are statically refused.",
+        how_to_fix: "Pass or return the resource once, read copyable fields before consuming it, or thread the returned resource explicitly.",
+    },
+    DiagnosticDoc {
+        code: "linear-at-alias",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "An `@`-pattern aliases a `linear` or `affine` value while also destructuring it",
+        explanation: "Binding `x @ Pat` on a linear or affine value would create two simultaneous owners (`x` and the bindings inside `Pat`), violating single-ownership resource discipline.",
+        how_to_fix: "Destructure the resource directly without an `@` alias, or move the whole value without simultaneously binding its inner fields.",
+    },
+    DiagnosticDoc {
+        code: "linear-cannot-discard",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "`discard(...)` was called on a `linear` value",
+        explanation: "A `linear` resource must be genuinely consumed (transferred or destructured) and cannot be discarded. Only `affine` resources permit `discard(...)`.",
+        how_to_fix: "Consume the linear value by destructuring or passing it to a consuming function, or declare the struct `affine` if discarding is intended.",
+    },
+    DiagnosticDoc {
+        code: "linear-field-borrow",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "Attempted dot-projection on a field that owns a `linear` or `affine` resource",
+        explanation: "Dot projection (`e.field`) is permitted only for copyable fields of a linear/affine container. Extracting a linear or affine field via `.field` would leave the parent container partially moved.",
+        how_to_fix: "Destructure the enclosing struct with `match` (or `let Struct { field, .. } = ...`) to transfer ownership of the resource field cleanly.",
+    },
+    DiagnosticDoc {
+        code: "linear-shadowing",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A new binding shadows an unconsumed `linear` or `affine` variable",
+        explanation: "Shadowing an active linear or affine binding would make the original resource unreachable without consuming it.",
+        how_to_fix: "Consume (or for `affine`, `discard`) the existing resource before rebinding the name, or choose a distinct variable name.",
+    },
+    DiagnosticDoc {
+        code: "linear-unconsumed",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::Linearity,
+        summary: "A `linear` value was dropped or left unconsumed on at least one control-flow path",
+        explanation: "Every `linear` resource (including values nested inside composite structs or tuples) must be consumed exactly once along every execution path. Wildcard drops (`let _ = x`), `..` struct skips over linear fields, and asymmetric `if`/`match` branches are statically refused.",
+        how_to_fix: "Consume the linear value along all branches (or return it to the caller) and explicitly bind linear fields when destructuring.",
+    },
+
+    // --- Machines, Tapes & Typestates ---
+    DiagnosticDoc {
+        code: "duplicate-states-block",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A `machine` declares more than one `states { ... }` block",
+        explanation: "Each `machine` has a single typestate automaton defined by at most one `states { ... }` declaration.",
+        how_to_fix: "Merge all state declarations into a single `states { ... }` block.",
+    },
+    DiagnosticDoc {
+        code: "duplicate-tape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A `machine` or `tapes` group declares two tapes with the same name",
+        explanation: "Tape names in a machine's state configuration (including tapes expanded via `..Group`) must be unique.",
+        how_to_fix: "Rename or remove the duplicate tape declaration.",
+    },
+    DiagnosticDoc {
+        code: "duplicate-tape-diff",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A machine rule mentions the same tape more than once in its transition header",
+        explanation: "Each tape may appear at most once in a rule's `{ tape: pat => expr, ... }` header so state updates remain atomic and unambiguous.",
+        how_to_fix: "Combine reads and writes for that tape into a single entry in the rule header.",
+    },
+    DiagnosticDoc {
+        code: "emit-without-event-tape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule uses `emit` in a machine that does not declare `emits <EventType>`",
+        explanation: "The `emit` statement appends to the machine's typed event log, which exists only when the machine header declares `emits <EventType>`.",
+        how_to_fix: "Add `emits <EventType>` to the `machine` declaration or remove the `emit` statement.",
+    },
+    DiagnosticDoc {
+        code: "invalid-override",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "`override rule` targets a rule name that does not exist in the refined base machine",
+        explanation: "Refinement `override rule <name>` must replace an existing rule inherited from the base machine so typoed overrides cannot silently add new rules.",
+        how_to_fix: "Fix the rule name to match a rule in the base machine, or declare a regular `rule` instead of `override rule`.",
+    },
+    DiagnosticDoc {
+        code: "invalid-remove",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "`remove rule` targets a rule name that does not exist in the refined base machine",
+        explanation: "Refinement `remove rule <name>` must refer to a rule actually present in the base machine.",
+        how_to_fix: "Check the rule name in the base machine or remove the stale `remove rule` clause.",
+    },
+    DiagnosticDoc {
+        code: "missing-state-transition",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule in a stateful machine does not specify its `from -> to` typestate transition",
+        explanation: "When a machine declares `states { ... }`, every rule must declare which state it fires from and which state(s) it transitions to (`in From -> To`).",
+        how_to_fix: "Annotate the rule with an explicit state transition matching the machine's `states { ... }` block.",
+    },
+    DiagnosticDoc {
+        code: "private-submachine-tape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A parent machine directly accessed an internal tape of a sub-machine",
+        explanation: "Sub-machine state is encapsulated: parent machines interact with sub-machines through their declared rules and state transitions, not by mutating or reading internal sub-machine tapes directly.",
+        how_to_fix: "Expose the needed operation as a rule on the sub-machine and invoke it from the parent rule.",
+    },
+    DiagnosticDoc {
+        code: "readonly-tape-mutation",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule attempts to mutate a tape declared `readonly`",
+        explanation: "Tapes marked `readonly` represent immutable inputs or environment parameters for a machine run and may only be matched/read (`tape: pat`), never updated (`tape: pat => expr`).",
+        how_to_fix: "Remove the `=> ...` update on the `readonly` tape, or remove the `readonly` modifier if the tape is mutable state.",
+    },
+    DiagnosticDoc {
+        code: "result-try-in-rule",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "The `?` operator was used on a `Result` inside a machine rule",
+        explanation: "Machine rule guards and transitions are atomic Matching Logic rewrites; partial failure propagation via `Result` `?` is not permitted inside a rule body because rule failure must be explicit via `requires` or typed state transitions.",
+        how_to_fix: "Match on the `Result` explicitly inside the rule (or return `Option` / use `requires`) instead of applying `?`.",
+    },
+    DiagnosticDoc {
+        code: "shadowed-rule",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule is completely shadowed by an earlier rule with identical patterns and no distinguishing guard",
+        explanation: "Kayo forbids dead/shadowed rules that can never fire because a strictly more general earlier rule always matches first.",
+        how_to_fix: "Disambiguate the rules with mutually exclusive patterns or guards, or remove the unreachable rule.",
+    },
+    DiagnosticDoc {
+        code: "shadowed-tape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A local binding or parameter shadows a tape name in scope",
+        explanation: "Shadowing a machine tape with a rule parameter or `let` binder obscures whether a name refers to the tape value or the local variable.",
+        how_to_fix: "Rename the local binding or parameter so it does not collide with the machine's tape name.",
+    },
+    DiagnosticDoc {
+        code: "state-transition-on-stateless-machine",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule declares a typestate transition on a machine without a `states { ... }` block",
+        explanation: "State transitions (`in S1 -> S2`) are valid only when the enclosing machine declares explicit states.",
+        how_to_fix: "Add a `states { ... }` block to the machine or remove the state transition annotation from the rule.",
+    },
+    DiagnosticDoc {
+        code: "transition-from-terminal-state",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule attempts to transition out of a `terminal` state",
+        explanation: "States marked `terminal` represent halting configurations from which no further rules may fire.",
+        how_to_fix: "Remove the outgoing rule or remove the `terminal` qualifier from the state declaration.",
+    },
+    DiagnosticDoc {
+        code: "unknown-machine-state",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule or transition references a state not declared in the machine's `states { ... }` block",
+        explanation: "Every source and target state name in a rule must match a state declared in the machine's `states` block.",
+        how_to_fix: "Add the missing state to `states { ... }` or fix the state name spelling.",
+    },
+    DiagnosticDoc {
+        code: "unknown-pool-machine",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "`Pool<M>` references an undeclared machine type `M`",
+        explanation: "The element type parameter of `Pool<M>` must be a declared `machine` in scope.",
+        how_to_fix: "Declare or import the machine `M`, or fix the type argument to `Pool<...>`.",
+    },
+    DiagnosticDoc {
+        code: "unknown-refines-base",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "`machine B refines A` references an undeclared base machine `A`",
+        explanation: "A refining machine must name an existing base `machine` declared earlier in the program or imported modules.",
+        how_to_fix: "Declare or import the base machine before the refining machine, or correct its name.",
+    },
+    DiagnosticDoc {
+        code: "unknown-submachine-rule",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A parent machine invokes a rule name that does not exist on the target sub-machine",
+        explanation: "Sub-machine calls (`sub.rule(...)`) must reference a declared rule on that sub-machine's type.",
+        how_to_fix: "Check the sub-machine's rule names and argument signature.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule references a tape name not declared in the machine's `tapes { ... }` block",
+        explanation: "Every tape named in a rule header must be declared directly in the machine's `tapes { ... }` block or expanded from a `tapes` group.",
+        how_to_fix: "Declare the tape in `tapes { ... }` or fix the tape name in the rule header.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tapes-group",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A `..Group` spread references an undeclared `tapes` group",
+        explanation: "Spreading a reusable tape group (`..GroupName`) requires a prior `tapes GroupName { ... }` declaration in scope.",
+        how_to_fix: "Declare or import the `tapes` group before spreading it.",
+    },
+    DiagnosticDoc {
+        code: "unresolved-rule-overlap",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "Two machine rules can be enabled simultaneously on the same configuration",
+        explanation: "Kayo forbids silent `[owise]` priority fallthrough. Pairs of rules in the same machine must have statically disjoint patterns or guards (discharged structurally or by Z3) unless explicitly ordered.",
+        how_to_fix: "Tighten the `requires` guards or tape patterns on the overlapping rules so at most one rule can fire in any reachable state.",
+    },
+    DiagnosticDoc {
+        code: "wrong-submachine-state",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A parent rule invokes a sub-machine rule when the sub-machine is not guaranteed to be in the required typestate",
+        explanation: "Typestate checking tracks the possible states of every sub-machine tape across rule steps. Calling a rule requires the sub-machine's current typestate to match the rule's `from` state.",
+        how_to_fix: "Match on the sub-machine's state before invoking the rule, or transition the sub-machine into the required state first.",
+    },
+
+    // --- Effects & Hooks ---
+    DiagnosticDoc {
+        code: "effect-handler-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "An effect handler machine does not implement the operations and signatures required by the `effect`",
+        explanation: "When handling `handle expr with Eff => handler`, the handler machine must provide a matching rule with compatible parameter and return types for every operation declared in `effect Eff`.",
+        how_to_fix: "Add or update the handler machine's rules so every operation in the `effect` signature is implemented with matching arity and types.",
+    },
+    DiagnosticDoc {
+        code: "undeclared-hook",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A function or rule calls an effect/hook operation not declared in its capability list",
+        explanation: "Effect and hook calls are capability-checked: a machine or rule invoking `Eff::op(...)` must declare `[Eff]` (or handle `Eff` inline) so external side effects remain explicit in signatures.",
+        how_to_fix: "Declare `[Eff]` on the enclosing machine/effect list or wrap the call in a `handle ... with Eff => ...` expression.",
+    },
+    DiagnosticDoc {
+        code: "unknown-effect",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A machine capability bracket or `handle` clause references an undeclared `effect`",
+        explanation: "Every effect name referenced in `[Eff]` or `handle ... with Eff => ...` must match a declared `effect` in scope.",
+        how_to_fix: "Declare or import the `effect` before referencing it, or fix its spelling.",
+    },
+
+    // --- Grammars & Tokens ---
+    DiagnosticDoc {
+        code: "duplicate-nonterminal",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A `grammar` declares two nonterminals with the same name",
+        explanation: "Each nonterminal in a multi-nonterminal `grammar` must have a unique name.",
+        how_to_fix: "Rename or merge the duplicate nonterminal blocks.",
+    },
+    DiagnosticDoc {
+        code: "grammar-start-type-mismatch",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "The start nonterminal's AST return type does not match the grammar's declared output type",
+        explanation: "In `grammar G : Source <-> Ast`, the start nonterminal must produce values of type `Ast`.",
+        how_to_fix: "Align the start nonterminal's type annotation with the grammar header's target AST type.",
+    },
+    DiagnosticDoc {
+        code: "invalid-scanner-machine",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A grammar's Tier-B scanner machine does not satisfy the scanner interface contract",
+        explanation: "A stateful scanner machine referenced by a `grammar` must expose the required `src: Str` and `tokens: List<...>` tapes, a non-terminal start state, a terminal EOF state, and must not declare `emits`.",
+        how_to_fix: "Update the scanner machine's tapes, states, and rules to match the Tier-B scanner contract.",
+    },
+    DiagnosticDoc {
+        code: "mixed-grammar-style",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A `grammar` mixes single-nonterminal top-level productions with explicit `nonterm` blocks",
+        explanation: "A grammar must use either the flat single-nonterminal shorthand or explicit named `nonterm` declarations consistently, not both.",
+        how_to_fix: "Move all top-level productions into explicit `nonterm` blocks (or use only top-level productions).",
+    },
+    DiagnosticDoc {
+        code: "unknown-nonterminal",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A grammar production references an undeclared nonterminal or token",
+        explanation: "Every symbol appearing on the right-hand side of a grammar production must resolve to a declared token or nonterminal in that grammar.",
+        how_to_fix: "Declare the missing nonterminal or token (or spread `..TokensGroup;`), or fix the symbol spelling.",
+    },
+    DiagnosticDoc {
+        code: "unknown-precedence-ctor",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A `precedence { ... }` entry names a constructor not produced by any rule in the grammar",
+        explanation: "Precedence and associativity declarations must correspond to actual production constructors so parser conflict resolution and `*_unparse` parenthesization stay sound.",
+        how_to_fix: "Fix the constructor name in `precedence { ... }` or add the corresponding grammar production.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tokens-group",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A `..TokensGroup` spread references an undeclared `tokens` group",
+        explanation: "Spreading a reusable token group (`..GroupName`) inside `tokens` or `grammar` requires a declared `tokens GroupName { ... }` item in scope.",
+        how_to_fix: "Declare or import the `tokens` group before referencing it.",
+    },
+
+    // --- Laws, Queries & World Isolation ---
+    DiagnosticDoc {
+        code: "invalid-law-domain",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::LawsAndIsolation,
+        summary: "A `law` uses a quantifier or domain form not valid for its target construct",
+        explanation: "Law declarations must quantify over well-formed value domains or valid machine step/run specifications so Z3 and Lean 4 backends can discharge them soundly.",
+        how_to_fix: "Check the law's quantifier domain and machine/step syntax.",
+    },
+    DiagnosticDoc {
+        code: "machine-run-in-world1",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::LawsAndIsolation,
+        summary: "`Machine::run(...)` was called inside a pure World-1 expression (`fn`, `const`, or `where`)",
+        explanation: "Kayo enforces strict World-1 / World-2 isolation: unbounded `Machine::run` traces belong in World-2 (`test`, `law`, `query`), while World-1 pure functions and rule guards must remain total and deterministic.",
+        how_to_fix: "Move `Machine::run(...)` into a `test`, `query`, or `law` block, or invoke a single bounded sub-machine rule step instead.",
+    },
+    DiagnosticDoc {
+        code: "query-in-where",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::LawsAndIsolation,
+        summary: "A World-2 `query` was invoked inside a machine rule `where` clause or pure World-1 expression",
+        explanation: "Queries inspect full execution traces and are restricted to World-2 contexts (`test` and `law`). Machine transitions cannot depend on future or trace-level queries.",
+        how_to_fix: "Compute the condition from current tape state using a pure `fn`, or move the `query` call into a `test` or `law`.",
+    },
+    DiagnosticDoc {
+        code: "unknown-law-machine",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::LawsAndIsolation,
+        summary: "A step or run `law` references an undeclared `machine`",
+        explanation: "A machine-scoped `law` (`steps(M)` / `runs(M)`) must reference a `machine` declared in scope.",
+        how_to_fix: "Declare or import the target machine, or fix its name in the `law` header.",
+    },
+
+    // --- Modules & Visibility ---
+    DiagnosticDoc {
+        code: "import-cycle",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "Module `import` declarations form a cycle",
+        explanation: "Kayo module dependency graphs must be acyclic (a DAG) so declaration ordering, content digests, and Lean/KORE emission remain deterministic.",
+        how_to_fix: "Extract shared types or helpers into a common lower-level module imported by both files.",
+    },
+    DiagnosticDoc {
+        code: "private-import",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "An `import` or expression references an item not marked `pub` in its defining module",
+        explanation: "When a module uses explicit `pub` visibility annotations, non-`pub` items are private to that module and cannot be imported or accessed from other modules.",
+        how_to_fix: "Mark the item `pub` in its defining module if it is part of the module's public interface, or use a public wrapper instead.",
+    },
+
+    // --- Key Runtime Refusals ---
+    DiagnosticDoc {
+        code: "assertion-failed",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An `assert(...)` condition evaluated to `false` at runtime",
+        explanation: "Runtime assertions refuse execution immediately when their boolean predicate evaluates to `false`.",
+        how_to_fix: "Inspect the failing input or state that violated the assertion and fix either the implementation or the test expectation.",
+    },
+    DiagnosticDoc {
+        code: "call-depth-exceeded",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Function recursion exceeded the evaluator's maximum call depth",
+        explanation: "Unbounded or excessively deep recursion is refused to guarantee evaluator termination.",
+        how_to_fix: "Check recursive base cases and add or tighten a `#[decreases(...)]` termination measure.",
+    },
+    DiagnosticDoc {
+        code: "decreases-negative",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A `#[decreases(...)]` termination measure evaluated to a negative integer",
+        explanation: "Termination measures must stay well-founded (`>= 0`) on every recursive invocation.",
+        how_to_fix: "Choose a non-negative measure (such as `List::len(xs)` or an unsigned counter) or guard negative inputs before recursing.",
+    },
+    DiagnosticDoc {
+        code: "decreases-not-decreasing",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A recursive call did not strictly decrease its `#[decreases(...)]` measure",
+        explanation: "Each recursive call must produce a strictly smaller termination measure than the caller so termination is guaranteed across all backends.",
+        how_to_fix: "Ensure the recursive arguments strictly shrink the measure, or update `#[decreases(...)]` to track the quantity that actually decreases.",
+    },
+    DiagnosticDoc {
+        code: "fn-requires-failed",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A function's `requires` precondition evaluated to `false`",
+        explanation: "Functions with `requires <pred>` refuse calls whose arguments violate the declared precondition.",
+        how_to_fix: "Validate or constrain arguments at the call site before invoking the function.",
+    },
+    DiagnosticDoc {
+        code: "hook-unbound",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An external hook/effect operation was invoked without a bound implementation",
+        explanation: "External hooks must be backed either by an inline `handle ... with Eff => ...` handler or a compiled Wasm hook registered in `kayo.toml`.",
+        how_to_fix: "Handle the effect inline or configure the hook implementation in `kayo.toml`.",
+    },
+    DiagnosticDoc {
+        code: "input-rule-arity-mismatch",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An input-driven machine rule was called with the wrong number of arguments",
+        explanation: "Direct rule invocations must supply the exact argument count declared in the rule signature.",
+        how_to_fix: "Match the call arguments to the rule's parameter list.",
+    },
+    DiagnosticDoc {
+        code: "input-rule-not-enabled",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An invoked machine rule was not enabled in the current configuration",
+        explanation: "The called rule's pattern match, typestate, or `requires` guard did not hold for the machine's current state.",
+        how_to_fix: "Check the machine's state and `requires` clauses before invoking the rule.",
+    },
+    DiagnosticDoc {
+        code: "int-overflow",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Fixed-width checked arithmetic overflowed the target integer range",
+        explanation: "Fixed-width operators (`+`, `-`, `*`, `/`) in Kayo are checked by default and refuse on overflow instead of silently wrapping.",
+        how_to_fix: "Use explicit `wrapping_*`, `saturating_*`, or `checked_*` operations when wrapping/clamping/optional overflow behavior is intended, or widen the integer type.",
+    },
+    DiagnosticDoc {
+        code: "int-underflow",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Fixed-width checked arithmetic underflowed below the target integer minimum",
+        explanation: "Fixed-width subtraction and arithmetic are checked by default and refuse when the result falls below the type's minimum (for example `0u8 - 1u8`).",
+        how_to_fix: "Guard the subtraction, use `wrapping_sub`/`saturating_sub`/`checked_sub`, or use a signed integer type.",
+    },
+    DiagnosticDoc {
+        code: "let-pattern-mismatch",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "A refutable `let` pattern failed to match the runtime value",
+        explanation: "A destructuring `let` binding requires the runtime value to match the pattern shape.",
+        how_to_fix: "Use an exhaustive `match` expression when multiple shapes are possible.",
+    },
+    DiagnosticDoc {
+        code: "unbound-var",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Expression evaluated a variable name not bound in the current environment",
+        explanation: "Every identifier referenced in an expression must be bound by a parameter, `let`, pattern, tape, or `const` in scope.",
+        how_to_fix: "Check the variable spelling or bind it before use.",
+    },
+    DiagnosticDoc {
+        code: "unparse-failed",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Bidirectional grammar `*_unparse` could not render an AST node back to source text",
+        explanation: "Every AST value passed to `G_unparse` must correspond to a valid production of grammar `G`.",
+        how_to_fix: "Ensure the AST value only uses constructors and shapes defined by the grammar.",
+    },
+];
+
+/// Look up compiler-owned documentation for a canonical refusal code.
+#[must_use]
+pub fn lookup_diagnostic(code: &str) -> Option<&'static DiagnosticDoc> {
+    DIAGNOSTIC_CATALOG.iter().find(|doc| doc.code == code)
+}
+
+/// Return the full compiler-owned diagnostic catalog.
+#[must_use]
+pub const fn all_diagnostics() -> &'static [DiagnosticDoc] {
+    DIAGNOSTIC_CATALOG
+}
+
+/// Iterate over all static refusal codes registered in [`DIAGNOSTIC_CATALOG`].
+pub fn static_refusal_codes() -> impl Iterator<Item = &'static str> {
+    DIAGNOSTIC_CATALOG
+        .iter()
+        .filter(|doc| doc.phase == DiagnosticPhase::Static)
+        .map(|doc| doc.code)
+}
+
+/// Suggest up to 3 close diagnostic codes when a user queries an unknown code.
+#[must_use]
+pub fn suggest_similar_codes(query: &str) -> Vec<&'static str> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(usize, &'static str)> = DIAGNOSTIC_CATALOG
+        .iter()
+        .filter_map(|doc| {
+            let code = doc.code;
+            if code.contains(&q) || q.contains(code) {
+                return Some((0, code));
+            }
+            let dist = levenshtein(&q, code);
+            let max_dist = (code.len() / 3).clamp(2, 5);
+            (dist <= max_dist).then_some((dist, code))
+        })
+        .collect();
+    scored.sort_by_key(|(d, code)| (*d, *code));
+    scored.into_iter().take(3).map(|(_, code)| code).collect()
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0; b_chars.len() + 1];
+    for (i, ac) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+/// Machine-readable diagnostic payload emitted for `--json` CLI output and editor/agent tooling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructuredDiagnostic {
+    /// Error family (`"refusal"`, `"parse"`, `"io"`, or `"backend"`).
+    pub kind: &'static str,
+    /// Canonical refusal code when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    /// Enforcement phase (`"static"` or `"runtime"`) when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<DiagnosticPhase>,
+    /// Subsystem category when registered in [`DIAGNOSTIC_CATALOG`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<DiagnosticCategory>,
+    /// Primary diagnostic message.
+    pub message: String,
+    /// Source file path when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Primary source span when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
+    /// Secondary related spans.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<DiagnosticLabel>,
+    /// Supplementary notes or witnesses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Actionable help guidance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// Ready-to-run `kayo explain <code>` command when documented in the catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain: Option<String>,
+}
+
+impl StructuredDiagnostic {
+    /// Build a [`StructuredDiagnostic`] from any [`LangError`].
+    #[must_use]
+    pub fn from_lang_error(err: &LangError) -> Self {
+        match err {
+            LangError::Refusal {
+                code,
+                message,
+                context,
+                ..
+            } => {
+                let doc = lookup_diagnostic(code);
+                let help = context
+                    .help
+                    .clone()
+                    .or_else(|| doc.map(|d| d.how_to_fix.to_owned()));
+                Self {
+                    kind: "refusal",
+                    code: Some(code),
+                    phase: Some(doc.map_or(DiagnosticPhase::Static, |d| d.phase)),
+                    category: doc.map(|d| d.category),
+                    message: message.clone(),
+                    path: context.source_path.clone(),
+                    span: context.span.is_real().then_some(context.span),
+                    labels: context.labels.clone(),
+                    notes: context.notes.clone(),
+                    help,
+                    explain: doc.map(|d| format!("kayo explain {}", d.code)),
+                }
+            }
+            LangError::Parse {
+                message, context, ..
+            } => Self {
+                kind: "parse",
+                code: Some("parse-error"),
+                phase: Some(DiagnosticPhase::Static),
+                category: Some(DiagnosticCategory::GrammarsAndTokens),
+                message: message.clone(),
+                path: context.source_path.clone(),
+                span: context.span.is_real().then_some(context.span),
+                labels: context.labels.clone(),
+                notes: context.notes.clone(),
+                help: context.help.clone(),
+                explain: None,
+            },
+            LangError::Io { context, detail } => Self {
+                kind: "io",
+                code: None,
+                phase: None,
+                category: None,
+                message: format!("{context}: {detail}"),
+                path: Some(context.clone()),
+                span: None,
+                labels: Vec::new(),
+                notes: Vec::new(),
+                help: None,
+                explain: None,
+            },
+            LangError::Backend { backend, detail } => Self {
+                kind: "backend",
+                code: None,
+                phase: None,
+                category: None,
+                message: format!("{backend} backend error: {detail}"),
+                path: None,
+                span: None,
+                labels: Vec::new(),
+                notes: Vec::new(),
+                help: None,
+                explain: None,
+            },
+        }
+    }
+}
+
+/// Clamp a [`Span`] into a safe UTF-8 byte range inside `source`.
+fn safe_byte_range(source: &str, span: Span) -> Option<std::ops::Range<usize>> {
+    if source.is_empty() {
+        return None;
+    }
+    let len = source.len();
+    let mut start = if span.start < len && source.is_char_boundary(span.start) {
+        span.start
+    } else if span.line > 0 {
+        byte_offset_for_line_col(source, span.line, span.col)?
+    } else {
+        return None;
+    };
+    let mut end = if span.end >= start && span.end <= len && source.is_char_boundary(span.end) {
+        span.end
+    } else {
+        start
+    };
+    if end == start {
+        if start < len {
+            let ch_len = source[start..].chars().next().map_or(0, char::len_utf8);
+            end = (start + ch_len).min(len);
+        } else if let Some((prev_idx, _)) = source.char_indices().next_back() {
+            start = prev_idx;
+            end = len;
+        }
+    }
+    (start <= end && end <= len).then_some(start..end)
+}
+
+fn byte_offset_for_line_col(source: &str, target_line: u32, target_col: u32) -> Option<usize> {
+    if target_line == 0 {
+        return None;
+    }
+    let mut line = 1u32;
+    let mut col = 1u32;
+    for (idx, ch) in source.char_indices() {
+        if line == target_line && col >= target_col.max(1) {
+            return Some(idx);
+        }
+        if ch == '\n' {
+            if line == target_line {
+                return Some(idx);
+            }
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line == target_line).then_some(source.len())
+}
+
+/// Check whether `span` is consistent with `source` (exact line/column match at `span.start`).
+#[must_use]
+pub fn span_matches_source(source: &str, span: Span) -> bool {
+    if !span.is_real() || span.start > source.len() || span.end > source.len() {
+        return false;
+    }
+    if !source.is_char_boundary(span.start) || !source.is_char_boundary(span.end) {
+        return false;
+    }
+    if span.line == 0 {
+        return true;
+    }
+    let (line, col) = crate::lang::cst::line_col_at(source, span.start);
+    usize::try_from(span.line).ok() == Some(line) && usize::try_from(span.col).ok() == Some(col)
+}
+
+fn render_spanned_error(
+    renderer: &Renderer,
+    id: &str,
+    message: &str,
+    loc: (u32, u32),
+    context: &crate::lang::span::DiagnosticContext,
+    doc: Option<&DiagnosticDoc>,
+) -> String {
+    let (line, col) = loc;
+    let mut group = Group::with_title(Level::ERROR.primary_title(message).id(id));
+    let mut has_snippet = false;
+
+    if let Some(source) = context.source_text.as_deref()
+        && let Some(primary_range) = safe_byte_range(source, context.span)
+    {
+        let mut snippet = Snippet::source(source).fold(true);
+        if let Some(path) = context.source_path.as_deref() {
+            snippet = snippet.path(path);
+        }
+        snippet = snippet.annotation(AnnotationKind::Primary.span(primary_range));
+        for lbl in &context.labels {
+            if lbl.path.is_none()
+                && let Some(range) = safe_byte_range(source, lbl.span)
+            {
+                snippet =
+                    snippet.annotation(AnnotationKind::Context.span(range).label(&lbl.message));
+            }
+        }
+        group = group.element(snippet);
+        has_snippet = true;
+    }
+
+    let loc_note = if !has_snippet && line > 0 {
+        let prefix = context.source_path.as_deref().unwrap_or("<input>");
+        Some(format!("at {prefix}:{line}:{col}"))
+    } else {
+        None
+    };
+    if let Some(loc_str) = &loc_note {
+        group = group.element(Level::NOTE.message(loc_str));
+    }
+    for note in &context.notes {
+        group = group.element(Level::NOTE.message(note));
+    }
+    if let Some(help) = context.help.as_deref().or_else(|| doc.map(|d| d.how_to_fix)) {
+        group = group.element(Level::HELP.message(help));
+    }
+    let explain_msg = doc.map(|d| format!("run `kayo explain {}` for more information", d.code));
+    if let Some(explain) = &explain_msg {
+        group = group.element(Level::HELP.message(explain));
+    }
+
+    renderer.render(&[group])
+}
+
+/// Render a [`LangError`] using `annotate-snippets` (plain or ANSI-styled).
+#[must_use]
+pub fn render_lang_error(err: &LangError, styled: bool) -> String {
+    let renderer = if styled {
+        Renderer::styled()
+    } else {
+        Renderer::plain()
+    };
+
+    match err {
+        LangError::Refusal {
+            code,
+            line,
+            col,
+            message,
+            context,
+        } => render_spanned_error(
+            &renderer,
+            code,
+            message,
+            (*line, *col),
+            context,
+            lookup_diagnostic(code),
+        ),
+        LangError::Parse {
+            span_line,
+            span_col,
+            message,
+            context,
+        } => render_spanned_error(
+            &renderer,
+            "parse-error",
+            message,
+            (*span_line, *span_col),
+            context,
+            None,
+        ),
+        LangError::Io { context, detail } => {
+            let title = format!("I/O error ({context}): {detail}");
+            let group = Group::with_title(Level::ERROR.primary_title(&title));
+            renderer.render(&[group])
+        }
+        LangError::Backend { backend, detail } => {
+            let title = format!("{backend} backend error: {detail}");
+            let group = Group::with_title(Level::ERROR.primary_title(&title));
+            renderer.render(&[group])
+        }
+    }
+}

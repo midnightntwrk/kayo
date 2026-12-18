@@ -5,9 +5,7 @@ use crate::lang::ast::Program;
 use crate::lang::core_eval::{EvalOutcome, eval_program_with_wasm_hooks};
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
-use crate::lang::{
-    check::check_and_elaborate, load_program_with_imports, load_program_with_overrides,
-};
+use crate::lang::load_and_elaborate_with_overrides;
 use kayo_hooks::{GuestPoolConfig, WasmHookRuntime};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -156,12 +154,7 @@ pub fn load_project_with_overrides(
 ) -> Result<LoadedProject, LangError> {
     let manifest = KayoManifest::load(path)?;
     let entry_path = manifest.entry_path();
-    let program = if overrides.is_empty() {
-        load_program_with_imports(&entry_path)?
-    } else {
-        load_program_with_overrides(&entry_path, overrides)?
-    };
-    let core = check_and_elaborate(&program)?;
+    let (program, core) = load_and_elaborate_with_overrides(&entry_path, overrides)?;
     Ok(LoadedProject {
         manifest,
         program,

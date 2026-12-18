@@ -8,6 +8,7 @@ repository.workspace = true
 description = "kayo-lang executable semantics compiler with CoreEval, Native, Symbolic KORE, Lean 4, and Tooling backends"
 
 [dependencies]
+annotate-snippets = { workspace = true }
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
 kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
@@ -20,6 +21,9 @@ toml = { workspace = true }
 wasm-encoder = { workspace = true }
 wasmparser = { workspace = true }
 wast = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
