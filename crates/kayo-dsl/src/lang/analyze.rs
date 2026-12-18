@@ -433,13 +433,30 @@ fn scan_direct_effects(
             {
                 ef.may_refuse = true;
                 ef.refusal_codes.insert("int-overflow".to_owned());
+            } else if matches!(op, BinOp::Div | BinOp::Rem) {
+                ef.may_refuse = true;
+                ef.refusal_codes.insert("div-by-zero".to_owned());
+                if *op == BinOp::Div {
+                    ef.refusal_codes.insert("int-overflow".to_owned());
+                }
             }
             scan_direct_effects(lhs, ret_ty, locals, hook_names, enum_variants, ef);
             scan_direct_effects(rhs, ret_ty, locals, hook_names, enum_variants, ef);
         }
-        Expr::QualCall { ns, args, .. } => {
+        Expr::QualCall { ns, op, args, .. } => {
             if hook_names.contains(ns.as_str()) {
                 ef.uses_hooks = true;
+            }
+            if matches!(
+                ns.as_str(),
+                "U8" | "U16" | "U32" | "U64" | "I64" | "U256" | "Int"
+            ) && matches!(op.as_str(), "trunc_div" | "trunc_rem")
+            {
+                ef.may_refuse = true;
+                ef.refusal_codes.insert("div-by-zero".to_owned());
+                if op == "trunc_div" && matches!(ns.as_str(), "I64" | "Int") {
+                    ef.refusal_codes.insert("int-overflow".to_owned());
+                }
             }
             if let Some(args) = args {
                 for a in args {

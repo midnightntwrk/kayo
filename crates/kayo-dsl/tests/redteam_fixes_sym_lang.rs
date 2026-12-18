@@ -149,10 +149,10 @@ fn bounded_and_widened_arithmetic_is_provable() {
     }
     let src = "
         fn sum_int(a: Int, b: Int) -> Int { a + b }
-        fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { ((n % m) + m) % m } }
+        fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { n % m } }
         law wide_sum: forall a: U64, b: U64. euclid_mod(sum_int(a, b), 18446744073709551616) == U64::wrapping_add(a, b);
         law safe_inc: forall x: U8. x < 255 ==> x + 1 > x;
-        law masked: forall b: U8. b == 0 ==> ((0 - 1) % b == 255);
+        law rem_bound: forall a: U8, b: U8. b > 0 ==> (a % b < b);
         law safe_div: forall n: I64. n >= 0 ==> (n / -1 <= 0);
         test witness { wide_sum(18446744073709551615, 1) }";
     let report =
@@ -1509,6 +1509,7 @@ fn audit_r3_generic_u8() {
         let report = prove_core_laws_with_z3(&core).expect("Z3");
         assert_eq!(report.overlaps[0].status, OverlapZ3Status::Disjoint);
     }
+    let guarded = GENERIC_U8.replace("requires 256", "requires ident(x) != 0 && 256");
     for leg in [
         CompareLeg::CoreEval,
         CompareLeg::Symbolic,
@@ -1517,6 +1518,14 @@ fn audit_r3_generic_u8() {
     ] {
         assert_eq!(
             evaluate_leg(leg, GENERIC_U8),
+            CanonicalOutcome::Refused {
+                phase: RefusalPhase::Runtime,
+                code: "div-by-zero".into()
+            },
+            "{leg:?}"
+        );
+        assert_eq!(
+            evaluate_leg(leg, &guarded),
             CanonicalOutcome::Finished {
                 value: "int(1)".into()
             },

@@ -23,33 +23,19 @@ theorem checked_bounds (w : KWidth) (h : Fixed w) (n : Int) :
   split <;> try split
   all_goals simp_all <;> omega
 
-theorem double_rem (n m : Int) (h : 0 < m) :
-    KayoInt.kRem (KayoInt.kRem n m + m) m = n % m := by
-  rw [int_kRem_eq_tmod, int_kRem_eq_tmod, Int.tmod_eq_emod (a := n)]
-  have lo := Int.emod_nonneg n (Int.ne_of_gt h)
-  split
-  · simp only [Int.natCast_zero, Int.sub_zero]
-    rw [Int.tmod_eq_emod_of_nonneg (Int.add_nonneg lo (Int.le_of_lt h)), Int.add_emod_right, Int.emod_emod]
-  · rw [Int.natAbs_of_nonneg (Int.le_of_lt h), Int.sub_add_cancel, Int.tmod_eq_emod_of_nonneg lo,
-        Int.emod_emod]
-
 theorem euclid_mod_pos (n m : Int) (h : 0 < m) :
     __kayo_fn_euclid_mod n m = n % m := by
-  simp [__kayo_fn_euclid_mod, Int.ne_of_gt h, double_rem n m h]
+  simp [__kayo_fn_euclid_mod, Int.ne_of_gt h]
 
 theorem euclid_mod_neg (n m : Int) (h : m < 0) :
-    __kayo_fn_euclid_mod n m = -((-n) % (-m)) := by
-  rw [← double_rem (-n) (-m) (by omega)]
-  simp [__kayo_fn_euclid_mod, Int.ne_of_lt h, int_kRem_eq_tmod, ← Int.neg_add]
+    __kayo_fn_euclid_mod n m = n % m := by
+  simp [__kayo_fn_euclid_mod, Int.ne_of_lt h]
 
 theorem euclid_mod_idempotent (n m : Int) :
     __kayo_fn_euclid_mod (__kayo_fn_euclid_mod n m) m = __kayo_fn_euclid_mod n m := by
-  by_cases pos : 0 < m
-  · simp [euclid_mod_pos _ m pos]
-  by_cases neg : m < 0
-  · simp [euclid_mod_neg _ m neg]
-  rw [show m = 0 by omega]
-  rfl
+  by_cases h : m = 0
+  · subst h; rfl
+  · simp [__kayo_fn_euclid_mod, h]
 
 theorem clamp_int_bounds (n lo hi : Int) (h : lo ≤ hi) :
     lo ≤ __kayo_fn_clamp_int n lo hi ∧ __kayo_fn_clamp_int n lo hi ≤ hi := by
@@ -115,20 +101,18 @@ theorem mask_idempotent (w : KWidth) (n : Int) :
   · exact mask_of_in_range w h _ (mask_bounds w h n)
   · cases w <;> first | exact (absurd (by decide) h) | rfl
 
-theorem total_div_zero (w : KWidth) (a : Int) :
-    __kayo_fn_total_div w a 0 = .ok (.Int w 0) := by
+theorem checked_div_zero (w : KWidth) (a : Int) :
+    __kayo_fn_checked_div w a 0 = .error "div-by-zero" := by
   rfl
 
-theorem total_rem_zero (w : KWidth) (a : Int) :
-    __kayo_fn_total_rem w a 0 = .ok (.Int w (__kayo_fn_mask_width w a)) := by
+theorem checked_rem_zero (w : KWidth) (a : Int) :
+    __kayo_fn_checked_rem w a 0 = .error "div-by-zero" := by
   rfl
 
-theorem total_rem_zero_in_range (w : KWidth) (a : Int) (ok : InRange w a) :
-    __kayo_fn_total_rem w a 0 = .ok (.Int w a) := by
-  rw [total_rem_zero]
-  by_cases h : Fixed w
-  · rw [mask_of_in_range w h a ok]
-  · cases w <;> first | exact (absurd (by decide) h) | rfl
+theorem checked_rem_nonneg (w : KWidth) (a b : Int) (hb : b ≠ 0) :
+    __kayo_fn_checked_rem w a b = __kayo_fn_checked_int w (a % b) ∧ 0 ≤ a % b := by
+  refine ⟨?_, Int.emod_nonneg a hb⟩
+  simp [__kayo_fn_checked_rem, hb]
 
 theorem u256_checked_add (a b : KayoU256) :
     __kayo_fn_eval_u256_binop "+" a b =
@@ -182,11 +166,11 @@ theorem u256_checked_bounds (n : Int) (u : KayoU256)
   · contradiction
 
 theorem u256_div_zero (a : KayoU256) :
-    __kayo_fn_eval_u256_binop "/" a 0 = .Ok (.U256Val 0) := by
+    __kayo_fn_eval_u256_binop "/" a 0 = .Refused "div-by-zero" := by
   rfl
 
 theorem u256_rem_zero (a : KayoU256) :
-    __kayo_fn_eval_u256_binop "%" a 0 = .Ok (.U256Val a) := by
+    __kayo_fn_eval_u256_binop "%" a 0 = .Refused "div-by-zero" := by
   rfl
 
 theorem u256_ne_negative (a : KayoU256) (w : KWidth) (n : Int) (h : n < 0) :

@@ -25,6 +25,13 @@ pub(super) fn eval_qual_call(ns: &str, op: &str, args: Vec<Val>, w: &World<'_>) 
         return eval_u256_width_op(op, ua, ub);
     }
 
+    if ns == "Int"
+        && matches!(op, "checked_div" | "checked_rem" | "trunc_div" | "trunc_rem")
+        && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
+    {
+        return eval_width_op(IntWidth::Int, op, *a, *b);
+    }
+
     if let Some(width) = IntWidth::from_namespace(ns)
         && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
     {
@@ -309,6 +316,22 @@ pub(super) fn eval_u256_width_op(op: &str, a: KayoU256, b: KayoU256) -> EvalFlow
             a.checked_mul(b)
                 .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
         ),
+        "checked_div" => EvalFlow::Ok(
+            a.checked_div(b)
+                .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
+        ),
+        "checked_rem" => EvalFlow::Ok(
+            a.checked_rem(b)
+                .map_or(Val::None, |v| Val::Some(Box::new(Val::U256(v)))),
+        ),
+        "trunc_div" => a.checked_div(b).map_or_else(
+            || EvalFlow::Refused("div-by-zero".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
+        "trunc_rem" => a.checked_rem(b).map_or_else(
+            || EvalFlow::Refused("div-by-zero".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
         "saturating_add" => EvalFlow::Ok(Val::U256(a.saturating_add(b))),
         "saturating_sub" => EvalFlow::Ok(Val::U256(a.saturating_sub(b))),
         "saturating_mul" => EvalFlow::Ok(Val::U256(a.saturating_mul(b))),
@@ -369,6 +392,30 @@ pub(super) fn eval_width_op(width: IntWidth, op: &str, a: i128, b: i128) -> Eval
         "checked_add" => EvalFlow::Ok(checked_opt_int(width, a.checked_add(b))),
         "checked_sub" => EvalFlow::Ok(checked_opt_int(width, a.checked_sub(b))),
         "checked_mul" => EvalFlow::Ok(checked_opt_int(width, a.checked_mul(b))),
+        "checked_div" => EvalFlow::Ok(if b == 0 {
+            Val::None
+        } else {
+            checked_opt_int(width, a.checked_div_euclid(b))
+        }),
+        "checked_rem" => EvalFlow::Ok(if b == 0 {
+            Val::None
+        } else {
+            checked_opt_int(width, Some(a.wrapping_rem_euclid(b)))
+        }),
+        "trunc_div" => {
+            if b == 0 {
+                EvalFlow::Refused("div-by-zero".to_owned())
+            } else {
+                checked_host_int(width, a.checked_div(b), false)
+            }
+        }
+        "trunc_rem" => {
+            if b == 0 {
+                EvalFlow::Refused("div-by-zero".to_owned())
+            } else {
+                checked_int(width, a.wrapping_rem(b))
+            }
+        }
         "saturating_add" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_add(b)))),
         "saturating_sub" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_sub(b)))),
         "saturating_mul" => EvalFlow::Ok(Val::Int(width, saturate_int(width, a.saturating_mul(b)))),
@@ -501,19 +548,18 @@ pub(super) fn apply_binop(op: BinOp, v1: Val, v2: Val) -> EvalFlow {
         (BinOp::Div, Val::Int(w1, a), Val::Int(w2, b)) => {
             let w = w1.binary(w2);
             if b == 0 {
-                EvalFlow::Ok(Val::Int(w, 0))
+                EvalFlow::Refused("div-by-zero".to_owned())
             } else {
-                checked_host_int(w, a.checked_div(b), false)
+                checked_host_int(w, a.checked_div_euclid(b), false)
             }
         }
         (BinOp::Rem, Val::Int(w1, a), Val::Int(w2, b)) => {
             let w = w1.binary(w2);
-            let res = if b == 0 {
-                mask_width(w, a)
+            if b == 0 {
+                EvalFlow::Refused("div-by-zero".to_owned())
             } else {
-                mask_width(w, a.checked_rem(b).unwrap_or(0))
-            };
-            EvalFlow::Ok(Val::Int(w, res))
+                checked_int(w, a.wrapping_rem_euclid(b))
+            }
         }
         (BinOp::BitAnd, Val::Int(w1, a), Val::Int(w2, b)) => {
             let w = w1.binary(w2);
@@ -579,8 +625,14 @@ pub(super) fn apply_u256_binop(op: BinOp, v1: &Val, v2: &Val) -> EvalFlow {
             || EvalFlow::Refused("int-overflow".to_owned()),
             |v| EvalFlow::Ok(Val::U256(v)),
         ),
-        BinOp::Div => EvalFlow::Ok(Val::U256(a.div_rem(b).0)),
-        BinOp::Rem => EvalFlow::Ok(Val::U256(a.div_rem(b).1)),
+        BinOp::Div => a.checked_div(b).map_or_else(
+            || EvalFlow::Refused("div-by-zero".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
+        BinOp::Rem => a.checked_rem(b).map_or_else(
+            || EvalFlow::Refused("div-by-zero".to_owned()),
+            |v| EvalFlow::Ok(Val::U256(v)),
+        ),
         BinOp::BitAnd => EvalFlow::Ok(Val::U256(a.bitand(b))),
         BinOp::BitOr => EvalFlow::Ok(Val::U256(a.bitor(b))),
         BinOp::BitXor => EvalFlow::Ok(Val::U256(a.bitxor(b))),

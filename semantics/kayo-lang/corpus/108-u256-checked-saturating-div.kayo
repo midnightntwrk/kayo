@@ -1,4 +1,4 @@
-// 108: `U256` checked/saturating ops plus total `/` and `%` (divide by zero: `/` gives 0, `%` gives the dividend),
+// 108: `U256` checked/saturating ops plus checked `/` and `%` (`checked_div`/`checked_rem` return `None` on zero),
 // and 64-bit products past the 128-bit host `Int`.
 const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
 test u256_checked_saturating_div {
@@ -12,5 +12,5 @@ test u256_checked_saturating_div {
         (I64::wrapping_mul(9223372036854775807, 9223372036854775807),
          (U64::saturating_mul(18446744073709551615, 18446744073709551615),
           U64::checked_mul(18446744073709551615, 18446744073709551615))));
-    ((a, (b, (c, (d, (e, (f, (U256_MAX / U256::from_u64(0), (U256_MAX % U256::from_u64(0), (U256::from_u64(100) / 7, U256::from_u64(100) % 7))))))))), wide)
+    ((a, (b, (c, (d, (e, (f, (U256::checked_div(U256_MAX, U256::from_u64(0)), (U256::checked_rem(U256_MAX, U256::from_u64(0)), (U256::from_u64(100) / 7, U256::from_u64(100) % 7))))))))), wide)
 }

@@ -311,7 +311,10 @@ impl<'a> LeanEmitCtx<'a> {
         expected: Option<&TypeExpr>,
     ) -> String {
         if !self.types.mathematical
-            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+            && matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            )
             && let Some(term) = self.mixed_int(op, lhs, rhs)
         {
             return term;
@@ -347,29 +350,14 @@ impl<'a> LeanEmitCtx<'a> {
                 };
                 format!("(do let {vl} ← {el}; let {vr} ← {er}; KayoLift.kLift ({func} {vl} {vr}))")
             }
-            BinOp::Div | BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+            BinOp::Div | BinOp::Rem => self.emit_checked_div_rem(op, lhs, rhs, expected),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                 let ty = self.pick_arith_type(lhs, rhs, expected);
                 let vl = self.fresh("a");
                 let vr = self.fresh("b");
                 let el = self.emit_expr(lhs, ty.as_ref());
                 let er = self.emit_expr(rhs, ty.as_ref());
-                if op == BinOp::Div
-                    && (ty == Some(TypeExpr::I64)
-                        || (!self.types.mathematical && ty == Some(TypeExpr::Int)))
-                {
-                    let div = if ty == Some(TypeExpr::I64) {
-                        "kayoI64Div"
-                    } else {
-                        "kayoIntDiv"
-                    };
-                    self.needs_res = true;
-                    return format!(
-                        "(do let {vl} ← {el}; let {vr} ← {er}; KayoLift.kLift ({div} {vl} {vr}))"
-                    );
-                }
                 let func = match op {
-                    BinOp::Div => "KayoInt.kDiv",
-                    BinOp::Rem => "KayoInt.kRem",
                     BinOp::BitAnd => "KayoInt.kBitAnd",
                     BinOp::BitOr => "KayoInt.kBitOr",
                     BinOp::BitXor => "KayoInt.kBitXor",
@@ -434,6 +422,35 @@ impl<'a> LeanEmitCtx<'a> {
             _ => unreachable!(),
         };
         format!("(do let {vl} ← {el}; let {vr} ← {er}; pure {cmp})")
+    }
+
+    fn emit_checked_div_rem(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected: Option<&TypeExpr>,
+    ) -> String {
+        let ty = self.pick_arith_type(lhs, rhs, expected);
+        let vl = self.fresh("a");
+        let vr = self.fresh("b");
+        let el = self.emit_expr(lhs, ty.as_ref());
+        let er = self.emit_expr(rhs, ty.as_ref());
+        if self.types.mathematical && matches!(ty, Some(TypeExpr::Int)) {
+            let oper = if op == BinOp::Div { "/" } else { "%" };
+            return format!(
+                "(do let {vl} ← {el}; let {vr} ← {er}; pure (({vl} : Int) {oper} {vr}))"
+            );
+        }
+        self.needs_res = true;
+        let is_i64 = matches!(ty, Some(TypeExpr::I64));
+        let func = match (op, is_i64) {
+            (BinOp::Div, true) => "kayoI64Div",
+            (BinOp::Rem, true) => "kayoI64Rem",
+            (BinOp::Div, false) => "KayoInt.kDiv",
+            _ => "KayoInt.kRem",
+        };
+        format!("(do let {vl} ← {el}; let {vr} ← {er}; KayoLift.kLift ({func} {vl} {vr}))")
     }
 
     fn emit_shift(
@@ -978,39 +995,43 @@ impl<'a> LeanEmitCtx<'a> {
         self.emit_hook_or_ctor_qual(ns, op, as_)
     }
 
+    fn emit_width_unary_call(&mut self, ns: &str, op: &str, wty: &TypeExpr, arg: &Expr) -> String {
+        let v0 = self.fresh("w0");
+        let arg_ty = match (ns, op) {
+            ("U256", "from_u64") => TypeExpr::U64,
+            ("U256", "from_int") => TypeExpr::Int,
+            ("U256", "from_hex") => TypeExpr::Str,
+            _ => wty.clone(),
+        };
+        let e0 = self.emit_numeric_arg(arg, Some(&arg_ty));
+        let conv = match (ns, op) {
+            ("U8" | "U64", "to_u32") => format!("(UInt32.ofNat {v0}.toNat)"),
+            ("U8" | "U16" | "U32", "to_u64") => format!("(UInt64.ofNat {v0}.toNat)"),
+            ("U8" | "U64", "to_u256") | ("U256", "from_u64") => {
+                format!("(⟨{v0}.toNat⟩ : KayoU256)")
+            }
+            ("U8" | "U16" | "U32" | "U64", "to_int") => format!("(Int.ofNat {v0}.toNat)"),
+            ("U32" | "U64", "to_u8") => format!("(UInt8.ofNat {v0}.toNat)"),
+            ("U64", "to_i64") => format!("(kayoU64ToI64 {v0})"),
+            ("I64", "to_u64") => format!("(kayoI64ToU64 {v0})"),
+            ("U8" | "U16" | "U32" | "U64" | "I64", "to_str") => {
+                format!("(toString ({v0} : {}))", lean_type(wty))
+            }
+            ("U256", "from_int") => format!("(kayoIntToU256 {v0})"),
+            ("U256", "to_u8") => format!("(UInt8.ofNat {v0}.val)"),
+            ("U256", "to_u64") => format!("(UInt64.ofNat {v0}.val)"),
+            ("U256", "to_int") => signed_int(&v0),
+            ("U256", "to_str") => format!("(KayoU256.toStr {v0})"),
+            ("U256", "to_hex") => format!("(KayoU256.toHex {v0})"),
+            ("U256", "from_hex") => format!("(KayoU256.fromHex {v0})"),
+            _ => v0.clone(),
+        };
+        format!("(do let {v0} ← {e0}; pure {conv})")
+    }
+
     fn emit_width_call(&mut self, ns: &str, op: &str, wty: &TypeExpr, as_: &[Expr]) -> String {
-        if as_.len() == 1 {
-            let v0 = self.fresh("w0");
-            let arg_ty = match (ns, op) {
-                ("U256", "from_u64") => TypeExpr::U64,
-                ("U256", "from_int") => TypeExpr::Int,
-                ("U256", "from_hex") => TypeExpr::Str,
-                _ => wty.clone(),
-            };
-            let e0 = self.emit_numeric_arg(&as_[0], Some(&arg_ty));
-            let conv = match (ns, op) {
-                ("U8" | "U64", "to_u32") => format!("(UInt32.ofNat {v0}.toNat)"),
-                ("U8" | "U16" | "U32", "to_u64") => format!("(UInt64.ofNat {v0}.toNat)"),
-                ("U8" | "U64", "to_u256") | ("U256", "from_u64") => {
-                    format!("(⟨{v0}.toNat⟩ : KayoU256)")
-                }
-                ("U8" | "U16" | "U32" | "U64", "to_int") => format!("(Int.ofNat {v0}.toNat)"),
-                ("U32" | "U64", "to_u8") => format!("(UInt8.ofNat {v0}.toNat)"),
-                ("U64", "to_i64") => format!("(kayoU64ToI64 {v0})"),
-                ("I64", "to_u64") => format!("(kayoI64ToU64 {v0})"),
-                ("U8" | "U16" | "U32" | "U64" | "I64", "to_str") => {
-                    format!("(toString ({v0} : {}))", lean_type(wty))
-                }
-                ("U256", "from_int") => format!("(kayoIntToU256 {v0})"),
-                ("U256", "to_u8") => format!("(UInt8.ofNat {v0}.val)"),
-                ("U256", "to_u64") => format!("(UInt64.ofNat {v0}.val)"),
-                ("U256", "to_int") => signed_int(&v0),
-                ("U256", "to_str") => format!("(KayoU256.toStr {v0})"),
-                ("U256", "to_hex") => format!("(KayoU256.toHex {v0})"),
-                ("U256", "from_hex") => format!("(KayoU256.fromHex {v0})"),
-                _ => v0.clone(),
-            };
-            return format!("(do let {v0} ← {e0}; pure {conv})");
+        if let [arg] = as_ {
+            return self.emit_width_unary_call(ns, op, wty, arg);
         }
         let [a, b] = as_ else {
             self.needs_res = true;
@@ -1050,12 +1071,28 @@ impl<'a> LeanEmitCtx<'a> {
             "checked_add" if ns == "I64" => format!("(kayoI64CheckedAdd {v0} {v1})"),
             "checked_sub" if ns == "I64" => format!("(kayoI64CheckedSub {v0} {v1})"),
             "checked_mul" if ns == "I64" => format!("(kayoI64CheckedMul {v0} {v1})"),
+            "checked_div" if ns == "I64" => format!("(kayoI64CheckedDiv {v0} {v1})"),
+            "checked_rem" if ns == "I64" => format!("(kayoI64CheckedRem {v0} {v1})"),
             "saturating_add" if ns == "I64" => format!("(kayoI64SaturatingAdd {v0} {v1})"),
             "saturating_sub" if ns == "I64" => format!("(kayoI64SaturatingSub {v0} {v1})"),
             "saturating_mul" if ns == "I64" => format!("(kayoI64SaturatingMul {v0} {v1})"),
             "checked_add" => format!("(kayoCheckedAdd {v0} {v1})"),
             "checked_sub" => format!("(kayoCheckedSub {v0} {v1})"),
             "checked_mul" => format!("(kayoCheckedMul {v0} {v1})"),
+            "checked_div" => format!("(kayoCheckedDiv {v0} {v1})"),
+            "checked_rem" => format!("(kayoCheckedRem {v0} {v1})"),
+            "trunc_div" | "trunc_rem" => {
+                self.needs_res = true;
+                let func = match (op, ns == "I64") {
+                    ("trunc_div", true) => "kayoI64TruncDiv",
+                    ("trunc_rem", true) => "kayoI64TruncRem",
+                    ("trunc_div", false) => "KayoInt.kTruncDiv",
+                    _ => "KayoInt.kTruncRem",
+                };
+                return format!(
+                    "(do let {v0} ← {e0}; let {v1} ← {e1}; KayoLift.kLift ({func} {v0} {v1}))"
+                );
+            }
             "saturating_add" => format!("(kayoSatAdd{ns} {v0} {v1})"),
             "saturating_sub" => format!("(kayoSatSub {v0} {v1})"),
             "saturating_mul" => format!("(kayoSatMul{ns} {v0} {v1})"),
@@ -1529,6 +1566,47 @@ impl<'a> LeanEmitCtx<'a> {
                     self.emit_expr(&as_[0], Some(&TypeExpr::Int))
                 )
             }
+            ("Int", "checked_div" | "checked_rem") => {
+                let (v0, v1) = (self.fresh("w0"), self.fresh("w1"));
+                let e0 = self.emit_expr(&as_[0], Some(&TypeExpr::Int));
+                let e1 = self.emit_expr(&as_[1], Some(&TypeExpr::Int));
+                if self.types.mathematical {
+                    let oper = if op == "checked_div" { "/" } else { "%" };
+                    format!(
+                        "(do let {v0} ← {e0}; let {v1} ← {e1}; pure (if {v1} == 0 then Option.none else Option.some (({v0} : Int) {oper} {v1})))"
+                    )
+                } else {
+                    let func = if op == "checked_div" {
+                        "kayoCheckedDiv"
+                    } else {
+                        "kayoCheckedRem"
+                    };
+                    format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} {v0} {v1}))")
+                }
+            }
+            ("Int", "trunc_div" | "trunc_rem") => {
+                let (v0, v1) = (self.fresh("w0"), self.fresh("w1"));
+                let e0 = self.emit_expr(&as_[0], Some(&TypeExpr::Int));
+                let e1 = self.emit_expr(&as_[1], Some(&TypeExpr::Int));
+                if self.types.mathematical {
+                    let func = if op == "trunc_div" {
+                        "Int.tdiv"
+                    } else {
+                        "Int.tmod"
+                    };
+                    format!("(do let {v0} ← {e0}; let {v1} ← {e1}; pure ({func} ({v0} : Int) {v1}))")
+                } else {
+                    self.needs_res = true;
+                    let func = if op == "trunc_div" {
+                        "KayoInt.kTruncDiv"
+                    } else {
+                        "KayoInt.kTruncRem"
+                    };
+                    format!(
+                        "(do let {v0} ← {e0}; let {v1} ← {e1}; KayoLift.kLift ({func} {v0} {v1}))"
+                    )
+                }
+            }
             _ => return None,
         };
         Some(out)
@@ -1763,7 +1841,7 @@ impl<'a> LeanEmitCtx<'a> {
                 .machines
                 .get(child_name)
                 .and_then(|m| m.refines.as_ref())
-                .is_some_and(|(b, _)| b == base_name)
+                .is_some_and(|b| b == base_name)
         {
             return format!("({child_name}_into_base {var})");
         }
@@ -2569,19 +2647,37 @@ impl<'a> LeanEmitCtx<'a> {
             BinOp::Add => format!("{left} + {right}"),
             BinOp::Sub => format!("{left} - {right}"),
             BinOp::Mul => format!("{left} * {right}"),
-            BinOp::Div => format!("KayoInt.kDiv {left} {right}"),
+            BinOp::Div => format!("({left} / {right})"),
+            BinOp::Rem => format!("({left} % {right})"),
             _ => return None,
         };
+        let div_guard = matches!(op, BinOp::Div | BinOp::Rem);
         // Int and I64 share Lean's Int representation. Narrow only the result:
         // coercing a nested Int operand to I64 early can reverse a refusal.
         if width == TypeExpr::I64 {
+            let body = if div_guard {
+                format!(
+                    "if {right} == 0 then KayoLift.kRefuse \"div-by-zero\" else KayoLift.kLift (kayoCheckI64 ({val}))"
+                )
+            } else {
+                format!("KayoLift.kLift (kayoCheckI64 ({val}))")
+            };
             return Some(format!(
-                "(do let {left} ← {left_expr}; let {right} ← {right_expr}; KayoLift.kLift (kayoCheckI64 ({val})))"
+                "(do let {left} ← {left_expr}; let {right} ← {right_expr}; {body})"
             ));
         }
         let ty = lean_type(&width);
+        let body = if div_guard {
+            format!(
+                "if {right} == 0 then KayoLift.kRefuse \"div-by-zero\" else (do let {checked} ← KayoLift.kLift (kayoCheckUnsigned ({val}) {max}); pure ({ty}.ofNat {checked}.toNat))"
+            )
+        } else {
+            format!(
+                "let {checked} ← KayoLift.kLift (kayoCheckUnsigned ({val}) {max}); pure ({ty}.ofNat {checked}.toNat)"
+            )
+        };
         Some(format!(
-            "(do let {left} ← {left_expr}; let {right} ← {right_expr}; let {checked} ← KayoLift.kLift (kayoCheckUnsigned ({val}) {max}); pure ({ty}.ofNat {checked}.toNat))"
+            "(do let {left} ← {left_expr}; let {right} ← {right_expr}; {body})"
         ))
     }
 

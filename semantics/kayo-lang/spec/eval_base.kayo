@@ -1,12 +1,12 @@
 // Operational semantics core helpers for self-hosted `kayo-lang`:
-// integer width arithmetic (checked/wrapping/saturating + total `/` & `%`),
+// integer width arithmetic (checked/wrapping/saturating + checked Euclidean `/` & `%`),
 // value coercion, pattern matching (non-linear, or, `@`, list, struct, `bits!`),
 // `mapping` codecs, and `grammar` expression parser + highlighter.
 
 import ast::{KProgram};
 import helpers::{format_val};
 
-// --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Total Div/Rem ---
+// --- Integer Widths, Checked / Wrapping / Saturating Arithmetic, Checked Euclidean Div/Rem ---
 
 pub fn width_from_type(ty: KType) -> KWidth {
     match ty {
@@ -51,13 +51,9 @@ fn width_mod(w: KWidth) -> Int {
 }
 
 // Pure `Int` helpers (no `match`) so Z3 laws in `main.kayo` can reason about them directly.
-pub fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { ((n % m) + m) % m } }
+pub fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { n % m } }
 
 pub fn clamp_int(n: Int, lo: Int, hi: Int) -> Int { if n < lo { lo } else if n > hi { hi } else { n } }
-
-pub fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a / b } }
-
-pub fn trem_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a % b } }
 
 pub fn mask_width(w: KWidth, n: Int) -> Int {
     match w {
@@ -96,11 +92,16 @@ fn host_mul_overflows(a: Int, b: Int) -> Bool {
     else if a > 0 {
         if b > 0 { a > mx / b }
         else if b == -1 { false }
-        else { a > mn / b }
+        else { a > Int::trunc_div(mn, b) }
     } else if b > 0 {
-        if b == 1 { false } else { a < mn / b }
+        if b == 1 { false } else { a < Int::trunc_div(mn, b) }
     } else if a == mn || b == mn { true }
     else { (0 - a) > mx / (0 - b) }
+}
+
+fn host_div_overflows(a: Int, b: Int) -> Bool {
+    let mn = 0 - 170141183460469231731687303715884105727 - 1;
+    a == mn && b == -1
 }
 
 pub fn checked_mul_int(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
@@ -136,21 +137,43 @@ pub fn saturating_int(w: KWidth, n: Int) -> KVal {
     }
 }
 
-// Total division: a zero divisor gives 0; otherwise the truncated quotient is width-checked.
-pub fn total_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+// Checked Euclidean division: refuses `div-by-zero` when `b == 0` and `int-overflow` on overflow.
+pub fn checked_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
-        Result::Ok(KVal::Int(w, tdiv_int(a, b)))
+        Result::Err("div-by-zero")
+    } else if host_div_overflows(a, b) {
+        Result::Err("int-overflow")
     } else {
-        checked_int(w, tdiv_int(a, b))
+        checked_int(w, a / b)
     }
 }
 
-// Total remainder: a zero divisor gives the dividend; otherwise the truncated remainder.
-pub fn total_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+// Checked Euclidean remainder: refuses `div-by-zero` when `b == 0`.
+pub fn checked_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     if b == 0 {
-        Result::Ok(KVal::Int(w, mask_width(w, trem_int(a, b))))
+        Result::Err("div-by-zero")
     } else {
-        checked_int(w, trem_int(a, b))
+        checked_int(w, a % b)
+    }
+}
+
+// Checked truncating division: refuses `div-by-zero` when `b == 0` and `int-overflow` on overflow.
+pub fn checked_trunc_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+    if b == 0 {
+        Result::Err("div-by-zero")
+    } else if host_div_overflows(a, b) {
+        Result::Err("int-overflow")
+    } else {
+        checked_int(w, Int::trunc_div(a, b))
+    }
+}
+
+// Checked truncating remainder: refuses `div-by-zero` when `b == 0`.
+pub fn checked_trunc_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
+    if b == 0 {
+        Result::Err("div-by-zero")
+    } else {
+        checked_int(w, Int::trunc_rem(a, b))
     }
 }
 

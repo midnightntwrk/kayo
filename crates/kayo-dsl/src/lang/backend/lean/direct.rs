@@ -55,30 +55,7 @@ impl Direct<'_> {
             Expr::Call { callee, args, .. } if self.types.pure.contains(callee) => {
                 format!("(__kayo_fn_{callee} {})", self.args(args, " ")?)
             }
-            Expr::QualCall {
-                ns,
-                op,
-                args: Some(args),
-                ..
-            } if ns == "List" && op == "concat" => {
-                let [l, r] = args.as_slice() else { return None };
-                if let Expr::List(xs, _) = l
-                    && xs.len() == 1
-                {
-                    format!("({} :: {})", self.emit(&xs[0])?, self.emit(r)?)
-                } else {
-                    format!("({} ++ {})", self.emit(l)?, self.emit(r)?)
-                }
-            }
-            Expr::QualCall { ns, op, args, .. }
-                if self
-                    .types
-                    .enum_tuples
-                    .contains_key(&(ns.clone(), op.clone())) =>
-            {
-                let args = self.args(args.as_deref().unwrap_or_default(), " ")?;
-                format!("({ns}.{op} {args})")
-            }
+            Expr::QualCall { ns, op, args, .. } => self.qual_call(ns, op, args.as_deref())?,
             Expr::If {
                 cond,
                 then_br,
@@ -130,6 +107,48 @@ impl Direct<'_> {
         })
     }
 
+    fn qual_call(&mut self, ns: &str, op: &str, args: Option<&[Expr]>) -> Option<String> {
+        if self.arithmetic
+            && ns == "Int"
+            && matches!(op, "trunc_div" | "trunc_rem")
+            && let Some([l, r]) = args
+        {
+            let helper = if op == "trunc_div" {
+                "Int.tdiv"
+            } else {
+                "Int.tmod"
+            };
+            return Some(format!(
+                "({helper} ({} : Int) {})",
+                self.emit(l)?,
+                self.emit(r)?
+            ));
+        }
+        if ns == "List"
+            && op == "concat"
+            && let Some([l, r]) = args
+        {
+            return Some(
+                if let Expr::List(xs, _) = l
+                    && xs.len() == 1
+                {
+                    format!("({} :: {})", self.emit(&xs[0])?, self.emit(r)?)
+                } else {
+                    format!("({} ++ {})", self.emit(l)?, self.emit(r)?)
+                },
+            );
+        }
+        if self
+            .types
+            .enum_tuples
+            .contains_key(&(ns.to_owned(), op.to_owned()))
+        {
+            let args = self.args(args.unwrap_or_default(), " ")?;
+            return Some(format!("({ns}.{op} {args})"));
+        }
+        None
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<String> {
         let l = self.emit(lhs)?;
         let r = self.emit(rhs)?;
@@ -137,8 +156,8 @@ impl Direct<'_> {
             BinOp::Add if self.arithmetic => format!("(({l} : Int) + {r})"),
             BinOp::Sub if self.arithmetic => format!("(({l} : Int) - {r})"),
             BinOp::Mul if self.arithmetic => format!("(({l} : Int) * {r})"),
-            BinOp::Rem => format!("(KayoInt.kRem {l} {r})"),
-            BinOp::Div => format!("(KayoInt.kDiv {l} {r})"),
+            BinOp::Div if self.arithmetic => format!("(({l} : Int) / {r})"),
+            BinOp::Rem if self.arithmetic => format!("(({l} : Int) % {r})"),
             BinOp::Eq => format!("({l} == {r})"),
             BinOp::Ne => format!("({l} != {r})"),
             BinOp::Lt => format!("(decide ({l} < {r}))"),

@@ -136,7 +136,7 @@ fn kore_lean_scoreboard_on_flow_corpus() {
     let get = |leg: &str, k: &str| counts.get(&(leg, k.to_owned())).copied().unwrap_or(0);
     assert_eq!(
         (finished, runtime, static_refused),
-        (53, 63, 56),
+        (53, 66, 56),
         "reference outcome split"
     );
     assert_eq!(get("symbolic", "agree"), runtime, "symbolic: {counts:?}");

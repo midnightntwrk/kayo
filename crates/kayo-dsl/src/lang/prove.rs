@@ -10,7 +10,7 @@
 //!    preserve `P` or `Refuted` naming the exact violating rule and counterexample state.
 //! 3. **Rule guard disjointness & static checked-arithmetic bounds**: discharges syntactically
 //!    unresolved overlapping rule pairs (`guard_a ∧ guard_b` `unsat`) and checks fixed-width
-//!    checked `+`/`-`/`*` sites under rule/function `requires` preconditions.
+//!    checked arithmetic and divisor sites under rule/function `requires` preconditions.
 
 use super::core_ir::CoreProgram;
 use super::smt_ir::Law;
@@ -355,21 +355,31 @@ mod tests {
     }
 
     #[test]
-    fn remainder_is_truncating_not_euclidean() {
+    fn division_and_remainder_are_checked_euclidean() {
         if !z3_available() {
             return;
         }
         assert_eq!(
             law_status("law rem_nonneg: forall n: Int . n % 256 >= 0;"),
-            LawProofStatus::Refuted,
-            "`-1 % 256 == -1` at runtime, so the law must be refuted"
+            LawProofStatus::Proved,
+            "Euclidean remainder is always non-negative for non-zero divisor"
         );
         assert_eq!(
-            law_status("law rem_sign: forall n: Int . (n < 0) ==> (n % 2 <= 0);"),
+            law_status(
+                "law rem_trunc_sign: forall n: Int . (n < 0) ==> (Int::trunc_rem(n, 2) <= 0);"
+            ),
             LawProofStatus::Proved
         );
         assert_eq!(
-            law_status("law div_trunc: forall n: Int . (n < 0 && n > 0 - 4) ==> (n / 4 == 0);"),
+            law_status(
+                "law div_euclid_neg: forall n: Int . (n < 0 && n >= 0 - 4) ==> (n / 4 == 0 - 1);"
+            ),
+            LawProofStatus::Proved
+        );
+        assert_eq!(
+            law_status(
+                "law div_trunc: forall n: Int . (n < 0 && n > 0 - 4) ==> (Int::trunc_div(n, 4) == 0);"
+            ),
             LawProofStatus::Proved
         );
         assert_eq!(
@@ -381,13 +391,54 @@ mod tests {
         );
         assert_eq!(
             law_status(
-                "law div_rem_safe: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
+                "law div_rem_safe: forall a: Int, b: Int . (b > 0 && a >= 0) ==> ((b * (a / b)) + (a % b) == a);"
             ),
             LawProofStatus::Proved
         );
         assert_eq!(
-            law_status("law total: forall a: Int . (a / 0 == 0) && (a % 0 == a);"),
+            law_status(
+                "law div_rem_signed: forall a: Int, b: Int . (a >= 0 - 1000 && a <= 1000 && b != 0 && b >= 0 - 1000 && b <= 1000) ==> ((b * (a / b)) + (a % b) == a && (a % b) >= 0);"
+            ),
             LawProofStatus::Proved
         );
+        assert_eq!(
+            law_status("law div_zero_refuted: forall a: Int . (a / 0 == 0);"),
+            LawProofStatus::Refuted,
+            "division by zero is undefined/refused"
+        );
+        assert_eq!(
+            law_status("law rem_zero_refuted: forall a: Int . (a % 0 == a);"),
+            LawProofStatus::Refuted,
+            "remainder by zero is undefined/refused"
+        );
+        assert_eq!(
+            law_status(
+                "law euclidean_product_underflow: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
+            ),
+            LawProofStatus::Refuted
+        );
+        assert_eq!(
+            law_status(
+                "law trunc_reconstruct: forall a: Int, b: Int . (b > 0) ==> ((b * Int::trunc_div(a,b)) + Int::trunc_rem(a,b) == a);"
+            ),
+            LawProofStatus::Proved
+        );
+        let core = elaborate_spec(
+            "fn bad_div(a: U8, b: U8) -> U8 { a / b }\n\
+             fn guarded_div(a: U8, b: U8) -> U8 { if b == 0 { 0 } else { a / b } }\n\
+             fn req_div(a: U64, b: U64) -> U64 requires b > 0 { a / b }\n\
+             fn bad_i64_div(a: I64, b: I64) -> I64 requires b != 0 { a / b }",
+        )
+        .expect("elaborate bounds fixtures");
+        let report = prove_core_laws_with_z3(&core).expect("run z3 bounds");
+        let warned: Vec<&str> = report
+            .bounds_warnings
+            .iter()
+            .map(|w| w.location.as_str())
+            .collect();
+        assert!(warned.contains(&"fn bad_div"), "warned={warned:?}");
+        assert!(warned.contains(&"fn bad_i64_div"), "warned={warned:?}");
+        assert!(!warned.contains(&"fn guarded_div"), "warned={warned:?}");
+        assert!(!warned.contains(&"fn req_div"), "warned={warned:?}");
     }
 }

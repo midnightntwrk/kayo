@@ -1557,6 +1557,8 @@ fn check_numeric_call(n: Str, op: Str, w: KType, args: List<KExpr>, env: CheckEn
         Option::None => match (n, op) {
             ("U256", "from_hex") => check_arguments(args, [KType::Str], env),
             ("U256", "to_hex") | (_, "to_str") => check_arguments(args, [w], env),
+            (_, "checked_div") | (_, "checked_rem") | (_, "trunc_div") | (_, "trunc_rem") =>
+                check_arguments(args, [w, w], env),
             ("Int", _) => Result::Err("unknown-width-op"),
             (_, "checked_add") | (_, "checked_sub") | (_, "checked_mul")
             | (_, "wrapping_add") | (_, "wrapping_sub") | (_, "wrapping_mul")
@@ -2244,7 +2246,7 @@ fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls: Map<Str, KT
                     "U256" => KType::U256, "I64" => KType::I64, "Int" => KType::Int, _ => unknown,
                 };
                 if width == unknown { Option::None }
-                else if op == "checked_add" || op == "checked_sub" || op == "checked_mul" || op == "from_hex" {
+                else if op == "checked_add" || op == "checked_sub" || op == "checked_mul" || op == "checked_div" || op == "checked_rem" || op == "from_hex" {
                     Option::Some(container_type("Option", width))
                 } else { Option::Some(width) }
             },
@@ -3381,15 +3383,12 @@ fn check_machine_decl(md: KMachineDecl, env: CheckEnv) -> Result<CheckEnv, Str> 
                 Option::None => Result::Ok(()),
             }?;
             let _ = match opt_ref {
-                Option::Some(KRefines::Refines(base, proj)) => {
-                    let _ = visible_item("machine:" ++ base, env)?;
-                    visible_item("fn:" ++ proj, env)
-                },
+                Option::Some(base) => visible_item("machine:" ++ base, env),
                 Option::None => Result::Ok(()),
             }?;
             let base_res = match opt_ref {
                 Option::None => Result::Ok((Map::empty(), [], Set::empty(), Map::empty(), [], false, Set::empty())),
-                Option::Some(KRefines::Refines(bname, _)) => match Map::get(env.machines, bname) {
+                Option::Some(bname) => match Map::get(env.machines, bname) {
                     Option::None => Result::Err("unknown-refines-base"),
                     Option::Some(bm) => Result::Ok((bm.tps, bm.sts, bm.terminals, bm.rules, bm.rule_decls, bm.has_emits, bm.hooks)),
                 },

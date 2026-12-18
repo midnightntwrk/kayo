@@ -36,7 +36,7 @@ timed cold lake build
 proof=KayoLangProofs/Arithmetic.lean
 cp "$proof" .lake/Arithmetic.orig
 trap 'cp .lake/Arithmetic.orig "$proof"; ./generate.sh >&2' EXIT
-sed -i '/^theorem total_div_zero /,/^$/s/:= by$/:= by\n  show _ = _/' "$proof"
+sed -i '/^theorem checked_div_zero /,/^$/s/:= by$/:= by\n  show _ = _/' "$proof"
 ! cmp -s .lake/Arithmetic.orig "$proof" || exit 1
 timed warm lake build
 cp .lake/Arithmetic.orig "$proof"

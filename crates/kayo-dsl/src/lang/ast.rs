@@ -135,7 +135,7 @@ pub enum TopItem {
     },
     /// `grammar Name : Source <-> AstType { decls }`
     Grammar(GrammarDeclBlock),
-    /// `machine Name [Effects] [refines Base via proj] [emits Ev] { items }`
+    /// `machine Name [Effects] [refines Base] [emits Ev] { items }`
     Machine(MachineDecl),
     /// `query name(params) -> Ret { body }`
     Query(QueryDecl),
@@ -826,8 +826,8 @@ pub struct MachineDecl {
     pub name: String,
     /// Allowed `extern hook` capabilities `[HookA, HookB]`.
     pub hooks: Vec<String>,
-    /// Optional `refines Base via proj`.
-    pub refines: Option<(String, String)>,
+    /// Optional `refines Base`.
+    pub refines: Option<String>,
     /// Optional `emits EventType`.
     pub emits: Option<TypeExpr>,
     /// Machine items.

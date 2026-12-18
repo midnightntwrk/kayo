@@ -54,7 +54,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 119, "expected 119 corpus files");
+    assert_eq!(files.len(), 122, "expected 122 corpus files");
 
     // Also verify true metacircular self-parsing: KayoLang parses all of its own spec files!
     let spec_dir = repo_root().join("semantics/kayo-lang/spec");

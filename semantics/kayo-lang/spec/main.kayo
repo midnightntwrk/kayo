@@ -11,7 +11,7 @@ import ast::{KProgram};
 import syntax::{KayoLang};
 import helpers::{format_val};
 import check::{check_program, check_module_imports};
-import eval_base::{checked_int, euclid_mod, clamp_int, tdiv_int, trem_int};
+import eval_base::{checked_int, euclid_mod, clamp_int};
 import eval::{eval_program_ast};
 
 pub fn parse_kayo_ok(src: Str) -> Bool {
@@ -62,8 +62,11 @@ pub fn check_kayo_modules(srcs: List<(Str, Str)>) -> Result<Str, Str> {
 law kayo_u8_mask_in_bounds:
     forall n: Int . (n >= 0 && n <= 255) ==> ((n % 256) == n);
 
+law kayo_euclid_rem_nonneg:
+    forall n: Int . (n % 256) >= 0 && (n % 256) < 256;
+
 law kayo_trunc_rem_sign:
-    forall n: Int . (n < 0) ==> (trem_int(n, 2) <= 0);
+    forall n: Int . (n < 0) ==> (Int::trunc_rem(n, 2) <= 0);
 
 law kayo_mask_idempotent_u8:
     forall n: Int . euclid_mod(euclid_mod(n, 256), 256) == euclid_mod(n, 256);
@@ -72,12 +75,17 @@ law kayo_mask_matches_wrapping_u64:
     forall a: Int, b: Int . (a >= 0 && a <= 18446744073709551615 && b >= 0 && b <= 18446744073709551615)
         ==> (euclid_mod(a + b, 18446744073709551616) == U64::wrapping_add(a, b));
 
-law kayo_total_div_rem_by_zero:
-    forall a: Int . tdiv_int(a, 0) == 0 && trem_int(a, 0) == a;
-
 law kayo_div_rem_reconstruct_u64:
-    forall a: Int, b: Int . (a >= 0 && a <= 18446744073709551615 && b >= 0 && b <= 18446744073709551615)
-        ==> ((b * tdiv_int(a, b)) + trem_int(a, b) == a);
+    forall a: Int, b: Int . (a >= 0 && a <= 18446744073709551615 && b > 0 && b <= 18446744073709551615)
+        ==> ((b * (a / b)) + (a % b) == a);
+
+law kayo_signed_div_rem_reconstruct:
+    forall a: Int, b: Int . (a >= -1000 && a <= 1000 && b != 0 && b >= -1000 && b <= 1000)
+        ==> ((b * (a / b)) + (a % b) == a && (a % b) >= 0);
+
+law kayo_trunc_div_rem_reconstruct:
+    forall a: Int, b: Int . (a >= -1000 && a <= 1000 && b != 0 && b >= -1000 && b <= 1000)
+        ==> ((b * Int::trunc_div(a, b)) + Int::trunc_rem(a, b) == a);
 
 law kayo_saturate_in_range_idempotent:
     forall n: Int . clamp_int(n, 0, 255) >= 0 && clamp_int(n, 0, 255) <= 255

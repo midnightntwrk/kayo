@@ -456,7 +456,7 @@ fn shifts(n: U256, i: Int) -> (U256, U256) { (n << i, n >> i) }
 fn quotient(a: I64, b: I64) -> I64 { a / b }
 test wide {
     let m = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-    (narrow(m), (mixed(m, 0 - 1), (shifts(m, 256), (shifts(m, 18446744073709551616), quotient(1, 0)))))
+    (narrow(m), (mixed(m, 0 - 1), (shifts(m, 256), (shifts(m, 18446744073709551616), (I64::checked_div(1, 0), quotient(0 - 7, 3))))))
 }
 ",
     ).expect("wide integer program");
@@ -465,5 +465,11 @@ test wide {
     p.build();
     let result = p.parity(&core);
     assert!(result.starts_with("finished:"), "{result}");
-    p.probe(r#"example : __kayo_fn_quotient (-9223372036854775808) (-1) = .refused "int-overflow" := rfl"#);
+    p.probe(
+        r#"
+example : __kayo_fn_quotient 1 0 = .refused "div-by-zero" := rfl
+example : __kayo_fn_quotient (-9223372036854775808) (-1) = .refused "int-overflow" := rfl
+example : __kayo_fn_quotient (-7) 3 = .ok (-3) := rfl
+"#,
+    );
 }

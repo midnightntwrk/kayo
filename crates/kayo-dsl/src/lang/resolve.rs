@@ -171,7 +171,7 @@ impl<'a> Declarations<'a> {
                     );
                 }
                 TopItem::Machine(m) => {
-                    this.inherit(&m.name, m.refines.as_ref());
+                    this.inherit(&m.name, m.refines.as_deref());
                     if let Some(t) = &m.emits {
                         this.events.insert(&m.name, t);
                     }
@@ -279,32 +279,32 @@ impl<'a> Declarations<'a> {
         register("unparse_cst", cst, T::Str);
     }
 
-    fn inherit(&mut self, name: &'a str, refines: Option<&(String, String)>) {
-        let Some((base, _)) = refines else { return };
-        if let Some(&t) = self.events.get(base.as_str()) {
+    fn inherit(&mut self, name: &'a str, refines: Option<&str>) {
+        let Some(base) = refines else { return };
+        if let Some(&t) = self.events.get(base) {
             self.events.insert(name, t);
         }
-        if let Some(&states) = self.variants.get(base.as_str()) {
+        if let Some(&states) = self.variants.get(base) {
             self.variants.insert(name, states);
         }
         let tapes = self
             .tapes
             .iter()
-            .filter(|((owner, _), _)| owner == base)
+            .filter(|((owner, _), _)| *owner == base)
             .map(|((_, field), &t)| ((name, *field), t))
             .collect::<Vec<_>>();
         self.tapes.extend(tapes);
         let methods = self
             .methods
             .iter()
-            .filter(|((owner, _), _)| owner == base)
+            .filter(|((owner, _), _)| *owner == base)
             .map(|((_, method), t)| ((name, *method), t.clone()))
             .collect::<Vec<_>>();
         self.methods.extend(methods);
         let rules = self
             .rules
             .iter()
-            .filter(|((owner, _), _)| owner == base)
+            .filter(|((owner, _), _)| *owner == base)
             .map(|((_, method), &r)| ((name, *method), r))
             .collect::<Vec<_>>();
         self.rules.extend(rules);
@@ -491,14 +491,14 @@ impl NameResolver<'_> {
     fn machine_header(
         &mut self,
         hooks: &[String],
-        refines: Option<&(String, String)>,
+        refines: Option<&str>,
         emits: Option<&TypeExpr>,
         span: Span,
     ) -> Result<(), LangError> {
         for h in hooks {
             self.visible(h, span, &[Ns::Effect])?;
         }
-        if let Some((base, proj)) = refines {
+        if let Some(base) = refines {
             if self.table.lookup(Ns::Machine, base).is_none() {
                 return Err(LangError::refusal(
                     "unknown-refines-base",
@@ -507,9 +507,8 @@ impl NameResolver<'_> {
                 ));
             }
             self.visible(base, span, &[Ns::Machine])?;
-            self.visible(proj, span, &[Ns::Value])?;
             for (owner, name) in self.decls.tapes.keys() {
-                if owner == base {
+                if *owner == base {
                     self.locals.insert((*name).to_owned());
                 }
             }
@@ -623,7 +622,7 @@ impl NameResolver<'_> {
                 self.expr(&f.body)?;
             }
             TopItem::Machine(m) => {
-                self.machine_header(&m.hooks, m.refines.as_ref(), m.emits.as_ref(), m.span)?;
+                self.machine_header(&m.hooks, m.refines.as_deref(), m.emits.as_ref(), m.span)?;
                 self.locals.extend(
                     self.decls
                         .tapes

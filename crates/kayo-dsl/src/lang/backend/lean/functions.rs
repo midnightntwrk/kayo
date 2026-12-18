@@ -97,11 +97,12 @@ impl TypeCtx {
                         && !ef.propagates_err
                         && !base.fns[name].2
                         && (!ef.may_refuse
-                            || ef
-                                .refusal_codes
-                                .iter()
-                                .all(|c| matches!(c.as_str(), "int-overflow" | "int-underflow"))
-                                && !ef.refusal_codes.is_empty())
+                            || ef.refusal_codes.iter().all(|c| {
+                                matches!(
+                                    c.as_str(),
+                                    "int-overflow" | "int-underflow" | "div-by-zero"
+                                )
+                            }) && !ef.refusal_codes.is_empty())
                         && adj[name].iter().all(|c| *c == name || pure.contains(*c))
                     {
                         pure.insert(name.to_owned());

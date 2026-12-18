@@ -141,21 +141,28 @@ fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
         ("U256", "to_hex") => sig!((Int(W::U256)) -> Str),
         ("U256", "from_hex") => sig!((Str) -> opt(Int(W::U256))),
         (_, "to_str") => sig!((Int(width(ns)?)) -> Str),
-        _ => {
-            if let Some((src, dst)) = W::conversion(ns, op) {
-                return Some(sig!((Int(W::from_type(&src))) -> Int(W::from_type(&dst))));
-            }
-            let w = Int(W::from_namespace(ns)?);
-            match op {
-                "checked_add" | "checked_sub" | "checked_mul" => {
-                    sig!((w.clone(), w.clone()) -> opt(w))
-                }
-                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                | "saturating_sub" | "saturating_mul" => sig!((w.clone(), w.clone()) -> w),
-                _ => return None,
-            }
-        }
+        _ => return numeric_signature(ns, op),
     })
+}
+
+fn numeric_signature(ns: &str, op: &str) -> Option<Ty> {
+    if let Some((src, dst)) = W::conversion(ns, op) {
+        return Some(fun(
+            vec![Ty::Int(W::from_type(&src))],
+            Ty::Int(W::from_type(&dst)),
+        ));
+    }
+    let w = Ty::Int(width(ns)?);
+    let result = match op {
+        "checked_div" | "checked_rem" => opt(w.clone()),
+        "trunc_div" | "trunc_rem" => w.clone(),
+        _ if ns == "Int" => return None,
+        "checked_add" | "checked_sub" | "checked_mul" => opt(w.clone()),
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
+        | "saturating_mul" => w.clone(),
+        _ => return None,
+    };
+    Some(fun(vec![w.clone(), w], result))
 }
 
 #[derive(Default)]
@@ -552,7 +559,7 @@ impl<'a> TypeChecker<'a, '_> {
                 self.effect_scope = None;
             }
             TopItem::Machine(m) => {
-                if let Some((base, _)) = &m.refines {
+                if let Some(base) = &m.refines {
                     self.u.bases.insert(m.name.clone(), base.clone());
                 }
                 let tapes = self

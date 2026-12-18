@@ -274,7 +274,7 @@ impl<'a> EmitCtx<'a> {
                 if op == BinOp::Div {
                     format!("__kayo_div({l}, {r})?")
                 } else {
-                    format!("__kayo_rem({l}, {r})")
+                    format!("__kayo_rem({l}, {r})?")
                 }
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
@@ -380,14 +380,17 @@ impl<'a> EmitCtx<'a> {
         rhs: &Expr,
         expected: Option<&TypeExpr>,
     ) -> Option<String> {
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
-            && let Some(ty) = self.mixed_width(lhs, rhs)
+        if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        ) && let Some(ty) = self.mixed_width(lhs, rhs)
         {
             let op = match op {
                 BinOp::Add => "__kayo_add",
                 BinOp::Sub => "__kayo_sub",
                 BinOp::Mul => "__kayo_mul",
                 BinOp::Div => "__kayo_div",
+                BinOp::Rem => "__kayo_rem",
                 _ => unreachable!(),
             };
             let l = self.emit_expr(lhs, self.types.infer_expr(lhs, &self.locals).as_ref());
@@ -712,12 +715,21 @@ impl<'a> EmitCtx<'a> {
         if let Some(builtin) = self.emit_builtin_qual_call(ns, op, as_, expected) {
             return builtin;
         }
-        if let Some(wty) = width_ns_type(ns)
+        let width_or_int = width_ns_type(ns).or_else(|| (ns == "Int").then_some(TypeExpr::Int));
+        if let Some(wty) = width_or_int
             && as_.len() == 2
         {
             let a0 = self.emit_expr(&as_[0], Some(&wty));
             let a1 = self.emit_expr(&as_[1], Some(&wty));
-            return format!("({a0}).{}({a1})", rust_ident(op));
+            let rty = rust_type(&wty);
+            match op {
+                "checked_div" => return format!("__kayo_checked_div::<{rty}>({a0}, {a1})"),
+                "checked_rem" => return format!("__kayo_checked_rem::<{rty}>({a0}, {a1})"),
+                "trunc_div" => return format!("__kayo_trunc_div::<{rty}>({a0}, {a1})?"),
+                "trunc_rem" => return format!("__kayo_trunc_rem::<{rty}>({a0}, {a1})?"),
+                _ if ns != "Int" => return format!("({a0}).{}({a1})", rust_ident(op)),
+                _ => {}
+            }
         }
         self.emit_hook_or_ctor_qual_call(ns, op, as_)
     }
@@ -1185,7 +1197,7 @@ impl<'a> EmitCtx<'a> {
                 .machines
                 .get(child_name)
                 .and_then(|m| m.refines.as_ref())
-                .is_some_and(|(b, _)| b == base_name)
+                .is_some_and(|b| b == base_name)
         {
             return format!("({rendered}).into_base()");
         }

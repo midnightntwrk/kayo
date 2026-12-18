@@ -57,6 +57,34 @@ fn tok_pair(a: &str, b: &str) -> Val {
     Val::Tuple(Box::new(Val::Str(a.into())), Box::new(Val::Str(b.into())))
 }
 
+fn expected_02_checked_euclid_div_rem() -> Val {
+    let pair = |a: Val, b: Val| Val::Tuple(Box::new(a), Box::new(b));
+    let i64v = |n: i128| Val::Int(IntWidth::I64, n);
+    let u8v = |n: i128| Val::Int(IntWidth::U8, n);
+    pair(
+        pair(pair(Val::None, Val::None), pair(u8v(8), u8v(2))),
+        pair(
+            pair(
+                pair(i64v(-3), i64v(2)),
+                pair(pair(i64v(-2), i64v(1)), pair(i64v(3), i64v(2))),
+            ),
+            pair(
+                pair(
+                    pair(i64v(-2), i64v(-1)),
+                    pair(pair(i64v(-2), i64v(1)), pair(i64v(2), i64v(-1))),
+                ),
+                pair(
+                    pair(Val::None, Val::Some(Box::new(i64v(0)))),
+                    pair(
+                        Val::Some(Box::new(i64v(-3))),
+                        Val::Some(Box::new(i64v(2))),
+                    ),
+                ),
+            ),
+        ),
+    )
+}
+
 #[test]
 fn corpus_01_to_09_pure_and_mappings_match_oracle() {
     // 01: checked + wrapping + checked_sub + saturating_sub
@@ -84,20 +112,8 @@ fn corpus_01_to_09_pure_and_mappings_match_oracle() {
         )
     );
 
-    let v02 = assert_finished("semantics/kayo-lang/corpus/02-total-div-rem.kayo");
-    assert_eq!(
-        v02,
-        Val::Tuple(
-            Box::new(Val::Tuple(
-                Box::new(Val::Int(IntWidth::U8, 0)),
-                Box::new(Val::Int(IntWidth::U8, 42)),
-            )),
-            Box::new(Val::Tuple(
-                Box::new(Val::Int(IntWidth::U8, 8)),
-                Box::new(Val::Int(IntWidth::U8, 2)),
-            )),
-        )
-    );
+    let v02 = assert_finished("semantics/kayo-lang/corpus/02-checked-euclid-div-rem.kayo");
+    assert_eq!(v02, expected_02_checked_euclid_div_rem());
     let v03 = assert_finished("semantics/kayo-lang/corpus/03-adt-and-struct-update.kayo");
     assert_eq!(
         v03,

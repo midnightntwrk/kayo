@@ -34,6 +34,8 @@ const v: Int = 999;
 fn reduce(a: {width}) -> {width} {{ {wrap}::{op}(a, bias) }}
 law inverse: forall x: {width}. {wrap}::wrapping_sub({wrap}::wrapping_add(x, bias), bias) == {wrap}::wrapping_add(0, x);
 law mask: forall x: {width}. {{ let x: U8 = x; let x: Int = x; x < 256 && x + bias >= bias }};
+law truncating: forall x: {width}. {width}::trunc_div(x, {k}) * {k} + {width}::trunc_rem(x, {k}) == x;
+law euclidean: forall x: {width}. x % {k} >= 0 && x % {k} < {k};
 law division: forall x: {width}. (x / {k}) * {k} + x % {k} == x;
 law branch: forall x: {width}. if x < {k} {{ x != {k} }} else {{ x >= {k} }};
 law lexical: forall x: {width}. match x {{ {k} => x == bias, v => v == x }};
@@ -58,6 +60,8 @@ law false_step: forall [s,t] in Sample::steps. t.tapes.x == {k};
         for law in [
             "inverse",
             "mask",
+            "truncating",
+            "euclidean",
             "division",
             "branch",
             "lexical",
@@ -89,7 +93,7 @@ fn every_proved_law_holds_at_runtime() {
             let source = fixture(width, k);
             let core = elaborate_spec(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
             let report = prove_core_laws_with_z3(&core).expect("Z3");
-            assert_eq!(report.total, 8);
+            assert_eq!(report.total, 10);
             let tests = core.tests.iter().collect::<Vec<_>>();
             let outcomes = eval_tests_batch_with_wasm_hooks(&core, &tests, &BTreeMap::new());
             assert_eq!(outcomes.len(), report.total * BOUNDARIES.len());
@@ -108,7 +112,25 @@ fn every_proved_law_holds_at_runtime() {
                     }
                     witnessed |= result == &EvalOutcome::Finished(Val::Bool(false));
                 }
-                if law.name.starts_with("false_") {
+                if law.name == "division"
+                    && matches!(width, "Int" | "I64")
+                    && !k.unsigned_abs().is_power_of_two()
+                {
+                    let min = if width == "Int" {
+                        i128::MIN
+                    } else {
+                        i128::from(i64::MIN)
+                    };
+                    let i = BOUNDARIES
+                        .iter()
+                        .position(|n| *n == min)
+                        .expect("signed minimum");
+                    assert_eq!(
+                        outcomes[i * report.total + j],
+                        EvalOutcome::Refused("int-underflow".into())
+                    );
+                    assert_eq!(law.status, LawProofStatus::Refuted);
+                } else if law.name.starts_with("false_") {
                     assert!(witnessed, "missing false control {law:?} on {width}");
                     assert_eq!(law.status, LawProofStatus::Refuted);
                 } else {
@@ -123,7 +145,7 @@ fn every_proved_law_holds_at_runtime() {
             refuted += report.refuted;
         }
     }
-    assert_eq!((proved, refuted, checked), (360, 120, 3960));
+    assert_eq!((proved, refuted, checked), (462, 138, 5082));
     eprintln!("{proved} proved, {refuted} refuted, {checked} concrete checks of proved laws");
 }
 
@@ -301,5 +323,40 @@ fn polymorphic_guard_uses_its_instantiated_domain() {
     if z3_available() {
         let report = prove_core_laws_with_z3(&core).expect("Z3");
         assert_eq!(report.overlaps[0].status, OverlapZ3Status::Overlapping);
+    }
+}
+
+#[test]
+fn checked_division_preserves_options_and_operand_refusals() {
+    if !z3_available() {
+        return;
+    }
+    let source = "
+      fn checked(a: Int, b: Int) -> Option<Int> { Int::checked_div(a, b) }
+      law masked: forall a: U8. { let x: Option<U8> = U8::checked_rem(a, 1); x is Option::Some(0) };
+      law wrapper: forall a: Int. checked(a, 0) is Option::None;
+      law absent: forall a: Int. Int::checked_div(a, 0) == Option::None;
+      law present: forall a: Int. Int::checked_rem(a, -3) == Option::Some(a % -3);
+      law guarded: forall a: U8, b: U8. match U8::checked_div(a,b) {
+          Option::None => b == 0, Option::Some(q) => b != 0 && q == a / b
+      };
+      law wide: forall a: U256. U256::checked_rem(a, 0) == Option::None;
+      law overflow: forall a: I64. (a == -9223372036854775808) ==>
+          (I64::checked_div(a, -1) == Option::None && I64::checked_rem(a, -1) == Option::Some(0));
+      law bad_operand: forall a: Int. Int::checked_div(a / 0, 0) == Option::None;
+      law wrong_rounding: forall a: Int. Int::trunc_div(a, 3) == a / 3;
+      law trunc_zero: forall a: Int. Int::trunc_rem(a, 0) == a;
+      law trunc_overflow: forall a: I64. I64::trunc_div(a, -1) == I64::trunc_div(a, -1);
+    ";
+    let report =
+        prove_core_laws_with_z3(&elaborate_spec(source).expect("typed options")).expect("Z3");
+    assert_eq!(report.total, 11);
+    for (i, law) in report.laws.iter().enumerate() {
+        let expected = if i < 7 {
+            LawProofStatus::Proved
+        } else {
+            LawProofStatus::Refuted
+        };
+        assert_eq!(law.status, expected, "{law:?}");
     }
 }

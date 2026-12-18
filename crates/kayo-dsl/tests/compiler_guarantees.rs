@@ -273,8 +273,7 @@ machine Base emits Ev {
         emit Ev::Tick(1);
     }
 }
-fn id_proj(x: U64) -> U64 { x }
-machine Sub refines Base via id_proj {
+machine Sub refines Base {
     override rule go(k: U64) {
         lock: l => l_next,
         out: o => o_next,
@@ -355,8 +354,8 @@ test t {
     assert_refused(
         "compose_invalid_remove",
         &compose_ok_clean.replace(
-            "machine Sub refines Base via id_proj {",
-            "machine Sub refines Base via id_proj {\n    remove rule nonexistent;",
+            "machine Sub refines Base {",
+            "machine Sub refines Base {\n    remove rule nonexistent;",
         ),
         "invalid-remove",
     );
@@ -368,8 +367,8 @@ test t {
     assert_refused(
         "compose_unknown_refines_base",
         &compose_ok_clean.replace(
-            "machine Sub refines Base via id_proj",
-            "machine Sub refines Ghost via id_proj",
+            "machine Sub refines Base",
+            "machine Sub refines Ghost",
         ),
         "unknown-refines-base",
     );

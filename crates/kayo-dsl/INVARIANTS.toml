@@ -85,7 +85,10 @@ A conversion from `U256` to `Int` must retain the low 128 bits interpreted as tw
 Conversion must always produce an `Int` in this domain. SmtIr must constrain inputs to this domain and encode narrowing explicitly.
 Any arithmetic operation whose exact mathematical result exceeds the upper bound must refuse with `"int-overflow"`.
 Any arithmetic operation whose exact mathematical result falls below the lower bound must refuse with `"int-underflow"`.
-Division and remainder must truncate toward zero, with total divide-by-zero (`a / 0 == 0`, `a % 0 == a`) and `MIN / -1` refusing `"int-overflow"`.
+Division and remainder must use Euclidean semantics, with `0 <= a % b < |b|` for nonzero `b`.
+Explicit `trunc_div` and `trunc_rem` must truncate toward zero.
+Both families must refuse zero divisors with `"div-by-zero"` and quotient overflow with `"int-overflow"`.
+The Euclidean `checked_div` and `checked_rem` must return `None` instead of refusing on invalid results. The remainder of `MIN` by `-1` is zero.
 """
 
 [[invariant]]

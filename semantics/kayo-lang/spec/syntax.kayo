@@ -15,7 +15,7 @@ tokens KayoLex {
                                 NumLit       : Int = "[0-9][0-9_]*",
                                 Ident        : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
     #[highlight(attribute)]     Attr         : Str = "#\\[[^\\]]*\\]",
-    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|refines|via|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
+    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|refines|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
     #[highlight(constant)]      BoolLit      : Str = "\\b(?:true|false)\\b",
     #[highlight(type)]          BuiltinType  : Str = "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
     #[highlight(type)]          TypeIdent    : Str = "\\b[A-Z][a-zA-Z0-9_]*\\b",
@@ -116,8 +116,8 @@ grammar KayoLang : KayoLex <-> KProgram {
         ".." Ident(g) <-> KTapeDecl::Spread(g);
     }
 
-    KRefines {
-        "refines" Ident(base) "via" Ident(proj) <-> KRefines::Refines(base, proj);
+    KOptRefines -> Str {
+        "refines" Ident(base) <-> base;
     }
 
     KOptHooks -> KIdList {
@@ -129,7 +129,7 @@ grammar KayoLang : KayoLex <-> KProgram {
     }
 
     KMachineDecl {
-        "machine" Ident(n) hs:KOptHooks? rf:KRefines? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Machine(n, hs, rf, em, items);
+        "machine" Ident(n) hs:KOptHooks? rf:KOptRefines? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Machine(n, hs, rf, em, items);
     }
 
     KMachineItem {

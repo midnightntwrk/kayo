@@ -38,16 +38,22 @@ enum SmtArithOp {
     Add,
     Sub,
     Mul,
+    Div,
+    Rem,
+    TruncDiv,
+    TruncRem,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Checked,
     Wrapping,
+    Optional,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SmtDivOp {
-    Div,
-    Rem,
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SmtOption {
+    None(W),
+    Some(Box<SmtExpr>),
+    Payload(Box<SmtExpr>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +66,7 @@ enum SmtExpr {
     Cmp(SmtCmpOp, Box<SmtExpr>, Box<SmtExpr>),
     Arith(Mode, SmtArithOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
     Apply(usize, Option<W>, Vec<SmtExpr>),
-    TotalDivRem(SmtDivOp, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
+    Optional(SmtOption),
     Coerce(IntWidth, IntWidth, Box<SmtExpr>),
     Ite(Box<SmtExpr>, Box<SmtExpr>, Box<SmtExpr>),
     Let(SmtVarId, IntWidth, Box<SmtExpr>, Box<SmtExpr>),
@@ -92,14 +98,18 @@ impl E {
             Self::Var(_, w)
             | Self::IntLit(_, w)
             | Self::Arith(_, _, w, ..)
-            | Self::TotalDivRem(_, w, ..)
+            | Self::Optional(SmtOption::None(w))
             | Self::Coerce(_, w, _) => Some(*w),
+            Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.width(),
             Self::Apply(_, w, _) => *w,
             Self::BoolLit(_) | Self::Not(_) | Self::BoolBin(..) | Self::Cmp(..) => None,
             Self::Ite(_, t, _) | Self::Let(_, _, _, t) => t.width(),
         }
     }
     fn coerce(self, ty: &TypeExpr) -> Option<Self> {
+        if let TypeExpr::Option(inner) = ty {
+            return (scalar(inner).ok()?? == self.width()?).then_some(self);
+        }
         let dst = scalar(ty).ok()?;
         if self.width() == dst {
             return Some(self);
@@ -145,8 +155,8 @@ impl E {
             B::Add => Self::Arith(Mode::Checked, SmtArithOp::Add, width?, a, b),
             B::Sub => Self::Arith(Mode::Checked, SmtArithOp::Sub, width?, a, b),
             B::Mul => Self::Arith(Mode::Checked, SmtArithOp::Mul, width?, a, b),
-            B::Div => Self::TotalDivRem(SmtDivOp::Div, width?, a, b),
-            B::Rem => Self::TotalDivRem(SmtDivOp::Rem, width?, a, b),
+            B::Div => Self::Arith(Mode::Checked, SmtArithOp::Div, width?, a, b),
+            B::Rem => Self::Arith(Mode::Checked, SmtArithOp::Rem, width?, a, b),
             B::Eq => Self::Cmp(SmtCmpOp::Eq, a, b),
             B::Ne => Self::Cmp(SmtCmpOp::Ne, a, b),
             B::Lt => Self::Cmp(SmtCmpOp::Lt, a, b),
@@ -335,6 +345,41 @@ impl<'a> Lower<'a> {
         Some(body)
     }
 
+    fn width_op(
+        &mut self,
+        ns: &str,
+        op: &str,
+        args: &[Expr],
+        env: &Scope,
+        depth: usize,
+    ) -> Option<E> {
+        let [a, b] = args else { return None };
+        let (mode, op) = match op {
+            "checked_div" => (Mode::Optional, SmtArithOp::Div),
+            "checked_rem" => (Mode::Optional, SmtArithOp::Rem),
+            "trunc_div" => (Mode::Checked, SmtArithOp::TruncDiv),
+            "trunc_rem" => (Mode::Checked, SmtArithOp::TruncRem),
+            "wrapping_add" => (Mode::Wrapping, SmtArithOp::Add),
+            "wrapping_sub" => (Mode::Wrapping, SmtArithOp::Sub),
+            "wrapping_mul" => (Mode::Wrapping, SmtArithOp::Mul),
+            _ => return None,
+        };
+        let w = if ns == "Int" {
+            W::Int
+        } else {
+            W::from_namespace(ns)?
+        };
+        let mut a = self.lower_to_smt_ir(a, env, depth)?;
+        let mut b = self.lower_to_smt_ir(b, env, depth)?;
+        if w == W::U256 {
+            a = a.coerce(&TypeExpr::U256)?;
+            b = b.coerce(&TypeExpr::U256)?;
+        } else if a.width()? == W::U256 || b.width()? == W::U256 {
+            return None;
+        }
+        Some(E::Arith(mode, op, w, a.into(), b.into()))
+    }
+
     #[expect(clippy::too_many_lines)]
     fn lower_to_smt_ir(&mut self, expr: &Expr, env: &Scope, depth: usize) -> Option<E> {
         if depth > 48 {
@@ -343,13 +388,25 @@ impl<'a> Lower<'a> {
         self.fuel = self.fuel.checked_sub(1)?;
 
         let ty = self.typed.types().expr(expr)?;
-        if self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
+        let numeric_option = matches!(ty, Ty::Option(inner) if matches!(**inner, Ty::Int(_)));
+        if !numeric_option && self.observations.is_none() && !matches!(ty, Ty::Int(_) | Ty::Bool) {
             return None;
         }
         let depth = depth + 1;
         let result = match expr {
             Expr::Str(s, _) => return self.application(format!("str:{s}"), vec![], Some(W::Int)),
             Expr::Int(n, _) => E::IntLit(*n, W::Int),
+            Expr::Some(x, _) => {
+                if !numeric_option {
+                    return None;
+                }
+                E::Optional(SmtOption::Some(self.lower_to_smt_ir(x, env, depth)?.into()))
+            }
+            Expr::None(_) => {
+                let Ty::Option(inner) = ty else { return None };
+                let Ty::Int(w) = **inner else { return None };
+                E::Optional(SmtOption::None(w))
+            }
             Expr::Bool(v, _) => E::BoolLit(*v),
             Expr::Var(n, _) => {
                 if let Some(v) = env.get(n) {
@@ -416,6 +473,23 @@ impl<'a> Lower<'a> {
                 }
                 E::Ite(c.into(), t.into(), e.into())
             }
+            Expr::IsPat { expr, pat, .. } => {
+                if !matches!(pat, Pat::Some(..) | Pat::None(_)) {
+                    return None;
+                }
+                let value = self.lower_to_smt_ir(expr, env, depth)?;
+                let id = self.fresh();
+                let var = Binding::Scalar(E::variable(id, value.width()));
+                let start = self.query.guards.len();
+                self.pattern(pat, &var, &mut Scope::new())?;
+                let test = self
+                    .query
+                    .guards
+                    .split_off(start)
+                    .into_iter()
+                    .reduce(|a, b| E::BoolBin(SmtBoolOp::And, a.into(), b.into()))?;
+                value.bind(id, test)
+            }
             Expr::Match {
                 scrutinee, arms, ..
             } => {
@@ -441,7 +515,11 @@ impl<'a> Lower<'a> {
                             .unwrap_or(E::BoolLit(true));
                         E::Ite(test.into(), branch.into(), other.into())
                     } else {
-                        if !tests.is_empty() {
+                        let exhaustive_option = matches!(arms.as_slice(),
+                            [(Pat::Some(x, _), _), (Pat::None(_), _)] |
+                            [(Pat::None(_), _), (Pat::Some(x, _), _)]
+                            if matches!(**x, Pat::Var(..) | Pat::Wild(_)));
+                        if !tests.is_empty() && !exhaustive_option {
                             return None;
                         }
                         branch
@@ -546,31 +624,13 @@ impl<'a> Lower<'a> {
                         .coerce(&src)?
                         .coerce(&dst);
                 }
-                let w = W::from_namespace(ns)?;
-                let [a, b] = args else { return None };
-                let a = self.lower_to_smt_ir(a, env, depth)?;
-                let b = self.lower_to_smt_ir(b, env, depth)?;
-                if w != W::U256 && (a.width()? == W::U256 || b.width()? == W::U256) {
-                    return None;
-                }
-                let op = if op == "wrapping_add" {
-                    SmtArithOp::Add
-                } else if op == "wrapping_sub" {
-                    SmtArithOp::Sub
-                } else if op == "wrapping_mul" {
-                    SmtArithOp::Mul
-                } else {
-                    return None;
-                };
-                E::Arith(Mode::Wrapping, op, w, a.into(), b.into())
+                self.width_op(ns, op, args, env, depth)?
             }
             Expr::BigInt(..)
             | Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Forall { .. }
             | Expr::Exists { .. }
-            | Expr::Some(..)
-            | Expr::None(..)
             | Expr::Ok(..)
             | Expr::Err(..)
             | Expr::MachineInit { .. }
@@ -584,7 +644,6 @@ impl<'a> Lower<'a> {
             | Expr::Try(..)
             | Expr::Assert { .. }
             | Expr::TemporalMatch { .. }
-            | Expr::IsPat { .. }
             | Expr::Discard(..)
             | Expr::Lambda { .. }
             | Expr::HandleEffect { .. } => return None,
@@ -628,11 +687,22 @@ impl<'a> Lower<'a> {
                 .push(v.expr()?.equal(E::IntLit(*n, W::Int))),
             Pat::Bool(b, _) => self.query.guards.push(v.expr()?.equal(E::BoolLit(*b))),
             Pat::Wild(_) => {}
+            Pat::Some(_, _) | Pat::None(_) => {
+                let value = v.expr()?;
+                let absent = value
+                    .clone()
+                    .equal(E::Optional(SmtOption::None(value.width()?)));
+                if let Pat::Some(inner, _) = p {
+                    self.query.guards.push(E::Not(absent.into()));
+                    let payload = E::Optional(SmtOption::Payload(value.into()));
+                    self.pattern(inner, &Binding::Scalar(payload), bindings)?;
+                } else {
+                    self.query.guards.push(absent);
+                }
+            }
             Pat::Str(..)
             | Pat::BigInt(..)
             | Pat::Or(..)
-            | Pat::Some(..)
-            | Pat::None(..)
             | Pat::Ok(..)
             | Pat::Err(..)
             | Pat::Tuple(..)
@@ -719,6 +789,12 @@ impl<'a> Lower<'a> {
                     let value = self.lower_to_smt_ir(e, &scope, 0)?;
                     let mut bindings = Scope::new();
                     if scalar(&self.typed.types().surface(e)?).is_err() {
+                        if matches!(self.typed.types().expr(e)?, Ty::Option(_)) {
+                            let id = self.fresh();
+                            self.query
+                                .guards
+                                .push(value.clone().bind(id, E::BoolLit(true)));
+                        }
                         self.pattern(p, &Binding::Scalar(value), &mut bindings)?;
                         scope.extend(bindings);
                         continue;

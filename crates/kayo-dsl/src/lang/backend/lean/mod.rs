@@ -703,7 +703,7 @@ fn visit_machine_topo<'a>(
         return;
     }
     if let Some(&m) = by_name.get(name) {
-        if let Some((base, _)) = &m.refines
+        if let Some(base) = &m.refines
             && let Some(&bk) = by_name.keys().find(|&&k| k == base.as_str())
         {
             visit_machine_topo(bk, by_name, visited, out);

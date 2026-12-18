@@ -1,6 +1,6 @@
 //! Encode closed queries only. Checks carry their path condition so an untaken
 //! branch cannot invalidate a law or hide a counterexample.
-use super::{E, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtDivOp, W};
+use super::{E, Mode, Query, SmtArithOp, SmtBoolOp, SmtCmpOp, SmtOption, W};
 use std::fmt::Write as _;
 const U256_MAX_DEC: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
@@ -14,22 +14,24 @@ fn fmt_smt_int(n: i128) -> String {
     }
 }
 
-/// Total truncating division (runtime `/`): rounds toward zero, and `l / 0 == 0`.
-/// SMT-LIB `div` is Euclidean, so negative operands are folded onto non-negative ones.
-fn smt_total_tdiv(lhs: &str, rhs: &str, depth: usize) -> String {
-    let (n, d) = (format!("tdl_{depth}"), format!("tdr_{depth}"));
-    format!(
-        "(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) 0 (ite (>= {n} 0) \
-         (ite (> {d} 0) (div {n} {d}) (- (div {n} (- {d})))) \
-         (ite (> {d} 0) (- (div (- {n}) {d})) (div (- {n}) (- {d}))))))"
-    )
-}
-
-/// Total truncating remainder (runtime `%`): takes the sign of the dividend, and `l % 0 == l`.
-fn smt_total_trem(lhs: &str, rhs: &str, depth: usize) -> String {
-    let (n, d) = (format!("trl_{depth}"), format!("trr_{depth}"));
-    let quot = smt_total_tdiv(&n, &d, depth);
-    format!("(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) {n} (- {n} (* {d} {quot}))))")
+fn arithmetic(op: SmtArithOp, a: &str, b: &str) -> String {
+    match op {
+        SmtArithOp::Add => format!("(+ {a} {b})"),
+        SmtArithOp::Sub => format!("(- {a} {b})"),
+        SmtArithOp::Mul => format!("(* {a} {b})"),
+        SmtArithOp::Div => format!("(div {a} {b})"),
+        SmtArithOp::Rem => format!("(mod {a} {b})"),
+        SmtArithOp::TruncDiv | SmtArithOp::TruncRem => {
+            let result = if op == SmtArithOp::TruncDiv {
+                "q"
+            } else {
+                "(- n (* d q))"
+            };
+            format!(
+                "(let ((n {a}) (d {b})) (let ((m (div (abs n) (abs d)))) (let ((q (ite (= (< n 0) (< d 0)) m (- m)))) {result})))"
+            )
+        }
+    }
 }
 
 fn mask_smt(width: W, value: &str) -> String {
@@ -68,7 +70,7 @@ struct Encoder {
 impl Encoder {
     fn new(q: &Query) -> Self {
         let mut enc = Self {
-            text: "(set-logic ALL)\n(set-option :timeout 5000)\n".into(),
+            text: "(set-logic ALL)\n(set-option :timeout 5000)\n(declare-datatype Opt ((none) (some (payload Int))))\n".into(),
             checks: vec![],
         };
         let sort = |w: &Option<W>| if w.is_some() { "Int" } else { "Bool" };
@@ -143,36 +145,31 @@ impl Encoder {
                 };
                 format!("({op} {} {})", self.expr(a, path), self.expr(b, path))
             }
+            E::Optional(SmtOption::None(_)) => "none".into(),
+            E::Optional(SmtOption::Some(x)) => format!("(some {})", self.expr(x, path)),
+            E::Optional(SmtOption::Payload(x)) => format!("(payload {})", self.expr(x, path)),
             E::Arith(mode, op, w, a, b) => {
-                let symbol = match op {
-                    SmtArithOp::Add => "+",
-                    SmtArithOp::Sub => "-",
-                    SmtArithOp::Mul => "*",
-                };
-                let val = format!("({symbol} {} {})", self.expr(a, path), self.expr(b, path));
-                if *mode == Mode::Wrapping {
-                    return mask_smt(*w, &val);
-                }
-                self.checks.push((
-                    *w,
-                    format!("{w:?}::{op:?}"),
-                    format!("(=> {path} {})", range(*w, &val)),
-                ));
-                val
-            }
-            E::TotalDivRem(op, w, a, b) => {
                 let (lhs, rhs) = (self.expr(a, path), self.expr(b, path));
-                match op {
-                    SmtDivOp::Div => {
-                        let val = smt_total_tdiv(&lhs, &rhs, 0);
+                let val = arithmetic(*op, &lhs, &rhs);
+                let bounds = range(*w, &val);
+                let defined = match op {
+                    SmtArithOp::Div
+                    | SmtArithOp::Rem
+                    | SmtArithOp::TruncDiv
+                    | SmtArithOp::TruncRem => format!("(and (distinct {rhs} 0) {bounds})"),
+                    SmtArithOp::Add | SmtArithOp::Sub | SmtArithOp::Mul => bounds,
+                };
+                match mode {
+                    Mode::Wrapping => mask_smt(*w, &val),
+                    Mode::Optional => format!("(ite {defined} (some {val}) none)"),
+                    Mode::Checked => {
                         self.checks.push((
                             *w,
-                            format!("{w:?}::Div"),
-                            format!("(=> {path} {})", range(*w, &val)),
+                            format!("{w:?}::{op:?}"),
+                            format!("(=> {path} {defined})"),
                         ));
                         val
                     }
-                    SmtDivOp::Rem => mask_smt(*w, &smt_total_trem(&lhs, &rhs, 0)),
                 }
             }
             E::Coerce(src, dst, a) => {
@@ -255,12 +252,7 @@ impl Query {
         let mut enc = Encoder::new(self);
         for (target, e) in &self.updates {
             enc.expr(e, "true");
-            if target.is_some()
-                && matches!(
-                    e,
-                    E::Arith(Mode::Checked, ..) | E::TotalDivRem(SmtDivOp::Div, ..)
-                )
-            {
+            if target.is_some() && matches!(e, E::Arith(Mode::Checked, ..)) {
                 enc.checks.pop();
             }
         }

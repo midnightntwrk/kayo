@@ -395,7 +395,27 @@ impl KayoU256 {
         Self(out)
     }
 
-    /// Total unsigned division and remainder (`rhs == 0` yields `(0, self)`).
+    /// Checked unsigned division (`None` when `rhs == 0`).
+    #[must_use]
+    pub fn checked_div(self, rhs: Self) -> Option<Self> {
+        if rhs.is_zero() {
+            None
+        } else {
+            Some(self.div_rem(rhs).0)
+        }
+    }
+
+    /// Checked unsigned remainder (`None` when `rhs == 0`).
+    #[must_use]
+    pub fn checked_rem(self, rhs: Self) -> Option<Self> {
+        if rhs.is_zero() {
+            None
+        } else {
+            Some(self.div_rem(rhs).1)
+        }
+    }
+
+    /// Unsigned division and remainder (`rhs == 0` yields `(0, self)`).
     #[must_use]
     pub fn div_rem(self, rhs: Self) -> (Self, Self) {
         if rhs.is_zero() {

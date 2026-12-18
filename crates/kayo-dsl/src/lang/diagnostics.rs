@@ -632,6 +632,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Ensure the recursive arguments strictly shrink the measure, or update `#[decreases(...)]` to track the quantity that actually decreases.",
     },
     DiagnosticDoc {
+        code: "div-by-zero",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Checked division or remainder was evaluated with a zero divisor",
+        explanation: "Division (`/`, `trunc_div`) and remainder (`%`, `trunc_rem`) are checked by default across all integer widths and refuse when the divisor is zero.",
+        how_to_fix: "Guard the divisor with `if b == 0` or `requires b != 0`, or use `T::checked_div`/`T::checked_rem` returning `Option<T>`.",
+    },
+    DiagnosticDoc {
         code: "fn-requires-failed",
         phase: DiagnosticPhase::Runtime,
         category: DiagnosticCategory::RuntimeExecution,

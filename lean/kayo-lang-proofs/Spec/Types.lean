@@ -2027,19 +2027,8 @@ def __kayo_eq_KHookItem (x y : KHookItem) : Bool :=
   | .Law a0, .Law b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KHookItem := ⟨__kayo_eq_KHookItem⟩
-inductive KRefines where
-  | Refines : String → String → KRefines
-def __kayo_canon_KRefines (x : KRefines) : String :=
-  match x with
-  | .Refines a0 a1 => "ctor(KRefines::Refines(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-instance : KayoCanon KRefines := ⟨__kayo_canon_KRefines⟩
-instance : Repr KRefines where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KRefines (x y : KRefines) : Bool :=
-  match x, y with
-  | .Refines a0 a1, .Refines b0 b1 => (a0 == b0) && (a1 == b1)
-instance : BEq KRefines := ⟨__kayo_eq_KRefines⟩
 inductive KMachineDecl where
-  | Machine : String → (Option KIdList) → (Option KRefines) → (Option String) → (List KMachineItem) → KMachineDecl
+  | Machine : String → (Option KIdList) → (Option String) → (Option String) → (List KMachineItem) → KMachineDecl
 def __kayo_canon_KMachineDecl (x : KMachineDecl) : String :=
   match x with
   | .Machine a0 a1 a2 a3 a4 => "ctor(KMachineDecl::Machine(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
