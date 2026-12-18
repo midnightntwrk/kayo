@@ -386,7 +386,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "checks")
         .expect("checks axis");
-    assert_eq!(checks.passed, 119);
+    assert_eq!(checks.passed, 122);
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
@@ -395,7 +395,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.subjects.len(), 6);
     assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 63);
+    assert_eq!(report.subjects[0].runtime_holds, 66);
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -457,13 +457,13 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(prop_ax.total, 4);
     assert_eq!(prop_ax.status, AxisStatus::Pass);
 
-    // Formal Proofs target `kayo-lang` itself: Z3 laws (8/8) + `KayoLang` LR(1) grammar unambiguity (1/1)!
+    // Formal Proofs target `kayo-lang` itself: Z3 laws (10/10) + `KayoLang` LR(1) grammar unambiguity (1/1)!
     let z3_ax = report
         .axes
         .iter()
         .find(|a| a.key == "z3-laws")
         .expect("z3-laws axis");
-    assert_eq!(z3_ax.passed, 8);
+    assert_eq!(z3_ax.passed, 10);
     assert_eq!(z3_ax.status, AxisStatus::Pass);
 
     let gram_ax = report
@@ -479,7 +479,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.proofs.grammars[0].class, GrammarClass::Lr1);
     assert!(report.proofs.grammars[0].proved_unambiguous);
 
-    assert_eq!(report.cases.len(), 121);
+    assert_eq!(report.cases.len(), 124);
     assert!(
         report.coverage.static_refusal_codes.len() >= 38,
         "expected >= 38 static refusal codes"
@@ -1048,7 +1048,7 @@ fn round2_empty_corpus() {
 #[test]
 fn round2_standalone_imports() {
     let report = audit_fixture("semantics/kayo-lang/spec/main.kayo");
-    assert_eq!(report.proofs.laws_proved, 8);
+    assert_eq!(report.proofs.laws_proved, 10);
     assert_eq!(report.cases.len(), 2);
     assert!(
         report
@@ -1088,7 +1088,7 @@ fn round3_no_tests() {
 fn round3_directory_imports() {
     let report = audit_fixture("semantics/kayo-lang/spec");
     assert!(report.gate_ok && report.soundness_ok);
-    assert_eq!((report.cases.len(), report.proofs.laws_proved), (2, 8));
+    assert_eq!((report.cases.len(), report.proofs.laws_proved), (2, 10));
     assert!(report.cases.iter().all(|c| c.outcome_kind == "finished"));
 }
 

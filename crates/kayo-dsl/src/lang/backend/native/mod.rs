@@ -484,6 +484,8 @@ impl KayoU256 {
         }
         Self(out)
     }
+    pub fn checked_div(self, rhs: Self) -> Option<Self> { if rhs.is_zero() { None } else { Some(self.div_rem(rhs).0) } }
+    pub fn checked_rem(self, rhs: Self) -> Option<Self> { if rhs.is_zero() { None } else { Some(self.div_rem(rhs).1) } }
     pub fn div_rem(self, rhs: Self) -> (Self, Self) {
         if rhs.is_zero() || self < rhs { return (Self::ZERO, self); }
         if self == rhs { return (Self::ONE, Self::ZERO); }
@@ -588,7 +590,11 @@ pub trait KayoInt: Copy + Ord {
     fn k_sub(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_mul(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_div(self, rhs: Self) -> Result<Self, &'static str>;
-    fn k_rem(self, rhs: Self) -> Self;
+    fn k_rem(self, rhs: Self) -> Result<Self, &'static str>;
+    fn k_checked_div(self, rhs: Self) -> Option<Self>;
+    fn k_checked_rem(self, rhs: Self) -> Option<Self>;
+    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str>;
+    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str>;
     fn k_neg(self) -> Result<Self, &'static str>;
     fn k_shl(self, sh: u32) -> Self;
     fn k_shr(self, sh: u32) -> Self;
@@ -597,8 +603,12 @@ impl KayoInt for KayoU256 {
     fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
     fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
     fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
-    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(self.div_rem(rhs).0) }
-    fn k_rem(self, rhs: Self) -> Self { self.div_rem(rhs).1 }
+    fn k_div(self, rhs: Self) -> Result<Self, &'static str> { self.checked_div(rhs).ok_or("div-by-zero") }
+    fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { self.checked_rem(rhs).ok_or("div-by-zero") }
+    fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div(rhs) }
+    fn k_checked_rem(self, rhs: Self) -> Option<Self> { self.checked_rem(rhs) }
+    fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
+    fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
     fn k_neg(self) -> Result<Self, &'static str> { if self.is_zero() { Ok(Self::ZERO) } else { Err("int-underflow") } }
     fn k_shl(self, sh: u32) -> Self { self.shl_bits(sh) }
     fn k_shr(self, sh: u32) -> Self { self.shr_bits(sh) }
@@ -609,8 +619,12 @@ macro_rules! __kayo_impl_unsigned {
             fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or("int-overflow") }
             fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or("int-underflow") }
             fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or("int-overflow") }
-            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { Ok(if rhs == 0 { 0 } else { self / rhs }) }
-            fn k_rem(self, rhs: Self) -> Self { if rhs == 0 { self } else { self % rhs } }
+            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self / rhs) } }
+            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self % rhs) } }
+            fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div(rhs) }
+            fn k_checked_rem(self, rhs: Self) -> Option<Self> { self.checked_rem(rhs) }
+            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { self.k_div(rhs) }
+            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { self.k_rem(rhs) }
             fn k_neg(self) -> Result<Self, &'static str> { if self == 0 { Ok(0) } else { Err("int-underflow") } }
             fn k_shl(self, sh: u32) -> Self { self.wrapping_shl(sh) }
             fn k_shr(self, sh: u32) -> Self { self.wrapping_shr(sh) }
@@ -623,8 +637,12 @@ macro_rules! __kayo_impl_signed {
             fn k_add(self, rhs: Self) -> Result<Self, &'static str> { self.checked_add(rhs).ok_or(if rhs < 0 { "int-underflow" } else { "int-overflow" }) }
             fn k_sub(self, rhs: Self) -> Result<Self, &'static str> { self.checked_sub(rhs).ok_or(if rhs > 0 { "int-underflow" } else { "int-overflow" }) }
             fn k_mul(self, rhs: Self) -> Result<Self, &'static str> { self.checked_mul(rhs).ok_or(if (self < 0) != (rhs < 0) { "int-underflow" } else { "int-overflow" }) }
-            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Ok(0) } else { self.checked_div(rhs).ok_or("int-overflow") } }
-            fn k_rem(self, rhs: Self) -> Self { if rhs == 0 { self } else { self.wrapping_rem(rhs) } }
+            fn k_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { self.checked_div_euclid(rhs).ok_or("int-overflow") } }
+            fn k_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self.wrapping_rem_euclid(rhs)) } }
+            fn k_checked_div(self, rhs: Self) -> Option<Self> { self.checked_div_euclid(rhs) }
+            fn k_checked_rem(self, rhs: Self) -> Option<Self> { if rhs == 0 { None } else { Some(self.wrapping_rem_euclid(rhs)) } }
+            fn k_trunc_div(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { self.checked_div(rhs).ok_or("int-overflow") } }
+            fn k_trunc_rem(self, rhs: Self) -> Result<Self, &'static str> { if rhs == 0 { Err("div-by-zero") } else { Ok(self.wrapping_rem(rhs)) } }
             fn k_neg(self) -> Result<Self, &'static str> { self.checked_neg().ok_or("int-overflow") }
             fn k_shl(self, sh: u32) -> Self { self.wrapping_shl(sh) }
             fn k_shr(self, sh: u32) -> Self { self.wrapping_shr(sh) }
@@ -644,7 +662,11 @@ fn __kayo_add<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_add(b) }
 fn __kayo_sub<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_sub(b) }
 fn __kayo_mul<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_mul(b) }
 fn __kayo_div<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_div(b) }
-fn __kayo_rem<T: KayoInt>(a: T, b: T) -> T { a.k_rem(b) }
+fn __kayo_rem<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_rem(b) }
+fn __kayo_checked_div<T: KayoInt>(a: T, b: T) -> Option<T> { a.k_checked_div(b) }
+fn __kayo_checked_rem<T: KayoInt>(a: T, b: T) -> Option<T> { a.k_checked_rem(b) }
+fn __kayo_trunc_div<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_div(b) }
+fn __kayo_trunc_rem<T: KayoInt>(a: T, b: T) -> Result<T, &'static str> { a.k_trunc_rem(b) }
 fn __kayo_neg<T: KayoInt>(a: T) -> Result<T, &'static str> { a.k_neg() }
 fn __kayo_shl<T: KayoInt, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shl(b.k_shift_u32()) }
 fn __kayo_shr<T: KayoInt, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shr(b.k_shift_u32()) }

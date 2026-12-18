@@ -1119,15 +1119,13 @@ fn prove_arithmetic_bounds_with_z3(
             let _ = writeln!(smt, "(assert {req_smt})");
         }
         let mut sites = Vec::new();
-        collect_checked_arith_sites(&f.body, &env, fns, consts, &mut sites);
-        for (op_label, expr_smt, lo, hi) in sites {
+        collect_checked_arith_sites(&f.body, &env, fns, consts, &[], &mut sites);
+        for (op_label, bad_cond) in sites {
             check_single_bound_site(
                 &smt,
                 &format!("fn {}", f.name),
                 &op_label,
-                &expr_smt,
-                &lo,
-                &hi,
+                &bad_cond,
                 &mut safe,
                 &mut warnings,
             )?;
@@ -1149,15 +1147,13 @@ fn prove_arithmetic_bounds_with_z3(
                     continue;
                 };
                 let mut sites = Vec::new();
-                collect_checked_arith_sites(after, &env, fns, consts, &mut sites);
-                for (op_label, expr_smt, lo, hi) in sites {
+                collect_checked_arith_sites(after, &env, fns, consts, &[], &mut sites);
+                for (op_label, bad_cond) in sites {
                     check_single_bound_site(
                         &smt,
                         &loc,
                         &op_label,
-                        &expr_smt,
-                        &lo,
-                        &hi,
+                        &bad_cond,
                         &mut safe,
                         &mut warnings,
                     )?;
@@ -1169,22 +1165,16 @@ fn prove_arithmetic_bounds_with_z3(
     Ok((safe, warnings))
 }
 
-#[expect(clippy::too_many_arguments)]
 fn check_single_bound_site(
     base_smt: &str,
     location: &str,
     op_label: &str,
-    expr_smt: &str,
-    lo: &str,
-    hi: &str,
+    bad_cond: &str,
     safe: &mut usize,
     warnings: &mut Vec<BoundsWarning>,
 ) -> Result<(), LangError> {
     let mut query = String::from(base_smt);
-    let _ = writeln!(
-        query,
-        "(assert (or (< {expr_smt} {lo}) (> {expr_smt} {hi})))\n(check-sat)\n(get-model)"
-    );
+    let _ = writeln!(query, "(assert {bad_cond})\n(check-sat)\n(get-model)");
     match run_z3(&query)? {
         Z3Outcome::Unsat => {
             *safe += 1;
@@ -1201,22 +1191,62 @@ fn check_single_bound_site(
     Ok(())
 }
 
+fn with_path(path: &[String], cond: String) -> String {
+    if path.is_empty() {
+        cond
+    } else {
+        format!("(and {} {cond})", path.join(" "))
+    }
+}
+
 fn collect_checked_arith_sites(
     expr: &Expr,
     env: &SmtEnv,
     fns: &BTreeMap<&str, &FnDecl>,
     consts: &BTreeMap<&str, (&Expr, &TypeExpr)>,
-    out: &mut Vec<(String, String, String, String)>,
+    path: &[String],
+    out: &mut Vec<(String, String)>,
 ) {
     match expr {
         Expr::Binary { op, lhs, rhs, .. } => {
-            collect_checked_arith_sites(lhs, env, fns, consts, out);
-            collect_checked_arith_sites(rhs, env, fns, consts, out);
+            collect_checked_arith_sites(lhs, env, fns, consts, path, out);
+            collect_checked_arith_sites(rhs, env, fns, consts, path, out);
             if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                 && let Ok(term) = encode_expr(expr, env, fns, consts, 0)
                 && let Some((lo, hi)) = int_bounds(&term.ty)
             {
-                out.push((format!("{:?}::{op:?}", term.ty), term.value, lo, hi));
+                let bad = format!("(or (< {} {lo}) (> {} {hi}))", term.value, term.value);
+                out.push((format!("{:?}::{op:?}", term.ty), with_path(path, bad)));
+            } else if matches!(op, BinOp::Div | BinOp::Rem)
+                && let Ok(rhs_term) = encode_expr(rhs, env, fns, consts, 0)
+                && let Ok(term) = encode_expr(expr, env, fns, consts, 0)
+                && let Some((lo, hi)) = runtime_bounds(&term.ty)
+            {
+                let r = &rhs_term.value;
+                let v = &term.value;
+                let bad = format!("(or (= {r} 0) (and (not (= {r} 0)) (or (< {v} {lo}) (> {v} {hi}))))");
+                out.push((format!("{:?}::{op:?}", term.ty), with_path(path, bad)));
+            }
+        }
+        Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            ..
+        } => {
+            for a in args {
+                collect_checked_arith_sites(a, env, fns, consts, path, out);
+            }
+            if matches!(op.as_str(), "trunc_div" | "trunc_rem")
+                && let [_, rhs] = args.as_slice()
+                && let Ok(rhs_term) = encode_expr(rhs, env, fns, consts, 0)
+                && let Ok(term) = encode_expr(expr, env, fns, consts, 0)
+                && let Some((lo, hi)) = runtime_bounds(&term.ty)
+            {
+                let r = &rhs_term.value;
+                let v = &term.value;
+                let bad = format!("(or (= {r} 0) (and (not (= {r} 0)) (or (< {v} {lo}) (> {v} {hi}))))");
+                out.push((format!("{ns}::{op}"), with_path(path, bad)));
             }
         }
         Expr::If {
@@ -1225,12 +1255,23 @@ fn collect_checked_arith_sites(
             else_br,
             ..
         } => {
-            collect_checked_arith_sites(cond, env, fns, consts, out);
-            collect_checked_arith_sites(then_br, env, fns, consts, out);
-            collect_checked_arith_sites(else_br, env, fns, consts, out);
+            collect_checked_arith_sites(cond, env, fns, consts, path, out);
+            if let Ok(cond_term) = encode_expr(cond, env, fns, consts, 0)
+                && cond_term.ty == TypeExpr::Bool
+            {
+                let mut then_path = path.to_vec();
+                then_path.push(cond_term.value.clone());
+                collect_checked_arith_sites(then_br, env, fns, consts, &then_path, out);
+                let mut else_path = path.to_vec();
+                else_path.push(format!("(not {})", cond_term.value));
+                collect_checked_arith_sites(else_br, env, fns, consts, &else_path, out);
+            } else {
+                collect_checked_arith_sites(then_br, env, fns, consts, path, out);
+                collect_checked_arith_sites(else_br, env, fns, consts, path, out);
+            }
         }
         Expr::Unary { expr: inner, .. } => {
-            collect_checked_arith_sites(inner, env, fns, consts, out);
+            collect_checked_arith_sites(inner, env, fns, consts, path, out);
         }
         _ => {}
     }
@@ -1273,22 +1314,22 @@ fn fmt_smt_int(n: i128) -> String {
     }
 }
 
-/// Total truncating division (runtime `/`): rounds toward zero, and `l / 0 == 0`.
+/// Truncating division (`trunc_div`) for signed integers, defined when `rhs != 0`.
 /// SMT-LIB `div` is Euclidean, so negative operands are folded onto non-negative ones.
-fn smt_total_tdiv(lhs: &str, rhs: &str, depth: usize) -> String {
+fn smt_tdiv(lhs: &str, rhs: &str, depth: usize) -> String {
     let (n, d) = (format!("tdl_{depth}"), format!("tdr_{depth}"));
     format!(
-        "(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) 0 (ite (>= {n} 0) \
+        "(let (({n} {lhs}) ({d} {rhs})) (ite (>= {n} 0) \
          (ite (> {d} 0) (div {n} {d}) (- (div {n} (- {d})))) \
-         (ite (> {d} 0) (- (div (- {n}) {d})) (div (- {n}) (- {d}))))))"
+         (ite (> {d} 0) (- (div (- {n}) {d})) (div (- {n}) (- {d})))))"
     )
 }
 
-/// Total truncating remainder (runtime `%`): takes the sign of the dividend, and `l % 0 == l`.
-fn smt_total_trem(lhs: &str, rhs: &str, depth: usize) -> String {
+/// Truncating remainder (`trunc_rem`) for signed integers, defined when `rhs != 0`.
+fn smt_trem(lhs: &str, rhs: &str, depth: usize) -> String {
     let (n, d) = (format!("trl_{depth}"), format!("trr_{depth}"));
-    let quot = smt_total_tdiv(&n, &d, depth);
-    format!("(let (({n} {lhs}) ({d} {rhs})) (ite (= {d} 0) {n} (- {n} (* {d} {quot}))))")
+    let quot = smt_tdiv(&n, &d, depth);
+    format!("(let (({n} {lhs}) ({d} {rhs})) (- {n} (* {d} {quot})))")
 }
 
 fn runtime_bounds(ty: &TypeExpr) -> Option<(String, String)> {
@@ -1377,17 +1418,21 @@ impl Term {
                 return Err(());
             }
             let ty = if lw == IntWidth::Int { rhs.ty } else { self.ty };
-            let value = match op {
-                BinOp::Add => format!("(+ {l} {r})"),
-                BinOp::Sub => format!("(- {l} {r})"),
-                BinOp::Mul => format!("(* {l} {r})"),
-                BinOp::Div => smt_total_tdiv(l, r, depth),
-                BinOp::Rem => {
-                    let value = mask_smt(IntWidth::from_type(&ty), &smt_total_trem(l, r, depth));
-                    return Ok(Self { value, ty, defined });
-                }
+            let (value, defined) = match op {
+                BinOp::Add => (format!("(+ {l} {r})"), defined),
+                BinOp::Sub => (format!("(- {l} {r})"), defined),
+                BinOp::Mul => (format!("(* {l} {r})"), defined),
+                BinOp::Div => (
+                    format!("(div {l} {r})"),
+                    format!("(and {defined} (not (= {r} 0)))"),
+                ),
+                BinOp::Rem => (
+                    format!("(mod {l} {r})"),
+                    format!("(and {defined} (not (= {r} 0)))"),
+                ),
                 _ => return Err(()),
             };
+            let _ = depth;
             return Self { value, ty, defined }.checked();
         }
         let opaque_eq = allow_uf
@@ -1602,13 +1647,19 @@ fn encode_expr(
                 .iter()
                 .map(encode)
                 .collect::<Result<Vec<_>, _>>()?;
-            encode_qualified(ns, op, args, env)
+            encode_qualified(ns, op, args, env, depth)
         }
         _ => Err(()),
     }
 }
 
-fn encode_qualified(ns: &str, op: &str, args: Vec<Term>, env: &SmtEnv) -> Result<Term, ()> {
+fn encode_qualified(
+    ns: &str,
+    op: &str,
+    args: Vec<Term>,
+    env: &SmtEnv,
+    depth: usize,
+) -> Result<Term, ()> {
     let symbol = format!("hook_{ns}_{op}");
     if let Some(sig) = env.hooks.get(&symbol) {
         if args.len() != sig.params.len() {
@@ -1673,18 +1724,38 @@ fn encode_qualified(ns: &str, op: &str, args: Vec<Term>, env: &SmtEnv) -> Result
             defined: format!("(and {})", reqs.join(" ")),
         });
     }
+    encode_width_qualified(ns, op, &args, depth)
+}
+
+fn encode_width_qualified(ns: &str, op: &str, args: &[Term], depth: usize) -> Result<Term, ()> {
     let ty = match ns {
         "U8" => TypeExpr::U8,
         "U16" => TypeExpr::U16,
         "U32" => TypeExpr::U32,
         "U64" => TypeExpr::U64,
+        "I64" => TypeExpr::I64,
         "U256" => TypeExpr::U256,
+        "Int" => TypeExpr::Int,
         _ => return Err(()),
     };
-    let [a, b] = args.as_slice() else {
+    let [a, b] = args else {
         return Err(());
     };
     if ty != TypeExpr::U256 && (a.width()? == IntWidth::U256 || b.width()? == IntWidth::U256) {
+        return Err(());
+    }
+    if matches!(op, "trunc_div" | "trunc_rem") {
+        let signed = matches!(ty, TypeExpr::I64 | TypeExpr::Int);
+        let value = match (op, signed) {
+            ("trunc_div", false) => format!("(div {} {})", a.value, b.value),
+            ("trunc_rem", false) => format!("(mod {} {})", a.value, b.value),
+            ("trunc_div", true) => smt_tdiv(&a.value, &b.value, depth),
+            _ => smt_trem(&a.value, &b.value, depth),
+        };
+        let defined = format!("(and {} {} (not (= {} 0)))", a.defined, b.defined, b.value);
+        return Term { value, ty, defined }.checked();
+    }
+    if matches!(ty, TypeExpr::I64 | TypeExpr::Int) {
         return Err(());
     }
     let operator = match op {
@@ -1730,21 +1801,25 @@ mod tests {
     }
 
     #[test]
-    fn remainder_is_truncating_not_euclidean() {
+    fn division_and_remainder_are_checked_euclidean() {
         if !z3_available() {
             return;
         }
         assert_eq!(
             law_status("law rem_nonneg: forall n: Int . n % 256 >= 0;"),
-            LawProofStatus::Refuted,
-            "`-1 % 256 == -1` at runtime, so the law must be refuted"
+            LawProofStatus::Proved,
+            "Euclidean remainder is always non-negative for non-zero divisor"
         );
         assert_eq!(
-            law_status("law rem_sign: forall n: Int . (n < 0) ==> (n % 2 <= 0);"),
+            law_status("law rem_trunc_sign: forall n: Int . (n < 0) ==> (Int::trunc_rem(n, 2) <= 0);"),
             LawProofStatus::Proved
         );
         assert_eq!(
-            law_status("law div_trunc: forall n: Int . (n < 0 && n > 0 - 4) ==> (n / 4 == 0);"),
+            law_status("law div_euclid_neg: forall n: Int . (n < 0 && n >= 0 - 4) ==> (n / 4 == 0 - 1);"),
+            LawProofStatus::Proved
+        );
+        assert_eq!(
+            law_status("law div_trunc: forall n: Int . (n < 0 && n > 0 - 4) ==> (Int::trunc_div(n, 4) == 0);"),
             LawProofStatus::Proved
         );
         assert_eq!(
@@ -1756,13 +1831,42 @@ mod tests {
         );
         assert_eq!(
             law_status(
-                "law div_rem_safe: forall a: Int, b: Int . (b > 0) ==> ((b * (a / b)) + (a % b) == a);"
+                "law div_rem_safe: forall a: Int, b: Int . (b > 0 && a >= 0) ==> ((b * (a / b)) + (a % b) == a);"
             ),
             LawProofStatus::Proved
         );
         assert_eq!(
-            law_status("law total: forall a: Int . (a / 0 == 0) && (a % 0 == a);"),
+            law_status(
+                "law div_rem_signed: forall a: Int, b: Int . (a >= 0 - 1000 && a <= 1000 && b != 0 && b >= 0 - 1000 && b <= 1000) ==> ((b * (a / b)) + (a % b) == a && (a % b) >= 0);"
+            ),
             LawProofStatus::Proved
         );
+        assert_eq!(
+            law_status("law div_zero_refuted: forall a: Int . (a / 0 == 0);"),
+            LawProofStatus::Refuted,
+            "division by zero is undefined/refused"
+        );
+        assert_eq!(
+            law_status("law rem_zero_refuted: forall a: Int . (a % 0 == a);"),
+            LawProofStatus::Refuted,
+            "remainder by zero is undefined/refused"
+        );
+        let core = elaborate_spec(
+            "fn bad_div(a: U8, b: U8) -> U8 { a / b }\n\
+             fn guarded_div(a: U8, b: U8) -> U8 { if b == 0 { 0 } else { a / b } }\n\
+             fn req_div(a: U64, b: U64) -> U64 requires b > 0 { a / b }\n\
+             fn bad_i64_div(a: I64, b: I64) -> I64 requires b != 0 { a / b }",
+        )
+        .expect("elaborate bounds fixtures");
+        let report = prove_core_laws_with_z3(&core).expect("run z3 bounds");
+        let warned: Vec<&str> = report
+            .bounds_warnings
+            .iter()
+            .map(|w| w.location.as_str())
+            .collect();
+        assert!(warned.contains(&"fn bad_div"), "warned={warned:?}");
+        assert!(warned.contains(&"fn bad_i64_div"), "warned={warned:?}");
+        assert!(!warned.contains(&"fn guarded_div"), "warned={warned:?}");
+        assert!(!warned.contains(&"fn req_div"), "warned={warned:?}");
     }
 }

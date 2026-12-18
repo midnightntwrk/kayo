@@ -1,0 +1,6 @@
+// 122 (Refusal): `U256` division by zero refuses `div-by-zero`.
+const U256_MAX: U256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+
+test refuse_u256_div_by_zero {
+    U256_MAX / U256::from_u64(0)
+}

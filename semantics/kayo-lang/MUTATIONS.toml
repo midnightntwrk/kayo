@@ -27,20 +27,28 @@ misunderstanding = "fixed-width `+`/`*` silently wraps on overflow instead of re
   replace = "else if n > width_max(w) { Result::Ok(KVal::Int(w, mask_width(w, n))) }"
 
 [[mutation]]
-id = "div-by-zero-returns-lhs"
-misunderstanding = "total division by zero returns dividend instead of 0"
+id = "div-by-zero-returns-zero"
+misunderstanding = "division by zero returns 0 instead of refusing `div-by-zero`"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a / b } }"
-  replace = "fn tdiv_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a / b } }"
+  find = "pub fn checked_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {\n    if b == 0 {\n        Result::Err(\"div-by-zero\")"
+  replace = "pub fn checked_div(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {\n    if b == 0 {\n        Result::Ok(KVal::Int(w, 0))"
 
 [[mutation]]
-id = "rem-by-zero-returns-zero"
-misunderstanding = "total remainder by zero returns 0 instead of dividend"
+id = "rem-by-zero-returns-lhs"
+misunderstanding = "remainder by zero returns dividend instead of refusing `div-by-zero`"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "fn trem_int(a: Int, b: Int) -> Int { if b == 0 { a } else { a % b } }"
-  replace = "fn trem_int(a: Int, b: Int) -> Int { if b == 0 { 0 } else { a % b } }"
+  find = "pub fn checked_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {\n    if b == 0 {\n        Result::Err(\"div-by-zero\")"
+  replace = "pub fn checked_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {\n    if b == 0 {\n        Result::Ok(KVal::Int(w, mask_width(w, a)))"
+
+[[mutation]]
+id = "div-uses-truncating"
+misunderstanding = "signed `/` uses truncating division instead of Euclidean division"
+  [[mutation.edit]]
+  file = "eval_base.kayo"
+  find = "        checked_int(w, a / b)"
+  replace = "        checked_int(w, Int::trunc_div(a, b))"
 
 [[mutation]]
 id = "nonlinear-pat-unchecked"
@@ -439,7 +447,7 @@ id = "u256-div-missing"
 misunderstanding = "`U256` `/` is unsupported"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "else if op == \"/\" { EvalFlow::Ok(KVal::U256Val(a / b)) }"
+  find = "    else if op == \"/\" { match U256::checked_div(a, b) {\n        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),\n        Option::None => EvalFlow::Refused(\"div-by-zero\"),\n    } }"
   replace = ""
 
 [[mutation]]
@@ -463,8 +471,8 @@ id = "i64-div-overflow-wraps"
 misunderstanding = "`I64::MIN / -1` wraps instead of refusing"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "        checked_int(w, tdiv_int(a, b))"
-  replace = "        Result::Ok(KVal::Int(w, mask_width(w, tdiv_int(a, b))))"
+  find = "        checked_int(w, a / b)"
+  replace = "        Result::Ok(KVal::Int(w, mask_width(w, a / b)))"
 
 [[mutation]]
 id = "u256-shift-count-truncated"

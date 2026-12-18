@@ -39,7 +39,14 @@ example : kayoI64Neg (-9223372036854775808) = .refused "int-overflow" := rfl
 example : kayoWrapAddU256 ⟨KAYO_U256_MAX⟩ 1 = 0 := rfl
 example : kayoSatMulU256 ⟨KAYO_U256_MAX⟩ 2 = ⟨KAYO_U256_MAX⟩ := rfl
 example : kayoCheckedMul (16 : UInt8) 16 = none := rfl
-example : KayoInt.kRem (-7 : Int) 3 = -1 ∧ Int.emod (-7) 3 = 2 := by decide
+example : KayoInt.kRem (-7 : Int) 3 = .ok 2 ∧ KayoInt.kTruncRem (-7 : Int) 3 = .ok (-1) := ⟨rfl, rfl⟩
+example : KayoInt.kDiv (-7 : Int) 3 = .ok (-3) ∧ KayoInt.kTruncDiv (-7 : Int) 3 = .ok (-2) := ⟨rfl, rfl⟩
+example : KayoInt.kDiv (42 : UInt8) 0 = .refused "div-by-zero" := rfl
+example : KayoInt.kRem (42 : UInt8) 0 = .refused "div-by-zero" := rfl
+example : kayoCheckedDiv (42 : UInt8) 0 = none := rfl
+example : kayoCheckedRem (42 : UInt8) 0 = none := rfl
+example : kayoI64CheckedDiv (-9223372036854775808) (-1) = none := rfl
+example : kayoI64CheckedRem (-9223372036854775808) (-1) = some 0 := rfl
 
 example (m : KayoMap KayoU256 Bool) (k : KayoU256) :
     ((m.insert k true).insert k false).get k = some false := KayoMap.get_insert_self _ _ _

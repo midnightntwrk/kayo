@@ -84,6 +84,7 @@ sym IntSub(I, I) : I hook:INT.sub total
 sym IntMul(I, I) : I hook:INT.mul total
 sym IntTDiv(I, I) : I hook:INT.tdiv
 sym IntTMod(I, I) : I hook:INT.tmod
+sym IntEDiv(I, I) : I hook:INT.ediv
 sym IntEMod(I, I) : I hook:INT.emod
 sym IntAnd(I, I) : I hook:INT.and total
 sym IntOr(I, I) : I hook:INT.or total
@@ -172,6 +173,7 @@ sym BCmp(V, V) : I fn
 sym UNot(V) : V fn
 sym UNeg(V) : V fn
 sym CheckedQuotient(I, I) : V fn
+sym CheckedOptQuotient(I, I) : V fn
 sym WSome(V) : V fn
 sym WOk(V) : V fn
 sym WErr(V) : V fn
@@ -519,19 +521,29 @@ fn arithmetic(p: &mut P) {
     }
     for w in 0..=W_INT {
         checked(p, "CheckedQuotient", &format!("{w}, q"), w, "q");
+        if let Some((lo, hi)) = bounds(w) {
+            p.l(format!(
+                "CheckedOptQuotient({w}, q) => VSome(VInt({w}, q)) @20 if BoolAnd(IntGe(q, {lo}), IntLe(q, {hi}))"
+            ));
+            p.l(format!(
+                "CheckedOptQuotient({w}, q) => VNone() @20 if BoolOr(IntLt(q, {lo}), IntGt(q, {hi}))"
+            ));
+        }
     }
     for (lhs, w) in int_cases() {
-        p.l(format!("BDiv({lhs}) => VInt({w}, 0) @20 if IntEq(b, 0)"));
         p.l(format!(
-            "BDiv({lhs}) => CheckedQuotient({w}, IntTDiv(a, b)) @20 if IntNe(b, 0)"
+            "BDiv({lhs}) => {} @20 if IntEq(b, 0)",
+            rf("div-by-zero")
         ));
         p.l(format!(
-            "BRem({lhs}) => VInt({w}, {}) @20 if IntEq(b, 0)",
-            mask(w, "a")
+            "BDiv({lhs}) => CheckedQuotient({w}, IntEDiv(a, b)) @20 if IntNe(b, 0)"
         ));
         p.l(format!(
-            "BRem({lhs}) => VInt({w}, {}) @20 if IntNe(b, 0)",
-            mask(w, "IntTMod(a, b)")
+            "BRem({lhs}) => {} @20 if IntEq(b, 0)",
+            rf("div-by-zero")
+        ));
+        p.l(format!(
+            "BRem({lhs}) => CheckedQuotient({w}, IntEMod(a, b)) @20 if IntNe(b, 0)"
         ));
         for (op, hook) in [("BAnd", "IntAnd"), ("BOr", "IntOr"), ("BXor", "IntXor")] {
             p.l(format!(
@@ -600,13 +612,19 @@ fn arithmetic(p: &mut P) {
             "BMul({lhs}) => {} @20 if IntGt({m}, {MAX256})",
             rf("int-overflow")
         ));
-        p.l(format!("BDiv({lhs}) => VU256(0) @20 if IntEq({b}, 0)"));
         p.l(format!(
-            "BDiv({lhs}) => VU256(IntTDiv({a}, {b})) @20 if IntNe({b}, 0)"
+            "BDiv({lhs}) => {} @20 if IntEq({b}, 0)",
+            rf("div-by-zero")
         ));
-        p.l(format!("BRem({lhs}) => VU256({a}) @20 if IntEq({b}, 0)"));
         p.l(format!(
-            "BRem({lhs}) => VU256(IntTMod({a}, {b})) @20 if IntNe({b}, 0)"
+            "BDiv({lhs}) => VU256(IntEDiv({a}, {b})) @20 if IntNe({b}, 0)"
+        ));
+        p.l(format!(
+            "BRem({lhs}) => {} @20 if IntEq({b}, 0)",
+            rf("div-by-zero")
+        ));
+        p.l(format!(
+            "BRem({lhs}) => VU256(IntEMod({a}, {b})) @20 if IntNe({b}, 0)"
         ));
         for (op, hook) in [("BAnd", "IntAnd"), ("BOr", "IntOr"), ("BXor", "IntXor")] {
             p.l(format!("{op}({lhs}) => VU256({hook}({a}, {b})) @20"));
@@ -1531,11 +1549,42 @@ fn qual_call_eqs(p: &mut P) {
                 "{l} => VInt({w}, IntMax({lo}, IntMin({hi}, {r}))) @20"
             ));
         }
+        for (name, hook) in [("div", "IntEDiv"), ("rem", "IntEMod")] {
+            let l = lhs.replace("OP", &format!("\"checked_{name}\""));
+            p.l(format!("{l} => VNone() @20 if IntEq(b, 0)"));
+            p.l(format!(
+                "{l} => CheckedOptQuotient({w}, {hook}(a, b)) @20 if IntNe(b, 0)"
+            ));
+        }
+        for (name, hook) in [("div", "IntTDiv"), ("rem", "IntTMod")] {
+            let l = lhs.replace("OP", &format!("\"trunc_{name}\""));
+            p.l(format!("{l} => {} @20 if IntEq(b, 0)", rf("div-by-zero")));
+            p.l(format!(
+                "{l} => CheckedQuotient({w}, {hook}(a, b)) @20 if IntNe(b, 0)"
+            ));
+        }
         p.l(format!(
             "{} => {} @60",
             lhs.replace("OP", "op"),
             rf("unknown-width-op")
         ));
+    }
+    {
+        let lhs = "QC(\"Int\", OP, LCons(VInt(w1, a), LCons(VInt(w2, b), LNil())), h)";
+        for (name, hook) in [("div", "IntEDiv"), ("rem", "IntEMod")] {
+            let l = lhs.replace("OP", &format!("\"checked_{name}\""));
+            p.l(format!("{l} => VNone() @20 if IntEq(b, 0)"));
+            p.l(format!(
+                "{l} => CheckedOptQuotient({W_INT}, {hook}(a, b)) @20 if IntNe(b, 0)"
+            ));
+        }
+        for (name, hook) in [("div", "IntTDiv"), ("rem", "IntTMod")] {
+            let l = lhs.replace("OP", &format!("\"trunc_{name}\""));
+            p.l(format!("{l} => {} @20 if IntEq(b, 0)", rf("div-by-zero")));
+            p.l(format!(
+                "{l} => CheckedQuotient({W_INT}, {hook}(a, b)) @20 if IntNe(b, 0)"
+            ));
+        }
     }
     for (pair, a, b) in u256_cases().into_iter().chain(std::iter::once((
         "VInt(wa, a), VInt(wb, b)".to_owned(),
@@ -1559,6 +1608,20 @@ fn qual_call_eqs(p: &mut P) {
             let l = lhs.replace("OP", &format!("\"saturating_{name}\""));
             p.l(format!(
                 "{l} => VU256(IntMax(0, IntMin({MAX256}, {r}))) @20"
+            ));
+        }
+        for (name, hook) in [("div", "IntEDiv"), ("rem", "IntEMod")] {
+            let l = lhs.replace("OP", &format!("\"checked_{name}\""));
+            p.l(format!("{l} => VNone() @20 if IntEq({b}, 0)"));
+            p.l(format!(
+                "{l} => VSome(VU256({hook}({a}, {b}))) @20 if IntNe({b}, 0)"
+            ));
+        }
+        for (name, hook) in [("div", "IntTDiv"), ("rem", "IntTMod")] {
+            let l = lhs.replace("OP", &format!("\"trunc_{name}\""));
+            p.l(format!("{l} => {} @20 if IntEq({b}, 0)", rf("div-by-zero")));
+            p.l(format!(
+                "{l} => VU256({hook}({a}, {b})) @20 if IntNe({b}, 0)"
             ));
         }
         p.l(format!(

@@ -1418,11 +1418,14 @@ impl<'a> PatternDecls<'a> {
                     ) => return Some(TypeExpr::Bytes),
                     _ => {}
                 }
-                let width = super::backend::native::types::width_ns_type(ns)?;
+                let width = if ns == "Int" {
+                    TypeExpr::Int
+                } else {
+                    super::backend::native::types::width_ns_type(ns)?
+                };
                 Some(match op.as_str() {
-                    "checked_add" | "checked_sub" | "checked_mul" | "from_hex" => {
-                        TypeExpr::Option(Box::new(width))
-                    }
+                    "checked_add" | "checked_sub" | "checked_mul" | "checked_div"
+                    | "checked_rem" | "from_hex" => TypeExpr::Option(Box::new(width)),
                     "to_u8" => TypeExpr::U8,
                     "to_u32" => TypeExpr::U32,
                     "to_u64" => TypeExpr::U64,

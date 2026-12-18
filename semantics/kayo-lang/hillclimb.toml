@@ -40,8 +40,8 @@ id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.kayo"
 
 [[program]]
-id = "02-total-div-rem"
-file = "corpus/02-total-div-rem.kayo"
+id = "02-checked-euclid-div-rem"
+file = "corpus/02-checked-euclid-div-rem.kayo"
 
 [[program]]
 id = "03-adt-and-struct-update"
@@ -486,7 +486,7 @@ expect = "ok:int(2)"
 [[program]]
 id = "108-u256-checked-saturating-div"
 file = "corpus/108-u256-checked-saturating-div.kayo"
-expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
+expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(0), tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(none, tuple(none, tuple(int(14), int(2)))))))))), tuple(int(1), tuple(int(1), tuple(int(18446744073709551615), none))))"
 
 [[program]]
 id = "109-refuse-u256-add-overflow"
@@ -540,6 +540,21 @@ file = "corpus/118-syntax-grammar-states-and-effects.kayo"
 [[program]]
 id = "119-syntax-expr-and-patterns-coverage"
 file = "corpus/119-syntax-expr-and-patterns-coverage.kayo"
+
+[[program]]
+id = "120-refuse-div-by-zero"
+file = "corpus/120-refuse-div-by-zero.kayo"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "121-refuse-rem-by-zero"
+file = "corpus/121-refuse-rem-by-zero.kayo"
+expect = "refused:div-by-zero"
+
+[[program]]
+id = "122-refuse-u256-div-by-zero"
+file = "corpus/122-refuse-u256-div-by-zero.kayo"
+expect = "refused:div-by-zero"
 
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
@@ -727,18 +742,18 @@ cases = ["102-refuse-match-in-call-arg", "103-refuse-nested-ctor-literal-match",
 rules = ["fn::match_useful", "fn::specialize_rows", "fn::default_rows", "fn::sig_complete", "fn::row_is_guarded"]
 
 [[obligation]]
-id = "core:u256-checked-saturating-total"
+id = "core:u256-checked-saturating-div"
 category = "Core Semantics"
-description = "U256 checked-by-default operators, checked_/saturating_ ops, total `/` `%`, narrowing, shifts, signed equality"
-cases = ["108-u256-checked-saturating-div", "110-u256-narrow-eq-shift"]
+description = "U256 checked-by-default operators (including `div-by-zero`), checked_/saturating_ ops, narrowing, shifts, signed equality"
+cases = ["108-u256-checked-saturating-div", "110-u256-narrow-eq-shift", "122-refuse-u256-div-by-zero"]
 rules = ["fn::eval_u256_binop", "fn::u256_opt_val", "fn::narrow_u256"]
 
 [[obligation]]
 id = "core:int-host-overflow-checked"
 category = "Core Semantics"
-description = "`I64::MIN / -1` and `U64` products beyond the host range refuse `int-overflow` instead of wrapping"
-cases = ["111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow"]
-rules = ["fn::total_div", "fn::tdiv_int"]
+description = "`/` and `%` are checked Euclidean (`div-by-zero` on 0, `int-overflow` on `I64::MIN / -1`) and wide `U64` products refuse `int-overflow`"
+cases = ["02-checked-euclid-div-rem", "111-refuse-i64-div-overflow", "112-refuse-u64-mul-overflow", "120-refuse-div-by-zero", "121-refuse-rem-by-zero"]
+rules = ["fn::checked_div", "fn::checked_rem", "fn::checked_trunc_div", "fn::checked_trunc_rem"]
 
 [[obligation]]
 id = "check:pub-decls-and-nary-tuples"

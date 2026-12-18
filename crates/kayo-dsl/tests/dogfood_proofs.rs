@@ -187,7 +187,12 @@ fn benchmark_covers_frozen_proofs() {
     );
     let iterations = report["iteration"].as_array().expect("measurements");
     assert_eq!(iterations.len(), 4);
-    for row in iterations.iter().chain([&report["rejected"], current]) {
+    for (is_current, row) in iterations
+        .iter()
+        .chain([&report["rejected"]])
+        .map(|row| (false, row))
+        .chain(std::iter::once((true, current)))
+    {
         let costs = row["raw_heartbeats"].as_table().expect("theorem costs");
         assert_eq!(
             row["theorems"].as_integer(),
@@ -195,7 +200,9 @@ fn benchmark_covers_frozen_proofs() {
         );
         let mut total = 0;
         for (name, cost) in costs {
-            assert!(proofs.contains(name.as_str()), "{name}");
+            if is_current {
+                assert!(proofs.contains(name.as_str()), "{name}");
+            }
             total += cost.as_integer().expect("raw heartbeats");
         }
         assert_eq!(row["heartbeats"].as_integer(), Some(total));

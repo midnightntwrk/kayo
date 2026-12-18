@@ -70,8 +70,10 @@ class KayoInt (α : Type) where
   kAdd : α → α → KayoRes α
   kSub : α → α → KayoRes α
   kMul : α → α → KayoRes α
-  kDiv : α → α → α
-  kRem : α → α → α
+  kDiv : α → α → KayoRes α
+  kRem : α → α → KayoRes α
+  kTruncDiv : α → α → KayoRes α
+  kTruncRem : α → α → KayoRes α
   kNeg : α → KayoRes α
   kBitAnd : α → α → α
   kBitOr : α → α → α
@@ -88,8 +90,10 @@ instance : KayoInt UInt8 where
   kAdd a b := let s := a.toNat + b.toNat; if s > 255 then .refused "int-overflow" else .ok (UInt8.ofNat s)
   kSub a b := if a.toNat < b.toNat then .refused "int-underflow" else .ok (UInt8.ofNat (a.toNat - b.toNat))
   kMul a b := let p := a.toNat * b.toNat; if p > 255 then .refused "int-overflow" else .ok (UInt8.ofNat p)
-  kDiv a b := if b == 0 then 0 else a / b
-  kRem a b := if b == 0 then a else a % b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
   kNeg a := if a == 0 then .ok 0 else .refused "int-underflow"
   kBitAnd a b := a &&& b
   kBitOr a b := a ||| b
@@ -103,8 +107,10 @@ instance : KayoInt UInt16 where
   kAdd a b := let s := a.toNat + b.toNat; if s > 65535 then .refused "int-overflow" else .ok (UInt16.ofNat s)
   kSub a b := if a.toNat < b.toNat then .refused "int-underflow" else .ok (UInt16.ofNat (a.toNat - b.toNat))
   kMul a b := let p := a.toNat * b.toNat; if p > 65535 then .refused "int-overflow" else .ok (UInt16.ofNat p)
-  kDiv a b := if b == 0 then 0 else a / b
-  kRem a b := if b == 0 then a else a % b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
   kNeg a := if a == 0 then .ok 0 else .refused "int-underflow"
   kBitAnd a b := a &&& b
   kBitOr a b := a ||| b
@@ -118,8 +124,10 @@ instance : KayoInt UInt32 where
   kAdd a b := let s := a.toNat + b.toNat; if s > 4294967295 then .refused "int-overflow" else .ok (UInt32.ofNat s)
   kSub a b := if a.toNat < b.toNat then .refused "int-underflow" else .ok (UInt32.ofNat (a.toNat - b.toNat))
   kMul a b := let p := a.toNat * b.toNat; if p > 4294967295 then .refused "int-overflow" else .ok (UInt32.ofNat p)
-  kDiv a b := if b == 0 then 0 else a / b
-  kRem a b := if b == 0 then a else a % b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
   kNeg a := if a == 0 then .ok 0 else .refused "int-underflow"
   kBitAnd a b := a &&& b
   kBitOr a b := a ||| b
@@ -133,8 +141,10 @@ instance : KayoInt UInt64 where
   kAdd a b := let s := a.toNat + b.toNat; if s > 18446744073709551615 then .refused "int-overflow" else .ok (UInt64.ofNat s)
   kSub a b := if a.toNat < b.toNat then .refused "int-underflow" else .ok (UInt64.ofNat (a.toNat - b.toNat))
   kMul a b := let p := a.toNat * b.toNat; if p > 18446744073709551615 then .refused "int-overflow" else .ok (UInt64.ofNat p)
-  kDiv a b := if b == 0 then 0 else a / b
-  kRem a b := if b == 0 then a else a % b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
   kNeg a := if a == 0 then .ok 0 else .refused "int-underflow"
   kBitAnd a b := a &&& b
   kBitOr a b := a ||| b
@@ -148,8 +158,10 @@ instance : KayoInt KayoU256 where
   kAdd a b := let s := a.val + b.val; if s > KAYO_U256_MAX then .refused "int-overflow" else .ok ⟨s⟩
   kSub a b := if a.val < b.val then .refused "int-underflow" else .ok ⟨a.val - b.val⟩
   kMul a b := let p := a.val * b.val; if p > KAYO_U256_MAX then .refused "int-overflow" else .ok ⟨p⟩
-  kDiv a b := if b.val == 0 then ⟨0⟩ else ⟨a.val / b.val⟩
-  kRem a b := if b.val == 0 then a else ⟨a.val % b.val⟩
+  kDiv a b := if b.val == 0 then .refused "div-by-zero" else .ok ⟨a.val / b.val⟩
+  kRem a b := if b.val == 0 then .refused "div-by-zero" else .ok ⟨a.val % b.val⟩
+  kTruncDiv a b := if b.val == 0 then .refused "div-by-zero" else .ok ⟨a.val / b.val⟩
+  kTruncRem a b := if b.val == 0 then .refused "div-by-zero" else .ok ⟨a.val % b.val⟩
   kNeg a := if a.val == 0 then .ok ⟨0⟩ else .refused "int-underflow"
   kBitAnd a b := ⟨Nat.land a.val b.val⟩
   kBitOr a b := ⟨Nat.lor a.val b.val⟩
@@ -163,8 +175,10 @@ instance : KayoInt Nat where
   kAdd a b := .ok (a + b)
   kSub a b := if a < b then .refused "int-underflow" else .ok (a - b)
   kMul a b := .ok (a * b)
-  kDiv a b := if b == 0 then 0 else a / b
-  kRem a b := if b == 0 then a else a % b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else .ok (a / b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else .ok (a % b)
   kNeg a := if a == 0 then .ok 0 else .refused "int-underflow"
   kBitAnd a b := Nat.land a b
   kBitOr a b := Nat.lor a b
@@ -188,8 +202,10 @@ instance : KayoInt Int where
   kAdd a b := kayoCheckInt (a + b)
   kSub a b := kayoCheckInt (a - b)
   kMul a b := kayoCheckInt (a * b)
-  kDiv a b := if b == 0 then 0 else a.tdiv b
-  kRem a b := if b == 0 then a else a.tmod b
+  kDiv a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a / b)
+  kRem a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a % b)
+  kTruncDiv a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a.tdiv b)
+  kTruncRem a b := if b == 0 then .refused "div-by-zero" else kayoCheckInt (a.tmod b)
   kNeg a := kayoCheckInt (-a)
   kBitAnd a b := (BitVec.ofInt 128 a &&& BitVec.ofInt 128 b).toInt
   kBitOr a b := (BitVec.ofInt 128 a ||| BitVec.ofInt 128 b).toInt
@@ -199,8 +215,6 @@ instance : KayoInt Int where
   kToNat a := a.toNat
   kOfNat n := Int.ofNat n
 
-def kayoIntDiv (a b : Int) : KayoRes Int := kayoCheckInt (KayoInt.kDiv a b)
-
 def kayoCheckI64 (x : Int) : KayoRes Int :=
   if x > 9223372036854775807 then .refused "int-overflow"
   else if x < -9223372036854775808 then .refused "int-underflow"
@@ -209,7 +223,10 @@ def kayoCheckI64 (x : Int) : KayoRes Int :=
 def kayoI64Add (a b : Int) : KayoRes Int := kayoCheckI64 (a + b)
 def kayoI64Sub (a b : Int) : KayoRes Int := kayoCheckI64 (a - b)
 def kayoI64Mul (a b : Int) : KayoRes Int := kayoCheckI64 (a * b)
-def kayoI64Div (a b : Int) : KayoRes Int := kayoCheckI64 (KayoInt.kDiv a b)
+def kayoI64Div (a b : Int) : KayoRes Int := if b == 0 then .refused "div-by-zero" else kayoCheckI64 (a / b)
+def kayoI64Rem (a b : Int) : KayoRes Int := if b == 0 then .refused "div-by-zero" else kayoCheckI64 (a % b)
+def kayoI64TruncDiv (a b : Int) : KayoRes Int := if b == 0 then .refused "div-by-zero" else kayoCheckI64 (a.tdiv b)
+def kayoI64TruncRem (a b : Int) : KayoRes Int := if b == 0 then .refused "div-by-zero" else kayoCheckI64 (a.tmod b)
 def kayoI64Neg (a : Int) : KayoRes Int := kayoCheckI64 (-a)
 
 def kayoI64Checked (x : Int) : Option Int :=
@@ -267,6 +284,12 @@ theorem kayoI64SaturatingMul_bounds (a b : Int) :
     -9223372036854775808 ≤ kayoI64SaturatingMul a b ∧ kayoI64SaturatingMul a b ≤ 9223372036854775807 :=
   kayoI64Saturating_bounds _
 
+def kayoI64CheckedDiv (a b : Int) : Option Int :=
+  match kayoI64Div a b with | .ok v => some v | _ => none
+
+def kayoI64CheckedRem (a b : Int) : Option Int :=
+  match kayoI64Rem a b with | .ok v => some v | _ => none
+
 def kayoCheckedAdd {α : Type} [KayoInt α] (a b : α) : Option α :=
   match KayoInt.kAdd a b with | .ok v => some v | _ => none
 
@@ -275,6 +298,12 @@ def kayoCheckedSub {α : Type} [KayoInt α] (a b : α) : Option α :=
 
 def kayoCheckedMul {α : Type} [KayoInt α] (a b : α) : Option α :=
   match KayoInt.kMul a b with | .ok v => some v | _ => none
+
+def kayoCheckedDiv {α : Type} [KayoInt α] (a b : α) : Option α :=
+  match KayoInt.kDiv a b with | .ok v => some v | _ => none
+
+def kayoCheckedRem {α : Type} [KayoInt α] (a b : α) : Option α :=
+  match KayoInt.kRem a b with | .ok v => some v | _ => none
 
 def kayoSatSub {α : Type} [KayoInt α] (a b : α) : α :=
   match KayoInt.kSub a b with | .ok v => v | _ => KayoInt.kOfNat 0
@@ -353,29 +382,23 @@ theorem kayoCheckI64_ok_iff (x : Int) :
   unfold kayoCheckI64
   split <;> simp <;> omega
 
-@[simp] theorem u8_kDiv_zero (a : UInt8) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem u8_kRem_zero (a : UInt8) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem u16_kDiv_zero (a : UInt16) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem u16_kRem_zero (a : UInt16) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem u32_kDiv_zero (a : UInt32) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem u32_kRem_zero (a : UInt32) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem u64_kDiv_zero (a : UInt64) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem u64_kRem_zero (a : UInt64) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem u256_kDiv_zero (a : KayoU256) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem u256_kRem_zero (a : KayoU256) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem nat_kDiv_zero (a : Nat) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem nat_kRem_zero (a : Nat) : KayoInt.kRem a 0 = a := rfl
-@[simp] theorem int_kDiv_zero (a : Int) : KayoInt.kDiv a 0 = 0 := rfl
-@[simp] theorem int_kRem_zero (a : Int) : KayoInt.kRem a 0 = a := rfl
-
-theorem int_kRem_eq_tmod (a b : Int) : KayoInt.kRem a b = Int.tmod a b := by
-  simp only [KayoInt.kRem]
-  split
-  · next h => simp [eq_of_beq h]
-  · rfl
-
-theorem int_tmod_eq_emod_sub (a b : Int) :
-    Int.tmod a b = Int.emod a b - (if 0 ≤ a ∨ b ∣ a then 0 else b.natAbs) :=
-  Int.tmod_eq_emod
+@[simp] theorem u8_kDiv_zero (a : UInt8) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u8_kRem_zero (a : UInt8) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u16_kDiv_zero (a : UInt16) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u16_kRem_zero (a : UInt16) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u32_kDiv_zero (a : UInt32) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u32_kRem_zero (a : UInt32) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u64_kDiv_zero (a : UInt64) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u64_kRem_zero (a : UInt64) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u256_kDiv_zero (a : KayoU256) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem u256_kRem_zero (a : KayoU256) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem nat_kDiv_zero (a : Nat) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem nat_kRem_zero (a : Nat) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem int_kDiv_zero (a : Int) : KayoInt.kDiv a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem int_kRem_zero (a : Int) : KayoInt.kRem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem i64_div_zero (a : Int) : kayoI64Div a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem i64_rem_zero (a : Int) : kayoI64Rem a 0 = .refused "div-by-zero" := rfl
+@[simp] theorem i64_checked_div_zero (a : Int) : kayoI64CheckedDiv a 0 = none := rfl
+@[simp] theorem i64_checked_rem_zero (a : Int) : kayoI64CheckedRem a 0 = none := rfl
 
 end KayoSpec

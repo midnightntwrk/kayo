@@ -1998,7 +1998,7 @@ fn infer_call(n: Str, op: Str, args: List<KExpr>, env: CheckEnv, ls: Map<Str, KT
                     "U256" => KType::U256, "I64" => KType::I64, "Int" => KType::Int, _ => unknown,
                 };
                 if width == unknown { Option::None }
-                else if op == "checked_add" || op == "checked_sub" || op == "checked_mul" || op == "from_hex" {
+                else if op == "checked_add" || op == "checked_sub" || op == "checked_mul" || op == "checked_div" || op == "checked_rem" || op == "from_hex" {
                     Option::Some(container_type("Option", width))
                 } else { Option::Some(width) }
             },

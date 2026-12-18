@@ -398,8 +398,8 @@ fn eval_bin_arith(op: Str, av: KVal, bv: KVal) -> EvalFlow {
             if op2 == "+" { wrap_res_flow(checked_int(w, a + b)) }
             else if op2 == "-" { wrap_res_flow(checked_int(w, a - b)) }
             else if op2 == "*" { wrap_res_flow(checked_mul_int(w, a, b)) }
-            else if op2 == "/" { wrap_res_flow(total_div(w, a, b)) }
-            else if op2 == "%" { wrap_res_flow(total_rem(w, a, b)) }
+            else if op2 == "/" { wrap_res_flow(checked_div(w, a, b)) }
+            else if op2 == "%" { wrap_res_flow(checked_rem(w, a, b)) }
             else if op2 == "<<" { EvalFlow::Ok(KVal::Int(w, mask_width(w, a << b))) }
             else if op2 == ">>" { EvalFlow::Ok(KVal::Int(w, mask_width(w, a >> b))) }
             else if op2 == "&" { EvalFlow::Ok(KVal::Int(w, mask_width(w, a & b))) }
@@ -415,8 +415,8 @@ fn eval_bin_arith(op: Str, av: KVal, bv: KVal) -> EvalFlow {
     }
 }
 
-// `U256` operators are checked by default (`int-overflow` / `int-underflow`); `/` and `%` are total
-// (`a / 0 == 0`, `a % 0 == a`); shifts by 256 or more give 0.
+// `U256` operators are checked by default (`int-overflow` / `int-underflow` / `div-by-zero`);
+// shifts by 256 or more give 0.
 fn eval_u256_binop(op: Str, a: U256, b: U256) -> EvalFlow {
     if op == "+" { match U256::checked_add(a, b) {
         Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
@@ -430,8 +430,14 @@ fn eval_u256_binop(op: Str, a: U256, b: U256) -> EvalFlow {
         Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
         Option::None => EvalFlow::Refused("int-overflow"),
     } }
-    else if op == "/" { EvalFlow::Ok(KVal::U256Val(a / b)) }
-    else if op == "%" { EvalFlow::Ok(KVal::U256Val(a % b)) }
+    else if op == "/" { match U256::checked_div(a, b) {
+        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+        Option::None => EvalFlow::Refused("div-by-zero"),
+    } }
+    else if op == "%" { match U256::checked_rem(a, b) {
+        Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+        Option::None => EvalFlow::Refused("div-by-zero"),
+    } }
     else if op == "<<" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a << U256::to_u64(b) })) }
     else if op == ">>" { EvalFlow::Ok(KVal::U256Val(if b >= U256::from_u64(256) { U256::from_u64(0) } else { a >> U256::to_u64(b) })) }
     else if op == "&" { EvalFlow::Ok(KVal::U256Val(a & b)) }
@@ -511,6 +517,28 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
             },
             ("checked_mul", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
                 (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_mul(x, y)))),
+                _ => Option::None,
+            },
+            ("checked_div", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_div(x, y)))),
+                _ => Option::None,
+            },
+            ("checked_rem", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(EvalFlow::Ok(u256_opt_val(U256::checked_rem(x, y)))),
+                _ => Option::None,
+            },
+            ("trunc_div", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(match U256::checked_div(x, y) {
+                    Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+                    Option::None => EvalFlow::Refused("div-by-zero"),
+                }),
+                _ => Option::None,
+            },
+            ("trunc_rem", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(match U256::checked_rem(x, y) {
+                    Option::Some(v) => EvalFlow::Ok(KVal::U256Val(v)),
+                    Option::None => EvalFlow::Refused("div-by-zero"),
+                }),
                 _ => Option::None,
             },
             ("saturating_add", [a, b]) => match (val_to_u256(a), val_to_u256(b)) {
@@ -606,6 +634,28 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
                     Result::Ok(v) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
                     Result::Err(_) => Option::Some(EvalFlow::Ok(KVal::NoneVal)),
                 },
+                _ => Option::None,
+            },
+            ("checked_div", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => match checked_div(w, x, y) {
+                    Result::Ok(v) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
+                    Result::Err(_) => Option::Some(EvalFlow::Ok(KVal::NoneVal)),
+                },
+                _ => Option::None,
+            },
+            ("checked_rem", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => match checked_rem(w, x, y) {
+                    Result::Ok(v) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
+                    Result::Err(_) => Option::Some(EvalFlow::Ok(KVal::NoneVal)),
+                },
+                _ => Option::None,
+            },
+            ("trunc_div", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(wrap_res_flow(checked_trunc_div(w, x, y))),
+                _ => Option::None,
+            },
+            ("trunc_rem", [a, b]) => match (val_to_int(a), val_to_int(b)) {
+                (Option::Some(x), Option::Some(y)) => Option::Some(wrap_res_flow(checked_trunc_rem(w, x, y))),
                 _ => Option::None,
             },
             _ => Option::None,

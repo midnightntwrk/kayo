@@ -1,0 +1,29 @@
+// 02: Checked Euclidean division and remainder (`/` & `%`), plus explicit
+// `checked_div` / `checked_rem` (`Option<T>`) and `trunc_div` / `trunc_rem`.
+fn euclid_div_u8(a: U8, b: U8) -> U8 requires b != 0 { a / b }
+fn euclid_rem_u8(a: U8, b: U8) -> U8 requires b != 0 { a % b }
+fn euclid_pair_i64(a: I64, b: I64) -> (I64, I64) requires b != 0 { (a / b, a % b) }
+fn trunc_pair_i64(a: I64, b: I64) -> (I64, I64) requires b != 0 {
+    (I64::trunc_div(a, b), I64::trunc_rem(a, b))
+}
+
+test checked_euclid_div_rem {
+    let i64_min: I64 = 0 - 9223372036854775807 - 1;
+    let u8_ops = (
+        (U8::checked_div(42, 0), U8::checked_rem(42, 0)),
+        (euclid_div_u8(42, 5), euclid_rem_u8(42, 5)),
+    );
+    let signed_euclid = (
+        euclid_pair_i64(0 - 7, 3),
+        (euclid_pair_i64(7, 0 - 3), euclid_pair_i64(0 - 7, 0 - 3)),
+    );
+    let signed_trunc = (
+        trunc_pair_i64(0 - 7, 3),
+        (trunc_pair_i64(7, 0 - 3), trunc_pair_i64(0 - 7, 0 - 3)),
+    );
+    let signed_checked = (
+        (I64::checked_div(i64_min, 0 - 1), I64::checked_rem(i64_min, 0 - 1)),
+        (I64::checked_div(0 - 7, 3), I64::checked_rem(0 - 7, 3)),
+    );
+    (u8_ops, (signed_euclid, (signed_trunc, signed_checked)))
+}

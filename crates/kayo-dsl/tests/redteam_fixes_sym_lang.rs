@@ -149,10 +149,10 @@ fn bounded_and_widened_arithmetic_is_provable() {
     }
     let src = "
         fn sum_int(a: Int, b: Int) -> Int { a + b }
-        fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { ((n % m) + m) % m } }
+        fn euclid_mod(n: Int, m: Int) -> Int { if m == 0 { n } else { n % m } }
         law wide_sum: forall a: U64, b: U64. euclid_mod(sum_int(a, b), 18446744073709551616) == U64::wrapping_add(a, b);
         law safe_inc: forall x: U8. x < 255 ==> x + 1 > x;
-        law masked: forall b: U8. b == 0 ==> ((0 - 1) % b == 255);
+        law rem_bound: forall a: U8, b: U8. b > 0 ==> (a % b < b);
         law safe_div: forall n: I64. n >= 0 ==> (n / -1 <= 0);
         test witness { wide_sum(18446744073709551615, 1) }";
     let report =
