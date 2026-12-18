@@ -337,6 +337,24 @@ query ticks(trace: Trace<Counter>) -> U64 {
 ";
 
 #[test]
+fn large_machine_selects_first_enabled_rule() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from("machine Wide { tapes { x: U64 }\n");
+    for i in 0..200 {
+        let value = if i == 199 { 198 } else { i };
+        writeln!(src, "rule r{i} {{ x: {value} => {}, }}", i + 200).expect("write rule");
+    }
+    src.push_str("} test t { Wide::run({ x: 198 }).last.tapes.x }");
+    assert_eq!(
+        assert_parity("large-machine", &src),
+        CanonicalOutcome::Finished {
+            value: "int(398)".to_owned(),
+        }
+    );
+}
+
+#[test]
 fn machine_where_and_emit_match_core_eval() {
     let src = format!(
         "{COUNTER}\ntest where_emit {{\n    let t = Counter::run({{ xs: [1, 2, 3], total: 0 }});\n    (t.last.tapes.total, (ticks(t), List::len(t)))\n}}\n"

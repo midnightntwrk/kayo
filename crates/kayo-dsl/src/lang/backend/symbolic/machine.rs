@@ -90,21 +90,25 @@ impl Lowerer<'_> {
     }
 
     fn pick_call(m: &CoreMachine, t: &str, s: &str, h: &str, d: &str) -> String {
-        let autos: Vec<usize> = m
+        fn pick(calls: &[String]) -> String {
+            match calls {
+                [] => "StepStuck()".to_owned(),
+                [only] => only.clone(),
+                _ => {
+                    let (left, right) = calls.split_at(calls.len() / 2);
+                    format!("PickStep({}, {})", pick(left), pick(right))
+                }
+            }
+        }
+
+        let calls: Vec<_> = m
             .rules
             .iter()
             .enumerate()
-            .filter(|(_, r)| !is_input(r))
-            .map(|(i, _)| i)
+            .filter(|(_, rule)| !is_input(rule))
+            .map(|(i, _)| format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(&m.name, i)))
             .collect();
-        if autos.is_empty() {
-            return "StepStuck()".to_owned();
-        }
-        let calls: Vec<String> = autos
-            .iter()
-            .map(|i| format!("{}({t}, {s}, {h}, {d})", Self::rule_sym(&m.name, *i)))
-            .collect();
-        format!("{}({})", Self::msym("Pick", &m.name), calls.join(", "))
+        pick(&calls)
     }
 
     /// Lower every machine (rule evaluators, pick, plain loops).
@@ -116,7 +120,6 @@ impl Lowerer<'_> {
     }
 
     fn lower_machine(&mut self, m: &CoreMachine) {
-        let mut nauto = 0;
         for (i, r) in m.rules.iter().enumerate() {
             let sym = Self::rule_sym(&m.name, i);
             let inputs = if is_input(r) {
@@ -124,27 +127,7 @@ impl Lowerer<'_> {
             } else {
                 Vec::new()
             };
-            if !is_input(r) {
-                nauto += 1;
-            }
             self.lower_rule(m, r, &sym, &inputs);
-        }
-        if nauto > 0 {
-            let pick = Self::msym("Pick", &m.name);
-            self.sym(&pick, &vec![KSort::Val; nauto]);
-            let all: Vec<String> = vec!["StepStuck()".to_owned(); nauto];
-            self.eq(&format!("{pick}({}) => StepStuck() @20", all.join(", ")));
-            for i in (0..nauto).rev() {
-                let mut l: Vec<String> = (0..nauto).map(|j| format!("x{j}")).collect();
-                for slot in l.iter_mut().take(i) {
-                    "StepStuck()".clone_into(slot);
-                }
-                self.eq(&format!(
-                    "{pick}({}) => x{i} @{}",
-                    l.join(", "),
-                    20 + (nauto - i)
-                ));
-            }
         }
         self.gen_loop(m, None, false, "Run");
         self.gen_loop(m, None, true, "RunL");
