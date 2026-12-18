@@ -36,6 +36,7 @@ def main : IO Unit := do
   attributeChecks
   convergenceChecks
   normalizationChecks
+  evalModeChecks
   floatBudgetChecks
   citations
   widths

@@ -24,8 +24,8 @@ private def comparisons (sig : Signature) (rs : Readings) : Facts :=
     overloads := familyIndex sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
-    equations := {}
-    coercions := {}
+    equationTable := .mk fun _ => {}
+    overloadTable := .mk fun _ => {}
     plain := declarationIndex sig }
 
 end KoreLean.Exec

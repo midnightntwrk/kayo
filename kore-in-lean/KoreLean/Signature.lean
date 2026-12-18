@@ -29,12 +29,17 @@ def selected (r : Readings) (p : Point) : Option String := r.lookup p.key
 def ExtendsReadings (c : Choice) (r : Readings) : Prop :=
   ∀ k v, (k, v) ∈ r → c k = v
 
+inductive EvalMode where
+  | auto | cbv | step
+  deriving DecidableEq, Inhabited, Repr, BEq
+
 structure Request where
   definition : Definition
   root : String
   start : Pat
   readings : Readings := []
   writtenCensus : List Pat := []
+  evalMode : EvalMode := .auto
   deriving Inhabited, Repr, BEq
 
 end KoreLean
@@ -73,18 +78,28 @@ def group (ds : List SymbolDecl) : Groups :=
 
 structure Catalog where
   formulas : List Formula
-  negative : List Formula
   symbols : List SymbolDecl
-  groups : Groups
-  singleCast : Bool
-  overloads : List (String × String)
+  negations : Thunk (List Formula)
+  byName : Thunk Groups
+  castTest : Thunk Bool
+  edges : Thunk (List (String × String))
+
+def Catalog.negative (c : Catalog) := c.negations.get
+def Catalog.groups (c : Catalog) := c.byName.get
+def Catalog.singleCast (c : Catalog) := c.castTest.get
+def Catalog.overloads (c : Catalog) := c.edges.get
 
 def catalogOf (ss : List Sentence) : Catalog :=
   let fs := formulas ss
   let ds := symbolsOf ss
-  let casts := ds.filter fun d => d.attrs.contains (.app ⟨"sortInjection", []⟩ [])
-  ⟨fs, fs.filter negative, ds, group ds, casts.map SymbolDecl.name == ["inj"],
-    (fs.flatMap fun f => f.conventions.filterMap ovlForm).eraseDups⟩
+  { formulas := fs
+    symbols := ds
+    negations := .mk fun _ => fs.filter negative
+    byName := .mk fun _ => group ds
+    castTest := .mk fun _ =>
+      let casts := ds.filter fun d => d.attrs.contains (.app ⟨"sortInjection", []⟩ [])
+      casts.map SymbolDecl.name == ["inj"]
+    edges := .mk fun _ => (fs.flatMap fun f => f.conventions.filterMap ovlForm).eraseDups }
 
 abbrev Index (ss : List Sentence) := { c // c = catalogOf ss }
 

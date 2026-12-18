@@ -27,6 +27,12 @@ theorem alternatives_sound (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equa
     (typed : Checked ctx.sig [] s (.app h ps))
     (seen : a ∈ alternatives ctx h ps) : Replaces ctx.sig M s (.app h ps) a := by
   unfold alternatives at seen
+  dsimp only at seen
+  by_cases openCall : (!(Pat.app h ps).closed && ctx.groundMode) = true
+  · rw [ite_eq_left openCall] at seen
+    cases List.mem_singleton.mp seen
+    exact .refl typed
+  rw [ite_eq_right openCall] at seen
   rcases List.mem_cons.mp seen with rfl | rest
   · exact .refl typed
   rcases List.mem_cons.mp rest with rfl | peers

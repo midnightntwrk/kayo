@@ -12,7 +12,7 @@ lake build
 
 Targets:
 - `KoreLean` (`KoreLean.Logic` for interpreter-independent model theory and `KoreLean.Bridge`; `KoreLean` for full library and soundness proofs)
-- `kore-lean`: CLI evaluator (`kore-lean DEFINITION MODULE START [--budget=N|ground] [--verify] [--fixed-defaults] [parameter=reading ...]`)
+- `kore-lean`: CLI evaluator (`kore-lean DEFINITION MODULE START [--budget=N|ground] [--eval-mode=auto|cbv|step] [--verify] [--fixed-defaults] [parameter=reading ...]`)
 - `kore-lean-model`: P3 model existence checker
 - `kore-lean-corpus`: streaming batch differential evaluator using `KoreLean.Parser` and `KoreLean.Agreement.agrees`
 
@@ -46,7 +46,11 @@ Without the flag, only the supplied readings apply. In Lean,
 
 The CLI and corpus runner prepare the equality cache once per request.
 Equation candidates are indexed by head, with the original order retained.
-The normalizer tries up to 32 passes and four premise passes at depth one.
+The default `--eval-mode=auto` selects call-by-value evaluation above 256 indexed equation heads and bounded rewriting otherwise.
+`--eval-mode=cbv` selects the recursive evaluator for closed terms regardless of the index size.
+`--eval-mode=step` selects the bounded rewriter with up to 32 passes and four premise passes at depth one.
+Search and certificate replay use the same mode.
+The choice does not change the signature, readings or reachability budget.
 For terms over 256 nodes it skips optional cast expansion during matching.
 It also preserves large existential sources verbatim to avoid repeatedly
 normalizing the accumulated history. These bounds can leave symbolic

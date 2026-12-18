@@ -7,7 +7,7 @@ namespace KoreLean.Parser
     parser fuel, parser state and validation. Identifier predicates, the
     table of hexadecimal digits and the sugar folds are shared primitives. -/
 def SourceRequest (text root start : String) (r : Readings) (x : Request) : Prop :=
-  x.root = root ∧ x.readings = r ∧ x.writtenCensus = [] ∧
+  x.root = root ∧ x.readings = r ∧ x.writtenCensus = [] ∧ x.evalMode = .auto ∧
   (∃ ts, Tokenizes text ts ∧ DefinitionSyntax ts x.definition) ∧
   (∃ ts, Tokenizes start ts ∧ PatternSyntax ts x.start)
 

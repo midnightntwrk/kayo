@@ -92,6 +92,6 @@ def definitionWith (read : Nat → P Pat) (text : String) : Except String Defini
 def definition (text : String) := definitionWith readPat text
 
 def request (text root start : String) (r : Readings := []) : Except String Request := do
-  return ⟨← definition text, root, ← pattern start, r, []⟩
+  return ⟨← definition text, root, ← pattern start, r, [], .auto⟩
 
 end KoreLean.Parser

@@ -22,7 +22,7 @@ def ss : List Sentence :=
 def request : Request :=
   ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",
     .app (head "FLOAT.int2float") [.dv num "0",.dv num "53",.dv num "11"],
-    [(BinaryFloat.zeroSign.key,"written-sign")],[]⟩
+    [(BinaryFloat.zeroSign.key,"written-sign")],[], .auto⟩
 abbrev sig := request.signature
 
 theorem source : sig = { Signature.ofSentences ss with

@@ -29,7 +29,7 @@ def ss (b : Bool) : List Sentence :=
    .symbol joinD, .symbol (leaf b), .symbol wrap, .ax idem]
 def request (b : Bool) : Request :=
   let e := Pat.app roles.elem [.app ⟨"leaf",[]⟩ []]
-  ⟨⟨[],[⟨"M",ss b,[]⟩]⟩,"M",.app roles.concat [e,e],[(declaredSort.key,"hook-carries")],[]⟩
+  ⟨⟨[],[⟨"M",ss b,[]⟩]⟩,"M",.app roles.concat [e,e],[(declaredSort.key,"hook-carries")],[], .auto⟩
 abbrev sig (b : Bool) := (request b).signature
 
 def combine (a b z : Bool) : Prop := (a && b) = false ∧ (a || b) = z

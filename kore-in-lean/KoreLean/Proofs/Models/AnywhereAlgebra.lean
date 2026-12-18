@@ -121,7 +121,7 @@ def source (e : Example) :=
 
 def exampleRequest (e : Example) : Request :=
   let name := if e = anywhere then "C5787-ANYWHERE2-T818-ROOT-CLASS-APART" else "HEIGHT"
-  ⟨⟨[],[⟨name,source e,[]⟩]⟩,name,if e = anywhere then st (f b) else st (st bad),defaults,[]⟩
+  ⟨⟨[],[⟨name,source e,[]⟩]⟩,name,if e = anywhere then st (f b) else st (st bad),defaults,[], .auto⟩
 abbrev sig (e : Example) := (exampleRequest e).signature
 
 variable (e : Example)

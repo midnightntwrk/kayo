@@ -8,7 +8,7 @@ def sort (n : String) := KSort.app n []
 def head (n : String) : Head := ⟨n,[]⟩
 def mark (n : String) : Pat := .app (head n) []
 def request (ss : List Sentence) (start : Pat) (rs : Readings) : Request :=
-  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",start,rs,[]⟩
+  ⟨⟨[],[⟨"M",ss,[]⟩]⟩,"M",start,rs,[], .auto⟩
 
 def domains := ["LIST.List","KVAR.KVar","FLOAT.Float"]
 def keys := ["LIST.element","LIST.concat","IO.time","FFI.free","SUBSTITUTION.substOne"]

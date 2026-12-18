@@ -60,7 +60,7 @@ def extra : Probe → List Formula
 
 def instanceOf (ss : List Sentence) (start : Pat) : Request :=
   let root := "C91-ALIAS-APPLIED"
-  ⟨⟨[],[⟨root,ss,[]⟩]⟩,root,start,Models.AnywhereAlgebra.defaults,[]⟩
+  ⟨⟨[],[⟨root,ss,[]⟩]⟩,root,start,Models.AnywhereAlgebra.defaults,[], .auto⟩
 
 def rawFor (k : Probe) := instanceOf (body (call "back" s [b,a]) ++ written k)
   (match k with

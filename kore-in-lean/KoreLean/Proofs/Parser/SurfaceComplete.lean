@@ -43,8 +43,10 @@ theorem complete {text root start : String} {r : Readings} {x : Request}
     (grammar : SourceRequest text root start r x) (valid : P1.Answerable x)
     (surface : Checked text start x) :
     surfaceRequest text root start r = .ok (.accepted x) := by
-  obtain ⟨d, selected, p, rs, census⟩ := x
-  obtain ⟨key, hypotheses, empty, body, initial⟩ := grammar
+  obtain ⟨d, selected, p, rs, census, mode⟩ := x
+  obtain ⟨key, hypotheses, empty, defaultMode, body, initial⟩ := grammar
+  change mode = .auto at defaultMode
+  subst mode
   change census = [] at empty
   subst census
   change selected = root at key
@@ -59,7 +61,7 @@ theorem complete {text root start : String} {r : Readings} {x : Request}
   have defCheck := (checkDefinition_across_iff _).mpr chainsD
   have header : beforeStart written d root = none := beforeStart_complete valid aliasOK
   have startCheck := (checkStart_iff (Signature.ofModule d root) source).mpr chainsP
-  have done : finish ⟨d, root, p, r, []⟩ = .accepted ⟨d, root, p, r, []⟩ := by
+  have done : finish ⟨d, root, p, r, [], .auto⟩ = .accepted ⟨d, root, p, r, [], .auto⟩ := by
     rw [finish, (P1.firstFailure_none _).mpr valid.2] <;> rfl
   rw [surfaceRequest_accepts]
   simp only [surfaceCore, defView, startView, after_ok, defCheck, header, startCheck, done] <;>

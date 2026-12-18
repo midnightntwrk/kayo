@@ -13,7 +13,7 @@ def g (full : Bool) : SymbolDecl := ⟨"g", [], [s], s, false,
 def op := (g true).operation []
 def ss (full : Bool) : List Sentence := [.sortDecl ⟨"S", [], false, []⟩, .symbol (g full)]
 def request (full : Bool) : Request := ⟨⟨[], [⟨"M", ss full, []⟩]⟩,
-  "M", .app op.head [.top s], [],[]⟩
+  "M", .app op.head [.top s], [],[], .auto⟩
 
 variable (full : Bool)
 

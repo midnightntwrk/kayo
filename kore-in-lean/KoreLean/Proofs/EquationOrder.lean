@@ -5,14 +5,14 @@ namespace KoreLean.EquationOrder
 
 theorem enters {g : Formula} {lhs : Lhs} {fs : List Formula}
     (member : g ∈ fs) (key : lhs? g.body = some lhs) :
-    g ∈ (fs.foldr add ({} : Families)).getD lhs.head.name [] := by
+    g ∈ ((fs.foldr add ({} : Families)).getD lhs.head.name .empty).members := by
   induction fs with
   | nil => contradiction
   | cons f fs ih =>
     rw [List.foldr_cons]
     rcases List.mem_cons.mp member with rfl | tail
     · rw [add, key]
-      simp
+      simp [Family.push]
     · have old := ih tail
       unfold add
       cases k : lhs? f.body with
@@ -74,11 +74,17 @@ theorem direct_clear (ext : ExtendsReadings c rs) (ok : direct rs (families sig)
     τ, _, same, _⟩
   have names := congrArg Head.name same
   change sibling.head.name = lhs.head.name at names
-  have listed : g ∈ (families sig).getD lhs.head.name [] := by
+  have listed : g ∈ ((families sig).getD lhs.head.name .empty).members := by
     rw [← names]
     exact enters member gkey
   simp only [direct, key, active_choice ext active, Bool.false_or] at ok
-  exact Int.not_le.mpr lt (noEarlier_sound ext ga (List.all_eq_true.mp ok g listed))
+  rcases Bool.or_eq_true_iff.mp ok with first | all
+  · obtain ⟨n,hf,lower⟩ := (Option.any_eq_true _ _).mp first
+    have step := List.all_eq_true.mp lower g.attrs (Family.covers _ g listed)
+    obtain ⟨m,hg,le⟩ := (Option.any_eq_true _ _).mp step
+    rw [known_rank ext hf, known_rank (f := g) ext hg] at lt
+    exact Int.not_le.mpr lt (of_decide_eq_true le)
+  · exact Int.not_le.mpr lt (noEarlier_sound ext ga (List.all_eq_true.mp all g listed))
 
 theorem Holds.direct (h : Holds sig c (rank policy unstated c) M f)
     (ext : ExtendsReadings c rs) (ok : EquationOrder.direct rs (families sig) f = true) :

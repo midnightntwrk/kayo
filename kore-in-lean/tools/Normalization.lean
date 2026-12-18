@@ -362,3 +362,25 @@ endmodule []"#
     unless guardPat == (if mode == "applied-blocks" then .top s else .test .ceil s s p) do
       throw (IO.userError s!"wrong blocker {mode}")
   IO.println "stuck calls and both blocker readings checked"
+
+def evalModeChecks : IO Unit := do
+  let text ← IO.FS.readFile "tools/recursive.kore"
+  let start := "peel{}(" ++ String.join (List.replicate 40 "succ{}(") ++ "zero{}()" ++
+    String.ofList (List.replicate 41 ')')
+  let flags := ["functional-attribute-meaning=functional-axiom", "constructor-attribute-meaning=no-confusion"]
+  let (_,rs,_,mode) ← IO.ofExcept (CLI.options ("--eval-mode=cbv" :: flags))
+  let x ← IO.ofExcept (Parser.request text "RECURSIVE" start rs)
+  let host := Backend.runtime.host x
+  let ctx := Exec.Context.make { x with evalMode := mode } host
+  let zero := Pat.app ⟨"zero",[]⟩ []
+  unless ctx.info.equations.size == 1 && ctx.groundMode && ctx.normalize x.start == zero do
+    throw (IO.userError "single-head recursion did not reach zero")
+  let .answer (.finals [p]) true := CLI.evaluate text "RECURSIVE" start rs (some 2) true mode
+    | throw (IO.userError "single-head replay failed")
+  unless p == zero do throw (IO.userError "unexpected replay result")
+  let many : Exec.Equation.Index := (List.range 257).foldl (fun m i => m.insert (toString i) []) {}
+  let large := fun m => { ctx with info := { ctx.info with evalMode := m, equationTable := .mk fun _ => many } }
+  unless !(Exec.Context.make x host).groundMode && (large .auto).groundMode &&
+      (large .cbv).groundMode && !(large .step).groundMode do
+    throw (IO.userError "incorrect evaluation mode selection")
+  IO.println "evaluation modes and recursive replay checked"
