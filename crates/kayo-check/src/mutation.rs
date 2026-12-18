@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,7 +20,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{ArtifactKind, CasStore, atomic_write, parse_digest_hex};
+use crate::cas::{ArtifactKind, CasStore};
 use crate::coverage::CoverageModel;
 use crate::flow_gate::FlowConfig;
 use crate::lockfile::HintsFile;
@@ -43,7 +42,7 @@ pub const MUTATION_CAMPAIGN_SCHEMA_VERSION: u32 = 1;
 
 const MUTATION_SPEC_DIGEST_DOMAIN: &[u8] = b"kayo-check:v1:mutation-spec-digest\0";
 const MUTATION_CAS_KEY_DOMAIN: &[u8] = b"kayo-check:v1:mutation-case-cache-key\0";
-const MUTATION_CACHE_DIR: &str = "mutation-cache";
+const MUTATION_CACHE_NAMESPACE: &str = "mutation-cache";
 
 static NULL_TELEMETRY_SINK: NullTelemetrySink = NullTelemetrySink;
 
@@ -1270,25 +1269,13 @@ fn compute_mutant_case_cache_key(
     Ok(ContentDigest::from_bytes(*hasher.finalize().as_bytes()))
 }
 
-fn mutation_pointer_path(cas: &CasStore, cache_key: &ContentDigest) -> PathBuf {
-    let hex = cache_key.to_string();
-    cas.root()
-        .join(MUTATION_CACHE_DIR)
-        .join(&hex[..2])
-        .join(format!("{hex}.digest"))
-}
-
 fn lookup_cached_mutant_value(
     cas: &CasStore,
     cache_key: &ContentDigest,
 ) -> Result<Option<ProjectedValue>, CheckError> {
-    let pointer = mutation_pointer_path(cas, cache_key);
-    let raw_hex = match fs::read_to_string(&pointer) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(CheckError::Io(err)),
+    let Some(blob_digest) = cas.get_ref(MUTATION_CACHE_NAMESPACE, cache_key)? else {
+        return Ok(None);
     };
-    let blob_digest = parse_digest_hex(raw_hex.trim())?;
     let Some(entry) = cas.get_typed::<CachedMutantObservation>(
         ArtifactKind::ProjectionValue,
         &blob_digest,
@@ -1311,9 +1298,9 @@ fn store_cached_mutant_value(
         cache_key: *cache_key,
         value: value.clone(),
     };
+    let _lease = cas.acquire_lease("mutation-cache")?;
     let blob_digest = cas.put_typed(ArtifactKind::ProjectionValue, &entry)?;
-    let pointer = mutation_pointer_path(cas, cache_key);
-    atomic_write(&pointer, blob_digest.to_string().as_bytes())
+    cas.put_ref(MUTATION_CACHE_NAMESPACE, cache_key, blob_digest)
 }
 
 #[expect(

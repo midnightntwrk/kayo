@@ -41,7 +41,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{ArtifactKind, CasStore, atomic_write};
+use crate::cas::{ArtifactKind, CasStore, current_exe_digest};
 use crate::lockfile::HintsFile;
 use crate::model::{CaseId, CheckError};
 use crate::mutation::{MutationCatalog, MutationExpectation, MutationSpec};
@@ -56,11 +56,10 @@ pub const DEFAULT_PER_WORKER_MIB: u64 = 512;
 /// Default mutant work budget multiplier relative to baseline polls when omitted in `[budget]`.
 pub const DEFAULT_WORK_FACTOR: u64 = 5;
 
-const FLOW_RUN_KEY_DOMAIN: &[u8] = b"kayo-check:v1:flow-gate-case-run\0";
+const FLOW_RUN_KEY_DOMAIN: &[u8] = b"kayo-check:v2:flow-gate-case-run\0";
 const FLOW_INPUTS_DIGEST_DOMAIN: &[u8] = b"kayo-check:v1:flow-gate-case-inputs\0";
-const FLOW_CACHE_INDEX_FILE: &str = "flow-gate-index.bin.zst";
-const FLOW_CACHE_SCHEMA_VERSION: u32 = 4;
-const FLOW_CACHE_ZSTD_LEVEL: i32 = 1;
+const FLOW_CACHE_NAMESPACE: &str = "flow-gate";
+const FLOW_CACHE_SCHEMA_VERSION: u32 = 5;
 
 static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;
 
@@ -4299,60 +4298,70 @@ struct CachedCaseRun {
     poll_profile: Option<PollProfile>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct FlowCacheIndex {
-    schema_version: u32,
-    entries: BTreeMap<ContentDigest, ContentDigest>,
+fn flow_engine_identity() -> String {
+    format!(
+        "v{FLOW_CACHE_SCHEMA_VERSION}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        current_exe_digest()
+    )
 }
 
-fn load_flow_cache_index(cas: &CasStore) -> FlowCacheIndex {
-    let path = cas.root().join(FLOW_CACHE_INDEX_FILE);
-    let Ok(compressed) = fs::read(path) else {
-        return FlowCacheIndex {
-            schema_version: FLOW_CACHE_SCHEMA_VERSION,
-            entries: BTreeMap::new(),
-        };
-    };
-    let Ok(raw) = zstd::bulk::decompress(&compressed, 64 * 1024 * 1024) else {
-        return FlowCacheIndex {
-            schema_version: FLOW_CACHE_SCHEMA_VERSION,
-            entries: BTreeMap::new(),
-        };
-    };
-    match postcard::from_bytes::<FlowCacheIndex>(&raw) {
-        Ok(idx) if idx.schema_version == FLOW_CACHE_SCHEMA_VERSION => idx,
-        _ => FlowCacheIndex {
-            schema_version: FLOW_CACHE_SCHEMA_VERSION,
-            entries: BTreeMap::new(),
-        },
+fn persist_flow_gate_runs(
+    store: &CasStore,
+    executed_misses: &[(usize, ContentDigest, CachedCaseRun)],
+) -> Result<(), CheckError> {
+    let mut blobs = Vec::with_capacity(executed_misses.len());
+    let mut keys = Vec::with_capacity(executed_misses.len());
+    for (_, run_key, run) in executed_misses {
+        // Do not cache wall-clock timeouts (non-deterministic across host load).
+        if run.stop_reason == StopReason::DeadlineExceeded {
+            continue;
+        }
+        let bytes = postcard::to_allocvec(run)
+            .map_err(|err| CheckError::Serialization(format!("case run encode: {err}")))?;
+        blobs.push((ArtifactKind::RunArtifact, bytes));
+        keys.push(*run_key);
     }
-}
-
-fn save_flow_cache_index(cas: &CasStore, index: &FlowCacheIndex) -> Result<(), CheckError> {
-    let raw = postcard::to_allocvec(index)
-        .map_err(|err| CheckError::Serialization(format!("flow cache index encode: {err}")))?;
-    let compressed = zstd::bulk::compress(&raw, FLOW_CACHE_ZSTD_LEVEL)
-        .map_err(|err| CheckError::Serialization(format!("flow cache index compress: {err}")))?;
-    atomic_write(&cas.root().join(FLOW_CACHE_INDEX_FILE), &compressed)
+    if !blobs.is_empty() {
+        let digests = store.put_blobs_batch(&blobs)?;
+        let ref_pairs: Vec<(ContentDigest, ContentDigest)> =
+            keys.into_iter().zip(digests).collect();
+        store.put_refs_batch(FLOW_CACHE_NAMESPACE, &ref_pairs)?;
+    }
+    Ok(())
 }
 
 /// Computes the deterministic content-addressed key for a case execution.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit execution inputs folded into the flow run cache key"
+)]
 pub fn flow_run_cache_key(
     spec_digest: ContentDigest,
     inputs_digest: ContentDigest,
     max_polls: Option<u64>,
     max_depth: Option<u64>,
+    memory_mb: Option<u64>,
+    track_coverage: bool,
     smt_mode: SmtMode,
+    engine_version: &str,
 ) -> ContentDigest {
     let mut hasher = blake3::Hasher::new();
     hasher.update(FLOW_RUN_KEY_DOMAIN);
+    hasher.update(&FLOW_CACHE_SCHEMA_VERSION.to_le_bytes());
+    let engine_len = u64::try_from(engine_version.len()).unwrap_or(u64::MAX);
+    hasher.update(&engine_len.to_le_bytes());
+    hasher.update(engine_version.as_bytes());
     hasher.update(spec_digest.as_bytes());
     hasher.update(inputs_digest.as_bytes());
     hasher.update(&max_polls.unwrap_or(0).to_le_bytes());
     hasher.update(&[u8::from(max_polls.is_some())]);
     hasher.update(&max_depth.unwrap_or(0).to_le_bytes());
     hasher.update(&[u8::from(max_depth.is_some())]);
+    hasher.update(&memory_mb.unwrap_or(0).to_le_bytes());
+    hasher.update(&[u8::from(memory_mb.is_some())]);
+    hasher.update(&[u8::from(track_coverage)]);
     match smt_mode {
         SmtMode::Disabled => {
             hasher.update(&[0]);
@@ -4361,6 +4370,7 @@ pub fn flow_run_cache_key(
             hasher.update(&[1]);
             hasher.update(&rlimit.to_le_bytes());
             hasher.update(&timeout_ms.unwrap_or(0).to_le_bytes());
+            hasher.update(&[u8::from(timeout_ms.is_some())]);
         }
     }
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
@@ -4834,7 +4844,10 @@ pub fn run_flow_gate(
         }
     }
 
-    let mut cache_index = effective_cas.map(load_flow_cache_index);
+    let _cas_lease = effective_cas
+        .map(|store| store.acquire_lease("flow-gate"))
+        .transpose()?;
+    let engine_id = flow_engine_identity();
 
     // 1. Partition selected cases into CAS hits vs misses (cheap sequential key check).
     let mut cached_runs: Vec<Option<(ContentDigest, CachedCaseRun)>> = vec![None; selected.len()];
@@ -4847,11 +4860,15 @@ pub fn run_flow_gate(
             inputs_digest,
             max_polls,
             max_depth,
+            flow.budget.memory_mb,
+            options.track_coverage,
             options.smt_mode,
+            &engine_id,
         );
-        if let (Some(store), Some(index)) = (effective_cas, cache_index.as_ref())
-            && let Some(blob_digest) = index.entries.get(&run_key)
-            && let Some(hit) = store.get_typed::<CachedCaseRun>(ArtifactKind::RunArtifact, blob_digest)?
+        if let Some(store) = effective_cas
+            && let Some(blob_digest) = store.get_ref(FLOW_CACHE_NAMESPACE, &run_key)?
+            && let Some(hit) =
+                store.get_typed::<CachedCaseRun>(ArtifactKind::RunArtifact, &blob_digest)?
         {
             cached_runs[idx] = Some((run_key, hit));
             continue;
@@ -4886,29 +4903,11 @@ pub fn run_flow_gate(
         })?
     };
 
-    // 3. Batch-persist newly computed runs into CAS under a single lock.
-    if let (Some(store), Some(index)) = (effective_cas, cache_index.as_mut())
+    // 3. Batch-persist newly computed runs and locked refs into CAS.
+    if let Some(store) = effective_cas
         && !executed_misses.is_empty()
     {
-        let mut blobs = Vec::with_capacity(executed_misses.len());
-        let mut keys = Vec::with_capacity(executed_misses.len());
-        for (_, run_key, run) in &executed_misses {
-            // Do not cache wall-clock timeouts (non-deterministic across host load).
-            if run.stop_reason == StopReason::DeadlineExceeded {
-                continue;
-            }
-            let bytes = postcard::to_allocvec(run)
-                .map_err(|err| CheckError::Serialization(format!("case run encode: {err}")))?;
-            blobs.push((ArtifactKind::RunArtifact, bytes));
-            keys.push(*run_key);
-        }
-        if !blobs.is_empty() {
-            let digests = store.put_blobs_batch(&blobs)?;
-            for (k, d) in keys.into_iter().zip(digests) {
-                index.entries.insert(k, d);
-            }
-            save_flow_cache_index(store, index)?;
-        }
+        persist_flow_gate_runs(store, &executed_misses)?;
     }
 
     // Merge hits and misses preserving deterministic sorted case order.
@@ -9780,5 +9779,54 @@ misunderstanding = "spells overflow float as written instead of canonically"
         assert_eq!(run.stop_reason, StopReason::OpenReading);
         assert_eq!(run.answer_kind, AnswerKind::Halted);
         assert_ne!(run.answer_kind, AnswerKind::Stuck);
+    }
+
+    #[test]
+    fn flow_run_cache_key_isolates_coverage_memory_and_engine_version() {
+        let spec = digest_bytes(b"spec-v1");
+        let inputs = digest_bytes(b"inputs-v1");
+        let base = flow_run_cache_key(
+            spec,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(512),
+            false,
+            SmtMode::Disabled,
+            "engine-a",
+        );
+        let with_cov = flow_run_cache_key(
+            spec,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(512),
+            true,
+            SmtMode::Disabled,
+            "engine-a",
+        );
+        let diff_mem = flow_run_cache_key(
+            spec,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(1024),
+            false,
+            SmtMode::Disabled,
+            "engine-a",
+        );
+        let diff_engine = flow_run_cache_key(
+            spec,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(512),
+            false,
+            SmtMode::Disabled,
+            "engine-b",
+        );
+        assert_ne!(base, with_cov, "track_coverage must isolate cache keys");
+        assert_ne!(base, diff_mem, "memory_mb must isolate cache keys");
+        assert_ne!(base, diff_engine, "engine_version must isolate cache keys");
     }
 }

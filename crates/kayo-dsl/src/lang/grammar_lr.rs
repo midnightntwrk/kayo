@@ -9,25 +9,76 @@
 //! 3. Table-driven parser codegen in `NativeLayer`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::lang::ast::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
-use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec};
+use crate::lang::ast::{
+    Assoc, BinOp, BitField, ByteReadKind, Expr, FieldPat, GrammarItem, GrammarRepeat, GrammarRhs,
+    HandleArm, HookBind, Pat, QueryClause, StatePat, TypeExpr, UnOp,
+};
+use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
+use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec, GrammarSourceKind};
 
-/// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by `(digest, grammar.name)`.
+const GRAMMAR_DIGEST_DOMAIN: &[u8] = b"kayo-dsl:v1:core-grammar-digest\0";
+
+/// Span-free, deterministic `BLAKE3` content digest of a [`CoreGrammar`].
 ///
-/// Keying by the grammar's content hash ensures mutated grammars always rebuild their table
-/// while repeated parses against an unchanged grammar reuse the compiled automaton in `O(1)`.
+/// Used as the infallible key for compiled `LALR(1)` parse tables so two grammars sharing a
+/// name never collide and `Span`-only shifts inside `guard` expressions never bust the cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GrammarDigest([u8; 32]);
+
+impl GrammarDigest {
+    /// Computes the canonical, span-free `BLAKE3` digest of `grammar`.
+    #[must_use]
+    pub fn of(grammar: &CoreGrammar) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(GRAMMAR_DIGEST_DOMAIN);
+        update_len_prefixed(&mut h, grammar.name.as_bytes());
+        hash_source_kind(&mut h, &grammar.source_kind);
+        update_len_prefixed(&mut h, grammar.ast_ty.as_bytes());
+        hash_usize(&mut h, grammar.tokens.len());
+        for tok in &grammar.tokens {
+            hash_token_spec(&mut h, tok);
+        }
+        hash_usize(&mut h, grammar.rules.len());
+        for rule in &grammar.rules {
+            hash_grammar_rule(&mut h, rule);
+        }
+        hash_usize(&mut h, grammar.nonterms.len());
+        for nt in &grammar.nonterms {
+            update_len_prefixed(&mut h, nt.name.as_bytes());
+            hash_usize(&mut h, nt.params.len());
+            for p in &nt.params {
+                update_len_prefixed(&mut h, p.name.as_bytes());
+                hash_type_expr(&mut h, &p.ty);
+            }
+            update_len_prefixed(&mut h, nt.ast_ty.as_bytes());
+            hash_usize(&mut h, nt.rules.len());
+            for rule in &nt.rules {
+                hash_grammar_rule(&mut h, rule);
+            }
+        }
+        Self(*h.finalize().as_bytes())
+    }
+
+    /// Returns the raw 32-byte digest.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// Build or fetch a cached `LALR(1)` parse table for `grammar` keyed by its span-free
+/// [`GrammarDigest`].
+///
+/// Keying strictly by the grammar's structural content digest ensures mutated grammars always
+/// rebuild their table while repeated parses against an unchanged grammar reuse the compiled
+/// automaton in `O(1)` without ever falling back to grammar names.
 #[must_use]
 pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
-    static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], Arc<LrTable>>>> = OnceLock::new();
-    let mut hasher = blake3::Hasher::new();
-    if let Ok(bytes) = serde_json::to_vec(grammar) {
-        hasher.update(&bytes);
-    } else {
-        hasher.update(grammar.name.as_bytes());
-    }
-    let key = *hasher.finalize().as_bytes();
+    static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<LrTable>>>> = OnceLock::new();
+    let key = GrammarDigest::of(grammar);
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
@@ -42,6 +93,886 @@ pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
         guard.insert(key, Arc::clone(&built));
     }
     built
+}
+
+fn hash_tag(h: &mut blake3::Hasher, tag: u8) {
+    h.update(&[tag]);
+}
+
+fn hash_tag2(h: &mut blake3::Hasher, tag: u8, flag: bool) {
+    h.update(&[tag, u8::from(flag)]);
+}
+
+fn hash_usize(h: &mut blake3::Hasher, n: usize) {
+    let v = u64::try_from(n).unwrap_or(u64::MAX);
+    h.update(&v.to_le_bytes());
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_source_kind(h: &mut blake3::Hasher, kind: &GrammarSourceKind) {
+    match kind {
+        GrammarSourceKind::Str => hash_tag(h, 0),
+        GrammarSourceKind::TokensGroup(name) => {
+            hash_tag(h, 1);
+            update_len_prefixed(h, name.as_bytes());
+        }
+        GrammarSourceKind::ScannerMachine(name) => {
+            hash_tag(h, 2);
+            update_len_prefixed(h, name.as_bytes());
+        }
+        GrammarSourceKind::Bytes => hash_tag(h, 3),
+    }
+}
+
+fn hash_token_spec(h: &mut blake3::Hasher, tok: &CoreTokenSpec) {
+    update_len_prefixed(h, tok.name.as_bytes());
+    hash_type_expr(h, &tok.ty);
+    update_len_prefixed(h, tok.pattern.as_bytes());
+    update_len_prefixed(h, tok.scope.as_bytes());
+    h.update(&[u8::from(tok.is_skip)]);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_assoc(h: &mut blake3::Hasher, assoc: Assoc) {
+    let tag = match assoc {
+        Assoc::Left => 0_u8,
+        Assoc::Right => 1,
+        Assoc::NonAssoc => 2,
+    };
+    h.update(&[tag]);
+}
+
+fn hash_grammar_rule(h: &mut blake3::Hasher, rule: &CoreGrammarRule) {
+    hash_usize(h, rule.level);
+    hash_assoc(h, rule.assoc);
+    hash_usize(h, rule.items.len());
+    for item in &rule.items {
+        hash_grammar_item(h, item);
+    }
+    hash_grammar_rhs(h, &rule.rhs);
+    match &rule.guard {
+        Some(expr) => {
+            hash_tag(h, 1);
+            hash_expr_span_free(h, expr);
+        }
+        None => hash_tag(h, 0),
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_grammar_repeat(h: &mut blake3::Hasher, repeat: &GrammarRepeat) {
+    match repeat {
+        GrammarRepeat::One => hash_tag(h, 0),
+        GrammarRepeat::Opt => hash_tag(h, 1),
+        GrammarRepeat::Many0 => hash_tag(h, 2),
+        GrammarRepeat::Many1 => hash_tag(h, 3),
+        GrammarRepeat::Sep0(sep) => {
+            hash_tag(h, 4);
+            update_len_prefixed(h, sep.as_bytes());
+        }
+        GrammarRepeat::Sep1(sep) => {
+            hash_tag(h, 5);
+            update_len_prefixed(h, sep.as_bytes());
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_byte_read_kind(h: &mut blake3::Hasher, kind: ByteReadKind) {
+    let tag = match kind {
+        ByteReadKind::U8 => 0_u8,
+        ByteReadKind::U16Be => 1,
+        ByteReadKind::U16Le => 2,
+        ByteReadKind::U32Be => 3,
+        ByteReadKind::U32Le => 4,
+        ByteReadKind::Take => 5,
+    };
+    h.update(&[tag]);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_grammar_item(h: &mut blake3::Hasher, item: &GrammarItem) {
+    match item {
+        GrammarItem::Lit(lit) => {
+            h.update(&[0]);
+            update_len_prefixed(h, lit.as_bytes());
+        }
+        GrammarItem::TokCap { tok_name, var } => {
+            h.update(&[1]);
+            update_len_prefixed(h, tok_name.as_bytes());
+            update_len_prefixed(h, var.as_bytes());
+        }
+        GrammarItem::TokVariant {
+            enum_name,
+            variant,
+            vars,
+        } => {
+            h.update(&[2]);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+            hash_usize(h, vars.len());
+            for v in vars {
+                update_len_prefixed(h, v.as_bytes());
+            }
+        }
+        GrammarItem::ByteRead {
+            var,
+            kind,
+            len_expr,
+        } => {
+            h.update(&[3]);
+            update_len_prefixed(h, var.as_bytes());
+            hash_byte_read_kind(h, *kind);
+            match len_expr {
+                Some(expr) => {
+                    hash_tag(h, 1);
+                    hash_expr_span_free(h, expr);
+                }
+                None => hash_tag(h, 0),
+            }
+        }
+        GrammarItem::NonTerm(var) => {
+            h.update(&[4]);
+            update_len_prefixed(h, var.as_bytes());
+        }
+        GrammarItem::TypedNonTerm {
+            var,
+            nonterm,
+            args,
+            repeat,
+        } => {
+            h.update(&[5]);
+            update_len_prefixed(h, var.as_bytes());
+            update_len_prefixed(h, nonterm.as_bytes());
+            hash_usize(h, args.len());
+            for arg in args {
+                hash_expr_span_free(h, arg);
+            }
+            hash_grammar_repeat(h, repeat);
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_grammar_rhs(h: &mut blake3::Hasher, rhs: &GrammarRhs) {
+    match rhs {
+        GrammarRhs::Ctor {
+            enum_name,
+            variant,
+            args,
+        } => {
+            h.update(&[0]);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                update_len_prefixed(h, a.as_bytes());
+            }
+        }
+        GrammarRhs::UnitCtor { enum_name, variant } => {
+            h.update(&[1]);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+        }
+        GrammarRhs::BracketVar(var) => {
+            h.update(&[2]);
+            update_len_prefixed(h, var.as_bytes());
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_type_expr(h: &mut blake3::Hasher, ty: &TypeExpr) {
+    match ty {
+        TypeExpr::Unit => hash_tag(h, 0),
+        TypeExpr::Bool => hash_tag(h, 1),
+        TypeExpr::U8 => hash_tag(h, 2),
+        TypeExpr::U16 => hash_tag(h, 3),
+        TypeExpr::U32 => hash_tag(h, 4),
+        TypeExpr::U64 => hash_tag(h, 5),
+        TypeExpr::I64 => hash_tag(h, 6),
+        TypeExpr::U256 => hash_tag(h, 7),
+        TypeExpr::Int => hash_tag(h, 8),
+        TypeExpr::Str => hash_tag(h, 9),
+        TypeExpr::Bytes => hash_tag(h, 10),
+        TypeExpr::Option(inner) => {
+            hash_tag(h, 11);
+            hash_type_expr(h, inner);
+        }
+        TypeExpr::Result(ok, err) => {
+            hash_tag(h, 12);
+            hash_type_expr(h, ok);
+            hash_type_expr(h, err);
+        }
+        TypeExpr::List(inner) => {
+            hash_tag(h, 13);
+            hash_type_expr(h, inner);
+        }
+        TypeExpr::Trace(inner) => {
+            hash_tag(h, 14);
+            hash_type_expr(h, inner);
+        }
+        TypeExpr::Map(k, v) => {
+            hash_tag(h, 15);
+            hash_type_expr(h, k);
+            hash_type_expr(h, v);
+        }
+        TypeExpr::Set(inner) => {
+            hash_tag(h, 16);
+            hash_type_expr(h, inner);
+        }
+        TypeExpr::Pool(inner) => {
+            hash_tag(h, 17);
+            hash_type_expr(h, inner);
+        }
+        TypeExpr::Tuple(a, b, more) => {
+            hash_tag2(h, 18, *more);
+            hash_type_expr(h, a);
+            hash_type_expr(h, b);
+        }
+        TypeExpr::Named(name, args) => {
+            hash_tag(h, 19);
+            update_len_prefixed(h, name.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                hash_type_expr(h, a);
+            }
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_field_pat_span_free(h: &mut blake3::Hasher, fp: &FieldPat) {
+    match fp {
+        FieldPat::Named(name, pat) => {
+            hash_tag(h, 0);
+            update_len_prefixed(h, name.as_bytes());
+            hash_pat_span_free(h, pat);
+        }
+        FieldPat::Shorthand(name) => {
+            hash_tag(h, 1);
+            update_len_prefixed(h, name.as_bytes());
+        }
+        FieldPat::Rest => hash_tag(h, 2),
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_bit_field_span_free(h: &mut blake3::Hasher, bf: &BitField) {
+    match bf {
+        BitField::Lit {
+            value,
+            width,
+            span: _,
+        } => {
+            h.update(&[0]);
+            h.update(&value.to_le_bytes());
+            h.update(&width.to_le_bytes());
+        }
+        BitField::Var {
+            name,
+            width,
+            span: _,
+        } => {
+            h.update(&[1]);
+            update_len_prefixed(h, name.as_bytes());
+            h.update(&width.to_le_bytes());
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive span-free structural hasher over every Pat variant"
+)]
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_pat_span_free(h: &mut blake3::Hasher, pat: &Pat) {
+    match pat {
+        Pat::Wild(_) => hash_tag(h, 0),
+        Pat::Int(n, _) => {
+            hash_tag(h, 1);
+            h.update(&n.to_le_bytes());
+        }
+        Pat::BigInt(n, _) => {
+            hash_tag(h, 2);
+            h.update(&n.to_be_bytes());
+        }
+        Pat::Bool(b, _) => hash_tag2(h, 3, *b),
+        Pat::Str(s, _) => {
+            hash_tag(h, 4);
+            update_len_prefixed(h, s.as_bytes());
+        }
+        Pat::Var(v, _) => {
+            hash_tag(h, 5);
+            update_len_prefixed(h, v.as_bytes());
+        }
+        Pat::At(v, inner, _) => {
+            hash_tag(h, 6);
+            update_len_prefixed(h, v.as_bytes());
+            hash_pat_span_free(h, inner);
+        }
+        Pat::Or(a, b, _) => {
+            hash_tag(h, 7);
+            hash_pat_span_free(h, a);
+            hash_pat_span_free(h, b);
+        }
+        Pat::Some(p, _) => {
+            hash_tag(h, 8);
+            hash_pat_span_free(h, p);
+        }
+        Pat::None(_) => hash_tag(h, 9),
+        Pat::Ok(p, _) => {
+            hash_tag(h, 10);
+            hash_pat_span_free(h, p);
+        }
+        Pat::Err(p, _) => {
+            hash_tag(h, 11);
+            hash_pat_span_free(h, p);
+        }
+        Pat::Tuple(a, b, _) => {
+            hash_tag(h, 12);
+            hash_pat_span_free(h, a);
+            hash_pat_span_free(h, b);
+        }
+        Pat::Ctor {
+            enum_name,
+            variant,
+            args,
+            span: _,
+        } => {
+            hash_tag(h, 13);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                hash_pat_span_free(h, a);
+            }
+        }
+        Pat::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span: _,
+        } => {
+            hash_tag(h, 14);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+            hash_usize(h, fields.len());
+            for f in fields {
+                hash_field_pat_span_free(h, f);
+            }
+        }
+        Pat::Struct {
+            name,
+            fields,
+            span: _,
+        } => {
+            hash_tag(h, 15);
+            update_opt_len_prefixed(h, name.as_deref());
+            hash_usize(h, fields.len());
+            for f in fields {
+                hash_field_pat_span_free(h, f);
+            }
+        }
+        Pat::Bits(bfs, _) => {
+            hash_tag(h, 16);
+            hash_usize(h, bfs.len());
+            for bf in bfs {
+                hash_bit_field_span_free(h, bf);
+            }
+        }
+        Pat::ListEmpty(_) => hash_tag(h, 17),
+        Pat::ListSingle(p, _) => {
+            hash_tag(h, 18);
+            hash_pat_span_free(h, p);
+        }
+        Pat::ListCons {
+            head,
+            tail,
+            span: _,
+        } => {
+            hash_tag(h, 19);
+            hash_pat_span_free(h, head);
+            hash_pat_span_free(h, tail);
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_state_pat_span_free(h: &mut blake3::Hasher, sp: &StatePat) {
+    match sp {
+        StatePat::Unit(name) => {
+            h.update(&[0]);
+            update_len_prefixed(h, name.as_bytes());
+        }
+        StatePat::Tuple(name, args) => {
+            h.update(&[1]);
+            update_len_prefixed(h, name.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                hash_pat_span_free(h, a);
+            }
+        }
+        StatePat::Struct(name, fields) => {
+            h.update(&[2]);
+            update_len_prefixed(h, name.as_bytes());
+            hash_usize(h, fields.len());
+            for f in fields {
+                hash_field_pat_span_free(h, f);
+            }
+        }
+    }
+}
+
+fn hash_hook_bind_span_free(h: &mut blake3::Hasher, hb: &HookBind) {
+    update_len_prefixed(h, hb.hook.as_bytes());
+    update_len_prefixed(h, hb.op.as_bytes());
+    hash_usize(h, hb.args.len());
+    for a in &hb.args {
+        hash_expr_span_free(h, a);
+    }
+    hash_expr_span_free(h, &hb.result);
+}
+
+fn hash_handle_arm_span_free(h: &mut blake3::Hasher, arm: &HandleArm) {
+    hash_state_pat_span_free(h, &arm.state_pat);
+    update_len_prefixed(h, arm.rule_name.as_bytes());
+    hash_expr_span_free(h, &arm.arg);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_query_clause_span_free(h: &mut blake3::Hasher, clause: &QueryClause) {
+    match clause {
+        QueryClause::Requires(expr, _) => {
+            h.update(&[0]);
+            hash_expr_span_free(h, expr);
+        }
+        QueryClause::RequiresForall {
+            var,
+            list_id,
+            pred,
+            span: _,
+        } => {
+            h.update(&[1]);
+            update_len_prefixed(h, var.as_bytes());
+            update_len_prefixed(h, list_id.as_bytes());
+            hash_expr_span_free(h, pred);
+        }
+        QueryClause::Let(pat, expr, _) => {
+            h.update(&[2]);
+            hash_pat_span_free(h, pat);
+            hash_expr_span_free(h, expr);
+        }
+    }
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_unop(h: &mut blake3::Hasher, op: UnOp) {
+    let tag = match op {
+        UnOp::Not => 0_u8,
+        UnOp::Neg => 1,
+    };
+    h.update(&[tag]);
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_binop(h: &mut blake3::Hasher, op: BinOp) {
+    let tag = match op {
+        BinOp::Add => 0_u8,
+        BinOp::Sub => 1,
+        BinOp::Mul => 2,
+        BinOp::Div => 3,
+        BinOp::Rem => 4,
+        BinOp::BitAnd => 5,
+        BinOp::BitOr => 6,
+        BinOp::BitXor => 7,
+        BinOp::Shl => 8,
+        BinOp::Shr => 9,
+        BinOp::Concat => 10,
+        BinOp::Eq => 11,
+        BinOp::Ne => 12,
+        BinOp::Lt => 13,
+        BinOp::Le => 14,
+        BinOp::Gt => 15,
+        BinOp::Ge => 16,
+        BinOp::And => 17,
+        BinOp::Or => 18,
+        BinOp::Implies => 19,
+    };
+    h.update(&[tag]);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive span-free structural hasher over every Expr variant"
+)]
+#[deny(clippy::wildcard_enum_match_arm)]
+fn hash_expr_span_free(h: &mut blake3::Hasher, expr: &Expr) {
+    match expr {
+        Expr::Unit(_) => hash_tag(h, 0),
+        Expr::Int(n, _) => {
+            hash_tag(h, 1);
+            h.update(&n.to_le_bytes());
+        }
+        Expr::BigInt(n, _) => {
+            hash_tag(h, 2);
+            h.update(&n.to_be_bytes());
+        }
+        Expr::Bool(b, _) => hash_tag2(h, 3, *b),
+        Expr::Str(s, _) => {
+            hash_tag(h, 4);
+            update_len_prefixed(h, s.as_bytes());
+        }
+        Expr::Var(v, _) => {
+            hash_tag(h, 5);
+            update_len_prefixed(h, v.as_bytes());
+        }
+        Expr::Tuple(a, b, _) => {
+            hash_tag(h, 6);
+            hash_expr_span_free(h, a);
+            hash_expr_span_free(h, b);
+        }
+        Expr::Forall {
+            var,
+            list_id,
+            pred,
+            span: _,
+        } => {
+            hash_tag(h, 7);
+            update_len_prefixed(h, var.as_bytes());
+            update_len_prefixed(h, list_id.as_bytes());
+            hash_expr_span_free(h, pred);
+        }
+        Expr::Exists {
+            var,
+            list_id,
+            pred,
+            span: _,
+        } => {
+            hash_tag(h, 8);
+            update_len_prefixed(h, var.as_bytes());
+            update_len_prefixed(h, list_id.as_bytes());
+            hash_expr_span_free(h, pred);
+        }
+        Expr::Some(e, _) => {
+            hash_tag(h, 9);
+            hash_expr_span_free(h, e);
+        }
+        Expr::None(_) => hash_tag(h, 10),
+        Expr::Ok(e, _) => {
+            hash_tag(h, 11);
+            hash_expr_span_free(h, e);
+        }
+        Expr::Err(e, _) => {
+            hash_tag(h, 12);
+            hash_expr_span_free(h, e);
+        }
+        Expr::MachineInit {
+            machine,
+            fields,
+            hook_binds,
+            span: _,
+        } => {
+            h.update(&[13]);
+            update_len_prefixed(h, machine.as_bytes());
+            hash_usize(h, fields.len());
+            for (k, v) in fields {
+                update_len_prefixed(h, k.as_bytes());
+                hash_expr_span_free(h, v);
+            }
+            hash_usize(h, hook_binds.len());
+            for hb in hook_binds {
+                hash_hook_bind_span_free(h, hb);
+            }
+        }
+        Expr::MachineRun {
+            machine,
+            fields,
+            handle_arms,
+            hook_binds,
+            span: _,
+        } => {
+            h.update(&[14]);
+            update_len_prefixed(h, machine.as_bytes());
+            hash_usize(h, fields.len());
+            for (k, v) in fields {
+                update_len_prefixed(h, k.as_bytes());
+                hash_expr_span_free(h, v);
+            }
+            hash_usize(h, handle_arms.len());
+            for arm in handle_arms {
+                hash_handle_arm_span_free(h, arm);
+            }
+            hash_usize(h, hook_binds.len());
+            for hb in hook_binds {
+                hash_hook_bind_span_free(h, hb);
+            }
+        }
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            span: _,
+        } => {
+            h.update(&[15]);
+            hash_expr_span_free(h, list);
+            hash_expr_span_free(h, init);
+            update_len_prefixed(h, acc_var.as_bytes());
+            update_len_prefixed(h, elem_var.as_bytes());
+            hash_expr_span_free(h, body);
+        }
+        Expr::QualCall {
+            ns,
+            op,
+            args,
+            span: _,
+        } => {
+            h.update(&[16]);
+            update_len_prefixed(h, ns.as_bytes());
+            update_len_prefixed(h, op.as_bytes());
+            match args {
+                Some(xs) => {
+                    hash_tag(h, 1);
+                    hash_usize(h, xs.len());
+                    for a in xs {
+                        hash_expr_span_free(h, a);
+                    }
+                }
+                None => hash_tag(h, 0),
+            }
+        }
+        Expr::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span: _,
+        } => {
+            h.update(&[17]);
+            update_len_prefixed(h, enum_name.as_bytes());
+            update_len_prefixed(h, variant.as_bytes());
+            hash_usize(h, fields.len());
+            for (k, v) in fields {
+                update_len_prefixed(h, k.as_bytes());
+                hash_expr_span_free(h, v);
+            }
+        }
+        Expr::StructLit {
+            name,
+            base,
+            fields,
+            span: _,
+        } => {
+            h.update(&[18]);
+            update_len_prefixed(h, name.as_bytes());
+            match base {
+                Some(b) => {
+                    hash_tag(h, 1);
+                    hash_expr_span_free(h, b);
+                }
+                None => hash_tag(h, 0),
+            }
+            hash_usize(h, fields.len());
+            for (k, v) in fields {
+                update_len_prefixed(h, k.as_bytes());
+                hash_expr_span_free(h, v);
+            }
+        }
+        Expr::List(xs, _) => {
+            h.update(&[19]);
+            hash_usize(h, xs.len());
+            for x in xs {
+                hash_expr_span_free(h, x);
+            }
+        }
+        Expr::ListCons {
+            head,
+            tail,
+            span: _,
+        } => {
+            h.update(&[20]);
+            hash_expr_span_free(h, head);
+            hash_expr_span_free(h, tail);
+        }
+        Expr::Call {
+            callee,
+            args,
+            span: _,
+        } => {
+            h.update(&[21]);
+            update_len_prefixed(h, callee.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                hash_expr_span_free(h, a);
+            }
+        }
+        Expr::MethodCall {
+            base,
+            method,
+            args,
+            span: _,
+        } => {
+            h.update(&[22]);
+            hash_expr_span_free(h, base);
+            update_len_prefixed(h, method.as_bytes());
+            hash_usize(h, args.len());
+            for a in args {
+                hash_expr_span_free(h, a);
+            }
+        }
+        Expr::Field {
+            base,
+            field,
+            span: _,
+        } => {
+            h.update(&[23]);
+            hash_expr_span_free(h, base);
+            update_len_prefixed(h, field.as_bytes());
+        }
+        Expr::Try(e, _) => {
+            h.update(&[24]);
+            hash_expr_span_free(h, e);
+        }
+        Expr::Assert {
+            cond,
+            rest,
+            span: _,
+        } => {
+            h.update(&[25]);
+            hash_expr_span_free(h, cond);
+            match rest {
+                Some(r) => {
+                    hash_tag(h, 1);
+                    hash_expr_span_free(h, r);
+                }
+                None => hash_tag(h, 0),
+            }
+        }
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            span: _,
+        } => {
+            h.update(&[26]);
+            hash_pat_span_free(h, pat);
+            match ty {
+                Some(t) => {
+                    hash_tag(h, 1);
+                    hash_type_expr(h, t);
+                }
+                None => hash_tag(h, 0),
+            }
+            hash_expr_span_free(h, value);
+            hash_expr_span_free(h, body);
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            span: _,
+        } => {
+            h.update(&[27]);
+            hash_expr_span_free(h, cond);
+            hash_expr_span_free(h, then_br);
+            hash_expr_span_free(h, else_br);
+        }
+        Expr::Match {
+            scrutinee,
+            arms,
+            span: _,
+        } => {
+            h.update(&[28]);
+            hash_expr_span_free(h, scrutinee);
+            hash_usize(h, arms.len());
+            for (p, e) in arms {
+                hash_pat_span_free(h, p);
+                hash_expr_span_free(h, e);
+            }
+        }
+        Expr::TemporalMatch {
+            trace,
+            s1,
+            mid,
+            s2,
+            clauses,
+            then_br,
+            else_br,
+            span: _,
+        } => {
+            h.update(&[29]);
+            hash_expr_span_free(h, trace);
+            update_len_prefixed(h, s1.as_bytes());
+            update_len_prefixed(h, mid.as_bytes());
+            update_len_prefixed(h, s2.as_bytes());
+            hash_usize(h, clauses.len());
+            for c in clauses {
+                hash_query_clause_span_free(h, c);
+            }
+            hash_expr_span_free(h, then_br);
+            hash_expr_span_free(h, else_br);
+        }
+        Expr::Unary {
+            op,
+            expr: inner,
+            span: _,
+        } => {
+            h.update(&[30]);
+            hash_unop(h, *op);
+            hash_expr_span_free(h, inner);
+        }
+        Expr::Binary {
+            op,
+            lhs,
+            rhs,
+            span: _,
+        } => {
+            h.update(&[31]);
+            hash_binop(h, *op);
+            hash_expr_span_free(h, lhs);
+            hash_expr_span_free(h, rhs);
+        }
+        Expr::IsPat {
+            expr: inner,
+            pat,
+            span: _,
+        } => {
+            h.update(&[32]);
+            hash_expr_span_free(h, inner);
+            hash_pat_span_free(h, pat);
+        }
+        Expr::Discard(e, _) => {
+            h.update(&[33]);
+            hash_expr_span_free(h, e);
+        }
+        Expr::Lambda {
+            params,
+            body,
+            span: _,
+        } => {
+            h.update(&[34]);
+            hash_usize(h, params.len());
+            for p in params {
+                hash_pat_span_free(h, p);
+            }
+            hash_expr_span_free(h, body);
+        }
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            span: _,
+        } => {
+            h.update(&[35]);
+            hash_expr_span_free(h, inner);
+            hash_usize(h, handlers.len());
+            for (eff, h_expr) in handlers {
+                update_len_prefixed(h, eff.as_bytes());
+                hash_expr_span_free(h, h_expr);
+            }
+        }
+    }
 }
 
 /// Symbol in a desugared CFG production.
@@ -1305,7 +2236,6 @@ fn enumerate_cfg_splits(
 /// recognizes string literals, hex literals, decimal numbers, identifiers, and longest-match
 /// literal punctuation/operators declared in `grammar.rules`.
 #[must_use]
-#[expect(clippy::too_many_lines, reason = "pure-Rust maximal-munch lexer over CoreGrammar literals and tokens")]
 pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
     // Collect all literal punctuation/operator tokens (non-ident literals) sorted longest-first
     let mut sym_lits: Vec<String> = Vec::new();
@@ -1346,16 +2276,16 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        // Line comment `// ...`
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        // Line comment `// ...` (only when `"//"` is not a declared grammar literal)
+        if !seen.contains("//") && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        // Block comment `/* ... */`
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        // Block comment `/* ... */` (only when `"/*"` is not a declared grammar literal)
+        if !seen.contains("/*") && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
@@ -1432,9 +2362,216 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
     out
 }
 
-/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
-#[must_use]
-pub fn skip_grammar_trivia(src: &str, mut pos: usize) -> usize {
+/// Error encountered while skipping grammar trivia (e.g. an unterminated block comment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriviaError {
+    /// A block comment starting at byte `offset` reached EOF without a closing `*/`.
+    UnterminatedBlockComment {
+        /// Zero-based byte offset of the opening `/*`.
+        offset: usize,
+    },
+}
+
+impl fmt::Display for TriviaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnterminatedBlockComment { .. } => f.write_str("unterminated block comment"),
+        }
+    }
+}
+
+impl std::error::Error for TriviaError {}
+
+fn is_block_comment_pattern(pat: &str) -> bool {
+    pat.starts_with("/*") || pat.starts_with("/\\*")
+}
+
+fn is_whitespace_pattern(pat: &str) -> bool {
+    matches!(
+        pat,
+        "\\s+" | "\\s*" | "[ \\t\\r\\n]+" | "[ \t\r\n]+" | "[ \\t]+" | "[ \t]+"
+    ) || (pat.starts_with('[')
+        && (pat.ends_with("]+") || pat.ends_with("]*"))
+        && pat[1..pat.len() - 2]
+            .replace("\\t", "\t")
+            .replace("\\r", "\r")
+            .replace("\\n", "\n")
+            .bytes()
+            .all(|b| b.is_ascii_whitespace()))
+}
+
+fn match_whitespace_pattern(pat: &str, rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    if pat == "\\s+" || pat == "\\s*" {
+        let len = bytes
+            .iter()
+            .take_while(|b| b.is_ascii_whitespace())
+            .count();
+        return (len > 0).then_some(len);
+    }
+    if let Some(inner) = pat
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix("]+").or_else(|| s.strip_suffix("]*")))
+    {
+        let allowed = inner
+            .replace("\\t", "\t")
+            .replace("\\r", "\r")
+            .replace("\\n", "\n");
+        let allowed_bytes = allowed.as_bytes();
+        let len = bytes
+            .iter()
+            .take_while(|b| allowed_bytes.contains(b))
+            .count();
+        return (len > 0).then_some(len);
+    }
+    None
+}
+
+fn grammar_referenced_tokens_and_literals<'a>(
+    grammar: &'a CoreGrammar,
+) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
+    let mut used_toks = BTreeSet::new();
+    let mut lits = BTreeSet::new();
+    let mut visit_rules = |rules: &'a [CoreGrammarRule]| {
+        for rule in rules {
+            for item in &rule.items {
+                match item {
+                    GrammarItem::Lit(lit) => {
+                        lits.insert(lit.as_str());
+                    }
+                    GrammarItem::TokCap { tok_name, .. } => {
+                        used_toks.insert(tok_name.as_str());
+                    }
+                    GrammarItem::TypedNonTerm { nonterm, .. } => {
+                        used_toks.insert(nonterm.as_str());
+                    }
+                    GrammarItem::TokVariant { .. }
+                    | GrammarItem::ByteRead { .. }
+                    | GrammarItem::NonTerm(_) => {}
+                }
+            }
+        }
+    };
+    visit_rules(&grammar.rules);
+    for nt in &grammar.nonterms {
+        visit_rules(&nt.rules);
+    }
+    (used_toks, lits)
+}
+
+/// Advance `pos` past leading trivia declared by `grammar` (`#[skip]` tokens and unreferenced
+/// `#[highlight(comment)]` / `#[highlight(block_comment)]` tokens).
+///
+/// Unlike legacy hardcoded trivia skipping, this honors the grammar's declared skip tokens so a
+/// user grammar that uses `//` or `/*` as a real token parses cleanly, and fails loudly on
+/// unterminated `/*` block comments instead of silently consuming to EOF.
+///
+/// # Errors
+/// Returns [`TriviaError::UnterminatedBlockComment`] if a skipped block comment reaches EOF
+/// without a closing `*/`.
+pub fn try_skip_grammar_trivia_for_grammar(
+    grammar: &CoreGrammar,
+    src: &str,
+    mut pos: usize,
+) -> Result<usize, TriviaError> {
+    let bytes = src.as_bytes();
+    let has_explicit_skip = grammar.tokens.iter().any(|t| t.is_skip);
+    let (used_toks, lits) = grammar_referenced_tokens_and_literals(grammar);
+
+    let trivia_specs: Vec<&CoreTokenSpec> = grammar
+        .tokens
+        .iter()
+        .filter(|spec| {
+            if spec.is_skip {
+                return true;
+            }
+            if (spec.scope == "comment" || spec.scope == "block_comment")
+                && !used_toks.contains(spec.name.as_str())
+            {
+                if spec.pattern.starts_with("//") && lits.contains("//") {
+                    return false;
+                }
+                if is_block_comment_pattern(&spec.pattern) && lits.contains("/*") {
+                    return false;
+                }
+                return true;
+            }
+            false
+        })
+        .collect();
+
+    let skip_default_line_comment = !lits.contains("//")
+        && !grammar
+            .tokens
+            .iter()
+            .any(|t| !t.is_skip && t.scope != "comment" && t.pattern.starts_with("//"));
+    let skip_default_block_comment = !lits.contains("/*")
+        && !grammar.tokens.iter().any(|t| {
+            !t.is_skip && t.scope != "block_comment" && is_block_comment_pattern(&t.pattern)
+        });
+
+    while pos < bytes.len() {
+        let rest = &src[pos..];
+        let mut best_len = 0usize;
+        for spec in &trivia_specs {
+            if is_block_comment_pattern(&spec.pattern) && rest.starts_with("/*") {
+                let mut i = 2;
+                while i + 1 < rest.len()
+                    && !(rest.as_bytes()[i] == b'*' && rest.as_bytes()[i + 1] == b'/')
+                {
+                    i += 1;
+                }
+                if i + 1 >= rest.len() {
+                    return Err(TriviaError::UnterminatedBlockComment { offset: pos });
+                }
+                best_len = best_len.max(i + 2);
+                continue;
+            }
+            if let Some(len) = match_token_prefix(spec, rest) {
+                best_len = best_len.max(len);
+            }
+        }
+        if best_len > 0 {
+            pos += best_len;
+            continue;
+        }
+        if skip_default_line_comment && rest.starts_with("//") {
+            pos += 2;
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if skip_default_block_comment && rest.starts_with("/*") {
+            let start = pos;
+            pos += 2;
+            while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
+                pos += 1;
+            }
+            if pos + 1 >= bytes.len() {
+                return Err(TriviaError::UnterminatedBlockComment { offset: start });
+            }
+            pos += 2;
+            continue;
+        }
+        if !has_explicit_skip && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        break;
+    }
+    Ok(pos)
+}
+
+/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments, returning
+/// [`TriviaError::UnterminatedBlockComment`] if a `/*` comment is unterminated.
+///
+/// # Errors
+/// Returns [`TriviaError::UnterminatedBlockComment`] when `/*` reaches EOF without `*/`.
+pub fn try_skip_grammar_trivia(src: &str, mut pos: usize) -> Result<usize, TriviaError> {
     let bytes = src.as_bytes();
     while pos < bytes.len() {
         let b = bytes[pos];
@@ -1450,16 +2587,26 @@ pub fn skip_grammar_trivia(src: &str, mut pos: usize) -> usize {
             continue;
         }
         if b == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'*' {
+            let start = pos;
             pos += 2;
             while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
                 pos += 1;
             }
-            pos = (pos + 2).min(bytes.len());
+            if pos + 1 >= bytes.len() {
+                return Err(TriviaError::UnterminatedBlockComment { offset: start });
+            }
+            pos += 2;
             continue;
         }
         break;
     }
-    pos
+    Ok(pos)
+}
+
+/// Advance `pos` past leading ASCII whitespace and `//` / `/* ... */` comments.
+#[must_use]
+pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
+    try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
 }
 
 /// Match the longest prefix of `rest` accepted by `spec.pattern`, returning its byte length.
@@ -1470,6 +2617,20 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
         return None;
     }
     let pat = spec.pattern.as_str();
+    if is_whitespace_pattern(pat) {
+        return match_whitespace_pattern(pat, rest);
+    }
+    if let Some(prefix) = pat
+        .strip_suffix("[^\\n]*")
+        .or_else(|| pat.strip_suffix("[^\n]*"))
+        && !prefix.is_empty()
+    {
+        if rest.starts_with(prefix) {
+            let len = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
+            return Some(len);
+        }
+        return None;
+    }
     if pat.starts_with("//") {
         if rest.starts_with("//") {
             let len = bytes.iter().position(|&b| b == b'\n').unwrap_or(bytes.len());
@@ -1590,7 +2751,7 @@ pub fn scan_next_token_context_aware(
     src: &str,
     pos: usize,
 ) -> Option<(usize, String, usize, usize)> {
-    let tok_start = skip_grammar_trivia(src, pos);
+    let tok_start = try_skip_grammar_trivia_for_grammar(grammar, src, pos).ok()?;
     if tok_start >= src.len() {
         return Some((0usize, String::new(), tok_start, tok_start));
     }
@@ -1671,6 +2832,9 @@ pub fn token_matches_spec(spec: &CoreTokenSpec, tok: &str) -> bool {
         return false;
     }
     let pat = spec.pattern.as_str();
+    if is_whitespace_pattern(pat) {
+        return match_whitespace_pattern(pat, tok) == Some(tok.len());
+    }
     if pat.starts_with("//") {
         return tok.starts_with("//");
     }
@@ -1724,5 +2888,193 @@ pub fn parse_token_int(ty: &TypeExpr, tok: &str) -> Option<i128> {
         i128::from_str_radix(hex, 16).ok()
     } else {
         clean.parse::<i128>().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GrammarDigest, TriviaError, cached_lalr1_table, try_skip_grammar_trivia,
+        try_skip_grammar_trivia_for_grammar,
+    };
+    use crate::lang::ast::{Assoc, Expr, GrammarItem, GrammarRhs, TypeExpr};
+    use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreNonTerm, CoreTokenSpec, GrammarSourceKind};
+    use crate::lang::span::Span;
+    use crate::lang::{elaborate_spec, eval_spec};
+
+    #[test]
+    fn grammar_honors_skip_tokens_so_double_slash_operator_is_not_eaten_as_comment() {
+        let src = r#"
+tokens FloorLex {
+    #[skip] Ws  = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+
+enum DivExpr {
+    Lit(Int),
+    FloorDiv(DivExpr, DivExpr),
+}
+
+grammar FloorGrammar : FloorLex <-> DivExpr {
+    Num(n)     <-> DivExpr::Lit(n);
+    a "//" b   <-> DivExpr::FloorDiv(a, b);
+
+    precedence {
+        left DivExpr::FloorDiv;
+    }
+}
+
+test floor_div {
+    FloorGrammar_parse_str("10 // 3")
+}
+"#;
+        let out = eval_spec(src).expect("grammar with // operator should evaluate");
+        assert!(
+            matches!(
+                out,
+                crate::lang::core_eval::EvalOutcome::Finished(ref val)
+                    if format!("{val:?}").contains("FloorDiv")
+            ),
+            "expected FloorDiv parse result, got {out:?}"
+        );
+
+        let hash_skip_src = r##"
+tokens HashLex {
+    #[skip] Ws          = "[ \t\r\n]+",
+    #[skip] HashComment = "#[^\n]*",
+            Num : Int   = "[0-9]+",
+}
+
+enum HExpr {
+    Lit(Int),
+    Add(HExpr, HExpr),
+}
+
+grammar HashG : HashLex <-> HExpr {
+    HExpr {
+        Num(n)  <-> HExpr::Lit(n);
+        a "+" b <-> HExpr::Add(a, b);
+        precedence {
+            left HExpr::Add;
+        }
+    }
+}
+"##;
+        let core = elaborate_spec(hash_skip_src).expect("elaborate HashG");
+        let cst = crate::lang::cst::parse_cst_lr(&core.grammars[0], "# lead\n 1 + # mid\n 2")
+            .expect("custom #[skip] HashComment must be skipped cleanly");
+        assert_eq!(crate::lang::cst::unparse_cst(&cst), "# lead\n 1 + # mid\n 2");
+    }
+
+    #[test]
+    fn unterminated_block_comment_errors_instead_of_consuming_to_eof() {
+        assert_eq!(
+            try_skip_grammar_trivia("  /* unterminated", 0),
+            Err(TriviaError::UnterminatedBlockComment { offset: 2 })
+        );
+        assert_eq!(try_skip_grammar_trivia("  /* ok */ x", 0), Ok(11));
+
+        let src = r#"
+tokens CommentLex {
+    #[skip] Ws           = "[ \t\r\n]+",
+    #[skip] BlockComment = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
+            Num : Int    = "[0-9]+",
+}
+
+enum E {
+    Lit(Int),
+    Add(E, E),
+}
+
+grammar CommentG : CommentLex <-> E {
+    Num(n)  <-> E::Lit(n);
+    a "+" b <-> E::Add(a, b);
+
+    precedence {
+        left E::Add;
+    }
+}
+
+test ok_comment {
+    CommentG_parse_str("1 /* ok */ + 2")
+}
+"#;
+        let core = elaborate_spec(src).expect("elaborate CommentG");
+        let grammar = &core.grammars[0];
+        assert_eq!(
+            try_skip_grammar_trivia_for_grammar(grammar, " /* unclosed", 0),
+            Err(TriviaError::UnterminatedBlockComment { offset: 1 })
+        );
+        assert!(
+            crate::lang::cst::parse_cst_lr(grammar, "1 /* ok */ + 2").is_some(),
+            "closed block comment should parse"
+        );
+        assert!(
+            crate::lang::cst::parse_cst_lr(grammar, "1 + /* unterminated").is_none(),
+            "unterminated block comment must fail parse cleanly"
+        );
+    }
+
+    #[test]
+    fn grammar_digest_is_span_free_and_never_collides_by_name() {
+        let make_grammar = |lit: &str, guard_span: Span| CoreGrammar {
+            name: "SameName".to_owned(),
+            source_kind: GrammarSourceKind::Str,
+            ast_ty: "Ast".to_owned(),
+            tokens: vec![CoreTokenSpec {
+                name: "Ws".to_owned(),
+                ty: TypeExpr::Unit,
+                pattern: "[ \\t\\r\\n]+".to_owned(),
+                scope: "whitespace".to_owned(),
+                is_skip: true,
+            }],
+            rules: vec![CoreGrammarRule {
+                level: 0,
+                assoc: Assoc::Left,
+                items: vec![GrammarItem::Lit(lit.to_owned())],
+                rhs: GrammarRhs::UnitCtor {
+                    enum_name: "Ast".to_owned(),
+                    variant: "Unit".to_owned(),
+                },
+                guard: Some(Expr::Bool(true, guard_span)),
+            }],
+            nonterms: vec![CoreNonTerm {
+                name: "Start".to_owned(),
+                params: Vec::new(),
+                ast_ty: "Ast".to_owned(),
+                rules: vec![CoreGrammarRule {
+                    level: 0,
+                    assoc: Assoc::Left,
+                    items: vec![GrammarItem::Lit(lit.to_owned())],
+                    rhs: GrammarRhs::UnitCtor {
+                        enum_name: "Ast".to_owned(),
+                        variant: "Unit".to_owned(),
+                    },
+                    guard: Some(Expr::Bool(true, guard_span)),
+                }],
+            }],
+        };
+
+        let g1 = make_grammar("alpha", Span::new(1, 5, 1, 2));
+        let g1_shifted = make_grammar("alpha", Span::new(99, 103, 10, 4));
+        let g2 = make_grammar("beta", Span::new(1, 5, 1, 2));
+
+        assert_eq!(
+            GrammarDigest::of(&g1),
+            GrammarDigest::of(&g1_shifted),
+            "Span shifts in guard expressions must not change GrammarDigest"
+        );
+        assert_ne!(
+            GrammarDigest::of(&g1),
+            GrammarDigest::of(&g2),
+            "distinct grammars sharing a name must have distinct GrammarDigests"
+        );
+
+        let t1 = cached_lalr1_table(&g1);
+        let t2 = cached_lalr1_table(&g2);
+        assert_ne!(
+            t1.cfg.terms, t2.cfg.terms,
+            "cached LALR tables for same-named grammars must never collide"
+        );
     }
 }

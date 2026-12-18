@@ -2,10 +2,7 @@
 //! [`CasStore`], and deterministic index-ordered parallel batch execution.
 
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -19,7 +16,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::adapter::{AdapterRequest, AdapterResponse, AdapterStatus, PROTOCOL_VERSION};
-use crate::cas::{ArtifactKind, CasStore, atomic_write, parse_digest_hex};
+use crate::cas::{ArtifactKind, CasStore, parse_digest_hex};
 use crate::coverage::CoverageModel;
 use crate::model::{
     ArtifactStore, CaseId, CheckDefinition, CheckError, CheckEvidence, CheckSummary, EvaluatorId,
@@ -31,7 +28,7 @@ pub const CHECK_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 const DIRECT_CACHE_KEY_DOMAIN: &[u8] = b"kayo-check:v1:direct-request-cache-key";
 const OUTCOME_DIGEST_DOMAIN: &[u8] = b"kayo-check:v1:run-outcome-digest";
-const REQUEST_CACHE_DIR: &str = "request-cache";
+const REQUEST_CACHE_NAMESPACE: &str = "request-cache";
 
 static CHECK_THREAD_POOL: OnceLock<Result<rayon::ThreadPool, String>> = OnceLock::new();
 static NULL_TELEMETRY_SINK: NullTelemetrySink = NullTelemetrySink;
@@ -203,9 +200,10 @@ impl DirectEvaluator {
             trace: outcome.trace.clone(),
         };
 
+        let _lease = self.cas.acquire_lease("direct-evaluator")?;
         let blob_digest = self.cas.put_typed(ArtifactKind::ProjectionValue, &payload)?;
-        let pointer_path = request_pointer_path(&self.cas, &cache_key);
-        atomic_write(&pointer_path, blob_digest.to_string().as_bytes())?;
+        self.cas
+            .put_ref(REQUEST_CACHE_NAMESPACE, &cache_key, blob_digest)?;
         self.cas.put(&artifact)?;
 
         let _elapsed = timer.with_count(outcome.steps).finish();
@@ -224,13 +222,9 @@ impl DirectEvaluator {
         &self,
         cache_key: &ContentDigest,
     ) -> Result<Option<CachedDirectPayload>, CheckError> {
-        let pointer_path = request_pointer_path(&self.cas, cache_key);
-        let raw_hex = match fs::read_to_string(&pointer_path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(CheckError::Io(err)),
+        let Some(blob_digest) = self.cas.get_ref(REQUEST_CACHE_NAMESPACE, cache_key)? else {
+            return Ok(None);
         };
-        let blob_digest = parse_digest_hex(raw_hex.trim())?;
         let Some(payload) = self
             .cas
             .get_typed::<CachedDirectPayload>(ArtifactKind::ProjectionValue, &blob_digest)?
@@ -700,14 +694,6 @@ impl fmt::Debug for BatchRunner<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BatchRunner").finish_non_exhaustive()
     }
-}
-
-fn request_pointer_path(cas: &CasStore, cache_key: &ContentDigest) -> PathBuf {
-    let hex = cache_key.to_string();
-    cas.root()
-        .join(REQUEST_CACHE_DIR)
-        .join(&hex[..2])
-        .join(format!("{hex}.digest"))
 }
 
 fn compute_outcome_digest(outcome: &RunOutcome) -> ContentDigest {

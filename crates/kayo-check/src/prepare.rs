@@ -2,10 +2,7 @@
 //! plus digest-cached symbol-signature parity verification.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 
 use kayo_kore::{
     Attributes, ContentDigest, Definition, Identifier, Module, Pattern, Sentence, Sort, Variable,
@@ -14,11 +11,11 @@ use kayo_kore::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::{ArtifactKind, CasStore, atomic_write, parse_digest_hex};
+use crate::cas::{ArtifactKind, CasStore};
 use crate::model::CheckError;
 
 const PARITY_CACHE_DOMAIN: &[u8] = b"kayo-check:v1:symbol-signature-parity";
-const PARITY_CACHE_DIR: &str = "parity-cache";
+const PARITY_CACHE_NAMESPACE: &str = "parity-cache";
 
 const SKIP_ATTRIBUTE: &str = "non-executable";
 const HAS_DOMAIN_VALUES_ATTR: &str = "hasDomainValues";
@@ -361,13 +358,9 @@ pub fn lookup_cached_symbol_signature_parity(
     cache: &CasStore,
 ) -> Result<Option<SymbolSignatureParityReport>, CheckError> {
     let pair_digest = parity_pair_digest(lhs_digest, rhs_digest);
-    let pointer_path = parity_pointer_path(cache, &pair_digest);
-    let raw_hex = match fs::read_to_string(&pointer_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(CheckError::Io(err)),
+    let Some(blob_digest) = cache.get_ref(PARITY_CACHE_NAMESPACE, &pair_digest)? else {
+        return Ok(None);
     };
-    let blob_digest = parse_digest_hex(raw_hex.trim())?;
     let Some(mut report) =
         cache.get_typed::<SymbolSignatureParityReport>(ArtifactKind::ProjectionValue, &blob_digest)?
     else {
@@ -444,21 +437,12 @@ pub fn check_symbol_signature_parity(
     };
 
     if let Some(store) = cache {
+        let _lease = store.acquire_lease("parity-cache")?;
         let blob_digest = store.put_typed(ArtifactKind::ProjectionValue, &report)?;
-        let pointer_path = parity_pointer_path(store, &pair_digest);
-        atomic_write(&pointer_path, blob_digest.to_string().as_bytes())?;
+        store.put_ref(PARITY_CACHE_NAMESPACE, &pair_digest, blob_digest)?;
     }
 
     Ok(report)
-}
-
-fn parity_pointer_path(store: &CasStore, pair_digest: &ContentDigest) -> PathBuf {
-    let hex = pair_digest.to_string();
-    store
-        .root()
-        .join(PARITY_CACHE_DIR)
-        .join(&hex[..2])
-        .join(format!("{hex}.digest"))
 }
 
 fn extract_symbol_signatures(def: &Definition) -> BTreeMap<String, SymbolSignature> {

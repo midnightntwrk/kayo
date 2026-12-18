@@ -39,6 +39,12 @@ run_cmd Lean.Elab.Command.liftCoreM do
     else
       let expected ← IO.FS.readFile path
       unless expected == content do
-        let line := ((expected.splitOn "\n").zip (content.splitOn "\n")).findIdx (fun p => p.1 != p.2)
-        throwError "statement or definition drift against {path} at line {line+1}"
+        let oldLines := expected.splitOn "\n"
+        let newLines := content.splitOn "\n"
+        let line := (oldLines.zip newLines).findIdx (fun p => p.1 != p.2)
+        let drifted := (oldLines.drop 3).zip (newLines.drop 3)
+          |>.filter (fun (a, b) => a != b)
+          |>.map (fun (_, b) => (b.splitOn " ").headD b)
+        let detail := if drifted.isEmpty then "" else s!" (drifted roots: {String.intercalate ", " (drifted.take 5)})"
+        throwError "statement or definition drift against {path} at line {line+1}{detail}"
       IO.println s!"Verified {roots.size} theorems against {path}"

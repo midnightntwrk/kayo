@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kayo_bundle::NullTelemetrySink;
-use kayo_check::{ActiveKeySource, CasStore, CheckError, GcReport, parse_digest_hex};
+use kayo_check::{ActiveKeySource, CasStore, CheckError, GcOptions, GcReport, parse_digest_hex};
 use kayo_frontend::{
     CompileOptions, CompiledWorkspace, FrontendError, PatchFallbackReason, PatchOutcome, RulePatch,
 };
@@ -151,9 +151,12 @@ pub enum DaemonRequest {
         /// Active-key sources retaining reachable CAS entries.
         #[serde(default)]
         active_sources: Vec<DaemonActiveKeySource>,
-        /// Report reclaimable entries without deleting files or modifying the index.
+        /// Report reclaimable entries without deleting files or modifying the store.
         #[serde(default)]
         dry_run: bool,
+        /// Explicitly allow sweeping when no active roots, ref tables, or GC roots exist.
+        #[serde(default)]
+        allow_empty_roots: bool,
     },
     /// Gracefully exits the JSONL request loop.
     Shutdown,
@@ -475,7 +478,8 @@ impl WorkspaceDaemon {
                 cache_dir,
                 active_sources,
                 dry_run,
-            } => self.handle_gc(cache_dir, &active_sources, dry_run),
+                allow_empty_roots,
+            } => self.handle_gc(cache_dir, &active_sources, dry_run, allow_empty_roots),
             DaemonRequest::Shutdown => {
                 let cleared_workspaces = self.workspaces.len();
                 self.workspaces.clear();
@@ -621,16 +625,22 @@ impl WorkspaceDaemon {
         cache_dir: Option<PathBuf>,
         active_sources: &[DaemonActiveKeySource],
         dry_run: bool,
+        allow_empty_roots: bool,
     ) -> Result<DaemonResponse, DaemonError> {
         let converted: Vec<ActiveKeySource> = active_sources
             .iter()
             .map(DaemonActiveKeySource::to_check_source)
             .collect::<Result<_, _>>()?;
+        let options = GcOptions {
+            dry_run,
+            allow_empty_roots,
+            ..GcOptions::default()
+        };
         let report = if let Some(dir) = cache_dir {
             let store = CasStore::open(dir)?;
-            store.gc_with_options(&converted, dry_run)?
+            store.gc_with_config(&converted, options)?
         } else if let Some(store) = &self.cas {
-            store.gc_with_options(&converted, dry_run)?
+            store.gc_with_config(&converted, options)?
         } else {
             return Err(DaemonError::MissingCacheDir);
         };
@@ -966,11 +976,13 @@ mod tests {
                 cache_dir: None,
                 active_sources: keep_src.clone(),
                 dry_run: true,
+                allow_empty_roots: false,
             },
             DaemonRequest::Gc {
                 cache_dir: None,
                 active_sources: keep_src,
                 dry_run: false,
+                allow_empty_roots: false,
             },
             DaemonRequest::Shutdown,
         ];

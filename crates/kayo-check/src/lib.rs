@@ -18,8 +18,10 @@ pub use adapter::{
     PROTOCOL_VERSION, decode_line, encode_line, read_frame, write_frame,
 };
 pub use cas::{
-    ActiveKeySource, ArtifactKind, CAS_INDEX_SCHEMA_VERSION, CasStore, GC_REPORT_SCHEMA,
-    GC_REPORT_SCHEMA_VERSION, GcReport, atomic_write, compute_blob_digest, parse_digest_hex,
+    ActiveKeySource, ArtifactKind, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CasLease,
+    CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoredBlob,
+    atomic_write, compute_blob_digest, compute_blob_digest_with_refs, current_exe_digest,
+    parse_digest_hex,
 };
 pub use corpus::{
     CitationConfig, CorpusManifest, CorpusSection, DEFAULT_DEFINITION_FILE,
