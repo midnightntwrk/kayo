@@ -936,6 +936,7 @@ expect = "refused:int-overflow"
 [[program]]
 id = "164-refuse-law-underflow"
 file = "corpus/164-refuse-law-underflow.kayo"
+expected_laws = { "bound" = "refuted" }
 expect = "refused:int-underflow"
 
 [[program]]
