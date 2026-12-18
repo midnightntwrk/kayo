@@ -26,6 +26,7 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
         out,
         "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast}>, &'static str> {{\n    let toks = __kayo_fn_{gname}_lex(src)?;\n    __kayo_fn_{gname}_parse(toks)\n}}\n"
     );
+    emit_cst_and_unparse_fns(out, g, ctx);
 
     // Public ergonomic wrappers matching `kayo-lang` naming
     let _ = writeln!(
@@ -41,6 +42,21 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let _ = writeln!(
         out,
         "pub fn {}_parse_str(src: String) -> Option<{ast}> {{ __kayo_fn_{gname}_parse_str(src).expect(\"kayo refusal\") }}",
+        rust_ident(gname)
+    );
+    let _ = writeln!(
+        out,
+        "pub fn {}_parse_cst(src: String) -> Option<Cst<{ast}>> {{ __kayo_fn_{gname}_parse_cst(src).expect(\"kayo refusal\") }}",
+        rust_ident(gname)
+    );
+    let _ = writeln!(
+        out,
+        "pub fn {}_unparse_cst(cst: Cst<{ast}>) -> String {{ __kayo_fn_{gname}_unparse_cst(cst).expect(\"kayo refusal\") }}",
+        rust_ident(gname)
+    );
+    let _ = writeln!(
+        out,
+        "pub fn {}_unparse(ast: {ast}) -> String {{ __kayo_fn_{gname}_unparse(ast).expect(\"kayo refusal\") }}",
         rust_ident(gname)
     );
     let _ = writeln!(
@@ -863,4 +879,243 @@ fn grammar_ast_rust_type(ty: &str) -> String {
         "Unit" => "()".to_owned(),
         other => other.to_owned(),
     }
+}
+
+/// Emit `__kayo_fn_<G>_parse_cst`, `__kayo_fn_<G>_unparse_cst`, and precedence-aware
+/// `__kayo_fn_<G>_unparse` for `NativeLayer` parity with `CoreEval` (`T08`).
+#[expect(clippy::too_many_lines, reason = "generates per-nonterminal precedence-aware unparser and CST wrappers")]
+fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
+    let gname = &g.name;
+    let ast = &g.ast_ty;
+    let _ = writeln!(
+        out,
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_cst(src: String) -> Result<Option<Cst<{ast}>>, &'static str> {{\n    let Some(ast) = __kayo_fn_{gname}_parse_str(src.clone())? else {{ return Ok(None); }};\n    let b = src.as_bytes();\n    let mut start = 0usize;\n    while start < b.len() {{\n        if b[start].is_ascii_whitespace() {{ start += 1; continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'/' {{ start += 2; while start < b.len() && b[start] != b'\\n' {{ start += 1; }} continue; }}\n        if b[start] == b'/' && start + 1 < b.len() && b[start + 1] == b'*' {{ start += 2; while start + 1 < b.len() && !(b[start] == b'*' && b[start + 1] == b'/') {{ start += 1; }} start = (start + 2).min(b.len()); continue; }}\n        break;\n    }}\n    let end = src.rfind(|c: char| !c.is_ascii_whitespace()).map_or(start, |i| i + src[i..].chars().next().map_or(0, char::len_utf8));\n    let (line, col) = __kayo_line_col_at(&src, start);\n    Ok(Some(Cst {{ ast, span: Span {{ start: start as i128, end: end as i128, line, col }}, text: src }}))\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse_cst(cst: Cst<{ast}>) -> Result<String, &'static str> {{ Ok(cst.text) }}\n"
+    );
+
+    // Emit one precedence-aware unparser helper per nonterminal in `g.nonterms`.
+    let nt_set: BTreeSet<&str> = g.nonterms.iter().map(|nt| nt.name.as_str()).collect();
+    for nt in &g.nonterms {
+        let fn_name = format!("__kayo_unparse_{gname}_{}", nt.name);
+        let nt_rust_ty = grammar_ast_rust_type(&nt.ast_ty);
+        let delims = nt.rules.iter().find_map(|r| {
+            if let GrammarRhs::BracketVar(_) = &r.rhs
+                && let [
+                    GrammarItem::Lit(open),
+                    GrammarItem::NonTerm(_)
+                    | GrammarItem::TypedNonTerm {
+                        repeat: GrammarRepeat::One,
+                        ..
+                    },
+                    GrammarItem::Lit(close),
+                ] = r.items.as_slice()
+            {
+                Some((open.as_str(), close.as_str()))
+            } else {
+                None
+            }
+        });
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code, unused_variables, unreachable_patterns)]\nfn {fn_name}(val: &{nt_rust_ty}, parent_lvl: usize, parent_assoc: u8, is_right: bool, out: &mut Vec<String>) -> bool {{"
+        );
+        let mut emitted_any = false;
+        let mut seen_variants = BTreeSet::new();
+        // Direct constructor rules
+        for r in &nt.rules {
+            let (en, vn, args) = match &r.rhs {
+                GrammarRhs::UnitCtor { enum_name, variant } => {
+                    (enum_name.as_str(), variant.as_str(), &[][..])
+                }
+                GrammarRhs::Ctor {
+                    enum_name,
+                    variant,
+                    args,
+                } => (enum_name.as_str(), variant.as_str(), args.as_slice()),
+                GrammarRhs::BracketVar(_) => continue,
+            };
+            if en != nt.ast_ty || !seen_variants.insert((en, vn)) {
+                continue;
+            }
+            let pat = if args.is_empty() {
+                format!("{en}::{vn}")
+            } else {
+                let binds: Vec<String> = args.iter().map(|a| format!("__a_{a}")).collect();
+                format!("{en}::{vn}({})", binds.join(", "))
+            };
+            let _ = writeln!(out, "    if let {pat} = val {{");
+            let mut trial_code = String::new();
+            let wrap_cond = if r.level > 0 && delims.is_some() {
+                format!(
+                    "parent_lvl > 0 && ({} > parent_lvl || ({} == parent_lvl && ((parent_assoc == 0 && is_right) || (parent_assoc == 1 && !is_right) || parent_assoc == 2)))",
+                    r.level, r.level
+                )
+            } else {
+                "false".to_owned()
+            };
+            let _ = writeln!(trial_code, "        let __wrap = {wrap_cond};");
+            if let Some((open, _)) = delims {
+                let _ = writeln!(
+                    trial_code,
+                    "        if __wrap {{ out.push(String::from({open:?})); }}"
+                );
+            }
+            let first_nt_pos = r
+                .items
+                .iter()
+                .position(|it| matches!(it, GrammarItem::NonTerm(_)));
+            let field_tys = ctx.enum_tuples.get(&(en.to_owned(), vn.to_owned()));
+            for (idx, item) in r.items.iter().enumerate() {
+                match item {
+                    GrammarItem::Lit(lit) => {
+                        let _ = writeln!(trial_code, "        out.push(String::from({lit:?}));");
+                    }
+                    GrammarItem::TokCap { tok_name, var } => {
+                        let is_hex = g
+                            .tokens
+                            .iter()
+                            .find(|t| t.name == *tok_name)
+                            .is_some_and(|t| t.pattern.starts_with("0x"));
+                        let arg_idx = args.iter().position(|a| a == var);
+                        let is_str = arg_idx
+                            .and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
+                            .is_some_and(|ty| matches!(ty, TypeExpr::Str));
+                        if is_str {
+                            let _ = writeln!(trial_code, "        out.push(__a_{var}.clone());");
+                        } else if is_hex {
+                            let _ = writeln!(
+                                trial_code,
+                                "        out.push(alloc::format!(\"0x{{:x}}\", __a_{var}));"
+                            );
+                        } else {
+                            let _ = writeln!(
+                                trial_code,
+                                "        out.push(alloc::format!(\"{{}}\", __a_{var}));"
+                            );
+                        }
+                    }
+                    GrammarItem::NonTerm(var) => {
+                        let is_r = first_nt_pos.is_some_and(|fp| idx > fp);
+                        let assoc_code: u8 = match r.assoc {
+                            Assoc::Left => 0,
+                            Assoc::Right => 1,
+                            Assoc::NonAssoc => 2,
+                        };
+                        let arg_idx = args.iter().position(|a| a == var);
+                        let boxed = arg_idx
+                            .and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
+                            .is_some_and(|ty| ctx.is_boxed_field(en, ty));
+                        let ref_expr = if boxed {
+                            format!("&**__a_{var}")
+                        } else {
+                            format!("__a_{var}")
+                        };
+                        let _ = writeln!(
+                            trial_code,
+                            "        if !{fn_name}({ref_expr}, {}, {assoc_code}, {is_r}, out) {{ return false; }}",
+                            r.level
+                        );
+                    }
+                    GrammarItem::TypedNonTerm {
+                        var,
+                        nonterm,
+                        repeat,
+                    } => {
+                        let arg_idx = args.iter().position(|a| a == var);
+                        let boxed = arg_idx
+                            .and_then(|ai| field_tys.and_then(|ft| ft.get(ai)))
+                            .is_some_and(|ty| ctx.is_boxed_field(en, ty));
+                        let call_single = |elem_expr: &str| -> String {
+                            if nt_set.contains(nonterm.as_str()) {
+                                format!("__kayo_unparse_{gname}_{nonterm}({elem_expr}, 0, 0, false, out)")
+                            } else {
+                                format!("{{ out.push(alloc::format!(\"{{}}\", {elem_expr})); true }}")
+                            }
+                        };
+                        match repeat {
+                            GrammarRepeat::One => {
+                                let re = if boxed {
+                                    format!("&**__a_{var}")
+                                } else {
+                                    format!("__a_{var}")
+                                };
+                                let _ = writeln!(
+                                    trial_code,
+                                    "        if !{} {{ return false; }}",
+                                    call_single(&re)
+                                );
+                            }
+                            GrammarRepeat::Opt => {
+                                let _ = writeln!(
+                                    trial_code,
+                                    "        if let Some(__opt_v) = __a_{var}.as_ref() {{ if !{} {{ return false; }} }}",
+                                    call_single("__opt_v")
+                                );
+                            }
+                            GrammarRepeat::Many0 | GrammarRepeat::Many1 => {
+                                let _ = writeln!(
+                                    trial_code,
+                                    "        for __el in __a_{var}.iter() {{ if !{} {{ return false; }} }}",
+                                    call_single("__el")
+                                );
+                            }
+                            GrammarRepeat::Sep0(sep) | GrammarRepeat::Sep1(sep) => {
+                                let _ = writeln!(
+                                    trial_code,
+                                    "        for (__i, __el) in __a_{var}.iter().enumerate() {{ if __i > 0 {{ out.push(String::from({sep:?})); }} if !{} {{ return false; }} }}",
+                                    call_single("__el")
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, close)) = delims {
+                let _ = writeln!(
+                    trial_code,
+                    "        if __wrap {{ out.push(String::from({close:?})); }}"
+                );
+            }
+            out.push_str(&trial_code);
+            out.push_str("        return true;\n    }\n");
+            emitted_any = true;
+        }
+        // Pass-through wrapper rules `x:SubNt <-> x;`
+        for r in &nt.rules {
+            if let GrammarRhs::BracketVar(bvar) = &r.rhs
+                && let [
+                    GrammarItem::TypedNonTerm {
+                        var,
+                        nonterm,
+                        repeat: GrammarRepeat::One,
+                    },
+                ] = r.items.as_slice()
+                && var == bvar
+                && nt_set.contains(nonterm.as_str())
+                && g.nonterms
+                    .iter()
+                    .find(|n| n.name == *nonterm)
+                    .is_some_and(|sub| sub.ast_ty == nt.ast_ty)
+            {
+                let _ = writeln!(
+                    out,
+                    "    {{ let __mark = out.len(); if __kayo_unparse_{gname}_{nonterm}(val, parent_lvl, parent_assoc, is_right, out) {{ return true; }} out.truncate(__mark); }}"
+                );
+                emitted_any = true;
+            }
+        }
+        if !emitted_any {
+            out.push_str("    let _ = (val, parent_lvl, parent_assoc, is_right, out);\n");
+        }
+        out.push_str("    false\n}\n\n");
+    }
+
+    let start_nt = g.nonterms.first().map_or(gname.as_str(), |n| n.name.as_str());
+    let _ = writeln!(
+        out,
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse(ast: {ast}) -> Result<String, &'static str> {{\n    let mut toks: Vec<String> = Vec::new();\n    if !__kayo_unparse_{gname}_{start_nt}(&ast, 0, 0, false, &mut toks) {{ return Err(\"unparse-failed\"); }}\n    Ok(toks.join(\" \"))\n}}\n"
+    );
 }

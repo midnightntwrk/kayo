@@ -631,6 +631,7 @@ pub(super) fn eval_temporal_match(
     eval_expr(else_br, w, env)
 }
 
+#[expect(clippy::too_many_lines, reason = "dispatches grammar, CST, Span, query, and user function calls")]
 pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &Env) -> EvalFlow {
     let mut vals = Vec::with_capacity(args.len());
     for a in args {
@@ -645,6 +646,66 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
         return match vals.as_slice() {
             [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
             _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_parse_cst")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [Val::Str(src)] => {
+                let Some(tree) = crate::lang::cst::parse_cst_lr(g, src) else {
+                    return EvalFlow::Ok(Val::None);
+                };
+                let text = crate::lang::cst::unparse_cst(&tree);
+                w.node_spans.borrow_mut().extend(tree.node_spans);
+                let mut fields = BTreeMap::new();
+                fields.insert("ast".to_owned(), tree.ast);
+                fields.insert("span".to_owned(), tree.root_span.to_val());
+                fields.insert("text".to_owned(), Val::Str(text));
+                EvalFlow::Ok(Val::Some(Box::new(Val::Struct("Cst".to_owned(), fields))))
+            }
+            _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_unparse_cst")
+        && w.grammars.contains_key(gname)
+    {
+        return match vals.as_slice() {
+            [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("text") {
+                Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
+                _ => EvalFlow::Refused("missing-field".to_owned()),
+            },
+            _ => EvalFlow::Refused("missing-field".to_owned()),
+        };
+    }
+    if let Some(gname) = callee.strip_suffix("_unparse")
+        && let Some(&g) = w.grammars.get(gname)
+    {
+        return match vals.as_slice() {
+            [ast_val] => match crate::lang::cst::unparse_ast(g, ast_val) {
+                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                None => EvalFlow::Refused("unparse-failed".to_owned()),
+            },
+            _ => EvalFlow::Refused("unparse-failed".to_owned()),
+        };
+    }
+    if callee == "span_of" {
+        return match vals.as_slice() {
+            [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
+                Some(sp) => EvalFlow::Ok(sp.clone()),
+                None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
+            },
+            [node] => {
+                let found = w
+                    .node_spans
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find(|(v, _)| v == node)
+                    .map(|(_, sp)| *sp);
+                EvalFlow::Ok(found.unwrap_or_default().to_val())
+            }
+            _ => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
         };
     }
     if let Some(gname) = callee.strip_suffix("_lex")

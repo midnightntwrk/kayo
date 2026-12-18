@@ -143,6 +143,8 @@ pub(super) struct World<'a> {
     pub(super) grammar_hits: Rc<RefCell<BTreeMap<String, usize>>>,
     /// Lazily compiled `LALR(1)` parse tables keyed by grammar name.
     pub(super) lr_tables: Rc<RefCell<BTreeMap<String, Arc<LrTable>>>>,
+    /// Automatic AST-node `Span` provenance side-table populated by `G_parse_cst`.
+    pub(super) node_spans: Rc<RefCell<Vec<(Val, crate::lang::cst::NodeSpan)>>>,
     /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
     pub(super) call_depth: Rc<Cell<u32>>,
 }
@@ -239,6 +241,7 @@ pub fn eval_program_with_grammar_coverage(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -345,6 +348,7 @@ pub fn eval_tests_batch_with_wasm_hooks(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -447,6 +451,7 @@ pub fn eval_fn_with_coverage(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -516,6 +521,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         fn_hits: Rc::clone(&w.fn_hits),
         grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
+        node_spans: Rc::clone(&w.node_spans),
         call_depth: Rc::clone(&w.call_depth),
     }
 }
@@ -537,6 +543,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         fn_hits: Rc::clone(&w.fn_hits),
         grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
+        node_spans: Rc::clone(&w.node_spans),
         call_depth: Rc::clone(&w.call_depth),
     }
 }

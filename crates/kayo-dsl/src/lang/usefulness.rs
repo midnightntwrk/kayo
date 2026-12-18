@@ -906,6 +906,10 @@ fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
 impl<'a> PatternDecls<'a> {
     pub(crate) fn new(program: &'a Program) -> Self {
         let mut this = Self::default();
+        this.returns.insert(
+            "span_of".to_owned(),
+            TypeExpr::Named("Span".to_owned(), vec![]),
+        );
         for item in &program.items {
             match item {
                 TopItem::Struct(s) => {
@@ -937,12 +941,24 @@ impl<'a> PatternDecls<'a> {
                         .insert(format!("{}_encode", m.name), m.src_ty.clone());
                 }
                 TopItem::Grammar(g) => {
+                    let ast_ty = TypeExpr::Named(g.ast_ty.clone(), vec![]);
                     for suffix in ["parse", "parse_str"] {
                         this.returns.insert(
                             format!("{}_{suffix}", g.name),
-                            TypeExpr::Option(Box::new(TypeExpr::Named(g.ast_ty.clone(), vec![]))),
+                            TypeExpr::Option(Box::new(ast_ty.clone())),
                         );
                     }
+                    this.returns.insert(
+                        format!("{}_parse_cst", g.name),
+                        TypeExpr::Option(Box::new(TypeExpr::Named(
+                            "Cst".to_owned(),
+                            vec![ast_ty],
+                        ))),
+                    );
+                    this.returns
+                        .insert(format!("{}_unparse", g.name), TypeExpr::Str);
+                    this.returns
+                        .insert(format!("{}_unparse_cst", g.name), TypeExpr::Str);
                 }
                 TopItem::Machine(m) => {
                     this.inherit(&m.name, m.refines.as_ref());
@@ -1518,6 +1534,18 @@ impl<'a> PatternDecls<'a> {
                         .get(&(m.as_str(), field.as_str()))
                         .copied()
                         .cloned()
+                }
+                TypeExpr::Named(n, args) if n == "Cst" && field == "ast" => {
+                    args.first().cloned()
+                }
+                TypeExpr::Named(n, _) if n == "Cst" && field == "span" => {
+                    Some(TypeExpr::Named("Span".into(), vec![]))
+                }
+                TypeExpr::Named(n, _) if n == "Cst" && field == "text" => Some(TypeExpr::Str),
+                TypeExpr::Named(n, _)
+                    if n == "Span" && matches!(field.as_str(), "start" | "end" | "line" | "col") =>
+                {
+                    Some(TypeExpr::Int)
                 }
                 ref owner @ TypeExpr::Named(ref n, _) => self
                     .records

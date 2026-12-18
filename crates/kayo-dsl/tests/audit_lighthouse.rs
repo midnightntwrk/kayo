@@ -1366,3 +1366,94 @@ test t { 0 }
         clash_proof.conflicts
     );
 }
+
+#[test]
+fn t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native() {
+    use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
+    use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
+
+    let src = r#"
+tokens CalcLex {
+    #[skip] Ws  = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+
+enum CExpr {
+    Lit(Int),
+    Sub(CExpr, CExpr),
+    Mul(CExpr, CExpr),
+    Add(CExpr, CExpr),
+}
+
+grammar CalcG : CalcLex <-> CExpr {
+    CExpr {
+        "(" e ")" <-> e;
+        Num(n) <-> CExpr::Lit(n);
+        a "*" b <-> CExpr::Mul(a, b);
+        a "+" b <-> CExpr::Add(a, b);
+        a "-" b <-> CExpr::Sub(a, b);
+        precedence {
+            left CExpr::Mul;
+            left CExpr::Add, CExpr::Sub;
+        }
+    }
+}
+
+test cst_and_unparse_laws {
+    let raw = "  // leading comment\n  (1 + 2) * (10 - (3 - 2))  /* trailing */\n";
+    let cst_opt = CalcG_parse_cst(raw);
+    match cst_opt {
+        Option::Some(cst) => {
+            let lossless = CalcG_unparse_cst(cst) == raw;
+            let unparsed = CalcG_unparse(cst.ast);
+            let reparsed = CalcG_parse_str(unparsed);
+            let ast_rt = reparsed == Option::Some(cst.ast);
+            let root_line = cst.span.line;
+            let root_col = cst.span.col;
+            (lossless, ast_rt, root_line, root_col, unparsed)
+        },
+        Option::None => (false, false, 0, 0, ""),
+    }
+}
+"#;
+    // 1. CoreEval == NativeLayer 100% parity on `G_parse_cst`, `G_unparse_cst`, `G_unparse`, `cst.span`!
+    let cmp = compare_cases(
+        &[("t08".to_owned(), PathBuf::from("t08.kayo"), src.to_owned())],
+        &[CompareLeg::CoreEval, CompareLeg::Native],
+    );
+    assert!(
+        cmp.cases[0]
+            .legs
+            .values()
+            .all(|v| matches!(v, LegVerdict::Agree)),
+        "CoreEval and NativeLayer must agree on CST/Span/unparse: {:?}",
+        cmp.cases[0]
+    );
+    let out_s = format!("{:?}", cmp.cases[0].reference);
+    assert!(
+        out_s.contains("bool(true)") && out_s.contains("( 1 + 2 ) * ( 10 - ( 3 - 2 ) )"),
+        "expected lossless=true, ast_rt=true, minimal parens, got {out_s}"
+    );
+
+    // 2. Verify automatic `span_of(child_node)` side-table provenance with zero `span` AST fields!
+    let span_src = format!(
+        "{}\ntest child_span {{\n    match CalcG_parse_cst(\"10 + 20\") {{\n        Option::Some(cst) => match cst.ast {{\n            CExpr::Add(a, b) => (span_of(a).start, span_of(a).end, span_of(b).start, span_of(b).end),\n            _ => (0, 0, 0, 0),\n        }},\n        Option::None => (0, 0, 0, 0),\n    }}\n}}\n",
+        src.split("test cst_and_unparse_laws").next().expect("prefix")
+    );
+    let core = check_and_elaborate(&parse_program(&span_src).expect("parse span")).expect("elab span");
+    let res = eval_program(&core);
+    assert_eq!(
+        res,
+        EvalOutcome::Finished(Val::Tuple(
+            Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 0)),
+            Box::new(Val::Tuple(
+                Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 2)),
+                Box::new(Val::Tuple(
+                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 5)),
+                    Box::new(Val::Int(kayo_dsl::lang::core_ir::IntWidth::Int, 7)),
+                )),
+            )),
+        )),
+        "expected exact byte spans (0..2) for `10` and (5..7) for `20`"
+    );
+}

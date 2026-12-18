@@ -11,6 +11,7 @@ pub mod compare;
 pub mod compose;
 pub mod core_eval;
 pub mod core_ir;
+pub mod cst;
 pub mod flow;
 pub mod grammar_lr;
 pub mod hillclimb;
@@ -203,7 +204,15 @@ fn private_items(program: &Program) -> std::collections::BTreeMap<DeclKey, &str>
             continue;
         }
         let suffixes: &[&str] = match ns {
-            Ns::Grammar => &["_parse", "_parse_str", "_lex", "_highlight"],
+            Ns::Grammar => &[
+                "_parse",
+                "_parse_str",
+                "_parse_cst",
+                "_unparse",
+                "_unparse_cst",
+                "_lex",
+                "_highlight",
+            ],
             Ns::Mapping => &["_encode", "_decode"],
             _ => &[],
         };

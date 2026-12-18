@@ -22,6 +22,10 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "proves LR(1) unambiguity and T08 lossless CST + canonical AST roundtrip across all 126 files"
+)]
 fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files() {
     let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
     let proj = load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
@@ -109,6 +113,79 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         proof.conflicts.len()
     );
     assert!(failed.is_empty(), "failed to parse {} corpus files", failed.len());
+
+    // T08 Bidirectional Roundtrip Laws on ALL 126 corpus + spec files:
+    // 1. Lossless CST: `unparse_cst(parse_cst(src)) == src` byte-for-byte
+    // 2. Canonical AST: `parse_cst(unparse(ast)).ast == ast`
+    let g = &core.grammars[0];
+    let mut cst_ok = 0usize;
+    let mut ast_rt_ok = 0usize;
+    let mut rt_failures = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read file");
+        let name = path
+            .file_name()
+            .expect("filename")
+            .to_string_lossy()
+            .into_owned();
+        let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(g, &src) else {
+            rt_failures.push(format!("{name}: parse_cst_lr returned None"));
+            continue;
+        };
+        let reconstructed = kayo_dsl::lang::cst::unparse_cst(&tree);
+        if reconstructed == src {
+            cst_ok += 1;
+        } else {
+            rt_failures.push(format!("{name}: lossless CST mismatch"));
+            continue;
+        }
+        let Some(unparsed) = kayo_dsl::lang::cst::unparse_ast(g, &tree.ast) else {
+            rt_failures.push(format!("{name}: unparse_ast returned None"));
+            continue;
+        };
+        match kayo_dsl::lang::cst::parse_cst_lr(g, &unparsed) {
+            Some(tree2) if tree2.ast == tree.ast => ast_rt_ok += 1,
+            Some(_) => rt_failures.push(format!("{name}: AST mismatch after parse(unparse(ast))")),
+            None => {
+                let mut detail = format!(
+                    "{name}: parse_cst_lr(unparse(ast)) returned None (len={})",
+                    unparsed.len()
+                );
+                if let Val::Ctor(_, _, ref args) = tree.ast
+                    && let Some(Val::List(items)) = args.first()
+                {
+                    for (idx, it) in items.iter().enumerate() {
+                        let single = Val::Ctor(
+                            "KProgram".to_owned(),
+                            "Program".to_owned(),
+                            vec![Val::List(vec![it.clone()]), Val::List(Vec::new())],
+                        );
+                        if let Some(u) = kayo_dsl::lang::cst::unparse_ast(g, &single)
+                            && kayo_dsl::lang::cst::parse_cst_lr(g, &u).is_none()
+                        {
+                            detail = format!("{name}: item #{idx} failed reparse: {u}");
+                            break;
+                        }
+                    }
+                }
+                rt_failures.push(detail);
+            }
+        }
+    }
+    eprintln!(
+        "T08 Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
+        files.len(),
+        files.len()
+    );
+    for f in &rt_failures {
+        eprintln!("  RT FAIL: {f}");
+    }
+    assert!(
+        rt_failures.is_empty(),
+        "{} T08 roundtrip failures out of {} files",
+        rt_failures.len(),
+        files.len()
+    );
 }
 
 #[test]

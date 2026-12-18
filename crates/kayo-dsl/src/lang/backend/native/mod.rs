@@ -263,6 +263,21 @@ fn emit_lib_rs_world1(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
         emit_hook(out, h, core);
     }
     emit_global_hooks_struct(out, &core.hooks);
+    if !core.grammars.is_empty() {
+        if !core.structs.iter().any(|s| s.name == "Span") {
+            out.push_str(
+                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]\npub struct Span { pub start: i128, pub end: i128, pub line: i128, pub col: i128 }\n",
+            );
+        }
+        if !core.structs.iter().any(|s| s.name == "Cst") {
+            out.push_str(
+                "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Cst<T> { pub ast: T, pub span: Span, pub text: String }\n",
+            );
+        }
+        out.push_str(
+            "#[allow(dead_code)]\nfn __kayo_line_col_at(src: &str, byte_offset: usize) -> (i128, i128) {\n    let clamped = byte_offset.min(src.len());\n    let mut line: i128 = 1;\n    let mut col: i128 = 1;\n    for (idx, ch) in src.char_indices() {\n        if idx >= clamped { break; }\n        if ch == '\\n' { line += 1; col = 1; } else { col += 1; }\n    }\n    (line, col)\n}\n\n",
+        );
+    }
     for g in &core.grammars {
         emit_grammar_native(out, g, ctx);
     }
