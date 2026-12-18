@@ -2,6 +2,7 @@
 //! Byte-spanned lexer for finalized `kayo-lang` (`docs/dsl-design.md`).
 
 use crate::lang::span::{LangError, Span};
+use crate::lang::trivia::{LexedWithTrivia, TriviaKind, TriviaPiece, TriviaTable};
 
 /// Token kinds in finalized `kayo-lang`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,8 +223,21 @@ pub struct Token {
 /// Returns [`LangError::Parse`] on unterminated strings/comments, invalid integer literals, or
 /// unexpected characters.
 pub fn lex(src: &str) -> Result<Vec<Token>, LangError> {
-    let mut lexer = Lexer::new(src);
-    lexer.lex_all()
+    let mut lexer = Lexer::new(src, false);
+    lexer.lex_all().map(|(tokens, _)| tokens)
+}
+
+/// Lex a `.kayo` source string into a [`Token`] stream plus a lossless [`TriviaTable`] recording
+/// every whitespace run, newline, line comment, and block comment in exact source byte order.
+///
+/// # Errors
+///
+/// Returns [`LangError::Parse`] on unterminated strings/comments, invalid integer literals, or
+/// unexpected characters.
+pub fn lex_with_trivia(src: &str) -> Result<LexedWithTrivia, LangError> {
+    let mut lexer = Lexer::new(src, true);
+    let (tokens, trivia) = lexer.lex_all()?;
+    Ok(LexedWithTrivia { tokens, trivia })
 }
 
 struct Lexer<'a> {
@@ -232,20 +246,24 @@ struct Lexer<'a> {
     i: usize,
     line: u32,
     col: u32,
+    record_trivia: bool,
+    trivia: TriviaTable,
 }
 
 impl<'a> Lexer<'a> {
-    const fn new(src: &'a str) -> Self {
+    const fn new(src: &'a str, record_trivia: bool) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
             i: 0,
             line: 1,
             col: 1,
+            record_trivia,
+            trivia: TriviaTable::new(),
         }
     }
 
-    fn lex_all(&mut self) -> Result<Vec<Token>, LangError> {
+    fn lex_all(&mut self) -> Result<(Vec<Token>, TriviaTable), LangError> {
         let mut tokens = Vec::new();
         while self.i < self.bytes.len() {
             if self.skip_ws_and_comments()? {
@@ -270,32 +288,61 @@ impl<'a> Lexer<'a> {
             kind: TokenKind::Eof,
             span: Span::new(self.bytes.len(), self.bytes.len(), self.line, self.col),
         });
-        Ok(tokens)
+        let trivia = std::mem::take(&mut self.trivia);
+        Ok((tokens, trivia))
+    }
+
+    fn push_trivia(&mut self, kind: TriviaKind, start: usize, start_line: u32, start_col: u32) {
+        if self.record_trivia {
+            self.trivia.pieces.push(TriviaPiece {
+                kind,
+                span: Span::new(start, self.i, start_line, start_col),
+                text: self.src[start..self.i].to_owned(),
+            });
+        }
     }
 
     fn skip_ws_and_comments(&mut self) -> Result<bool, LangError> {
         let len = self.bytes.len();
         let b = self.bytes[self.i];
+        if b == b'\n' {
+            let start = self.i;
+            let start_line = self.line;
+            let start_col = self.col;
+            self.i += 1;
+            self.line += 1;
+            self.col = 1;
+            self.push_trivia(TriviaKind::Newline, start, start_line, start_col);
+            return Ok(true);
+        }
         if b.is_ascii_whitespace() {
-            if b == b'\n' {
-                self.line += 1;
-                self.col = 1;
-            } else {
+            let start = self.i;
+            let start_line = self.line;
+            let start_col = self.col;
+            while self.i < len && self.bytes[self.i].is_ascii_whitespace() && self.bytes[self.i] != b'\n' {
+                self.i += 1;
                 self.col += 1;
             }
-            self.i += 1;
+            self.push_trivia(TriviaKind::Whitespace, start, start_line, start_col);
             return Ok(true);
         }
         if b == b'/' && self.i + 1 < len && self.bytes[self.i + 1] == b'/' {
+            let start = self.i;
+            let start_line = self.line;
+            let start_col = self.col;
             self.i += 2;
             self.col += 2;
             while self.i < len && self.bytes[self.i] != b'\n' {
                 self.i += 1;
                 self.col += 1;
             }
+            self.push_trivia(TriviaKind::LineComment, start, start_line, start_col);
             return Ok(true);
         }
         if b == b'/' && self.i + 1 < len && self.bytes[self.i + 1] == b'*' {
+            let start = self.i;
+            let start_line = self.line;
+            let start_col = self.col;
             let start_span = Span::new(self.i, self.i + 2, self.line, self.col);
             self.i += 2;
             self.col += 2;
@@ -318,6 +365,7 @@ impl<'a> Lexer<'a> {
             if !closed {
                 return Err(LangError::parse(start_span, "unterminated block comment"));
             }
+            self.push_trivia(TriviaKind::BlockComment, start, start_line, start_col);
             return Ok(true);
         }
         Ok(false)
