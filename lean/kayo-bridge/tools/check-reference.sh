@@ -42,6 +42,7 @@ extract_reference() {
   echo 'end KayoBridge.Reference'
 }
 
+lake build KayoBridge KoreLean.Parser
 extract_reference > "$root/Reference.lean"
 diff -u KayoBridge/Reference.lean "$root/Reference.lean"
 lake env lean --run tools/CheckEmission.lean "$root"

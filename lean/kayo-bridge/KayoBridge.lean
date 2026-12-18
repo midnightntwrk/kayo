@@ -5,3 +5,4 @@ import KayoBridge.Trace
 import KayoBridge.RuleSim
 import KayoBridge.EffectSim
 import KayoBridge.GeneralSimExamples
+import KayoBridge.EqExamples
