@@ -8,7 +8,7 @@ use kayo_dsl::lang::{
     },
     compile_project_or_path, elaborate_spec,
 };
-use kayo_kore::{Sentence, parse_definition};
+use kayo_kore::{Pattern, Sentence, parse_definition};
 use std::{
     collections::BTreeSet,
     fs,
@@ -134,6 +134,28 @@ impl Project {
         assert_eq!(heads.len(), expected);
     }
 
+    fn audit(&self) -> Output {
+        Command::new("lake")
+            .current_dir(&self.0)
+            .args(["env", "lean", "--run", "tools/AuditBridge.lean"])
+            .output()
+            .expect("audit package")
+    }
+
+    fn check_audit(report: &str) {
+        for msg in [
+            "P3 hasStart passed",
+            "P4 reachability and P2 final-output replay passed",
+            "Logic-only isolation passed (72 KORE modules)",
+            "0 forbidden tokens",
+            "axioms #[propext, Classical.choice, Quot.sound]",
+            "exported theorems",
+            "KAYO-MACHINE matched",
+        ] {
+            assert!(report.contains(msg), "{report}");
+        }
+    }
+
     fn verify(&self, input: &Path, name: &str, steps: usize, probe: &str) {
         let out = Command::new(cli())
             .arg("certify")
@@ -146,17 +168,38 @@ impl Project {
         let report = success(&out);
         eprintln!("{report}");
         assert!(!report.contains("warning:"), "{report}");
-        for msg in [
-            "P3 hasStart passed",
-            "P4 reachability and P2 final-output replay passed",
-            "Logic-only isolation passed (72 KORE modules)",
-            "0 forbidden tokens",
-            "axioms #[propext, Classical.choice, Quot.sound]",
-            "exported theorems",
-            "Wall time",
-        ] {
-            assert!(report.contains(msg), "{report}");
-        }
+        assert!(report.contains("Wall time"), "{report}");
+        Self::check_audit(&report);
+        let general = if name == "HardwareGb" {
+            assert!(report.contains(
+                "EffectSim checked handled_forward_sim, handled_backward_sim and effect_swap_equiv"
+            ));
+            String::new()
+        } else {
+            let clauses = match name {
+                "TokenBank" | "Utxo" => 13,
+                "Sm83Coroutine" => 16,
+                "DisjointStepper" => 18,
+                "Guarded" => 19,
+                _ => panic!("missing equation count for {name}"),
+            };
+            assert!(
+                report.contains(&format!("EqSim checked {clauses} defining equations")),
+                "{report}"
+            );
+            format!(
+                r"
+open KayoBridge KoreLean
+example : EqSound EqCert.model EqCert.equations := EqCert.eqSound
+example (n : Nat) (s : {name}Cfg) (p : Pat) :
+    KoreSteps EqCert.projected n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN ({name}StepRel hooks) n s u :=
+  EqCert.arbitrary_length hooks n s p
+example {{P : {name}Cfg → Prop}} {{s : {name}Cfg}} {{p : Pat}}
+    (pres : {name}Preserved hooks P) (init : P s) (run : KoreStar EqCert.projected (toKore s) p) :
+    ∃ u, p = toKore u ∧ P u := EqCert.invariant_transfer hooks pres init run"
+            )
+        };
+        parse_definition(&self.read("equations.kore")).expect("parse machine equations");
         let core = compile_project_or_path(input).expect("compile").core;
         let bundle = certify(&core, name, None).expect("regenerate");
         assert_eq!(bundle.steps, steps);
@@ -178,6 +221,7 @@ impl Project {
         success(&self.lean(&format!(r"import Bridge.{name}Certificates
 open Bridge.{name} KayoSpec
 example (t : Nat) : KoreLean.Bridge.Duration KayoBridge.Model.standard request t ↔ t = {steps} := duration_exact t
+{general}
 {probe}")));
     }
 }
@@ -223,15 +267,29 @@ example : handled (config 4) (config 5) := ⟨rfl, none, rfl⟩",
 
 #[test]
 fn guarded_bank() {
-    Project::new("bank").verify(
+    let p = Project::new("bank");
+    p.verify(
         &corpus("17-law-steps-invariant-term.kayo"),
         "TokenBank",
         3,
         r"
 example : __kayo_law_conservation_and_progress hooks trace = .ok true := trace_conservation_and_progress
 example : (config 3).tapes = ⟨0, 10, 4⟩ := rfl
-example : ∀ i : Node, (config i).tapes.alice.toNat + (config i).tapes.bob.toNat = 10 := by decide +kernel",
+example : ∀ i : Node, (config i).tapes.alice.toNat + (config i).tapes.bob.toNat = 10 := by decide +kernel
+example : ¬ EqSound GeneralSimExamples.inertModel EqCert.equations :=
+  GeneralSimExamples.inert_picker_refuted",
     );
+    let inert = p.lean(
+        r"import Bridge.TokenBankEqCert
+open KayoBridge Bridge.TokenBank
+example : EqSound GeneralSimExamples.inertModel EqCert.equations := EqCert.eqSound",
+    );
+    assert!(
+        !inert.status.success() && log(&inert).contains("Type mismatch"),
+        "{}",
+        log(&inert)
+    );
+    tamper_guard(&p);
 }
 
 #[test]
@@ -317,5 +375,123 @@ fn explicit_initial_configuration() {
             .arg("build")
             .output()
             .expect("build stationary case"),
+    );
+    Project::check_audit(&success(&p.audit()));
+}
+
+fn tamper_guard(p: &Project) {
+    let original = p.read("definition.kore");
+    let altered = original.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
+    assert_ne!(original, altered);
+    let fixed = |source: &str| {
+        parse_definition(source)
+            .expect("valid KORE")
+            .modules
+            .into_iter()
+            .flat_map(|m| m.sentences)
+            .filter(|s| match s {
+                Sentence::Axiom { pattern, .. } => {
+                    matches!(pattern.as_ref(), Pattern::Rewrites { .. })
+                }
+                _ => true,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fixed(&original), fixed(&altered));
+    fs::write(p.0.join("definition.kore"), &altered).expect("change guard");
+    let audit = p.audit();
+    assert!(
+        !audit.status.success()
+            && log(&audit).contains("defining equation mismatch in definition.kore"),
+        "{}",
+        log(&audit)
+    );
+    for file in ["trace.kore", "equations.kore"] {
+        let path = p.0.join(file);
+        let src = p.read(file);
+        let updated = src.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
+        assert_ne!(src, updated);
+        fs::write(path, updated).expect("change matching guard");
+    }
+    let out = Command::new("lake")
+        .current_dir(&p.0)
+        .arg("build")
+        .output()
+        .expect("rebuild after tampering");
+    assert!(
+        !out.status.success() && log(&out).contains("EqSim equation mismatch for LblR'TokenBank'0"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+fn one_shot_busmem() {
+    let src = Project::new("busmem");
+    let input = src.0.join("reads.kayo");
+    fs::write(
+        &input,
+        r"
+effect BusMem {
+    fn read(addr: U16) -> U8;
+}
+
+machine Sm83 [BusMem] {
+    tapes { pc: U16, a: U8, }
+    rule step_instr() {
+        pc: p => U16::wrapping_add(p, 1),
+        a: _ => byte,
+    } where {
+        let byte = BusMem::read(p);
+    }
+}
+
+machine Bus {
+    tapes { rom: List<U8>, }
+    rule read(addr: U16) -> U8 {
+        rom: r,
+    } where {
+        List::get_or(r, U16::to_u64(addr), 0)
+    }
+}
+
+machine HardwareGb {
+    tapes { cpu: Sm83, bus: Bus, fuel: U64, }
+    rule cycle {
+        cpu: c => c1,
+        bus: b => b1,
+        fuel: f => f - 1,
+    } where {
+        requires f > 0;
+        let (c1, b1) = handle c.step_instr() with BusMem => b;
+    }
+}
+test reads {
+    HardwareGb::run({
+        cpu: Sm83::init({ pc: 0, a: 0 }),
+        bus: Bus::init({ rom: [41, 99] }),
+        fuel: 2,
+    }).last.tapes.cpu.a
+}
+",
+    )
+    .expect("effect fixture");
+    Project::new("hardware").verify(
+        &input,
+        "HardwareGb",
+        2,
+        r"
+open KayoBridge EffectCert
+example : (config 1).tapes.cpu.a = 41 := rfl
+example : (config 2).tapes.cpu.a = 99 := rfl
+example : (config 2).tapes.cpu.pc = 2 := rfl
+example : KoreSteps internal.rules 2 (internal.encode (splitCfg (config 0)))
+    (internal.encode (splitCfg (config 2))) :=
+  forward_sim_steps (s := config 0) (u := config 2) (EffectCert.handled_forward_sim hooks)
+    (.succ (b := config 1) (show HardwareGbStepRel hooks (config 0) (config 1) from ⟨none, HardwareGb_step_sound rfl⟩)
+      (.succ (show HardwareGbStepRel hooks (config 1) (config 2) from ⟨none, HardwareGb_step_sound rfl⟩) .zero))
+example (c : Cpu) (b : Bus__Inst) :
+    SwapEquiv internal (external ⟨read b⟩) (paired ⟨read b⟩) c b 0 :=
+  EffectCert.effect_swap_equiv _ _ _ _ (fun _ => rfl)",
     );
 }
