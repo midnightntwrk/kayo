@@ -224,12 +224,11 @@ fn decl_key(item: &TopItem) -> Option<DeclKey> {
         TopItem::Struct(s) => (Ns::Type, &s.name),
         TopItem::Enum(e) => (Ns::Type, &e.name),
         TopItem::Fn(f) => (Ns::Fn, &f.name),
-        TopItem::ExternHook(h) => (Ns::Hook, &h.name),
+        TopItem::Effect(h) => (Ns::Hook, &h.name),
         TopItem::Law(l) => (Ns::Law, &l.name),
         TopItem::Mapping(m) => (Ns::Mapping, &m.name),
         TopItem::Grammar(g) => (Ns::Grammar, &g.name),
         TopItem::Machine(m) => (Ns::Machine, &m.name),
-        TopItem::Compose(c) => (Ns::Machine, &c.name),
         TopItem::Query(q) => (Ns::Query, &q.name),
     };
     Some((ns, name.clone()))

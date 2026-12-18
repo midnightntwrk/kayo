@@ -416,16 +416,11 @@ fn round2_record_shapes() {
 
 #[test]
 fn round2_private_machines() {
-    for decl in [
-        "machine Hidden { tapes { x: Int } rule r { x: _ => 1 } }",
-        "compose Hidden { tapes { x: Int } step r() { x = 1; } }",
-    ] {
-        check_modules(
-            &format!("pub fn visible() -> Int {{ 1 }} {decl}"),
-            "import lib::{visible}; test t { Hidden::init({x: 1}) }",
-            Some("private-import"),
-        );
-    }
+    check_modules(
+        "pub fn visible() -> Int { 1 } machine Hidden { tapes { x: Int } rule r { x: _ => 1 } }",
+        "import lib::{visible}; test t { Hidden::init({x: 1}) }",
+        Some("private-import"),
+    );
 }
 
 #[test]
@@ -630,8 +625,8 @@ fn round4_resource_bindings() {
                 "{kind} struct Ticket {{ id: Int }}
             enum E {{ A(Ticket) }} struct Boxed {{ item: Ticket }}
             fn pass(x: Ticket) -> Ticket {{ x }}
-            compose Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
-            step change() {{ {body} }} }}"
+            machine Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
+            rule change() {{ a: a => a2, b: b => b2 }} where {{ {body} }} }}"
             )
         };
         for (pat, value) in [
@@ -656,31 +651,31 @@ fn round4_resource_bindings() {
             ("whole @ t", "List::unresolved([a])"),
         ] {
             both_check(
-                &fixture(&format!("emit b; let {pat} = {value}; a = whole; b = t;")),
+                &fixture(&format!("emit b; let {pat} = {value}; let a2 = whole; let b2 = t;")),
                 Some("linear-at-alias"),
             );
         }
         for (expr, arms) in [
             (
                 "List::get([a], 0)",
-                "Option::Some(whole @ t) => { a = whole; b = t; }, Option::None => {}",
+                "Option::Some(whole @ t) => (whole, t), Option::None => (new Ticket { id: 0 }, new Ticket { id: 0 })",
             ),
             (
                 "List::concat([a], [])",
-                "[whole @ t] => { a = whole; b = t; }, _ => {}",
+                "[whole @ t] => (whole, t), _ => (new Ticket { id: 0 }, new Ticket { id: 0 })",
             ),
             (
                 "E::A(a)",
-                "E::A(whole @ t) | E::A(whole @ t) => { a = whole; b = t; }",
+                "E::A(whole @ t) | E::A(whole @ t) => (whole, t)",
             ),
         ] {
             both_check(
-                &fixture(&format!("emit b; match ({expr}) {{ {arms} }};")),
+                &fixture(&format!("emit b; let (a2, b2) = match ({expr}) {{ {arms} }};")),
                 Some("linear-at-alias"),
             );
         }
         both_check(
-            &fixture("let [(x, y)] = List::map([a], |v| (v, v)); a = x; b = y;"),
+            &fixture("let [(a2, b2)] = List::map([a], |v| (v, v));"),
             Some("linear-already-consumed"),
         );
         both_check(
@@ -688,11 +683,11 @@ fn round4_resource_bindings() {
             Some("linear-at-alias"),
         );
         both_check(
-            &fixture("emit b; let [t] = List::concat([a], []); a = t; b = t;"),
+            &fixture("emit b; let [t] = List::concat([a], []); let a2 = t; let b2 = t;"),
             Some("linear-already-consumed"),
         );
         both_check(
-            &fixture("let [t] = List::concat([a], []); a = b; b = t;"),
+            &fixture("let [t] = List::concat([a], []); let a2 = b; let b2 = t;"),
             None,
         );
     }
@@ -767,7 +762,6 @@ fn round4_private_namespaces() {
         "tapes Group { x: List<Secret> }",
         r#"tokens Lex { Num : Secret = "[0-9]+", }"#,
         "machine M { tapes { x: Secret } }",
-        "compose C { tapes { x: Secret } }",
     ] {
         check_modules(
             lib,
@@ -929,9 +923,9 @@ fn round5_callbacks() {
         ] {
             both_check(
                 &format!(
-                    "{decl} compose Tickets emits Ticket {{
-                tapes {{ a: Ticket, b: Ticket }} step change() {{emit b;
-                let {pat} = List::fold([a], {init}, |acc,t| {body}); a = x; b = y; }} }}"
+                    "{decl} machine Tickets emits Ticket {{
+                tapes {{ a: Ticket, b: Ticket }} rule change() {{ a: a => x, b: b => y }} where {{ emit b;
+                let {pat} = List::fold([a], {init}, |acc,t| {body}); }} }}"
                 ),
                 Some("linear-already-consumed"),
             );
@@ -974,8 +968,8 @@ fn round5_callbacks() {
             ),
             Some("linear-at-alias"),
         );
-        round5_run(&format!("{decl} compose Tickets {{ tapes {{ a:Ticket, b:Ticket }}
-            step swap() {{let [t] = List::fold([a], [], |acc,t| List::concat(acc,[t])); a=b; b=t; }} }}
+        round5_run(&format!("{decl} machine Tickets {{ tapes {{ a:Ticket, b:Ticket }}
+            rule swap() {{ a: a => b, b: b => t }} where {{ let [t] = List::fold([a], [], |acc,t| List::concat(acc,[t])); }} }}
             test t {{let tr=Tickets::init({{a:new Ticket {{id:1}}, b:new Ticket {{id:2}}}}).swap();
             (tr.last.tapes.a.id, tr.last.tapes.b.id)}}"),"tuple(int(2), int(1))");
     }
@@ -1110,20 +1104,13 @@ fn round5_trace_and_numeric_folds() {
         let prefix = prefix.replace("init", "Events::init({x:0})");
         round5_run(
             &format!(
-                "compose Events emits Int {{ tapes {{ x: U64 }}
-            step send(flag: Bool) {{ if flag {{ emit 1; }}; x = x + 1; }} }}
+                "machine Events emits Int {{ tapes {{ x: U64 }}
+            rule send(flag: Bool) {{ x: v => v + 1 }} }}
             test t {{ {prefix} let b = a.send(false); (b.last.event,b.last.tapes.x) }}"
             ),
             "tuple(none, int(1))",
         );
     }
-    round5_run(
-        "compose Counter { tapes {x:U64} step advance(n:U64) {
-        let Option::Some(limit) = List::fold([n],Option::None,|acc,t| Option::Some(t));
-        while (x < limit) { x=x+1; }; } }
-        test t { Counter::init({x:0}).advance(3).last.tapes.x }",
-        "int(3)",
-    );
 }
 
 #[test]
@@ -1152,7 +1139,6 @@ fn round5_private_namespaces() {
 fn round6_trace_visibility() {
     for decl in [
         "machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } }",
-        "compose Hidden { tapes { x: Int } step r() { x = 2; } }",
     ] {
         for item in [
             "fn f(t: Trace<Hidden>) -> Int { 1 }",
@@ -1173,20 +1159,18 @@ fn round6_trace_visibility() {
 #[test]
 fn round5_compose_queries() {
     round5_run(
-        "fn f() -> Int {3} compose C { tapes {x:Int} step go() { x=f(); } } test t {C::init({x:0}).go().last.tapes.x}",
+        "fn f() -> Int {3} machine C { tapes {x:Int} rule go() { x: _ => f() } } test t {C::init({x:0}).go().last.tapes.x}",
         "int(3)",
     );
     for body in [
-        "x=f();",
-        "let y=f(); x=y;",
-        "if true {x=f();};",
-        "match true {true=>{x=f();},false=>{}};",
-        "while (x<1) {x=f();};",
-        "for y in [1] {x=f();};",
-        "x=List::fold([1],0,|acc,t| f());",
+        "x: _ => f()",
+        "x: _ => y } where { let y = f();",
+        "x: _ => if true { f() } else { 0 }",
+        "x: _ => match true { true => f(), false => 0 }",
+        "x: _ => List::fold([1], 0, |acc, t| f())",
     ] {
         let src =
-            format!("query f() -> Int {{3}} compose C {{tapes {{x:Int}} step go() {{{body}}} }}");
+            format!("query f() -> Int {{3}} machine C {{tapes {{x:Int}} rule go() {{{body}}} }}");
         both_check(&src, Some("query-in-where"));
         both_check(&src.replace("query", "fn"), None);
     }

@@ -210,7 +210,7 @@ impl<'a> LeanEmitCtx<'a> {
                 base, method, args, ..
             } => self.emit_method_call(base, method, args),
             Expr::Discard(inner, _) => self.emit_expr(inner, expected),
-            Expr::Unit(_) | Expr::Lambda { .. } | Expr::MethodHandle { .. } => {
+            Expr::Unit(_) | Expr::Lambda { .. } | Expr::HandleEffect { .. } => {
                 "(pure ())".to_owned()
             }
         }
@@ -1688,11 +1688,22 @@ impl<'a> LeanEmitCtx<'a> {
             },
             _ => None,
         };
-        let init_ty = expected.cloned().or_else(|| {
-            self.types
-                .infer_expr(init, &self.locals)
-                .filter(|t| !matches!(t, TypeExpr::Int))
-        });
+        let init_ty = expected
+            .cloned()
+            .or_else(|| {
+                self.types
+                    .infer_expr(init, &self.locals)
+                    .filter(|t| !matches!(t, TypeExpr::Int))
+            })
+            .or_else(|| {
+                let mut probe = self.locals.clone();
+                if let Some(ref et) = ety {
+                    probe.insert(elem_var.to_owned(), et.clone());
+                }
+                self.types
+                    .infer_expr(body, &probe)
+                    .filter(|t| !matches!(t, TypeExpr::Int))
+            });
         let vl = self.fresh("fl");
         let vi = self.fresh("fi");
         let el = self.emit_expr(list, None);

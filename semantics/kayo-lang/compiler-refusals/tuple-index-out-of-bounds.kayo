@@ -1,0 +1,1 @@
+fn bad(t: (U8, Bool)) -> U8 { t.2 }

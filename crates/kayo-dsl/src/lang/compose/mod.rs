@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
-//! Stateful multi-machine `compose` checker & Stage-0 elaborator, type-level `linear`/`affine`
-//! static checker, finite-state typestate dataflow analysis, and Futhark-style SOAC desugaring.
+//! Hierarchical pure `machine` sub-machine & one-shot `effect` lowering, type-level
+//! `linear`/`affine` static checker, finite-state typestate checking, and Futhark-style SOAC
+//! desugaring.
 
 mod linearity;
-mod lower;
-mod lower_expr;
 mod rewrite;
 mod soac;
 mod synth;
@@ -15,74 +14,56 @@ pub(crate) use linearity::{
     data_linearities,
 };
 pub use linearity::{compute_struct_linearities, type_linearity};
-pub use rewrite::rewrite_test_compose_inits;
+pub use rewrite::rewrite_submachine_inits;
 pub(crate) use rewrite::rewrite_with_decls;
 pub use soac::desugar_expr;
-pub use synth::seal_compose;
 pub(crate) use synth::state_pat_to_pat;
+pub(crate) use typestate::elaborate_hierarchical_machine;
 
 use crate::lang::ast::{
-    ComposeStepDecl, ComposeStmt, EnumDecl, Expr, FnDecl, Linearity, Pat, RuleDecl, StructDecl,
-    TypeExpr, WhereClause,
+    EnumDecl, Expr, FnDecl, HookDecl, Pat, RuleDecl, StructDecl, TypeExpr, WhereClause,
 };
-use crate::lang::core_ir::{CoreMachine, CoreTape};
+use crate::lang::core_ir::CoreMachine;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Resolved representation of a `compose` declaration kept so child `compose ... refines Base`
-/// declarations can inherit and override `tapes` / `step` / `run`.
-#[derive(Debug, Clone)]
-pub struct SealedCompose {
-    /// Composition name.
-    pub name: String,
-    /// Allowed hook namespaces.
-    pub hooks: Vec<String>,
-    /// Optional `emits` event type.
-    pub emits: Option<TypeExpr>,
-    /// Sealed tapes (before `M -> M__Inst` / `Pool<M> -> Pool__M` rewriting).
-    pub raw_tapes: Vec<CoreTape>,
-    /// Named `step` declarations.
-    pub steps: Vec<ComposeStepDecl>,
-    /// Optional finite `run { ... }` lifecycle body.
-    pub run_body: Option<Vec<ComposeStmt>>,
-    event_dispatch: BTreeMap<String, (String, String)>,
-}
-
-/// Classification of a tape inside `compose { tapes { ... } }`.
+/// Classification of a tape or local variable inside a hierarchical `machine`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TapeKind {
+pub(crate) enum TapeKind {
     Plain(TypeExpr),
-    Event(TypeExpr),
     SubMachine(String),
     MapSubMachine(TypeExpr, String),
     PoolSubMachine(String),
+    /// `Option<SubMachine>` returned by guarded sub-machine rules or `Map::get` on `Map<K, M>`.
+    OptSubMachine(String),
+    /// `(SubMachine, R)` or nested tuple containing sub-machines / plain values.
+    Tuple(Vec<Self>),
+    /// `Option<Tuple(...)>` (e.g. guarded rule returning `Option<(Vault, TransferAsset)>`).
+    OptTuple(Vec<Self>),
 }
 
-/// Shared synthesis cache across a `check_and_elaborate` pass.
-pub struct ComposeContext<'a> {
+/// Shared synthesis context across `check_and_elaborate` when sealing hierarchical `machine`s.
+pub(crate) struct SubmachineContext<'a> {
     /// Synthesized & user structs.
     pub structs: &'a mut Vec<StructDecl>,
     /// Synthesized & user enums.
     pub enums: &'a mut Vec<EnumDecl>,
     /// Synthesized & user functions.
     pub fns: &'a mut Vec<FnDecl>,
-    /// Already sealed machines (including previously elaborated `compose` blocks).
+    /// Already sealed machines available as sub-machines or effect handlers.
     pub machines: &'a BTreeMap<String, CoreMachine>,
-    /// Previously sealed `compose` blocks (for `compose Child refines Base`).
-    pub composes: &'a BTreeMap<String, SealedCompose>,
-    /// Tape groups (`tapes Group { ... }`).
-    pub tape_groups: &'a BTreeMap<String, Vec<CoreTape>>,
-    /// Struct linearity map (`StructName -> Linearity`).
-    pub struct_linearity: &'a BTreeMap<String, Linearity>,
-    pub(crate) decls: &'a crate::lang::usefulness::PatternDecls<'a>,
-    /// Machines whose `M__Inst` / `M__State` / helper functions have been synthesized.
+    /// Declared one-shot `effect` interfaces (`Name -> EffectDecl`).
+    pub effects: &'a BTreeMap<String, HookDecl>,
+    /// Machines whose `M__Inst` / `M__State` / pure rule helpers have been synthesized.
     pub synthesized_machines: &'a mut BTreeSet<String>,
     /// Machines whose `Pool__M` struct + helpers have been synthesized.
     pub synthesized_pools: &'a mut BTreeSet<String>,
+    /// `(sub_machine, rule, [(eff, handler_machine)])` effect-handled specializations synthesized.
+    pub synthesized_handlers: &'a mut BTreeSet<String>,
     /// Fresh variable counter.
     pub fresh_counter: &'a mut usize,
 }
 
-impl ComposeContext<'_> {
+impl SubmachineContext<'_> {
     pub(super) fn fresh(&mut self, prefix: &str) -> String {
         let id = *self.fresh_counter;
         *self.fresh_counter += 1;
@@ -91,7 +72,7 @@ impl ComposeContext<'_> {
 }
 
 /// Returns `true` if a machine rule has a `requires` guard, refutable tape pattern, or `?` inside
-/// its `where` block (meaning calling it by name returns `Option<T>` instead of `T`).
+/// its `where` block (meaning calling it by name returns `Option<...>`).
 #[must_use]
 pub fn rule_is_guarded(r: &RuleDecl) -> bool {
     if r.where_clauses
@@ -128,7 +109,9 @@ pub(super) fn pat_is_irrefutable(p: &Pat) -> bool {
 fn expr_contains_try(e: &Expr) -> bool {
     match e {
         Expr::Try(_, _) => true,
-        Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } | Expr::ListCons { head: a, tail: b, .. } => {
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
             expr_contains_try(a) || expr_contains_try(b)
         }
         Expr::Unary { expr: x, .. }
@@ -139,17 +122,23 @@ fn expr_contains_try(e: &Expr) -> bool {
         | Expr::IsPat { expr: x, .. }
         | Expr::Discard(x, _) => expr_contains_try(x),
         Expr::Let { value, body, .. } => expr_contains_try(value) || expr_contains_try(body),
-        Expr::If { cond, then_br, else_br, .. } => {
-            expr_contains_try(cond) || expr_contains_try(then_br) || expr_contains_try(else_br)
-        }
-        Expr::Match { scrutinee, arms, .. } => {
-            expr_contains_try(scrutinee) || arms.iter().any(|(_, b)| expr_contains_try(b))
-        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => expr_contains_try(cond) || expr_contains_try(then_br) || expr_contains_try(else_br),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_contains_try(scrutinee) || arms.iter().any(|(_, b)| expr_contains_try(b)),
         Expr::Call { args, .. } | Expr::List(args, _) | Expr::QualCall { args: Some(args), .. } => {
             args.iter().any(expr_contains_try)
         }
         Expr::MethodCall { base, args, .. } => {
             expr_contains_try(base) || args.iter().any(expr_contains_try)
+        }
+        Expr::HandleEffect { expr, handlers, .. } => {
+            expr_contains_try(expr) || handlers.iter().any(|(_, h)| expr_contains_try(h))
         }
         Expr::CtorStruct { fields, .. } | Expr::StructLit { fields, .. } => {
             fields.iter().any(|(_, v)| expr_contains_try(v))

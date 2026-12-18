@@ -1,5 +1,5 @@
-// 68: Nested `compose` (`Character` inside `Arena`) + `linear struct TransferAsset`
-// in `compose Exchange` with guard-aware exact-name rule (`vault.withdraw` returns `Option<TransferAsset>`).
+// 68: Nested hierarchical `machine Character` inside `Arena`'s `Pool<Character>` + `linear struct TransferAsset`
+// in `machine Exchange` with guard-aware exact-name rule (`v.withdraw` returns `Option<(Vault, TransferAsset)>`).
 
 linear struct TransferAsset {
     amount: U64,
@@ -10,7 +10,7 @@ machine Vault {
         balance: U64,
     }
 
-    // Guarded rule (`requires b >= amt`) automatically returns `Option<TransferAsset>`
+    // Guarded rule (`requires b >= amt`) automatically returns `Option<(Vault, TransferAsset)>`
     // under its EXACT name `withdraw` (no `try_` prefix!).
     rule withdraw(amt: U64) -> TransferAsset {
         balance: b => b - amt,
@@ -34,34 +34,36 @@ machine Account {
     }
 }
 
-compose Exchange {
+machine Exchange {
     tapes {
         vault: Vault,
         accounts: Map<U64, Account>,
         completed: U64,
     }
 
-    step transfer(to: U64, amt: U64) {
-        match (vault.withdraw(amt)) {
-            Option::Some(asset) => {
-                match (Map::get_mut(accounts, to)) {
-                    Option::Some(acct) => {
-                        // Linear `asset` moved directly into `acct.deposit` (cannot be dropped or duplicated!)
-                        acct.deposit(asset);
-                        completed = completed + 1;
-                    },
-                    Option::None => {
-                        // Linear `asset` CANNOT be discarded — must be refunded back to `vault`!
-                        vault.refund(asset);
-                    },
-                };
+    rule transfer(to: U64, amt: U64) {
+        vault: v => v2,
+        accounts: accts => accts2,
+        completed: comp => comp2,
+    } where {
+        let (v2, accts2, comp2) = match (v.withdraw(amt)) {
+            Option::Some((v1, asset)) => match (Map::get(accts, to)) {
+                Option::Some(acct) => {
+                    // Linear `asset` moved directly into `acct.deposit` (cannot be dropped or duplicated!)
+                    let acct1 = acct.deposit(asset);
+                    (v1, Map::insert(accts, to, acct1), comp + 1)
+                },
+                Option::None => {
+                    // Linear `asset` CANNOT be discarded — must be refunded back to `v1`!
+                    (v1.refund(asset), accts, comp)
+                },
             },
-            Option::None => {},
+            Option::None => (v, accts, comp),
         };
     }
 }
 
-// Nested `compose` lifecycle: `Character` is itself a Stage-0 machine with `states { Running, terminal Done }`
+// Nested hierarchical `machine Character` with `states { Running, terminal Done }`
 // that nests cleanly inside `Arena`'s `Pool<Character>`!
 machine Fighter {
     tapes {
@@ -74,36 +76,42 @@ machine Fighter {
     }
 }
 
-compose Character {
+machine Character {
     tapes {
         body: Fighter,
         turns: U64,
     }
+    states { Running, terminal Done }
 
-    run {
-        while (body is Fighter::Alive) {
-            body.hit(5);
-            turns = turns + 1;
+    rule take_turn : Running -> if body1 is Fighter::Dead { Done } else { Running } {
+        body: b => body1,
+        turns: t => t + 1,
+    } where {
+        let body1 = match (b) {
+            Fighter::Alive => b.hit(5),
+            Fighter::Dead => b,
         };
     }
 }
 
-compose Arena {
+machine Arena {
     tapes {
         roster: Pool<Character>,
         settled: U64,
     }
 
-    step spawn_char(hp: U64) {
-        Pool::spawn(roster, Character::init({
+    rule spawn_char(hp: U64) {
+        roster: r => Pool::spawn(r, Character::init({
             body: Fighter::init({ hp: hp }),
             turns: 0,
-        }));
+        })),
     }
 
-    step run_all() {
-        let _ = Pool::map_step(roster, |id, ch| ch.run());
-        settled = settled + 1;
+    rule run_all() {
+        roster: r => r1,
+        settled: s => s + 1,
+    } where {
+        let (r1, _) = Pool::map_step(r, |_id, ch| ch.run());
     }
 }
 
@@ -118,7 +126,7 @@ test compose_nested_and_linear_exchange {
     .transfer(99, 25)   // missing account: linear asset refunded to vault (still 60), completed 1
     .transfer(1, 500);  // guard fails (`requires b >= amt` returns None): vault 60, acct[1] 50, completed 1
 
-    // Nested `compose Character` spawned into `Arena`'s `Pool<Character>`, executed via `ch.run()`,
+    // Nested `machine Character` spawned into `Arena`'s `Pool<Character>`, executed via `ch.run()`,
     // and automatically pruned when reaching `Character::Done` (terminal state)!
     let ar = Arena::init({
         roster: Pool::empty(),

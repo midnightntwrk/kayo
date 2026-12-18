@@ -244,9 +244,9 @@ test t { bad(true, new Ticket { id: 9 }) }
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "tests all compose positive/negative fault-injection twins together")]
+#[expect(clippy::too_many_lines, reason = "tests all hierarchical machine + effect positive/negative fault-injection twins together")]
 fn compose_positive_negative_twin_fault_injection() {
-    // 2. Compose encapsulation, typestate, terminal state, Pool, emits, duplicate-tape, refines
+    // 2. Hierarchical machine encapsulation, typestate, terminal state, Pool, emits, duplicate-tape, refines, effects
     let compose_ok = r"
 enum Ev { Tick(U64) }
 machine Lock {
@@ -256,38 +256,38 @@ machine Lock {
     rule seal() : Open -> Sealed { x: v => v + 10 }
     rule read_x() -> U64 : Sealed -> Sealed { x: v } where { v }
 }
-compose Base emits Ev {
+machine Base emits Ev {
     tapes { lock: Lock, out: U64 }
-    step go(k: U64) {
-        match (lock) {
-            Lock::Locked => {
-                let _ = lock.unlock(k);
-                match (lock) {
-                    Lock::Open => { lock.seal(); emit Ev::Tick(1); out = out + 1; },
-                    Lock::Locked => {},
-                    Lock::Sealed => {},
-                };
+    rule go(k: U64) {
+        lock: l => l_next,
+        out: o => o_next,
+    } where {
+        let (l_next, o_next) = match (l) {
+            Lock::Locked => match (l.unlock(k)) {
+                Option::Some((l1, _)) => (l1.seal(), o + 1),
+                Option::None => (l, o),
             },
-            Lock::Open => { lock.seal(); },
-            Lock::Sealed => {},
+            Lock::Open => (l.seal(), o),
+            Lock::Sealed => (l, o),
         };
+        emit Ev::Tick(1);
     }
 }
 fn id_proj(x: U64) -> U64 { x }
-compose Sub refines Base via id_proj {
-    override step go(k: U64) {
-        match (lock) {
-            Lock::Locked => {
-                let _ = lock.unlock(k);
-                match (lock) {
-                    Lock::Open => { lock.seal(); emit Ev::Tick(2); out = out + 2; },
-                    Lock::Locked => {},
-                    Lock::Sealed => {},
-                };
+machine Sub refines Base via id_proj {
+    override rule go(k: U64) {
+        lock: l => l_next,
+        out: o => o_next,
+    } where {
+        let (l_next, o_next) = match (l) {
+            Lock::Locked => match (l.unlock(k)) {
+                Option::Some((l1, _)) => (l1.seal(), o + 2),
+                Option::None => (l, o),
             },
-            Lock::Open => { lock.seal(); },
-            Lock::Sealed => {},
+            Lock::Open => (l.seal(), o),
+            Lock::Sealed => (l, o),
         };
+        emit Ev::Tick(2);
     }
 }
 test t {
@@ -305,19 +305,19 @@ test t {
     );
     assert_ok_int("compose_ok_clean", &compose_ok_clean, 2);
 
-    // Fault 2a: private sub-machine tape read inside compose
+    // Fault 2a: private sub-machine tape read inside parent machine
     assert_refused(
         "private_submachine_tape",
-        &compose_ok_clean.replace("out = out + 1;", "out = lock.x;"),
+        &compose_ok_clean.replace("(l1.seal(), o + 1)", "(l1.seal(), l.x)"),
         "private-submachine-tape",
     );
 
-    // Fault 2b: guarded typestate union `{Locked, Open}` used without `match (lock)`
+    // Fault 2b: guarded typestate union `{Locked, Open}` used without `match`
     assert_refused(
         "guarded_typestate_union",
         &compose_ok_clean.replace(
-            "match (lock) {\n                    Lock::Open => { lock.seal(); emit Ev::Tick(1); out = out + 1; },\n                    Lock::Locked => {},\n                    Lock::Sealed => {},\n                };",
-            "lock.seal();",
+            "Option::Some((l1, _)) => (l1.seal(), o + 1),\n                Option::None => (l, o),",
+            "Option::Some((l1, _)) => (l1.seal(), o + 1),\n                Option::None => (l.seal(), o),",
         ),
         "wrong-submachine-state",
     );
@@ -325,18 +325,18 @@ test t {
     // Fault 2c: unknown sub-machine rule
     assert_refused(
         "unknown_submachine_rule",
-        &compose_ok_clean.replace("lock.seal();", "lock.bogus();"),
+        &compose_ok_clean.replace("l1.seal()", "l1.bogus()"),
         "unknown-submachine-rule",
     );
 
     // Fault 2d: emit without `emits` header
     assert_refused(
         "compose_emit_without_header",
-        &compose_ok_clean.replace("compose Base emits Ev", "compose Base"),
+        &compose_ok_clean.replace("machine Base emits Ev", "machine Base"),
         "emit-without-event-tape",
     );
 
-    // Fault 2e: duplicate tape in compose
+    // Fault 2e: duplicate tape in machine
     assert_refused(
         "compose_duplicate_tape",
         &compose_ok_clean.replace(
@@ -346,30 +346,30 @@ test t {
         "duplicate-tape",
     );
 
-    // Fault 2f: invalid override, invalid remove, shadowed step, unknown refines base
+    // Fault 2f: invalid override, invalid remove, shadowed rule, unknown refines base
     assert_refused(
         "compose_invalid_override",
-        &compose_ok_clean.replace("override step go(k: U64)", "override step nonexistent(k: U64)"),
+        &compose_ok_clean.replace("override rule go(k: U64)", "override rule nonexistent(k: U64)"),
         "invalid-override",
     );
     assert_refused(
         "compose_invalid_remove",
         &compose_ok_clean.replace(
-            "compose Sub refines Base via id_proj {",
-            "compose Sub refines Base via id_proj {\n    remove step nonexistent;",
+            "machine Sub refines Base via id_proj {",
+            "machine Sub refines Base via id_proj {\n    remove rule nonexistent;",
         ),
         "invalid-remove",
     );
     assert_refused(
         "compose_shadowed_step",
-        &compose_ok_clean.replace("override step go(k: U64)", "step go(k: U64)"),
+        &compose_ok_clean.replace("override rule go(k: U64)", "rule go(k: U64)"),
         "shadowed-rule",
     );
     assert_refused(
         "compose_unknown_refines_base",
         &compose_ok_clean.replace(
-            "compose Sub refines Base via id_proj",
-            "compose Sub refines Ghost via id_proj",
+            "machine Sub refines Base via id_proj",
+            "machine Sub refines Ghost via id_proj",
         ),
         "unknown-refines-base",
     );
@@ -378,13 +378,47 @@ test t {
     assert_refused(
         "unknown_pool_machine",
         r"
-compose Bad {
+machine Bad {
     tapes { ps: Pool<NoSuchMachine> }
-    step noop() {}
+    rule noop() { ps: p => p }
 }
 test t { 0 }
 ",
         "unknown-pool-machine",
+    );
+
+    // Fault 2h: one-shot `effect` unknown-effect & effect-handler-mismatch
+    assert_refused(
+        "unknown_effect_in_handle",
+        r"
+effect Bus { fn read(a: U8) -> U8; }
+machine Cpu { tapes { x: U8 } rule step() { x: v => v } }
+machine Mem { tapes { v: U8 } rule read(a: U8) -> U8 { v: cur } where { cur + a } }
+machine Sys {
+    tapes { c: Cpu, m: Mem }
+    rule tick() { c: c => c1, m: m => m1 } where {
+        let (c1, m1) = handle c.step() with Bus => m;
+    }
+}
+test t { 0 }
+",
+        "unknown-effect",
+    );
+    assert_refused(
+        "effect_handler_missing_op",
+        r"
+effect Bus { fn read(a: U8) -> U8; }
+machine Cpu [Bus] { tapes { x: U8 } rule step() { x: _ => Bus::read(1) } }
+machine BadMem { tapes { v: U8 } rule other(a: U8) -> U8 { v: cur } where { cur + a } }
+machine Sys {
+    tapes { c: Cpu, m: BadMem }
+    rule tick() { c: c => c1, m: m => m1 } where {
+        let (c1, m1) = handle c.step() with Bus => m;
+    }
+}
+test t { 0 }
+",
+        "effect-handler-mismatch",
     );
 }
 

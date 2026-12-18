@@ -15,17 +15,17 @@ machine Prover {
     }
 }
 
-compose BadProtocol {
+machine BadProtocol {
     tapes {
         prover: Prover,
     }
 
-    run {
+    rule bad_step() {
         // Refused statically: `prover` is in `Init`, NOT `Committed`!
-        prover.prove();
+        prover: p => p.prove(),
     }
 }
 
 test refuse_wrong_submachine_state {
-    BadProtocol::run({ prover: Prover::init({ x: 0 }) })
+    BadProtocol::init({ prover: Prover::init({ x: 0 }) }).bad_step()
 }

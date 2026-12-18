@@ -48,6 +48,9 @@ pub struct AuditSettings {
     /// Minimum floored percentage of spec rule/step obligations reached (`0..=100`).
     #[serde(default)]
     pub min_rule_coverage_pct: Option<u8>,
+    /// Minimum floored percentage of spec grammar productions reached (`0..=100`).
+    #[serde(default)]
+    pub min_grammar_coverage_pct: Option<u8>,
     /// Minimum floored percentage of declared `[[obligation]]` items reached (`0..=100`).
     #[serde(default)]
     pub min_obligation_coverage_pct: Option<u8>,
@@ -542,8 +545,11 @@ pub struct CuratedMutationSummary {
 /// Structured coverage report (projection from corpus to obligations reached).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpecCoverageReport {
-    /// Dynamic `Machine::rule` / `Compose::step` execution obligations from `core_eval`.
+    /// Dynamic `Machine::rule` / spec function execution obligations from `core_eval`.
     pub rules: Vec<RuleCoverageRow>,
+    /// Dynamic per-production `grammar` coverage from `core_eval` (`grammar::G::Nt -> ...`).
+    #[serde(default)]
+    pub grammar_productions: Vec<RuleCoverageRow>,
     /// Declared `[[obligation]]` entries reconciled from `FLOW.toml`.
     pub obligations: Vec<ObligationRow>,
     /// Static refusal codes observed across the corpus (`code -> case IDs`).

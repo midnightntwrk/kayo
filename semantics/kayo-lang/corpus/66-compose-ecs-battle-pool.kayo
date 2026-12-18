@@ -1,10 +1,10 @@
-// 66: Dynamic ECS `compose Battle` with:
+// 66: Dynamic ECS hierarchical `machine Battle` with:
 // - `tapes { joypad: Joypad, players: Map<U64, Player>, projectiles: Pool<Projectile>, score: Score }`
 // - `states { Flying, terminal Despawned }` + partial `Pool` auto-pruning in a single tick
-// - `Pool::spawn`, `Pool::map_step`, `Pool::len`, `Map::map_step`, `Map::get_mut`
-// - `|>` pipe + `Map::reduce_by_key` commutative damage fan-in inside `compose`
+// - `Pool::spawn`, `Pool::map_step`, `Pool::len`, `Map::map_step`, `Map::get`
+// - `|>` pipe + `Map::reduce_by_key` commutative damage fan-in
 // - `affine struct Hit` + named `discard(hit)` on missing/dead targets
-// - Intermediate tick assertions verifying non-fatal vs fatal kill timing and partial pool pruning.
+// - Intermediate tick assertions verifying non-fatal hits, regen, AoE fan-in, and partial Pool pruning!
 
 affine struct Hit {
     target: U64,
@@ -74,7 +74,7 @@ machine Projectile {
     }
 }
 
-compose Battle {
+machine Battle {
     tapes {
         joypad: Joypad,
         players: Map<U64, Player>,
@@ -82,93 +82,99 @@ compose Battle {
         score: Score,
     }
 
-    step queue_shot(target: U64, ttl: U64) {
-        joypad.press_fire(target, ttl);
+    rule queue_shot(target: U64, ttl: U64) {
+        joypad: jp => jp.press_fire(target, ttl),
     }
 
-    step regen_alive(heal: U64) {
-        let healed = Map::map_step(players, |pid, pl| match (pl) {
+    rule regen_alive(heal: U64) {
+        players: ps => ps1,
+        score: sc => new Score { ..sc, healed_hp: sc.healed_hp + total_hp },
+    } where {
+        let (ps1, healed) = Map::map_step(ps, |_pid, pl| match (pl) {
             Player::Alive => pl.regen(heal),
-            Player::Dead => 0,
+            Player::Dead => (pl, 0),
         });
         let total_hp = healed
             |> List::filter(|p| match (p) { (_, hp) => hp > 0 })
             |> List::fold(0, |acc, p| match (p) { (_, hp) => acc + hp });
-        score = new Score { ..score, healed_hp: score.healed_hp + total_hp };
     }
 
     // Commutative fan-in via `|>` + `Map::reduce_by_key` for multi-hit AoE damage waves
-    step apply_aoe(splashes: List<(U64, U64)>) {
+    rule apply_aoe(splashes: List<(U64, U64)>) {
+        players: ps => ps1,
+        score: sc => sc1,
+    } where {
         let dmg_entries = splashes
             |> Map::reduce_by_key(0, |acc, d| acc + d)
             |> Map::entries();
-        for pair in dmg_entries {
-            match (pair) {
-                (tgt, total_dmg) => {
-                    match (Map::get_mut(players, tgt)) {
-                        Option::Some(pl) => {
-                            match (pl) {
-                                Player::Alive => {
-                                    let killed = pl.take_damage(total_dmg);
-                                    if killed {
-                                        score = new Score { ..score, kills: score.kills + 1 };
-                                    } else {};
-                                },
-                                Player::Dead => {},
-                            };
-                        },
-                        Option::None => {},
-                    };
+        let (ps1, sc1) = List::fold(dmg_entries, (ps, sc), |(ps_acc, sc_acc), (tgt, total_dmg)|
+            match (Map::get(ps_acc, tgt)) {
+                Option::Some(pl) => match (pl) {
+                    Player::Alive => {
+                        let (pl1, killed) = pl.take_damage(total_dmg);
+                        let sc2 = if killed {
+                            new Score { ..sc_acc, kills: sc_acc.kills + 1 }
+                        } else {
+                            sc_acc
+                        };
+                        (Map::insert(ps_acc, tgt, pl1), sc2)
+                    },
+                    Player::Dead => (ps_acc, sc_acc),
                 },
-            };
-        };
+                Option::None => (ps_acc, sc_acc),
+            });
     }
 
-    step tick() {
+    rule tick() {
+        joypad: jp => jp1,
+        projectiles: pr => pr2,
+        players: ps => ps1,
+        score: sc => sc2,
+    } where {
         // 1. Poll joypad and spawn projectile into `Pool<Projectile>`
-        let maybe_shot = joypad.poll();
-        match (maybe_shot) {
-            Option::Some((t, ttl)) => {
-                Pool::spawn(projectiles, Projectile::init({ target: t, ttl: ttl, dmg: 35 }));
-                score = new Score { ..score, fired: score.fired + 1 };
-            },
-            Option::None => {},
+        let (jp1, maybe_shot) = jp.poll();
+        let (pr1, sc1) = match (maybe_shot) {
+            Option::Some((t, ttl)) => (
+                Pool::spawn(pr, Projectile::init({ target: t, ttl: ttl, dmg: 35 })),
+                new Score { ..sc, fired: sc.fired + 1 },
+            ),
+            Option::None => (pr, sc),
         };
 
         // 2. Step all live `Flying` projectiles in `Pool<Projectile>` (terminal `Despawned` auto-pruned!)
-        let raw_hits = Pool::map_step(projectiles, |id, p| p.advance());
+        let (pr2, raw_hits) = Pool::map_step(pr1, |_id, p| p.advance());
 
         // 3. Deliver every `affine struct Hit` (apply to Alive player or explicitly `discard(hit)`)
-        for entry in raw_hits {
-            match (entry) {
-                (_, Option::Some(hit)) => {
+        let (ps1, sc2) = List::fold(raw_hits, (ps, sc1), |(ps_acc, sc_acc), (_, maybe_hit)|
+            match (maybe_hit) {
+                Option::Some(hit) => {
                     let tgt = hit.target;
                     let dmg = hit.dmg;
-                    match (Map::get_mut(players, tgt)) {
-                        Option::Some(pl) => {
-                            match (pl) {
-                                Player::Alive => {
-                                    let killed = pl.take_damage(dmg);
-                                    discard(hit);
-                                    if killed {
-                                        score = new Score { ..score, hits: score.hits + 1, kills: score.kills + 1 };
-                                    } else {
-                                        score = new Score { ..score, hits: score.hits + 1 };
-                                    };
-                                },
-                                Player::Dead => {
-                                    discard(hit);
-                                },
-                            };
+                    match (Map::get(ps_acc, tgt)) {
+                        Option::Some(pl) => match (pl) {
+                            Player::Alive => {
+                                let (pl1, killed) = pl.take_damage(dmg);
+                                discard(hit);
+                                let sc_next = if killed {
+                                    new Score { ..sc_acc, hits: sc_acc.hits + 1, kills: sc_acc.kills + 1 }
+                                } else {
+                                    new Score { ..sc_acc, hits: sc_acc.hits + 1 }
+                                };
+                                (Map::insert(ps_acc, tgt, pl1), sc_next)
+                            },
+                            Player::Dead => {
+                                discard(hit);
+                                (ps_acc, sc_acc)
+                            },
                         },
                         Option::None => {
                             discard(hit);
+                            (ps_acc, sc_acc)
                         },
-                    };
+                    }
                 },
-                (_, Option::None) => {},
-            };
-        };
+                Option::None => (ps_acc, sc_acc),
+            });
     }
 }
 

@@ -1,235 +1,88 @@
 #![forbid(unsafe_code)]
-//! `compose` declaration validation, sub-machine & `Pool<M>` synthesis, and Stage-0 sealing.
+//! Sub-machine `M__Inst` / `M__State`, `Pool<M>`, and one-shot `effect` state-passing synthesis.
 
-use super::lower::{elaborate_compose_run, elaborate_compose_step};
-use super::typestate::{check_compose_body, initial_submachine_states};
-use super::{ComposeContext, SealedCompose, TapeKind, pat_is_irrefutable, rule_is_guarded};
+use super::{SubmachineContext, TapeKind, pat_is_irrefutable, rule_is_guarded};
 use crate::lang::ast::{
-    BinOp, ComposeDecl, ComposeItem, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, Linearity, Param,
-    Pat, RuleDecl, StateExpr, StatePat, StructDecl, TypeExpr, UnOp, VariantDecl, VariantKind,
-    WhereClause,
+    BinOp, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, Linearity, Param, Pat, RuleDecl,
+    StateExpr, StatePat, StructDecl, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
 };
-use crate::lang::check::expand_tape_decls;
-use crate::lang::core_ir::{CoreMachine, CoreTape};
+use crate::lang::core_ir::CoreMachine;
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Validate and elaborate a [`ComposeDecl`] into a sealed [`CoreMachine`] + [`SealedCompose`].
-///
-/// # Errors
-///
-/// Returns [`LangError::Refusal`] on refinement, encapsulation, typestate, or linearity errors.
-#[expect(clippy::too_many_lines, reason = "compose sealing, typestate fixed-point, and Stage-0 elaboration")]
-pub fn seal_compose(
-    c: &ComposeDecl,
-    ctx: &mut ComposeContext<'_>,
-) -> Result<(CoreMachine, SealedCompose), LangError> {
-    let (mut hooks, mut emits, mut raw_tapes, mut steps, mut run_body) =
-        if let Some((base_name, _proj)) = &c.refines {
-            let Some(base) = ctx.composes.get(base_name) else {
-                return Err(LangError::refusal(
-                    "unknown-refines-base",
-                    c.span,
-                    format!("compose `{}` refines unknown base `{base_name}`", c.name),
-                ));
-            };
-            (
-                base.hooks.clone(),
-                base.emits.clone(),
-                base.raw_tapes.clone(),
-                base.steps.clone(),
-                base.run_body.clone(),
-            )
-        } else {
-            (Vec::new(), None, Vec::new(), Vec::new(), None)
-        };
-
-    for h in &c.hooks {
-        if !hooks.contains(h) {
-            hooks.push(h.clone());
-        }
+/// Build a right-nested N-ary `TypeExpr::Tuple` from 2+ element types (preserving `is_tail`).
+pub(super) fn make_nary_tuple_ty(mut elems: Vec<TypeExpr>) -> TypeExpr {
+    assert!(elems.len() >= 2, "tuple needs >= 2 elements");
+    let mut acc = elems.pop().expect("last elem");
+    for (i, prev) in elems.into_iter().rev().enumerate() {
+        acc = TypeExpr::Tuple(Box::new(prev), Box::new(acc), i != 0);
     }
-    if c.emits.is_some() {
-        emits.clone_from(&c.emits);
-    }
-
-    let mut seen_tapes: BTreeSet<String> = raw_tapes.iter().map(|t| t.name.clone()).collect();
-    for item in &c.items {
-        match item {
-            ComposeItem::Tapes(decls, _) => {
-                for t in expand_tape_decls(decls, ctx.tape_groups)? {
-                    if !seen_tapes.insert(t.name.clone()) {
-                        return Err(LangError::refusal(
-                            "duplicate-tape",
-                            c.span,
-                            format!("duplicate tape `{}` in compose `{}`", t.name, c.name),
-                        ));
-                    }
-                    raw_tapes.push(t);
-                }
-            }
-            ComposeItem::Step(s) => {
-                if s.is_override {
-                    if let Some(pos) = steps.iter().position(|x| x.name == s.name) {
-                        steps[pos] = s.as_ref().clone();
-                    } else {
-                        return Err(LangError::refusal(
-                            "invalid-override",
-                            s.span,
-                            format!("`override step {}` has no base step to override", s.name),
-                        ));
-                    }
-                } else {
-                    if steps.iter().any(|x| x.name == s.name) {
-                        return Err(LangError::refusal(
-                            "shadowed-rule",
-                            s.span,
-                            format!("duplicate step `{}` in compose `{}`", s.name, c.name),
-                        ));
-                    }
-                    steps.push(s.as_ref().clone());
-                }
-            }
-            ComposeItem::RemoveStep(sname, sp) => {
-                if let Some(pos) = steps.iter().position(|x| x.name == *sname) {
-                    steps.remove(pos);
-                } else {
-                    return Err(LangError::refusal(
-                        "invalid-remove",
-                        *sp,
-                        format!("`remove step {sname}` has no base step to remove"),
-                    ));
-                }
-            }
-            ComposeItem::Run(stmts, _) => {
-                run_body = Some(stmts.clone());
-            }
-        }
-    }
-
-    // Classify every tape and ensure sub-machine instance types & helper functions are synthesized.
-    let mut tape_kinds: BTreeMap<String, TapeKind> = BTreeMap::new();
-    let mut core_tapes: Vec<CoreTape> = Vec::with_capacity(raw_tapes.len());
-    for t in &raw_tapes {
-        let (kind, lowered_ty) = classify_and_synthesize_tape(&t.ty, ctx)?;
-        tape_kinds.insert(t.name.clone(), kind);
-        core_tapes.push(CoreTape {
-            name: t.name.clone(),
-            readonly: t.readonly,
-            ty: lowered_ty,
-        });
-    }
-
-    let names: Vec<_> = core_tapes.iter().map(|t| t.name.clone()).collect();
-    super::lower::declare_frame(&c.name, &names, &tape_kinds, ctx);
-
-    let mut sealed = SealedCompose {
-        event_dispatch: BTreeMap::new(),
-        name: c.name.clone(),
-        hooks: hooks.clone(),
-        emits: emits.clone(),
-        raw_tapes: raw_tapes.clone(),
-        steps: steps.clone(),
-        run_body: run_body.clone(),
-    };
-
-    // Static checks (encapsulation + finite-state typestate + linearity + emit) on all `step`s and `run`.
-    let has_emits = emits.is_some();
-    if !steps.is_empty() {
-        let mut entry_states = initial_submachine_states(&tape_kinds, ctx);
-        loop {
-            let mut next_entry = entry_states.clone();
-            for s in &steps {
-                let post = check_compose_body(
-                    &s.body,
-                    &s.params,
-                    &raw_tapes,
-                    &tape_kinds,
-                    &entry_states,
-                    has_emits,
-                    ctx,
-                )?;
-                for (k, vs) in post {
-                    next_entry.entry(k).or_default().extend(vs);
-                }
-            }
-            if next_entry == entry_states {
-                break;
-            }
-            entry_states = next_entry;
-        }
-    }
-    if let Some(rb) = &run_body {
-        let init_states = initial_submachine_states(&tape_kinds, ctx);
-        let _ = check_compose_body(
-            rb,
-            &[],
-            &raw_tapes,
-            &tape_kinds,
-            &init_states,
-            has_emits,
-            ctx,
-        )?;
-    }
-
-    // Elaborate into a Stage 0 CoreMachine!
-    let mut states: Vec<VariantDecl> = Vec::new();
-    let mut rules: Vec<RuleDecl> = Vec::new();
-
-    if let Some(ty) = &emits {
-        tape_kinds.insert(ctx.fresh("pending"), TapeKind::Event(ty.clone()));
-    }
-    if let Some(rb) = &run_body {
-        elaborate_compose_run(&c.name, rb, &core_tapes, &tape_kinds, &mut states, &mut rules, ctx)?;
-    } else {
-        for s in &steps {
-            let rule = elaborate_compose_step(&c.name, s, &core_tapes, &tape_kinds, ctx)?;
-            rules.push(rule);
-        }
-    }
-
-    if let Some(ty) = &emits {
-        super::lower::split_event_rules(&mut rules, &core_tapes, &mut sealed, ty, ctx);
-    }
-
-    let machine = CoreMachine {
-        name: c.name.clone(),
-        hooks,
-        refines: c.refines.clone(),
-        emits,
-        tapes: core_tapes,
-        states,
-        rules,
-    };
-
-    Ok((machine, sealed))
+    acc
 }
 
-pub(super) fn classify_and_synthesize_tape(
+/// Build a right-nested N-ary `Expr::Tuple` from 2+ element expressions.
+pub(super) fn make_nary_tuple_expr(mut elems: Vec<Expr>, sp: Span) -> Expr {
+    assert!(elems.len() >= 2, "tuple needs >= 2 elements");
+    let mut acc = elems.pop().expect("last elem");
+    while let Some(prev) = elems.pop() {
+        acc = Expr::Tuple(Box::new(prev), Box::new(acc), sp);
+    }
+    acc
+}
+
+/// Build a right-nested N-ary `Pat::Tuple` from 2+ element patterns.
+pub(super) fn make_nary_tuple_pat(mut elems: Vec<Pat>, sp: Span) -> Pat {
+    assert!(elems.len() >= 2, "tuple needs >= 2 elements");
+    let mut acc = elems.pop().expect("last elem");
+    while let Some(prev) = elems.pop() {
+        acc = Pat::Tuple(Box::new(prev), Box::new(acc), sp);
+    }
+    acc
+}
+
+/// Classify a tape type on a `machine` and synthesize any required `M__Inst` / `Pool__M` helpers.
+pub(crate) fn classify_and_synthesize_tape(
     ty: &TypeExpr,
-    ctx: &mut ComposeContext<'_>,
+    span: Span,
+    ctx: &mut SubmachineContext<'_>,
 ) -> Result<(TapeKind, TypeExpr), LangError> {
     match ty {
-        TypeExpr::Named(mname, args) if args.is_empty() && ctx.machines.contains_key(mname) => {
-            ensure_machine_synthesized(mname, ctx);
-            Ok((
-                TapeKind::SubMachine(mname.clone()),
-                TypeExpr::Named(format!("{mname}__Inst"), Vec::new()),
-            ))
+        TypeExpr::Named(mname, args) if args.is_empty() => {
+            let base_m = mname.strip_suffix("__Inst").unwrap_or(mname);
+            if ctx.machines.contains_key(base_m) {
+                ensure_machine_synthesized(base_m, ctx);
+                return Ok((
+                    TapeKind::SubMachine(base_m.to_owned()),
+                    TypeExpr::Named(format!("{base_m}__Inst"), Vec::new()),
+                ));
+            }
+            if let Some(pool_m) = mname.strip_prefix("Pool__")
+                && ctx.machines.contains_key(pool_m)
+            {
+                ensure_machine_synthesized(pool_m, ctx);
+                ensure_pool_synthesized(pool_m, ctx);
+                return Ok((
+                    TapeKind::PoolSubMachine(pool_m.to_owned()),
+                    TypeExpr::Named(format!("Pool__{pool_m}"), Vec::new()),
+                ));
+            }
+            Ok((TapeKind::Plain(ty.clone()), ty.clone()))
         }
         TypeExpr::Map(k, v) => {
             if let TypeExpr::Named(mname, args) = v.as_ref()
                 && args.is_empty()
-                && ctx.machines.contains_key(mname)
             {
-                ensure_machine_synthesized(mname, ctx);
-                return Ok((
-                    TapeKind::MapSubMachine((**k).clone(), mname.clone()),
-                    TypeExpr::Map(
-                        k.clone(),
-                        Box::new(TypeExpr::Named(format!("{mname}__Inst"), Vec::new())),
-                    ),
-                ));
+                let base_m = mname.strip_suffix("__Inst").unwrap_or(mname);
+                if ctx.machines.contains_key(base_m) {
+                    ensure_machine_synthesized(base_m, ctx);
+                    return Ok((
+                        TapeKind::MapSubMachine((**k).clone(), base_m.to_owned()),
+                        TypeExpr::Map(
+                            k.clone(),
+                            Box::new(TypeExpr::Named(format!("{base_m}__Inst"), Vec::new())),
+                        ),
+                    ));
+                }
             }
             Ok((TapeKind::Plain(ty.clone()), ty.clone()))
         }
@@ -247,16 +100,18 @@ pub(super) fn classify_and_synthesize_tape(
             }
             Err(LangError::refusal(
                 "unknown-pool-machine",
-                Span::default(),
-                format!("`Pool<...>` requires a declared `machine` or `compose` type, got `{inner:?}`"),
+                span,
+                format!("`Pool<...>` requires a declared `machine` type, got `{inner:?}`"),
             ))
         }
         _ => Ok((TapeKind::Plain(ty.clone()), ty.clone())),
     }
 }
 
+/// Synthesize `M__Inst`, `M__State`, `M__is_terminal`, pure callable rule helpers
+/// `M__call_<rule>`, `M__step_once`, and `M__call_run` for sub-machine `mname`.
 #[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "sub-machine Stage-0 struct/enum/helper synthesis")]
-pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'_>) {
+pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContext<'_>) {
     if !ctx.synthesized_machines.insert(mname.to_owned()) {
         return;
     }
@@ -268,7 +123,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
     let state_enum_name = format!("{mname}__State");
     let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
 
-    // 1. State enum (if stateful)
+    // 1. State enum + instance struct
     let mut fields = Vec::new();
     if !m.states.is_empty() {
         ctx.enums.push(EnumDecl {
@@ -334,33 +189,28 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
         span: sp,
     });
 
-    // 3. Per-rule callable helper `M__call_<rule>(inst: M__Inst, params...) -> (M__Inst, RetTy | Option<RetTy>)`
+    // 3. Per-rule pure callable helper:
+    //   - unguarded + Unit ret  -> M__Inst
+    //   - unguarded + R ret     -> (M__Inst, R)
+    //   - guarded   + Unit ret  -> Option<M__Inst>
+    //   - guarded   + R ret     -> Option<(M__Inst, R)>
     for rule in &m.rules {
-        let mut joined;
-        let rule = if ctx
-            .composes
-            .get(mname)
-            .is_some_and(|c| c.event_dispatch.contains_key(&rule.name))
-        {
-            joined = rule.clone();
-            joined.where_clauses.pop();
-            if let Some(WhereClause::Let(Pat::Tuple(_, event, _), _, span)) =
-                joined.where_clauses.last_mut()
-            {
-                **event = Pat::Wild(*span);
-            }
-            &joined
-        } else {
-            rule
-        };
         let guarded = rule_is_guarded(rule);
-        let base_ret_ty = rule.ret_ty.clone().unwrap_or(TypeExpr::Unit);
-        let full_ret_ty = if guarded {
-            TypeExpr::Option(Box::new(base_ret_ty.clone()))
+        let has_ret = rule
+            .ret_ty
+            .as_ref()
+            .is_some_and(|t| !matches!(t, TypeExpr::Unit));
+        let core_ret = if has_ret {
+            let rty = rule.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+            TypeExpr::pair(Box::new(inst_ty.clone()), Box::new(rty))
         } else {
-            base_ret_ty.clone()
+            inst_ty.clone()
         };
-        let fn_ret = TypeExpr::pair(Box::new(inst_ty.clone()), Box::new(full_ret_ty));
+        let fn_ret = if guarded {
+            TypeExpr::Option(Box::new(core_ret))
+        } else {
+            core_ret
+        };
         let mut params = vec![Param {
             name: "__inst".to_owned(),
             ty: inst_ty.clone(),
@@ -380,7 +230,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
                 span: sp,
             });
         }
-        let body = build_rule_fn_body(&m, rule, &inst_name, &state_enum_name, guarded, sp);
+        let body = build_rule_fn_body(&m, rule, &inst_name, &state_enum_name, guarded, has_ret, sp);
         ctx.fns.push(FnDecl {
             name: format!("{mname}__call_{}", rule.name),
             type_params: Vec::new(),
@@ -432,7 +282,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
         span: sp,
     });
 
-    // 5. Autonomous run-to-quiescence helper `M__call_run(__inst: M__Inst) -> (M__Inst, Unit)`
+    // 5. Autonomous run-to-quiescence helper `M__call_run(__inst: M__Inst) -> M__Inst`
     let run_fn_name = format!("{mname}__call_run");
     let run_next_v = "__run_nxt".to_owned();
     let run_body = Expr::Match {
@@ -450,14 +300,7 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
                     span: sp,
                 },
             ),
-            (
-                Pat::None(sp),
-                Expr::Tuple(
-                    Box::new(Expr::Var("__inst".to_owned(), sp)),
-                    Box::new(Expr::Unit(sp)),
-                    sp,
-                ),
-            ),
+            (Pat::None(sp), Expr::Var("__inst".to_owned(), sp)),
         ],
         span: sp,
     };
@@ -472,14 +315,710 @@ pub(super) fn ensure_machine_synthesized(mname: &str, ctx: &mut ComposeContext<'
             ty: inst_ty.clone(),
             span: sp,
         }],
-        ret_ty: TypeExpr::pair(Box::new(inst_ty), Box::new(TypeExpr::Unit)),
+        ret_ty: inst_ty,
         body: run_body,
         span: sp,
     });
 }
 
-#[expect(clippy::too_many_lines, reason = "Pool<M> struct and spawn/prune helper synthesis")]
-pub(super) fn ensure_pool_synthesized(mname: &str, ctx: &mut ComposeContext<'_>) {
+/// Synthesize a pure state-passing function for `handle sub.rule(args...) with Eff => handler_m`
+/// (or multi-effect `{ Eff1 => h1, Eff2 => h2 }`).
+///
+/// Validates that:
+/// 1. `sub_m` declares each handled `Eff` in its `[Eff, ...]` capability list (`unknown-effect`).
+/// 2. Each `handler_m` implements every `fn op(params) -> Ret` of `effect Eff` as an unguarded
+///    callable rule with matching arity and types (`effect-handler-mismatch`).
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "one-shot effect state-threading synthesizer")]
+pub(crate) fn ensure_effect_handled_rule_synthesized(
+    sub_mname: &str,
+    rule_name: &str,
+    handlers: &[(String, String)],
+    span: Span,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<(String, bool, bool), LangError> {
+    let Some(sub_m) = ctx.machines.get(sub_mname).cloned() else {
+        return Err(LangError::refusal(
+            "unknown-submachine-rule",
+            span,
+            format!("unknown sub-machine `{sub_mname}`"),
+        ));
+    };
+    let Some(rule) = sub_m.rules.iter().find(|r| r.name == rule_name).cloned() else {
+        return Err(LangError::refusal(
+            "unknown-submachine-rule",
+            span,
+            format!("machine `{sub_mname}` has no rule `{rule_name}`"),
+        ));
+    };
+
+    // Validate every (effect, handler_machine) binding
+    let mut eff_to_handler: BTreeMap<String, (usize, String, BTreeMap<String, bool>)> =
+        BTreeMap::new();
+    for (idx, (eff_name, h_mname)) in handlers.iter().enumerate() {
+        let Some(eff_decl) = ctx.effects.get(eff_name).cloned() else {
+            return Err(LangError::refusal(
+                "unknown-effect",
+                span,
+                format!("unknown effect `{eff_name}` in `handle ... with`"),
+            ));
+        };
+        if !sub_m.hooks.contains(eff_name) {
+            return Err(LangError::refusal(
+                "unknown-effect",
+                span,
+                format!("machine `{sub_mname}` does not declare effect `[{eff_name}]`"),
+            ));
+        }
+        let Some(h_m) = ctx.machines.get(h_mname).cloned() else {
+            return Err(LangError::refusal(
+                "effect-handler-mismatch",
+                span,
+                format!("effect handler `{h_mname}` is not a declared `machine`"),
+            ));
+        };
+        ensure_machine_synthesized(h_mname, ctx);
+        let mut op_has_ret = BTreeMap::new();
+        for sig in &eff_decl.fns {
+            let Some(h_rule) = h_m.rules.iter().find(|r| r.name == sig.name) else {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    span,
+                    format!(
+                        "handler machine `{h_mname}` does not implement operation `{}` required by effect `{eff_name}`",
+                        sig.name
+                    ),
+                ));
+            };
+            if rule_is_guarded(h_rule) {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    span,
+                    format!(
+                        "handler rule `{h_mname}::{}` for effect `{eff_name}` must be unguarded (total)",
+                        sig.name
+                    ),
+                ));
+            }
+            let h_params: Vec<TypeExpr> = h_rule
+                .input
+                .iter()
+                .chain(h_rule.extra_inputs.iter())
+                .map(|(_, ty)| ty.clone())
+                .collect();
+            let e_params: Vec<TypeExpr> = sig.params.iter().map(|p| p.ty.clone()).collect();
+            let h_ret = h_rule.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+            if h_params != e_params || h_ret != sig.ret_ty {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    span,
+                    format!(
+                        "handler rule `{h_mname}::{}` signature does not match effect `{eff_name}::{}`",
+                        sig.name, sig.name
+                    ),
+                ));
+            }
+            op_has_ret.insert(sig.name.clone(), !matches!(sig.ret_ty, TypeExpr::Unit));
+        }
+        eff_to_handler.insert(eff_name.clone(), (idx, h_mname.clone(), op_has_ret));
+    }
+
+    ensure_machine_synthesized(sub_mname, ctx);
+    let guarded = rule_is_guarded(&rule);
+    let has_ret = rule
+        .ret_ty
+        .as_ref()
+        .is_some_and(|t| !matches!(t, TypeExpr::Unit));
+
+    let suffix = handlers
+        .iter()
+        .map(|(e, h)| format!("{e}_{h}"))
+        .collect::<Vec<_>>()
+        .join("__");
+    let fn_name = format!("{sub_mname}__call_{rule_name}__handle_{suffix}");
+    if !ctx.synthesized_handlers.insert(fn_name.clone()) {
+        return Ok((fn_name, guarded, has_ret));
+    }
+
+    let sp = Span::default();
+    let inst_name = format!("{sub_mname}__Inst");
+    let state_enum_name = format!("{sub_mname}__State");
+    let inst_ty = TypeExpr::Named(inst_name.clone(), Vec::new());
+
+    let mut params = vec![Param {
+        name: "__inst".to_owned(),
+        ty: inst_ty.clone(),
+        span: sp,
+    }];
+    let mut h_vars: Vec<String> = Vec::with_capacity(handlers.len());
+    let mut ret_tys: Vec<TypeExpr> = vec![inst_ty.clone()];
+    for (idx, (_, h_mname)) in handlers.iter().enumerate() {
+        let hv = format!("__eff_h{idx}");
+        let hty = TypeExpr::Named(format!("{h_mname}__Inst"), Vec::new());
+        params.push(Param {
+            name: hv.clone(),
+            ty: hty.clone(),
+            span: sp,
+        });
+        h_vars.push(hv);
+        ret_tys.push(hty);
+    }
+    if let Some((pname, pty)) = &rule.input {
+        params.push(Param {
+            name: pname.clone(),
+            ty: pty.clone(),
+            span: sp,
+        });
+    }
+    for (pname, pty) in &rule.extra_inputs {
+        params.push(Param {
+            name: pname.clone(),
+            ty: pty.clone(),
+            span: sp,
+        });
+    }
+    if has_ret {
+        ret_tys.push(rule.ret_ty.clone().unwrap_or(TypeExpr::Unit));
+    }
+    let core_ret_ty = make_nary_tuple_ty(ret_tys);
+    let fn_ret_ty = if guarded {
+        TypeExpr::Option(Box::new(core_ret_ty))
+    } else {
+        core_ret_ty
+    };
+
+    // Thread handler state through `where_clauses`, `diffs`, `ret_expr`, and `state_trans`!
+    let mut cur_h = h_vars.clone();
+    let mut threaded_where: Vec<WhereClause> = Vec::new();
+    for wc in &rule.where_clauses {
+        match wc {
+            WhereClause::Requires(cond, wsp) => {
+                let (binds, new_cond) =
+                    thread_effects_expr(cond, &eff_to_handler, &mut cur_h, ctx);
+                for (p, v) in binds {
+                    threaded_where.push(WhereClause::Let(p, v, *wsp));
+                }
+                threaded_where.push(WhereClause::Requires(new_cond, *wsp));
+            }
+            WhereClause::Let(pat, val, wsp) => {
+                let (binds, new_val) = thread_effects_expr(val, &eff_to_handler, &mut cur_h, ctx);
+                for (p, v) in binds {
+                    threaded_where.push(WhereClause::Let(p, v, *wsp));
+                }
+                threaded_where.push(WhereClause::Let(pat.clone(), new_val, *wsp));
+            }
+            WhereClause::Emit(_, _) => {}
+        }
+    }
+    let mut upd_fields = Vec::new();
+    if let Some(st) = &rule.state_trans {
+        let st_expr = state_expr_to_expr(&state_enum_name, &st.to, sp);
+        let (binds, new_st) = thread_effects_expr(&st_expr, &eff_to_handler, &mut cur_h, ctx);
+        for (p, v) in binds {
+            threaded_where.push(WhereClause::Let(p, v, sp));
+        }
+        upd_fields.push(("__state".to_owned(), new_st));
+    }
+    for d in &rule.diffs {
+        if let Some(after) = &d.after {
+            let (binds, new_after) = thread_effects_expr(after, &eff_to_handler, &mut cur_h, ctx);
+            for (p, v) in binds {
+                threaded_where.push(WhereClause::Let(p, v, sp));
+            }
+            upd_fields.push((d.tape.clone(), new_after));
+        }
+    }
+    let ret_val_expr = if has_ret {
+        let raw_ret = rule.ret_expr.clone().unwrap_or(Expr::Unit(sp));
+        let (binds, new_ret) = thread_effects_expr(&raw_ret, &eff_to_handler, &mut cur_h, ctx);
+        for (p, v) in binds {
+            threaded_where.push(WhereClause::Let(p, v, sp));
+        }
+        Some(new_ret)
+    } else {
+        None
+    };
+
+    let next_inst = Expr::StructLit {
+        name: inst_name,
+        base: Some(Box::new(Expr::Var("__inst".to_owned(), sp))),
+        fields: upd_fields,
+        span: sp,
+    };
+    let mut out_elems = vec![next_inst];
+    for hv in &cur_h {
+        out_elems.push(Expr::Var(hv.clone(), sp));
+    }
+    if let Some(rv) = ret_val_expr {
+        out_elems.push(rv);
+    }
+    let ok_tuple = make_nary_tuple_expr(out_elems, sp);
+    let mut inner = if guarded {
+        Expr::Some(Box::new(ok_tuple), sp)
+    } else {
+        ok_tuple
+    };
+
+    for wc in threaded_where.iter().rev() {
+        match wc {
+            WhereClause::Requires(cond, _) => {
+                inner = Expr::If {
+                    cond: Box::new(cond.clone()),
+                    then_br: Box::new(inner),
+                    else_br: Box::new(Expr::None(sp)),
+                    span: sp,
+                };
+            }
+            WhereClause::Let(pat, val, _) => {
+                if pat_is_irrefutable(pat) {
+                    inner = Expr::Let {
+                        pat: pat.clone(),
+                        ty: None,
+                        value: Box::new(val.clone()),
+                        body: Box::new(inner),
+                        span: sp,
+                    };
+                } else {
+                    inner = Expr::Match {
+                        scrutinee: Box::new(val.clone()),
+                        arms: vec![(pat.clone(), inner), (Pat::Wild(sp), Expr::None(sp))],
+                        span: sp,
+                    };
+                }
+            }
+            WhereClause::Emit(_, _) => {}
+        }
+    }
+
+    // Bind tape diffs + untouched tapes + state match
+    inner = wrap_rule_tape_and_state_binds(
+        &sub_m,
+        &rule,
+        &state_enum_name,
+        guarded,
+        inner,
+        || {
+            if guarded {
+                Expr::None(sp)
+            } else {
+                let mut fb = vec![Expr::Var("__inst".to_owned(), sp)];
+                for hv in &h_vars {
+                    fb.push(Expr::Var(hv.clone(), sp));
+                }
+                if has_ret {
+                    fb.push(default_expr_for_type(
+                        rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit),
+                        sp,
+                    ));
+                }
+                make_nary_tuple_expr(fb, sp)
+            }
+        },
+        sp,
+    );
+
+    ctx.fns.push(FnDecl {
+        name: fn_name.clone(),
+        type_params: Vec::new(),
+        is_partial: false,
+        decreases: None,
+        requires: None,
+        params,
+        ret_ty: fn_ret_ty,
+        body: inner,
+        span: sp,
+    });
+    Ok((fn_name, guarded, has_ret))
+}
+
+/// Thread one-shot effect handler state variables sequentially through an expression.
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "recursive pure state-threading across Expr variants")]
+fn thread_effects_expr(
+    expr: &Expr,
+    eff_to_handler: &BTreeMap<String, (usize, String, BTreeMap<String, bool>)>,
+    cur_h: &mut Vec<String>,
+    ctx: &mut SubmachineContext<'_>,
+) -> (Vec<(Pat, Expr)>, Expr) {
+    let sp = expr.span();
+    match expr {
+        Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            span,
+        } if eff_to_handler.contains_key(ns) => {
+            let mut binds = Vec::new();
+            let mut new_args = Vec::with_capacity(args.len() + 1);
+            for a in args {
+                let (mut bs, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                binds.append(&mut bs);
+                new_args.push(na);
+            }
+            let (idx, h_mname, op_has_ret) = &eff_to_handler[ns];
+            let prev_h = cur_h[*idx].clone();
+            let next_h = ctx.fresh("eff_h");
+            let has_ret = *op_has_ret.get(op).unwrap_or(&true);
+            new_args.insert(0, Expr::Var(prev_h, *span));
+            let call = Expr::Call {
+                callee: format!("{h_mname}__call_{op}"),
+                args: new_args,
+                span: *span,
+            };
+            cur_h[*idx].clone_from(&next_h);
+            if has_ret {
+                let res_v = ctx.fresh("eff_v");
+                binds.push((
+                    Pat::Tuple(
+                        Box::new(Pat::Var(next_h, *span)),
+                        Box::new(Pat::Var(res_v.clone(), *span)),
+                        *span,
+                    ),
+                    call,
+                ));
+                (binds, Expr::Var(res_v, *span))
+            } else {
+                binds.push((Pat::Var(next_h, *span), call));
+                (binds, Expr::Unit(*span))
+            }
+        }
+        Expr::Binary { op, lhs, rhs, span } => {
+            let (mut b1, l) = thread_effects_expr(lhs, eff_to_handler, cur_h, ctx);
+            let (mut b2, r) = thread_effects_expr(rhs, eff_to_handler, cur_h, ctx);
+            b1.append(&mut b2);
+            (
+                b1,
+                Expr::Binary {
+                    op: *op,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Unary { op, expr: x, span } => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (
+                b,
+                Expr::Unary {
+                    op: *op,
+                    expr: Box::new(nx),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Tuple(a, b, span) => {
+            let (mut b1, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+            let (mut b2, nb) = thread_effects_expr(b, eff_to_handler, cur_h, ctx);
+            b1.append(&mut b2);
+            (b1, Expr::Tuple(Box::new(na), Box::new(nb), *span))
+        }
+        Expr::ListCons { head, tail, span } => {
+            let (mut b1, nh) = thread_effects_expr(head, eff_to_handler, cur_h, ctx);
+            let (mut b2, nt) = thread_effects_expr(tail, eff_to_handler, cur_h, ctx);
+            b1.append(&mut b2);
+            (
+                b1,
+                Expr::ListCons {
+                    head: Box::new(nh),
+                    tail: Box::new(nt),
+                    span: *span,
+                },
+            )
+        }
+        Expr::List(es, span) => {
+            let mut binds = Vec::new();
+            let mut nes = Vec::with_capacity(es.len());
+            for e in es {
+                let (mut b, ne) = thread_effects_expr(e, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nes.push(ne);
+            }
+            (binds, Expr::List(nes, *span))
+        }
+        Expr::Call { callee, args, span } => {
+            let mut binds = Vec::new();
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nargs.push(na);
+            }
+            (
+                binds,
+                Expr::Call {
+                    callee: callee.clone(),
+                    args: nargs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            span,
+        } => {
+            let mut binds = Vec::new();
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                let (mut b, na) = thread_effects_expr(a, eff_to_handler, cur_h, ctx);
+                binds.append(&mut b);
+                nargs.push(na);
+            }
+            (
+                binds,
+                Expr::QualCall {
+                    ns: ns.clone(),
+                    op: op.clone(),
+                    args: Some(nargs),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Field { base, field, span } => {
+            let (b, nb) = thread_effects_expr(base, eff_to_handler, cur_h, ctx);
+            (
+                b,
+                Expr::Field {
+                    base: Box::new(nb),
+                    field: field.clone(),
+                    span: *span,
+                },
+            )
+        }
+        Expr::Some(x, span) => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (b, Expr::Some(Box::new(nx), *span))
+        }
+        Expr::Ok(x, span) => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (b, Expr::Ok(Box::new(nx), *span))
+        }
+        Expr::Err(x, span) => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (b, Expr::Err(Box::new(nx), *span))
+        }
+        Expr::Try(x, span) => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (b, Expr::Try(Box::new(nx), *span))
+        }
+        Expr::IsPat {
+            expr: x,
+            pat,
+            span,
+        } => {
+            let (b, nx) = thread_effects_expr(x, eff_to_handler, cur_h, ctx);
+            (
+                b,
+                Expr::IsPat {
+                    expr: Box::new(nx),
+                    pat: pat.clone(),
+                    span: *span,
+                },
+            )
+        }
+        Expr::StructLit {
+            name,
+            base,
+            fields,
+            span,
+        } => {
+            let mut binds = Vec::new();
+            let nb = base.as_ref().map(|b| {
+                let (mut bs, e) = thread_effects_expr(b, eff_to_handler, cur_h, ctx);
+                binds.append(&mut bs);
+                Box::new(e)
+            });
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                binds.append(&mut bs);
+                nfs.push((k.clone(), nv));
+            }
+            (
+                binds,
+                Expr::StructLit {
+                    name: name.clone(),
+                    base: nb,
+                    fields: nfs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } => {
+            let mut binds = Vec::new();
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                let (mut bs, nv) = thread_effects_expr(v, eff_to_handler, cur_h, ctx);
+                binds.append(&mut bs);
+                nfs.push((k.clone(), nv));
+            }
+            (
+                binds,
+                Expr::CtorStruct {
+                    enum_name: enum_name.clone(),
+                    variant: variant.clone(),
+                    fields: nfs,
+                    span: *span,
+                },
+            )
+        }
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            span,
+        } => {
+            let (mut b1, nv) = thread_effects_expr(value, eff_to_handler, cur_h, ctx);
+            let (b2, nb) = thread_effects_expr(body, eff_to_handler, cur_h, ctx);
+            let wrapped_body = wrap_let_binds(b2, nb, *span);
+            b1.push((pat.clone(), nv));
+            if ty.is_some() {
+                // Keep explicit type annotation by returning the let directly after b1's prefix
+                let last = b1.pop().expect("just pushed");
+                return (
+                    b1,
+                    Expr::Let {
+                        pat: last.0,
+                        ty: ty.clone(),
+                        value: Box::new(last.1),
+                        body: Box::new(wrapped_body),
+                        span: *span,
+                    },
+                );
+            }
+            (b1, wrapped_body)
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            span,
+        } => {
+            let (mut binds, nc) = thread_effects_expr(cond, eff_to_handler, cur_h, ctx);
+            let mut th_h = cur_h.clone();
+            let (tb, nt) = thread_effects_expr(then_br, eff_to_handler, &mut th_h, ctx);
+            let mut el_h = cur_h.clone();
+            let (eb, ne) = thread_effects_expr(else_br, eff_to_handler, &mut el_h, ctx);
+            if tb.is_empty() && eb.is_empty() && th_h == *cur_h && el_h == *cur_h {
+                return (
+                    binds,
+                    Expr::If {
+                        cond: Box::new(nc),
+                        then_br: Box::new(nt),
+                        else_br: Box::new(ne),
+                        span: *span,
+                    },
+                );
+            }
+            let th_out = make_nary_tuple_expr(
+                std::iter::once(nt)
+                    .chain(th_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let el_out = make_nary_tuple_expr(
+                std::iter::once(ne)
+                    .chain(el_h.iter().map(|h| Expr::Var(h.clone(), *span)))
+                    .collect(),
+                *span,
+            );
+            let if_e = Expr::If {
+                cond: Box::new(nc),
+                then_br: Box::new(wrap_let_binds(tb, th_out, *span)),
+                else_br: Box::new(wrap_let_binds(eb, el_out, *span)),
+                span: *span,
+            };
+            let res_v = ctx.fresh("eff_if");
+            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
+            for slot in cur_h.iter_mut() {
+                let nh = ctx.fresh("eff_h");
+                pats.push(Pat::Var(nh.clone(), *span));
+                *slot = nh;
+            }
+            binds.push((make_nary_tuple_pat(pats, *span), if_e));
+            (binds, Expr::Var(res_v, *span))
+        }
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => {
+            let (mut binds, ns) = thread_effects_expr(scrutinee, eff_to_handler, cur_h, ctx);
+            let mut arm_outs = Vec::with_capacity(arms.len());
+            let mut any_changed = false;
+            for (pat, body) in arms {
+                let mut ah = cur_h.clone();
+                let (ab, nb) = thread_effects_expr(body, eff_to_handler, &mut ah, ctx);
+                if !ab.is_empty() || ah != *cur_h {
+                    any_changed = true;
+                }
+                arm_outs.push((pat.clone(), ab, nb, ah));
+            }
+            if !any_changed {
+                return (
+                    binds,
+                    Expr::Match {
+                        scrutinee: Box::new(ns),
+                        arms: arm_outs.into_iter().map(|(p, _, b, _)| (p, b)).collect(),
+                        span: *span,
+                    },
+                );
+            }
+            let new_arms: Vec<(Pat, Expr)> = arm_outs
+                .into_iter()
+                .map(|(p, ab, nb, ah)| {
+                    let out = make_nary_tuple_expr(
+                        std::iter::once(nb)
+                            .chain(ah.iter().map(|h| Expr::Var(h.clone(), *span)))
+                            .collect(),
+                        *span,
+                    );
+                    (p, wrap_let_binds(ab, out, *span))
+                })
+                .collect();
+            let match_e = Expr::Match {
+                scrutinee: Box::new(ns),
+                arms: new_arms,
+                span: *span,
+            };
+            let res_v = ctx.fresh("eff_m");
+            let mut pats = vec![Pat::Var(res_v.clone(), *span)];
+            for slot in cur_h.iter_mut() {
+                let nh = ctx.fresh("eff_h");
+                pats.push(Pat::Var(nh.clone(), *span));
+                *slot = nh;
+            }
+            binds.push((make_nary_tuple_pat(pats, *span), match_e));
+            (binds, Expr::Var(res_v, *span))
+        }
+        other => {
+            let _ = sp;
+            (Vec::new(), other.clone())
+        }
+    }
+}
+
+fn wrap_let_binds(binds: Vec<(Pat, Expr)>, mut body: Expr, sp: Span) -> Expr {
+    for (pat, value) in binds.into_iter().rev() {
+        body = Expr::Let {
+            pat,
+            ty: None,
+            value: Box::new(value),
+            body: Box::new(body),
+            span: sp,
+        };
+    }
+    body
+}
+
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "Pool<M> struct and empty/spawn/prune helper synthesis")]
+pub(crate) fn ensure_pool_synthesized(mname: &str, ctx: &mut SubmachineContext<'_>) {
     if !ctx.synthesized_pools.insert(mname.to_owned()) {
         return;
     }
@@ -503,6 +1042,35 @@ pub(super) fn ensure_pool_synthesized(mname: &str, ctx: &mut ComposeContext<'_>)
                 span: sp,
             },
         ],
+        span: sp,
+    });
+
+    // `Pool__M__empty() -> Pool__M`
+    ctx.fns.push(FnDecl {
+        name: format!("{pool_name}__empty"),
+        type_params: Vec::new(),
+        is_partial: false,
+        decreases: None,
+        requires: None,
+        params: Vec::new(),
+        ret_ty: pool_ty.clone(),
+        body: Expr::StructLit {
+            name: pool_name.clone(),
+            base: None,
+            fields: vec![
+                ("next_id".to_owned(), Expr::Int(0, sp)),
+                (
+                    "items".to_owned(),
+                    Expr::QualCall {
+                        ns: "Map".to_owned(),
+                        op: "empty".to_owned(),
+                        args: Some(Vec::new()),
+                        span: sp,
+                    },
+                ),
+            ],
+            span: sp,
+        },
         span: sp,
     });
 
@@ -571,7 +1139,7 @@ pub(super) fn ensure_pool_synthesized(mname: &str, ctx: &mut ComposeContext<'_>)
         span: sp,
     });
 
-    // `Pool__M__prune(pool: Pool__M) -> Pool__M` (retains all non-terminal items)
+    // `Pool__M__prune(pool: Pool__M) -> Pool__M`
     let prune_items = Expr::ListFold {
         list: Box::new(Expr::QualCall {
             ns: "Map".to_owned(),
@@ -727,16 +1295,15 @@ pub(super) fn state_expr_to_expr(enum_name: &str, se: &StateExpr, sp: Span) -> E
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "synthesizes Stage-0 callable rule wrapper")]
-pub(super) fn build_rule_fn_body(
+fn build_rule_fn_body(
     m: &CoreMachine,
     rule: &RuleDecl,
     inst_name: &str,
     state_enum_name: &str,
     guarded: bool,
+    has_ret: bool,
     sp: Span,
 ) -> Expr {
-    // 1. Construct updated `M__Inst` & return value
     let mut upd_fields = Vec::new();
     if let Some(st) = &rule.state_trans {
         upd_fields.push((
@@ -755,33 +1322,25 @@ pub(super) fn build_rule_fn_body(
         fields: upd_fields,
         span: sp,
     };
-    let ret_val = rule
-        .ret_expr
-        .clone()
-        .unwrap_or(Expr::Unit(sp));
-    let fail_expr = Expr::Tuple(
-        Box::new(Expr::Var("__inst".to_owned(), sp)),
-        Box::new(Expr::None(sp)),
-        sp,
-    );
-    let mut inner = if guarded {
-        Expr::Tuple(
-            Box::new(next_inst),
-            Box::new(Expr::Some(Box::new(ret_val), sp)),
-            sp,
-        )
-    } else {
+    let ok_val = if has_ret {
+        let ret_val = rule.ret_expr.clone().unwrap_or(Expr::Unit(sp));
         Expr::Tuple(Box::new(next_inst), Box::new(ret_val), sp)
+    } else {
+        next_inst
+    };
+    let mut inner = if guarded {
+        Expr::Some(Box::new(ok_val), sp)
+    } else {
+        ok_val
     };
 
-    // 2. Wrap `where` clauses (right-to-left)
     for wc in rule.where_clauses.iter().rev() {
         match wc {
             WhereClause::Requires(cond, _) => {
                 inner = Expr::If {
                     cond: Box::new(cond.clone()),
                     then_br: Box::new(inner),
-                    else_br: Box::new(fail_expr.clone()),
+                    else_br: Box::new(Expr::None(sp)),
                     span: sp,
                 };
             }
@@ -797,7 +1356,7 @@ pub(super) fn build_rule_fn_body(
                 } else {
                     inner = Expr::Match {
                         scrutinee: Box::new(val.clone()),
-                        arms: vec![(pat.clone(), inner), (Pat::Wild(sp), fail_expr.clone())],
+                        arms: vec![(pat.clone(), inner), (Pat::Wild(sp), Expr::None(sp))],
                         span: sp,
                     };
                 }
@@ -806,7 +1365,39 @@ pub(super) fn build_rule_fn_body(
         }
     }
 
-    // 3. Match tape diff patterns (binding tape vars; if refutable, fail arm returns fail_expr)
+    wrap_rule_tape_and_state_binds(
+        m,
+        rule,
+        state_enum_name,
+        guarded,
+        inner,
+        || {
+            if guarded {
+                Expr::None(sp)
+            } else if has_ret {
+                let fb = default_expr_for_type(
+                    rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit),
+                    sp,
+                );
+                Expr::Tuple(Box::new(Expr::Var("__inst".to_owned(), sp)), Box::new(fb), sp)
+            } else {
+                Expr::Var("__inst".to_owned(), sp)
+            }
+        },
+        sp,
+    )
+}
+
+fn wrap_rule_tape_and_state_binds(
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    state_enum_name: &str,
+    guarded: bool,
+    mut inner: Expr,
+    fallback: impl Fn() -> Expr,
+    sp: Span,
+) -> Expr {
+    // 1. Match tape diff patterns
     for d in rule.diffs.iter().rev() {
         let tape_read = Expr::Field {
             base: Box::new(Expr::Var("__inst".to_owned(), sp)),
@@ -827,13 +1418,13 @@ pub(super) fn build_rule_fn_body(
         } else {
             inner = Expr::Match {
                 scrutinee: Box::new(tape_read),
-                arms: vec![(d.pat.clone(), inner), (Pat::Wild(sp), fail_expr.clone())],
+                arms: vec![(d.pat.clone(), inner), (Pat::Wild(sp), fallback())],
                 span: sp,
             };
         }
     }
 
-    // 4. Bind all tapes of `m` by name so `where` clauses and RHS expressions can read any tape directly!
+    // 2. Bind untouched tapes by name (without shadowing diff-bound vars or input params)
     let bound_in_diffs: BTreeSet<&str> = rule
         .diffs
         .iter()
@@ -846,7 +1437,6 @@ pub(super) fn build_rule_fn_body(
         if bound_in_diffs.contains(t.name.as_str()) {
             continue;
         }
-        // Avoid shadowing input parameters
         let shadows_param = rule.input.as_ref().is_some_and(|(p, _)| p == &t.name)
             || rule.extra_inputs.iter().any(|(p, _)| p == &t.name);
         if shadows_param {
@@ -865,53 +1455,28 @@ pub(super) fn build_rule_fn_body(
         };
     }
 
-    // 5. Match `From` state pattern if stateful
+    // 3. Match `From` state pattern if stateful
     if let Some(st) = &rule.state_trans {
         let pat = state_pat_to_pat(state_enum_name, &st.from, sp);
-        if guarded {
-            inner = Expr::Match {
-                scrutinee: Box::new(Expr::Field {
-                    base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-                    field: "__state".to_owned(),
-                    span: sp,
-                }),
-                arms: vec![(pat, inner), (Pat::Wild(sp), fail_expr)],
-                span: sp,
-            };
-        } else {
-            // Total rule in known state (statically checked by finite-state typestate!)
-            let mut arms = vec![(pat, inner)];
-            if m.states.len() > 1 {
-                // Unreachable fallback satisfying Lean/Rust match exhaustiveness
-                let fallback_val = default_expr_for_type(
-                    rule.ret_ty.as_ref().unwrap_or(&TypeExpr::Unit),
-                    sp,
-                );
-                arms.push((
-                    Pat::Wild(sp),
-                    Expr::Tuple(
-                        Box::new(Expr::Var("__inst".to_owned(), sp)),
-                        Box::new(fallback_val),
-                        sp,
-                    ),
-                ));
-            }
-            inner = Expr::Match {
-                scrutinee: Box::new(Expr::Field {
-                    base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-                    field: "__state".to_owned(),
-                    span: sp,
-                }),
-                arms,
-                span: sp,
-            };
+        let mut arms = vec![(pat, inner)];
+        if guarded || m.states.len() > 1 {
+            arms.push((Pat::Wild(sp), fallback()));
         }
+        inner = Expr::Match {
+            scrutinee: Box::new(Expr::Field {
+                base: Box::new(Expr::Var("__inst".to_owned(), sp)),
+                field: "__state".to_owned(),
+                span: sp,
+            }),
+            arms,
+            span: sp,
+        };
     }
 
     inner
 }
 
-pub(super) fn build_auto_rule_try_expr(
+fn build_auto_rule_try_expr(
     m: &CoreMachine,
     rule: &RuleDecl,
     inst_name: &str,
@@ -967,57 +1532,15 @@ pub(super) fn build_auto_rule_try_expr(
             WhereClause::Emit(_, _) => {}
         }
     }
-    for d in rule.diffs.iter().rev() {
-        let tape_read = Expr::Field {
-            base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-            field: d.tape.clone(),
-            span: sp,
-        };
-        if matches!(&d.pat, Pat::Wild(_)) {
-            continue;
-        }
-        if pat_is_irrefutable(&d.pat) {
-            inner = Expr::Let {
-                pat: d.pat.clone(),
-                ty: None,
-                value: Box::new(tape_read),
-                body: Box::new(inner),
-                span: sp,
-            };
-        } else {
-            inner = Expr::Match {
-                scrutinee: Box::new(tape_read),
-                arms: vec![(d.pat.clone(), inner), (Pat::Wild(sp), Expr::None(sp))],
-                span: sp,
-            };
-        }
-    }
-    for t in m.tapes.iter().rev() {
-        inner = Expr::Let {
-            pat: Pat::Var(t.name.clone(), sp),
-            ty: None,
-            value: Box::new(Expr::Field {
-                base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-                field: t.name.clone(),
-                span: sp,
-            }),
-            body: Box::new(inner),
-            span: sp,
-        };
-    }
-    if let Some(st) = &rule.state_trans {
-        let pat = state_pat_to_pat(state_enum_name, &st.from, sp);
-        inner = Expr::Match {
-            scrutinee: Box::new(Expr::Field {
-                base: Box::new(Expr::Var("__inst".to_owned(), sp)),
-                field: "__state".to_owned(),
-                span: sp,
-            }),
-            arms: vec![(pat, inner), (Pat::Wild(sp), Expr::None(sp))],
-            span: sp,
-        };
-    }
-    inner
+    wrap_rule_tape_and_state_binds(
+        m,
+        rule,
+        state_enum_name,
+        true,
+        inner,
+        || Expr::None(sp),
+        sp,
+    )
 }
 
 pub(super) fn default_expr_for_type(ty: &TypeExpr, sp: Span) -> Expr {

@@ -149,7 +149,7 @@ impl<'a> EmitCtx<'a> {
                 self.emit_method_call(base, method, args)
             }
             Expr::Discard(inner, _) => self.emit_expr(inner, expected),
-            Expr::Unit(_) | Expr::Lambda { .. } | Expr::MethodHandle { .. } => "()".to_owned(),
+            Expr::Unit(_) | Expr::Lambda { .. } | Expr::HandleEffect { .. } => "()".to_owned(),
         }
     }
 

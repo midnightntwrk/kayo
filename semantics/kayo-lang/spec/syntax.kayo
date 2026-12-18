@@ -14,7 +14,7 @@ tokens KayoLex {
                                 NumLit       : Int = "[0-9][0-9_]*",
                                 Ident        : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
     #[highlight(attribute)]     Attr         : Str = "#\\[[^\\]]*\\]",
-    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|compose|refines|via|emits|rule|step|run|override|remove|where|requires|let|emit|discard|extern|hook|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|for|while|new|is|test|assert|handle|with)\\b|bits!",
+    #[highlight(keyword)]       Keyword      : Str = "\\b(?:import|pub|const|struct|linear|affine|enum|fn|partial|tapes|states|terminal|readonly|machine|refines|via|emits|rule|run|override|remove|where|requires|let|emit|discard|effect|law|forall|exists|in|mapping|tokens|token|grammar|precedence|left|right|non_assoc|query|match|if|else|new|is|test|assert|handle|with)\\b|bits!",
     #[highlight(constant)]      BoolLit      : Str = "\\b(?:true|false)\\b",
     #[highlight(type)]          BuiltinType  : Str = "\\b(?:Unit|Bool|U8|U16|U32|U64|I64|U256|Int|Str|Bytes|Option|Result|List|Map|Set|Pool|Trace)\\b",
     #[highlight(type)]          TypeIdent    : Str = "\\b[A-Z][a-zA-Z0-9_]*\\b",
@@ -34,7 +34,6 @@ grammar KayoLang -> KProgram {
         "pub" d: KPubDecl => KTopItem::Pub(d);
         d: KPubDecl => d;
         "tapes" Ident(n) "{" ts: KTapeDeclList "}" => KTopItem::TapesGroup(n, ts);
-        "extern" "hook" Ident(n) "{" hs: KHookItem* "}" => KTopItem::ExternHook(n, hs);
         l: KLawDecl => KTopItem::Law(l);
         "tokens" Ident(n) "{" ts: KTokenDeclList "}" => KTopItem::TokensGroup(n, ts);
     }
@@ -49,7 +48,7 @@ grammar KayoLang -> KProgram {
         "enum" Ident(n) tps: KOptTypeParams "{" vs: KVariantList "}" => KTopItem::Enum(n, tps, vs);
         f: KFnDecl => KTopItem::Fn(f);
         m: KMachineDecl => KTopItem::Machine(m);
-        c: KComposeDecl => KTopItem::Compose(c);
+        "effect" Ident(n) "{" hs: KHookItem* "}" => KTopItem::Effect(n, hs);
         "mapping" Ident(n) ":" a: KType "<->" b: KType "{" arms: KMappingArmList "}" => KTopItem::Mapping(n, a, b, arms);
         "grammar" Ident(n) "->" Ident(ast) "{" ds: KGrammarItemDecl* "}" => KTopItem::Grammar(n, ast, ds);
     }
@@ -210,19 +209,22 @@ grammar KayoLang -> KProgram {
         Ident(n) ":" p: KPat "=>" rhs: KExpr => KTapeDiff::Write(n, p, rhs);
     }
 
-    KComposeDecl -> KComposeDecl {
-        "compose" Ident(n) rf: KRefines? em: KOptEmits? "{" items: KComposeItem* "}" => KComposeDecl::Compose(n, rf, em, items);
+    // 5. Effects, Laws, Codecs, Tokens, Grammars, Tests
+    KEffectBind -> KEffectBind {
+        Ident(eff) "=>" Ident(h) => KEffectBind::Bind(eff, h);
     }
 
-    KComposeItem -> KComposeItem {
-        "tapes" "{" ts: KTapeDeclList "}" => KComposeItem::Tapes(ts);
-        "step" Ident(n) "(" ps: KParamList ")" ret: KOptRetTy? "{" b: KBlock "}" => KComposeItem::Step(n, ps, ret, b);
-        "override" "step" Ident(n) "(" ps: KParamList ")" ret: KOptRetTy? "{" b: KBlock "}" => KComposeItem::OverrideStep(n, ps, ret, b);
-        "run" "{" b: KBlock "}" => KComposeItem::Run(b);
-        "remove" "step" Ident(n) ";" => KComposeItem::RemoveStep(n);
+    KEffectBindList -> KEffectBindList {
+        => KEffectBindList::Nil;
+        b: KEffectBind => KEffectBindList::Single(b);
+        b: KEffectBind "," rest: KEffectBindList => KEffectBindList::Cons(b, rest);
     }
 
-    // 5. Foreign Hooks, Laws, Codecs, Tokens, Grammars, Tests
+    KHandleEffectBinds -> KEffectBindList {
+        Ident(eff) "=>" Ident(h) => KEffectBindList::One(eff, h);
+        "{" bs: KEffectBindList "}" => bs;
+    }
+
     KHookItem -> KHookItem {
         "fn" Ident(n) "(" ps: KParamList ")" "->" ret: KType ";" => KHookItem::FnSig(n, ps, ret);
         l: KLawDecl => KHookItem::Law(l);
@@ -286,7 +288,6 @@ grammar KayoLang -> KProgram {
     }
 
     KQualCtorList -> KQualCtorList {
-        => KQualCtorList::Nil;
         c: KQualCtor => KQualCtorList::Single(c);
         c: KQualCtor "," rest: KQualCtorList => KQualCtorList::Cons(c, rest);
     }
@@ -336,7 +337,6 @@ grammar KayoLang -> KProgram {
         "true" => KPat::BoolTrue;
         "false" => KPat::BoolFalse;
         StrLit(s) => KPat::StrLit(s);
-        "(" ")" => KPat::Unit;
         "(" p: KPat ")" => p;
         "(" a: KPat "," rest: KPatList ")" => KPat::Tuple(a, rest);
         "[" es: KListPatElemList "]" => KPat::List(es);
@@ -357,7 +357,6 @@ grammar KayoLang -> KProgram {
         "true" => KPat::BoolTrue;
         "false" => KPat::BoolFalse;
         StrLit(s) => KPat::StrLit(s);
-        "(" ")" => KPat::Unit;
         "(" p: KPat ")" => p;
         "(" a: KPat "," rest: KPatList ")" => KPat::Tuple(a, rest);
         "[" es: KListPatElemList "]" => KPat::List(es);
@@ -383,11 +382,6 @@ grammar KayoLang -> KProgram {
     }
 
     // 7. Blocks, Statements, Match & Handle Arms
-    KOptSemi -> KOptSemi {
-        => KOptSemi::None;
-        ";" => KOptSemi::Semi;
-    }
-
     KBlock -> KBlock {
         => KBlock::Empty;
         e: KExpr => KBlock::Tail(e);
@@ -400,9 +394,6 @@ grammar KayoLang -> KProgram {
         "requires" e: KExpr ";" => KStmt::Requires(e);
         "emit" e: KExpr ";" => KStmt::Emit(e);
         "discard" e: KExpr ";" => KStmt::Discard(e);
-        "while" c: KCondExpr "{" b: KBlock "}" s: KOptSemi => KStmt::While(c, b);
-        "for" p: KPat "in" it: KCondExpr "{" b: KBlock "}" s: KOptSemi => KStmt::For(p, it, b);
-        "for" "(" p: KPat "in" it: KExpr ")" "{" b: KBlock "}" s: KOptSemi => KStmt::ForParen(p, it, b);
     }
 
     KArmExpr -> KExpr {
@@ -529,7 +520,8 @@ grammar KayoLang -> KProgram {
         Ident(m) "::" Ident(v) => KExpr::QualPath(m, v);
         i: KIfExpr => i;
         "match" scr: KCondExpr "{" arms: KMatchArmList "}" => KExpr::Match(scr, arms);
-        "|" ps: KIdList "|" body: KExpr => KExpr::Lambda(ps, body);
+        "handle" e: KNoBraceExpr "with" bs: KHandleEffectBinds => KExpr::HandleEffect(e, bs);
+        "|" ps: KLambdaPatList "|" body: KExpr => KExpr::Lambda(ps, body);
         "forall" Ident(x) "in" Ident(dom) "." body: KExpr => KExpr::Forall(x, dom, body);
         "exists" Ident(x) "in" Ident(dom) "." body: KExpr => KExpr::Exists(x, dom, body);
 
@@ -565,7 +557,6 @@ grammar KayoLang -> KProgram {
         a "||" b => KExpr::Or(a, b);
         a "==>" b => KExpr::Implies(a, b);
         a "|>" b => KExpr::Pipe(a, b);
-        a "=" b => KExpr::Assign(a, b);
 
         precedence {
             left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;
@@ -581,7 +572,6 @@ grammar KayoLang -> KProgram {
             left KExpr::Or;
             right KExpr::Implies;
             left KExpr::Pipe;
-            right KExpr::Assign;
             right KExpr::Lambda, KExpr::Forall, KExpr::Exists;
         }
     }
@@ -651,6 +641,12 @@ grammar KayoLang -> KProgram {
         => KPatList::Nil;
         p: KPat => KPatList::Single(p);
         p: KPat "," rest: KPatList => KPatList::Cons(p, rest);
+    }
+
+    KLambdaPatList -> KPatList {
+        => KPatList::Nil;
+        p: KPatAtom => KPatList::Single(p);
+        p: KPatAtom "," rest: KLambdaPatList => KPatList::Cons(p, rest);
     }
 
     KListPatElemList -> KListPatElemList {

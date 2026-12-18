@@ -1,0 +1,29 @@
+// 117 (Refusal): Effect handler machine missing a rule required by the effect (`effect-handler-mismatch`).
+
+effect Bus {
+    fn read(addr: U8) -> U8;
+}
+
+machine Cpu [Bus] {
+    tapes { x: U8, }
+    rule step() { x: _ => Bus::read(1), }
+}
+
+machine BadMem {
+    tapes { v: U8, }
+    rule other(addr: U8) -> U8 { v: cur, } where { cur + addr }
+}
+
+machine Sys {
+    tapes { c: Cpu, m: BadMem, }
+    rule tick() {
+        c: c => c1,
+        m: m => m1,
+    } where {
+        let (c1, m1) = handle c.step() with Bus => m;
+    }
+}
+
+test refuse_effect_handler_mismatch {
+    0
+}

@@ -386,16 +386,16 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "checks")
         .expect("checks axis");
-    assert_eq!(checks.passed, 113);
+    assert_eq!(checks.passed, 119);
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
-    // Structured per-subject check row + active FLOW.toml projection
+    // Structured per-subject check row + active hillclimb.toml projection
     assert_eq!(report.projection_label, "result (end)");
     assert_eq!(report.subjects.len(), 6);
     assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 60);
+    assert_eq!(report.subjects[0].runtime_holds, 62);
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -406,6 +406,26 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .expect("dynamic rule obligations axis");
     assert!(rule_ob.total >= 250, "expected >= 250 tracked spec functions");
     assert!(rule_ob.passed >= 240, "expected >= 240 dynamically reached spec functions");
+
+    // Per-production grammar coverage measured live on `semantics/kayo-lang/spec/syntax.kayo` (100%!)
+    let gram_cov = report
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-obligations")
+        .expect("grammar-obligations axis");
+    let unreached_g: Vec<&str> = report
+        .coverage
+        .grammar_productions
+        .iter()
+        .filter(|r| r.hits == 0)
+        .map(|r| r.rule.as_str())
+        .collect();
+    assert_eq!(
+        gram_cov.passed, gram_cov.total,
+        "all KayoLang grammar productions must be exercised ({}/{} reached); unreached={unreached_g:?}",
+        gram_cov.passed, gram_cov.total
+    );
+    assert_eq!(gram_cov.status, AxisStatus::Pass);
 
     // Declared [[obligation]] entries read directly from `semantics/kayo-lang/FLOW.toml` (all 47 reached!)
     let decl_ob = report
@@ -459,7 +479,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.proofs.grammars[0].class, GrammarClass::Lr1);
     assert!(report.proofs.grammars[0].proved_unambiguous);
 
-    assert_eq!(report.cases.len(), 115);
+    assert_eq!(report.cases.len(), 121);
     assert!(
         report.coverage.static_refusal_codes.len() >= 38,
         "expected >= 38 static refusal codes"
@@ -1118,4 +1138,124 @@ fn round4_zero_test_static_refusals() {
                 .contains_key("duplicate-enum-variant")
         );
     }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end grammar production coverage and gate enforcement fixture"
+)]
+fn grammar_production_coverage_catches_unreached_rules_and_enforces_gate() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!(
+        "kayo-grammar-cov-gate-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("corpus")).expect("mkdir corpus");
+
+    let spec_src = r#"
+tokens MiniLex {
+    #[skip] Ws  = "[ \t\r\n]+",
+            Num : Int = "[0-9]+",
+}
+enum MExpr {
+    Lit(Int),
+    Add(MExpr, MExpr),
+    Sub(MExpr, MExpr),
+}
+grammar MiniCalc -> MExpr {
+    ..MiniLex;
+    MExpr -> MExpr {
+        Num(n) => MExpr::Lit(n);
+        a "+" b => MExpr::Add(a, b);
+        a "-" b => MExpr::Sub(a, b);
+        precedence {
+            left MExpr::Add, MExpr::Sub;
+        }
+    }
+}
+fn eval_e(e: MExpr) -> Int {
+    match e {
+        MExpr::Lit(n) => n,
+        MExpr::Add(a, b) => eval_e(a) + eval_e(b),
+        MExpr::Sub(a, b) => eval_e(a) - eval_e(b),
+    }
+}
+fn eval_src(src: Str) -> Result<Str, Str> {
+    match MiniCalc_parse_str(src) {
+        Option::Some(e) => {
+            let v = eval_e(e);
+            Result::Ok(if v == 3 { "3" } else { "1" })
+        },
+        Option::None => Result::Err("parse-error"),
+    }
+}
+test smoke { eval_src("1 + 2") }
+"#;
+    fs::write(tmp.join("spec.kayo"), spec_src).expect("write spec");
+    fs::write(tmp.join("corpus/01-add.txt"), "1 + 2").expect("write 01");
+    let manifest_partial = r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "eval_src"
+
+[oracle]
+kind = "expected"
+
+[hillclimb]
+title = "MiniCalc Grammar Coverage"
+grammar_class = "lr1"
+min_grammar_coverage_pct = 100
+
+[[program]]
+id = "01-add"
+file = "corpus/01-add.txt"
+expect = "ok:3"
+"#;
+    fs::write(tmp.join("hillclimb.toml"), manifest_partial).expect("write hillclimb.toml");
+
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
+        run_mutations: false,
+        run_prove: true,
+        next_limit: 20,
+        gate: true,
+        ..AuditOptions::default()
+    };
+    let r1 = run_audit(&tmp, &opts).expect("audit partial grammar coverage");
+    let g1 = r1
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-obligations")
+        .expect("grammar-obligations axis");
+    assert_eq!((g1.passed, g1.total), (2, 3), "Sub production must be 0-hit: {:?}", r1.coverage.grammar_productions);
+    assert!(!r1.gate_ok, "min_grammar_coverage_pct = 100 must fail gate when Sub is unreached");
+    assert!(
+        r1.gaps.iter().any(|g| g.axis == "grammar-obligations" && g.summary.contains("Sub")),
+        "expected Sub production in --next gaps: {:?}",
+        r1.gaps
+    );
+    let html = render_audit_html(&r1, false);
+    assert!(html.contains("Grammar Productions (dynamic hits)"));
+
+    // Now add a corpus case covering `Sub` -> 3/3 (100%) and gate PASSES!
+    fs::write(tmp.join("corpus/02-sub.txt"), "3 - 2").expect("write 02");
+    let manifest_full = format!(
+        "{manifest_partial}\n[[program]]\nid = \"02-sub\"\nfile = \"corpus/02-sub.txt\"\nexpect = \"ok:1\"\n"
+    );
+    fs::write(tmp.join("hillclimb.toml"), manifest_full).expect("update hillclimb.toml");
+    let r2 = run_audit(&tmp, &opts).expect("audit full grammar coverage");
+    let g2 = r2
+        .axes
+        .iter()
+        .find(|a| a.key == "grammar-obligations")
+        .expect("grammar-obligations axis");
+    assert_eq!((g2.passed, g2.total), (3, 3));
+    assert_eq!(g2.status, AxisStatus::Pass);
+    assert!(r2.gate_ok, "100% grammar production coverage must pass gate");
+
+    let _ = fs::remove_dir_all(&tmp);
 }

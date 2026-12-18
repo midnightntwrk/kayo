@@ -9,12 +9,12 @@ machine Timer {
     }
 }
 
-compose BadCall {
+machine BadCall {
     tapes {
         t: Timer,
     }
-    step go() {
-        t.nonexistent();
+    rule go() {
+        t: cur => cur.nonexistent(),
     }
 }
 

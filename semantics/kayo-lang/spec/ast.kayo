@@ -15,8 +15,7 @@ pub enum KTopItem {
     Fn(KFnDecl),
     TapesGroup(Str, KTapeDeclList),
     Machine(KMachineDecl),
-    Compose(KComposeDecl),
-    ExternHook(Str, List<KHookItem>),
+    Effect(Str, List<KHookItem>),
     Law(KLawDecl),
     Mapping(Str, KType, KType, KMappingArmList),
     TokensGroup(Str, KTokenDeclList),
@@ -144,16 +143,15 @@ pub enum KTapeDiff {
     Write(Str, KPat, KExpr),
 }
 
-pub enum KComposeDecl {
-    Compose(Str, Option<KRefines>, Option<Str>, List<KComposeItem>),
+pub enum KEffectBind {
+    Bind(Str, Str),
 }
 
-pub enum KComposeItem {
-    Tapes(KTapeDeclList),
-    Step(Str, KParamList, Option<KType>, KBlock),
-    OverrideStep(Str, KParamList, Option<KType>, KBlock),
-    Run(KBlock),
-    RemoveStep(Str),
+pub enum KEffectBindList {
+    Nil,
+    One(Str, Str),
+    Single(KEffectBind),
+    Cons(KEffectBind, KEffectBindList),
 }
 
 pub enum KHookItem {
@@ -211,7 +209,6 @@ pub enum KQualCtor {
 }
 
 pub enum KQualCtorList {
-    Nil,
     Single(KQualCtor),
     Cons(KQualCtor, KQualCtorList),
 }
@@ -309,9 +306,6 @@ pub enum KStmt {
     Requires(KExpr),
     Emit(KExpr),
     Discard(KExpr),
-    While(KCondExpr, KBlock),
-    For(KPat, KCondExpr, KBlock),
-    ForParen(KPat, KExpr, KBlock),
     Expr(KExpr),
 }
 
@@ -352,6 +346,7 @@ pub enum KExpr {
     MethodCall(KExpr, Str, KExprList),
     Try(KExpr),
     Handle(KExpr, KHandleArmList),
+    HandleEffect(KExpr, KEffectBindList),
     IsPat(KExpr, KPat),
     Neg(KExpr),
     Not(KExpr),
@@ -376,10 +371,9 @@ pub enum KExpr {
     Or(KExpr, KExpr),
     Implies(KExpr, KExpr),
     Pipe(KExpr, KExpr),
-    Assign(KExpr, KExpr),
     If(KCondExpr, KBlock, Option<KExpr>),
     Match(KCondExpr, KMatchArmList),
-    Lambda(KIdList, KExpr),
+    Lambda(KPatList, KExpr),
     Forall(Str, Str, KExpr),
     Exists(Str, Str, KExpr),
     Let(KPat, Option<KType>, KExpr, KExpr),
@@ -492,9 +486,4 @@ pub enum KHandleArmList {
     Nil,
     Single(KHandleArm),
     Cons(KHandleArm, KHandleArmList),
-}
-
-pub enum KOptSemi {
-    None,
-    Semi,
 }

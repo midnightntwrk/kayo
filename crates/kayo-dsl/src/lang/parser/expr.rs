@@ -27,6 +27,7 @@ impl Parser {
         Ok(fields)
     }
 
+    #[expect(clippy::large_stack_frames, reason = "recursive-descent expression parser")]
     pub(super) fn parse_expr(&mut self) -> Result<Expr, LangError> {
         if self.peek().kind == TokenKind::KwLet {
             let mut bindings = Vec::new();
@@ -56,6 +57,26 @@ impl Parser {
                 };
             }
             return Ok(body);
+        }
+        if self.peek().kind == TokenKind::KwDiscard {
+            let sp = self.span();
+            self.bump();
+            self.expect(&TokenKind::LParen, "`(`")?;
+            let inner = self.parse_expr()?;
+            let rp = self.expect(&TokenKind::RParen, "`)`")?;
+            let disc = Expr::Discard(Box::new(inner), sp.merge(rp));
+            if self.eat(&TokenKind::Semi) {
+                let rest = self.parse_expr()?;
+                let end = rest.span();
+                return Ok(Expr::Let {
+                    pat: Pat::Wild(sp.merge(rp)),
+                    ty: None,
+                    value: Box::new(disc),
+                    body: Box::new(rest),
+                    span: sp.merge(end),
+                });
+            }
+            return Ok(disc);
         }
         let sp = self.span();
         if self.eat(&TokenKind::KwAssert) {
@@ -109,7 +130,9 @@ impl Parser {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
-                let (field, fsp) = if let TokenKind::Int(i @ (0 | 1)) = self.peek_kind() {
+                let (field, fsp) = if let TokenKind::Int(i) = self.peek_kind()
+                    && *i >= 0
+                {
                     (i.to_string(), self.bump().span)
                 } else {
                     self.expect_field_or_ident()?
@@ -123,25 +146,13 @@ impl Parser {
                         }
                     }
                     let end = self.expect(&TokenKind::RParen, "`)`")?;
-                    if self.eat(&TokenKind::KwHandle) {
-                        let (arms, hend) = self.parse_compose_handle_arms()?;
-                        let sp = lhs.span().merge(hend);
-                        lhs = Expr::MethodHandle {
-                            base: Box::new(lhs),
-                            method: field,
-                            args,
-                            arms,
-                            span: sp,
-                        };
-                    } else {
-                        let sp = lhs.span().merge(end);
-                        lhs = Expr::MethodCall {
-                            base: Box::new(lhs),
-                            method: field,
-                            args,
-                            span: sp,
-                        };
-                    }
+                    let sp = lhs.span().merge(end);
+                    lhs = Expr::MethodCall {
+                        base: Box::new(lhs),
+                        method: field,
+                        args,
+                        span: sp,
+                    };
                 } else {
                     let sp = lhs.span().merge(fsp);
                     lhs = Expr::Field {
@@ -250,6 +261,7 @@ impl Parser {
             TokenKind::LBracket => self.parse_list_expr(sp),
             TokenKind::KwIf => self.parse_if_expr(sp),
             TokenKind::KwMatch => self.parse_match_expr(sp),
+            TokenKind::KwHandle => self.parse_handle_effect_expr(sp),
             TokenKind::KwDiscard => {
                 self.bump();
                 self.expect(&TokenKind::LParen, "`(`")?;
@@ -667,6 +679,37 @@ impl Parser {
         Ok(Expr::Lambda {
             params,
             body: Box::new(body),
+            span: sp.merge(end),
+        })
+    }
+
+    pub(super) fn parse_handle_effect_expr(&mut self, sp: Span) -> Result<Expr, LangError> {
+        self.bump(); // `handle`
+        let expr = self.parse_bp(0)?;
+        self.expect(&TokenKind::KwWith, "`with` after `handle <expr>`")?;
+        let (handlers, end) = if self.eat(&TokenKind::LBrace) {
+            let mut hs = Vec::new();
+            while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+                let (eff, _) = self.expect_ident()?;
+                self.expect(&TokenKind::FatArrow, "`=>`")?;
+                let h = self.parse_expr()?;
+                hs.push((eff, h));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let end = self.expect(&TokenKind::RBrace, "`}`")?;
+            (hs, end)
+        } else {
+            let (eff, _) = self.expect_ident()?;
+            self.expect(&TokenKind::FatArrow, "`=>`")?;
+            let h = self.parse_expr()?;
+            let end = h.span();
+            (vec![(eff, h)], end)
+        };
+        Ok(Expr::HandleEffect {
+            expr: Box::new(expr),
+            handlers,
             span: sp.merge(end),
         })
     }

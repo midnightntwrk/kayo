@@ -411,7 +411,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 "mutations" | "curated-mutations" => "survived",
                 "canonical-legs" => "NOT RUN",
                 "spec-self-tests" => "incomplete or not run",
-                "rule-obligations" => "unreached (0 hits)",
+                "rule-obligations" | "grammar-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
                 "z3-laws" | "z3-overlaps" => "inconclusive",
                 "lean-roundtrips" | "lean-step-sound" => "emitted zero-sorry (run Lean subject to check live)",
@@ -474,7 +474,8 @@ fn axis_help(key: &str) -> &'static str {
         }
         "checks" => "Runs every corpus case across the reference specification and each implementation subject under the flow's projection (e.g. `result (end)` or `WasmResult`). Every subject in domain must produce the exact same projected result (`Holds`).",
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs` or `distinct_outputs` across a named group of cases under a projection).",
-        "rule-obligations" => "Counts how many `machine` `rule`s, `compose` `step`s, and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
+        "rule-obligations" => "Counts how many `machine` `rule`s and spec functions actually fired dynamically during `core-eval`. Any 0-hit entry is an unreached obligation (dead or untested spec code).",
+        "grammar-obligations" => "Counts how many user-declared `grammar` productions actually reduced dynamically while parsing corpus inputs during `core-eval`. Any 0-hit production is an untested syntax form.",
         "declared-obligations" => "Checks explicit `[[obligation]]` entries declared in `hillclimb.toml` (required corpus cases, static/runtime refusal codes, or fired rules).",
         "curated-mutations" => "Curated spec misunderstandings from sibling `MUTATIONS.toml`, applied in-memory to `[spec]` and checked against the full `hillclimb.toml` corpus (killed = at least one corpus case catches the spec bug).",
         "mutations" => "Automatically injects small bugs into `[spec]`'s surface `.kayo` AST (`+`→`-`, drop `requires`, swap `if`, flip `Bool`), re-elaborates to Core-IR, and checks whether the corpus catches them. Killed = outcome changed; Survived = corpus blind spot.",
@@ -825,6 +826,76 @@ fn render_coverage_panel(out: &mut String, report: &AuditReport) {
             &format!("Executed Rules &amp; Steps ({} reached)", hit.len()),
             &tbl,
         );
+    }
+
+    // 1b. Per-Production Grammar Coverage (0-hit warnings FIRST!)
+    if !report.coverage.grammar_productions.is_empty() {
+        let g_dead: Vec<_> = report
+            .coverage
+            .grammar_productions
+            .iter()
+            .filter(|r| r.hits == 0)
+            .collect();
+        let g_hit: Vec<_> = report
+            .coverage
+            .grammar_productions
+            .iter()
+            .filter(|r| r.hits > 0)
+            .collect();
+        let _ = writeln!(
+            out,
+            "  <h2>Grammar Productions — {} / {} reached{}</h2>",
+            g_hit.len(),
+            report.coverage.grammar_productions.len(),
+            if g_dead.is_empty() {
+                String::new()
+            } else {
+                format!(" · <span class=\"c-warn\">{} unreached</span>", g_dead.len())
+            }
+        );
+        if g_dead.is_empty() {
+            out.push_str("  <p class=\"muted\">All declared grammar productions were dynamically reduced by the corpus (0 unreached).</p>\n");
+        } else {
+            let scope_hdr = if show_scope { "<th>Scope</th>" } else { "" };
+            let _ = writeln!(
+                out,
+                "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Unreached (0-Hit) Grammar Productions <span class=\"mono sm\">({} warning{})</span></div>\n    <table class=\"data-tbl tbl-warn\"><thead><tr>{scope_hdr}<th>Production</th><th>Status</th><th class=\"num\">Hits</th></tr></thead><tbody>",
+                g_dead.len(),
+                if g_dead.len() == 1 { "" } else { "s" }
+            );
+            for r in &g_dead {
+                let cell = optional_code_cell(show_scope, &r.scope);
+                let _ = writeln!(
+                    out,
+                    "      <tr>{cell}<td><code>{}</code></td><td class=\"mono c-warn\">unreached</td><td class=\"num mono c-warn\">0</td></tr>",
+                    esc(&r.rule)
+                );
+            }
+            out.push_str("    </tbody></table>\n  </div>\n");
+        }
+        if !g_hit.is_empty() {
+            let scope_hdr = if show_scope { "<th>Scope</th>" } else { "" };
+            let mut tbl = format!(
+                "  <table class=\"data-tbl\"><thead><tr>{scope_hdr}<th>Production</th><th class=\"num\">Hits</th></tr></thead><tbody>\n"
+            );
+            for r in &g_hit {
+                let cell = optional_code_cell(show_scope, &r.scope);
+                let _ = writeln!(
+                    tbl,
+                    "    <tr>{cell}<td><code>{}</code></td><td class=\"num mono\">{}</td></tr>",
+                    esc(&r.rule),
+                    r.hits
+                );
+            }
+            tbl.push_str("  </tbody></table>\n");
+            render_fold_bar(
+                out,
+                FoldTone::Ok,
+                g_hit.len(),
+                &format!("Executed Grammar Productions ({} reached)", g_hit.len()),
+                &tbl,
+            );
+        }
     }
 
     // 2. Declared Obligations (`FLOW.toml`) — unreached first (fail box), reached folded if > FOLD_THRESHOLD

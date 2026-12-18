@@ -1,13 +1,13 @@
-// 93: Refusal — `compose Child refines Missing` with undeclared base (`unknown-refines-base`).
+// 93: Refusal — `machine Child refines Missing` with undeclared base (`unknown-refines-base`).
 
 fn id(x: U64) -> U64 { x }
 
-compose BadRefines refines MissingBase via id {
+machine BadRefines refines MissingBase via id {
     tapes {
         n: U64,
     }
-    step tick() {
-        n = n + 1;
+    rule tick() {
+        n: x => x + 1,
     }
 }
 

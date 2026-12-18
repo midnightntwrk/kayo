@@ -1,6 +1,6 @@
-// UI fail fixture: calling external hook without declaring capability `[Hook]`.
+// UI fail fixture: calling external effect without declaring capability `[Effect]`.
 // EXPECT_ERROR: undeclared-hook
-extern hook Rng {
+effect Rng {
     fn next(seed: U32) -> U32;
 }
 

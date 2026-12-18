@@ -130,11 +130,11 @@ machine Worker {
     states { Ready, Busy }
     rule start: Ready -> Busy { quota: q => q, }
 }
-compose LedgerCoord {
+machine LedgerCoord {
     tapes { clock: Clock, treasury: Treasury, workers: Pool<Worker>, }
-    step tick_clock() { clock.tick(); }
-    step credit_treasury() { treasury.credit(); }
-    step spawn_worker() { Pool::spawn(workers, Worker::init({ quota: 1 })); }
+    rule tick_clock() { clock: c => c.tick(), }
+    rule credit_treasury() { treasury: t => t.credit(), }
+    rule spawn_worker() { workers: w => Pool::spawn(w, Worker::init({ quota: 1 })), }
 }
 ";
 
@@ -225,24 +225,19 @@ end LedgerProof
 fn ledger_composition() {
     let p = Package::new("ledger");
     let core = elaborate_spec(LEDGER).expect("ledger");
-    let frame = core
-        .structs
-        .iter()
-        .find(|s| s.name == "LedgerCoord__Frame")
-        .expect("named frame");
-    assert_eq!(
-        frame
-            .fields
-            .iter()
-            .map(|f| f.name.as_str())
-            .collect::<Vec<_>>(),
-        ["clock", "treasury", "workers"]
-    );
     let ledger = core
         .machines
         .iter()
         .find(|m| m.name == "LedgerCoord")
-        .expect("compose");
+        .expect("hierarchical machine");
+    assert_eq!(
+        ledger
+            .tapes
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["clock", "treasury", "workers"]
+    );
     for (r, t) in ledger.rules.iter().zip(&ledger.tapes) {
         assert_eq!(
             r.diffs

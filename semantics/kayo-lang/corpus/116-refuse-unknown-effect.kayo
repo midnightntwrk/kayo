@@ -1,0 +1,29 @@
+// 116 (Refusal): Handling an effect not declared on the callee machine (`unknown-effect`).
+
+effect Bus {
+    fn read(addr: U8) -> U8;
+}
+
+machine Cpu {
+    tapes { x: U8, }
+    rule step() { x: v => v, }
+}
+
+machine Mem {
+    tapes { v: U8, }
+    rule read(addr: U8) -> U8 { v: cur, } where { cur + addr }
+}
+
+machine Sys {
+    tapes { c: Cpu, m: Mem, }
+    rule tick() {
+        c: c => c1,
+        m: m => m1,
+    } where {
+        let (c1, m1) = handle c.step() with Bus => m;
+    }
+}
+
+test refuse_unknown_effect {
+    Sys::init({ c: Cpu::init({ x: 0 }), m: Mem::init({ v: 1 }) }).tick()
+}

@@ -1,5 +1,5 @@
-// 44: Multi-argument `extern hook` declaration and invocation inside a machine rule.
-extern hook Math {
+// 44: Multi-argument `effect` declaration and invocation inside a machine rule.
+effect Math {
     fn fma(a: U32, b: U32, c: U32) -> U32;
 }
 

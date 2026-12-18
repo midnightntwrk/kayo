@@ -1,5 +1,9 @@
 linear struct Ticket { id: U64 }
-compose Store {
+machine Store {
     tapes { ticket: Ticket }
-    step hide() { let ticket = 0; }
+    rule hide() {
+        ticket: cur => cur,
+    } where {
+        let cur = 0;
+    }
 }

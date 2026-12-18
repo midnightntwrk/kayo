@@ -27,7 +27,7 @@ Every language construct is judged against six axes; features that fail any axis
 3. **Native Rust, WASM & `WAC` Compatibility**: Compiles fused into `#![no_std]` Rust/WASM (zero internal Canonical ABI copy tax, parallelizable confluent loops) while plugging external polyglot Wasm Components at the boundary via `wac-graph` / WIT.
 4. **Symbolic / Z3 / KORE Tractability**: Deterministic by default (no *N*! interleaving blowup), keeping linearity, guard disjointness, and reducer commutativity SMT-decidable.
 5. **Static Safety (Fail Fast)**: Catches wrong-`state` calls, ignored `Option` returns, missing `Map` keys, implicit globals, and dropped/double-used `linear`/`affine` values at compile time.
-6. **Minimal Surface & Nestability**: Small orthogonal toolkit where every `compose` *is* a `machine` and can nest arbitrarily.
+6. **Minimal Surface & Nestability**: Small orthogonal toolkit where there is **one** state-machine construct (`machine`), one capability/handler abstraction (one-shot `effect`), and one bidirectional syntax/wire codec shape (`mapping` / `grammar` with `: Input <-> Output`), all nesting arbitrarily.
 
 ---
 
@@ -47,9 +47,9 @@ Every language construct is judged against six axes; features that fail any axis
    - No global `fallback rule` / `[owise]`: use local `match` / `if-else` inside a rule, factored phases (e.g., `charge_gas` before `exec_*`), or pairwise disjoint guards.
    - No nested `SubMachine::run()` inside `.kayo` rules/fns: keeps equational functions (`\equals`) cleanly separated from transition rules (`\rewrites`).
 5. **Strict Separation of Semantics vs. Downstream Observers**:
-   - **World 1 (Semantics — affects machine digest & proofs)**: `struct` (including `linear struct` / `affine struct`), `enum`, `const`, `import`, `fn` / `partial fn` (with optional `#[decreases(expr)]`), `law`, `tapes`, `machine`, `compose`, `rule`, `step`, `run`, `extern hook`, `mapping <->` / `bits!`, `tokens`, `grammar`.
+   - **World 1 (Semantics — affects machine digest & proofs)**: `pub`, `struct` (including `linear struct` / `affine struct`), `enum`, `const`, `import`, `fn` / `partial fn` (with optional `#[decreases(expr)]`), `law`, `tapes`, `effect`, `machine`, `rule`, `mapping : A <-> B` / `bits!`, `tokens`, `grammar : Source <-> Ast`.
    - **World 2 (Downstream Trace Observers & Tests — cache-isolated, forbidden in `where`)**: `query f(trace: Trace<M>) -> T` and named `test name { ... }` blocks drive machines via `M::init({ ... })` + `.<input_rule>(arg)` / `.resume()` (manual stepping, 1-to-1 with `NativeLayer`) or `M::run({ ... }) [handle { StatePat => input_rule(arg) }]` (run-to-completion with mid-run effect handlers), without invalidating cached proofs or runs when edited. `test` blocks are ignored on `import`, and `M::init`/`M::run` are statically forbidden inside World 1.
-6. **Single-AST Tooling & Concrete Syntax Generation**: Separate data (`struct`/`enum`) from binary encodings (`mapping <->`) and concrete textual syntax (`grammar`). Tagged `grammar` definitions drive parsing, lossless `unparse`, and generated syntax highlighters (Tree-sitter + TextMate) for `.kayo` itself and for every language specified in `kayo-lang`.
+6. **Bidirectional Codecs (`mapping` & `grammar`), Lossless `Cst<T>` / `Span`, & Honest Parsing Classes**: Separate data (`struct`/`enum`) from flat value bijections (`mapping : A <-> B`) and sequential stream grammars (`grammar : Source <-> Ast`). Every `grammar` drives parsing, lossless `unparse`, automatic `Cst<T>` / `Span` provenance (zero AST pollution), syntax highlighting (Tree-sitter + TextMate), formatting, and LSP generation — stratified honestly across **Tier A** (Context-Aware `LR(1)`), **Tier B** (World-1 scanner `machine` + `LR(1)`), and **Tier C** (built-in data-dependent guards & parameterized nonterminals for XML/binary framing).
 
 ---
 
@@ -71,7 +71,7 @@ enum Expr<T> {
 }
 ```
 Primitives: `Unit`, `Bool`, `U8`, `U16`, `U32`, `U64`, `I64`, `U256`, `Int`, `Str`, `Bytes`.
-Containers: `Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Set<T>`, `Pool<M>` (auto-keyed dynamic machine collection inside `tapes`), tuples `(A, B)`.
+Containers: `Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Set<T>`, `Pool<M>` (auto-keyed dynamic machine collection inside `tapes`), `Cst<T>` / `Span` (automatic provenance side-table from `grammar`), N-ary tuples `(A, B, C, ...)`.
 Pipe & Futhark-style stdlib collection combinators: `x |> f(a, b)` desugars to `f(x, a, b)` across `List::fold`, `List::filter_map`, `Map::map_step`, `Map::retain`, `Map::reduce_by_key`, `Pool::spawn`, `Pool::map_step`, `Pool::len`, `Pool::entries`.
 
 ### B. Pure Functions, Patterns & Laws (`forall` + `==>`)
@@ -139,14 +139,22 @@ machine FastEvm refines Evm via project_fast {
 - Input-driven rules (`rule recv_joypad(buttons: U8): WaitingJoypad { dst_reg } -> Running { ... }`) never fire implicitly; they are invoked explicitly by name either via manual stepping (`M::init({ ... }).apply_cmd(c)` / `.resume()`) or mid-run via an effect handler (`M::run({ ... }) handle { WaitingJoypad { dst_reg } => recv_joypad(40) }`).
 - Symbolic nondeterminism is explicit: `unconstrained<T>()`.
 
-### D. Content-Addressed Foreign Capabilities (`extern hook`)
+### D. Unified One-Shot `effect`s & Content-Addressed Foreign Capabilities
 ```kayo
-extern hook EvmCrypto {
+effect EvmCrypto {
     fn keccak256(data: Bytes) -> U256;
     law deterministic: forall d: Bytes. keccak256(d) == keccak256(d);
 }
+
+effect BusMem {
+    fn read(addr: U16) -> U8;
+}
 ```
-Every hook carries a BLAKE3 content digest over its signature and laws, binding Rust `trait EvmCryptoHooks`, **WebAssembly Components** (`[hooks.<Name>]` in `kayo.toml`, WIT-typed via `wasmtime 51` with `cranelift_nan_canonicalization(true)` on native and `pulley32` on `wasm32-unknown-unknown`), KORE `hooked-symbol`, and Lean hook records. Specs themselves also compile to standalone or composed Wasm Components (`kayo dsl build-component`, `kayo dsl compose-components`).
+One-shot (tail-resumptive) `effect` interfaces unify **internal sub-machine composition** and **external host / Wasm Component FFI** (replacing separate `extern hook` + imperative `compose` `handle` plumbing):
+- A machine declares required effects in brackets (`machine Sm83 [BusMem]`, `machine Evm [EvmCrypto]`) and invokes them cleanly inside `where` blocks (`let op = BusMem::read(p);`).
+- A parent `machine` can **handle** an effect inline against another sub-machine (`let (c', b') = handle c.step_instr() with BusMem => b;`) — zero `WaitingOp`/`WaitingImm` boilerplate states and zero scratch tapes!
+- Any **unhandled** effect bubbles automatically to the module boundary as a content-addressed BLAKE3 foreign capability — binding Rust `trait EvmCryptoHooks`, **WebAssembly Components** (`[hooks.<Name>]` in `kayo.toml`, WIT-typed via `wasmtime 51` with `cranelift_nan_canonicalization(true)` on native and `pulley32` on `wasm32-unknown-unknown`), KORE `hooked-symbol`, and Lean hook records. Thus `Bus` can swap seamlessly between a pure Kayo `machine` and an external Wasm Component without touching `Sm83`!
+- Specs themselves also compile to standalone or composed Wasm Components (`kayo dsl build-component`, `kayo dsl compose-components`).
 
 ### E. Downstream Trace Queries (`query f(trace: Trace<M>) -> T`)
 Cache-isolated observers taking explicit `Trace<M>` (`List<Step<M::Tapes, M::Event>>`) parameters — never callable inside World-1 `where` blocks, with zero special `fold`/`final`/`on` keywords:
@@ -181,37 +189,56 @@ query halt_bug_then_rst(trace: Trace<Cpu>) -> Bool {
 ```
 Multi-trace queries (`query equiv(t1: Trace<Sm83>, t2: Trace<ZkSm83>) -> Bool`) work with the exact same syntax. Both `List::fold` and `[.., s1, mid @ .., s2, ..]` + `forall` compile to `O(1)` streaming accumulators/automata in `NativeLayer` and `kayo-check`, and directly to `List.foldl` / `List.Forall` in Lean.
 
-### F. Binary Codecs (`mapping <->` + `bits!`), Reusable `tokens` / `grammar`, and `test` Blocks
+### F. Bidirectional Codecs (`mapping : A <-> B` & `grammar : Source <-> Ast`), Stratified Parsing & `test` Blocks
 ```kayo
+// 1. Flat value bijection (`mapping : A <-> B` — bitfields `bits!` OR AST<->IR):
 mapping sm83_op : U8 <-> Op {
     0x00                     <-> Op::Nop,
     bits![1:2, dst:3, src:3] <-> Op::Ld { dst, src },
 }
 
-// Reusable lexical token bundle (composed via `..` spread, zero global K subsorting):
+// 2. Reusable lexical token bundles (spread tokens-into-tokens, zero global K subsorting):
 tokens CommonLex {
     #[skip]  Ws    = "[ \t\r\n]+",
              Num   : Int = "[0-9]+",
              Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
 }
 
-grammar Arith -> Expr {
-    ..CommonLex;
-    #[highlight(hex)] token Hex : Int = "0x[0-9a-fA-F]+";
+tokens ArithLex {
+    ..CommonLex,
+    #[highlight(hex)] Hex : Int = "0x[0-9a-fA-F]+",
+}
 
-    "(" a ")" => a;
-    Hex(n)    => Expr::Lit(n);
-    Num(n)    => Expr::Lit(n);
-    Ident(x)  => Expr::Var(x);
-    "-" a     => Expr::Neg(a);
-    a "*" b   => Expr::Mul(a, b);
-    a "+" b   => Expr::Add(a, b);
-    a "-" b   => Expr::Sub(a, b);
+// 3. Single-AST bidirectional grammar (`grammar Name : Source <-> Ast`, flat top-level rules):
+grammar Arith : ArithLex <-> Expr {
+    "(" a ")" <-> a;
+    Hex(n)    <-> Expr::Lit(n);
+    Num(n)    <-> Expr::Lit(n);
+    Ident(x)  <-> Expr::Var(x);
+    "-" a     <-> Expr::Neg(a);
+    a "*" b   <-> Expr::Mul(a, b);
+    a "+" b   <-> Expr::Add(a, b);
+    a "-" b   <-> Expr::Sub(a, b);
 
     precedence {
         Expr::Neg;
         left Expr::Mul;
         left Expr::Add, Expr::Sub;
+    }
+}
+
+// 4. Multi-nonterminal grammar (nested blocks: `Expr { ... }` when NonTerm == AstTy,
+//    `Nt(p: T) -> AstTy { ... }` when they differ or take data-dependent params):
+grammar MiniRust : MiniRustLex <-> Expr {
+    Expr {
+        Ident(x)         <-> Expr::Var(x);
+        a ">>" b         <-> Expr::Shr(a, b);
+        e:Expr "as" t:Ty <-> Expr::Cast(e, t);
+        precedence { left Expr::Shr; }
+    }
+    Ty {
+        Ident(n)                      <-> Ty::Named(n);
+        Ident(n) "<" args:{Ty ","}+ ">" <-> Ty::Generic(n, args);  // Rascal/SDF3 sep list
     }
 }
 
@@ -230,8 +257,13 @@ test sm83_coroutine_handler {
     t.last.tapes.a
 }
 ```
-- `mapping <->` (both exact literals and `bits![val:width, field:width, ...]` bit-fields) generates `*_decode -> Option<T>`, `*_encode -> U8`, and a zero-`sorry` Lean roundtrip theorem.
-- `tokens Group { ... }` bundles reusable regex-typed lexical tokens (`#[skip]`, `#[highlight(scope)]`, smart defaults) composed into any `grammar` via `..Group` (same spread idiom as `tapes { ..Group }`), keeping AST types free of K-style subsorting. Flat `syntax => AST;` grammar rules + a statically-checked, constructor-keyed `precedence { ... }` block (tightest → loosest, with `left`/`right`/`non_assoc`) generate parsers, lossless `unparse`, and editor syntax highlighters (`*_highlight`, Tree-sitter, TextMate) with zero `::=`, zero `%prec` hacks, and zero per-rule precedence attributes.
+- **`mapping : A <-> B` vs. `grammar : Source <-> Ast`**: Two intentionally distinct keywords sharing one bidirectional `: Input <-> Output` shape. `mapping` is a flat, non-recursive value bijection (bit-fields or AST↔IR isomorphisms) generating `*_decode`, `*_encode`, and zero-`sorry` Lean roundtrip theorems. `grammar` is a sequential stream codec generating `*_parse`, `*_unparse`, lossless `Cst<T>` / `Span` provenance (no manual `span: Span` pollution across AST constructors), Tree-sitter/TextMate highlighters, formatter, and LSP support.
+- **Canonical grammar style**: No `..Lex;` spreads inside `grammar` bodies (compose `tokens` into `tokens` instead, and pass the source in the header `grammar Name : Source <-> Ast`). Bind nonterminals without spaces (`e:Expr`, `stmts:Stmt+`), use Rascal/SDF3 separated lists (`args:{Ty ","}+`, `{Ty ","}*`), place optional data-dependent guards at the end (`... <-> Ast where { requires ...; };`) matching `machine` rules, and omit `-> AstTy` on nested nonterminal blocks when the nonterminal name matches the AST type (`Expr { ... }`).
+- **Stratified Honest-Class Parsing (Zero Hardcoded Lexer Attributes)**:
+  - **Tier A (Default — Context-Aware `LR(1)`)**: `grammar G : MyTokens <-> Ast`. The `LR(1)` automaton informs the DFA lexer of valid lookahead terminals per parser state (Van Wyk & Schwerdfeger GPCE '07), eliminating `Vec<Vec<T>>` (`>>` vs `> >`) hacks and contextual-keyword conflicts while staying 100% statically proved `LR(1)`.
+  - **Tier B (World-1 Scanner `machine` + `LR(1)`)**: `grammar G : MyScanner <-> Ast`. Stateful lexing (Python `INDENT`/`DEDENT`, Rust `r###"..."###`, Lua `[==[...]==]`, nested comments, heredocs) is written as an ordinary World-1 Kayo `machine` (`states { Scanning, Ready(Tok), terminal Eof }`, **never** abusing World-2 `emits`). Z3 proves the scanner's rules mutually disjoint (deterministic) while `grammar_analysis` proves the `grammar` strictly `LR(1)` — giving a joint determinism/unambiguity guarantee with zero hardcoded lexer attributes.
+  - **Tier C (Built-In Data-Dependent Grammars & Binary Framing)**: Trailing `where { requires ...; }` guards and parameterized nonterminals (`Nt(n: U32) -> Ast`) work out of the box for both text (XML matching tags, raw strings) and length-prefixed binary wire formats (`grammar TlvWire : Bytes <-> TlvFrame`, composing `mapping` terminals like `tag:tlv_tag` with `Bytes::u16_be` / `Bytes::take(len)`).
+  - **`hillclimb.toml` Policy (Never a Feature Gate)**: All grammar features work unconditionally. `hillclimb.toml` lets a project *assert* a class invariant over the lattice `"ll1" ⊂ "lr1" ⊂ "glr" ⊂ "data_dependent" ⊂ "any"` (`grammar_class = "lr1"` plus optional per-grammar `grammar_class_overrides = { TlvWire = "data_dependent" }`) and tracks **per-production grammar coverage** on `[spec]`'s own grammar (flagging `0 hits` productions just like unreached `machine` rules).
 - Named `test name { ... }` blocks (World 2, ignored on import) are plain expressions calling `fn`s, `M::init({ ... })` + `.<input_rule>(arg)` / `.resume()`, `M::run({ ... }) [handle { ... }]`, `query`s, callable `law` predicates, and `assert(cond)`.
 
 ### G. Static Safety & Compiler Guarantees (Making Bad States Unrepresentable)
@@ -246,76 +278,107 @@ Evaluated strictly from product & authoring UX (assuming implementation cost ≈
 3. **Pure Compiler Exhaustiveness (No Z3 Needed)**:
    - Exhaustive `mapping <->` (every target `enum` variant covered + static `bits!` width-sum validation).
    - Syntactic rule constructor coverage (flagging `enum Op` variants handled by zero machine rules), paired with Z3 pairwise guard disjointness on deterministic machines.
-4. **Stateful Multi-Machine Composition (`compose` — Locked Design)**:
-   - **Single unified `compose` construct**: replaces separate `schedule`, `choreography`, and `protocol` proposals, elaborating down to one Stage 0 `machine` so compositions nest arbitrarily and work uniformly across `refines`, `law`, `query`, `CoreEval`, `NativeLayer`, `SymbolicLayer`, and `LeanLayer`. (Use `compose` for shared-nothing systems like Foldiboy, Real-Time Battle, Wasm Component Model, Starstream, and ZK protocols; keep flat `machine` + `tapes { ..Group }` for genuinely shared mutable heaps like a Core Wasm 3.0 Store.)
-   - **Sub-machines live directly inside `tapes { ... }`**: mirroring K Framework's nested cells & `Map` cell multiplicity, encapsulated sub-machines (`joypad: Joypad`, `players: Map<U64, Player>`, `projectiles: Pool<Projectile>`) live inside `tapes { ... }` with `..Group` spread support. Sub-machine internal tapes stay private at runtime (no implicit global state; `emit` remains strictly passive observation; unbounded tape history remains in offline `Trace<M>`), while `law` and `query(trace)` inspect `s.tapes.<name>` read-only.
-   - **One execution model (`step` / `run` + lexical `handle`)**: explicit repeatable `step <name> { ... }` (overridable via `override step <name>` in `refines`) and finite sequential `run { ... }` (ending in `terminal Done`), composed with lexical `handle { StatePat => ... }` on `states`. No separate declarative `wire`, no explicit `quiesce`/`settle` barriers, no Céu `par/or` trails.
-   - **Finite-state typestate & guard-aware rule calls**: finite-state dataflow tracks participant `states` statically (zero dependent types; 1-state machines always callable, `handle` arms narrowed, straight-line `run` transitions tracked, multi-state `Map` entries require `match`). Calling a rule uses its exact declared name (no `try_` prefix): total rules within `From` return `T`; guarded rules (`requires` or partial tape pattern) automatically return `Option<T>`.
+4. **Unified Hierarchical `machine` Composition + One-Shot `effect`s (Retiring Imperative `compose`)**:
+   - **One state-machine construct (`machine`)**: Sub-machines (`joypad: Joypad`, `players: Map<U64, Player>`, `projectiles: Pool<Projectile>`) live directly inside `tapes { ... }` of an ordinary `machine` (mirroring K Framework's nested cells & `Map` cell multiplicity). There is **no** separate imperative `compose` keyword and no imperative `Assign`/`While`/`For` sub-language: every composition step is a pure, atomic Matching Logic `rule` whose transitions are 100% observable to Z3, Lean 4, `Trace<M>`, Whyline, and `kayo hillclimb`!
+   - **Pure value sub-machine calls + one-shot `effect` handling**: Inside a parent rule's `where { ... }` block, calling a sub-machine input rule `let (c', ret) = c.step(...)` is a pure value transition (returning the updated sub-machine + result; N-ary tuples `(A, B, C)` keep multi-tape updates crisp). When a sub-machine performs one-shot `effect`s (like `BusMem::read`), the parent handles them declaratively via `let (c', b') = handle c.step_instr() with BusMem => b;` — or leaves them unhandled to bind an external Wasm Component hook! Sub-machine internal tapes stay private at runtime (while `law` and `query(trace)` inspect `s.tapes.<name>` read-only).
+   - **Finite-state typestate & guard-aware rule calls**: Finite-state dataflow tracks participant `states` statically (zero dependent types; 1-state machines always callable, `match` arms narrowed, finite protocol lifecycles modeled directly via explicit `states { Init, Committed, Proved, terminal Done }` so every phase is an observable atomic `rule`). Calling a rule uses its exact declared name (no `try_` prefix): total rules within `From` return `(M', T)`; guarded rules (`requires` or partial tape pattern) automatically return `Option<(M', T)>`.
    - **Dynamic ECS collections (`Pool<M>` + `terminal` states)**: `states { Flying, terminal Despawned }` marks permanently finished halting states (fitting `kayo-lang`'s Turing-machine imagery and distinct from paused `Waiting*` states). `Pool<M>` lives inside `tapes { ... }`, allocates deterministic canonical `U64` IDs on `Pool::spawn`, auto-prunes `terminal` members at step end, narrows element typestate to non-terminal states, and exposes clean `Pool::len(p)` / `Pool::entries(p)` queries (never leaking internal fields).
-   - **Type-level delivery linearity (`linear struct` / `affine struct` / copyable)**: opt-in `linear struct` (must consume `= 1` time across all branches), `affine struct` (consume `≤ 1` time, never shared; explicit named `discard(x)`), and default copyable/broadcast `struct`. Propagates transitively through structs, tuples, options, and lists. Reading a *copyable* field (`hit.target`) borrows without consuming the enclosing resource, while reading a *linear/affine* field via `.field` is refused (`linear-field-borrow` — destructure the enclosing struct instead), and wildcard patterns (`let _ = asset;`, `..` omitting linear fields) are refused (`linear-unconsumed` / `affine-unconsumed`). Checked statically and erased cleanly before Stage 0 / Rust / Z3 / Lean 4.
-   - **Futhark-style stdlib SOACs + `|>` pipe operator**: deterministic collection combinators (`List::filter_map`, `List::fold`, `Map::map_step`, `Pool::map_step`, `Pool::len`, `Pool::entries`, `Map::retain`, `Map::reduce_by_key`) paired with `|>` (`x |> f(a)` desugars to `f(x, a)`). Element-local `map_step` loops are automatically confluent (parallelizable in `NativeLayer` in canonical sorted key order, no `par` keyword), and `Map::reduce_by_key` operator commutativity/associativity is verifiable in Z3 / Lean 4. Nested `while` loops inside `compose` lower cleanly to recursive helpers, and `compose Name emits Ev` supports `emit ev;` statements lowered directly into Stage-0 event traces.
-   - **Fused internal execution + polyglot `WAC` edges**: internal `.kayo` sub-machines compile fused into one `#![no_std]` memory (avoiding Canonical ABI copy overhead on hot loops), while external polyglot Wasm Components plug in cleanly at the boundary via `wac-graph` / WIT. *(Future tooling idea: visualize `kayo-lang` machines & compositions interactively as Turing machines with tapes, heads, and `terminal` states.)*
+   - **Type-level delivery linearity (`linear struct` / `affine struct` / copyable)**: Opt-in `linear struct` (must consume `= 1` time across all branches), `affine struct` (consume `≤ 1` time, never shared; explicit named `discard(x)`), and default copyable/broadcast `struct`. Propagates transitively through structs, tuples, options, and lists. Reading a *copyable* field (`hit.target`) borrows without consuming the enclosing resource, while reading a *linear/affine* field via `.field` is refused (`linear-field-borrow` — destructure the enclosing struct instead), and wildcard patterns (`let _ = asset;`, `..` omitting linear fields) are refused (`linear-unconsumed` / `affine-unconsumed`). Checked statically and erased cleanly before Stage 0 / Rust / Z3 / Lean 4.
+   - **Futhark-style stdlib SOACs + `|>` pipe operator**: Deterministic collection combinators (`List::filter_map`, `List::fold`, `Map::map_step`, `Pool::map_step`, `Pool::len`, `Pool::entries`, `Map::retain`, `Map::reduce_by_key`) paired with `|>` (`x |> f(a)` desugars to `f(x, a)`). Element-local `map_step` loops are pure & automatically confluent (parallelizable in `NativeLayer` in canonical sorted key order, no `par` keyword), and `Map::reduce_by_key` operator commutativity/associativity is verifiable in Z3 / Lean 4.
+   - **Fused internal execution + polyglot `WAC` edges**: Internal `.kayo` sub-machines compile fused into one `#![no_std]` memory (avoiding Canonical ABI copy overhead on hot loops), while external polyglot Wasm Components plug in cleanly at unhandled `effect` boundaries via `wac-graph` / WIT. *(Future tooling idea: visualize `kayo-lang` machines interactively as Turing machines with tapes, heads, and `terminal` states.)*
 
-### H. Stateful Multi-Machine Composition (`compose`), `Pool<M>`, Linearity & `|>` SOACs
+### H. Unified Hierarchical `machine`, One-Shot `effect`s, `Pool<M>`, Linearity & `|>` SOACs
 ```kayo
-// 1. Hardware -> zkVM schedule refinement (sub-machines live in `tapes { ... }`):
+// 1. Hardware -> zkVM schedule refinement via one-shot `effect` (ZERO WaitingOp boilerplate!):
+effect BusMem { fn read(addr: U16) -> U8; }
+
+machine Sm83 [BusMem] {
+    tapes { pc: U16, a: U8 }
+    rule step_instr() {
+        pc: p => p + 2,
+        a: av => if op == 1 { U8::wrapping_add(av, imm) }
+                 else       { U8::wrapping_sub(av, imm) },
+    } where {
+        let op  = BusMem::read(p);
+        let imm = BusMem::read(p + 1);
+    }
+}
+
 tapes GbDevices { cpu: Sm83, bus: Bus, timer: Timer, ppu: Ppu }
 
-compose HardwareGb {
-    tapes { ..GbDevices }
-    step cycle {
-        cpu.mcycle() handle {
-            WaitingMem { addr } => cpu.recv_mem(bus.read(addr)),
-        };
-        timer.tick(4);
-        ppu.tick(4);
+machine HardwareGb {
+    tapes { ..GbDevices, cycles: U64 }
+    rule cycle() {
+        cpu: c => c', bus: b => b',
+        timer: t => t.tick(8), ppu: p => p.tick(8), cycles: cy => cy + 8,
+    } where {
+        let (c', b') = handle c.step_instr() with BusMem => b;
     }
 }
 
-compose ZkBatchedGb refines HardwareGb via project_gb {
-    override step cycle {
-        let m = cpu.instr() handle {
-            WaitingMem { addr } => cpu.recv_mem(bus.read(addr)),
-        };
-        timer.tick(m * 4);
-        ppu.tick(m * 4);
+machine ZkBatchedGb refines HardwareGb via project_gb {
+    override rule cycle() {
+        cpu: c => c2, bus: b => b2,
+        timer: t => t.tick(16), ppu: p => p.tick(16), cycles: cy => cy + 16,
+    } where {
+        let (c1, b1) = handle c.step_instr()  with BusMem => b;
+        let (c2, b2) = handle c1.step_instr() with BusMem => b1;
     }
 }
 
-// 2. ECS dynamic collections (`Pool<M>` + `terminal`), `affine` + `discard(x)`, & `|>` SOACs:
-compose Battle {
+// 2. Pure ECS frame rule (`Pool<M>` + `terminal`, `affine` + `discard(x)`, N-ary tuples & `|>` SOACs):
+machine Battle {
     tapes {
         joypad:      Joypad,
         players:     Map<U64, Player>,
         projectiles: Pool<Projectile>,   // auto-IDs + auto-prunes `terminal Despawned`
         score:       Score,
     }
-    step frame {
-        let mask = joypad.poll();
-        let hits = Pool::map_step(projectiles, (_, proj) => proj.advance(100, 1));
+    rule frame() {
+        joypad:      jp => jp1,
+        projectiles: pr => pr1,
+        players:     ps => ps1,
+        score:       sc => sc1,
+    } where {
+        let (jp1, _mask) = jp.poll();
+        let (pr1, hits)  = Pool::map_step(pr, (_, proj) => proj.advance(100, 1));
         let dmg_by_target = hits
             |> List::filter_map((_, h) => h)
             |> Map::reduce_by_key(h => h.target, 0, (acc, h) => acc + h.dmg);
-        for (target, dmg) in dmg_by_target {
-            match (Map::get_mut(players, target)) {
+        let (ps1, sc1) = List::fold(dmg_by_target, (ps, sc), |(ps_acc, sc_acc), (target, dmg)|
+            match (Map::get(ps_acc, target)) {
                 Option::Some(p) => match (p) {
-                    Player::Alive => if (p.take_damage(dmg)) { score.add_kill(); },
-                    Player::Dead  => discard(dmg),
+                    Player::Alive => {
+                        let (p1, killed) = p.take_damage(dmg);
+                        let sc2 = if killed { sc_acc.add_kill() } else { sc_acc };
+                        (Map::insert(ps_acc, target, p1), sc2)
+                    },
+                    Player::Dead => { discard(dmg); (ps_acc, sc_acc) },
                 },
-                Option::None => discard(dmg),
-            }
-        }
+                Option::None => { discard(dmg); (ps_acc, sc_acc) },
+            });
     }
 }
 
-// 3. Finite sequential lifecycle / multi-party script (finite-state typestate, zero re-assertions):
-compose SigmaProtocol {
-    tapes { p: Prover, v: Verifier }
-    run {
-        let com  = p.compute_commit();        // Init -> Committed
-        let chal = v.sample_challenge(com);   // Init -> Challenged
-        let prf  = p.compute_proof(chal);     // Committed -> Proved
-        if (v.verify(com, chal, prf)) { p.accept(); } else { p.reject(); }
+// 3. Finite sequential protocol (each round is an observable atomic Matching Logic rule!):
+machine SigmaProtocol {
+    tapes  { p: Prover, v: Verifier, com: U64, chal: U64 }
+    states { Init, Committed, Challenged, terminal Done }
+
+    rule round_commit(nonce: U64) : Init -> Committed {
+        p: p => p1, com: _ => c,
+    } where { let (p1, c) = p.compute_commit(nonce); }
+
+    rule round_challenge() : Committed -> Challenged {
+        v: v => v1, chal: _ => ch,
+    } where { let (v1, ch) = v.sample_challenge(com); }
+
+    rule round_verify() : Challenged -> Done {
+        p: p => p2, v: v => v1,
+    } where {
+        let (p1, prf) = p.compute_proof(chal);
+        let (v1, ok)  = v.verify(com, chal, prf);
+        let p2 = if ok { p1.accept() } else { p1.reject() };
     }
 }
 ```
@@ -361,17 +424,28 @@ Preserved so future contributors and agents understand **what we drew from** and
 | **Bloom / Dedalus / LVars (CALM Theorem)** | Commutative fan-in reducers (`Map::reduce_by_key`) proving order independence across concurrent entity updates. | Monotonic-only state (by CALM, non-monotonic checks like `hp == 0` still sit behind sequential step boundaries). |
 | **ECS (Bevy / Flecs)** | ID-keyed machine maps/pools in `tapes`, ordered frame stages in `step`, and element-local confluent loops staging outputs cleanly. | Pointer-aliasing archetype runtime machinery in the spec language. |
 | **Kôika / Bluespec (ORAAT)** | Deterministic one-rule-at-a-time cycle schedules (`step cycle`) swappable via `refines` + `override step` (HW vs. zkVM batching without touching sub-machines). | Hardware-only bit-vector restrictions. |
-| **Starstream & Algebraic Effects** | Sequential `run { ... }` coordination scripts + lexically scoped `handle` on `states`. | Stateless-only coordination scripts (our `compose` is stateful) and stray top-level handlers. |
+| **Algebraic Effects & Interaction Trees (Plotkin & Pretnar '09, Xia et al. POPL '20 / Vellvm)** | One-shot (tail-resumptive) `effect` interfaces unifying internal sub-machine `handle` and external Wasm Component hooks, compiling cleanly to finite states / Rust traits / KORE hooks / Lean records. | Multi-shot delimited continuations (don't fit `#![no_std]` Rust/KORE/Z3 cleanly). |
+| **Context-Aware Scanning (Van Wyk & Schwerdfeger GPCE '07 — Copper)** | Tier A `LR(1)`-guided DFA scanning eliminating `Vec<Vec<T>>` (`>>`) hacks and contextual keyword collisions with 100% static `LR(1)` decidability. | Global greedy regex lexing blind to parser state. |
+| **Data-Dependent Grammars & Layout Parsing (Yakker POPL '10, Iguana OOPSLA '15, P4DDG GPCE '25, Adams POPL '13, Vasudevan SLE '13)** | Stratified honest-class parsing: World-1 scanner `machine`s (Tier B) + built-in parameterized nonterminals & trailing `where { requires ...; }` guards unifying text & length-prefixed binary wire formats (Tier C) + bounded ambiguity checking. | Hardcoded compiler lexer attributes (`#[layout]`, `#[balanced]`) and silently breaking `LR(1)` guarantees. |
+| **Rascal / SDF3 & Lossless CST Workbenches (Roslyn, Tree-sitter, Pombrio PLDI '14 Resugaring, Visser Scope Graphs)** | `{Ty ","}+` separated-list syntax, automatic lossless `Cst<T>` / `Span` provenance side-tables, and generic language workbench tooling (diagnostics/SARIF, `kayo fmt`, `kayo lsp`, resugared debugging, scope-graph rename/nav, fuzzing, `kayo agent-pack`) generated from any `.kayo` spec. | Polluting every AST constructor with manual `span: Span` fields or writing one-off IDE/formatter/fuzzer glue per language. |
+| **Starstream** | Lexically scoped `handle` expressions and stateful composition over encapsulated sub-machines. | Stateless-only coordination scripts and stray top-level handlers. |
 | **Céu (`pool`)** | `Pool<M>` dynamic spawning with automatic reclamation of `terminal` instances and lexical cleanup when an enclosing `compose` finishes `run`. | Imperative `par/or` + `await` trails (CPS/PC lowering hurts Lean 4 proofs & hillclimb mutations). |
 | **Linear / Affine Types & Typestate** | Finite-state typestate tracking on `states` (no dependent types) + opt-in type-level `linear struct` / `affine struct` + named `discard(x)`. | Borrow-checker lifetimes across ordinary pure functions. |
 | **Bytecode Alliance `wac` (Wasm Components)** | Unhandled yield bubbling (like `wac`'s `...`), WIT world generation, and plugging external polyglot Wasm Components via `wac-graph` / `wasm-encoder`. | Paying Canonical ABI copy overhead between internal `.kayo` sub-machines; raw `.wac`'s acyclic-only ceiling. |
 
 ### Rejected Alternatives (And Why)
-- **Separate `schedule` / `choreography` / `protocol` keywords**: Overlapping top-level constructs; unified under stateful `compose` + existing `states`/`handle`.
+- **Imperative `compose` keyword & `ComposeStmt` (`Assign` / `While` / `For` / mutable `step` / `run`)**: Split the language into two incompatible mental models (atomic Matching Logic `machine` vs. imperative `compose`), collapsed multi-step interactions into opaque steps for Z3/Lean/Trace/Whyline, and added ~5,600 LOC of parallel compiler code. Replaced by **unified hierarchical `machine` + pure value calls + one-shot `effect`s** (plus N-ary tuples).
+- **Separate `extern hook` vs. internal sub-machine `handle`**: Duplicated capability abstractions; unified under one-shot `effect` so an unhandled `effect` binds directly to a Wasm Component / Rust trait hook and a handled `effect` binds to another Kayo `machine`.
+- **Hardcoded lexer attributes (`#[layout]`, `#[balanced]`, `#[delimited]`)**: Whack-a-mole hacks that break on Lua `[==[...]==]`, Bash heredocs, and length-prefixed binary formats. Replaced by the Stratified Honest-Class Architecture (Context-Aware `LR(1)` + World-1 scanner `machine` + built-in data-dependent rules).
+- **Overloading World-2 `emits` for World-1 runtime scanners**: Violated the strict World-1/World-2 boundary (`emit` is observer-only); Tier B scanners use ordinary World-1 `machine` states (`Scanning -> Ready(Tok)`) + `take()` pull rule.
+- **Spreading `..Tokens;` inside `grammar` bodies & `args:Ty,+` punctuation**: Mixed lexical declarations into grammar blocks and looked visually ambiguous; replaced by unified `grammar Name : Source <-> Ast` (spreading `tokens` only inside `tokens`), no-space `var:NonTerm`, and Rascal/SDF3 `args:{Ty ","}+`.
+- **`hillclimb.toml` gating built-in language features**: Built-in grammar features (like data-dependent guards/parameters) work unconditionally; `hillclimb.toml` strictly enforces project-level class assertions (`grammar_class` lattice + `grammar_class_overrides`).
+- **General typeclasses / unrestricted closures / mutable refs**: High 4-backend complexity that undermines Z3 decidability, Lean positivity, and KORE simplicity; keep the core language disciplined (N-ary tuples + `pub` yes; Haskell/Rust typeclass machinery no).
+- **Separate `schedule` / `choreography` / `protocol` keywords**: Overlapping top-level constructs; unified under hierarchical `machine` + `states` + `effect`.
 - **Floating participant fields outside `tapes { ... }`**: Redundant "global variable" state concept; placing sub-machines inside `tapes` unifies `..Group` spreads, `::init`, `law`, `query`, and Lean lenses.
 - **Event-wired `sync a.emits -> b.rule`**: Overloaded passive observation (`emit`) with control flow and couldn't return synchronous values.
-- **Top-level stray `handle` / static `on`**: Mixed implicit ambient execution with explicit `step`/`run` execution.
-- **Lingua Franca declarative `wire` (`->` / `~>`) & `step_wires()`**: Implicit DAG-root starts, awkward override interaction with `run`, and mismatched `kayo-lang`'s pattern-matched rules (which can fail to fire mid-chain).
-- **Explicit phase barriers (`quiesce` / `settle ... dispatch`)**: Obscure jargon, manual barrier boilerplate, coarse lockstep for tight request/reply, redundant with `step`/`run` + confluent loops.
+- **Top-level stray `handle` / static `on`**: Mixed implicit ambient execution with explicit rule execution.
+- **Lingua Franca declarative `wire` (`->` / `~>`) & `step_wires()`**: Implicit DAG-root starts, awkward override interaction, and mismatched `kayo-lang`'s pattern-matched rules (which can fail to fire mid-chain).
+- **Explicit phase barriers (`quiesce` / `settle ... dispatch`)**: Obscure jargon, manual barrier boilerplate, coarse lockstep for tight request/reply, redundant with pure rules + confluent SOACs.
 - **Céu `par/or` + `await` trails & `par for` keyword**: Bad for Lean 4 proofs & hillclimb mutations; element-local loops are automatically confluent without a `par` keyword.
 - **Magic `try_` rule prefix, `until`/`terminal when`, bare `drop;`, ad-hoc `group_reduce`, LINQ/SQL query keywords**: `try_` collides with user rule names (guarded rules simply return `Option<T>` under their exact name); `terminal when` patched around `wire`/`run` mismatch; bare `drop;` was ambiguous in nested blocks (replaced by named `discard(x)`); `|>` + Futhark stdlib SOACs beat ad-hoc keywords and 7-keyword LINQ syntax.

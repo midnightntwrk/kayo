@@ -270,9 +270,8 @@ impl Parser {
         }
     }
 
-    pub(super) fn parse_extern_hook(&mut self) -> Result<HookDecl, LangError> {
-        let start = self.expect(&TokenKind::KwExtern, "`extern`")?;
-        self.expect(&TokenKind::KwHook, "`hook`")?;
+    pub(super) fn parse_effect(&mut self) -> Result<HookDecl, LangError> {
+        let start = self.expect(&TokenKind::KwEffect, "`effect`")?;
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fns = Vec::new();
@@ -298,7 +297,7 @@ impl Parser {
             } else {
                 return Err(LangError::parse(
                     self.span(),
-                    "expected `fn` or `law` inside `extern hook`",
+                    "expected `fn` or `law` inside `effect`",
                 ));
             }
         }
@@ -641,6 +640,17 @@ impl Parser {
                 let e = self.parse_expr()?;
                 let we = self.expect(&TokenKind::Semi, "`;`")?;
                 where_clauses.push(WhereClause::Emit(e, wsp.merge(we)));
+            } else if self.eat(&TokenKind::KwDiscard) {
+                self.expect(&TokenKind::LParen, "`(`")?;
+                let e = self.parse_expr()?;
+                self.expect(&TokenKind::RParen, "`)`")?;
+                let we = self.expect(&TokenKind::Semi, "`;`")?;
+                let full = wsp.merge(we);
+                where_clauses.push(WhereClause::Let(
+                    crate::lang::ast::Pat::Wild(full),
+                    Expr::Discard(Box::new(e), full),
+                    full,
+                ));
             } else if ret_expr.is_none() {
                 let e = self.parse_expr()?;
                 self.eat(&TokenKind::Semi);
@@ -678,20 +688,24 @@ impl Parser {
     }
 
     pub(super) fn parse_state_expr(&mut self) -> Result<StateExpr, LangError> {
+        self.parse_state_expr_in(false)
+    }
+
+    fn parse_state_expr_in(&mut self, inside_branch: bool) -> Result<StateExpr, LangError> {
         if self.eat(&TokenKind::KwIf) {
             let prev_nsb = self.no_struct_brace;
             self.no_struct_brace = true;
             let cond = self.parse_expr()?;
             self.no_struct_brace = prev_nsb;
             self.expect(&TokenKind::LBrace, "`{`")?;
-            let then_st = self.parse_state_expr()?;
+            let then_st = self.parse_state_expr_in(true)?;
             self.expect(&TokenKind::RBrace, "`}`")?;
             self.expect(&TokenKind::KwElse, "`else`")?;
             let else_st = if *self.peek_kind() == TokenKind::KwIf {
-                self.parse_state_expr()?
+                self.parse_state_expr_in(true)?
             } else {
                 self.expect(&TokenKind::LBrace, "`{`")?;
-                let st = self.parse_state_expr()?;
+                let st = self.parse_state_expr_in(true)?;
                 self.expect(&TokenKind::RBrace, "`}`")?;
                 st
             };
@@ -712,7 +726,9 @@ impl Parser {
             }
             self.expect(&TokenKind::RParen, "`)`")?;
             Ok(StateExpr::Tuple(name, es))
-        } else if *self.peek_kind() == TokenKind::LBrace && self.has_two_brace_blocks_ahead() {
+        } else if *self.peek_kind() == TokenKind::LBrace
+            && (inside_branch || self.has_two_brace_blocks_ahead())
+        {
             self.expect(&TokenKind::LBrace, "`{`")?;
             let fields = self.parse_field_inits()?;
             self.expect(&TokenKind::RBrace, "`}`")?;

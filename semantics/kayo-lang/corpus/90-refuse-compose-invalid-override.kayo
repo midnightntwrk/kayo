@@ -1,19 +1,19 @@
-// 90: Refusal — `override step` with no matching base step (`invalid-override`).
+// 90: Refusal — `override rule` with no matching base rule (`invalid-override`).
 
-compose Base {
+machine Base {
     tapes {
         n: U64,
     }
-    step tick() {
-        n = n + 1;
+    rule tick() {
+        n: x => x + 1,
     }
 }
 
 fn id(x: U64) -> U64 { x }
 
-compose BadChild refines Base via id {
-    override step missing_step() {
-        n = n + 2;
+machine BadChild refines Base via id {
+    override rule missing_step() {
+        n: x => x + 2,
     }
 }
 

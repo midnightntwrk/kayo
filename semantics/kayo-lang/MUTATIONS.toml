@@ -132,11 +132,15 @@ misunderstanding = "`remove rule` fails to delete the inherited rule"
 
 [[mutation]]
 id = "pool-pruning-skipped"
-misunderstanding = "`Pool::map_step` forgets to auto-prune sub-machines reaching a `terminal` state"
+misunderstanding = "`Pool<M>` forgets to auto-prune sub-machines reaching a `terminal` state"
   [[mutation.edit]]
   file = "eval.kayo"
   find = "let items2 = if compose_is_terminal_val(updated_p, w) {"
   replace = "let items2 = if false && compose_is_terminal_val(updated_p, w) {"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "let acc2 = if compose_is_terminal_val(p_val, w) { acc } else { Map::insert(acc, id, p_val) };"
+  replace = "let acc2 = Map::insert(acc, id, p_val);"
 
 [[mutation]]
 id = "temporal-where-requires-ignored"
@@ -328,11 +332,11 @@ misunderstanding = "rule transitioning out of a `terminal` state is silently acc
 
 [[mutation]]
 id = "private-submachine-tape-allowed"
-misunderstanding = "`compose` is allowed to read private sub-machine tapes directly"
+misunderstanding = "hierarchical `machine` is allowed to read private sub-machine tapes directly"
   [[mutation.edit]]
   file = "check.kayo"
-  find = "Option::Some(_) => Result::Err(\"private-submachine-tape\"),"
-  replace = "Option::Some(_) => Result::Ok(ts),"
+  find = "Option::Some(SubValShape::Sub(_, _)) => Result::Err(\"private-submachine-tape\"),"
+  replace = "Option::Some(SubValShape::Sub(_, _)) => Result::Ok(SubValShape::Plain),"
 
 [[mutation]]
 id = "wrong-submachine-state-allowed"
@@ -501,3 +505,27 @@ misunderstanding = "a `pub` declaration is dropped from the program instead of b
   file = "check.kayo"
   find = "[KTopItem::Pub(d), rest @ ..] => List::concat([d], strip_pub(rest)),"
   replace = "[KTopItem::Pub(d), rest @ ..] => strip_pub(rest),"
+
+[[mutation]]
+id = "tuple-index-oob-allowed"
+misunderstanding = "out-of-bounds N-ary tuple projection `.3` on a 3-tuple is silently accepted"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "if i < 0 || Int::to_u64(i) >= arity {\n                        Result::Err(\"tuple-index-out-of-bounds\")"
+  replace = "if false && (i < 0 || Int::to_u64(i) >= arity) {\n                        Result::Err(\"tuple-index-out-of-bounds\")"
+
+[[mutation]]
+id = "unknown-effect-allowed"
+misunderstanding = "handling an undeclared effect on a sub-machine is silently accepted"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "if !Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name) {\n                Result::Err(\"unknown-effect\")"
+  replace = "if false && (!Set::contains(env.hooks, eff_name) || !Set::contains(callee_m.hooks, eff_name)) {\n                Result::Err(\"unknown-effect\")"
+
+[[mutation]]
+id = "effect-handler-mismatch-allowed"
+misunderstanding = "binding an effect handler machine missing a required effect operation is silently accepted"
+  [[mutation.edit]]
+  file = "check.kayo"
+  find = "Option::None => Result::Err(\"effect-handler-mismatch\"),"
+  replace = "Option::None => check_effect_ops_match(rest, hm),"

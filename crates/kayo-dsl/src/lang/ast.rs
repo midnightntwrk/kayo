@@ -114,8 +114,8 @@ pub enum TopItem {
         /// Source span.
         span: Span,
     },
-    /// `extern hook Name { fn ...; law ...; }`
-    ExternHook(HookDecl),
+    /// `effect Name { fn ...; law ...; }`
+    Effect(HookDecl),
     /// `law name: LawBody;`
     Law(LawDecl),
     /// `mapping name : Src <-> Dst { arms }`
@@ -131,10 +131,8 @@ pub enum TopItem {
     },
     /// `grammar Name -> AstType { decls }`
     Grammar(GrammarDeclBlock),
-    /// `machine Name [Hooks] [refines Base via proj] [emits Ev] { items }`
+    /// `machine Name [Effects] [refines Base via proj] [emits Ev] { items }`
     Machine(MachineDecl),
-    /// `compose Name [Hooks] [refines Base via proj] [emits Ev] { items }`
-    Compose(ComposeDecl),
     /// `query name(params) -> Ret { body }`
     Query(QueryDecl),
 }
@@ -188,6 +186,36 @@ pub enum TypeExpr {
 impl TypeExpr {
     pub(crate) fn pair(left: Box<Self>, right: Box<Self>) -> Self {
         Self::Tuple(left, right, false)
+    }
+
+    /// Resolve a tuple projection index `idx` on a right-nested `TypeExpr::Tuple`,
+    /// returning `(element_type, binary_projection_path)` where each entry is `"0"` or `"1"`.
+    /// Respects the `is_tail` flag so `(A, B, C).1` resolves to `(B, ["1", "0"])` and
+    /// `(A, B, C).2` resolves to `(C, ["1", "1"])`, whereas `(A, (B, C)).1` resolves to
+    /// `((B, C), ["1"])` and `(A, (B, C)).2` returns `None`.
+    #[must_use]
+    pub fn tuple_elem_path(&self, idx: usize) -> Option<(&Self, Vec<&'static str>)> {
+        let mut cur = self;
+        let mut rem = idx;
+        let mut path = Vec::new();
+        while let Self::Tuple(a, b, more) = cur {
+            if rem == 0 {
+                path.push("0");
+                return Some((a.as_ref(), path));
+            }
+            if rem == 1 && !*more {
+                path.push("1");
+                return Some((b.as_ref(), path));
+            }
+            if *more {
+                path.push("1");
+                cur = b.as_ref();
+                rem -= 1;
+            } else {
+                return None;
+            }
+        }
+        None
     }
 }
 
@@ -711,146 +739,10 @@ pub struct RuleDecl {
 }
 
 /// Arm in a `compose` lexical handler `cpu.mcycle() handle { WaitingMem { addr } => { ... } }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ComposeHandleArm {
-    /// Matched sub-machine yield state pattern.
-    pub state_pat: StatePat,
-    /// Handler body statements.
-    pub body: Vec<ComposeStmt>,
-    /// Source span.
-    pub span: Span,
-}
-
-/// Statement inside a `compose` `step` or `run` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub enum ComposeStmt {
-    /// `let pat [: Type] = expr;`
-    Let {
-        /// Bound pattern.
-        pat: Pat,
-        /// Optional explicit type annotation.
-        ty: Option<TypeExpr>,
-        /// Initializer expression.
-        value: Expr,
-        /// Source span.
-        span: Span,
-    },
-    /// `tape = expr;`
-    Assign {
-        /// Target tape name (plain data tape or collection tape).
-        target: String,
-        /// New value expression.
-        value: Expr,
-        /// Source span.
-        span: Span,
-    },
-    /// Expression statement (`timer.tick(4);`, `Pool::spawn(...);`, `cpu.mcycle() handle { ... };`).
-    Expr {
-        /// Expression to execute.
-        expr: Expr,
-        /// Source span.
-        span: Span,
-    },
-    /// `if (cond) { then_body } [else { else_body }]`
-    If {
-        /// Branch condition.
-        cond: Expr,
-        /// Then statements.
-        then_body: Vec<ComposeStmt>,
-        /// Else statements.
-        else_body: Vec<ComposeStmt>,
-        /// Source span.
-        span: Span,
-    },
-    /// `match (scrutinee) { pat => { ... }, ... }`
-    Match {
-        /// Scrutinee expression (may be a sub-machine variable, `Map::get_mut`, `Option`, etc.).
-        scrutinee: Expr,
-        /// Match arms.
-        arms: Vec<(Pat, Vec<ComposeStmt>)>,
-        /// Source span.
-        span: Span,
-    },
-    /// `for pat in iter { body }`
-    For {
-        /// Loop element pattern.
-        pat: Pat,
-        /// Iterable expression (`List<T>` or `Map<K, V>`).
-        iter: Expr,
-        /// Loop body statements.
-        body: Vec<ComposeStmt>,
-        /// Source span.
-        span: Span,
-    },
-    /// `while (cond) { body }` (inside `run { ... }` for scoped lifecycles).
-    While {
-        /// Loop condition.
-        cond: Expr,
-        /// Loop body statements.
-        body: Vec<ComposeStmt>,
-        /// Source span.
-        span: Span,
-    },
-    /// `discard(expr);`
-    Discard {
-        /// Value to explicitly discard (must be `affine` or `copyable`, forbidden on `linear`).
-        expr: Expr,
-        /// Source span.
-        span: Span,
-    },
-    /// `emit expr;` (requires `compose Name emits Ev`)
-    Emit {
-        /// Emitted event expression.
-        expr: Expr,
-        /// Source span.
-        span: Span,
-    },
-}
-
-/// Repeatable `step <name>[(params)] { body }` declaration inside `compose`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ComposeStepDecl {
-    /// Step name.
-    pub name: String,
-    /// Whether `override step`.
-    pub is_override: bool,
-    /// Optional input parameters.
-    pub params: Vec<Param>,
-    /// Step body statements.
-    pub body: Vec<ComposeStmt>,
-    /// Source span.
-    pub span: Span,
-}
-
-/// Item inside a `compose` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub enum ComposeItem {
-    /// `tapes { ... }` (plain data tapes, sub-machines, `Map<K, M>`, `Pool<M>`, `..Group`).
-    Tapes(Vec<TapeDecl>, Span),
-    /// `step` or `override step`.
-    Step(Box<ComposeStepDecl>),
-    /// `remove step name;`
-    RemoveStep(String, Span),
-    /// Finite sequential `run { ... }` lifecycle (ends in `terminal Done`).
-    Run(Vec<ComposeStmt>, Span),
-}
-
-/// Stateful `compose` declaration (elaborates to a Stage 0 [`CoreMachine`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ComposeDecl {
-    /// Composition name.
-    pub name: String,
-    /// Allowed `extern hook` capabilities `[HookA, HookB]`.
-    pub hooks: Vec<String>,
-    /// Optional `refines Base via proj`.
-    pub refines: Option<(String, String)>,
-    /// Optional `emits EventType`.
-    pub emits: Option<TypeExpr>,
-    /// Composition body items.
-    pub items: Vec<ComposeItem>,
-    /// Source span.
-    pub span: Span,
-}
+/// One-shot `effect` interface alias (unifies internal `handle` and external Wasm hooks).
+pub type EffectDecl = HookDecl;
+/// Operation signature inside an `effect` declaration.
+pub type EffectFnSig = HookFnSig;
 
 /// Item inside a `machine` body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1362,16 +1254,13 @@ pub enum Expr {
         /// Source span.
         span: Span,
     },
-    /// Lexically handled sub-machine call `cpu.mcycle() handle { WaitingMem { addr } => { ... } }`.
-    MethodHandle {
-        /// Receiver expression.
-        base: Box<Expr>,
-        /// Method name (e.g. `step`, `run`, `mcycle`, `instr`).
-        method: String,
-        /// Arguments.
-        args: Vec<Expr>,
-        /// Handler arms.
-        arms: Vec<ComposeHandleArm>,
+    /// One-shot effect handler expression: `handle expr with Eff => handler` or
+    /// `handle expr with { Eff1 => h1, Eff2 => h2 }`.
+    HandleEffect {
+        /// Effectful sub-machine call expression (e.g. `c.step_instr()`).
+        expr: Box<Expr>,
+        /// One-shot `(effect_name, handler_submachine_expr)` bindings.
+        handlers: Vec<(String, Expr)>,
         /// Source span.
         span: Span,
     },
@@ -1417,7 +1306,7 @@ impl Expr {
             | Self::IsPat { span: s, .. }
             | Self::Discard(_, s)
             | Self::Lambda { span: s, .. }
-            | Self::MethodHandle { span: s, .. } => *s,
+            | Self::HandleEffect { span: s, .. } => *s,
         }
     }
 }

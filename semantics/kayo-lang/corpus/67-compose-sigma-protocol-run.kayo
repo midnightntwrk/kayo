@@ -1,6 +1,7 @@
-// 67: Sequential finite-lifecycle `compose SigmaProtocol` with `run { ... }`.
-// Demonstrates finite-state typestate dataflow across sub-machine transitions
-// (`Init -> Committed -> Proved -> terminal Done`) with ZERO manual state re-assertions.
+// 67: Sequential finite-lifecycle hierarchical `machine SigmaProtocol`.
+// Demonstrates per-parent-state finite-state typestate dataflow across sub-machine transitions
+// (`Init -> Committed -> Proved -> terminal Done`) with ZERO manual state re-assertions,
+// and every round is a real observable Matching Logic rule!
 
 machine Prover {
     tapes {
@@ -31,23 +32,36 @@ machine Prover {
     }
 }
 
-compose SigmaProtocol {
+machine SigmaProtocol {
     tapes {
         prover: Prover,
         nonce: U64,
         challenge: U64,
         transcript: List<U64>,
     }
+    states { Round1, Round2, Round3, terminal Done }
 
-    run {
-        // `prover` starts in `Prover::Init`
-        let c = prover.commit(nonce);
-        // Typestate automatically advances `prover` to `Prover::Committed`!
-        let z = prover.prove(challenge);
-        // Typestate automatically advances `prover` to `Prover::Proved`!
-        let fin = prover.finalize();
-        // Typestate advances `prover` to `Prover::Done`!
-        transcript = [c, z, fin];
+    rule step_commit : Round1 -> Round2 {
+        prover: p => p1,
+        nonce: n,
+        transcript: tr => List::push(tr, c),
+    } where {
+        let (p1, c) = p.commit(n);
+    }
+
+    rule step_prove : Round2 -> Round3 {
+        prover: p => p1,
+        challenge: ch,
+        transcript: tr => List::push(tr, z),
+    } where {
+        let (p1, z) = p.prove(ch);
+    }
+
+    rule step_finalize : Round3 -> Done {
+        prover: p => p1,
+        transcript: tr => List::push(tr, fin),
+    } where {
+        let (p1, fin) = p.finalize();
     }
 }
 

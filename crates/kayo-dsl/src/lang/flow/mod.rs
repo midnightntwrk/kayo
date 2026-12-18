@@ -20,7 +20,7 @@ use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, RefusalPhase, evaluate_core_leg_batch_with_hooks,
     evaluate_core_leg_with_hooks, judge_leg,
 };
-use crate::lang::core_eval::{eval_program, eval_program_with_full_coverage};
+use crate::lang::core_eval::eval_program;
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::hillclimb::{
     MutationKillReport, generate_core_mutants, generate_surface_mutants,
@@ -1365,29 +1365,63 @@ pub fn load_mutations_toml(
     Ok(out)
 }
 
-/// Accumulate dynamic machine rule hits and function call hits of `base_core` (`[spec]`)
-/// across every prepared corpus vector in `loaded`.
+/// Dynamic coverage accumulated across all corpus vectors in a flow.
+#[derive(Debug, Clone, Default)]
+pub struct FlowSpecCoverage {
+    /// Machine rule hits (`"Machine::rule"` -> count).
+    pub rules: BTreeMap<String, usize>,
+    /// Function call hits (`"fn_name"` -> count).
+    pub fns: BTreeMap<String, usize>,
+    /// Grammar production reduction hits (`"grammar::G::Nt -> ..."` -> count).
+    pub grammar_prods: BTreeMap<String, usize>,
+}
+
+/// Accumulate dynamic machine rule hits, function call hits, and grammar production hits of
+/// `base_core` (`[spec]`) across every prepared corpus vector in `loaded`.
 #[must_use]
 pub fn collect_flow_spec_coverage(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
-) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
-    let mut total_rules: BTreeMap<String, usize> = BTreeMap::new();
-    let mut total_fns: BTreeMap<String, usize> = BTreeMap::new();
+) -> FlowSpecCoverage {
+    let mut cov = FlowSpecCoverage::default();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
             if let Ok(core) = build_vector_core(base_core, v) {
-                let (_, r_hits, f_hits) = eval_program_with_full_coverage(&core, &loaded.wasm_hooks);
+                let (_, r_hits, f_hits, g_hits) =
+                    crate::lang::core_eval::eval_program_with_grammar_coverage(
+                        &core,
+                        &loaded.wasm_hooks,
+                    );
                 for (k, n) in r_hits {
-                    *total_rules.entry(k).or_default() += n;
+                    *cov.rules.entry(k).or_default() += n;
                 }
                 for (k, n) in f_hits {
-                    *total_fns.entry(k).or_default() += n;
+                    *cov.fns.entry(k).or_default() += n;
+                }
+                for (k, n) in g_hits {
+                    *cov.grammar_prods.entry(k).or_default() += n;
                 }
             }
         }
     }
-    (total_rules, total_fns)
+    for idx in 0..base_core.tests.len() {
+        let mut core = base_core.clone();
+        if idx > 0 {
+            core.tests.swap(0, idx);
+        }
+        let (_, r_hits, f_hits, g_hits) =
+            crate::lang::core_eval::eval_program_with_grammar_coverage(&core, &loaded.wasm_hooks);
+        for (k, n) in r_hits {
+            *cov.rules.entry(k).or_default() += n;
+        }
+        for (k, n) in f_hits {
+            *cov.fns.entry(k).or_default() += n;
+        }
+        for (k, n) in g_hits {
+            *cov.grammar_prods.entry(k).or_default() += n;
+        }
+    }
+    cov
 }
 
 /// Generate automatic surface-AST + Core-IR mutations of `[spec]` (`loaded.base_program`) and

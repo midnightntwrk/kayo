@@ -1,0 +1,229 @@
+// Comprehensive coverage of grammar EBNF productions, stateful tuple/struct/if transitions,
+// multi-effect `handle ... with { ... }` bindings, generic type params, and hex bit-fields.
+
+tokens SingleTok {
+    Num : Int = "[0-9]+"
+}
+
+tokens EbnfLex {
+    #[skip] Ws    = "[ \t\r\n]+",
+            Num   : Int = "[0-9]+",
+            Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+struct Boxed<T,> {
+    inner: T,
+}
+
+enum TrailingTy {
+    Tag(Int,),
+}
+
+fn id_unit(x: Unit, nested: List<List<Int>>, pair_nested: Map<Int, List<Int>>) -> Unit {
+    let _ = (nested, pair_nested);
+    x
+}
+
+mapping nib_codec : U8 <-> U8 {
+    bits![0xA:4, lo:4,] <-> lo,
+    _ <-> 0
+}
+
+effect EffA {
+    fn fa(x: Int) -> Int;
+}
+
+effect EffB {
+    fn fb(x: Int) -> Int;
+}
+
+machine HandlerA {
+    tapes { bias: Int }
+    rule fa(x: Int) -> Int { bias: b } where { x + b }
+}
+
+machine HandlerB {
+    tapes { mult: Int }
+    rule fb(x: Int) -> Int { mult: m } where { x * m }
+}
+
+machine EffClient[EffA, EffB] {
+    tapes { acc: Int }
+    rule run(x: Int) -> Int { acc: a => a + r } where {
+        let r = match x {
+            0 => EffA::fa(1),
+            n => EffA::fa(n) + EffB::fb(n),
+        };
+        r
+    }
+}
+
+machine EffOnlyA[EffA] {
+    tapes { acc: Int }
+    rule run(x: Int) -> Int { acc: a => a + r } where {
+        let r = EffA::fa(x);
+        r
+    }
+}
+
+machine EffHarness {
+    tapes {
+        c: EffClient,
+        c2: EffOnlyA,
+        ha: HandlerA,
+        hb: HandlerB,
+        r_ab: Int,
+        r_a: Int,
+    }
+    rule step_both(x: Int) {
+        c: c0 => c1,
+        c2: c20 => c21,
+        ha: ha0 => ha2,
+        hb: hb0 => hb1,
+        r_ab: _ => rab,
+        r_a: _ => ra,
+    } where {
+        let (c1, ha1, hb1, rab) = handle c0.run(x) with { EffA => ha0, EffB => hb0, };
+        let (c21, ha2, ra) = handle c20.run(x) with { EffA => ha1 };
+    }
+}
+
+machine Job {
+    tapes { n: Int }
+    states {
+        Idle,
+        Step(Int),
+        terminal DoneT(Int),
+        terminal DoneS { code: Int },
+    }
+    rule start : Idle -> Step(1) { n: _ => 1 }
+    rule peek : Step(k) -> Idle { n: _ } where { requires k > 10; }
+    rule resume(v: Int) : Step(k) -> if k == 0 {
+        DoneT(v)
+    } else {
+        if k == 1 {
+            DoneS { code: v }
+        } else {
+            Step(k + 1)
+        }
+    } { n: cur => cur + v } where { requires k <= 10; }
+}
+
+enum EbnfProg {
+    Prog(EbnfEmpty, EbnfOpt, EbnfM0, EbnfM1, EbnfC0, EbnfC1, EbnfSym, EbnfExpr),
+}
+
+enum EbnfEmpty {
+    Empty,
+}
+
+enum EbnfAtom {
+    Id(Str),
+}
+
+enum EbnfOpt {
+    Opt(Option<EbnfAtom>),
+}
+
+enum EbnfM0 {
+    M0(List<EbnfAtom>),
+}
+
+enum EbnfM1 {
+    M1(List<EbnfAtom>),
+}
+
+enum EbnfC0 {
+    C0(List<EbnfAtom>),
+}
+
+enum EbnfC1 {
+    C1(List<EbnfAtom>),
+}
+
+enum EbnfSym {
+    Seq(List<EbnfAtom>, List<EbnfAtom>, List<EbnfAtom>),
+}
+
+enum EbnfExpr {
+    Num(Int),
+    Pow(EbnfExpr, EbnfExpr),
+    Eq(EbnfExpr, EbnfExpr),
+}
+
+grammar MiniEbnf -> EbnfProg {
+    ..EbnfLex;
+
+    EbnfProg -> EbnfProg {
+        em: EbnfEmpty o: EbnfOpt m0: EbnfM0 m1: EbnfM1 c0: EbnfC0 c1: EbnfC1 sy: EbnfSym e: EbnfExpr => EbnfProg::Prog(em, o, m0, m1, c0, c1, sy, e);
+    }
+
+    EbnfEmpty -> EbnfEmpty {
+        => EbnfEmpty::Empty;
+    }
+
+    EbnfAtom -> EbnfAtom {
+        Ident(s) => EbnfAtom::Id(s);
+    }
+
+    EbnfOpt -> EbnfOpt {
+        a: EbnfAtom? ";" => EbnfOpt::Opt(a);
+    }
+
+    EbnfM0 -> EbnfM0 {
+        xs: EbnfAtom* ";" => EbnfM0::M0(xs);
+    }
+
+    EbnfM1 -> EbnfM1 {
+        xs: EbnfAtom+ ";" => EbnfM1::M1(xs);
+    }
+
+    EbnfC0 -> EbnfC0 {
+        xs: EbnfAtom,* ";" => EbnfC0::C0(xs);
+    }
+
+    EbnfC1 -> EbnfC1 {
+        xs: EbnfAtom,+ ";" => EbnfC1::C1(xs);
+    }
+
+    EbnfSym -> EbnfSym {
+        "m0" a: EbnfAtom* "m1" b: EbnfAtom+ "c1" c: EbnfAtom,+ ";" => EbnfSym::Seq(a, b, c);
+    }
+
+    EbnfExpr -> EbnfExpr {
+        Num(n) => EbnfExpr::Num(n);
+        a "^" b => EbnfExpr::Pow(a, b);
+        a "==" b => EbnfExpr::Eq(a, b);
+
+        precedence {
+            right EbnfExpr::Pow;
+            non_assoc EbnfExpr::Eq;
+        }
+    }
+}
+
+test grammar_states_effects with { EffA::fa(1) => 10, EffA::fa(2) => 20, } {
+    let _u = id_unit((), [[1]], Map::empty());
+    let b = new Boxed { inner: 5 };
+    let t = TrailingTy::Tag(b.inner);
+    let tv = match t { TrailingTy::Tag(v) => v };
+    let nib = nib_codec_encode(0xA5);
+
+    let j_done = Job::run({ n: 0 }) handle { Step(k) => resume(k) };
+    let done_v = j_done.last.tapes.n;
+
+    let h0 = EffHarness::init({
+        c: EffClient::init({ acc: 0 }),
+        c2: EffOnlyA::init({ acc: 0 }),
+        ha: HandlerA::init({ bias: 10 }),
+        hb: HandlerB::init({ mult: 3 }),
+        r_ab: 0,
+        r_a: 0,
+    });
+    let h1 = h0.step_both(2);
+    let r_ab = h1.last.tapes.r_ab;
+    let r_a = h1.last.tapes.r_a;
+
+    let hl = MiniEbnf_highlight(["a", ";", "2", "^", "3"]);
+    (tv, nib, done_v, r_ab, r_a, List::len(hl))
+}

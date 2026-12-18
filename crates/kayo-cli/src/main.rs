@@ -6897,7 +6897,7 @@ machine Counter {
         fs::write(
             dir.path().join("main.kayo"),
             r"
-extern hook Hasher {
+effect Hasher {
     fn hash_bytes(data: Bytes) -> U256;
 }
 

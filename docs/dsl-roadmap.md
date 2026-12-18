@@ -35,9 +35,34 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 - Clean Lean 4.37.0 KORE semantics library (`KoreLean.Logic`), certified evaluator with proof-carrying replay (`Exec.verify` / `Rulings.Structural.replay`), and P3 model checker with zero `sorry`, zero `native_decide`, and zero custom axioms ([kore-in-lean/README.md](../kore-in-lean/README.md)).
 - 100% differential parity across `semantics/kore/FLOW.toml` (2,847/2,847) and `LEGACY-FLOW.toml` (71/71) with full certificate replay.
 
-## Remaining / Planned Work
+## Topologically Sorted Roadmap (Kayo 2.0 Language Core → Stratified Parsing → Future)
 
-- **Stage 3 — `kayo-dsl` ↔ `kore-in-lean/` Proof Bridge**: Connect `kayo-dsl`'s `SymbolicLayer` and `LeanLayer` (`Spec.lean`) directly to `KoreLean.Logic`'s `KoreLean.Bridge.Presentation` for machine-checked cross-leg soundness.
-- **Full `.k` Surface Parser in `semantics/k-in-kayo/`**: Currently `k-module-to-kore.kayo` compiles structured `KModule` ASTs rather than parsing raw `.k` surface syntax end-to-end; `kayo-lang` itself is 100% self-hosted in `semantics/kayo-lang/spec/` with zero `.k` dependency.
+Each wave unlocks the next with zero rework; every feature is dogfooded live on self-hosted `semantics/kayo-lang/spec/` through `kayo hillclimb --gate`.
+
+### Wave 1 — Core Language Coherence & Coverage Blind-Spot Closure *(Agreed — Next Up)*
+*Dependencies: none (eliminates architectural debt before external specs or future tooling depend on `compose` or the old `grammar` surface).*
+1. **N-ary Tuples `(A, B, C, ...)` & Real `pub` Visibility** across all 4 backends (`CoreEval`, `NativeLayer`, `SymbolicLayer`, `LeanLayer`) — direct ergonomic enabler for pure multi-tape returns.
+2. **Unified Hierarchical `machine` + One-Shot `effect`s (Retiring Imperative `compose`)**:
+   - Unify `extern hook` and internal sub-machine `handle` into `effect Name { fn ...; law ...; }` + `handle expr with Eff => sub;`.
+   - Support pure value sub-machine calls (`let (m', out) = m.rule(args);`) inside `machine` `rule` `where` blocks (keeping finite-state typestate, `Pool<M>`, `terminal` auto-pruning, `linear`/`affine` linearity, and `|>` SOACs intact).
+   - Delete imperative `compose` / `ComposeStmt` (`Assign`/`While`/`For`/`step`/`run`), migrate the 20 `compose` corpus cases + `semantics/kayo-lang/spec/` + `MUTATIONS.toml`, prove Z3 rule-disjointness & `M::steps` laws on the hierarchical machines, and verify 100% parity + Lean 4.37.0 `Spec.lean` zero-`sorry`.
+3. **Per-Production Grammar Coverage in `kayo hillclimb`**:
+   - Instrument `[spec]`'s `grammar` execution so `kayo hillclimb` tracks hit counts for every grammar production (just like `machine` rules/steps), surfacing `0 hits` productions in CLI, `--next`, `--gate`, and HTML reports — hitting 100% of `syntax.kayo` productions.
+
+### Wave 2 — Unified Bidirectional `grammar : Source <-> Ast`, Tier A Context-Aware `LR(1)` & Lossless `Cst<T>` / `Span` *(Agreed)*
+*Dependencies: Wave 1 (stable core language + grammar-production coverage).*
+1. **Unified Grammar Surface**: `grammar Name : Source <-> Ast` (removing `..Lex;` spreads inside `grammar` while supporting `..BaseLex` inside `tokens`), bidirectional `<->` productions, no-space `var:NonTerm`, Rascal/SDF3 separated lists (`{Ty ","}+` / `{Ty ","}*`), and shorthand nested nonterminal blocks (`Expr { ... }` when `NonTerm == AstTy`).
+2. **Tier A Context-Aware `LR(1)` Scanning** (Van Wyk & Schwerdfeger GPCE '07): Per-state valid-terminal DFA scanning with static joint lexical+syntactic determinism proofs — deleting `KOpenGeneric` / `KTypeListGt` workarounds from `semantics/kayo-lang/spec/syntax.kayo`.
+3. **Lossless `Cst<T>` + Automatic `Span` Provenance & Bidirectional `*_unparse`**: Built-in `Cst<T>` side-table (`span_of(node)`, trivia preservation, zero `span: Span` AST pollution) and first-class `*_unparse` verified by `parse(unparse(ast)) == ast` across every corpus & spec file.
+
+### Wave 3 — Stratified Honest-Class Parsing Tiers B & C + Extended Class Lattice *(Agreed)*
+*Dependencies: Wave 1 (unified `machine` + `effect`) & Wave 2 (`grammar : Source <-> Ast` + `Cst<T>`).*
+1. **Tier B — World-1 Scanner `machine`s (`grammar G : MyScanner <-> Ast`)**: Ordinary World-1 `machine` (`states { Scanning, Ready(Tok), terminal Eof }` + `take() -> Tok`, never using World-2 `emits`) + `Tok::Variant` terminal matching; Z3 proves scanner rule-disjointness while `grammar_analysis` proves the `grammar` strictly `LR(1)` (proved on a real Python `INDENT`/`DEDENT` spec).
+2. **Tier C — Built-In Data-Dependent Grammars & `Bytes` Wire Framing**: Trailing `where { requires ...; }` guards + parameterized nonterminals `Nt(p: T) -> Ast` + `grammar G : Bytes <-> Ast` primitives (`Bytes::u8`, `Bytes::u16_be`, `Bytes::u32_be`, `Bytes::take(n)`, composing `mapping` terminals like `tag:tlv_tag`) proved on XML matching tags, Rust `r###"..."###`, and TLV/Wasm-vec binary wire frames.
+3. **Extended `GrammarClassRequirement` Lattice**: `"ll1" ⊂ "lr1" ⊂ "glr" ⊂ "data_dependent" ⊂ "any"` + per-grammar `grammar_class_overrides` in `hillclimb.toml` + automatic bounded ambiguity checking (Vasudevan SLE '13) & roundtrip laws.
+
+### Future / Unreviewed Candidates *(Pending Separate Review)*
+- **Generic Language Workbench Tools** (catalogued for separate review in `draft-personal/dsl-rethink/kayo-workbench-product-pitch.html`): caret/SARIF diagnostics, `kayo fmt`, `kayo lsp`, `kayo agent-pack`, `kayo package`, `kayo fuzz`, `kayo debug` / Turing-machine visualizer.
+- **Stage 3 — `kayo-dsl` ↔ `kore-in-lean/` Proof Bridge** *(blocked on external `kore-in-lean/` stabilization)*: Connect `SymbolicLayer` and `LeanLayer` (`Spec.lean`) directly to `KoreLean.Logic`'s `KoreLean.Bridge.Presentation`.
 - **Unifying `semantics/kore/` onto `kayo hillclimb`**: Expose `kayo-kore-corpus` checks as a `driver = "kore"` backend inside `kayo hillclimb` while keeping `semantics/kore/` frozen as the Stage-1 oracle.
-- **Additive Multi-Machine `compose` & Refined Newtypes**: Desugaring reactive sync / clock schedules in `compose` and refined newtypes (`type NonZeroU64 = { x: U64 | x != 0 }`) onto Core-IR.
+- **Refined Newtypes & Full `.k` Surface Parser**: `type NonZeroU64 = { x: U64 | x != 0 }` and raw `.k` surface syntax parsing in `semantics/k-in-kayo/`.

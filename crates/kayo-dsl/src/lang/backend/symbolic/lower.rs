@@ -302,7 +302,7 @@ fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
         | Expr::Str(..)
         | Expr::None(_)
         | Expr::Lambda { .. }
-        | Expr::MethodHandle { .. } => {}
+        | Expr::HandleEffect { .. } => {}
         Expr::Var(x, _) => {
             out.insert(x.clone());
         }
@@ -503,7 +503,7 @@ pub fn for_each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | Expr::None(_)
         | Expr::Var(..)
         | Expr::Lambda { .. }
-        | Expr::MethodHandle { .. } => {}
+        | Expr::HandleEffect { .. } => {}
         Expr::Tuple(a, b, _) => {
             f(a);
             f(b);
@@ -967,7 +967,7 @@ impl<'a> Lowerer<'a> {
             Expr::Err(a, _) => format!("WErr({})", self.ex(a, cx)),
             Expr::Discard(a, _) => self.ex(a, cx),
             Expr::Lambda { .. } => rf("undesugared-lambda"),
-            Expr::MethodHandle { .. } => rf("undesugared-method-handle"),
+            Expr::HandleEffect { .. } => rf("undesugared-handle-effect"),
             Expr::List(es, _) => {
                 if es.is_empty() {
                     "VList(LNil())".to_owned()

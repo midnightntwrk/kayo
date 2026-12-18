@@ -1,5 +1,5 @@
-// 28 (Refusal): Calling a declared `extern hook` without listing it in the machine's `[Hooks]` header must be refused.
-extern hook Crypto {
+// 28 (Refusal): Calling a declared `effect` without listing it in the machine's `[Effects]` header must be refused.
+effect Crypto {
     fn hash(x: U64) -> U64;
 }
 

@@ -1,5 +1,5 @@
-// 16: `extern hook` capability + pure `law` (`forall` + `==>`) called as a Bool predicate with `assert`.
-extern hook Crypto {
+// 16: `effect` capability + pure `law` (`forall` + `==>`) called as a Bool predicate with `assert`.
+effect Crypto {
     fn hash(x: U64) -> U64;
     law deterministic: forall x: U64. hash(x) == hash(x);
 }

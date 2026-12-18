@@ -1,14 +1,14 @@
-// 92: Refusal — duplicate `step` name without `override step` (`shadowed-rule`).
+// 92: Refusal — duplicate `rule` name without `override rule` (`shadowed-rule`).
 
-compose BadDup {
+machine BadDup {
     tapes {
         n: U64,
     }
-    step tick() {
-        n = n + 1;
+    rule tick() {
+        n: x => x + 1,
     }
-    step tick() {
-        n = n + 2;
+    rule tick() {
+        n: x => x + 2,
     }
 }
 

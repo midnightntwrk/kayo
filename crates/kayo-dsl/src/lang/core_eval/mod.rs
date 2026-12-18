@@ -139,6 +139,8 @@ pub(super) struct World<'a> {
     pub(super) rule_hits: Rc<RefCell<BTreeMap<String, usize>>>,
     /// Dynamic function call hit counts (`"fn_name"` -> count).
     pub(super) fn_hits: Rc<RefCell<BTreeMap<String, usize>>>,
+    /// Dynamic grammar production reduction hit counts (`"grammar::G::Nt -> ..."` -> count).
+    pub(super) grammar_hits: Rc<RefCell<BTreeMap<String, usize>>>,
     /// Lazily compiled `LALR(1)` parse tables keyed by grammar name.
     pub(super) lr_tables: Rc<RefCell<BTreeMap<String, Arc<LrTable>>>>,
     /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
@@ -190,6 +192,26 @@ pub fn eval_program_with_full_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> (EvalOutcome, BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let (out, r, f, _) = eval_program_with_grammar_coverage(program, wasm_hooks);
+    (out, r, f)
+}
+
+/// Result of evaluating a sealed [`CoreProgram`] with dynamic rule, function, and grammar
+/// production hit counts.
+pub type EvalCoverageResult = (
+    EvalOutcome,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+);
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
+/// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
+#[must_use]
+pub fn eval_program_with_grammar_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> EvalCoverageResult {
     let mut world = World {
         program,
         consts: BTreeMap::new(),
@@ -215,6 +237,7 @@ pub fn eval_program_with_full_coverage(
         mode: 0,
         rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
@@ -229,6 +252,7 @@ pub fn eval_program_with_full_coverage(
                     EvalOutcome::Refused(r),
                     world.rule_hits.borrow().clone(),
                     world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
                 );
             }
             EvalFlow::PropNone => {
@@ -236,6 +260,7 @@ pub fn eval_program_with_full_coverage(
                     EvalOutcome::Finished(Val::None),
                     world.rule_hits.borrow().clone(),
                     world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
                 );
             }
             EvalFlow::PropErr(e) => {
@@ -243,6 +268,7 @@ pub fn eval_program_with_full_coverage(
                     EvalOutcome::Finished(Val::Err(Box::new(e))),
                     world.rule_hits.borrow().clone(),
                     world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
                 );
             }
         }
@@ -253,6 +279,7 @@ pub fn eval_program_with_full_coverage(
             EvalOutcome::Finished(Val::Unit),
             world.rule_hits.borrow().clone(),
             world.fn_hits.borrow().clone(),
+            world.grammar_hits.borrow().clone(),
         );
     };
 
@@ -264,6 +291,7 @@ pub fn eval_program_with_full_coverage(
                 EvalOutcome::Refused(r),
                 world.rule_hits.borrow().clone(),
                 world.fn_hits.borrow().clone(),
+                world.grammar_hits.borrow().clone(),
             );
         }
     };
@@ -277,7 +305,8 @@ pub fn eval_program_with_full_coverage(
     };
     let hits = world.rule_hits.borrow().clone();
     let fn_hits = world.fn_hits.borrow().clone();
-    (outcome, hits, fn_hits)
+    let grammar_hits = world.grammar_hits.borrow().clone();
+    (outcome, hits, fn_hits, grammar_hits)
 }
 
 /// Evaluate a batch of `TestDecl`s against a single sealed [`CoreProgram`], building `World`,
@@ -314,6 +343,7 @@ pub fn eval_tests_batch_with_wasm_hooks(
         mode: 0,
         rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
@@ -415,6 +445,7 @@ pub fn eval_fn_with_coverage(
         mode: 0,
         rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
         call_depth: Rc::new(Cell::new(0)),
     };
@@ -483,6 +514,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         mode,
         rule_hits: Rc::clone(&w.rule_hits),
         fn_hits: Rc::clone(&w.fn_hits),
+        grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
         call_depth: Rc::clone(&w.call_depth),
     }
@@ -503,6 +535,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         mode: w.mode,
         rule_hits: Rc::clone(&w.rule_hits),
         fn_hits: Rc::clone(&w.fn_hits),
+        grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
         call_depth: Rc::clone(&w.call_depth),
     }

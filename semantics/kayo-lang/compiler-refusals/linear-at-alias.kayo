@@ -1,11 +1,12 @@
 linear struct Ticket { id: Int }
 
-compose Tickets emits Ticket {
+machine Tickets emits Ticket {
     tapes { a: Ticket, b: Ticket }
-    step change() {
-        emit b;
-        let whole @ t = a;
-        a = whole;
-        b = t;
+    rule change() {
+        a: cur_a => whole,
+        b: cur_b => t,
+    } where {
+        emit cur_b;
+        let whole @ t = cur_a;
     }
 }

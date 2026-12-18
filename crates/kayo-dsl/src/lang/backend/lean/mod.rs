@@ -736,44 +736,6 @@ fn collect_expr_vars(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String>) 
     }
 }
 
-fn collect_stmt_callees(stmts: &[crate::lang::ast::ComposeStmt], out: &mut BTreeSet<String>) {
-    use crate::lang::ast::ComposeStmt;
-    for stmt in stmts {
-        match stmt {
-            ComposeStmt::Let { value, .. }
-            | ComposeStmt::Assign { value, .. }
-            | ComposeStmt::Emit { expr: value, .. }
-            | ComposeStmt::Discard { expr: value, .. }
-            | ComposeStmt::Expr { expr: value, .. } => collect_expr_callees(value, out),
-            ComposeStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                collect_expr_callees(cond, out);
-                collect_stmt_callees(then_body, out);
-                collect_stmt_callees(else_body, out);
-            }
-            ComposeStmt::While { cond, body, .. }
-            | ComposeStmt::For {
-                iter: cond, body, ..
-            } => {
-                collect_expr_callees(cond, out);
-                collect_stmt_callees(body, out);
-            }
-            ComposeStmt::Match {
-                scrutinee, arms, ..
-            } => {
-                collect_expr_callees(scrutinee, out);
-                for (_, body) in arms {
-                    collect_stmt_callees(body, out);
-                }
-            }
-        }
-    }
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive expression dependency traversal"
@@ -880,15 +842,16 @@ fn collect_expr_callees(expr: &crate::lang::ast::Expr, out: &mut BTreeSet<String
                 }
             }
         }
-        Expr::MethodCall { base, args, .. } | Expr::MethodHandle { base, args, .. } => {
+        Expr::MethodCall { base, args, .. } => {
             collect_expr_callees(base, out);
             for a in args {
                 collect_expr_callees(a, out);
             }
-            if let Expr::MethodHandle { arms, .. } = expr {
-                for arm in arms {
-                    collect_stmt_callees(&arm.body, out);
-                }
+        }
+        Expr::HandleEffect { expr, handlers, .. } => {
+            collect_expr_callees(expr, out);
+            for (_, h) in handlers {
+                collect_expr_callees(h, out);
             }
         }
         Expr::TemporalMatch {

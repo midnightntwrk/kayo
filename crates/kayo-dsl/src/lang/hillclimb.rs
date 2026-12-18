@@ -3,7 +3,7 @@
 //! program mutation checks for hill-climbing `kayo-lang` backends without overfitting.
 
 use crate::lang::ast::{
-    BinOp, ComposeItem, ComposeStmt, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause,
+    BinOp, Expr, MachineItem, Program, StateExpr, TopItem, WhereClause,
 };
 use crate::lang::backend::lean::LeanBackend;
 use crate::lang::backend::native::NativeBackend;
@@ -549,124 +549,10 @@ pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, Core
                     }
                 }
             }
-            TopItem::Compose(comp) => {
-                for (ci, citem) in comp.items.iter().enumerate() {
-                    if out.len() >= cap {
-                        break;
-                    }
-                    match citem {
-                        ComposeItem::Step(step) => {
-                            let mut stmt_muts = Vec::new();
-                            collect_compose_stmt_mutations(&step.body, &mut stmt_muts, 3);
-                            for (tag, new_body) in stmt_muts {
-                                let mut m = prog.clone();
-                                if let TopItem::Compose(mc) = &mut m.items[idx]
-                                    && let ComposeItem::Step(ms) = &mut mc.items[ci]
-                                {
-                                    ms.body = new_body;
-                                }
-                                push_surface_mut(
-                                    &mut out,
-                                    cap,
-                                    format!("compose.{}.step.{}.{tag}", comp.name, step.name),
-                                    &m,
-                                );
-                            }
-                        }
-                        ComposeItem::Run(stmts, _) => {
-                            let mut stmt_muts = Vec::new();
-                            collect_compose_stmt_mutations(stmts, &mut stmt_muts, 3);
-                            for (tag, new_body) in stmt_muts {
-                                let mut m = prog.clone();
-                                if let TopItem::Compose(mc) = &mut m.items[idx]
-                                    && let ComposeItem::Run(mb, _) = &mut mc.items[ci]
-                                {
-                                    *mb = new_body;
-                                }
-                                push_surface_mut(
-                                    &mut out,
-                                    cap,
-                                    format!("compose.{}.run.{tag}", comp.name),
-                                    &m,
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
             _ => {}
         }
     }
     out
-}
-
-fn collect_compose_stmt_mutations(
-    stmts: &[ComposeStmt],
-    out: &mut Vec<(String, Vec<ComposeStmt>)>,
-    limit: usize,
-) {
-    for (i, st) in stmts.iter().enumerate() {
-        if out.len() >= limit {
-            return;
-        }
-        match st {
-            ComposeStmt::Assign { target, value, span } => {
-                let mut em = Vec::new();
-                collect_expr_mutations(value, &mut em, 1);
-                for (tag, nv) in em {
-                    let mut body = stmts.to_vec();
-                    body[i] = ComposeStmt::Assign {
-                        target: target.clone(),
-                        value: nv,
-                        span: *span,
-                    };
-                    out.push((format!("assign-{target}.{tag}"), body));
-                }
-            }
-            ComposeStmt::If {
-                cond,
-                then_body,
-                else_body,
-                span,
-            } => {
-                let mut body = stmts.to_vec();
-                body[i] = ComposeStmt::If {
-                    cond: cond.clone(),
-                    then_body: else_body.clone(),
-                    else_body: then_body.clone(),
-                    span: *span,
-                };
-                out.push(("swap-if".to_owned(), body));
-            }
-            ComposeStmt::While { cond, body: wb, span } => {
-                let mut inner = Vec::new();
-                collect_compose_stmt_mutations(wb, &mut inner, limit.saturating_sub(out.len()));
-                for (tag, nwb) in inner {
-                    let mut nb = stmts.to_vec();
-                    nb[i] = ComposeStmt::While {
-                        cond: cond.clone(),
-                        body: nwb,
-                        span: *span,
-                    };
-                    out.push((format!("while.{tag}"), nb));
-                }
-            }
-            ComposeStmt::Emit { expr, span } => {
-                let mut em = Vec::new();
-                collect_expr_mutations(expr, &mut em, 1);
-                for (tag, ne) in em {
-                    let mut body = stmts.to_vec();
-                    body[i] = ComposeStmt::Emit {
-                        expr: ne,
-                        span: *span,
-                    };
-                    out.push((format!("emit.{tag}"), body));
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Generate up to `cap` semantic Core-IR mutants for `core`.

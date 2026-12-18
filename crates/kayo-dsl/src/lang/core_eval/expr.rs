@@ -79,7 +79,7 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         Expr::Call { callee, args, .. } => eval_call_expr(callee, args, w, env),
         Expr::Discard(inner, _) => eval_expr(inner, w, env),
         Expr::Lambda { .. } => EvalFlow::Refused("undesugared-lambda".to_owned()),
-        Expr::MethodHandle { .. } => EvalFlow::Refused("undesugared-method-handle".to_owned()),
+        Expr::HandleEffect { .. } => EvalFlow::Refused("undesugared-handle-effect".to_owned()),
         Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
@@ -649,7 +649,7 @@ pub(super) fn eval_call_expr(callee: &str, args: &[Expr], w: &World<'_>, env: &E
                 let parsed = if g.is_multi_nonterm() {
                     parse_tokens_lr(g, &refs, w)
                 } else {
-                    parse_tokens(g, &refs)
+                    parse_tokens(g, &refs, w)
                 };
                 EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
             }

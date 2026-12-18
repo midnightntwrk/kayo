@@ -1,0 +1,9 @@
+// 115 (Refusal): Out-of-bounds tuple index `.3` on a 3-tuple (`tuple-index-out-of-bounds`).
+
+fn bad_idx(t: (U8, Bool, Str)) -> U8 {
+    t.3
+}
+
+test refuse_tuple_index_oob {
+    0
+}

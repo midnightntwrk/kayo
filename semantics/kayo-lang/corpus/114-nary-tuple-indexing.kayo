@@ -1,0 +1,19 @@
+// 114: N-ary tuple field indexing (`.0`, `.1`, `.2`, `.3`) in pure functions and expressions.
+
+fn make_quad(x: U64) -> (U64, Bool, Str, U8) {
+    (x, x > 5, "ok", 7)
+}
+
+fn sum_indices(q: (U64, Bool, Str, U8)) -> (U64, Bool, Str, U8) {
+    let a = q.0;
+    let b = q.1;
+    let c = q.2;
+    let d = q.3;
+    (a + 1, !b, c, d + 2)
+}
+
+test nary_tuple_indexing {
+    let q = make_quad(10);
+    let r = sum_indices(q);
+    (r.0, (r.1, (r.2, r.3)))
+}

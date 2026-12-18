@@ -1,10 +1,11 @@
 // 88: Refusal — `Pool<T>` requires a declared `machine` element type (`unknown-pool-machine`).
 
-compose BadPool {
+machine BadPool {
     tapes {
         nums: Pool<U64>,
     }
-    step tick() {
+    rule tick() {
+        nums: n => n,
     }
 }
 

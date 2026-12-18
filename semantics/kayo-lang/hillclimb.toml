@@ -513,6 +513,34 @@ id = "113-nary-tuples-and-pub"
 file = "corpus/113-nary-tuples-and-pub.kayo"
 expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple(str(\"line\"), tuple(int(7), bool(false))), tuple(int(1), int(9))))"
 
+[[program]]
+id = "114-nary-tuple-indexing"
+file = "corpus/114-nary-tuple-indexing.kayo"
+expect = "ok:tuple(int(11), tuple(bool(false), tuple(str(\"ok\"), int(9))))"
+
+[[program]]
+id = "115-refuse-tuple-index-oob"
+file = "corpus/115-refuse-tuple-index-oob.kayo"
+expect = "refused:tuple-index-out-of-bounds"
+
+[[program]]
+id = "116-refuse-unknown-effect"
+file = "corpus/116-refuse-unknown-effect.kayo"
+expect = "refused:unknown-effect"
+
+[[program]]
+id = "117-refuse-effect-handler-mismatch"
+file = "corpus/117-refuse-effect-handler-mismatch.kayo"
+expect = "refused:effect-handler-mismatch"
+
+[[program]]
+id = "118-syntax-grammar-states-and-effects"
+file = "corpus/118-syntax-grammar-states-and-effects.kayo"
+
+[[program]]
+id = "119-syntax-expr-and-patterns-coverage"
+file = "corpus/119-syntax-expr-and-patterns-coverage.kayo"
+
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
@@ -520,6 +548,7 @@ expect = "ok:tuple(tuple(int(7), tuple(bool(false), str(\"line\"))), tuple(tuple
 title = "kayo-lang Self-Hosted Specification"
 min_mutation_kill_pct = 80
 min_obligation_coverage_pct = 100
+min_grammar_coverage_pct = 100
 require_signed_off = false
 fail_on_bounds_warnings = false
 grammar_class = "lr1"
@@ -579,8 +608,8 @@ prefixes = ["108-", "109-", "110-", "111-", "112-"]
 
 [[group]]
 key = "visibility-and-tuples"
-label = "`pub` Visibility & N-ary Tuples"
-prefixes = ["113-"]
+label = "`pub` Visibility, Effects & N-ary Tuples"
+prefixes = ["113-", "114-", "115-", "116-", "117-"]
 
 [[group]]
 key = "refusals"
@@ -615,17 +644,17 @@ cases = ["64-pipe-and-soacs"]
 
 [[obligation]]
 id = "compose:foldiboy-refines"
-category = "Compose & SOACs"
-description = "Multi-round lexical `handle`, `compose refines via`, `override step`, and `remove step`"
+category = "Machines & Effects"
+description = "One-shot `effect` inline handling (`handle c.step() with BusMem => b`), `machine refines via`, `override rule`, and `remove rule`"
 cases = ["65-compose-foldiboy-refines"]
-rules = ["fn::compose_handle_loop", "fn::replace_compose_step", "fn::remove_compose_step"]
+rules = ["fn::eval_handle_effect_expr", "fn::replace_sealed_rule", "fn::remove_sealed_rule"]
 
 [[obligation]]
 id = "compose:ecs-pool-pruning"
-category = "Compose & SOACs"
+category = "Machines & Effects"
 description = "Dynamic `Pool<M>` spawn, `Pool::map_step`, `Pool::len`, partial terminal auto-pruning, `Map::map_step`, and `affine` `discard(x)`"
 cases = ["66-compose-ecs-battle-pool"]
-rules = ["fn::eval_pool_map_step_loop", "fn::compose_is_terminal_val", "fn::eval_map_map_step_loop"]
+rules = ["fn::eval_pool_map_step_pure", "fn::compose_is_terminal_val", "fn::eval_map_map_step_pure"]
 
 [[obligation]]
 id = "compose:sigma-run"
@@ -714,9 +743,9 @@ rules = ["fn::total_div", "fn::tdiv_int"]
 [[obligation]]
 id = "check:pub-decls-and-nary-tuples"
 category = "Static Checks"
-description = "`pub` on const/struct/enum/fn/machine/compose/mapping/grammar parses and is erased before checking; N-ary tuples construct and destructure"
-cases = ["113-nary-tuples-and-pub"]
-rules = ["fn::strip_pub"]
+description = "`pub` on declarations is erased before checking; N-ary tuples construct, destructure, and project via `.0/.1/.2/.3`"
+cases = ["113-nary-tuples-and-pub", "114-nary-tuple-indexing"]
+rules = ["fn::strip_pub", "fn::eval_tuple_index"]
 
 [[obligation]]
 id = "core:match-var-binds-fresh"
@@ -915,3 +944,18 @@ refusals = ["grammar-start-type-mismatch"]
 id = "refusal:mixed-grammar-style"
 category = "Static Refusals"
 refusals = ["mixed-grammar-style"]
+
+[[obligation]]
+id = "refusal:tuple-index-out-of-bounds"
+category = "Static Refusals"
+refusals = ["tuple-index-out-of-bounds"]
+
+[[obligation]]
+id = "refusal:unknown-effect"
+category = "Static Refusals"
+refusals = ["unknown-effect"]
+
+[[obligation]]
+id = "refusal:effect-handler-mismatch"
+category = "Static Refusals"
+refusals = ["effect-handler-mismatch"]

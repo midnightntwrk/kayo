@@ -1,4 +1,4 @@
-// 69: `compose` machine + Z3-verified `law`s (commutative reducer law + 1-step monotonicity law).
+// 69: Hierarchical `machine` + Z3-verified `law`s (commutative reducer law + 1-step monotonicity law).
 
 fn add_dmg(a: U64, b: U64) -> U64 {
     U64::wrapping_add(a, b)
@@ -18,15 +18,15 @@ machine Accum {
     }
 }
 
-compose Meter {
+machine Meter {
     tapes {
         acc: Accum,
         ticks: U64,
     }
 
-    step inc(d: U64) {
-        acc.add(d);
-        ticks = ticks + 1;
+    rule inc(d: U64) {
+        acc: a => a.add(d),
+        ticks: t => t + 1,
     }
 }
 

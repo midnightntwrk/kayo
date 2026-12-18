@@ -1,34 +1,26 @@
-// 65: Stateful multi-machine `compose` (Foldiboy hardware architecture) with:
-// - sub-machines directly inside `tapes { ..GbDevices }`
-// - multi-round lexical `cpu.step_instr() handle { WaitingMem { addr } => ... }`
-//   (2-byte instruction fetches opcode then operand via two rounds of `WaitingMem`)
-// - `compose ZkBatchedGb refines HardwareGb via proj_gb` with genuinely distinct
-//   `override step cycle()` (2 instructions per batched step) + `remove step debug_poke;`.
+// 65: Unified hierarchical `machine` + one-shot `effect BusMem` (Foldiboy hardware architecture):
+// - `effect BusMem { fn read(addr: U16) -> U8; }` replaces `WaitingOp`/`WaitingImm` boilerplate!
+// - `machine Sm83 [BusMem]` calls `BusMem::read` directly (swappable with a Wasm Component hook!)
+// - `machine HardwareGb` handles `BusMem` inline via `handle c.step_instr() with BusMem => b`
+// - `machine ZkBatchedGb refines HardwareGb via proj_gb` with `override rule cycle()` (2 instrs/step)
+//   and `remove rule debug_poke;`.
 
-machine Sm83 {
+effect BusMem {
+    fn read(addr: U16) -> U8;
+}
+
+machine Sm83 [BusMem] {
     tapes {
         pc: U16,
         a: U8,
-        pending_op: U8,
-    }
-    states { Running, WaitingOp { addr: U16 }, WaitingImm { addr: U16 } }
-
-    // Round 1: request opcode byte at `pc`
-    rule begin_instr() : Running -> WaitingOp { addr: p } {
-        pc: p,
     }
 
-    // Round 2: receive opcode; advance `pc` and request immediate operand byte
-    rule recv_op(op: U8) : WaitingOp { .. } -> WaitingImm { addr: p + 1 } {
-        pc: p => p + 1,
-        pending_op: _ => op,
-    }
-
-    // Round 3: receive immediate operand; apply op (1 = ADD imm, 2 = SUB imm) and return to Running
-    rule recv_imm(imm: U8) : WaitingImm { .. } -> Running {
-        pc: p => p + 1,
+    rule step_instr() {
+        pc: p => p + 2,
         a: av => if op == 1 { U8::wrapping_add(av, imm) } else { U8::wrapping_sub(av, imm) },
-        pending_op: op,
+    } where {
+        let op  = BusMem::read(p);
+        let imm = BusMem::read(p + 1);
     }
 }
 
@@ -60,61 +52,40 @@ tapes GbDevices {
     timer: Timer,
 }
 
-compose HardwareGb {
+machine HardwareGb {
     tapes {
         ..GbDevices,
         cycles: U64,
     }
 
-    step cycle() {
-        cpu.begin_instr() handle {
-            WaitingOp { addr } => {
-                let op = bus.read(addr);
-                cpu.recv_op(op);
-            },
-            WaitingImm { addr } => {
-                let imm = bus.read(addr);
-                cpu.recv_imm(imm);
-            },
-        };
-        timer.tick(8);
-        cycles = cycles + 8;
+    rule cycle() {
+        cpu: c => c1,
+        bus: b => b1,
+        timer: t => t.tick(8),
+        cycles: cy => cy + 8,
+    } where {
+        let (c1, b1) = handle c.step_instr() with BusMem => b;
     }
 
-    step debug_poke() {
-        timer.tick(1);
+    rule debug_poke() {
+        timer: t => t.tick(1),
     }
 }
 
 fn proj_gb(x: U64) -> U64 { x }
 
-compose ZkBatchedGb refines HardwareGb via proj_gb {
-    remove step debug_poke;
+machine ZkBatchedGb refines HardwareGb via proj_gb {
+    remove rule debug_poke;
 
     // Genuinely distinct batched override: executes 2 instructions per zkVM step!
-    override step cycle() {
-        cpu.begin_instr() handle {
-            WaitingOp { addr } => {
-                let op = bus.read(addr);
-                cpu.recv_op(op);
-            },
-            WaitingImm { addr } => {
-                let imm = bus.read(addr);
-                cpu.recv_imm(imm);
-            },
-        };
-        cpu.begin_instr() handle {
-            WaitingOp { addr } => {
-                let op = bus.read(addr);
-                cpu.recv_op(op);
-            },
-            WaitingImm { addr } => {
-                let imm = bus.read(addr);
-                cpu.recv_imm(imm);
-            },
-        };
-        timer.tick(16);
-        cycles = cycles + 16;
+    override rule cycle() {
+        cpu: c => c2,
+        bus: b => b2,
+        timer: t => t.tick(16),
+        cycles: cy => cy + 16,
+    } where {
+        let (c1, b1) = handle c.step_instr() with BusMem => b;
+        let (c2, b2) = handle c1.step_instr() with BusMem => b1;
     }
 }
 
@@ -122,7 +93,7 @@ test compose_foldiboy_refines {
     // 2-byte instructions: [1, 30] (ADD 30), [1, 20] (ADD 20), [2, 8] (SUB 8), [1, 5] (ADD 5) -> 47
     let rom_bytes = [1, 30, 1, 20, 2, 8, 1, 5];
     let hw = HardwareGb::init({
-        cpu: Sm83::init({ pc: 0, a: 0, pending_op: 0 }),
+        cpu: Sm83::init({ pc: 0, a: 0 }),
         bus: Bus::init({ rom: rom_bytes }),
         timer: Timer::init({ div: 0 }),
         cycles: 0,
@@ -130,7 +101,7 @@ test compose_foldiboy_refines {
 
     // ZkBatchedGb needs only 2 batched steps to execute the exact same 4 instructions!
     let zk = ZkBatchedGb::init({
-        cpu: Sm83::init({ pc: 0, a: 0, pending_op: 0 }),
+        cpu: Sm83::init({ pc: 0, a: 0 }),
         bus: Bus::init({ rom: rom_bytes }),
         timer: Timer::init({ div: 0 }),
         cycles: 0,

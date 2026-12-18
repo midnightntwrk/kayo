@@ -1,6 +1,6 @@
-// 34 (Flagship): Mini-EVM with `extern hook EvmCrypto`, `tapes` spread, `readonly` gas schedule,
+// 34 (Flagship): Mini-EVM with `effect EvmCrypto`, `tapes` spread, `readonly` gas schedule,
 // `emits`, 1-step `MiniEvm::steps` termination `law`, and streaming gas `query` in one test!
-extern hook EvmCrypto {
+effect EvmCrypto {
     fn keccak(x: U64) -> U64;
 }
 

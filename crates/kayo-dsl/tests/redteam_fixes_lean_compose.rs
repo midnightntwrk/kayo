@@ -1,7 +1,6 @@
 //! Regression cases for compose lowering and Lean arithmetic.
 #![forbid(unsafe_code)]
 use kayo_dsl::lang::{
-    ast::Linearity,
     backend::{
         Backend,
         lean::{LeanBackend, MetaConfig, MetaKind, emit_meta},
@@ -41,33 +40,25 @@ fn linear_tapes() {
     let spec = |body: &str| {
         format!(
             "linear struct Ticket {{ id: U64, }}
-        compose Tickets {{ tapes {{ a: Ticket, b: Ticket, }} step duplicate() {{ {body} }} }}"
+        machine Tickets {{ tapes {{ a: Ticket, b: Ticket, }} {body} }}"
         )
     };
     for (body, code) in [
-        ("b = a;", "linear-unconsumed"),
-        ("discard(a);", "linear-cannot-discard"),
-        ("let tmp = a; a = a; b = tmp;", "linear-already-consumed"),
-        ("if true { b = a; };", "linear-unconsumed"),
+        ("rule duplicate() { a: a => a, b: _ => a, }", "linear-already-consumed"),
+        ("rule overwrite() { a: a => a, b: _ => new Ticket { id: 0 }, }", "linear-unconsumed"),
+        ("rule duplicate() { a: a => a, b: b => b, } where { discard(a); }", "linear-cannot-discard"),
+        ("rule duplicate() { a: a => a, b: b => tmp, } where { let tmp = a; }", "linear-already-consumed"),
         (
-            "match (true) { true => { b = a; }, false => {}, };",
+            "rule duplicate() { a: a => a2, b: b => b, } where { let a2 = if true { a } else { new Ticket { id: 0 } }; }",
             "linear-unconsumed",
-        ),
-        (
-            "let tmp = a; if true { a = tmp; } else { discard(tmp); };",
-            "linear-cannot-discard",
         ),
     ] {
         let err = elaborate_spec(&spec(body)).expect_err(body);
         assert_eq!(err.refusal_code(), Some(code), "{body}: {err}");
     }
-    let swap = "let tmp = a; a = b; b = tmp;";
-    let core = elaborate_spec(&spec(swap)).expect("swap");
-    assert_eq!(
-        core.structs.last().expect("frame").linearity,
-        Linearity::Linear
-    );
-    let src = spec(&format!("if true {{ {swap} }};"))
+    let swap = "rule duplicate() { a: a => b, b: b => a, }";
+    let _core = elaborate_spec(&spec(swap)).expect("swap");
+    let src = spec(swap)
         + " test swap { let tr = Tickets::init({a: new Ticket { id: 1 }, b: new Ticket { id: 2 }}).duplicate(); (tr.last.tapes.a.id, tr.last.tapes.b.id) }";
     check(&src, "tuple(int(2), int(1))", FOUR);
 }
@@ -77,21 +68,17 @@ fn affine_tapes() {
     let spec = |body: &str| {
         format!(
             "affine struct Pass {{ id: Int, }}
-        compose Passes {{ tapes {{ a: Pass, b: Pass, }} step change(p: Pass) {{ {body} }} }}"
+        machine Passes {{ tapes {{ a: Pass, b: Pass, }} {body} }}"
         )
     };
     for body in [
-        "b = a; a = p;",
-        "discard(a); b = p;",
-        "discard(a); discard(b); b = p;",
+        "rule change(p: Pass) { a: _ => p, b: _ => p, }",
+        "rule change(p: Pass) { a: a => a, b: b => b, }",
     ] {
         assert!(elaborate_spec(&spec(body)).is_err(), "{body}");
     }
-    let core = elaborate_spec(&spec("discard(a); a = p;")).expect("replace");
-    assert_eq!(
-        core.structs.last().expect("frame").linearity,
-        Linearity::Affine
-    );
+    elaborate_spec(&spec("rule change(p: Pass) { a: a => p, b: b => b, } where { discard(a); }"))
+        .expect("replace");
 }
 
 #[test]
@@ -196,64 +183,17 @@ fn checked_i64() {
 }
 
 #[test]
-fn nested_emit() {
-    check(
-        "compose Events emits Int {
-        tapes { x: U64, }
-        step send(flag: Bool) { if flag { emit 1; }; x = x + 1; }
-        step choose(flag: Bool) { match (flag) { true => { if flag { emit 2; }; }, false => {}, }; }
-    }
-    test events {
-        let a = Events::init({x: 0}).send(true);
-        let b = a.send(false);
-        let c = b.choose(true);
-        ((a.last.event, b.last.event), (c.last.event, c.last.tapes.x))
-    }",
-        "tuple(tuple(some(int(1)), none), tuple(some(int(2)), int(2)))",
-        FOUR,
-    );
-}
-
-#[test]
-fn while_captures() {
-    check("compose Counter {
-        tapes { x: U64, }
-        step advance(limit: U64) { while (x < limit) { x = x + 1; }; }
-        step more(n: U64) { let end = x + n; while (x < end) { x = x + 1; }; }
-    }
-    test count { let t = Counter::init({x: 0}).advance(3); (t.last.tapes.x, t.more(2).last.tapes.x) }",
-    "tuple(int(3), int(5))", FOUR);
-}
-
-#[test]
-fn while_captures_inferred_width_call() {
-    check(
-        "compose Counter {
-            tapes { x: U64, }
-            step advance(n: U64) {
-                let end = U64::wrapping_add(x, n);
-                while (x < end) { x = x + 1; };
-            }
-        }
-        test count { Counter::init({x: 1}).advance(3).last.tapes.x }",
-        "int(4)",
-        FOUR,
-    );
-}
-
-#[test]
-fn resource_joins_and_loop_back_edges() {
+fn resource_joins() {
     let spec = |body: &str| {
         format!(
             "linear struct Ticket {{ id: Int, }}
-        compose Store {{ tapes {{ a: Ticket, b: Ticket, }} step change(flag: Bool) {{ {body} }} }}"
+        machine Store {{ tapes {{ a: Ticket, b: Ticket, }} {body} }}"
         )
     };
     for body in [
-        "let t = a; if flag { a = t; };",
-        "let t = a; match (flag) { true => { a = t; }, false => {}, };",
-        "let t = a; while (flag) { a = t; }; a = t;",
-        "let a = b; b = new Ticket { id: 1 };",
+        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { new Ticket { id: 1 } }; }",
+        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = match (flag) { true => t, false => new Ticket { id: 1 } }; }",
+        "rule change(flag: Bool) { a: a => a, b: b => b, } where { let a = b; }",
     ] {
         let err = elaborate_spec(&spec(body)).expect_err(body);
         assert!(
@@ -262,37 +202,11 @@ fn resource_joins_and_loop_back_edges() {
         );
     }
     for body in [
-        "let t = a; if flag { a = t; } else { a = t; };",
-        "match (flag) { true => { let t = a; a = b; b = t; }, false => {}, };",
-        "while (flag) { let t = a; a = b; b = t; };",
+        "rule change(flag: Bool) { a: a => a2, b: b => b, } where { let t = a; let a2 = if flag { t } else { t }; }",
+        "rule change(flag: Bool) { a: a => a2, b: b => b2, } where { let (a2, b2) = match (flag) { true => (b, a), false => (a, b) }; }",
     ] {
         elaborate_spec(&spec(body)).unwrap_or_else(|err| panic!("{body}: {err}"));
     }
-}
-
-#[test]
-fn optional_event_run_and_loop() {
-    check(
-        "compose Batch emits U64 {
-        tapes { x: U64, }
-        run { if x == 0 { emit x; }; x = x + 1; }
-    }
-    compose Count emits U64 {
-        tapes { x: U64, }
-        step advance(n: U64) {
-            let limit = x + n;
-            while (x < limit) { x = x + 1; if x == 2 { emit x; }; };
-        }
-    }
-    test events {
-        let a = Batch::run({x: 0});
-        let b = Batch::run({x: 3});
-        let c = Count::init({x: 0}).advance(3);
-        ((a.last.event, b.last.event), (c.last.event, c.last.tapes.x))
-    }",
-        "tuple(tuple(some(int(0)), none), tuple(some(int(2)), int(3)))",
-        FOUR,
-    );
 }
 
 #[test]
@@ -325,8 +239,8 @@ fn round2_at_alias() {
     for kind in ["linear", "affine"] {
         let src = format!(
             "{kind} struct Ticket {{ id: Int }}
-            compose Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
-            step change() {{ emit b; let whole @ t = a; a = whole; b = t; }} }}"
+            machine Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
+            rule change() {{ a: cur_a => whole, b: cur_b => t }} where {{ emit cur_b; let whole @ t = cur_a; }} }}"
         );
         let err = elaborate_spec(&src).expect_err(kind);
         assert_eq!(err.refusal_code(), Some("linear-at-alias"), "{err}");
@@ -336,31 +250,13 @@ fn round2_at_alias() {
 #[test]
 fn round2_tuple_receiver() {
     check(
-        "compose Events emits Int {
+        "machine Events emits Int {
         tapes { x: U64 }
-        step send(flag: Bool) { if flag { emit 1; }; x = x + 1; }
+        rule send(flag: Bool) { x: v => v + 1 }
     }
     test t { let (a, k) = (Events::init({x: 0}), 1);
         let b = a.send(false); (b.last.event, b.last.tapes.x) }",
         "tuple(none, int(1))",
-        FOUR,
-    );
-}
-
-#[test]
-fn round2_arm_capture() {
-    check(
-        "compose Counter {
-        tapes { x: U64 }
-        step advance(n: Option<U64>) {
-            match (n) {
-                Option::Some(limit) => { while (x < limit) { x = x + 1; }; },
-                Option::None => {},
-            };
-        }
-    }
-    test t { Counter::init({x: 0}).advance(Option::Some(3)).last.tapes.x }",
-        "int(3)",
         FOUR,
     );
 }
@@ -410,19 +306,21 @@ fn round3_nested_resource_aliases() {
             ("E::A(t) | E::A(whole @ t)", "E::A(a)"),
         ] {
             for body in [
-                format!("let {pat} = {value}; a = whole; b = t;"),
-                format!("match ({value}) {{ {pat} => {{ a = whole; b = t; }}, }};"),
+                format!("let {pat} = {value}; (whole, t)"),
+                format!("match ({value}) {{ {pat} => (whole, t) }}"),
             ] {
-                let src=format!("{kind} struct Ticket {{ id: Int }} enum E {{ A(Ticket) }} enum F {{ B {{ item: Ticket }} }} enum G<T> {{ A(T) }} struct Boxed<T> {{ item: T }}
-                    compose Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
-                    step change() {{ emit b; {body} }} }}");
+                let src = format!(
+                    "{kind} struct Ticket {{ id: Int }} enum E {{ A(Ticket) }} enum F {{ B {{ item: Ticket }} }} enum G<T> {{ A(T) }} struct Boxed<T> {{ item: T }}
+                    machine Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
+                    rule change() {{ a: a => w2, b: b => t2 }} where {{ emit b; let (w2, t2) = {{ {body} }}; }} }}"
+                );
                 let err = elaborate_spec(&src).expect_err("resource alias");
                 assert_eq!(err.refusal_code(), Some("linear-at-alias"), "{err}: {src}");
             }
         }
         check(&format!("{kind} struct Ticket {{ id: Int }} enum E {{ A(Ticket) }}
-            compose Tickets {{ tapes {{ a: Ticket, b: Ticket }}
-            step change() {{ let E::A(t) = E::A(a); a = b; b = t; }} }}
+            machine Tickets {{ tapes {{ a: Ticket, b: Ticket }}
+            rule change() {{ a: a => b, b: b => t }} where {{ let E::A(t) = E::A(a); }} }}
             test t {{ let tr = Tickets::init({{a: new Ticket {{id: 1}}, b: new Ticket {{id: 2}}}}).change();
                 (tr.last.tapes.a.id, tr.last.tapes.b.id) }}"),"tuple(int(2), int(1))",EXEC);
     }
@@ -443,36 +341,12 @@ fn round3_aggregate_receivers() {
         let prefix = prefix.replace("init", "Events::init({x: 0})");
         check(
             &format!(
-                "compose Events emits Int {{ tapes {{ x: U64 }}
-            step send(flag: Bool) {{ if flag {{ emit 1; }}; x = x + 1; }} }}
+                "machine Events emits Int {{ tapes {{ x: U64 }}
+            rule send(flag: Bool) {{ x: v => v + 1 }} }}
             struct R {{ trace: Trace<Events> }}
             test t {{ {prefix} let b = a.send(false); (b.last.event, b.last.tapes.x) }}"
             ),
             "tuple(none, int(1))",
-            EXEC,
-        );
-    }
-}
-
-#[test]
-fn round3_loop_captures() {
-    for (ty, arg, pat, limit) in [
-        ("E", "E::A(3)", "E::A(limit)", "limit"),
-        ("E", "E::A(3)", "E::A(limit @ y)", "limit"),
-        ("R", "new R {limit: 3}", "all @ R { limit }", "limit"),
-        ("R", "new R {limit: 3}", "all @ R { limit }", "all.limit"),
-    ] {
-        check(
-            &format!(
-                "enum E {{ A(U64) }} struct R {{ limit: U64 }}
-            compose Counter {{ tapes {{ x: U64 }}
-                step advance(n: {ty}) {{ match (n) {{
-                    {pat} => {{ while (x < {limit}) {{ x = x + 1; }}; }},
-                }}; }}
-            }}
-            test t {{ Counter::init({{x: 0}}).advance({arg}).last.tapes.x }}"
-            ),
-            "int(3)",
             EXEC,
         );
     }
@@ -538,8 +412,8 @@ fn round4_trace_sources() {
     ] {
         let prefix = prefix.replace("init", "Events::init({x: 0})");
         let src = format!(
-            "compose Events emits Int {{ tapes {{ x: U64 }}
-            step send(flag: Bool) {{ if flag {{ emit 1; }}; x = x + 1; }} }}
+            "machine Events emits Int {{ tapes {{ x: U64 }}
+            rule send(flag: Bool) {{ x: v => v + 1 }} }}
             struct R {{ trace: Trace<Events> }}
             enum E {{ A(Trace<Events>), B {{trace: Trace<Events>}} }}
             query make() -> R {{ new R {{ trace: Events::init({{x: 0}}) }} }}
@@ -547,29 +421,5 @@ fn round4_trace_sources() {
             test t {{ {prefix} let b = a.send(false); (b.last.event, b.last.tapes.x) }}"
         );
         check(&src, "tuple(none, int(1))", EXEC);
-    }
-}
-
-#[test]
-fn round4_loop_captures() {
-    for body in [
-        "match (List::get([n], 0)) { Option::Some(limit) => { LOOP }, Option::None => {} };",
-        "let limit = List::get_or([n], 0, n); LOOP",
-        "let Option::Some(limit) = List::first([n, 1]); LOOP",
-        "let Option::Some(limit) = List::last([1, n]); LOOP",
-        "match (List::concat([n], [])) { [limit] => { LOOP }, _ => {} };",
-        "let [(limit, _)] = List::concat([], [(n, 1)]); LOOP",
-        "match (Map::get(Map::insert(Map::empty(), 0, n), 0)) { Option::Some(limit) => { LOOP }, Option::None => {} };",
-    ] {
-        let body = body.replace("LOOP", "while (x < limit) { x = x + 1; };");
-        check(
-            &format!(
-                "compose Counter {{ tapes {{ x: U64 }}
-            step advance(n: U64) {{ {body} }} }}
-            test t {{ Counter::init({{x: 0}}).advance(3).last.tapes.x }}"
-            ),
-            "int(3)",
-            EXEC,
-        );
     }
 }

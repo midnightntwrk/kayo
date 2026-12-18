@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 //! Recursive-descent + Pratt parser for finalized `kayo-lang`.
 
-mod compose;
 mod decl;
 mod expr;
 mod grammar;
@@ -208,8 +207,7 @@ impl Parser {
                     if let Some(key) = super::decl_key(&item)
                         && !matches!(
                             item,
-                            TopItem::ExternHook(_)
-                                | TopItem::Law(_)
+                            TopItem::Law(_)
                                 | TopItem::TapesGroup { .. }
                                 | TopItem::TokensGroup { .. }
                         )
@@ -218,7 +216,7 @@ impl Parser {
                     } else {
                         return Err(LangError::parse(
                             pub_sp,
-                            "`pub` is only valid on const, struct, enum, fn, query, machine, compose, mapping, or grammar declarations",
+                            "`pub` is only valid on const, struct, enum, fn, effect, query, machine, mapping, or grammar declarations",
                         ));
                     }
                 }
@@ -246,13 +244,12 @@ impl Parser {
                 self.parse_fn().map(|f| TopItem::Fn(Box::new(f)))
             }
             TokenKind::KwTapes => self.parse_tapes_group(),
-            TokenKind::KwExtern => self.parse_extern_hook().map(TopItem::ExternHook),
+            TokenKind::KwEffect => self.parse_effect().map(TopItem::Effect),
             TokenKind::KwLaw => self.parse_law().map(TopItem::Law),
             TokenKind::KwMapping => self.parse_mapping().map(TopItem::Mapping),
             TokenKind::KwTokens => self.parse_tokens_group(),
             TokenKind::KwGrammar => self.parse_grammar().map(TopItem::Grammar),
             TokenKind::KwMachine => self.parse_machine().map(TopItem::Machine),
-            TokenKind::KwCompose => self.parse_compose().map(TopItem::Compose),
             TokenKind::KwQuery => self.parse_query().map(TopItem::Query),
             other => Err(LangError::parse(
                 self.span(),

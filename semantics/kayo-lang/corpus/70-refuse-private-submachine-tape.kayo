@@ -1,4 +1,4 @@
-// 70: Refusal — `compose` cannot directly access private sub-machine tapes (`private-submachine-tape`).
+// 70: Refusal — hierarchical `machine` cannot directly access private sub-machine tapes (`private-submachine-tape`).
 
 machine Cpu {
     tapes {
@@ -9,15 +9,16 @@ machine Cpu {
     }
 }
 
-compose BadEncapsulation {
+machine BadEncapsulation {
     tapes {
         cpu: Cpu,
         mirror: U8,
     }
 
-    step peek() {
-        // Forbidden: `cpu.a` is a private sub-machine tape! Must go through a rule!
-        mirror = cpu.a;
+    rule peek() {
+        cpu: c,
+        // Forbidden: `c.a` is a private sub-machine tape! Must go through a rule!
+        mirror: _ => c.a,
     }
 }
 

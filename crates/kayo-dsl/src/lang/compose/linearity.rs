@@ -102,7 +102,6 @@ pub(super) struct LinEntry {
 pub(super) struct LinEnv {
     pub(super) vars: BTreeMap<String, LinEntry>,
     pub(super) var_types: BTreeMap<String, TypeExpr>,
-    pub(super) readonly: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -249,55 +248,6 @@ fn collect_fields(
 }
 
 impl LinEnv {
-    pub(super) fn check_loop(&self, after: &Self, span: Span) -> Result<(), LangError> {
-        for (name, entry) in &self.vars {
-            if after
-                .vars
-                .get(name)
-                .is_none_or(|end| end.consumed != entry.consumed)
-            {
-                return Err(LangError::refusal(
-                    if entry.lin == Linearity::Linear {
-                        "linear-unconsumed"
-                    } else {
-                        "affine-unconsumed"
-                    },
-                    span,
-                    format!(
-                        "resource `{name}` must have the same availability before and after each iteration"
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn restore_tape(&mut self, name: &str, span: Span) -> Result<(), LangError> {
-        if self.readonly.contains(name) {
-            return Err(LangError::refusal(
-                "readonly-tape-mutation",
-                span,
-                format!("cannot mutate readonly tape `{name}`"),
-            ));
-        }
-        if let Some(entry) = self.vars.get_mut(name) {
-            if !entry.consumed {
-                return Err(LangError::refusal(
-                    if entry.lin == Linearity::Linear {
-                        "linear-unconsumed"
-                    } else {
-                        "affine-unconsumed"
-                    },
-                    span,
-                    format!("assignment would drop the live resource on tape `{name}`"),
-                ));
-            }
-            entry.consumed = false;
-            entry.span = span;
-        }
-        Ok(())
-    }
-
     pub(super) fn check_binding(&self, pat: &Pat, span: Span) -> Result<(), LangError> {
         if self.vars.is_empty() {
             return Ok(());
@@ -488,7 +438,7 @@ pub(crate) fn check_machine_linearity(
                 decls,
             )?;
         }
-        let inputs: BTreeSet<_> = env.vars.keys().cloned().collect();
+        let _inputs: BTreeSet<_> = env.vars.keys().cloned().collect();
         if let Some(st) = &rule.state_trans {
             let p = super::synth::state_pat_to_pat(&machine.name, &st.from, st.span);
             env.check_binding(&p, st.span)?;
@@ -541,7 +491,7 @@ pub(crate) fn check_machine_linearity(
         {
             check_expr_lin(expr, &mut env, ctx)?;
         }
-        env.ensure_all_consumed_since(&inputs, rule.span)?;
+        env.ensure_all_consumed_since(&BTreeSet::new(), rule.span)?;
     }
     Ok(())
 }
@@ -766,13 +716,25 @@ pub(super) fn check_expr_lin(
             let input = check_args("", args, env, lctx)?;
             Ok(inferred(expr, env, lctx, input))
         }
-        Expr::MethodCall { base, args, .. } | Expr::MethodHandle { base, args, .. } => {
+        Expr::MethodCall { base, args, .. } => {
             let mut input = Linearity::Copyable;
             if !matches!(base.as_ref(), Expr::Var(v, _) if submachine_vars.contains_key(v)) {
                 input = check_expr_lin(base, env, lctx)?.0;
             }
             let args_lin = check_args("", args, env, lctx)?;
             Ok(inferred(expr, env, lctx, max_linearity(input, args_lin)))
+        }
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            ..
+        } => {
+            let mut lin = check_expr_lin(inner, env, lctx)?.0;
+            for (_, h) in handlers {
+                let hl = check_expr_lin(h, env, lctx)?.0;
+                lin = max_linearity(lin, hl);
+            }
+            Ok(inferred(expr, env, lctx, lin))
         }
         Expr::ListFold { .. }
         | Expr::Lambda { .. }

@@ -1,5 +1,5 @@
-// 77: `compose Name emits Ev` with `emit` statements + World-2 event trace query,
-// AND nested `while` loops inside `compose run { ... }` lowered cleanly to recursive helpers.
+// 77: Hierarchical `machine Name emits Ev` with `emit` statements + World-2 event trace query,
+// AND 2D grid traversal via pure Matching Logic autonomous rules!
 
 enum JobEvent {
     BatchDone { count: U64 },
@@ -17,15 +17,17 @@ machine Counter {
     }
 }
 
-compose JobRunner emits JobEvent {
+machine JobRunner emits JobEvent {
     tapes {
         ctr: Counter,
         batches: U64,
     }
 
-    step dispatch(n: U64) {
-        let total = ctr.add(n);
-        batches = batches + 1;
+    rule dispatch(n: U64) {
+        ctr: c => c1,
+        batches: b => b + 1,
+    } where {
+        let (c1, total) = c.add(n);
         emit JobEvent::BatchDone { count: total };
     }
 }
@@ -37,22 +39,26 @@ query total_emitted_counts(tr: Trace<JobRunner>) -> U64 {
     })
 }
 
-compose GridWalker {
+machine GridWalker {
     tapes {
         row: U64,
         col: U64,
         cells: U64,
     }
 
-    run {
-        while (row < 3) {
-            col = 0;
-            while (col < 2) {
-                cells = cells + 1;
-                col = col + 1;
-            };
-            row = row + 1;
-        };
+    rule visit_cell {
+        row: r,
+        col: c => c + 1,
+        cells: n => n + 1,
+    } where {
+        requires r < 3 && c < 2;
+    }
+
+    rule next_row {
+        row: r => r + 1,
+        col: 2 => 0,
+    } where {
+        requires r < 3;
     }
 }
 
@@ -67,6 +73,6 @@ test compose_emits_and_nested_while {
         col: 0,
         cells: 0,
     });
-    // emitted counts: 4 then 10 => sum 14; nested while visits 3 * 2 = 6 cells
+    // emitted counts: 4 then 10 => sum 14; grid walk visits 3 * 2 = 6 cells
     (total_emitted_counts(jr), (jr.last.tapes.batches, gw.last.tapes.cells))
 }

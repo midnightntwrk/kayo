@@ -34,19 +34,6 @@ struct SealedMachine {
     rls: List<SealedRule>,
 }
 
-struct SealedComposeStep {
-    name: Str,
-    params: List<KParam>,
-    body: KBlock,
-}
-
-struct SealedCompose {
-    name: Str,
-    tps: Map<Str, KType>,
-    steps: List<SealedComposeStep>,
-    run_body: Option<KBlock>,
-}
-
 struct SealedMapping {
     src_w: KWidth,
     arms: List<KMappingArm>,
@@ -76,7 +63,6 @@ struct EvalWorld {
     mappings: Map<Str, SealedMapping>,
     grammars: Map<Str, ObjGrammar>,
     machines: Map<Str, SealedMachine>,
-    composes: Map<Str, SealedCompose>,
     struct_fields: Map<Str, Map<Str, KType>>,
     tapes_groups: Map<Str, List<KTapeDecl>>,
     tokens_groups: Map<Str, List<ObjTokSpec>>,
@@ -94,7 +80,6 @@ fn empty_eval_world() -> EvalWorld {
         mappings: Map::empty(),
         grammars: Map::empty(),
         machines: Map::empty(),
-        composes: Map::empty(),
         struct_fields: Map::empty(),
         tapes_groups: Map::empty(),
         tokens_groups: Map::empty(),
@@ -151,28 +136,6 @@ fn remove_sealed_rule(rls: List<SealedRule>, target: Str) -> List<SealedRule> {
             rest
         } else {
             List::concat([r], remove_sealed_rule(rest, target))
-        },
-    }
-}
-
-fn replace_compose_step(stps: List<SealedComposeStep>, target: Str, new_s: SealedComposeStep) -> List<SealedComposeStep> {
-    match stps {
-        [] => [new_s],
-        [s, rest @ ..] => if s.name == target {
-            List::concat([new_s], rest)
-        } else {
-            List::concat([s], replace_compose_step(rest, target, new_s))
-        },
-    }
-}
-
-fn remove_compose_step(stps: List<SealedComposeStep>, target: Str) -> List<SealedComposeStep> {
-    match stps {
-        [] => [],
-        [s, rest @ ..] => if s.name == target {
-            rest
-        } else {
-            List::concat([s], remove_compose_step(rest, target))
         },
     }
 }
@@ -249,36 +212,6 @@ fn seal_machine_items(
     }
 }
 
-fn seal_compose_items(
-    items: List<KComposeItem>,
-    groups: Map<Str, List<KTapeDecl>>,
-    tps: Map<Str, KType>,
-    stps: List<SealedComposeStep>,
-    run_b: Option<KBlock>,
-) -> (Map<Str, KType>, List<SealedComposeStep>, Option<KBlock>) {
-    match items {
-        [] => (tps, stps, run_b),
-        [it, rest @ ..] => match it {
-            KComposeItem::Tapes(ts) => {
-                let (tps2, _) = expand_eval_tapes_ro(tape_decl_list_vec(ts), groups, tps, Set::empty());
-                seal_compose_items(rest, groups, tps2, stps, run_b)
-            },
-            KComposeItem::RemoveStep(sn) =>
-                seal_compose_items(rest, groups, tps, remove_compose_step(stps, sn), run_b),
-            KComposeItem::Step(sn, ps_l, _, body) => {
-                let sc = new SealedComposeStep { name: sn, params: param_list_vec(ps_l), body: body };
-                seal_compose_items(rest, groups, tps, List::push(stps, sc), run_b)
-            },
-            KComposeItem::OverrideStep(sn, ps_l, _, body) => {
-                let sc = new SealedComposeStep { name: sn, params: param_list_vec(ps_l), body: body };
-                seal_compose_items(rest, groups, tps, replace_compose_step(stps, sn, sc), run_b)
-            },
-            KComposeItem::Run(body) =>
-                seal_compose_items(rest, groups, tps, stps, Option::Some(body)),
-        },
-    }
-}
-
 fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, Str> {
     match items {
         [] => Result::Ok(w),
@@ -330,18 +263,6 @@ fn build_eval_world(items: List<KTopItem>, w: EvalWorld) -> Result<EvalWorld, St
                     let sm = new SealedMachine { name: mname, tps: tps, ro_tps: ro_tps, sts: sts, terminals: terms, rls: rls };
                     new EvalWorld { ..w, machines: Map::insert(w.machines, mname, sm) }
                 },
-                KTopItem::Compose(KComposeDecl::Compose(cname, opt_ref, _, citems)) => {
-                    let (bt, bst, brun) = match opt_ref {
-                        Option::Some(KRefines::Refines(bn, _)) => match Map::get(w.composes, bn) {
-                            Option::Some(bc) => (bc.tps, bc.steps, bc.run_body),
-                            Option::None => (Map::empty(), [], Option::None),
-                        },
-                        Option::None => (Map::empty(), [], Option::None),
-                    };
-                    let (tps, stps, run_b) = seal_compose_items(citems, w.tapes_groups, bt, bst, brun);
-                    let sc = new SealedCompose { name: cname, tps: tps, steps: stps, run_body: run_b };
-                    new EvalWorld { ..w, composes: Map::insert(w.composes, cname, sc) }
-                },
                 _ => w,
             };
             build_eval_world(rest, w2)
@@ -370,7 +291,8 @@ fn build_right_tuple(es: List<KVal>) -> KVal {
     match es {
         [] => KVal::Unit,
         [x] => x,
-        [x, rest @ ..] => KVal::Tuple(x, build_right_tuple(rest)),
+        [a, b] => KVal::Tuple(a, b),
+        xs => KVal::NTuple(xs),
     }
 }
 
@@ -695,18 +617,22 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
 
 fn eval_apply_closure(cl: KVal, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match cl {
-        KVal::Closure(ps, body, cenv) => {
-            let env2 = bind_closure_params(ps, args, cenv);
-            eval_expr(body, w, env2)
+        KVal::Closure(ps, body, cenv) => match bind_closure_params(ps, args, cenv) {
+            Option::Some(env2) => eval_expr(body, w, env2),
+            Option::None => EvalFlow::Refused("let-pattern-mismatch"),
         },
         _ => EvalFlow::Refused("undesugared-lambda"),
     }
 }
 
-fn bind_closure_params(ps: List<Str>, args: List<KVal>, env: Map<Str, KVal>) -> Map<Str, KVal> {
+fn bind_closure_params(ps: List<KPat>, args: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match (ps, args) {
-        ([p, pr @ ..], [a, ar @ ..]) => bind_closure_params(pr, ar, Map::insert(env, p, a)),
-        _ => env,
+        ([], []) => Option::Some(env),
+        ([p, pr @ ..], [a, ar @ ..]) => {
+            let bound = match_pat(p, a, Map::empty())?;
+            bind_closure_params(pr, ar, merge_str_maps(env, bound))
+        },
+        _ => Option::Some(env),
     }
 }
 
@@ -805,6 +731,8 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         ("Map", "retain", [KVal::Map(m), cl]) => Option::Some(eval_map_retain_loop(Map::entries(m), cl, w, Map::empty())),
         ("Map", "reduce_by_key", [KVal::List(xs), init_v, cl]) =>
             Option::Some(eval_map_reduce_by_key_loop(xs, init_v, cl, w, Map::empty())),
+        ("Map", "map_step", [KVal::Map(m), cl]) =>
+            Option::Some(eval_map_map_step_pure(Map::entries(m), cl, w, Map::empty(), [])),
         ("Set", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Set(Map::empty()))),
         ("Set", "insert", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Set(Map::insert(s, normalize_map_key(v), true)))),
         ("Set", "contains", [KVal::Set(s), v]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(s, normalize_map_key(v))))),
@@ -888,6 +816,19 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
             Option::None => Option::None,
         },
         ("Pool", "empty", []) => Option::Some(EvalFlow::Ok(KVal::Pool("", 0, Map::empty()))),
+        ("Pool", "spawn", [KVal::Pool(pm, next_id, items), init_v]) => {
+            let pm2 = if pm != "" {
+                pm
+            } else {
+                match init_v {
+                    KVal::List([KVal::Step(mn, _, _, _), ..]) => mn,
+                    _ => pm,
+                }
+            };
+            Option::Some(EvalFlow::Ok(KVal::Pool(pm2, next_id + 1, Map::insert(items, next_id, init_v))))
+        },
+        ("Pool", "map_step", [KVal::Pool(pm, next_id, items), cl]) =>
+            Option::Some(eval_pool_map_step_pure(pm, next_id, Map::entries(items), cl, w, Map::empty(), [])),
         ("Pool", "len", [KVal::Pool(_, _, items)]) =>
             Option::Some(EvalFlow::Ok(KVal::Int(KWidth::U64, U64::to_int(List::len(Map::entries(items)))))),
         ("Pool", "entries", [KVal::Pool(_, _, items)]) => {
@@ -1320,12 +1261,21 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
         },
         KExpr::MethodCall(recv_e, mname, args_l) => match eval_expr(recv_e, w, env) {
             EvalFlow::Ok(rv) => match eval_expr_list(expr_list_vec(args_l), w, env) {
-                Result::Ok(args) => eval_trace_method_call(rv, mname, args, w),
+                Result::Ok(args) => if w.in_rule_mode {
+                    eval_submachine_method_call(rv, mname, args, w)
+                } else {
+                    eval_trace_method_call(rv, mname, args, w)
+                },
                 Result::Err(fl) => fl,
             },
             other => other,
         },
-        KExpr::Index(a, i) => eval_expr(KExpr::Field(a, Int::to_str(i)), w, env),
+        KExpr::HandleEffect(inner, binds_l) =>
+            eval_handle_effect_expr(inner, effect_bind_list_vec(binds_l), w, env),
+        KExpr::Index(a, i) => match eval_expr(a, w, env) {
+            EvalFlow::Ok(v) => eval_tuple_index(v, i),
+            other => other,
+        },
         KExpr::Field(a, fname) => match eval_expr(a, w, env) {
             EvalFlow::Ok(v) => eval_field_access(v, fname),
             other => other,
@@ -1339,10 +1289,13 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             other => other,
         },
         KExpr::IsPat(a, pat) => match eval_expr(a, w, env) {
-            EvalFlow::Ok(v) => EvalFlow::Ok(KVal::Bool(match match_pat(pat, v, Map::empty()) {
-                Option::Some(_) => true,
-                Option::None => false,
-            })),
+            EvalFlow::Ok(v) => {
+                let target = maybe_unwrap_sub_state(v, pat);
+                EvalFlow::Ok(KVal::Bool(match match_pat(pat, target, Map::empty()) {
+                    Option::Some(_) => true,
+                    Option::None => false,
+                }))
+            },
             other => other,
         },
         KExpr::Neg(a) => match eval_expr(a, w, env) {
@@ -1417,10 +1370,14 @@ fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
             other => other,
         },
         KExpr::Match(KCondExpr::Wrap(scr_e), arms_l) => match eval_expr(scr_e, w, env) {
-            EvalFlow::Ok(scr) => eval_match_arms(match_arm_list_vec(arms_l), scr, w, env),
+            EvalFlow::Ok(scr) => {
+                let arms = match_arm_list_vec(arms_l);
+                let eff_scr = maybe_unwrap_sub_state_arms(scr, arms);
+                eval_match_arms(arms, eff_scr, w, env)
+            },
             other => other,
         },
-        KExpr::Lambda(ps_l, body) => EvalFlow::Ok(KVal::Closure(id_list_vec(ps_l), body, env)),
+        KExpr::Lambda(ps_l, body) => EvalFlow::Ok(KVal::Closure(pat_list_vec(ps_l), body, env)),
         KExpr::Forall(x, dom, body) => match lookup_var(dom, w, env) {
             Option::Some(KVal::List(xs)) => eval_forall_list(xs, x, body, true, w, env),
             _ => EvalFlow::Refused("fold-non-list"),
@@ -1502,13 +1459,7 @@ fn eval_machine_or_compose_init(mname: Str, fm: Map<Str, KVal>, w: EvalWorld) ->
             let st = machine_init_state(sm);
             EvalFlow::Ok(KVal::List([KVal::Step(mname, tps, st, KVal::NoneVal)]))
         },
-        Option::None => match Map::get(w.composes, mname) {
-            Option::Some(sc) => {
-                let tps = coerce_field_map(fm, sc.tps);
-                EvalFlow::Ok(KVal::List([KVal::Step(mname, tps, KVal::Ctor(mname, "Running", []), KVal::NoneVal)]))
-            },
-            Option::None => EvalFlow::Refused("unknown-machine"),
-        },
+        Option::None => EvalFlow::Refused("unknown-machine"),
     }
 }
 
@@ -1638,7 +1589,8 @@ fn apply_rule_writes(
                     Option::Some(ty) => coerce_val_type(ty, v),
                     Option::None => v,
                 };
-                apply_rule_writes(rest, tp_tys, Map::insert(tps, n, cv), w, env)
+                let pv = prune_pool_val(cv, w);
+                apply_rule_writes(rest, tp_tys, Map::insert(tps, n, pv), w, env)
             },
             other => Result::Err(other),
         },
@@ -1807,47 +1759,65 @@ fn eval_machine_or_compose_run(
             let init_step = KVal::Step(mname, tps, st, KVal::NoneVal);
             machine_run_loop(sm, [init_step], init_step, handle_arms, w, env, 500)
         },
-        Option::None => match Map::get(w.composes, mname) {
-            Option::Some(sc) => {
-                let tps = coerce_field_map(fm, sc.tps);
-                let init_step = KVal::Step(mname, tps, KVal::Ctor(mname, "Running", []), KVal::NoneVal);
-                match sc.run_body {
-                    Option::Some(rb) => {
-                        let ctx0 = new ComposeCtx {
-                            tps: tps,
-                            tp_tys: sc.tps,
-                            locals: Map::empty(),
-                            mut_aliases: Map::empty(),
-                            emitted: KVal::NoneVal,
-                        };
-                        match eval_compose_block(rb, w, ctx0) {
-                            Result::Ok((_, ctx1)) => {
-                                let done_step = KVal::Step(mname, ctx1.tps, KVal::Ctor(mname, "Done", []), ctx1.emitted);
-                                EvalFlow::Ok(KVal::List([init_step, done_step]))
-                            },
-                            Result::Err(c) => EvalFlow::Refused(c),
-                        }
-                    },
-                    Option::None => EvalFlow::Ok(KVal::List([init_step])),
-                }
-            },
-            Option::None => EvalFlow::Refused("unknown-machine"),
-        },
+        Option::None => EvalFlow::Refused("unknown-machine"),
     }
 }
 
-// --- Stateful `compose` Operational Semantics ---
+// --- Pure Hierarchical Machine & One-Shot Effect Semantics ---
 
-struct ComposeCtx {
-    tps: Map<Str, KVal>,
-    tp_tys: Map<Str, KType>,
-    locals: Map<Str, KVal>,
-    mut_aliases: Map<Str, (Str, KVal)>,
-    emitted: KVal,
+fn eval_tuple_index(v: KVal, i: Int) -> EvalFlow {
+    if i < 0 {
+        EvalFlow::Refused("tuple-index-out-of-bounds")
+    } else {
+        match v {
+            KVal::Tuple(a, b) =>
+                if i == 0 { EvalFlow::Ok(a) }
+                else if i == 1 { EvalFlow::Ok(b) }
+                else { EvalFlow::Refused("tuple-index-out-of-bounds") },
+            KVal::NTuple(xs) => {
+                let u = Int::to_u64(i);
+                if u >= List::len(xs) {
+                    EvalFlow::Refused("tuple-index-out-of-bounds")
+                } else {
+                    EvalFlow::Ok(List::get_or(xs, u, KVal::Unit))
+                }
+            },
+            _ => EvalFlow::Refused("missing-field"),
+        }
+    }
 }
 
-fn compose_lookup_env(ctx: ComposeCtx) -> Map<Str, KVal> {
-    merge_str_maps(ctx.tps, ctx.locals)
+fn pat_is_state_ctor(pat: KPat) -> Bool {
+    match pat {
+        KPat::CtorUnit(en, _) | KPat::CtorTuple(en, _, _) | KPat::CtorStruct(en, _, _) =>
+            en != "Option" && en != "Result",
+        KPat::Or(l, r) => pat_is_state_ctor(l) || pat_is_state_ctor(r),
+        KPat::At(_, inner) => pat_is_state_ctor(inner),
+        _ => false,
+    }
+}
+
+fn arms_match_state_ctor(arms: List<KMatchArm>) -> Bool {
+    match arms {
+        [] => false,
+        [KMatchArm::Arm(p, _, _), rest @ ..] => pat_is_state_ctor(p) || arms_match_state_ctor(rest),
+    }
+}
+
+fn maybe_unwrap_sub_state(v: KVal, pat: KPat) -> KVal {
+    match v {
+        KVal::List([KVal::Step(_, _, _, _), ..]) =>
+            if pat_is_state_ctor(pat) { compose_submachine_state(v) } else { v },
+        _ => v,
+    }
+}
+
+fn maybe_unwrap_sub_state_arms(v: KVal, arms: List<KMatchArm>) -> KVal {
+    match v {
+        KVal::List([KVal::Step(_, _, _, _), ..]) =>
+            if arms_match_state_ctor(arms) { compose_submachine_state(v) } else { v },
+        _ => v,
+    }
 }
 
 fn compose_is_terminal_val(v: KVal, w: EvalWorld) -> Bool {
@@ -1858,15 +1828,33 @@ fn compose_is_terminal_val(v: KVal, w: EvalWorld) -> Bool {
                 false
             } else {
                 match List::get_or(steps, n - 1, KVal::Unit) {
-                    KVal::Step(mname, _, KVal::Ctor(_, st_name, _), _) => match Map::get(w.machines, mname) {
+                    KVal::Step(mname, _, KVal::Ctor(_, st_name, _), _)
+                    | KVal::Step(mname, _, KVal::CtorStruct(_, st_name, _), _) => match Map::get(w.machines, mname) {
                         Option::Some(sm) => Set::contains(sm.terminals, st_name),
-                        Option::None => st_name == "Done",
+                        Option::None => false,
                     },
                     _ => false,
                 }
             }
         },
         _ => false,
+    }
+}
+
+fn prune_pool_entries(entries: List<(Int, KVal)>, w: EvalWorld, acc: Map<Int, KVal>) -> Map<Int, KVal> {
+    match entries {
+        [] => acc,
+        [(id, p_val), rest @ ..] => {
+            let acc2 = if compose_is_terminal_val(p_val, w) { acc } else { Map::insert(acc, id, p_val) };
+            prune_pool_entries(rest, w, acc2)
+        },
+    }
+}
+
+fn prune_pool_val(v: KVal, w: EvalWorld) -> KVal {
+    match v {
+        KVal::Pool(pm, next_id, items) => KVal::Pool(pm, next_id, prune_pool_entries(Map::entries(items), w, Map::empty())),
+        other => other,
     }
 }
 
@@ -1903,87 +1891,97 @@ fn block_has_req_eval(b: KBlock) -> Bool {
     }
 }
 
-fn eval_submachine_call(sub_val: KVal, rname: Str, args: List<KVal>, w: EvalWorld) -> Result<(KVal, KVal), Str> {
+fn eval_pool_map_step_pure(
+    pm: Str,
+    next_id: Int,
+    entries: List<(Int, KVal)>,
+    cl: KVal,
+    w: EvalWorld,
+    new_items: Map<Int, KVal>,
+    outputs: List<KVal>,
+) -> EvalFlow {
+    match entries {
+        [] => EvalFlow::Ok(KVal::Tuple(KVal::Pool(pm, next_id, new_items), KVal::List(outputs))),
+        [(id, p_val), rest @ ..] => match eval_apply_closure(cl, [KVal::Int(KWidth::U64, id), p_val], w) {
+            EvalFlow::Ok(KVal::Tuple(updated_p, out_v)) => {
+                let items2 = if compose_is_terminal_val(updated_p, w) {
+                    new_items
+                } else {
+                    Map::insert(new_items, id, updated_p)
+                };
+                let outs2 = List::push(outputs, KVal::Tuple(KVal::Int(KWidth::U64, id), out_v));
+                eval_pool_map_step_pure(pm, next_id, rest, cl, w, items2, outs2)
+            },
+            EvalFlow::Ok(_) => EvalFlow::Refused("type-mismatch-binop"),
+            other => other,
+        },
+    }
+}
+
+fn eval_map_map_step_pure(
+    entries: List<(KVal, KVal)>,
+    cl: KVal,
+    w: EvalWorld,
+    new_map: Map<KVal, KVal>,
+    outputs: List<KVal>,
+) -> EvalFlow {
+    match entries {
+        [] => EvalFlow::Ok(KVal::Tuple(KVal::Map(new_map), KVal::List(outputs))),
+        [(k, m_val), rest @ ..] => match eval_apply_closure(cl, [k, m_val], w) {
+            EvalFlow::Ok(KVal::Tuple(updated_m, out_v)) => {
+                let nm2 = Map::insert(new_map, k, updated_m);
+                let outs2 = List::push(outputs, KVal::Tuple(k, out_v));
+                eval_map_map_step_pure(rest, cl, w, nm2, outs2)
+            },
+            EvalFlow::Ok(_) => EvalFlow::Refused("type-mismatch-binop"),
+            other => other,
+        },
+    }
+}
+
+fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match sub_val {
         KVal::List(steps) => {
             let n = List::len(steps);
             if n == 0 {
-                Result::Err("input-rule-not-enabled")
+                EvalFlow::Refused("input-rule-not-enabled")
             } else {
                 let last_s = List::get_or(steps, n - 1, KVal::Unit);
                 match last_s {
-                    KVal::Step(mname, cur_tps, _, _) => match Map::get(w.machines, mname) {
-                        Option::Some(sm) => match find_sealed_rule(sm.rls, rname) {
-                            Option::Some(r) => {
-                                let guarded = sub_is_guarded_rule(r);
-                                match try_fire_rule(sm, r, args, last_s, w) {
-                                    RuleFireResult::Fired(ns, rv) => {
-                                        let out_v = if guarded { KVal::SomeVal(rv) } else { rv };
-                                        Result::Ok((KVal::List(List::push(steps, ns)), out_v))
-                                    },
-                                    RuleFireResult::NotEnabled => {
-                                        if guarded {
-                                            Result::Ok((KVal::List(steps), KVal::NoneVal))
-                                        } else {
-                                            Result::Err("input-rule-not-enabled")
-                                        }
-                                    },
-                                    RuleFireResult::Refused(c) => Result::Err(c),
-                                }
-                            },
-                            Option::None => Result::Err("unknown-submachine-rule"),
-                        },
-                        Option::None => match Map::get(w.composes, mname) {
-                            Option::Some(sc) => {
-                                if rname == "run" {
-                                    match sc.run_body {
-                                        Option::Some(rb) => {
-                                            let cctx = new ComposeCtx {
-                                                tps: cur_tps,
-                                                tp_tys: sc.tps,
-                                                locals: Map::empty(),
-                                                mut_aliases: Map::empty(),
-                                                emitted: KVal::NoneVal,
-                                            };
-                                            let (_, cctx1) = eval_compose_block(rb, w, cctx)?;
-                                            let done_s = KVal::Step(mname, cctx1.tps, KVal::Ctor(mname, "Done", []), cctx1.emitted);
-                                            Result::Ok((KVal::List(List::push(steps, done_s)), KVal::Unit))
+                    KVal::Step(mname, _, _, _) => match Map::get(w.machines, mname) {
+                        Option::Some(sm) => if rname == "run" {
+                            machine_run_loop(sm, steps, last_s, [], w, Map::empty(), 500)
+                        } else {
+                            match find_sealed_rule(sm.rls, rname) {
+                                Option::Some(r) => {
+                                    let guarded = sub_is_guarded_rule(r);
+                                    let has_ret = match r.ret_ty { Option::Some(_) => true, Option::None => false };
+                                    match try_fire_rule(sm, r, args, last_s, w) {
+                                        RuleFireResult::Fired(ns, rv) => {
+                                            let next_sub = KVal::List(List::push(steps, ns));
+                                            let base_v = if has_ret { KVal::Tuple(next_sub, rv) } else { next_sub };
+                                            EvalFlow::Ok(if guarded { KVal::SomeVal(base_v) } else { base_v })
                                         },
-                                        Option::None => Result::Ok((KVal::List(steps), KVal::Unit)),
-                                    }
-                                } else {
-                                    match find_compose_step(sc.steps, rname) {
-                                        Option::Some(st) => {
-                                            let cctx = new ComposeCtx {
-                                                tps: cur_tps,
-                                                tp_tys: sc.tps,
-                                                locals: bind_fn_params(st.params, args, Map::empty()),
-                                                mut_aliases: Map::empty(),
-                                                emitted: KVal::NoneVal,
-                                            };
-                                            let (rv, cctx1) = eval_compose_block(st.body, w, cctx)?;
-                                            let next_s = KVal::Step(mname, cctx1.tps, KVal::Ctor(mname, "Running", []), cctx1.emitted);
-                                            Result::Ok((KVal::List(List::push(steps, next_s)), rv))
+                                        RuleFireResult::NotEnabled => {
+                                            if guarded {
+                                                EvalFlow::Ok(KVal::NoneVal)
+                                            } else {
+                                                EvalFlow::Refused("input-rule-not-enabled")
+                                            }
                                         },
-                                        Option::None => Result::Err("unknown-submachine-rule"),
+                                        RuleFireResult::Refused(c) => EvalFlow::Refused(c),
                                     }
-                                }
-                            },
-                            Option::None => Result::Err("unknown-machine"),
+                                },
+                                Option::None => EvalFlow::Refused("unknown-submachine-rule"),
+                            }
                         },
+                        Option::None => EvalFlow::Refused("unknown-machine"),
                     },
-                    _ => Result::Err("invalid-trace-method"),
+                    _ => EvalFlow::Refused("invalid-trace-method"),
                 }
             }
         },
-        _ => Result::Err("invalid-trace-method"),
-    }
-}
-
-fn find_compose_step(stps: List<SealedComposeStep>, name: Str) -> Option<SealedComposeStep> {
-    match stps {
-        [] => Option::None,
-        [s, rest @ ..] => if s.name == name { Option::Some(s) } else { find_compose_step(rest, name) },
+        _ => EvalFlow::Refused("invalid-trace-method"),
     }
 }
 
@@ -1996,11 +1994,10 @@ fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) 
             } else {
                 let last_s = List::get_or(steps, n - 1, KVal::Unit);
                 match last_s {
-                    KVal::Step(mach_n, cur_tps, _, _) => match Map::get(w.machines, mach_n) {
+                    KVal::Step(mach_n, _, _, _) => match Map::get(w.machines, mach_n) {
                         Option::Some(sm) => match find_sealed_rule(sm.rls, mname) {
                             Option::Some(r) => match try_fire_rule(sm, r, args, last_s, w) {
                                 RuleFireResult::Fired(ns, _) => {
-                                    // After input rule fires, run auto-rules until quiescent!
                                     machine_run_loop(sm, List::push(steps, ns), ns, [], w, Map::empty(), 500)
                                 },
                                 RuleFireResult::NotEnabled => EvalFlow::Refused("input-rule-not-enabled"),
@@ -2008,28 +2005,7 @@ fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) 
                             },
                             Option::None => EvalFlow::Refused("invalid-trace-method"),
                         },
-                        Option::None => match Map::get(w.composes, mach_n) {
-                            Option::Some(sc) => match find_compose_step(sc.steps, mname) {
-                                Option::Some(st) => {
-                                    let cctx = new ComposeCtx {
-                                        tps: cur_tps,
-                                        tp_tys: sc.tps,
-                                        locals: bind_fn_params(st.params, args, Map::empty()),
-                                        mut_aliases: Map::empty(),
-                                        emitted: KVal::NoneVal,
-                                    };
-                                    match eval_compose_block(st.body, w, cctx) {
-                                        Result::Ok((_, cctx1)) => {
-                                            let next_s = KVal::Step(mach_n, cctx1.tps, KVal::Ctor(mach_n, "Running", []), cctx1.emitted);
-                                            EvalFlow::Ok(KVal::List(List::push(steps, next_s)))
-                                        },
-                                        Result::Err(c) => EvalFlow::Refused(c),
-                                    }
-                                },
-                                Option::None => EvalFlow::Refused("invalid-trace-method"),
-                            },
-                            Option::None => EvalFlow::Refused("unknown-machine"),
-                        },
+                        Option::None => EvalFlow::Refused("unknown-machine"),
                     },
                     _ => EvalFlow::Refused("invalid-trace-method"),
                 }
@@ -2039,375 +2015,487 @@ fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) 
     }
 }
 
-fn compose_handle_loop(
-    sub_name: Str,
-    arms: List<KHandleArm>,
-    w: EvalWorld,
-    ctx: ComposeCtx,
-    budget: Int,
-) -> Result<ComposeCtx, Str> {
-    if budget <= 0 {
-        Result::Ok(ctx)
-    } else {
-        let sub_val = Map::get_or(ctx.tps, sub_name, KVal::Unit);
-        let cur_st = compose_submachine_state(sub_val);
-        let mname = match cur_st {
-            KVal::Ctor(m, _, _) | KVal::CtorStruct(m, _, _) => m,
-            _ => "",
-        };
-        match find_matching_compose_handle_arm(arms, mname, cur_st, ctx.locals) {
-            Option::None => Result::Ok(ctx),
-            Option::Some((rhs, locals2)) => {
-                let ctx1 = new ComposeCtx { ..ctx, locals: locals2 };
-                let (_, ctx2) = eval_compose_expr(rhs, w, ctx1)?;
-                let ctx3 = new ComposeCtx { ..ctx2, locals: ctx.locals };
-                compose_handle_loop(sub_name, arms, w, ctx3, budget - 1)
-            },
-        }
-    }
-}
+// --- One-Shot Effect Handler Evaluation (`handle c.rule(args) with Eff => h`) ---
 
-fn find_matching_compose_handle_arm(
-    arms: List<KHandleArm>,
-    mname: Str,
-    cur_st: KVal,
-    locals: Map<Str, KVal>,
-) -> Option<(KExpr, Map<Str, KVal>)> {
-    match arms {
-        [] => Option::None,
-        [KHandleArm::Arm(sp, rhs), rest @ ..] => match match_state_pat(sp, mname, cur_st, locals) {
-            Option::Some(l2) => Option::Some((rhs, l2)),
-            Option::None => find_matching_compose_handle_arm(rest, mname, cur_st, locals),
-        },
-    }
-}
-
-fn eval_pool_map_step_loop(
-    entries: List<(Int, KVal)>,
-    id_var: Str,
-    p_var: Str,
-    body: KExpr,
-    w: EvalWorld,
-    ctx: ComposeCtx,
-    new_items: Map<Int, KVal>,
-    outputs: List<KVal>,
-) -> Result<(Map<Int, KVal>, List<KVal>), Str> {
-    match entries {
-        [] => Result::Ok((new_items, outputs)),
-        [(id, p_val), rest @ ..] => {
-            let sub_ctx = new ComposeCtx {
-                ..ctx,
-                tps: Map::insert(ctx.tps, p_var, p_val),
-                locals: Map::insert(ctx.locals, id_var, KVal::Int(KWidth::U64, id)),
-            };
-            let (out_v, sub_ctx2) = eval_compose_expr(body, w, sub_ctx)?;
-            let updated_p = Map::get_or(sub_ctx2.tps, p_var, p_val);
-            let items2 = if compose_is_terminal_val(updated_p, w) {
-                new_items
+fn invoke_effect_handler(h_val: KVal, op: Str, args: List<KVal>, w: EvalWorld) -> Result<(KVal, KVal), EvalFlow> {
+    match h_val {
+        KVal::List(steps) => {
+            let n = List::len(steps);
+            if n == 0 {
+                Result::Err(EvalFlow::Refused("input-rule-not-enabled"))
             } else {
-                Map::insert(new_items, id, updated_p)
-            };
-            let outs2 = List::push(outputs, KVal::Tuple(KVal::Int(KWidth::U64, id), out_v));
-            eval_pool_map_step_loop(rest, id_var, p_var, body, w, ctx, items2, outs2)
-        },
-    }
-}
-
-fn eval_map_map_step_loop(
-    entries: List<(KVal, KVal)>,
-    k_var: Str,
-    v_var: Str,
-    body: KExpr,
-    w: EvalWorld,
-    ctx: ComposeCtx,
-    new_map: Map<KVal, KVal>,
-    outputs: List<KVal>,
-) -> Result<(Map<KVal, KVal>, List<KVal>), Str> {
-    match entries {
-        [] => Result::Ok((new_map, outputs)),
-        [(k, m_val), rest @ ..] => {
-            let sub_ctx = new ComposeCtx {
-                ..ctx,
-                tps: Map::insert(ctx.tps, v_var, m_val),
-                locals: Map::insert(ctx.locals, k_var, k),
-            };
-            let (out_v, sub_ctx2) = eval_compose_expr(body, w, sub_ctx)?;
-            let updated_m = Map::get_or(sub_ctx2.tps, v_var, m_val);
-            let nm2 = Map::insert(new_map, k, updated_m);
-            let outs2 = List::push(outputs, KVal::Tuple(k, out_v));
-            eval_map_map_step_loop(rest, k_var, v_var, body, w, ctx, nm2, outs2)
-        },
-    }
-}
-
-fn eval_compose_expr(e: KExpr, w: EvalWorld, ctx: ComposeCtx) -> Result<(KVal, ComposeCtx), Str> {
-    match e {
-        KExpr::Block(b) => eval_compose_block(b, w, ctx),
-        KExpr::Assign(KExpr::Var(tname), rhs) => {
-            let (v, ctx1) = eval_compose_expr(rhs, w, ctx)?;
-            let cv = match Map::get(ctx1.tp_tys, tname) {
-                Option::Some(ty) => coerce_val_type(ty, v),
-                Option::None => v,
-            };
-            Result::Ok((KVal::Unit, new ComposeCtx { ..ctx1, tps: Map::insert(ctx1.tps, tname, cv) }))
-        },
-        KExpr::Handle(KExpr::MethodCall(KExpr::Var(sub_n), rname, args_l), arms_l) => {
-            let (_, ctx1) = eval_compose_expr(KExpr::MethodCall(KExpr::Var(sub_n), rname, args_l), w, ctx)?;
-            let ctx2 = compose_handle_loop(sub_n, handle_arm_list_vec(arms_l), w, ctx1, 64)?;
-            Result::Ok((KVal::Unit, ctx2))
-        },
-        KExpr::MethodCall(KExpr::Var(sub_n), rname, args_l) => {
-            let args_res = match eval_expr_list(expr_list_vec(args_l), w, compose_lookup_env(ctx)) {
-                Result::Ok(vs) => Result::Ok(vs),
-                Result::Err(EvalFlow::Refused(c)) => Result::Err(c),
-                Result::Err(_) => Result::Err("type-mismatch-binop"),
-            };
-            let args = args_res?;
-            match Map::get(ctx.mut_aliases, sub_n) {
-                Option::Some((map_tape, map_key)) => match Map::get(ctx.tps, map_tape) {
-                    Option::Some(KVal::Map(m)) => match Map::get(m, map_key) {
-                        Option::Some(sub_v) => {
-                            let (new_sub, ret_v) = eval_submachine_call(sub_v, rname, args, w)?;
-                            let new_m = Map::insert(m, map_key, new_sub);
-                            let ctx2 = new ComposeCtx { ..ctx, tps: Map::insert(ctx.tps, map_tape, KVal::Map(new_m)) };
-                            Result::Ok((ret_v, ctx2))
+                let last_s = List::get_or(steps, n - 1, KVal::Unit);
+                match last_s {
+                    KVal::Step(mname, _, _, _) => match Map::get(w.machines, mname) {
+                        Option::Some(sm) => match find_sealed_rule(sm.rls, op) {
+                            Option::Some(r) => match try_fire_rule(sm, r, args, last_s, w) {
+                                RuleFireResult::Fired(ns, rv) => Result::Ok((KVal::List(List::push(steps, ns)), rv)),
+                                RuleFireResult::NotEnabled => Result::Err(EvalFlow::PropNone),
+                                RuleFireResult::Refused(c) => Result::Err(EvalFlow::Refused(c)),
+                            },
+                            Option::None => Result::Err(EvalFlow::Refused("effect-handler-mismatch")),
                         },
-                        Option::None => Result::Err("missing-field"),
+                        Option::None => Result::Err(EvalFlow::Refused("unknown-machine")),
                     },
-                    _ => Result::Err("missing-field"),
-                },
-                Option::None => match Map::get(ctx.tps, sub_n) {
-                    Option::Some(sub_v) => {
-                        let (new_sub, ret_v) = eval_submachine_call(sub_v, rname, args, w)?;
-                        let ctx2 = new ComposeCtx { ..ctx, tps: Map::insert(ctx.tps, sub_n, new_sub) };
-                        Result::Ok((ret_v, ctx2))
-                    },
-                    Option::None => match eval_expr(KExpr::MethodCall(KExpr::Var(sub_n), rname, args_l), w, compose_lookup_env(ctx)) {
-                        EvalFlow::Ok(v) => Result::Ok((v, ctx)),
-                        EvalFlow::Refused(c) => Result::Err(c),
-                        _ => Result::Err("invalid-trace-method"),
-                    },
-                },
+                    _ => Result::Err(EvalFlow::Refused("effect-handler-mismatch")),
+                }
             }
         },
-        KExpr::QualCall("Pool", "spawn", args_l) => match expr_list_vec(args_l) {
-            [KExpr::Var(pool_n), init_e] => {
-                let (init_v, ctx1) = eval_compose_expr(init_e, w, ctx)?;
-                match Map::get(ctx1.tps, pool_n) {
-                    Option::Some(KVal::Pool(pm, next_id, items)) => {
-                        let pm2 = if pm != "" {
-                            pm
-                        } else {
-                            match init_v {
-                                KVal::List([KVal::Step(mn, _, _, _), ..]) => mn,
-                                _ => pm,
-                            }
-                        };
-                        let new_pool = KVal::Pool(pm2, next_id + 1, Map::insert(items, next_id, init_v));
-                        Result::Ok((KVal::Int(KWidth::U64, next_id), new ComposeCtx { ..ctx1, tps: Map::insert(ctx1.tps, pool_n, new_pool) }))
-                    },
-                    _ => Result::Err("missing-field"),
-                }
-            },
-            _ => Result::Err("type-mismatch-binop"),
-        },
-        KExpr::QualCall("Pool", "map_step", args_l) => match expr_list_vec(args_l) {
-            [KExpr::Var(pool_n), KExpr::Lambda(ps_l, body)] => {
-                let ps = id_list_vec(ps_l);
-                match (ps, Map::get(ctx.tps, pool_n)) {
-                    ([id_v, p_v], Option::Some(KVal::Pool(pm, next_id, items))) => {
-                        let (items2, outs) = eval_pool_map_step_loop(Map::entries(items), id_v, p_v, body, w, ctx, Map::empty(), [])?;
-                        let ctx2 = new ComposeCtx { ..ctx, tps: Map::insert(ctx.tps, pool_n, KVal::Pool(pm, next_id, items2)) };
-                        Result::Ok((KVal::List(outs), ctx2))
-                    },
-                    _ => Result::Err("type-mismatch-binop"),
-                }
-            },
-            _ => Result::Err("type-mismatch-binop"),
-        },
-        KExpr::QualCall("Map", "map_step", args_l) => match expr_list_vec(args_l) {
-            [KExpr::Var(map_n), KExpr::Lambda(ps_l, body)] => {
-                let ps = id_list_vec(ps_l);
-                match (ps, Map::get(ctx.tps, map_n)) {
-                    ([k_v, v_v], Option::Some(KVal::Map(m))) => {
-                        let (m2, outs) = eval_map_map_step_loop(Map::entries(m), k_v, v_v, body, w, ctx, Map::empty(), [])?;
-                        let ctx2 = new ComposeCtx { ..ctx, tps: Map::insert(ctx.tps, map_n, KVal::Map(m2)) };
-                        Result::Ok((KVal::List(outs), ctx2))
-                    },
-                    _ => Result::Err("type-mismatch-binop"),
-                }
-            },
-            _ => Result::Err("type-mismatch-binop"),
-        },
-        KExpr::Match(KCondExpr::Wrap(KExpr::QualCall("Map", "get_mut", args_l)), arms_l) => match expr_list_vec(args_l) {
-            [KExpr::Var(map_n), key_e] => {
-                let (kv, ctx1) = eval_compose_expr(key_e, w, ctx)?;
-                let nk = normalize_map_key(kv);
-                let found_opt = match Map::get(ctx1.tps, map_n) {
-                    Option::Some(KVal::Map(m)) => Map::get(m, nk),
-                    _ => Option::None,
-                };
-                let scr = match found_opt {
-                    Option::Some(v) => KVal::SomeVal(v),
-                    Option::None => KVal::NoneVal,
-                };
-                eval_compose_match_arms(match_arm_list_vec(arms_l), scr, Option::Some((map_n, nk)), w, ctx1)
-            },
-            _ => Result::Err("type-mismatch-binop"),
-        },
-        KExpr::Match(KCondExpr::Wrap(KExpr::Var(sub_n)), arms_l) => {
-            let raw_v = match Map::get(ctx.mut_aliases, sub_n) {
-                Option::Some((mn, mk)) => match Map::get(ctx.tps, mn) {
-                    Option::Some(KVal::Map(m)) => Map::get_or(m, mk, KVal::Unit),
-                    _ => KVal::Unit,
+        _ => Result::Err(EvalFlow::Refused("effect-handler-mismatch")),
+    }
+}
+
+fn eval_expr_list_eff(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<List<KVal>, EvalFlow>, Map<Str, KVal>) {
+    match es {
+        [] => (Result::Ok([]), effs),
+        [e, rest @ ..] => {
+            let (r1, effs1) = eval_expr_eff(e, w, env, effs);
+            match r1 {
+                EvalFlow::Ok(v) => {
+                    let (r2, effs2) = eval_expr_list_eff(rest, w, env, effs1);
+                    match r2 {
+                        Result::Ok(vs) => (Result::Ok(List::concat([v], vs)), effs2),
+                        Result::Err(fl) => (Result::Err(fl), effs2),
+                    }
                 },
-                Option::None => match Map::get(ctx.locals, sub_n) {
-                    Option::Some(lv) => lv,
-                    Option::None => Map::get_or(ctx.tps, sub_n, KVal::Unit),
-                },
-            };
-            // When matching a sub-machine trace variable against `Machine::State`, match its `.state`!
-            let scr = match raw_v {
-                KVal::List([KVal::Step(_, _, _, _), ..]) => compose_submachine_state(raw_v),
-                other => other,
-            };
-            eval_compose_match_arms(match_arm_list_vec(arms_l), scr, Option::None, w, ctx)
+                other => (Result::Err(other), effs1),
+            }
         },
-        KExpr::Match(KCondExpr::Wrap(scr_e), arms_l) => {
-            let (scr, ctx1) = eval_compose_expr(scr_e, w, ctx)?;
-            eval_compose_match_arms(match_arm_list_vec(arms_l), scr, Option::None, w, ctx1)
+    }
+}
+
+fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+    match expr {
+        KExpr::QualCall(ns, op, args_l) => match Map::get(effs, ns) {
+            Option::Some(h_val) => {
+                let (args_res, effs1) = eval_expr_list_eff(expr_list_vec(args_l), w, env, effs);
+                match args_res {
+                    Result::Ok(args) => match invoke_effect_handler(h_val, op, args, w) {
+                        Result::Ok((new_h, ret_v)) => (EvalFlow::Ok(ret_v), Map::insert(effs1, ns, new_h)),
+                        Result::Err(fl) => (fl, effs1),
+                    },
+                    Result::Err(fl) => (fl, effs1),
+                }
+            },
+            Option::None => {
+                let (args_res, effs1) = eval_expr_list_eff(expr_list_vec(args_l), w, env, effs);
+                match args_res {
+                    Result::Ok(args) => (match eval_width_qual(ns, op, args) {
+                        Option::Some(fl) => fl,
+                        Option::None => match eval_collection_qual(ns, op, args, w) {
+                            Option::Some(fl) => fl,
+                            Option::None => match find_hook_bind(w.hook_binds, ns, op, args) {
+                                Option::Some(hv) => EvalFlow::Ok(hv),
+                                Option::None => EvalFlow::Ok(KVal::Ctor(ns, op, args)),
+                            },
+                        },
+                    }, effs1),
+                    Result::Err(fl) => (fl, effs1),
+                }
+            },
+        },
+        KExpr::Block(b) => eval_block_eff(b, w, env, effs),
+        KExpr::Let(pat, opt_ty, val_e, body) => {
+            let (vr, effs1) = eval_expr_eff(val_e, w, env, effs);
+            match vr {
+                EvalFlow::Ok(v) => {
+                    let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
+                    match match_pat(pat, cv, env) {
+                        Option::Some(env2) => eval_expr_eff(body, w, env2, effs1),
+                        Option::None => (EvalFlow::Refused("let-pattern-mismatch"), effs1),
+                    }
+                },
+                other => (other, effs1),
+            }
         },
         KExpr::If(KCondExpr::Wrap(c), tb, el) => {
-            let (cv, ctx1) = eval_compose_expr(c, w, ctx)?;
-            match cv {
-                KVal::Bool(true) => eval_compose_block(tb, w, ctx1),
-                KVal::Bool(false) => match el {
-                    Option::Some(ee) => eval_compose_expr(ee, w, ctx1),
-                    Option::None => Result::Ok((KVal::Unit, ctx1)),
+            let (cr, effs1) = eval_expr_eff(c, w, env, effs);
+            match cr {
+                EvalFlow::Ok(KVal::Bool(true)) => eval_block_eff(tb, w, env, effs1),
+                EvalFlow::Ok(KVal::Bool(false)) => match el {
+                    Option::Some(ee) => eval_expr_eff(ee, w, env, effs1),
+                    Option::None => (EvalFlow::Ok(KVal::Unit), effs1),
                 },
-                _ => Result::Err("if-non-bool"),
+                EvalFlow::Ok(_) => (EvalFlow::Refused("if-non-bool"), effs1),
+                other => (other, effs1),
             }
         },
-        KExpr::IsPat(KExpr::Var(sub_n), pat) => {
-            let raw_v = match Map::get(ctx.locals, sub_n) {
-                Option::Some(lv) => lv,
-                Option::None => Map::get_or(ctx.tps, sub_n, KVal::Unit),
-            };
-            let target = match raw_v {
-                KVal::List([KVal::Step(_, _, _, _), ..]) => compose_submachine_state(raw_v),
+        KExpr::Match(KCondExpr::Wrap(scr_e), arms_l) => {
+            let (sr, effs1) = eval_expr_eff(scr_e, w, env, effs);
+            match sr {
+                EvalFlow::Ok(scr) => {
+                    let arms = match_arm_list_vec(arms_l);
+                    let eff_scr = maybe_unwrap_sub_state_arms(scr, arms);
+                    eval_match_arms_eff(arms, eff_scr, w, env, effs1)
+                },
+                other => (other, effs1),
+            }
+        },
+        KExpr::Tuple(a, rest_l) => {
+            let (r0, effs1) = eval_expr_eff(a, w, env, effs);
+            match r0 {
+                EvalFlow::Ok(v0) => {
+                    let (rs, effs2) = eval_expr_list_eff(expr_list_vec(rest_l), w, env, effs1);
+                    match rs {
+                        Result::Ok(vs) => (EvalFlow::Ok(build_right_tuple(List::concat([v0], vs))), effs2),
+                        Result::Err(fl) => (fl, effs2),
+                    }
+                },
+                other => (other, effs1),
+            }
+        },
+        KExpr::Add(a, b) => eval_bin_eff("+", a, b, w, env, effs),
+        KExpr::Sub(a, b) => eval_bin_eff("-", a, b, w, env, effs),
+        KExpr::Mul(a, b) => eval_bin_eff("*", a, b, w, env, effs),
+        KExpr::Div(a, b) => eval_bin_eff("/", a, b, w, env, effs),
+        KExpr::Rem(a, b) => eval_bin_eff("%", a, b, w, env, effs),
+        KExpr::Eq(a, b) => {
+            let (r1, effs1) = eval_expr_eff(a, w, env, effs);
+            match r1 {
+                EvalFlow::Ok(av) => {
+                    let (r2, effs2) = eval_expr_eff(b, w, env, effs1);
+                    match r2 {
+                        EvalFlow::Ok(bv) => (EvalFlow::Ok(KVal::Bool(vals_eq(av, bv))), effs2),
+                        other => (other, effs2),
+                    }
+                },
+                other => (other, effs1),
+            }
+        },
+        KExpr::Ne(a, b) => {
+            let (r1, effs1) = eval_expr_eff(a, w, env, effs);
+            match r1 {
+                EvalFlow::Ok(av) => {
+                    let (r2, effs2) = eval_expr_eff(b, w, env, effs1);
+                    match r2 {
+                        EvalFlow::Ok(bv) => (EvalFlow::Ok(KVal::Bool(!vals_eq(av, bv))), effs2),
+                        other => (other, effs2),
+                    }
+                },
+                other => (other, effs1),
+            }
+        },
+        KExpr::Try(a) => {
+            let (r1, effs1) = eval_expr_eff(a, w, env, effs);
+            let out = match r1 {
+                EvalFlow::Ok(KVal::SomeVal(inner)) => EvalFlow::Ok(inner),
+                EvalFlow::Ok(KVal::NoneVal) => EvalFlow::PropNone,
+                EvalFlow::Ok(KVal::OkVal(inner)) => EvalFlow::Ok(inner),
+                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode { EvalFlow::Refused("result-try-in-rule") } else { EvalFlow::PropErr(e) },
+                EvalFlow::Ok(_) => EvalFlow::Refused("try-non-option-result"),
                 other => other,
             };
-            let matched = match match_pat(pat, target, Map::empty()) { Option::Some(_) => true, Option::None => false };
-            Result::Ok((KVal::Bool(matched), ctx))
+            (out, effs1)
         },
-        other => match eval_expr(other, w, compose_lookup_env(ctx)) {
-            EvalFlow::Ok(v) => Result::Ok((v, ctx)),
-            EvalFlow::Refused(c) => Result::Err(c),
-            _ => Result::Err("type-mismatch-binop"),
-        },
+        other => (eval_expr(other, w, env), effs),
     }
 }
 
-fn eval_compose_match_arms(
-    arms: List<KMatchArm>,
-    scr: KVal,
-    alias_target: Option<(Str, KVal)>,
-    w: EvalWorld,
-    ctx: ComposeCtx,
-) -> Result<(KVal, ComposeCtx), Str> {
+fn eval_bin_eff(op: Str, a: KExpr, b: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+    let (r1, effs1) = eval_expr_eff(a, w, env, effs);
+    match r1 {
+        EvalFlow::Ok(av) => {
+            let (r2, effs2) = eval_expr_eff(b, w, env, effs1);
+            match r2 {
+                EvalFlow::Ok(bv) => (eval_bin_arith(op, av, bv), effs2),
+                other => (other, effs2),
+            }
+        },
+        other => (other, effs1),
+    }
+}
+
+fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match arms {
-        [] => Result::Err("non-exhaustive-match"),
-        [KMatchArm::Arm(pat, _, rhs), rest @ ..] => match match_pat(pat, scr, ctx.locals) {
-            Option::Some(locals2) => {
-                let aliases2 = match (pat, alias_target) {
-                    (KPat::CtorTuple("Option", "Some", ps_l), Option::Some(at)) => match pat_list_vec(ps_l) {
-                        [KPat::Var(vn)] => Map::insert(ctx.mut_aliases, vn, at),
-                        _ => ctx.mut_aliases,
-                    },
-                    _ => ctx.mut_aliases,
-                };
-                let ctx1 = new ComposeCtx { ..ctx, locals: locals2, mut_aliases: aliases2 };
-                let (rv, ctx2) = eval_compose_expr(rhs, w, ctx1)?;
-                Result::Ok((rv, new ComposeCtx { ..ctx2, locals: ctx.locals, mut_aliases: ctx.mut_aliases }))
-            },
-            Option::None => eval_compose_match_arms(rest, scr, alias_target, w, ctx),
+        [] => (EvalFlow::Refused("non-exhaustive-match"), effs),
+        [KMatchArm::Arm(pat, _, rhs), rest @ ..] => match match_pat(pat, scr, Map::empty()) {
+            Option::Some(bound) => eval_expr_eff(rhs, w, merge_str_maps(env, bound), effs),
+            Option::None => eval_match_arms_eff(rest, scr, w, env, effs),
         },
     }
 }
 
-fn eval_compose_while(cond: KExpr, body: KBlock, w: EvalWorld, ctx: ComposeCtx, budget: Int) -> Result<ComposeCtx, Str> {
-    if budget <= 0 {
-        Result::Ok(ctx)
-    } else {
-        let (cv, ctx1) = eval_compose_expr(cond, w, ctx)?;
-        match cv {
-            KVal::Bool(true) => {
-                let (_, ctx2) = eval_compose_block(body, w, ctx1)?;
-                eval_compose_while(cond, body, w, ctx2, budget - 1)
-            },
-            KVal::Bool(false) => Result::Ok(ctx1),
-            _ => Result::Err("if-non-bool"),
-        }
-    }
-}
-
-fn eval_compose_for(pat: KPat, elems: List<KVal>, body: KBlock, w: EvalWorld, ctx: ComposeCtx) -> Result<ComposeCtx, Str> {
-    match elems {
-        [] => Result::Ok(ctx),
-        [el, rest @ ..] => match match_pat(pat, el, ctx.locals) {
-            Option::Some(l2) => {
-                let (_, ctx2) = eval_compose_block(body, w, new ComposeCtx { ..ctx, locals: l2 })?;
-                eval_compose_for(pat, rest, body, w, new ComposeCtx { ..ctx2, locals: ctx.locals })
-            },
-            Option::None => Result::Err("let-pattern-mismatch"),
-        },
-    }
-}
-
-fn eval_compose_block(b: KBlock, w: EvalWorld, ctx: ComposeCtx) -> Result<(KVal, ComposeCtx), Str> {
+fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match b {
-        KBlock::Empty => Result::Ok((KVal::Unit, ctx)),
-        KBlock::Tail(e) => eval_compose_expr(e, w, ctx),
+        KBlock::Empty => (EvalFlow::Ok(KVal::Unit), effs),
+        KBlock::Tail(e) => eval_expr_eff(e, w, env, effs),
         KBlock::ExprSeq(e, rest) => {
-            let (_, ctx1) = eval_compose_expr(e, w, ctx)?;
-            eval_compose_block(rest, w, ctx1)
+            let (r1, effs1) = eval_expr_eff(e, w, env, effs);
+            match r1 {
+                EvalFlow::Ok(_) => eval_block_eff(rest, w, env, effs1),
+                other => (other, effs1),
+            }
         },
         KBlock::StmtSeq(s, rest) => match s {
             KStmt::Let(pat, opt_ty, val_e) => {
-                let (v, ctx1) = eval_compose_expr(val_e, w, ctx)?;
-                let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
-                match match_pat(pat, cv, ctx1.locals) {
-                    Option::Some(l2) => eval_compose_block(rest, w, new ComposeCtx { ..ctx1, locals: l2 }),
-                    Option::None => Result::Err("let-pattern-mismatch"),
+                let (r1, effs1) = eval_expr_eff(val_e, w, env, effs);
+                match r1 {
+                    EvalFlow::Ok(v) => {
+                        let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
+                        match match_pat(pat, cv, env) {
+                            Option::Some(env2) => eval_block_eff(rest, w, env2, effs1),
+                            Option::None => (EvalFlow::Refused("let-pattern-mismatch"), effs1),
+                        }
+                    },
+                    other => (other, effs1),
+                }
+            },
+            KStmt::Requires(e) => {
+                let (r1, effs1) = eval_expr_eff(e, w, env, effs);
+                match r1 {
+                    EvalFlow::Ok(KVal::Bool(true)) => eval_block_eff(rest, w, env, effs1),
+                    EvalFlow::Ok(KVal::Bool(false)) => (EvalFlow::PropNone, effs1),
+                    other => (other, effs1),
+                }
+            },
+            KStmt::Expr(e) | KStmt::Discard(e) | KStmt::Emit(e) => {
+                let (r1, effs1) = eval_expr_eff(e, w, env, effs);
+                match r1 {
+                    EvalFlow::Ok(_) => eval_block_eff(rest, w, env, effs1),
+                    other => (other, effs1),
+                }
+            },
+        },
+    }
+}
+
+fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal, effs: Map<Str, KVal>) -> (WhereOutcome, Map<Str, KVal>) {
+    let rw = new EvalWorld { ..w, in_rule_mode: true };
+    match b {
+        KBlock::Empty => (WhereOutcome::Matched(env, emitted, KVal::Unit), effs),
+        KBlock::Tail(e) => {
+            let (r, effs1) = eval_expr_eff(e, rw, env, effs);
+            let out = match r {
+                EvalFlow::Ok(v) => WhereOutcome::Matched(env, emitted, v),
+                EvalFlow::PropNone => WhereOutcome::Rollback,
+                EvalFlow::PropErr(_) => WhereOutcome::Refused("result-try-in-rule"),
+                EvalFlow::Refused(c) => WhereOutcome::Refused(c),
+            };
+            (out, effs1)
+        },
+        KBlock::ExprSeq(e, rest) => {
+            let (r, effs1) = eval_expr_eff(e, rw, env, effs);
+            match r {
+                EvalFlow::Ok(_) => eval_rule_where_eff(rest, w, env, emitted, effs1),
+                EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
+                EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
+            }
+        },
+        KBlock::StmtSeq(s, rest) => match s {
+            KStmt::Requires(e) => {
+                let (r, effs1) = eval_expr_eff(e, rw, env, effs);
+                match r {
+                    EvalFlow::Ok(KVal::Bool(true)) => eval_rule_where_eff(rest, w, env, emitted, effs1),
+                    EvalFlow::Ok(KVal::Bool(false)) | EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
+                    EvalFlow::Ok(_) => (WhereOutcome::Refused("requires-non-bool"), effs1),
+                    EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
+                }
+            },
+            KStmt::Let(pat, opt_ty, val_e) => {
+                let (r, effs1) = eval_expr_eff(val_e, rw, env, effs);
+                match r {
+                    EvalFlow::Ok(v) => {
+                        let cv = match opt_ty { Option::Some(ty) => coerce_val_type(ty, v), Option::None => v };
+                        match match_pat(pat, cv, env) {
+                            Option::Some(env2) => eval_rule_where_eff(rest, w, env2, emitted, effs1),
+                            Option::None => (WhereOutcome::Rollback, effs1),
+                        }
+                    },
+                    EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
+                    EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                 }
             },
             KStmt::Emit(e) => {
-                let (ev, ctx1) = eval_compose_expr(e, w, ctx)?;
-                eval_compose_block(rest, w, new ComposeCtx { ..ctx1, emitted: KVal::SomeVal(ev) })
-            },
-            KStmt::Discard(e) => {
-                let (_, ctx1) = eval_compose_expr(e, w, ctx)?;
-                eval_compose_block(rest, w, ctx1)
-            },
-            KStmt::While(KCondExpr::Wrap(c), body) => {
-                let ctx1 = eval_compose_while(c, body, w, ctx, 500)?;
-                eval_compose_block(rest, w, ctx1)
-            },
-            KStmt::For(pat, KCondExpr::Wrap(it_e), body) | KStmt::ForParen(pat, it_e, body) => {
-                let (iv, ctx1) = eval_compose_expr(it_e, w, ctx)?;
-                match iv {
-                    KVal::List(xs) => {
-                        let ctx2 = eval_compose_for(pat, xs, body, w, ctx1)?;
-                        eval_compose_block(rest, w, ctx2)
-                    },
-                    _ => Result::Err("fold-non-list"),
+                let (r, effs1) = eval_expr_eff(e, rw, env, effs);
+                match r {
+                    EvalFlow::Ok(ev) => eval_rule_where_eff(rest, w, env, KVal::SomeVal(ev), effs1),
+                    EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
+                    EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
                 }
             },
-            KStmt::Requires(e) | KStmt::Expr(e) => {
-                let (_, ctx1) = eval_compose_expr(e, w, ctx)?;
-                eval_compose_block(rest, w, ctx1)
+            KStmt::Discard(e) | KStmt::Expr(e) => {
+                let (r, effs1) = eval_expr_eff(e, rw, env, effs);
+                match r {
+                    EvalFlow::Ok(_) => eval_rule_where_eff(rest, w, env, emitted, effs1),
+                    EvalFlow::PropNone => (WhereOutcome::Rollback, effs1),
+                    EvalFlow::PropErr(_) => (WhereOutcome::Refused("result-try-in-rule"), effs1),
+                    EvalFlow::Refused(c) => (WhereOutcome::Refused(c), effs1),
+                }
             },
         },
+    }
+}
+
+fn apply_rule_writes_eff(
+    diffs: List<KTapeDiff>,
+    tp_tys: Map<Str, KType>,
+    tps: Map<Str, KVal>,
+    w: EvalWorld,
+    env: Map<Str, KVal>,
+    effs: Map<Str, KVal>,
+) -> (Result<Map<Str, KVal>, EvalFlow>, Map<Str, KVal>) {
+    let rw = new EvalWorld { ..w, in_rule_mode: true };
+    match diffs {
+        [] => (Result::Ok(tps), effs),
+        [KTapeDiff::Read(_, _), rest @ ..] => apply_rule_writes_eff(rest, tp_tys, tps, w, env, effs),
+        [KTapeDiff::Write(n, _, rhs), rest @ ..] => {
+            let (r, effs1) = eval_expr_eff(rhs, rw, env, effs);
+            match r {
+                EvalFlow::Ok(v) => {
+                    let cv = match Map::get(tp_tys, n) {
+                        Option::Some(ty) => coerce_val_type(ty, v),
+                        Option::None => v,
+                    };
+                    let pv = prune_pool_val(cv, w);
+                    apply_rule_writes_eff(rest, tp_tys, Map::insert(tps, n, pv), w, env, effs1)
+                },
+                other => (Result::Err(other), effs1),
+            }
+        },
+    }
+}
+
+fn try_fire_rule_eff(
+    sm: SealedMachine,
+    r: SealedRule,
+    args: List<KVal>,
+    cur_step: KVal,
+    w: EvalWorld,
+    effs: Map<Str, KVal>,
+) -> (RuleFireResult, Map<Str, KVal>) {
+    match cur_step {
+        KVal::Step(_, tps, cur_st, _) => {
+            let ro_env = bind_readonly_tapes(Map::entries(tps), sm.ro_tps, Map::empty());
+            let env0 = bind_fn_params(r.params, args, ro_env);
+            let env1_opt = match r.trans {
+                Option::None => Option::Some(env0),
+                Option::Some((from_p, _)) => match_state_pat(from_p, sm.name, cur_st, env0),
+            };
+            match env1_opt {
+                Option::None => (RuleFireResult::NotEnabled, effs),
+                Option::Some(env1) => match match_rule_diffs(r.diffs, tps, env1) {
+                    Option::None => (RuleFireResult::NotEnabled, effs),
+                    Option::Some(env2) => {
+                        let (wh_res, effs1) = match r.wh {
+                            Option::None => (WhereOutcome::Matched(env2, KVal::NoneVal, KVal::Unit), effs),
+                            Option::Some(wb) => eval_rule_where_eff(wb, w, env2, KVal::NoneVal, effs),
+                        };
+                        match wh_res {
+                            WhereOutcome::Rollback => (RuleFireResult::NotEnabled, effs1),
+                            WhereOutcome::Refused(c) => (RuleFireResult::Refused(c), effs1),
+                            WhereOutcome::Matched(env3, ev, ret_raw) => {
+                                let (wr, effs2) = apply_rule_writes_eff(r.diffs, sm.tps, tps, w, env3, effs1);
+                                match wr {
+                                    Result::Err(EvalFlow::Refused(c)) => (RuleFireResult::Refused(c), effs2),
+                                    Result::Err(EvalFlow::PropNone) => (RuleFireResult::NotEnabled, effs2),
+                                    Result::Err(EvalFlow::PropErr(_)) => (RuleFireResult::Refused("result-try-in-rule"), effs2),
+                                    Result::Err(EvalFlow::Ok(_)) => (RuleFireResult::NotEnabled, effs2),
+                                    Result::Ok(new_tps) => {
+                                        let next_st_fl = match r.trans {
+                                            Option::None => EvalFlow::Ok(cur_st),
+                                            Option::Some((_, to_e)) => eval_state_expr(to_e, sm.name, w, env3),
+                                        };
+                                        match next_st_fl {
+                                            EvalFlow::Ok(next_st) => {
+                                                let ret_v = match r.ret_ty {
+                                                    Option::Some(rt) => coerce_val_type(rt, ret_raw),
+                                                    Option::None => ret_raw,
+                                                };
+                                                (RuleFireResult::Fired(KVal::Step(sm.name, new_tps, next_st, ev), ret_v), effs2)
+                                            },
+                                            EvalFlow::Refused(c) => (RuleFireResult::Refused(c), effs2),
+                                            _ => (RuleFireResult::NotEnabled, effs2),
+                                        }
+                                    },
+                                }
+                            },
+                        }
+                    },
+                },
+            }
+        },
+        _ => (RuleFireResult::NotEnabled, effs),
+    }
+}
+
+fn collect_eff_handlers(binds: List<(Str, Str)>, w: EvalWorld, env: Map<Str, KVal>, acc: Map<Str, KVal>) -> Result<Map<Str, KVal>, EvalFlow> {
+    match binds {
+        [] => Result::Ok(acc),
+        [(eff_n, h_var), rest @ ..] => match lookup_var(h_var, w, env) {
+            Option::Some(hv) => collect_eff_handlers(rest, w, env, Map::insert(acc, eff_n, hv)),
+            Option::None => Result::Err(EvalFlow::Refused("unbound-var")),
+        },
+    }
+}
+
+fn collect_eff_outputs(binds: List<(Str, Str)>, effs: Map<Str, KVal>) -> List<KVal> {
+    match binds {
+        [] => [],
+        [(eff_n, _), rest @ ..] =>
+            List::concat([Map::get_or(effs, eff_n, KVal::Unit)], collect_eff_outputs(rest, effs)),
+    }
+}
+
+fn eval_handle_effect_expr(inner: KExpr, binds: List<(Str, Str)>, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+    match inner {
+        KExpr::MethodCall(recv_e, rname, args_l) => match eval_expr(recv_e, w, env) {
+            EvalFlow::Ok(KVal::List(steps)) => match eval_expr_list(expr_list_vec(args_l), w, env) {
+                Result::Ok(args) => match collect_eff_handlers(binds, w, env, Map::empty()) {
+                    Result::Ok(effs0) => {
+                        let n = List::len(steps);
+                        if n == 0 {
+                            EvalFlow::Refused("input-rule-not-enabled")
+                        } else {
+                            let last_s = List::get_or(steps, n - 1, KVal::Unit);
+                            match last_s {
+                                KVal::Step(mname, _, _, _) => match Map::get(w.machines, mname) {
+                                    Option::Some(sm) => match find_sealed_rule(sm.rls, rname) {
+                                        Option::Some(r) => {
+                                            let guarded = sub_is_guarded_rule(r);
+                                            let has_ret = match r.ret_ty { Option::Some(_) => true, Option::None => false };
+                                            let (fire_res, effs1) = try_fire_rule_eff(sm, r, args, last_s, w, effs0);
+                                            match fire_res {
+                                                RuleFireResult::Fired(ns, rv) => {
+                                                    let next_sub = KVal::List(List::push(steps, ns));
+                                                    let h_outs = collect_eff_outputs(binds, effs1);
+                                                    let parts = if has_ret {
+                                                        List::concat(List::concat([next_sub], h_outs), [rv])
+                                                    } else {
+                                                        List::concat([next_sub], h_outs)
+                                                    };
+                                                    let tup = build_right_tuple(parts);
+                                                    EvalFlow::Ok(if guarded { KVal::SomeVal(tup) } else { tup })
+                                                },
+                                                RuleFireResult::NotEnabled => {
+                                                    if guarded {
+                                                        EvalFlow::Ok(KVal::NoneVal)
+                                                    } else {
+                                                        EvalFlow::Refused("input-rule-not-enabled")
+                                                    }
+                                                },
+                                                RuleFireResult::Refused(c) => EvalFlow::Refused(c),
+                                            }
+                                        },
+                                        Option::None => EvalFlow::Refused("unknown-submachine-rule"),
+                                    },
+                                    Option::None => EvalFlow::Refused("unknown-machine"),
+                                },
+                                _ => EvalFlow::Refused("invalid-trace-method"),
+                            }
+                        }
+                    },
+                    Result::Err(fl) => fl,
+                },
+                Result::Err(fl) => fl,
+            },
+            EvalFlow::Ok(_) => EvalFlow::Refused("invalid-trace-method"),
+            other => other,
+        },
+        _ => eval_expr(inner, w, env),
     }
 }
 

@@ -6,7 +6,7 @@
 
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
-    BinOp, BitField, ComposeItem, ComposeStmt, EnumDecl, Expr, FieldDecl, FieldPat, HookBind,
+    BinOp, BitField, EnumDecl, Expr, FieldDecl, FieldPat, HookBind,
     LawBody, MachineItem, Param, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat,
     TapeDecl, TopItem, TypeExpr, VariantDecl, VariantKind, WhereClause,
 };
@@ -955,13 +955,19 @@ impl<'a> PatternDecls<'a> {
                                 this.variants.insert(&m.name, vs);
                             }
                             MachineItem::Rule(r) => {
-                                let ty = r.ret_ty.clone().unwrap_or(TypeExpr::Unit);
+                                let m_ty = TypeExpr::Named(m.name.clone(), Vec::new());
+                                let base_ty = match &r.ret_ty {
+                                    Some(rt) if !matches!(rt, TypeExpr::Unit) => {
+                                        TypeExpr::pair(Box::new(m_ty), Box::new(rt.clone()))
+                                    }
+                                    _ => m_ty,
+                                };
                                 this.methods.insert(
                                     (&m.name, &r.name),
                                     if super::compose::rule_is_guarded(r) {
-                                        TypeExpr::Option(Box::new(ty))
+                                        TypeExpr::Option(Box::new(base_ty))
                                     } else {
-                                        ty
+                                        base_ty
                                     },
                                 );
                             }
@@ -969,24 +975,9 @@ impl<'a> PatternDecls<'a> {
                             MachineItem::RemoveRule(..) => {}
                         }
                     }
-                }
-                TopItem::Compose(c) => {
-                    this.inherit(&c.name, c.refines.as_ref());
-                    if let Some(t) = &c.emits {
-                        this.events.insert(&c.name, t);
-                    }
-                    for i in &c.items {
-                        match i {
-                            ComposeItem::Tapes(ts, _) => this.add_tapes(&c.name, ts),
-                            ComposeItem::Run(..) => {
-                                this.methods.insert((&c.name, "run"), TypeExpr::Unit);
-                            }
-                            ComposeItem::Step(step) => {
-                                this.methods.insert((&c.name, &step.name), TypeExpr::Unit);
-                            }
-                            ComposeItem::RemoveStep(..) => {}
-                        }
-                    }
+                    this.methods
+                        .entry((&m.name, "run"))
+                        .or_insert_with(|| TypeExpr::Named(m.name.clone(), Vec::new()));
                 }
                 _ => {}
             }
@@ -1183,6 +1174,7 @@ impl<'a> PatternDecls<'a> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "infers return types across stdlib collection operations")]
     fn collection_call(
         &self,
         ns: &str,
@@ -1267,8 +1259,15 @@ impl<'a> PatternDecls<'a> {
             ("Map", "get_or") => unify_types(value, arg(2)),
             ("Map" | "Pool", "entries") => list(TypeExpr::pair(Box::new(key), Box::new(value))),
             ("Map" | "Pool", "map_step") => {
-                let out = lambda(1, &[key.clone(), value])?;
-                list(TypeExpr::pair(Box::new(key), Box::new(out)))
+                let raw_out = lambda(1, &[key.clone(), value])?;
+                let out_elem = match raw_out {
+                    TypeExpr::Tuple(_, r, false) => *r,
+                    _ => TypeExpr::Unit,
+                };
+                TypeExpr::pair(
+                    Box::new(arg(0)),
+                    Box::new(list(TypeExpr::pair(Box::new(key), Box::new(out_elem)))),
+                )
             }
             ("Map", "keys") => list(key),
             ("Map", "values") => list(value),
@@ -1286,7 +1285,7 @@ impl<'a> PatternDecls<'a> {
             ("Set", "empty") => Set(Box::new(unknown_type())),
             ("Set", "insert") => Set(Box::new(unify_types(elem, arg(1)))),
             ("Set", "to_list") => list(elem),
-            ("Pool", "spawn" | "remove") => TypeExpr::Unit,
+            ("Pool", "spawn" | "remove") => arg(0),
             _ => return None,
         })
     }
@@ -1432,9 +1431,55 @@ impl<'a> PatternDecls<'a> {
             Expr::MachineInit { machine, .. } | Expr::MachineRun { machine, .. } => Some(
                 TypeExpr::Trace(Box::new(TypeExpr::Named(machine.clone(), vec![]))),
             ),
-            Expr::MethodHandle { .. } => Some(TypeExpr::Unit),
+            Expr::HandleEffect {
+                expr: handled_expr,
+                handlers,
+                ..
+            } => {
+                let base_ty = infer(handled_expr)?;
+                let (is_opt, inner_ty) = match base_ty {
+                    TypeExpr::Option(t) => (true, *t),
+                    other => (false, other),
+                };
+                let mut elems = match inner_ty {
+                    TypeExpr::Tuple(a, b, false) => {
+                        let mut v = vec![*a];
+                        for (_, h) in handlers {
+                            v.push(infer(h).unwrap_or_else(unknown_type));
+                        }
+                        v.push(*b);
+                        v
+                    }
+                    single => {
+                        let mut v = vec![single];
+                        for (_, h) in handlers {
+                            v.push(infer(h).unwrap_or_else(unknown_type));
+                        }
+                        v
+                    }
+                };
+                let mut acc = elems.pop()?;
+                for (i, prev) in elems.into_iter().rev().enumerate() {
+                    acc = TypeExpr::Tuple(Box::new(prev), Box::new(acc), i != 0);
+                }
+                Some(if is_opt {
+                    TypeExpr::Option(Box::new(acc))
+                } else {
+                    acc
+                })
+            }
             Expr::MethodCall { base, method, .. } => match infer(base)? {
-                t @ TypeExpr::Trace(_) => Some(t),
+                TypeExpr::Trace(elem) => {
+                    if let TypeExpr::Named(n, _) = elem.as_ref()
+                        && let Some(ret) = self
+                            .methods
+                            .get(&(n.strip_suffix("__Inst").unwrap_or(n), method.as_str()))
+                    {
+                        Some(ret.clone())
+                    } else {
+                        Some(TypeExpr::Trace(elem))
+                    }
+                }
                 TypeExpr::Named(n, _) => self
                     .methods
                     .get(&(n.strip_suffix("__Inst").unwrap_or(&n), method.as_str()))
@@ -1442,8 +1487,10 @@ impl<'a> PatternDecls<'a> {
                 _ => None,
             },
             Expr::Field { base, field, .. } => match infer(base)? {
-                TypeExpr::Tuple(x, ..) if field == "0" => Some(*x),
-                TypeExpr::Tuple(_, y, ..) if field == "1" => Some(*y),
+                ty @ TypeExpr::Tuple(..) if field.parse::<usize>().is_ok() => {
+                    let idx = field.parse::<usize>().ok()?;
+                    ty.tuple_elem_path(idx).map(|(t, _)| t.clone())
+                }
                 TypeExpr::List(x) if matches!(field.as_str(), "first" | "last") => Some(*x),
                 TypeExpr::Trace(x) if matches!(field.as_str(), "first" | "last") => {
                     Some(TypeExpr::Named("#step".into(), vec![*x]))
@@ -1648,26 +1695,6 @@ impl MatchCx<'_> {
                     }
                 }
             }
-            TopItem::Compose(c) => {
-                self.in_compose = true;
-                self.machine_header(&c.hooks, c.refines.as_ref(), c.emits.as_ref(), c.span)?;
-                for item in &c.items {
-                    if let ComposeItem::Tapes(ts, _) = item {
-                        self.tapes(ts)?;
-                    }
-                }
-                for ci in &c.items {
-                    match ci {
-                        ComposeItem::Step(st) => {
-                            let mut step = self.clone();
-                            step.params(&st.params)?;
-                            step.stmts(&st.body)?;
-                        }
-                        ComposeItem::Run(body, _) => self.stmts(body)?,
-                        ComposeItem::Tapes(..) | ComposeItem::RemoveStep(_, _) => {}
-                    }
-                }
-            }
             TopItem::Law(l) => self.law(l)?,
             TopItem::Query(q) => {
                 self.params(&q.params)?;
@@ -1679,7 +1706,7 @@ impl MatchCx<'_> {
                 self.visible(&g.ast_ty, g.span, &[Ns::Type])?;
                 self.grammar(&g.items)?;
             }
-            TopItem::ExternHook(h) => {
+            TopItem::Effect(h) => {
                 for f in &h.fns {
                     self.params(&f.params)?;
                     self.ty(&f.ret_ty, f.span)?;
@@ -2249,75 +2276,6 @@ impl MatchCx<'_> {
         Ok(())
     }
 
-    fn stmts(&self, body: &[ComposeStmt]) -> Result<(), LangError> {
-        self.clone().block(body)
-    }
-
-    fn block(&mut self, body: &[ComposeStmt]) -> Result<(), LangError> {
-        for s in body {
-            match s {
-                ComposeStmt::Let {
-                    pat,
-                    ty,
-                    value,
-                    span,
-                } => {
-                    if let Some(ty) = ty {
-                        self.ty(ty, *span)?;
-                    }
-                    self.expr(value)?;
-                    self.bind_typed(pat, ty.as_ref().or(self.inferred(value).as_ref()))?;
-                }
-                ComposeStmt::Assign { value: e, .. }
-                | ComposeStmt::Expr { expr: e, .. }
-                | ComposeStmt::Discard { expr: e, .. }
-                | ComposeStmt::Emit { expr: e, .. } => self.expr(e)?,
-                ComposeStmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    self.expr(cond)?;
-                    self.stmts(then_body)?;
-                    self.stmts(else_body)?;
-                }
-                ComposeStmt::Match {
-                    scrutinee,
-                    arms,
-                    span,
-                } => {
-                    self.expr(scrutinee)?;
-                    let pats: Vec<&Pat> = arms.iter().map(|(p, _)| p).collect();
-                    self.arms(&pats, *span, scrutinee)?;
-                    for (p, b) in arms {
-                        let mut arm = self.clone();
-                        arm.bind_typed(p, self.inferred(scrutinee).as_ref())?;
-                        arm.block(b)?;
-                    }
-                }
-                ComposeStmt::For {
-                    pat, iter, body, ..
-                } => {
-                    self.expr(iter)?;
-                    let mut sub = self.clone();
-                    let elem = match self.inferred(iter) {
-                        Some(TypeExpr::List(t)) => Some(*t),
-                        Some(TypeExpr::Map(k, v)) => Some(TypeExpr::pair(k, v)),
-                        _ => None,
-                    };
-                    sub.bind_typed(pat, elem.as_ref())?;
-                    sub.block(body)?;
-                }
-                ComposeStmt::While { cond, body, .. } => {
-                    self.expr(cond)?;
-                    self.stmts(body)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "exhaustive traversal over every `Expr` variant without a wildcard arm"
@@ -2516,15 +2474,14 @@ impl MatchCx<'_> {
                 self.expr(base)?;
                 self.all(args)
             }
-            Expr::MethodHandle {
-                base, args, arms, ..
+            Expr::HandleEffect {
+                expr: inner,
+                handlers,
+                ..
             } => {
-                self.expr(base)?;
-                self.all(args)?;
-                for a in arms {
-                    let mut sub = self.clone();
-                    sub.state_pat(&a.state_pat, a.span)?;
-                    sub.block(&a.body)?;
+                self.expr(inner)?;
+                for (_, h) in handlers {
+                    self.expr(h)?;
                 }
                 Ok(())
             }

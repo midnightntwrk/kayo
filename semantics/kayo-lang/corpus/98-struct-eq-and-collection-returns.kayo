@@ -21,13 +21,13 @@ machine Worker {
     }
 }
 
-compose Registry {
+machine Registry {
     tapes {
         workers: Pool<Worker>,
     }
 
-    step boot() {
-        Pool::spawn(workers, Worker::init({ hp: 3 }));
+    rule boot() {
+        workers: ws => Pool::spawn(ws, Worker::init({ hp: 3 })),
     }
 }
 

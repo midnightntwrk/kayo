@@ -1,0 +1,84 @@
+// Comprehensive coverage of expression operators, no-brace condition operators,
+// `is`-pattern forms, unit/paren/trailing-comma patterns, and `exists` quantifiers.
+
+struct Pt {
+    x: Int,
+    y: Int,
+}
+
+enum Pair {
+    Mk(Int, Int),
+}
+
+fn id_int(x: Int) -> Int {
+    x
+}
+
+fn check_try(o: Option<Int>) -> Option<Int> {
+    if o? == 5 { Option::Some(1) } else { Option::Some(0) }
+}
+
+fn run_cond_ops(p: Pt, tup: (Int, Int)) -> Int {
+    let mut_acc = 0;
+    let c1 = if !false { 1 } else { 0 };
+    let c2 = if () == () { 1 } else { 0 };
+    let c3 = if -1 < 0 { 1 } else { 0 };
+    let c4 = if [1, 2] == [1, 2] { 1 } else { 0 };
+    let c5 = if true { 1 } else { 0 };
+    let c6 = if false { 0 } else { 1 };
+    let c7 = if 0x10 == 16 { 1 } else { 0 };
+    let c8 = if id_int(1) == 1 { 1 } else { 0 };
+    let c9 = if Option::Some(1) == Option::Some(1) { 1 } else { 0 };
+    let c10 = if Option::None == Option::None { 1 } else { 0 };
+    let c11 = if "a" ++ "b" == "ab" { 1 } else { 0 };
+    let c12 = if 1 != 2 { 1 } else { 0 };
+    let c13 = if 7 % 3 == 1 { 1 } else { 0 };
+    let c14 = if 3 & 1 == 1 { 1 } else { 0 };
+    let c15 = if 2 * 3 == 6 { 1 } else { 0 };
+    let c16 = if 1 + 2 == 3 { 1 } else { 0 };
+    let c17 = if 5 - 2 == 3 { 1 } else { 0 };
+    let c18 = if 6 / 2 == 3 { 1 } else { 0 };
+    let c19 = if 1 << 2 == 4 { 1 } else { 0 };
+    let c20 = if false ==> true { 1 } else { 0 };
+    let c21 = if 8 >> 1 == 4 { 1 } else { 0 };
+    let c22 = if 3 ^ 1 == 2 { 1 } else { 0 };
+    let c23 = if 2 | 1 == 3 { 1 } else { 0 };
+    let c24 = if false || true { 1 } else { 0 };
+    let c25 = if p.x == 1 { 1 } else { 0 };
+    let c26 = if tup.0 == 1 { 1 } else { 0 };
+    mut_acc + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10
+        + c11 + c12 + c13 + c14 + c15 + c16 + c17 + c18 + c19 + c20
+        + c21 + c22 + c23 + c24 + c25 + c26
+}
+
+test expr_and_patterns {
+    let u = ();
+    let u_ok = match u { _ => 1 };
+    let p_ok = match 3 { (x) => x };
+    let tup_ok = match Pair::Mk(1, 2) { Pair::Mk(a, b,) => a + b };
+    let pt = new Pt { x: 1, y: 2 };
+    let st_ok = match pt { Pt { x, y, } => x + y };
+
+    let bw = (3 ^ 1) + (2 | 1);
+    let lor = false || true;
+    let xs = [1, 2, 3];
+    let has_two = (exists x in xs . x == 2);
+
+    let is_all = (1 is (1))
+        && ((1, 2) is (1, 2))
+        && (1 is _)
+        && (false is false)
+        && (true is true)
+        && (0x10 is 0x10)
+        && (1 is y)
+        && (42 is 42)
+        && ("hi" is "hi");
+
+    let try_ok = match check_try(Option::Some(5)) {
+        Option::Some(v) => v,
+        Option::None => 0,
+    };
+    let cond_sum = run_cond_ops(pt, (1, 2));
+    let mapped = [1, 2] |> List::map(|x,| x + 1);
+    (u_ok, p_ok, tup_ok, st_ok, bw, lor, has_two, is_all, try_ok, cond_sum, List::len(mapped))
+}

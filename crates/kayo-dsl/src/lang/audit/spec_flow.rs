@@ -20,7 +20,8 @@ use crate::lang::compare::{
     compare_tests_with_timeout, evaluate_core_leg, judge_leg, lang_error_to_outcome,
     load_kayo_cases, unavailable_reason,
 };
-use crate::lang::core_eval::eval_program_with_coverage;
+use crate::lang::core_eval::eval_program_with_grammar_coverage;
+use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage,
     find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
@@ -30,7 +31,12 @@ use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
 use crate::lang::prove::z3_available;
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "runs all corpus audit passes in one clean pipeline")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::large_stack_frames,
+    reason = "runs all corpus audit passes in one clean pipeline"
+)]
 pub(super) fn run_kayo_corpus_audit(
     target: &Path,
     ledger_path: &Path,
@@ -61,8 +67,9 @@ pub(super) fn run_kayo_corpus_audit(
     proofs.lean_proof_package = proof_package(target, None);
     let disabled = disabled_reason(opts.legs_source, false);
 
-    // Dynamic rule/step execution coverage + observed refusal codes
+    // Dynamic rule/step & grammar-production execution coverage + observed refusal codes
     let mut rule_rows = Vec::new();
+    let mut grammar_prod_rows = Vec::new();
     let mut static_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut fired_rule_names: BTreeSet<String> = BTreeSet::new();
@@ -176,13 +183,14 @@ pub(super) fn run_kayo_corpus_audit(
                 }
             }
 
-            // Measure dynamic rule/step hits for elaborating positive cases
+            // Measure dynamic rule/step & grammar production hits for elaborating positive cases
             let mut case_rule_hits = BTreeMap::new();
             if let Some(core) = &mut program {
                 if index > 0 {
                     core.tests.swap(0, index);
                 }
-                let (_, hits) = eval_program_with_coverage(core, &BTreeMap::new());
+                let (_, hits, _, g_hits) =
+                    eval_program_with_grammar_coverage(core, &BTreeMap::new());
                 for m in &core.machines {
                     for r in &m.rules {
                         // Skip internal synthesized helpers (contain `__`)
@@ -197,6 +205,20 @@ pub(super) fn run_kayo_corpus_audit(
                         rule_rows.push(RuleCoverageRow {
                             scope: id.clone(),
                             rule: fq,
+                            hits: count,
+                        });
+                    }
+                }
+                for g in &core.grammars {
+                    let tbl = cached_lalr1_table(g);
+                    for (_, key) in tbl.user_production_keys(&g.name) {
+                        let count = g_hits.get(&key).copied().unwrap_or(0);
+                        if count > 0 {
+                            fired_rule_names.insert(key.clone());
+                        }
+                        grammar_prod_rows.push(RuleCoverageRow {
+                            scope: id.clone(),
+                            rule: key,
                             hits: count,
                         });
                     }
@@ -255,6 +277,7 @@ pub(super) fn run_kayo_corpus_audit(
     );
     let coverage = SpecCoverageReport {
         rules: rule_rows,
+        grammar_productions: grammar_prod_rows,
         obligations,
         static_refusal_codes: static_refusals,
         runtime_refusal_codes: runtime_refusals,
@@ -401,17 +424,18 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
-    // Dynamic rule & function coverage of `[spec]` accumulated across ALL corpus vectors
+    // Dynamic rule, function & grammar-production coverage of `[spec]` accumulated across ALL corpus vectors
     let mut rule_rows = Vec::new();
+    let mut grammar_prod_rows = Vec::new();
     let mut fired_rules = BTreeSet::new();
-    let (spec_rule_hits, spec_fn_hits) = collect_flow_spec_coverage(&base_core, &loaded);
+    let spec_cov = collect_flow_spec_coverage(&base_core, &loaded);
     for m in &base_core.machines {
         for r in &m.rules {
             if m.name.contains("__") || r.name.contains("__") {
                 continue;
             }
             let fq = format!("{}::{}", m.name, r.name);
-            let h = spec_rule_hits.get(&fq).copied().unwrap_or(0);
+            let h = spec_cov.rules.get(&fq).copied().unwrap_or(0);
             if h > 0 {
                 fired_rules.insert(fq.clone());
             }
@@ -427,7 +451,7 @@ pub(super) fn run_external_driver_audit(
             continue;
         }
         let fq = format!("fn::{}", f.name);
-        let h = spec_fn_hits.get(&f.name).copied().unwrap_or(0);
+        let h = spec_cov.fns.get(&f.name).copied().unwrap_or(0);
         if h > 0 {
             fired_rules.insert(fq.clone());
             fired_rules.insert(f.name.clone());
@@ -437,6 +461,20 @@ pub(super) fn run_external_driver_audit(
             rule: fq,
             hits: h,
         });
+    }
+    for g in &base_core.grammars {
+        let tbl = cached_lalr1_table(g);
+        for (_, key) in tbl.user_production_keys(&g.name) {
+            let h = spec_cov.grammar_prods.get(&key).copied().unwrap_or(0);
+            if h > 0 {
+                fired_rules.insert(key.clone());
+            }
+            grammar_prod_rows.push(RuleCoverageRow {
+                scope: spec_label.clone(),
+                rule: key,
+                hits: h,
+            });
+        }
     }
 
     // Execute curated sibling `MUTATIONS.toml` against the corpus (mutating `[spec]`, not corpus!)
@@ -542,6 +580,7 @@ pub(super) fn run_external_driver_audit(
     );
     let coverage = SpecCoverageReport {
         rules: rule_rows,
+        grammar_productions: grammar_prod_rows,
         obligations,
         static_refusal_codes: static_refusals,
         runtime_refusal_codes: runtime_refusals,

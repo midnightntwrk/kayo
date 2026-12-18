@@ -86,11 +86,11 @@ fn u256_bytes_lists_maps_casts_and_multiarg_hooks_agree_across_all_legs() {
         "tuple(int(247), tuple(list([int(7), int(61)]), bytes([0, 0, 187])))",
     );
 
-    // 3. Map::get_or, Map::remove, field shorthand, and multi-arg extern hook
+    // 3. Map::get_or, Map::remove, field shorthand, and multi-arg effect
     let hook_spec = r"
         struct Pair { x: U32, y: U32 }
 
-        extern hook Math {
+        effect Math {
             fn fma(a: U32, b: U32, c: U32) -> U32;
         }
 

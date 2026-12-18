@@ -46,8 +46,8 @@ pub enum TokenKind {
     KwReadonly,
     /// `machine`
     KwMachine,
-    /// `compose`
-    KwCompose,
+    /// `effect`
+    KwEffect,
     /// `refines`
     KwRefines,
     /// `via`
@@ -68,10 +68,6 @@ pub enum TokenKind {
     KwLet,
     /// `emit`
     KwEmit,
-    /// `extern`
-    KwExtern,
-    /// `hook`
-    KwHook,
     /// `law`
     KwLaw,
     /// `forall`
@@ -104,10 +100,6 @@ pub enum TokenKind {
     KwIf,
     /// `else`
     KwElse,
-    /// `for`
-    KwFor,
-    /// `while`
-    KwWhile,
     /// `discard`
     KwDiscard,
     /// `new`
@@ -500,7 +492,7 @@ impl<'a> Lexer<'a> {
             "states" => TokenKind::KwStates,
             "readonly" => TokenKind::KwReadonly,
             "machine" => TokenKind::KwMachine,
-            "compose" => TokenKind::KwCompose,
+            "effect" => TokenKind::KwEffect,
             "refines" => TokenKind::KwRefines,
             "via" => TokenKind::KwVia,
             "emits" => TokenKind::KwEmits,
@@ -512,8 +504,6 @@ impl<'a> Lexer<'a> {
             "pub" => TokenKind::KwPub,
             "let" => TokenKind::KwLet,
             "emit" => TokenKind::KwEmit,
-            "extern" => TokenKind::KwExtern,
-            "hook" => TokenKind::KwHook,
             "law" => TokenKind::KwLaw,
             "forall" => TokenKind::KwForall,
             "exists" => TokenKind::KwExists,
@@ -530,8 +520,6 @@ impl<'a> Lexer<'a> {
             "match" => TokenKind::KwMatch,
             "if" => TokenKind::KwIf,
             "else" => TokenKind::KwElse,
-            "for" => TokenKind::KwFor,
-            "while" => TokenKind::KwWhile,
             "discard" => TokenKind::KwDiscard,
             "new" => TokenKind::KwNew,
             "is" => TokenKind::KwIs,

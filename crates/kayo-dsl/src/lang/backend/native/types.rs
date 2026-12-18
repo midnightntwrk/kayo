@@ -187,6 +187,7 @@ impl TypeCtx {
 
     /// Best-effort static type inference for an expression given local variable types.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "exhaustive Expr type inference for NativeLayer")]
     pub fn infer_expr(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
         match expr {
             Expr::Unit(_) => Some(TypeExpr::Unit),
@@ -200,13 +201,17 @@ impl TypeCtx {
             Expr::Some(e, _) => self.infer_expr(e, locals).map(|t| TypeExpr::Option(Box::new(t))),
             Expr::None(_)
             | Expr::Lambda { .. }
-            | Expr::MethodHandle { .. }
+            | Expr::HandleEffect { .. }
             | Expr::Ok(_, _)
             | Expr::Err(_, _) => None,
-            Expr::Tuple(a, b, _) => Some(TypeExpr::pair(
-                Box::new(self.infer_expr(a, locals).unwrap_or(TypeExpr::Int)),
-                Box::new(self.infer_expr(b, locals).unwrap_or(TypeExpr::Int)),
-            )),
+            Expr::Tuple(a, b, sp) => {
+                let more = matches!(b.as_ref(), Expr::Tuple(_, _, end) if end.end == sp.end);
+                Some(TypeExpr::Tuple(
+                    Box::new(self.infer_expr(a, locals)?),
+                    Box::new(self.infer_expr(b, locals)?),
+                    more,
+                ))
+            }
             Expr::List(es, _) => es
                 .first()
                 .and_then(|e| self.infer_expr(e, locals))
@@ -226,7 +231,9 @@ impl TypeCtx {
             }
             Expr::MethodCall { base, .. } => self.infer_expr(base, locals),
             Expr::ListFold { list, init, elem_var, body, .. } => {
-                if let Some(t) = self.infer_expr(init, locals) {
+                if let Some(t) = self.infer_expr(init, locals)
+                    && !matches!(t, TypeExpr::Int)
+                {
                     Some(t)
                 } else {
                     let mut l2 = locals.clone();
@@ -234,6 +241,7 @@ impl TypeCtx {
                         l2.insert(elem_var.clone(), *et);
                     }
                     self.infer_expr(body, &l2)
+                        .or_else(|| self.infer_expr(init, locals))
                 }
             }
             Expr::Discard(inner, _) => self.infer_expr(inner, locals),
@@ -385,8 +393,10 @@ impl TypeCtx {
                 }
                 None
             }
-            TypeExpr::Tuple(a, ..) if field == "0" => Some(*a),
-            TypeExpr::Tuple(_, b, ..) if field == "1" => Some(*b),
+            ty @ TypeExpr::Tuple(..) if field.parse::<usize>().is_ok() => {
+                let idx = field.parse::<usize>().ok()?;
+                ty.tuple_elem_path(idx).map(|(t, _)| t.clone())
+            }
             TypeExpr::List(inner) if matches!(field, "last" | "first") => Some(*inner),
             _ => None,
         }
@@ -416,6 +426,7 @@ impl TypeCtx {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "exhaustive QualCall stdlib type inference for NativeLayer")]
     fn infer_qual_call(
         &self,
         ns: &str,
@@ -438,7 +449,32 @@ impl TypeCtx {
             | ("List", "is_empty")
             | ("Str", "starts_with" | "ends_with") => Some(TypeExpr::Bool),
             ("Map" | "Set" | "List" | "Str", "len") => Some(TypeExpr::U64),
-            ("Map" | "Set", "insert" | "remove") => {
+            ("Map", "insert") => args
+                .and_then(|a| a.first())
+                .and_then(|e| self.infer_expr(e, locals))
+                .or_else(|| {
+                    let a = args?;
+                    let kt = self.infer_expr(a.get(1)?, locals)?;
+                    let vt = self.infer_expr(a.get(2)?, locals)?;
+                    if matches!(kt, TypeExpr::Int) || matches!(vt, TypeExpr::Int) {
+                        None
+                    } else {
+                        Some(TypeExpr::Map(Box::new(kt), Box::new(vt)))
+                    }
+                }),
+            ("Set", "insert") => args
+                .and_then(|a| a.first())
+                .and_then(|e| self.infer_expr(e, locals))
+                .or_else(|| {
+                    let a = args?;
+                    let et = self.infer_expr(a.get(1)?, locals)?;
+                    if matches!(et, TypeExpr::Int) {
+                        None
+                    } else {
+                        Some(TypeExpr::Set(Box::new(et)))
+                    }
+                }),
+            ("Map" | "Set", "remove") => {
                 args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
             }
             ("Map", "get") => {
@@ -486,7 +522,19 @@ impl TypeCtx {
                     args.and_then(|a| a.get(2)).and_then(|e| self.infer_expr(e, locals))
                 }
             }
-            ("List", "tail" | "concat" | "push" | "set" | "take" | "drop" | "reverse") => {
+            ("List", "push") => args
+                .and_then(|a| a.first())
+                .and_then(|e| self.infer_expr(e, locals))
+                .or_else(|| {
+                    let a = args?;
+                    let et = self.infer_expr(a.get(1)?, locals)?;
+                    if matches!(et, TypeExpr::Int) {
+                        None
+                    } else {
+                        Some(TypeExpr::List(Box::new(et)))
+                    }
+                }),
+            ("List", "tail" | "concat" | "set" | "take" | "drop" | "reverse") => {
                 args.and_then(|a| a.first()).and_then(|e| self.infer_expr(e, locals))
             }
             ("Str", "concat" | "slice" | "unescape_lit") => Some(TypeExpr::Str),

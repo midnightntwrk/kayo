@@ -4,7 +4,9 @@
 use super::{Val, World};
 use crate::lang::ast::{Assoc, GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec, IntWidth};
-use crate::lang::grammar_lr::{CfgAction, LrAction, LrTable, cached_lalr1_table};
+use crate::lang::grammar_lr::{
+    CfgAction, LrAction, LrTable, cached_lalr1_table, format_rule_label,
+};
 use std::sync::Arc;
 
 pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val {
@@ -21,7 +23,7 @@ pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val
     let parsed = if g.is_multi_nonterm() {
         parse_tokens_lr(g, &strs, w)
     } else {
-        parse_tokens(g, &strs)
+        parse_tokens(g, &strs, w)
     };
     parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
 }
@@ -178,24 +180,28 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
                         Val::List(xs)
                     }
                     CfgAction::PassThrough => children.into_iter().next()?,
-                    CfgAction::UserRule { rhs, arg_slots } => match rhs {
-                        GrammarRhs::BracketVar(_) => {
-                            let slot = *arg_slots.first()?;
-                            children.get(slot)?.clone()
+                    CfgAction::UserRule { rhs, arg_slots } => {
+                        let prod_key = format!("grammar::{}::{}", g.name, prod.label);
+                        *w.grammar_hits.borrow_mut().entry(prod_key).or_default() += 1;
+                        match rhs {
+                            GrammarRhs::BracketVar(_) => {
+                                let slot = *arg_slots.first()?;
+                                children.get(slot)?.clone()
+                            }
+                            GrammarRhs::UnitCtor { enum_name, variant } => {
+                                Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
+                            }
+                            GrammarRhs::Ctor {
+                                enum_name, variant, ..
+                            } => {
+                                let args: Vec<Val> = arg_slots
+                                    .iter()
+                                    .filter_map(|&slot| children.get(slot).cloned())
+                                    .collect();
+                                Val::Ctor(enum_name.clone(), variant.clone(), args)
+                            }
                         }
-                        GrammarRhs::UnitCtor { enum_name, variant } => {
-                            Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
-                        }
-                        GrammarRhs::Ctor {
-                            enum_name, variant, ..
-                        } => {
-                            let args: Vec<Val> = arg_slots
-                                .iter()
-                                .filter_map(|&slot| children.get(slot).cloned())
-                                .collect();
-                            Val::Ctor(enum_name.clone(), variant.clone(), args)
-                        }
-                    },
+                    }
                 };
 
                 let top_state = *state_stack.last()?;
@@ -211,7 +217,13 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
     }
 }
 
-pub(super) fn parse_tokens(g: &CoreGrammar, toks: &[&str]) -> Option<Val> {
+fn record_single_nt_rule_hit(g: &CoreGrammar, rule: &CoreGrammarRule, w: &World<'_>) {
+    let label = format_rule_label(&g.ast_ty, rule);
+    let key = format!("grammar::{}::{label}", g.name);
+    *w.grammar_hits.borrow_mut().entry(key).or_default() += 1;
+}
+
+pub(super) fn parse_tokens(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> Option<Val> {
     if toks.is_empty() {
         return None;
     }
@@ -237,14 +249,15 @@ pub(super) fn parse_tokens(g: &CoreGrammar, toks: &[&str]) -> Option<Val> {
             .collect();
         if !infix_ops.is_empty() && lvl > 0 {
             let all_left = infix_ops.iter().all(|(r, _)| r.assoc == Assoc::Left);
-            if let Some(v) = parse_infix_group(g, &infix_ops, all_left, toks) {
+            if let Some(v) = parse_infix_group(g, &infix_ops, all_left, toks, w) {
                 return Some(v);
             }
         }
 
         // Remaining rules in this level (prefix unary, keyword-binary, brackets, atoms)
         for r in group {
-            if let Some(v) = match_grammar_rule(g, r, toks) {
+            if let Some(v) = match_grammar_rule(g, r, toks, w) {
+                record_single_nt_rule_hit(g, r, w);
                 return Some(v);
             }
         }
@@ -257,6 +270,7 @@ pub(super) fn parse_infix_group(
     ops: &[(&CoreGrammarRule, &str)],
     is_left: bool,
     toks: &[&str],
+    w: &World<'_>,
 ) -> Option<Val> {
     let mut depths = Vec::with_capacity(toks.len());
     let mut depth = 0i32;
@@ -288,10 +302,11 @@ pub(super) fn parse_infix_group(
                     enum_name, variant, ..
                 } = &rule.rhs
                 && let (Some(l), Some(r)) = (
-                    parse_tokens(g, &toks[..i]),
-                    parse_tokens(g, &toks[i + 1..]),
+                    parse_tokens(g, &toks[..i], w),
+                    parse_tokens(g, &toks[i + 1..], w),
                 )
             {
+                record_single_nt_rule_hit(g, rule, w);
                 return Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![l, r]));
             }
         }
@@ -299,7 +314,12 @@ pub(super) fn parse_infix_group(
     None
 }
 
-pub(super) fn match_grammar_rule(g: &CoreGrammar, r: &CoreGrammarRule, toks: &[&str]) -> Option<Val> {
+pub(super) fn match_grammar_rule(
+    g: &CoreGrammar,
+    r: &CoreGrammarRule,
+    toks: &[&str],
+    w: &World<'_>,
+) -> Option<Val> {
     match (r.items.as_slice(), &r.rhs) {
         // 1. Unit literal: `"lit" => E::V;`
         ([GrammarItem::Lit(lit)], GrammarRhs::UnitCtor { enum_name, variant })
@@ -333,7 +353,7 @@ pub(super) fn match_grammar_rule(g: &CoreGrammar, r: &CoreGrammarRule, toks: &[&
                     }
                 }
             }
-            parse_tokens(g, &toks[1..toks.len() - 1])
+            parse_tokens(g, &toks[1..toks.len() - 1], w)
         }
         // 4. Prefix unary: `"-" a => E::Neg(a);`
         (
@@ -342,7 +362,7 @@ pub(super) fn match_grammar_rule(g: &CoreGrammar, r: &CoreGrammarRule, toks: &[&
                 enum_name, variant, ..
             },
         ) if toks.len() >= 2 && toks[0] == lit => {
-            let inner = parse_tokens(g, &toks[1..])?;
+            let inner = parse_tokens(g, &toks[1..], w)?;
             Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![inner]))
         }
         // 5. Keyword-prefix binary: `"rule" lhs "=>" rhs => KAst::Rule(lhs, rhs);`
@@ -367,8 +387,8 @@ pub(super) fn match_grammar_rule(g: &CoreGrammar, r: &CoreGrammarRule, toks: &[&
                 } else if depth == 0
                     && rest[i] == sep
                     && let (Some(l), Some(r)) = (
-                        parse_tokens(g, &rest[..i]),
-                        parse_tokens(g, &rest[i + 1..]),
+                        parse_tokens(g, &rest[..i], w),
+                        parse_tokens(g, &rest[i + 1..], w),
                     )
                 {
                     return Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![l, r]));

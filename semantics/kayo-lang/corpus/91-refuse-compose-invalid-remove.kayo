@@ -1,18 +1,18 @@
-// 91: Refusal — `remove step` with no matching base step (`invalid-remove`).
+// 91: Refusal — `remove rule` with no matching base rule (`invalid-remove`).
 
-compose Base {
+machine Base {
     tapes {
         n: U64,
     }
-    step tick() {
-        n = n + 1;
+    rule tick() {
+        n: x => x + 1,
     }
 }
 
 fn id(x: U64) -> U64 { x }
 
-compose BadChild refines Base via id {
-    remove step missing_step;
+machine BadChild refines Base via id {
+    remove rule missing_step;
 }
 
 test refuse_compose_invalid_remove {

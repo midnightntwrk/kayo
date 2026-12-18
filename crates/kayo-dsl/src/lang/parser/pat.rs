@@ -238,7 +238,7 @@ impl Parser {
                     span: sp.merge(end),
                 });
             }
-            if self.eat(&TokenKind::LBrace) {
+            if !self.no_struct_brace && self.eat(&TokenKind::LBrace) {
                 let fields = self.parse_field_pats()?;
                 let end = self.expect(&TokenKind::RBrace, "`}`")?;
                 return Ok(Pat::CtorStruct {
@@ -255,7 +255,7 @@ impl Parser {
                 span: sp.merge(vsp),
             });
         }
-        if self.eat(&TokenKind::LBrace) {
+        if !self.no_struct_brace && self.eat(&TokenKind::LBrace) {
             let fields = self.parse_field_pats()?;
             let end = self.expect(&TokenKind::RBrace, "`}`")?;
             return Ok(Pat::Struct {

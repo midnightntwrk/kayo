@@ -209,6 +209,48 @@ pub(super) fn finalize_audit_report(
             });
         }
     }
+    if !coverage.grammar_productions.is_empty() {
+        let g_hit = coverage
+            .grammar_productions
+            .iter()
+            .filter(|r| r.hits > 0)
+            .count();
+        let g_dead = coverage
+            .grammar_productions
+            .iter()
+            .filter(|r| r.hits == 0)
+            .count();
+        axes.push(AxisScore::build(
+            "coverage",
+            "grammar-obligations",
+            "Grammar Productions (dynamic hits)",
+            false,
+            g_hit,
+            0,
+            0,
+            g_dead,
+            "coverage",
+        ));
+        for r in coverage.grammar_productions.iter().filter(|r| r.hits == 0) {
+            gaps.push(GapItem {
+                severity: GapSeverity::Coverage,
+                axis: "grammar-obligations".to_owned(),
+                id: format!("{}::{}", r.scope, r.rule),
+                file: cases
+                    .iter()
+                    .find(|c| c.id == r.scope)
+                    .map(|c| c.path.clone()),
+                summary: format!(
+                    "Grammar production `{}` in `{}` unreached (0 hits)",
+                    r.rule, r.scope
+                ),
+                action: format!(
+                    "Add a corpus case exercising `{}` in `{}`",
+                    r.rule, r.scope
+                ),
+            });
+        }
+    }
     if !coverage.obligations.is_empty() {
         let ob_ok = coverage.obligations.iter().filter(|o| o.reached).count();
         let ob_miss = coverage.obligations.len().saturating_sub(ob_ok);
@@ -710,6 +752,15 @@ pub(super) fn finalize_audit_report(
     {
         gate_failures.push(format!(
             "Rule obligation coverage {} ({}/{}) below threshold {min_r}%",
+            ax.pct_display, ax.passed, ax.total
+        ));
+    }
+    if let Some(min_g) = th.min_grammar_coverage_pct
+        && let Some(ax) = axes.iter().find(|a| a.key == "grammar-obligations")
+        && u16::from(min_g) * 10 > ax.floor_pct_tenths
+    {
+        gate_failures.push(format!(
+            "Grammar production coverage {} ({}/{}) below threshold {min_g}%",
             ax.pct_display, ax.passed, ax.total
         ));
     }

@@ -107,15 +107,10 @@ fn collect_callees(expr: &Expr, fn_names: &BTreeSet<&str>, out: &mut BTreeSet<St
                 collect_callees(a, fn_names, out);
             }
         }
-        Expr::MethodHandle { base, args, arms, .. } => {
-            collect_callees(base, fn_names, out);
-            for a in args {
-                collect_callees(a, fn_names, out);
-            }
-            for arm in arms {
-                for stmt in &arm.body {
-                    collect_compose_stmt_callees(stmt, fn_names, out);
-                }
+        Expr::HandleEffect { expr, handlers, .. } => {
+            collect_callees(expr, fn_names, out);
+            for (_, h) in handlers {
+                collect_callees(h, fn_names, out);
             }
         }
         Expr::Assert { cond, rest, .. } => {
@@ -165,50 +160,6 @@ fn collect_callees(expr: &Expr, fn_names: &BTreeSet<&str>, out: &mut BTreeSet<St
             }
             collect_callees(then_br, fn_names, out);
             collect_callees(else_br, fn_names, out);
-        }
-    }
-}
-
-fn collect_compose_stmt_callees(
-    stmt: &crate::lang::ast::ComposeStmt,
-    fn_names: &BTreeSet<&str>,
-    out: &mut BTreeSet<String>,
-) {
-    use crate::lang::ast::ComposeStmt;
-    match stmt {
-        ComposeStmt::Let { value, .. }
-        | ComposeStmt::Assign { value, .. }
-        | ComposeStmt::Emit { expr: value, .. }
-        | ComposeStmt::Discard { expr: value, .. }
-        | ComposeStmt::Expr { expr: value, .. } => collect_callees(value, fn_names, out),
-        ComposeStmt::If { cond, then_body, else_body, .. } => {
-            collect_callees(cond, fn_names, out);
-            for s in then_body {
-                collect_compose_stmt_callees(s, fn_names, out);
-            }
-            for s in else_body {
-                collect_compose_stmt_callees(s, fn_names, out);
-            }
-        }
-        ComposeStmt::While { cond, body, .. } => {
-            collect_callees(cond, fn_names, out);
-            for s in body {
-                collect_compose_stmt_callees(s, fn_names, out);
-            }
-        }
-        ComposeStmt::Match { scrutinee, arms, .. } => {
-            collect_callees(scrutinee, fn_names, out);
-            for (_, body) in arms {
-                for s in body {
-                    collect_compose_stmt_callees(s, fn_names, out);
-                }
-            }
-        }
-        ComposeStmt::For { iter, body, .. } => {
-            collect_callees(iter, fn_names, out);
-            for s in body {
-                collect_compose_stmt_callees(s, fn_names, out);
-            }
         }
     }
 }
@@ -512,11 +463,18 @@ fn scan_direct_effects(
                 scan_direct_effects(&arm.arg, ret_ty, locals, hook_names, enum_variants, ef);
             }
         }
-        Expr::MethodCall { base, args, .. } | Expr::MethodHandle { base, args, .. } => {
+        Expr::MethodCall { base, args, .. } => {
             ef.may_refuse = true;
             scan_direct_effects(base, ret_ty, locals, hook_names, enum_variants, ef);
             for a in args {
                 scan_direct_effects(a, ret_ty, locals, hook_names, enum_variants, ef);
+            }
+        }
+        Expr::HandleEffect { expr, handlers, .. } => {
+            ef.may_refuse = true;
+            scan_direct_effects(expr, ret_ty, locals, hook_names, enum_variants, ef);
+            for (_, h) in handlers {
+                scan_direct_effects(h, ret_ty, locals, hook_names, enum_variants, ef);
             }
         }
         Expr::TemporalMatch { trace, then_br, else_br, .. } => {
@@ -908,11 +866,11 @@ fn check_structural_calls(
                     saw_call,
                 )
         }
-        Expr::MethodHandle { base, args, .. } => {
-            check_structural_calls(base, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && args.iter().all(|a| {
+        Expr::HandleEffect { expr, handlers, .. } => {
+            check_structural_calls(expr, fn_name, param_idx, param_name, strict_subterms, saw_call)
+                && handlers.iter().all(|(_, h)| {
                     check_structural_calls(
-                        a,
+                        h,
                         fn_name,
                         param_idx,
                         param_name,

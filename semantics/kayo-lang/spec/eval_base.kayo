@@ -197,7 +197,16 @@ pub fn coerce_val_type(ty: KType, v: KVal) -> KVal {
             [t2, more @ ..] => KVal::Tuple(coerce_val_type(t1, a), coerce_val_type(KType::Tuple(t2, vec_to_type_list(more)), b)),
             _ => KVal::Tuple(a, b),
         },
+        (KType::Tuple(t1, trest), KVal::NTuple(vs)) =>
+            KVal::NTuple(coerce_val_list(List::concat([t1], type_list_vec(trest)), vs)),
         (_, other) => other,
+    }
+}
+
+fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
+    match (ts, vs) {
+        ([t, tr @ ..], [v, vr @ ..]) => List::concat([coerce_val_type(t, v)], coerce_val_list(tr, vr)),
+        _ => vs,
     }
 }
 
@@ -254,6 +263,7 @@ pub fn vals_eq(a: KVal, b: KVal) -> Bool {
         (KVal::OkVal(x), KVal::OkVal(y)) => vals_eq(x, y),
         (KVal::ErrVal(x), KVal::ErrVal(y)) => vals_eq(x, y),
         (KVal::Tuple(a1, a2), KVal::Tuple(b1, b2)) => vals_eq(a1, b1) && vals_eq(a2, b2),
+        (KVal::NTuple(xs), KVal::NTuple(ys)) => val_lists_eq(xs, ys),
         (KVal::List(xs), KVal::List(ys)) => val_lists_eq(xs, ys),
         (KVal::Ctor(e1, v1, a1), KVal::Ctor(e2, v2, a2)) => e1 == e2 && v1 == v2 && val_lists_eq(a1, a2),
         (KVal::CtorStruct(e1, v1, f1), KVal::CtorStruct(e2, v2, f2)) => e1 == e2 && v1 == v2 && val_field_maps_eq(Map::entries(f1), f2),
@@ -378,16 +388,19 @@ pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
 }
 
 fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
-    match ps {
-        [p] => match_pat(p, val, env),
-        [p, rest @ ..] => match val {
-            KVal::Tuple(a, b) => {
-                let e1 = match_pat(p, a, env)?;
-                match_tuple_pat(rest, b, e1)
+    match val {
+        KVal::NTuple(vs) => match_pat_list(ps, vs, env),
+        _ => match ps {
+            [p] => match_pat(p, val, env),
+            [p, rest @ ..] => match val {
+                KVal::Tuple(a, b) => {
+                    let e1 = match_pat(p, a, env)?;
+                    match_tuple_pat(rest, b, e1)
+                },
+                _ => Option::None,
             },
-            _ => Option::None,
+            [] => Option::None,
         },
-        [] => Option::None,
     }
 }
 

@@ -1,4 +1,4 @@
-// 81: Refusal — branch-asymmetric `affine` consumption inside `compose` (`affine-unconsumed`).
+// 81: Refusal — branch-asymmetric `affine` consumption inside a hierarchical `machine` (`affine-unconsumed`).
 // Discarding an affine `Hit` in one `match` arm while forgetting it in the other is statically refused.
 
 affine struct Hit {
@@ -16,22 +16,25 @@ machine Turret {
     }
 }
 
-compose BadBattle {
+machine BadBattle {
     tapes {
         turret: Turret,
         shield: Bool,
         total: U64,
     }
 
-    step tick() {
-        let hit = turret.fire();
-        match (shield) {
+    rule tick() {
+        turret: t => t1,
+        shield: sh,
+        total: tot => next_tot,
+    } where {
+        let (t1, hit) = t.fire();
+        let next_tot = match (sh) {
             true => {
                 discard(hit);
+                tot
             },
-            false => {
-                total = total + hit.dmg;
-            },
+            false => tot + hit.dmg,
         };
     }
 }

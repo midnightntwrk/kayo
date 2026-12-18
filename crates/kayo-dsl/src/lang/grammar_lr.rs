@@ -202,6 +202,20 @@ pub struct LrTable {
     pub is_ll1: bool,
 }
 
+impl LrTable {
+    /// Deterministic list of `(prod_idx, canonical_key)` for every user-declared grammar production.
+    #[must_use]
+    pub fn user_production_keys(&self, grammar_name: &str) -> Vec<(usize, String)> {
+        self.cfg
+            .prods
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| matches!(p.action, CfgAction::UserRule { .. }))
+            .map(|(idx, p)| (idx, format!("grammar::{grammar_name}::{}", p.label)))
+            .collect()
+    }
+}
+
 /// Lower a [`CoreGrammar`] (single- or multi-nonterminal) into a [`CfgGrammar`].
 #[must_use]
 #[expect(clippy::too_many_lines, reason = "lowers single- and multi-nonterminal grammars + EBNF into CFG")]
@@ -564,7 +578,9 @@ fn ensure_sep1(
     id
 }
 
-fn format_rule_label(nt_name: &str, rule: &CoreGrammarRule) -> String {
+/// Format a human-readable, deterministic production label for coverage and diagnostics.
+#[must_use]
+pub fn format_rule_label(nt_name: &str, rule: &CoreGrammarRule) -> String {
     let lhs: Vec<String> = rule
         .items
         .iter()

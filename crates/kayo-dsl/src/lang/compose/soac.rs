@@ -162,6 +162,18 @@ pub fn desugar_expr(expr: &Expr, counter: &mut usize) -> Expr {
             args: args.iter().map(|a| desugar_expr(a, counter)).collect(),
             span: *span,
         },
+        Expr::HandleEffect {
+            expr,
+            handlers,
+            span,
+        } => Expr::HandleEffect {
+            expr: Box::new(desugar_expr(expr, counter)),
+            handlers: handlers
+                .iter()
+                .map(|(eff, h)| (eff.clone(), desugar_expr(h, counter)))
+                .collect(),
+            span: *span,
+        },
         Expr::Field { base, field, span } => Expr::Field {
             base: Box::new(desugar_expr(base, counter)),
             field: field.clone(),

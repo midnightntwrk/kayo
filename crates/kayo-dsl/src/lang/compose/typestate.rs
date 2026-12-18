@@ -1,14 +1,61 @@
 #![forbid(unsafe_code)]
-//! Static checking of `compose` bodies: encapsulation, finite-state typestate dataflow, and
-//! sub-machine / pool linearity.
+//! Hierarchical pure `machine` elaboration: sub-machine tape classification, encapsulation
+//! (`private-submachine-tape`), per-parent-state finite-state typestate dataflow
+//! (`wrong-submachine-state`), pure sub-machine calls, one-shot `effect` `handle`, and
+//! `Pool<M>` / `Map<K, M>` pure combinator lowering.
 
-use super::linearity::{LinCtx, LinEnv, check_expr_lin, reconcile_branch_envs};
-use super::{ComposeContext, TapeKind, rule_is_guarded};
-use crate::lang::ast::{ComposeStmt, Expr, Linearity, Param, Pat, StateExpr, TypeExpr};
+use super::synth::{
+    classify_and_synthesize_tape, ensure_effect_handled_rule_synthesized,
+    ensure_machine_synthesized, ensure_pool_synthesized,
+};
+use super::{SubmachineContext, TapeKind, rule_is_guarded};
+use crate::lang::ast::{
+    Expr, FieldPat, Pat, RuleDecl, StateExpr, TypeExpr, WhereClause,
+};
 use crate::lang::check::state_pat_name;
-use crate::lang::core_ir::CoreTape;
+use crate::lang::core_ir::{CoreMachine, CoreTape};
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Tracks variable kinds (`SubMachine`, `PoolSubMachine`, `OptSubMachine`, tuples, etc.)
+/// and finite-state typestate sets (`var -> possible state names`) during rule checking/lowering.
+#[derive(Clone, Default)]
+struct RuleEnv {
+    kinds: BTreeMap<String, TapeKind>,
+    states: BTreeMap<String, BTreeSet<String>>,
+    /// For `Option<SubMachine>` / `Option<Tuple(...)>`, the state sets carried inside `Some(...)`.
+    opt_states: BTreeMap<String, Vec<Option<BTreeSet<String>>>>,
+}
+
+#[derive(Clone)]
+struct LoweredExpr {
+    expr: Expr,
+    kind: TapeKind,
+    /// When `kind` is `SubMachine`, its resulting state set (if stateful).
+    state: Option<BTreeSet<String>>,
+    /// When `kind` is `Tuple(elems)` / `OptTuple(elems)` / `OptSubMachine`, per-element state sets.
+    elem_states: Vec<Option<BTreeSet<String>>>,
+}
+
+impl LoweredExpr {
+    fn plain(expr: Expr, ty: TypeExpr) -> Self {
+        Self {
+            expr,
+            kind: TapeKind::Plain(ty),
+            state: None,
+            elem_states: Vec::new(),
+        }
+    }
+
+    fn submachine(expr: Expr, mname: String, state: Option<BTreeSet<String>>) -> Self {
+        Self {
+            expr,
+            kind: TapeKind::SubMachine(mname),
+            state,
+            elem_states: Vec::new(),
+        }
+    }
+}
 
 pub(super) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
     match se {
@@ -24,562 +71,211 @@ pub(super) fn state_expr_targets(se: &StateExpr, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(super) fn initial_submachine_states(
-    tape_kinds: &BTreeMap<String, TapeKind>,
-    ctx: &ComposeContext<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut state_env: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, kind) in tape_kinds {
-        if let TapeKind::SubMachine(mname) = kind
-            && let Some(m) = ctx.machines.get(mname)
-            && !m.states.is_empty()
-        {
-            let mut s = BTreeSet::new();
-            s.insert(m.states[0].name.clone());
-            state_env.insert(name.clone(), s);
-        }
-    }
-    state_env
+fn all_machine_states(m: &CoreMachine) -> BTreeSet<String> {
+    m.states.iter().map(|v| v.name.clone()).collect()
 }
 
-fn bind_local(
-    env: &mut LinEnv,
-    pat: &Pat,
-    ty: Option<&TypeExpr>,
-    lin: Linearity,
-    ctx: &ComposeContext<'_>,
-) -> Result<(), LangError> {
-    env.bind_pat_typed(pat, ty, lin, ctx.struct_linearity, ctx.decls)
+fn non_terminal_states(m: &CoreMachine) -> BTreeSet<String> {
+    m.states
+        .iter()
+        .filter(|v| !v.is_terminal)
+        .map(|v| v.name.clone())
+        .collect()
 }
 
-pub(super) fn check_compose_body(
-    stmts: &[ComposeStmt],
-    params: &[Param],
-    raw_tapes: &[CoreTape],
-    tape_kinds: &BTreeMap<String, TapeKind>,
-    entry_states: &BTreeMap<String, BTreeSet<String>>,
-    has_emits: bool,
-    ctx: &ComposeContext<'_>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, LangError> {
-    let mut state_env = entry_states.clone();
-    let mut lin_env = LinEnv::default();
-    for tape in raw_tapes {
-        if tape.readonly {
-            lin_env.readonly.insert(tape.name.clone());
-        }
-        lin_env.bind_pat_typed(
-            &Pat::Var(tape.name.clone(), Span::default()),
-            Some(&tape.ty),
-            Linearity::Copyable,
-            ctx.struct_linearity,
-            ctx.decls,
-        )?;
-    }
-    for p in params {
-        if tape_kinds.contains_key(&p.name) {
-            return Err(LangError::refusal(
-                "shadowed-tape",
-                p.span,
-                format!("parameter shadows tape `{}`", p.name),
-            ));
-        }
-        lin_env.bind_pat_typed(
-            &Pat::Var(p.name.clone(), p.span),
-            Some(&p.ty),
-            Linearity::Copyable,
-            ctx.struct_linearity,
-            ctx.decls,
-        )?;
-    }
-    let mut var_kinds = tape_kinds.clone();
-    check_stmts(
-        stmts,
-        &mut state_env,
-        &mut lin_env,
-        &mut var_kinds,
-        has_emits,
-        ctx,
-    )?;
-    for tape in raw_tapes {
-        lin_env.consume_var(&tape.name, Span::default())?;
-    }
-    lin_env.ensure_all_consumed_since(&BTreeSet::new(), Span::default())?;
-    Ok(state_env)
-}
-
-#[expect(clippy::too_many_lines, reason = "statement-level typestate and linearity checker")]
-pub(super) fn check_stmts(
-    stmts: &[ComposeStmt],
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-    lin_env: &mut LinEnv,
-    var_kinds: &mut BTreeMap<String, TapeKind>,
-    has_emits: bool,
-    ctx: &ComposeContext<'_>,
-) -> Result<(), LangError> {
-    for stmt in stmts {
-        let lctx = LinCtx {
-            struct_lin: ctx.struct_linearity,
-            decls: ctx.decls,
-            submachine_vars: var_kinds,
-        };
-        match stmt {
-            ComposeStmt::Let {
-                pat,
-                value,
-                ty,
-                span,
-            } => {
-                lin_env.check_binding(pat, *span)?;
-                check_compose_expr(value, state_env, var_kinds, ctx)?;
-                let (vlin, vty) = check_expr_lin(value, lin_env, lctx)?;
-                let vty = ty.clone().or(vty);
-                bind_local(lin_env, pat, vty.as_ref(), vlin, ctx)?;
-            }
-            ComposeStmt::Assign {
-                target,
-                value,
-                span,
-            } => {
-                check_assignment(target, value, *span, state_env, lin_env, lctx, ctx)?;
-            }
-            ComposeStmt::Discard { expr, span }
-            | ComposeStmt::Emit { expr, span }
-            | ComposeStmt::Expr { expr, span } => {
-                if matches!(stmt, ComposeStmt::Emit { .. }) && !has_emits {
-                    return Err(LangError::refusal(
-                        "emit-without-event-tape",
-                        *span,
-                        "`emit` used inside `compose` without `emits <EventType>` header",
-                    ));
-                }
-                check_compose_expr(expr, state_env, var_kinds, ctx)?;
-                let (lin, result) = check_expr_lin(expr, lin_env, lctx)?;
-                match stmt {
-                    ComposeStmt::Discard { .. } if lin == Linearity::Linear => {
-                        return Err(LangError::refusal(
-                            "linear-cannot-discard",
-                            *span,
-                            "cannot `discard(...)` a `linear` value; it must be consumed exactly once",
-                        ));
-                    }
-                    ComposeStmt::Expr { .. }
-                        if lin != Linearity::Copyable && result != Some(TypeExpr::Unit) =>
-                    {
-                        return Err(LangError::refusal(
-                            if lin == Linearity::Linear {
-                                "linear-unconsumed"
-                            } else {
-                                "affine-unconsumed"
-                            },
-                            *span,
-                            "unused resource in expression statement",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            ComposeStmt::If {
-                cond,
-                then_body,
-                else_body,
-                span,
-            } => {
-                check_compose_expr(cond, state_env, var_kinds, ctx)?;
-                let _ = check_expr_lin(cond, lin_env, lctx)?;
-                let mut st_then = state_env.clone();
-                let mut st_else = state_env.clone();
-                narrow_state_by_cond(cond, &mut st_then, true);
-                narrow_state_by_cond(cond, &mut st_else, false);
-                let mut lin_then = lin_env.clone();
-                let mut lin_else = lin_env.clone();
-                let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
-                let mut vk_then = var_kinds.clone();
-                let mut vk_else = var_kinds.clone();
-                check_stmts(then_body, &mut st_then, &mut lin_then, &mut vk_then, has_emits, ctx)?;
-                check_stmts(else_body, &mut st_else, &mut lin_else, &mut vk_else, has_emits, ctx)?;
-                lin_then.ensure_all_consumed_since(&outer_keys, *span)?;
-                lin_else.ensure_all_consumed_since(&outer_keys, *span)?;
-                lin_then.vars.retain(|k, _| outer_keys.contains(k));
-                lin_else.vars.retain(|k, _| outer_keys.contains(k));
-                reconcile_branch_envs(lin_env, &[lin_then, lin_else], *span)?;
-                merge_state_envs(state_env, &[st_then, st_else]);
-            }
-            ComposeStmt::While { cond, body, span } => {
-                check_compose_expr(cond, state_env, var_kinds, ctx)?;
-                let mut st_body = state_env.clone();
-                narrow_state_by_cond(cond, &mut st_body, true);
-                let mut lin_body = lin_env.clone();
-                check_expr_lin(cond, &mut lin_body, lctx)?;
-                lin_env.check_loop(&lin_body, *span)?;
-                let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
-                let mut vk_body = var_kinds.clone();
-                check_stmts(body, &mut st_body, &mut lin_body, &mut vk_body, has_emits, ctx)?;
-                lin_body.ensure_all_consumed_since(&outer_keys, *span)?;
-                lin_env.check_loop(&lin_body, *span)?;
-                narrow_state_by_cond(cond, state_env, false);
-            }
-            ComposeStmt::Match {
-                scrutinee,
-                arms,
-                span,
-            } => {
-                // Check for `match (Map::get_mut(players, target))`
-                let map_mut_sub = extract_map_get_mut_machine(scrutinee, var_kinds);
-                let sub_var_name = match scrutinee {
-                    Expr::Var(v, _) if matches!(var_kinds.get(v), Some(TapeKind::SubMachine(_))) => {
-                        Some(v.clone())
-                    }
-                    _ => None,
-                };
-                if map_mut_sub.is_none() && sub_var_name.is_none() {
-                    check_compose_expr(scrutinee, state_env, var_kinds, ctx)?;
-                }
-                let (slin, sty) = if map_mut_sub.is_some() || sub_var_name.is_some() {
-                    (Linearity::Copyable, None)
-                } else {
-                    check_expr_lin(scrutinee, lin_env, lctx)?
-                };
-                let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
-                let mut arm_lin_envs = Vec::with_capacity(arms.len());
-                let mut arm_st_envs = Vec::with_capacity(arms.len());
-                for (pat, body) in arms {
-                    lin_env.check_binding(pat, *span)?;
-                    let mut a_st = state_env.clone();
-                    let mut a_lin = lin_env.clone();
-                    let mut a_vk = var_kinds.clone();
-                    if let Some(mname) = &map_mut_sub {
-                        if let Pat::Some(inner, _) = pat
-                            && let Pat::Var(elem_var, _) = inner.as_ref()
-                        {
-                            a_vk.insert(elem_var.clone(), TapeKind::SubMachine(mname.clone()));
-                            a_lin
-                                .var_types
-                                .insert(elem_var.clone(), TypeExpr::Named(mname.clone(), vec![]));
-                            if let Some(m) = ctx.machines.get(mname)
-                                && !m.states.is_empty()
-                            {
-                                a_st.insert(
-                                    elem_var.clone(),
-                                    m.states.iter().map(|v| v.name.clone()).collect(),
-                                );
-                            }
-                        }
-                    } else if let Some(sv) = &sub_var_name {
-                        narrow_state_by_pat(sv, pat, &mut a_st);
-                    } else {
-                        bind_local(&mut a_lin, pat, sty.as_ref(), slin, ctx)?;
-                    }
-                    check_stmts(body, &mut a_st, &mut a_lin, &mut a_vk, has_emits, ctx)?;
-                    a_lin.ensure_all_consumed_since(&outer_keys, *span)?;
-                    a_lin.vars.retain(|k, _| outer_keys.contains(k));
-                    arm_lin_envs.push(a_lin);
-                    arm_st_envs.push(a_st);
-                }
-                reconcile_branch_envs(lin_env, &arm_lin_envs, *span)?;
-                merge_state_envs(state_env, &arm_st_envs);
-            }
-            ComposeStmt::For {
-                pat,
-                iter,
-                body,
-                span,
-            } => {
-                check_compose_expr(iter, state_env, var_kinds, ctx)?;
-                let (ilin, ity) = check_expr_lin(iter, lin_env, lctx)?;
-                let elem_ty = match ity {
-                    Some(TypeExpr::List(t)) => Some(*t),
-                    Some(TypeExpr::Map(k, v)) => Some(TypeExpr::pair(k, v)),
-                    _ => None,
-                };
-                let mut f_st = state_env.clone();
-                lin_env.check_binding(pat, *span)?;
-                let mut f_lin = lin_env.clone();
-                let outer_keys: BTreeSet<String> = lin_env.vars.keys().cloned().collect();
-                let mut f_vk = var_kinds.clone();
-                bind_local(&mut f_lin, pat, elem_ty.as_ref(), ilin, ctx)?;
-                check_stmts(body, &mut f_st, &mut f_lin, &mut f_vk, has_emits, ctx)?;
-                f_lin.ensure_all_consumed_since(&outer_keys, *span)?;
-                lin_env.check_loop(&f_lin, *span)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn check_assignment(
-    target: &str,
-    value: &Expr,
-    span: Span,
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-    lin_env: &mut LinEnv,
-    lctx: LinCtx<'_>,
-    ctx: &ComposeContext<'_>,
-) -> Result<(), LangError> {
-    if !lctx.submachine_vars.contains_key(target) {
-        return Err(LangError::refusal(
-            "unknown-tape",
-            span,
-            format!("unknown tape `{target}`"),
-        ));
-    }
-    if matches!(
-        lctx.submachine_vars.get(target),
-        Some(TapeKind::SubMachine(_))
-    ) {
-        return Err(LangError::refusal(
-            "private-submachine-tape",
-            value.span(),
-            format!("cannot directly overwrite sub-machine tape `{target}`"),
-        ));
-    }
-    check_compose_expr(value, state_env, lctx.submachine_vars, ctx)?;
-    let (lin, _) = check_expr_lin(value, lin_env, lctx)?;
-    if lin != Linearity::Copyable && !lin_env.vars.contains_key(target) {
-        return Err(LangError::refusal(
-            "linear-unconsumed",
-            span,
-            "cannot store a resource on a copyable tape",
-        ));
-    }
-    lin_env.restore_tape(target, span)
-}
-
-pub(super) fn extract_map_get_mut_machine(
-    expr: &Expr,
-    var_kinds: &BTreeMap<String, TapeKind>,
-) -> Option<String> {
-    if let Expr::QualCall {
-        ns,
-        op,
-        args: Some(args),
-        ..
-    } = expr
-        && ns == "Map"
-        && op == "get_mut"
-        && args.len() == 2
-        && let Expr::Var(mvar, _) = &args[0]
-        && let Some(TapeKind::MapSubMachine(_, mname)) = var_kinds.get(mvar)
-    {
-        return Some(mname.clone());
-    }
-    None
-}
-
-pub(super) fn narrow_state_by_cond(
-    cond: &Expr,
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-    is_true_branch: bool,
-) {
-    if let Expr::IsPat { expr, pat, .. } = cond
-        && let Expr::Var(v, _) = expr.as_ref()
-        && let Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } = pat
-    {
-        if is_true_branch {
-            let mut s = BTreeSet::new();
-            s.insert(variant.clone());
-            state_env.insert(v.clone(), s);
-        } else if let Some(cur) = state_env.get_mut(v) {
-            cur.remove(variant);
-        }
-    }
-}
-
-pub(super) fn narrow_state_by_pat(
-    var: &str,
-    pat: &Pat,
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    if let Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } = pat {
+fn initial_sub_state(mname: &str, ctx: &SubmachineContext<'_>) -> Option<BTreeSet<String>> {
+    let m = ctx.machines.get(mname)?;
+    if m.states.is_empty() {
+        None
+    } else {
         let mut s = BTreeSet::new();
-        s.insert(variant.clone());
-        state_env.insert(var.to_owned(), s);
+        s.insert(m.states[0].name.clone());
+        Some(s)
     }
 }
 
-pub(super) fn merge_state_envs(
-    target: &mut BTreeMap<String, BTreeSet<String>>,
-    branches: &[BTreeMap<String, BTreeSet<String>>],
-) {
-    if branches.is_empty() {
-        return;
-    }
-    let keys: Vec<String> = target.keys().cloned().collect();
-    for k in keys {
-        let mut merged = BTreeSet::new();
-        for b in branches {
-            if let Some(s) = b.get(&k) {
-                merged.extend(s.iter().cloned());
-            }
+/// Validate and lower a sealed [`CoreMachine`] that may hold sub-machines, `Map<K, M>`,
+/// `Pool<M>`, pure sub-machine calls, or `handle ... with Eff => h` expressions.
+#[expect(clippy::too_many_lines, reason = "per-parent-state fixed-point typestate + pure lowering")]
+pub(crate) fn elaborate_hierarchical_machine(
+    machine: &mut CoreMachine,
+    span: Span,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<bool, LangError> {
+    // 1. Classify every tape and synthesize required M__Inst / Pool__M types.
+    let mut tape_kinds: BTreeMap<String, TapeKind> = BTreeMap::new();
+    let mut has_hierarchy = false;
+    let mut lowered_tapes: Vec<CoreTape> = Vec::with_capacity(machine.tapes.len());
+    for t in &machine.tapes {
+        let (kind, lowered_ty) = classify_and_synthesize_tape(&t.ty, span, ctx)?;
+        if !matches!(kind, TapeKind::Plain(_)) {
+            has_hierarchy = true;
         }
-        target.insert(k, merged);
+        tape_kinds.insert(t.name.clone(), kind);
+        lowered_tapes.push(CoreTape {
+            name: t.name.clone(),
+            readonly: t.readonly,
+            ty: lowered_ty,
+        });
     }
-}
 
-#[expect(clippy::too_many_lines, reason = "expression-level encapsulation and typestate checker")]
-pub(super) fn check_compose_expr(
-    expr: &Expr,
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-    var_kinds: &BTreeMap<String, TapeKind>,
-    ctx: &ComposeContext<'_>,
-) -> Result<(), LangError> {
-    match expr {
-        // Encapsulation check: forbidding direct field read on sub-machine variable!
-        Expr::Field { base, field, span } => {
-            if let Expr::Var(v, _) = base.as_ref()
-                && let Some(TapeKind::SubMachine(mname)) = var_kinds.get(v)
-            {
-                return Err(LangError::refusal(
-                    "private-submachine-tape",
-                    *span,
-                    format!(
-                        "cannot access private tape `{v}.{field}` of sub-machine `{mname}` inside `compose`"
-                    ),
-                ));
-            }
-            check_compose_expr(base, state_env, var_kinds, ctx)
+    // Check if any rule contains HandleEffect or Pool:: calls even without sub-machine tapes
+    let rules_need_lowering = has_hierarchy
+        || machine
+            .rules
+            .iter()
+            .any(rule_uses_submachine_constructs);
+
+    if !rules_need_lowering {
+        return Ok(false);
+    }
+
+    let raw_tapes = machine.tapes.clone();
+    machine.tapes = lowered_tapes;
+
+    // 2. Per-parent-state finite-state typestate fixed-point:
+    //    `parent_state_entry[parent_st][sub_tape] = possible sub-machine states on entry`.
+    let init_parent_st = machine
+        .states
+        .first()
+        .map_or_else(String::new, |v| v.name.clone());
+    let mut base_sub_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (tname, kind) in &tape_kinds {
+        if let TapeKind::SubMachine(mname) = kind
+            && let Some(st) = initial_sub_state(mname, ctx)
+        {
+            base_sub_states.insert(tname.clone(), st);
         }
-        // Calling a rule on a sub-machine: finite-state typestate check!
-        Expr::MethodCall {
-            base,
-            method,
-            args,
-            span,
-        } => {
-            for a in args {
-                check_compose_expr(a, state_env, var_kinds, ctx)?;
-            }
-            if let Expr::Var(v, _) = base.as_ref()
-                && let Some(TapeKind::SubMachine(mname)) = var_kinds.get(v)
-            {
-                check_submachine_call(v, mname, method, *span, state_env, ctx)?;
+    }
+
+    let mut parent_entry: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    parent_entry.insert(init_parent_st.clone(), base_sub_states);
+
+    // Fixed-point loop (converges in <= |parent_states| * |sub_states| iterations)
+    let mut final_rules: Vec<RuleDecl> = Vec::new();
+    for _iter in 0..32 {
+        let mut next_entry = parent_entry.clone();
+        let mut lowered_rules = Vec::with_capacity(machine.rules.len());
+        let mut progressed = false;
+
+        for rule in &machine.rules {
+            let from_st = rule
+                .state_trans
+                .as_ref()
+                .map_or_else(String::new, |st| state_pat_name(&st.from).to_owned());
+            let Some(entry_sub) = parent_entry.get(&from_st).cloned() else {
+                // Parent state not yet reachable in this iteration; keep rule unlowered until reached.
+                lowered_rules.push(rule.clone());
+                continue;
+            };
+            let (new_rule, post_sub) = check_and_lower_rule(
+                &machine.name,
+                rule,
+                &raw_tapes,
+                &tape_kinds,
+                &entry_sub,
+                ctx,
+            )?;
+            lowered_rules.push(new_rule);
+
+            // Propagate post-rule sub-machine states to every target parent state
+            let mut target_states = BTreeSet::new();
+            if let Some(st) = &rule.state_trans {
+                state_expr_targets(&st.to, &mut target_states);
             } else {
-                check_compose_expr(base, state_env, var_kinds, ctx)?;
+                target_states.insert(from_st);
             }
-            Ok(())
+            for tgt in target_states {
+                let slot = next_entry.entry(tgt).or_default();
+                for (tname, sts) in &post_sub {
+                    let cur = slot.entry(tname.clone()).or_default();
+                    let before_len = cur.len();
+                    cur.extend(sts.iter().cloned());
+                    if cur.len() > before_len {
+                        progressed = true;
+                    }
+                }
+                if !parent_entry.contains_key(&slot_key_dummy()) {
+                    // Track newly discovered parent states via map len check below
+                }
+            }
         }
-        Expr::MethodHandle {
-            base,
-            method,
-            args,
-            arms,
-            span,
-        } => {
-            for a in args {
-                check_compose_expr(a, state_env, var_kinds, ctx)?;
-            }
-            if let Expr::Var(v, _) = base.as_ref()
-                && let Some(TapeKind::SubMachine(mname)) = var_kinds.get(v)
-            {
-                if method != "step" && method != "run" {
-                    check_submachine_call(v, mname, method, *span, state_env, ctx)?;
-                }
-                for arm in arms {
-                    let mut arm_st = state_env.clone();
-                    let mut s = BTreeSet::new();
-                    s.insert(state_pat_name(&arm.state_pat).to_owned());
-                    arm_st.insert(v.clone(), s);
-                    let mut dummy_lin = LinEnv {
-                        var_types: var_kinds
-                            .iter()
-                            .map(|(n, k)| {
-                                (n.clone(), super::lower_expr::tape_kind_lowered_ty(Some(k)))
-                            })
-                            .collect(),
-                        ..LinEnv::default()
-                    };
-                    let mut vk = var_kinds.clone();
-                    check_stmts(&arm.body, &mut arm_st, &mut dummy_lin, &mut vk, false, ctx)?;
-                }
-                // After handle loop finishes, update state to all non-handled states of `mname`
-                if let Some(m) = ctx.machines.get(mname)
+        let discovered_new_state = next_entry.len() > parent_entry.len();
+        final_rules = lowered_rules;
+        if !progressed && !discovered_new_state {
+            break;
+        }
+        parent_entry = next_entry;
+    }
+
+    // Ensure any unreachable-state rules (e.g. error tests with unreachable states) are still
+    // checked/lowered with conservative all-states entry!
+    for (idx, rule) in machine.rules.iter().enumerate() {
+        let from_st = rule
+            .state_trans
+            .as_ref()
+            .map_or_else(String::new, |st| state_pat_name(&st.from).to_owned());
+        if !parent_entry.contains_key(&from_st) {
+            let mut conservative = BTreeMap::new();
+            for (tname, kind) in &tape_kinds {
+                if let TapeKind::SubMachine(mname) = kind
+                    && let Some(m) = ctx.machines.get(mname)
                     && !m.states.is_empty()
                 {
-                    let handled: BTreeSet<&str> =
-                        arms.iter().map(|a| state_pat_name(&a.state_pat)).collect();
-                    let remaining: BTreeSet<String> = m
-                        .states
-                        .iter()
-                        .map(|s| s.name.clone())
-                        .filter(|n| !handled.contains(n.as_str()))
-                        .collect();
-                    if !remaining.is_empty() {
-                        state_env.insert(v.clone(), remaining);
-                    }
+                    conservative.insert(tname.clone(), all_machine_states(m));
                 }
             }
-            Ok(())
+            let (new_rule, _) = check_and_lower_rule(
+                &machine.name,
+                rule,
+                &raw_tapes,
+                &tape_kinds,
+                &conservative,
+                ctx,
+            )?;
+            final_rules[idx] = new_rule;
         }
-        Expr::QualCall {
-            ns,
-            op,
-            args: Some(args),
-            ..
-        } => {
-            if (ns == "Map" || ns == "Pool")
-                && op == "map_step"
-                && args.len() == 2
-                && let Expr::Var(coll, _) = &args[0]
-                && let Expr::Lambda { params, body, .. } = &args[1]
-                && params.len() == 2
-            {
-                let (mname, is_pool) = match var_kinds.get(coll) {
-                    Some(TapeKind::MapSubMachine(_, m)) => (m.clone(), false),
-                    Some(TapeKind::PoolSubMachine(m)) => (m.clone(), true),
-                    _ => return Ok(()),
-                };
-                if let Pat::Var(elem_var, _) = &params[1] {
-                    let mut inner_vk = var_kinds.clone();
-                    inner_vk.insert(elem_var.clone(), TapeKind::SubMachine(mname.clone()));
-                    let mut inner_st = state_env.clone();
-                    if let Some(m) = ctx.machines.get(&mname)
-                        && !m.states.is_empty()
-                    {
-                        let possible: BTreeSet<String> = if is_pool {
-                            // Pool auto-prunes terminal states -> element is statically non-terminal!
-                            m.states
-                                .iter()
-                                .filter(|v| !v.is_terminal)
-                                .map(|v| v.name.clone())
-                                .collect()
-                        } else {
-                            m.states.iter().map(|v| v.name.clone()).collect()
-                        };
-                        inner_st.insert(elem_var.clone(), possible);
-                    }
-                    check_compose_expr(body, &mut inner_st, &inner_vk, ctx)?;
-                }
-                return Ok(());
+    }
+
+    machine.rules = final_rules;
+    Ok(true)
+}
+
+fn slot_key_dummy() -> String {
+    String::new()
+}
+
+fn rule_uses_submachine_constructs(r: &RuleDecl) -> bool {
+    let check_e = |e: &Expr| expr_uses_submachine_constructs(e);
+    r.diffs.iter().any(|d| d.after.as_ref().is_some_and(check_e))
+        || r.where_clauses.iter().any(|wc| match wc {
+            WhereClause::Requires(e, _) | WhereClause::Emit(e, _) | WhereClause::Let(_, e, _) => {
+                check_e(e)
             }
-            for a in args {
-                if !matches!(a, Expr::Lambda { .. }) {
-                    check_compose_expr(a, state_env, var_kinds, ctx)?;
-                }
-            }
-            Ok(())
+        })
+        || r.ret_expr.as_ref().is_some_and(check_e)
+}
+
+fn expr_uses_submachine_constructs(e: &Expr) -> bool {
+    match e {
+        Expr::HandleEffect { .. } => true,
+        Expr::QualCall { ns, .. } if ns == "Pool" => true,
+        Expr::QualCall { ns, op, .. } if ns == "Map" && op == "map_step" => true,
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            expr_uses_submachine_constructs(a) || expr_uses_submachine_constructs(b)
         }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            let sub_var = match scrutinee.as_ref() {
-                Expr::Var(v, _) if matches!(var_kinds.get(v), Some(TapeKind::SubMachine(_))) => {
-                    Some(v.clone())
-                }
-                _ => None,
-            };
-            if sub_var.is_none() {
-                check_compose_expr(scrutinee, state_env, var_kinds, ctx)?;
-            }
-            let mut arm_sts = Vec::with_capacity(arms.len());
-            for (pat, body) in arms {
-                let mut a_st = state_env.clone();
-                if let Some(sv) = &sub_var {
-                    narrow_state_by_pat(sv, pat, &mut a_st);
-                }
-                check_compose_expr(body, &mut a_st, var_kinds, ctx)?;
-                arm_sts.push(a_st);
-            }
-            merge_state_envs(state_env, &arm_sts);
-            Ok(())
+        Expr::Unary { expr: x, .. }
+        | Expr::Some(x, _)
+        | Expr::Ok(x, _)
+        | Expr::Err(x, _)
+        | Expr::Try(x, _)
+        | Expr::Field { base: x, .. }
+        | Expr::IsPat { expr: x, .. }
+        | Expr::Discard(x, _) => expr_uses_submachine_constructs(x),
+        Expr::Let { value, body, .. } => {
+            expr_uses_submachine_constructs(value) || expr_uses_submachine_constructs(body)
         }
         Expr::If {
             cond,
@@ -587,101 +283,1674 @@ pub(super) fn check_compose_expr(
             else_br,
             ..
         } => {
-            check_compose_expr(cond, state_env, var_kinds, ctx)?;
-            let mut st_t = state_env.clone();
-            let mut st_e = state_env.clone();
-            narrow_state_by_cond(cond, &mut st_t, true);
-            narrow_state_by_cond(cond, &mut st_e, false);
-            check_compose_expr(then_br, &mut st_t, var_kinds, ctx)?;
-            check_compose_expr(else_br, &mut st_e, var_kinds, ctx)?;
-            merge_state_envs(state_env, &[st_t, st_e]);
-            Ok(())
+            expr_uses_submachine_constructs(cond)
+                || expr_uses_submachine_constructs(then_br)
+                || expr_uses_submachine_constructs(else_br)
         }
-        Expr::Let { value, body, .. } => {
-            check_compose_expr(value, state_env, var_kinds, ctx)?;
-            check_compose_expr(body, state_env, var_kinds, ctx)
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_uses_submachine_constructs(scrutinee)
+                || arms.iter().any(|(_, b)| expr_uses_submachine_constructs(b))
         }
-        Expr::Tuple(a, b, _) | Expr::Binary { lhs: a, rhs: b, .. } => {
-            check_compose_expr(a, state_env, var_kinds, ctx)?;
-            check_compose_expr(b, state_env, var_kinds, ctx)
+        Expr::Call { args, .. } | Expr::List(args, _) | Expr::QualCall { args: Some(args), .. } => {
+            args.iter().any(expr_uses_submachine_constructs)
         }
-        Expr::Unary { expr: x, .. }
-        | Expr::Some(x, _)
-        | Expr::Ok(x, _)
-        | Expr::Err(x, _)
-        | Expr::Try(x, _)
-        | Expr::Discard(x, _) => check_compose_expr(x, state_env, var_kinds, ctx),
-        Expr::Call { args, .. } | Expr::List(args, _) => {
-            for a in args {
-                check_compose_expr(a, state_env, var_kinds, ctx)?;
-            }
-            Ok(())
+        Expr::MethodCall { base, args, .. } => {
+            expr_uses_submachine_constructs(base) || args.iter().any(expr_uses_submachine_constructs)
         }
-        Expr::StructLit { fields, base, .. } => {
-            if let Some(b) = base {
-                check_compose_expr(b, state_env, var_kinds, ctx)?;
-            }
-            for (_, v) in fields {
-                check_compose_expr(v, state_env, var_kinds, ctx)?;
-            }
-            Ok(())
+        Expr::Lambda { body, .. } => expr_uses_submachine_constructs(body),
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            expr_uses_submachine_constructs(list)
+                || expr_uses_submachine_constructs(init)
+                || expr_uses_submachine_constructs(body)
+        }
+        Expr::StructLit { base, fields, .. } => {
+            base.as_deref().is_some_and(expr_uses_submachine_constructs)
+                || fields.iter().any(|(_, v)| expr_uses_submachine_constructs(v))
         }
         Expr::CtorStruct { fields, .. } => {
-            for (_, v) in fields {
-                check_compose_expr(v, state_env, var_kinds, ctx)?;
-            }
-            Ok(())
+            fields.iter().any(|(_, v)| expr_uses_submachine_constructs(v))
         }
-        _ => Ok(()),
+        _ => false,
     }
 }
 
-pub(super) fn check_submachine_call(
-    var: &str,
-    mname: &str,
-    method: &str,
-    sp: Span,
-    state_env: &mut BTreeMap<String, BTreeSet<String>>,
-    ctx: &ComposeContext<'_>,
-) -> Result<(), LangError> {
-    if method == "step" || method == "run" {
-        return Ok(());
+fn check_and_lower_rule(
+    _m_name: &str,
+    rule: &RuleDecl,
+    raw_tapes: &[CoreTape],
+    tape_kinds: &BTreeMap<String, TapeKind>,
+    entry_sub: &BTreeMap<String, BTreeSet<String>>,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<(RuleDecl, BTreeMap<String, BTreeSet<String>>), LangError> {
+    let mut env = RuleEnv::default();
+
+    // 1. Bind all tapes by tape name
+    for t in raw_tapes {
+        if let Some(k) = tape_kinds.get(&t.name) {
+            env.kinds.insert(t.name.clone(), k.clone());
+        }
+        if let Some(sts) = entry_sub.get(&t.name) {
+            env.states.insert(t.name.clone(), sts.clone());
+        }
     }
-    let Some(m) = ctx.machines.get(mname) else {
+
+    // 2. Bind rule input parameters (rejecting tape shadowing on sub-machine tapes)
+    for (pname, pty) in rule.input.iter().chain(rule.extra_inputs.iter()) {
+        if tape_kinds.contains_key(pname) {
+            return Err(LangError::refusal(
+                "shadowed-tape",
+                rule.span,
+                format!("rule parameter `{pname}` shadows tape `{pname}`"),
+            ));
+        }
+        let kind = type_to_kind(pty, ctx);
+        env.kinds.insert(pname.clone(), kind);
+    }
+
+    // 3. Bind tape diff patterns (also lowering state patterns on sub-machine tapes!)
+    let mut new_rule = rule.clone();
+    for d in &mut new_rule.diffs {
+        if let Some(tk) = tape_kinds.get(&d.tape).cloned() {
+            let st_opt = entry_sub.get(&d.tape).cloned();
+            if let TapeKind::SubMachine(ref mname) = tk
+                && let Some((lowered_pat, narrowed_st)) =
+                    try_lower_submachine_diff_pat(&d.pat, mname, ctx)
+            {
+                d.pat = lowered_pat;
+                env.states.insert(d.tape.clone(), narrowed_st.clone());
+                if let Pat::At(v, _, _) = &d.pat {
+                    env.kinds.insert(v.clone(), tk.clone());
+                    env.states.insert(v.clone(), narrowed_st);
+                }
+                continue;
+            }
+            bind_pat_env(&d.pat, &tk, st_opt, &[], &mut env, ctx);
+        }
+    }
+
+    // 4. Lower `where_clauses` top-to-bottom
+    let mut new_where = Vec::with_capacity(new_rule.where_clauses.len());
+    for wc in &new_rule.where_clauses {
+        match wc {
+            WhereClause::Requires(e, wsp) => {
+                let le = lower_expr(e, None, &env, ctx)?;
+                new_where.push(WhereClause::Requires(le.expr, *wsp));
+            }
+            WhereClause::Emit(e, wsp) => {
+                let le = lower_expr(e, None, &env, ctx)?;
+                new_where.push(WhereClause::Emit(le.expr, *wsp));
+            }
+            WhereClause::Let(pat, val, wsp) => {
+                let le = lower_expr(val, None, &env, ctx)?;
+                bind_pat_env(pat, &le.kind, le.state, &le.elem_states, &mut env, ctx);
+                new_where.push(WhereClause::Let(pat.clone(), le.expr, *wsp));
+            }
+        }
+    }
+    new_rule.where_clauses = new_where;
+
+    // 5. Lower tape diff `after` expressions & collect post-rule sub-machine states
+    let mut post_sub = entry_sub.clone();
+    for d in &mut new_rule.diffs {
+        let expected_kind = tape_kinds.get(&d.tape);
+        if let Some(after) = &d.after {
+            let le = lower_expr(after, expected_kind, &env, ctx)?;
+            let mut expr = le.expr;
+            if let Some(TapeKind::PoolSubMachine(mname)) = expected_kind
+                && ctx
+                    .machines
+                    .get(mname)
+                    .is_some_and(|sm| sm.states.iter().any(|s| s.is_terminal))
+            {
+                // Auto-prune any terminal instances before committing the Pool<M> tape!
+                expr = Expr::Call {
+                    callee: format!("Pool__{mname}__prune"),
+                    args: vec![expr],
+                    span: after.span(),
+                };
+            }
+            if let Some(TapeKind::SubMachine(_)) = expected_kind
+                && let Some(sts) = le.state
+            {
+                post_sub.insert(d.tape.clone(), sts);
+            }
+            d.after = Some(expr);
+        }
+    }
+
+    // 6. Lower `ret_expr` & `state_trans.to`
+    if let Some(ret) = &new_rule.ret_expr {
+        let le = lower_expr(ret, None, &env, ctx)?;
+        new_rule.ret_expr = Some(le.expr);
+    }
+    if let Some(st) = &mut new_rule.state_trans {
+        st.to = lower_state_expr(&st.to, &env, ctx)?;
+    }
+
+    Ok((new_rule, post_sub))
+}
+
+fn try_lower_submachine_diff_pat(
+    pat: &Pat,
+    mname: &str,
+    ctx: &SubmachineContext<'_>,
+) -> Option<(Pat, BTreeSet<String>)> {
+    let m = ctx.machines.get(mname)?;
+    if m.states.is_empty() {
+        return None;
+    }
+    let state_enum = format!("{mname}__State");
+    let inst_name = format!("{mname}__Inst");
+    match pat {
+        Pat::Ctor {
+            enum_name,
+            variant,
+            args,
+            span,
+        } if enum_name == mname => {
+            let mut s = BTreeSet::new();
+            s.insert(variant.clone());
+            let inner = Pat::Ctor {
+                enum_name: state_enum,
+                variant: variant.clone(),
+                args: args.clone(),
+                span: *span,
+            };
+            let struct_pat = Pat::Struct {
+                name: Some(inst_name),
+                fields: vec![FieldPat::Named("__state".to_owned(), inner), FieldPat::Rest],
+                span: *span,
+            };
+            Some((struct_pat, s))
+        }
+        Pat::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } if enum_name == mname => {
+            let mut s = BTreeSet::new();
+            s.insert(variant.clone());
+            let inner = Pat::CtorStruct {
+                enum_name: state_enum,
+                variant: variant.clone(),
+                fields: fields.clone(),
+                span: *span,
+            };
+            let struct_pat = Pat::Struct {
+                name: Some(inst_name),
+                fields: vec![FieldPat::Named("__state".to_owned(), inner), FieldPat::Rest],
+                span: *span,
+            };
+            Some((struct_pat, s))
+        }
+        Pat::At(var, inner, span) => {
+            let (lp, s) = try_lower_submachine_diff_pat(inner, mname, ctx)?;
+            Some((Pat::At(var.clone(), Box::new(lp), *span), s))
+        }
+        _ => None,
+    }
+}
+
+fn type_to_kind(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> TapeKind {
+    match ty {
+        TypeExpr::Named(m, args) if args.is_empty() => {
+            let base_m = m.strip_suffix("__Inst").unwrap_or(m);
+            if ctx.machines.contains_key(base_m) {
+                return TapeKind::SubMachine(base_m.to_owned());
+            }
+            if let Some(pool_m) = m.strip_prefix("Pool__")
+                && ctx.machines.contains_key(pool_m)
+            {
+                return TapeKind::PoolSubMachine(pool_m.to_owned());
+            }
+            TapeKind::Plain(ty.clone())
+        }
+        TypeExpr::Map(k, v) => {
+            if let TypeExpr::Named(m, args) = v.as_ref()
+                && args.is_empty()
+            {
+                let base_m = m.strip_suffix("__Inst").unwrap_or(m);
+                if ctx.machines.contains_key(base_m) {
+                    return TapeKind::MapSubMachine((**k).clone(), base_m.to_owned());
+                }
+            }
+            TapeKind::Plain(ty.clone())
+        }
+        TypeExpr::Pool(inner) => {
+            if let TypeExpr::Named(m, args) = inner.as_ref()
+                && args.is_empty()
+                && ctx.machines.contains_key(m)
+            {
+                return TapeKind::PoolSubMachine(m.clone());
+            }
+            TapeKind::Plain(ty.clone())
+        }
+        TypeExpr::Option(inner) => match type_to_kind(inner, ctx) {
+            TapeKind::SubMachine(m) => TapeKind::OptSubMachine(m),
+            TapeKind::Tuple(es) => TapeKind::OptTuple(es),
+            _ => TapeKind::Plain(ty.clone()),
+        },
+        TypeExpr::Tuple(..) => {
+            let mut elems = Vec::new();
+            flatten_tuple_ty(ty, &mut elems);
+            let ks: Vec<TapeKind> = elems.iter().map(|t| type_to_kind(t, ctx)).collect();
+            if ks.iter().any(|k| !matches!(k, TapeKind::Plain(_))) {
+                TapeKind::Tuple(ks)
+            } else {
+                TapeKind::Plain(ty.clone())
+            }
+        }
+        _ => TapeKind::Plain(ty.clone()),
+    }
+}
+
+fn flatten_tuple_ty(ty: &TypeExpr, out: &mut Vec<TypeExpr>) {
+    if let TypeExpr::Tuple(a, b, more) = ty {
+        out.push((**a).clone());
+        if *more {
+            flatten_tuple_ty(b, out);
+        } else {
+            out.push((**b).clone());
+        }
+    } else {
+        out.push(ty.clone());
+    }
+}
+
+fn flatten_tuple_pat<'a>(pat: &'a Pat, expected_len: usize, out: &mut Vec<&'a Pat>) {
+    if expected_len > 1
+        && let Pat::Tuple(a, b, _) = pat
+    {
+        out.push(a.as_ref());
+        flatten_tuple_pat(b.as_ref(), expected_len - 1, out);
+    } else {
+        out.push(pat);
+    }
+}
+
+fn bind_pat_env(
+    pat: &Pat,
+    kind: &TapeKind,
+    state: Option<BTreeSet<String>>,
+    elem_states: &[Option<BTreeSet<String>>],
+    env: &mut RuleEnv,
+    ctx: &SubmachineContext<'_>,
+) {
+    match pat {
+        Pat::Var(v, _) => {
+            env.kinds.insert(v.clone(), kind.clone());
+            if let Some(st) = state {
+                env.states.insert(v.clone(), st);
+            } else {
+                env.states.remove(v);
+            }
+            if elem_states.is_empty() {
+                env.opt_states.remove(v);
+            } else {
+                env.opt_states.insert(v.clone(), elem_states.to_vec());
+            }
+        }
+        Pat::At(v, inner, _) => {
+            bind_pat_env(
+                &Pat::Var(v.clone(), Span::default()),
+                kind,
+                state.clone(),
+                elem_states,
+                env,
+                ctx,
+            );
+            bind_pat_env(inner, kind, state, elem_states, env, ctx);
+        }
+        Pat::Tuple(..) => {
+            if let TapeKind::Tuple(ks) = kind {
+                let mut pats = Vec::new();
+                flatten_tuple_pat(pat, ks.len(), &mut pats);
+                for (i, p) in pats.into_iter().enumerate() {
+                    if let Some(k) = ks.get(i) {
+                        let st = elem_states.get(i).cloned().flatten();
+                        bind_pat_env(p, k, st, &[], env, ctx);
+                    }
+                }
+            }
+        }
+        Pat::Some(inner, _) => match kind {
+            TapeKind::OptSubMachine(mname) => {
+                let st = elem_states
+                    .first()
+                    .cloned()
+                    .flatten()
+                    .or_else(|| ctx.machines.get(mname).filter(|m| !m.states.is_empty()).map(all_machine_states));
+                bind_pat_env(inner, &TapeKind::SubMachine(mname.clone()), st, &[], env, ctx);
+            }
+            TapeKind::OptTuple(ks) => {
+                bind_pat_env(
+                    inner,
+                    &TapeKind::Tuple(ks.clone()),
+                    None,
+                    elem_states,
+                    env,
+                    ctx,
+                );
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn lower_state_expr(
+    se: &StateExpr,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<StateExpr, LangError> {
+    match se {
+        StateExpr::Unit(s) => Ok(StateExpr::Unit(s.clone())),
+        StateExpr::Tuple(s, es) => {
+            let mut nes = Vec::with_capacity(es.len());
+            for e in es {
+                nes.push(lower_expr(e, None, env, ctx)?.expr);
+            }
+            Ok(StateExpr::Tuple(s.clone(), nes))
+        }
+        StateExpr::Struct(s, fs) => {
+            let mut nfs = Vec::with_capacity(fs.len());
+            for (k, e) in fs {
+                nfs.push((k.clone(), lower_expr(e, None, env, ctx)?.expr));
+            }
+            Ok(StateExpr::Struct(s.clone(), nfs))
+        }
+        StateExpr::If {
+            cond,
+            then_st,
+            else_st,
+        } => Ok(StateExpr::If {
+            cond: Box::new(lower_expr(cond, None, env, ctx)?.expr),
+            then_st: Box::new(lower_state_expr(then_st, env, ctx)?),
+            else_st: Box::new(lower_state_expr(else_st, env, ctx)?),
+        }),
+    }
+}
+
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "checks typestate/encapsulation and lowers pure sub-machine expressions")]
+fn lower_expr(
+    expr: &Expr,
+    expected: Option<&TapeKind>,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<LoweredExpr, LangError> {
+    let sp = expr.span();
+    match expr {
+        Expr::Var(v, _) => {
+            let kind = env
+                .kinds
+                .get(v)
+                .cloned()
+                .unwrap_or(TapeKind::Plain(TypeExpr::Unit));
+            let state = env.states.get(v).cloned();
+            let elem_states = env.opt_states.get(v).cloned().unwrap_or_default();
+            Ok(LoweredExpr {
+                expr: expr.clone(),
+                kind,
+                state,
+                elem_states,
+            })
+        }
+
+        // Private sub-machine tape encapsulation check!
+        Expr::Field { base, field, span } => {
+            let lb = lower_expr(base, None, env, ctx)?;
+            if let TapeKind::SubMachine(mname) = &lb.kind {
+                return Err(LangError::refusal(
+                    "private-submachine-tape",
+                    *span,
+                    format!(
+                        "cannot access private tape `.{field}` on sub-machine `{mname}` directly; call a rule instead"
+                    ),
+                ));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::Field {
+                    base: Box::new(lb.expr),
+                    field: field.clone(),
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+
+        // `sub is SubMachine::StatePat` -> `sub.__state is SubMachine__State::StatePat`
+        Expr::IsPat {
+            expr: inner,
+            pat,
+            span,
+        } => {
+            let li = lower_expr(inner, None, env, ctx)?;
+            if let TapeKind::SubMachine(mname) = &li.kind
+                && let Some(new_pat) = rewrite_submachine_state_pat(pat, mname)
+            {
+                return Ok(LoweredExpr::plain(
+                    Expr::IsPat {
+                        expr: Box::new(Expr::Field {
+                            base: Box::new(li.expr),
+                            field: "__state".to_owned(),
+                            span: *span,
+                        }),
+                        pat: new_pat,
+                        span: *span,
+                    },
+                    TypeExpr::Bool,
+                ));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::IsPat {
+                    expr: Box::new(li.expr),
+                    pat: pat.clone(),
+                    span: *span,
+                },
+                TypeExpr::Bool,
+            ))
+        }
+
+        // `SubMachine::init({ ... })` inside a rule (e.g. `Pool::spawn(pr, Projectile::init({ ... }))`)
+        Expr::MachineInit {
+            machine,
+            fields,
+            span,
+            ..
+        } => {
+            if let Some(m) = ctx.machines.get(machine).cloned() {
+                ensure_machine_synthesized(machine, ctx);
+                let mut struct_fields = Vec::new();
+                let mut init_st = None;
+                if let Some(first_st) = m.states.first() {
+                    struct_fields.push((
+                        "__state".to_owned(),
+                        Expr::QualCall {
+                            ns: format!("{machine}__State"),
+                            op: first_st.name.clone(),
+                            args: None,
+                            span: *span,
+                        },
+                    ));
+                    let mut s = BTreeSet::new();
+                    s.insert(first_st.name.clone());
+                    init_st = Some(s);
+                }
+                for (fname, fexpr) in fields {
+                    let fexp = lower_expr(fexpr, None, env, ctx)?;
+                    struct_fields.push((fname.clone(), fexp.expr));
+                }
+                return Ok(LoweredExpr::submachine(
+                    Expr::StructLit {
+                        name: format!("{machine}__Inst"),
+                        base: None,
+                        fields: struct_fields,
+                        span: *span,
+                    },
+                    machine.clone(),
+                    init_st,
+                ));
+            }
+            Ok(LoweredExpr::plain(expr.clone(), TypeExpr::Unit))
+        }
+
+        // Pure sub-machine rule call `sub.rule(args...)` or `sub.run()`
+        Expr::MethodCall {
+            base,
+            method,
+            args,
+            span,
+        } => {
+            let lb = lower_expr(base, None, env, ctx)?;
+            if let TapeKind::SubMachine(mname) = &lb.kind {
+                return lower_submachine_call(
+                    &lb.expr,
+                    mname,
+                    lb.state.as_ref(),
+                    method,
+                    args,
+                    None,
+                    *span,
+                    env,
+                    ctx,
+                );
+            }
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                nargs.push(lower_expr(a, None, env, ctx)?.expr);
+            }
+            Ok(LoweredExpr::plain(
+                Expr::MethodCall {
+                    base: Box::new(lb.expr),
+                    method: method.clone(),
+                    args: nargs,
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+
+        // One-shot effect handler `handle c.step_instr(args) with BusMem => b`
+        Expr::HandleEffect {
+            expr: inner,
+            handlers,
+            span,
+        } => {
+            let Expr::MethodCall {
+                base,
+                method,
+                args,
+                ..
+            } = inner.as_ref()
+            else {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    *span,
+                    "`handle <expr> with ...` expects a sub-machine rule call like `c.step_instr()`",
+                ));
+            };
+            let lb = lower_expr(base, None, env, ctx)?;
+            let TapeKind::SubMachine(mname) = &lb.kind else {
+                return Err(LangError::refusal(
+                    "effect-handler-mismatch",
+                    *span,
+                    "`handle <expr> with ...` receiver must be a sub-machine value",
+                ));
+            };
+            let mut lowered_handlers: Vec<(String, String, LoweredExpr)> =
+                Vec::with_capacity(handlers.len());
+            for (eff_name, hexpr) in handlers {
+                let lh = lower_expr(hexpr, None, env, ctx)?;
+                let TapeKind::SubMachine(hmname) = &lh.kind else {
+                    return Err(LangError::refusal(
+                        "effect-handler-mismatch",
+                        hexpr.span(),
+                        format!("handler for effect `{eff_name}` must be a sub-machine value"),
+                    ));
+                };
+                lowered_handlers.push((eff_name.clone(), hmname.clone(), lh));
+            }
+            lower_submachine_call(
+                &lb.expr,
+                mname,
+                lb.state.as_ref(),
+                method,
+                args,
+                Some(&lowered_handlers),
+                *span,
+                env,
+                ctx,
+            )
+        }
+
+        // Pool::* & Map::get / Map::map_step on sub-machine collections
+        Expr::QualCall {
+            ns,
+            op,
+            args: Some(args),
+            span,
+        } => lower_qual_call(ns, op, args, expected, *span, env, ctx),
+
+        // `match (scrutinee) { ... }`: supports sub-machine state matching AND Option<SubMachine> narrowing!
+        Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } => lower_match(scrutinee, arms, expected, *span, env, ctx),
+
+        Expr::Let {
+            pat,
+            ty,
+            value,
+            body,
+            span,
+        } => {
+            let exp_val = ty.as_deref().map(|t| type_to_kind(t, ctx));
+            let lv = lower_expr(value, exp_val.as_ref(), env, ctx)?;
+            let mut inner = env.clone();
+            bind_pat_env(pat, &lv.kind, lv.state, &lv.elem_states, &mut inner, ctx);
+            let lb = lower_expr(body, expected, &inner, ctx)?;
+            Ok(LoweredExpr {
+                expr: Expr::Let {
+                    pat: pat.clone(),
+                    ty: ty.clone().map(|t| Box::new(lower_type_for_submachines(&t, ctx))),
+                    value: Box::new(lv.expr),
+                    body: Box::new(lb.expr),
+                    span: *span,
+                },
+                kind: lb.kind,
+                state: lb.state,
+                elem_states: lb.elem_states,
+            })
+        }
+
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            span,
+        } => {
+            let lc = lower_expr(cond, None, env, ctx)?;
+            let lt = lower_expr(then_br, expected, env, ctx)?;
+            let le = lower_expr(else_br, expected, env, ctx)?;
+            let merged_state = match (lt.state, le.state) {
+                (Some(mut a), Some(b)) => {
+                    a.extend(b);
+                    Some(a)
+                }
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            };
+            let merged_kind = if matches!(lt.kind, TapeKind::Plain(_)) {
+                le.kind
+            } else {
+                lt.kind
+            };
+            Ok(LoweredExpr {
+                expr: Expr::If {
+                    cond: Box::new(lc.expr),
+                    then_br: Box::new(lt.expr),
+                    else_br: Box::new(le.expr),
+                    span: *span,
+                },
+                kind: merged_kind,
+                state: merged_state,
+                elem_states: Vec::new(),
+            })
+        }
+
+        Expr::Tuple(a, b, span) => {
+            let la = lower_expr(a, None, env, ctx)?;
+            let lb = lower_expr(b, None, env, ctx)?;
+            let mut ks = vec![la.kind.clone()];
+            let mut sts = vec![la.state.clone()];
+            let right_is_tail = matches!(b.as_ref(), Expr::Tuple(_, _, end) if end.end == span.end);
+            if right_is_tail && let TapeKind::Tuple(mut rks) = lb.kind {
+                ks.append(&mut rks);
+                if lb.elem_states.is_empty() {
+                    sts.resize(ks.len(), None);
+                } else {
+                    sts.extend(lb.elem_states);
+                }
+            } else {
+                ks.push(lb.kind);
+                sts.push(lb.state);
+            }
+            let kind = if ks.iter().any(|k| !matches!(k, TapeKind::Plain(_))) {
+                TapeKind::Tuple(ks)
+            } else {
+                TapeKind::Plain(TypeExpr::Unit)
+            };
+            Ok(LoweredExpr {
+                expr: Expr::Tuple(Box::new(la.expr), Box::new(lb.expr), *span),
+                kind,
+                state: None,
+                elem_states: sts,
+            })
+        }
+
+        Expr::ListFold {
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            span,
+        } => {
+            let ll = lower_expr(list, None, env, ctx)?;
+            let li = lower_expr(init, None, env, ctx)?;
+            let mut inner = env.clone();
+            inner.kinds.insert(acc_var.clone(), li.kind.clone());
+            if let Some(st) = &li.state {
+                inner.states.insert(acc_var.clone(), st.clone());
+            }
+            if !li.elem_states.is_empty() {
+                inner
+                    .opt_states
+                    .insert(acc_var.clone(), li.elem_states.clone());
+            }
+            let lb = lower_expr(body, Some(&li.kind), &inner, ctx)?;
+            Ok(LoweredExpr {
+                expr: Expr::ListFold {
+                    list: Box::new(ll.expr),
+                    init: Box::new(li.expr),
+                    acc_var: acc_var.clone(),
+                    elem_var: elem_var.clone(),
+                    body: Box::new(lb.expr),
+                    span: *span,
+                },
+                kind: li.kind,
+                state: lb.state.or(li.state),
+                elem_states: li.elem_states,
+            })
+        }
+
+        Expr::Binary { op, lhs, rhs, span } => {
+            let l = lower_expr(lhs, None, env, ctx)?;
+            let r = lower_expr(rhs, None, env, ctx)?;
+            Ok(LoweredExpr::plain(
+                Expr::Binary {
+                    op: *op,
+                    lhs: Box::new(l.expr),
+                    rhs: Box::new(r.expr),
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        Expr::Unary { op, expr: x, span } => {
+            let lx = lower_expr(x, None, env, ctx)?;
+            Ok(LoweredExpr::plain(
+                Expr::Unary {
+                    op: *op,
+                    expr: Box::new(lx.expr),
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        Expr::Some(x, span) => {
+            let lx = lower_expr(x, None, env, ctx)?;
+            let kind = match lx.kind {
+                TapeKind::SubMachine(m) => TapeKind::OptSubMachine(m),
+                TapeKind::Tuple(ks) => TapeKind::OptTuple(ks),
+                _ => TapeKind::Plain(TypeExpr::Unit),
+            };
+            Ok(LoweredExpr {
+                expr: Expr::Some(Box::new(lx.expr), *span),
+                kind,
+                state: None,
+                elem_states: if lx.state.is_some() {
+                    vec![lx.state]
+                } else {
+                    lx.elem_states
+                },
+            })
+        }
+        Expr::Ok(x, span) => Ok(LoweredExpr::plain(
+            Expr::Ok(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
+            TypeExpr::Unit,
+        )),
+        Expr::Err(x, span) => Ok(LoweredExpr::plain(
+            Expr::Err(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
+            TypeExpr::Unit,
+        )),
+        Expr::Try(x, span) => Ok(LoweredExpr::plain(
+            Expr::Try(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
+            TypeExpr::Unit,
+        )),
+        Expr::Discard(x, span) => Ok(LoweredExpr::plain(
+            Expr::Discard(Box::new(lower_expr(x, None, env, ctx)?.expr), *span),
+            TypeExpr::Unit,
+        )),
+        Expr::List(es, span) => {
+            let mut nes = Vec::with_capacity(es.len());
+            for e in es {
+                nes.push(lower_expr(e, None, env, ctx)?.expr);
+            }
+            Ok(LoweredExpr::plain(Expr::List(nes, *span), TypeExpr::Unit))
+        }
+        Expr::ListCons { head, tail, span } => Ok(LoweredExpr::plain(
+            Expr::ListCons {
+                head: Box::new(lower_expr(head, None, env, ctx)?.expr),
+                tail: Box::new(lower_expr(tail, None, env, ctx)?.expr),
+                span: *span,
+            },
+            TypeExpr::Unit,
+        )),
+        Expr::Call { callee, args, span } => {
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                nargs.push(lower_expr(a, None, env, ctx)?.expr);
+            }
+            Ok(LoweredExpr::plain(
+                Expr::Call {
+                    callee: callee.clone(),
+                    args: nargs,
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        Expr::StructLit {
+            name,
+            base,
+            fields,
+            span,
+        } => {
+            let nb = match base {
+                Some(b) => Some(Box::new(lower_expr(b, None, env, ctx)?.expr)),
+                None => None,
+            };
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                nfs.push((k.clone(), lower_expr(v, None, env, ctx)?.expr));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::StructLit {
+                    name: name.clone(),
+                    base: nb,
+                    fields: nfs,
+                    span: *span,
+                },
+                TypeExpr::Named(name.clone(), Vec::new()),
+            ))
+        }
+        Expr::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } => {
+            let mut nfs = Vec::with_capacity(fields.len());
+            for (k, v) in fields {
+                nfs.push((k.clone(), lower_expr(v, None, env, ctx)?.expr));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::CtorStruct {
+                    enum_name: enum_name.clone(),
+                    variant: variant.clone(),
+                    fields: nfs,
+                    span: *span,
+                },
+                TypeExpr::Named(enum_name.clone(), Vec::new()),
+            ))
+        }
+        Expr::Assert { cond, rest, span } => {
+            let lc = lower_expr(cond, None, env, ctx)?;
+            let lr = match rest {
+                Some(r) => Some(Box::new(lower_expr(r, expected, env, ctx)?.expr)),
+                None => None,
+            };
+            Ok(LoweredExpr::plain(
+                Expr::Assert {
+                    cond: Box::new(lc.expr),
+                    rest: lr,
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        Expr::Lambda { params, body, span } => {
+            let lb = lower_expr(body, None, env, ctx)?;
+            Ok(LoweredExpr::plain(
+                Expr::Lambda {
+                    params: params.clone(),
+                    body: Box::new(lb.expr),
+                    span: *span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        other => {
+            let _ = sp;
+            Ok(LoweredExpr::plain(other.clone(), TypeExpr::Unit))
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "validates typestate and lowers direct or effect-handled sub-machine call")]
+fn lower_submachine_call(
+    base_expr: &Expr,
+    mname: &str,
+    cur_state: Option<&BTreeSet<String>>,
+    method: &str,
+    args: &[Expr],
+    handlers: Option<&[(String, String, LoweredExpr)]>,
+    span: Span,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<LoweredExpr, LangError> {
+    let Some(m) = ctx.machines.get(mname).cloned() else {
         return Err(LangError::refusal(
             "unknown-submachine-rule",
-            sp,
+            span,
             format!("unknown sub-machine `{mname}`"),
         ));
     };
-    let Some(rule) = m.rules.iter().find(|r| r.name == method) else {
+    ensure_machine_synthesized(mname, ctx);
+
+    // Special `.run()` autonomous quiescence call
+    if method == "run" && args.is_empty() && handlers.is_none() {
+        let all_st = if m.states.is_empty() {
+            None
+        } else {
+            Some(all_machine_states(&m))
+        };
+        return Ok(LoweredExpr::submachine(
+            Expr::Call {
+                callee: format!("{mname}__call_run"),
+                args: vec![base_expr.clone()],
+                span,
+            },
+            mname.to_owned(),
+            all_st,
+        ));
+    }
+
+    let Some(rule) = m.rules.iter().find(|r| r.name == method).cloned() else {
         return Err(LangError::refusal(
             "unknown-submachine-rule",
-            sp,
+            span,
             format!("sub-machine `{mname}` has no rule `{method}`"),
         ));
     };
+
+    // Finite-state typestate check!
+    let mut next_sub_state: Option<BTreeSet<String>> = None;
     if !m.states.is_empty()
         && let Some(st) = &rule.state_trans
     {
         let req_from = state_pat_name(&st.from);
-        if let Some(possible) = state_env.get(var)
-            && (possible.is_empty() || possible.iter().any(|s| s != req_from))
+        if let Some(poss) = cur_state
+            && (poss.len() != 1 || !poss.contains(req_from))
         {
             return Err(LangError::refusal(
                 "wrong-submachine-state",
-                sp,
+                span,
                 format!(
-                    "calling `{var}.{method}(...)` requires state `{mname}::{req_from}`, but `{var}` may be in `{possible:?}`"
+                    "calling `{mname}::{method}` requires state `{req_from}`, but sub-machine may be in {poss:?}"
                 ),
             ));
         }
-        let mut next = BTreeSet::new();
-        state_expr_targets(&st.to, &mut next);
-        if rule_is_guarded(rule) {
-            next.insert(req_from.to_owned());
-        }
-        state_env.insert(var.to_owned(), next);
+        let mut targets = BTreeSet::new();
+        state_expr_targets(&st.to, &mut targets);
+        next_sub_state = Some(targets);
     }
-    Ok(())
+
+    let mut lowered_args = Vec::with_capacity(args.len() + 4);
+    lowered_args.push(base_expr.clone());
+
+    if let Some(hs) = handlers {
+        let pairs: Vec<(String, String)> = hs
+            .iter()
+            .map(|(eff, hm, _)| (eff.clone(), hm.clone()))
+            .collect();
+        let (fn_name, guarded, has_ret) =
+            ensure_effect_handled_rule_synthesized(mname, method, &pairs, span, ctx)?;
+        for (_, _, lh) in hs {
+            lowered_args.push(lh.expr.clone());
+        }
+        for a in args {
+            lowered_args.push(lower_expr(a, None, env, ctx)?.expr);
+        }
+        let call = Expr::Call {
+            callee: fn_name,
+            args: lowered_args,
+            span,
+        };
+        let mut ks = vec![TapeKind::SubMachine(mname.to_owned())];
+        let mut elem_sts = vec![next_sub_state];
+        for (_, hm, lh) in hs {
+            ks.push(TapeKind::SubMachine(hm.clone()));
+            elem_sts.push(lh.state.clone());
+        }
+        if has_ret {
+            ks.push(TapeKind::Plain(
+                rule.ret_ty.clone().unwrap_or(TypeExpr::Unit),
+            ));
+            elem_sts.push(None);
+        }
+        let kind = if guarded {
+            TapeKind::OptTuple(ks)
+        } else {
+            TapeKind::Tuple(ks)
+        };
+        return Ok(LoweredExpr {
+            expr: call,
+            kind,
+            state: None,
+            elem_states: elem_sts,
+        });
+    }
+
+    for a in args {
+        lowered_args.push(lower_expr(a, None, env, ctx)?.expr);
+    }
+    let call = Expr::Call {
+        callee: format!("{mname}__call_{method}"),
+        args: lowered_args,
+        span,
+    };
+    let guarded = rule_is_guarded(&rule);
+    let has_ret = rule
+        .ret_ty
+        .as_ref()
+        .is_some_and(|t| !matches!(t, TypeExpr::Unit));
+    match (guarded, has_ret) {
+        (false, false) => Ok(LoweredExpr::submachine(call, mname.to_owned(), next_sub_state)),
+        (false, true) => Ok(LoweredExpr {
+            expr: call,
+            kind: TapeKind::Tuple(vec![
+                TapeKind::SubMachine(mname.to_owned()),
+                TapeKind::Plain(rule.ret_ty.unwrap_or(TypeExpr::Unit)),
+            ]),
+            state: None,
+            elem_states: vec![next_sub_state, None],
+        }),
+        (true, false) => Ok(LoweredExpr {
+            expr: call,
+            kind: TapeKind::OptSubMachine(mname.to_owned()),
+            state: None,
+            elem_states: vec![next_sub_state],
+        }),
+        (true, true) => Ok(LoweredExpr {
+            expr: call,
+            kind: TapeKind::OptTuple(vec![
+                TapeKind::SubMachine(mname.to_owned()),
+                TapeKind::Plain(rule.ret_ty.unwrap_or(TypeExpr::Unit)),
+            ]),
+            state: None,
+            elem_states: vec![next_sub_state, None],
+        }),
+    }
+}
+
+#[expect(clippy::too_many_lines, clippy::large_stack_frames, reason = "lowers Pool::* and Map::* sub-machine combinators")]
+fn lower_qual_call(
+    ns: &str,
+    op: &str,
+    args: &[Expr],
+    expected: Option<&TapeKind>,
+    span: Span,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<LoweredExpr, LangError> {
+    match (ns, op) {
+        ("Pool", "empty") if args.is_empty() => {
+            if let Some(TapeKind::PoolSubMachine(mname)) = expected {
+                ensure_pool_synthesized(mname, ctx);
+                return Ok(LoweredExpr {
+                    expr: Expr::Call {
+                        callee: format!("Pool__{mname}__empty"),
+                        args: Vec::new(),
+                        span,
+                    },
+                    kind: TapeKind::PoolSubMachine(mname.clone()),
+                    state: None,
+                    elem_states: Vec::new(),
+                });
+            }
+            Ok(LoweredExpr::plain(
+                Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: op.to_owned(),
+                    args: Some(Vec::new()),
+                    span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        ("Pool", "spawn") if args.len() == 2 => {
+            let lp = lower_expr(&args[0], None, env, ctx)?;
+            let le = lower_expr(&args[1], None, env, ctx)?;
+            if let TapeKind::PoolSubMachine(mname) = &lp.kind {
+                ensure_pool_synthesized(mname, ctx);
+                return Ok(LoweredExpr {
+                    expr: Expr::Call {
+                        callee: format!("Pool__{mname}__spawn"),
+                        args: vec![lp.expr, le.expr],
+                        span,
+                    },
+                    kind: TapeKind::PoolSubMachine(mname.clone()),
+                    state: None,
+                    elem_states: Vec::new(),
+                });
+            }
+            Ok(LoweredExpr::plain(
+                Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: op.to_owned(),
+                    args: Some(vec![lp.expr, le.expr]),
+                    span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        ("Pool", "len") if args.len() == 1 => {
+            let lp = lower_expr(&args[0], None, env, ctx)?;
+            if matches!(lp.kind, TapeKind::PoolSubMachine(_)) {
+                return Ok(LoweredExpr::plain(
+                    Expr::QualCall {
+                        ns: "List".to_owned(),
+                        op: "len".to_owned(),
+                        args: Some(vec![Expr::QualCall {
+                            ns: "Map".to_owned(),
+                            op: "entries".to_owned(),
+                            args: Some(vec![Expr::Field {
+                                base: Box::new(lp.expr),
+                                field: "items".to_owned(),
+                                span,
+                            }]),
+                            span,
+                        }]),
+                        span,
+                    },
+                    TypeExpr::U64,
+                ));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: op.to_owned(),
+                    args: Some(vec![lp.expr]),
+                    span,
+                },
+                TypeExpr::U64,
+            ))
+        }
+        ("Pool", "entries") if args.len() == 1 => {
+            let lp = lower_expr(&args[0], None, env, ctx)?;
+            if matches!(lp.kind, TapeKind::PoolSubMachine(_)) {
+                return Ok(LoweredExpr::plain(
+                    Expr::QualCall {
+                        ns: "Map".to_owned(),
+                        op: "entries".to_owned(),
+                        args: Some(vec![Expr::Field {
+                            base: Box::new(lp.expr),
+                            field: "items".to_owned(),
+                            span,
+                        }]),
+                        span,
+                    },
+                    TypeExpr::Unit,
+                ));
+            }
+            Ok(LoweredExpr::plain(
+                Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: op.to_owned(),
+                    args: Some(vec![lp.expr]),
+                    span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+        ("Pool" | "Map", "map_step") if args.len() == 2 => {
+            let lc = lower_expr(&args[0], None, env, ctx)?;
+            let is_pool = ns == "Pool";
+            let (mname, coll_kind) = match &lc.kind {
+                TapeKind::PoolSubMachine(m) if is_pool => (m.clone(), lc.kind.clone()),
+                TapeKind::MapSubMachine(_, m) if !is_pool => (m.clone(), lc.kind.clone()),
+                _ => {
+                    return Err(LangError::refusal(
+                        "unknown-submachine-rule",
+                        span,
+                        format!("`{ns}::map_step` requires a `Pool<M>` or `Map<K, M>` collection"),
+                    ));
+                }
+            };
+            let Expr::Lambda { params, body, .. } = &args[1] else {
+                return Err(LangError::refusal(
+                    "unknown-submachine-rule",
+                    span,
+                    format!("`{ns}::map_step` expects a 2-parameter lambda `|k, elem| ...`"),
+                ));
+            };
+            if params.len() != 2 {
+                return Err(LangError::refusal(
+                    "unknown-submachine-rule",
+                    span,
+                    format!("`{ns}::map_step` lambda must take `(key, elem)`"),
+                ));
+            }
+            let k_var = match &params[0] {
+                Pat::Var(k, _) => k.clone(),
+                _ => ctx.fresh("mk"),
+            };
+            let el_var = match &params[1] {
+                Pat::Var(e, _) => e.clone(),
+                _ => ctx.fresh("mel"),
+            };
+            let mut inner_env = env.clone();
+            inner_env
+                .kinds
+                .insert(el_var.clone(), TapeKind::SubMachine(mname.clone()));
+            if let Some(m) = ctx.machines.get(&mname)
+                && !m.states.is_empty()
+            {
+                let elem_states = if is_pool {
+                    // Pool<M> guarantees every member is in a non-terminal state!
+                    non_terminal_states(m)
+                } else {
+                    all_machine_states(m)
+                };
+                inner_env.states.insert(el_var.clone(), elem_states);
+            }
+            let lbody = lower_expr(body, None, &inner_env, ctx)?;
+            let body_returns_pair = matches!(lbody.kind, TapeKind::Tuple(ref ks) if ks.len() == 2);
+
+            let pool_var = ctx.fresh("ms_pool");
+            let acc_var = ctx.fresh("ms_acc");
+            let acc_m = ctx.fresh("ms_m");
+            let acc_out = ctx.fresh("ms_out");
+            let pair_var = ctx.fresh("ms_kv");
+            let next_el = ctx.fresh("ms_nel");
+            let el_out = ctx.fresh("ms_elout");
+
+            let insert_el = Expr::QualCall {
+                ns: "Map".to_owned(),
+                op: "insert".to_owned(),
+                args: Some(vec![
+                    Expr::Var(acc_m.clone(), span),
+                    Expr::Var(k_var.clone(), span),
+                    Expr::Var(next_el.clone(), span),
+                ]),
+                span,
+            };
+            let next_map_expr = if is_pool {
+                Expr::If {
+                    cond: Box::new(Expr::Unary {
+                        op: crate::lang::ast::UnOp::Not,
+                        expr: Box::new(Expr::Call {
+                            callee: format!("{mname}__is_terminal"),
+                            args: vec![Expr::Var(next_el.clone(), span)],
+                            span,
+                        }),
+                        span,
+                    }),
+                    then_br: Box::new(insert_el),
+                    else_br: Box::new(Expr::Var(acc_m.clone(), span)),
+                    span,
+                }
+            } else {
+                insert_el
+            };
+
+            let fold_step = if body_returns_pair {
+                Expr::Let {
+                    pat: Pat::Tuple(
+                        Box::new(Pat::Var(acc_m, span)),
+                        Box::new(Pat::Var(acc_out.clone(), span)),
+                        span,
+                    ),
+                    ty: None,
+                    value: Box::new(Expr::Var(acc_var.clone(), span)),
+                    body: Box::new(Expr::Let {
+                        pat: Pat::Tuple(
+                            Box::new(Pat::Var(k_var.clone(), span)),
+                            Box::new(Pat::Var(el_var, span)),
+                            span,
+                        ),
+                        ty: None,
+                        value: Box::new(Expr::Var(pair_var.clone(), span)),
+                        body: Box::new(Expr::Let {
+                            pat: Pat::Tuple(
+                                Box::new(Pat::Var(next_el, span)),
+                                Box::new(Pat::Var(el_out.clone(), span)),
+                                span,
+                            ),
+                            ty: None,
+                            value: Box::new(lbody.expr),
+                            body: Box::new(Expr::Tuple(
+                                Box::new(next_map_expr),
+                                Box::new(Expr::QualCall {
+                                    ns: "List".to_owned(),
+                                    op: "push".to_owned(),
+                                    args: Some(vec![
+                                        Expr::Var(acc_out, span),
+                                        Expr::Tuple(
+                                            Box::new(Expr::Var(k_var, span)),
+                                            Box::new(Expr::Var(el_out, span)),
+                                            span,
+                                        ),
+                                    ]),
+                                    span,
+                                }),
+                                span,
+                            )),
+                            span,
+                        }),
+                        span,
+                    }),
+                    span,
+                }
+            } else {
+                // Body returned only `next_el` (Unit-return rule): push `(k, ())`
+                Expr::Let {
+                    pat: Pat::Tuple(
+                        Box::new(Pat::Var(acc_m, span)),
+                        Box::new(Pat::Var(acc_out.clone(), span)),
+                        span,
+                    ),
+                    ty: None,
+                    value: Box::new(Expr::Var(acc_var.clone(), span)),
+                    body: Box::new(Expr::Let {
+                        pat: Pat::Tuple(
+                            Box::new(Pat::Var(k_var.clone(), span)),
+                            Box::new(Pat::Var(el_var, span)),
+                            span,
+                        ),
+                        ty: None,
+                        value: Box::new(Expr::Var(pair_var.clone(), span)),
+                        body: Box::new(Expr::Let {
+                            pat: Pat::Var(next_el, span),
+                            ty: None,
+                            value: Box::new(lbody.expr),
+                            body: Box::new(Expr::Tuple(
+                                Box::new(next_map_expr),
+                                Box::new(Expr::QualCall {
+                                    ns: "List".to_owned(),
+                                    op: "push".to_owned(),
+                                    args: Some(vec![
+                                        Expr::Var(acc_out, span),
+                                        Expr::Tuple(
+                                            Box::new(Expr::Var(k_var, span)),
+                                            Box::new(Expr::Unit(span)),
+                                            span,
+                                        ),
+                                    ]),
+                                    span,
+                                }),
+                                span,
+                            )),
+                            span,
+                        }),
+                        span,
+                    }),
+                    span,
+                }
+            };
+
+            let items_expr = if is_pool {
+                Expr::Field {
+                    base: Box::new(Expr::Var(pool_var.clone(), span)),
+                    field: "items".to_owned(),
+                    span,
+                }
+            } else {
+                Expr::Var(pool_var.clone(), span)
+            };
+
+            let fold = Expr::ListFold {
+                list: Box::new(Expr::QualCall {
+                    ns: "Map".to_owned(),
+                    op: "entries".to_owned(),
+                    args: Some(vec![items_expr]),
+                    span,
+                }),
+                init: Box::new(Expr::Tuple(
+                    Box::new(Expr::QualCall {
+                        ns: "Map".to_owned(),
+                        op: "empty".to_owned(),
+                        args: Some(Vec::new()),
+                        span,
+                    }),
+                    Box::new(Expr::List(Vec::new(), span)),
+                    span,
+                )),
+                acc_var,
+                elem_var: pair_var,
+                body: Box::new(fold_step),
+                span,
+            };
+
+            let final_expr = if is_pool {
+                let res_m = ctx.fresh("ms_rm");
+                let res_l = ctx.fresh("ms_rl");
+                Expr::Let {
+                    pat: Pat::Var(pool_var.clone(), span),
+                    ty: None,
+                    value: Box::new(lc.expr),
+                    body: Box::new(Expr::Let {
+                        pat: Pat::Tuple(
+                            Box::new(Pat::Var(res_m.clone(), span)),
+                            Box::new(Pat::Var(res_l.clone(), span)),
+                            span,
+                        ),
+                        ty: None,
+                        value: Box::new(fold),
+                        body: Box::new(Expr::Tuple(
+                            Box::new(Expr::StructLit {
+                                name: format!("Pool__{mname}"),
+                                base: Some(Box::new(Expr::Var(pool_var, span))),
+                                fields: vec![("items".to_owned(), Expr::Var(res_m, span))],
+                                span,
+                            }),
+                            Box::new(Expr::Var(res_l, span)),
+                            span,
+                        )),
+                        span,
+                    }),
+                    span,
+                }
+            } else {
+                Expr::Let {
+                    pat: Pat::Var(pool_var, span),
+                    ty: None,
+                    value: Box::new(lc.expr),
+                    body: Box::new(fold),
+                    span,
+                }
+            };
+
+            Ok(LoweredExpr {
+                expr: final_expr,
+                kind: TapeKind::Tuple(vec![coll_kind, TapeKind::Plain(TypeExpr::Unit)]),
+                state: None,
+                elem_states: vec![None, None],
+            })
+        }
+        ("Map", "get") if args.len() == 2 => {
+            let lm = lower_expr(&args[0], None, env, ctx)?;
+            let lk = lower_expr(&args[1], None, env, ctx)?;
+            let call = Expr::QualCall {
+                ns: "Map".to_owned(),
+                op: "get".to_owned(),
+                args: Some(vec![lm.expr, lk.expr]),
+                span,
+            };
+            if let TapeKind::MapSubMachine(_, mname) = lm.kind {
+                let all_st = ctx
+                    .machines
+                    .get(&mname)
+                    .filter(|m| !m.states.is_empty())
+                    .map(all_machine_states);
+                return Ok(LoweredExpr {
+                    expr: call,
+                    kind: TapeKind::OptSubMachine(mname),
+                    state: None,
+                    elem_states: vec![all_st],
+                });
+            }
+            Ok(LoweredExpr::plain(call, TypeExpr::Unit))
+        }
+        ("Map", "insert") if args.len() == 3 => {
+            let lm = lower_expr(&args[0], None, env, ctx)?;
+            let lk = lower_expr(&args[1], None, env, ctx)?;
+            let lv = lower_expr(&args[2], None, env, ctx)?;
+            Ok(LoweredExpr {
+                expr: Expr::QualCall {
+                    ns: "Map".to_owned(),
+                    op: "insert".to_owned(),
+                    args: Some(vec![lm.expr, lk.expr, lv.expr]),
+                    span,
+                },
+                kind: lm.kind,
+                state: None,
+                elem_states: Vec::new(),
+            })
+        }
+        _ => {
+            let mut nargs = Vec::with_capacity(args.len());
+            for a in args {
+                nargs.push(lower_expr(a, None, env, ctx)?.expr);
+            }
+            Ok(LoweredExpr::plain(
+                Expr::QualCall {
+                    ns: ns.to_owned(),
+                    op: op.to_owned(),
+                    args: Some(nargs),
+                    span,
+                },
+                TypeExpr::Unit,
+            ))
+        }
+    }
+}
+
+fn lower_match(
+    scrutinee: &Expr,
+    arms: &[(Pat, Expr)],
+    expected: Option<&TapeKind>,
+    span: Span,
+    env: &RuleEnv,
+    ctx: &mut SubmachineContext<'_>,
+) -> Result<LoweredExpr, LangError> {
+    let ls = lower_expr(scrutinee, None, env, ctx)?;
+
+    // Case 1: Matching directly on a sub-machine variable (`match (p) { Player::Alive => ..., ... }`)
+    if let TapeKind::SubMachine(mname) = &ls.kind {
+        let scr_var = match scrutinee {
+            Expr::Var(v, _) => Some(v.clone()),
+            _ => None,
+        };
+        let state_scr = Expr::Field {
+            base: Box::new(ls.expr),
+            field: "__state".to_owned(),
+            span,
+        };
+        let mut new_arms = Vec::with_capacity(arms.len());
+        let mut merged_state: Option<BTreeSet<String>> = None;
+        let mut merged_kind = TapeKind::Plain(TypeExpr::Unit);
+        for (pat, body) in arms {
+            let mut arm_env = env.clone();
+            let new_pat = if let Some(rp) = rewrite_submachine_state_pat(pat, mname) {
+                if let Some(sv) = &scr_var
+                    && let Some(vname) = pat_variant_name(pat)
+                {
+                    let mut narrowed = BTreeSet::new();
+                    narrowed.insert(vname);
+                    arm_env.states.insert(sv.clone(), narrowed);
+                }
+                rp
+            } else {
+                pat.clone()
+            };
+            let lb = lower_expr(body, expected, &arm_env, ctx)?;
+            if let Some(st) = lb.state {
+                merged_state.get_or_insert_with(BTreeSet::new).extend(st);
+            }
+            if !matches!(lb.kind, TapeKind::Plain(_)) {
+                merged_kind = lb.kind;
+            }
+            new_arms.push((new_pat, lb.expr));
+        }
+        return Ok(LoweredExpr {
+            expr: Expr::Match {
+                scrutinee: Box::new(state_scr),
+                arms: new_arms,
+                span,
+            },
+            kind: merged_kind,
+            state: merged_state,
+            elem_states: Vec::new(),
+        });
+    }
+
+    // Case 2: Standard `match` (including `Option<SubMachine>` / `Option<(SubMachine, R)>` narrowing!)
+    let mut new_arms = Vec::with_capacity(arms.len());
+    let mut merged_state: Option<BTreeSet<String>> = None;
+    let mut merged_kind = TapeKind::Plain(TypeExpr::Unit);
+    for (pat, body) in arms {
+        let mut arm_env = env.clone();
+        bind_pat_env(pat, &ls.kind, ls.state.clone(), &ls.elem_states, &mut arm_env, ctx);
+        let lb = lower_expr(body, expected, &arm_env, ctx)?;
+        if let Some(st) = lb.state {
+            merged_state.get_or_insert_with(BTreeSet::new).extend(st);
+        }
+        if !matches!(lb.kind, TapeKind::Plain(_)) {
+            merged_kind = lb.kind;
+        }
+        new_arms.push((pat.clone(), lb.expr));
+    }
+    Ok(LoweredExpr {
+        expr: Expr::Match {
+            scrutinee: Box::new(ls.expr),
+            arms: new_arms,
+            span,
+        },
+        kind: merged_kind,
+        state: merged_state,
+        elem_states: Vec::new(),
+    })
+}
+
+fn rewrite_submachine_state_pat(pat: &Pat, mname: &str) -> Option<Pat> {
+    let state_enum = format!("{mname}__State");
+    match pat {
+        Pat::Ctor {
+            enum_name,
+            variant,
+            args,
+            span,
+        } if enum_name == mname => Some(Pat::Ctor {
+            enum_name: state_enum,
+            variant: variant.clone(),
+            args: args.clone(),
+            span: *span,
+        }),
+        Pat::CtorStruct {
+            enum_name,
+            variant,
+            fields,
+            span,
+        } if enum_name == mname => Some(Pat::CtorStruct {
+            enum_name: state_enum,
+            variant: variant.clone(),
+            fields: fields.clone(),
+            span: *span,
+        }),
+        Pat::Or(a, b, span) => Some(Pat::Or(
+            Box::new(rewrite_submachine_state_pat(a, mname)?),
+            Box::new(rewrite_submachine_state_pat(b, mname)?),
+            *span,
+        )),
+        _ => None,
+    }
+}
+
+fn pat_variant_name(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } => Some(variant.clone()),
+        _ => None,
+    }
+}
+
+fn lower_type_for_submachines(ty: &TypeExpr, ctx: &SubmachineContext<'_>) -> TypeExpr {
+    match ty {
+        TypeExpr::Named(m, args) if args.is_empty() && ctx.machines.contains_key(m) => {
+            TypeExpr::Named(format!("{m}__Inst"), Vec::new())
+        }
+        TypeExpr::Pool(inner) => {
+            if let TypeExpr::Named(m, args) = inner.as_ref()
+                && args.is_empty()
+                && ctx.machines.contains_key(m)
+            {
+                return TypeExpr::Named(format!("Pool__{m}"), Vec::new());
+            }
+            ty.clone()
+        }
+        TypeExpr::Map(k, v) => TypeExpr::Map(
+            Box::new(lower_type_for_submachines(k, ctx)),
+            Box::new(lower_type_for_submachines(v, ctx)),
+        ),
+        TypeExpr::List(x) => TypeExpr::List(Box::new(lower_type_for_submachines(x, ctx))),
+        TypeExpr::Option(x) => TypeExpr::Option(Box::new(lower_type_for_submachines(x, ctx))),
+        TypeExpr::Result(a, b) => TypeExpr::Result(
+            Box::new(lower_type_for_submachines(a, ctx)),
+            Box::new(lower_type_for_submachines(b, ctx)),
+        ),
+        TypeExpr::Tuple(a, b, more) => TypeExpr::Tuple(
+            Box::new(lower_type_for_submachines(a, ctx)),
+            Box::new(lower_type_for_submachines(b, ctx)),
+            *more,
+        ),
+        _ => ty.clone(),
+    }
 }

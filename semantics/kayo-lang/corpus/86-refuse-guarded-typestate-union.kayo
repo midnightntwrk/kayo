@@ -1,5 +1,5 @@
-// 86: Refusal — guarded rule leaves sub-machine in union `{Idle, Active}` (`wrong-submachine-state`).
-// Calling an `Active`-only rule immediately after a guarded `Idle -> Active` rule without `match (w)` is refused.
+// 86: Refusal — guarded rule merged with fallback leaves sub-machine in union `{Idle, Active}` (`wrong-submachine-state`).
+// Calling an `Active`-only rule immediately after merging `Some(w1)`/`None => w` without `match (w1)` is refused.
 
 machine Worker {
     tapes {
@@ -18,15 +18,21 @@ machine Worker {
     }
 }
 
-compose BadGuardedSequence {
+machine BadGuardedSequence {
     tapes {
         w: Worker,
     }
+    states { Start, terminal Done }
 
-    run {
-        let _ = w.activate(99);
-        // Refused: `activate` is guarded (`requires`), so `w` may still be `Idle`!
-        w.run_job();
+    rule go : Start -> Done {
+        w: cur => w2,
+    } where {
+        let w1 = match (cur.activate(99)) {
+            Option::Some(wn) => wn,
+            Option::None => cur,
+        };
+        // Refused: `w1` has merged typestate `{Idle, Active}`, NOT `Active`!
+        let w2 = w1.run_job();
     }
 }
 
