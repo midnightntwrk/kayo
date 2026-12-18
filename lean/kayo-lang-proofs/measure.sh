@@ -20,7 +20,10 @@ profile() {
         print "elab \"#bench \" name:ident cmd:command : command => do"
         print "  let start ← IO.getNumHeartbeats"
         print "  elabCommand cmd"
-        print "  IO.println s!\"{name.getId} = {(← IO.getNumHeartbeats) - start}\""
+        print "  let cost := (← IO.getNumHeartbeats) - start"
+        print "  let root := ((← getCurrNamespace) ++ name.getId).replacePrefix `KayoLangProofs Name.anonymous"
+        print "  let key := if root.isAtomic then root.toString else reprStr root.toString"
+        print "  IO.println s!\"{key} = {cost}\""
       }
       /^theorem / {print "#bench " $2}
       {print}
