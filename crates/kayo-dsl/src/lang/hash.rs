@@ -1,0 +1,1722 @@
+#![forbid(unsafe_code)]
+//! Verbatim, span-free canonical surface encoder (`CA-10`) powering the `kayo fmt` preservation
+//! oracle and content-addressed surface digests.
+//!
+//! Every [`CanonEncode`] implementation explicitly destructures every field and denies wildcard
+//! enum match arms (`#[deny(clippy::wildcard_enum_match_arm)]`), while [`Span`] deliberately
+//! does **not** implement [`CanonEncode`] so source locations can never leak into digests.
+
+use kayo_kore::ContentDigest;
+
+use crate::lang::ast::{
+    Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, EnumDecl, Expr,
+    FieldDecl, FieldPat, FnDecl, GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRepeat,
+    GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody, LawDecl, Linearity,
+    MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel, Program, QueryClause,
+    QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl, TapeDecl, TapeDiff,
+    TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl, VariantKind,
+    WhereClause,
+};
+use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
+use crate::lang::parser::parse_program;
+use crate::lang::span::{LangError, Span};
+
+/// Schema version of [`canon_surface`] framing.
+pub const CANON_SURFACE_VERSION: u32 = 1;
+
+const CANON_SURFACE_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-surface\0";
+const CANON_ITEM_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-top-item\0";
+const CANON_EXPR_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-expr\0";
+
+/// Streaming, domain-separated `BLAKE3` sink for canonical AST encoding.
+///
+/// [`Span`] intentionally does not implement [`CanonEncode`], ensuring source byte/line/column
+/// positions are excluded at compile time.
+#[derive(Debug)]
+pub struct CanonSink {
+    hasher: blake3::Hasher,
+}
+
+impl CanonSink {
+    /// Creates a new [`CanonSink`] seeded with `domain` and [`CANON_SURFACE_VERSION`].
+    #[must_use]
+    pub fn new(domain: &[u8]) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(domain);
+        hasher.update(&CANON_SURFACE_VERSION.to_le_bytes());
+        Self { hasher }
+    }
+
+    /// Writes a 1-byte variant/structure tag.
+    pub fn write_tag(&mut self, tag: u8) {
+        self.hasher.update(&[tag]);
+    }
+
+    /// Writes a boolean as `0` or `1`.
+    pub fn write_bool(&mut self, value: bool) {
+        self.hasher.update(&[u8::from(value)]);
+    }
+
+    /// Writes a little-endian `u32`.
+    pub fn write_u32(&mut self, value: u32) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    /// Writes a `usize` framed as little-endian `u64`.
+    pub fn write_usize(&mut self, value: usize) {
+        let wide = u64::try_from(value).unwrap_or(u64::MAX);
+        self.hasher.update(&wide.to_le_bytes());
+    }
+
+    /// Writes a little-endian `i128`.
+    pub fn write_i128(&mut self, value: i128) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    /// Writes a length-prefixed UTF-8 string.
+    pub fn write_str(&mut self, text: &str) {
+        update_len_prefixed(&mut self.hasher, text.as_bytes());
+    }
+
+    /// Writes a tagged optional length-prefixed UTF-8 string.
+    pub fn write_opt_str(&mut self, text: Option<&str>) {
+        update_opt_len_prefixed(&mut self.hasher, text);
+    }
+
+    /// Writes a tagged optional [`CanonEncode`] value.
+    pub fn write_opt<T: CanonEncode>(&mut self, value: Option<&T>) {
+        match value {
+            Some(inner) => {
+                self.write_tag(1);
+                inner.canon_encode(self);
+            }
+            None => self.write_tag(0),
+        }
+    }
+
+    /// Writes a length-prefixed slice of [`CanonEncode`] elements.
+    pub fn write_slice<T: CanonEncode>(&mut self, items: &[T]) {
+        self.write_usize(items.len());
+        for item in items {
+            item.canon_encode(self);
+        }
+    }
+
+    /// Finalizes the streaming `BLAKE3` digest.
+    #[must_use]
+    pub fn finish(self) -> ContentDigest {
+        ContentDigest::from_bytes(*self.hasher.finalize().as_bytes())
+    }
+}
+
+/// Trait for AST nodes with a deterministic, span-free canonical encoding.
+pub trait CanonEncode {
+    /// Streams this value's canonical representation into `sink`.
+    fn canon_encode(&self, sink: &mut CanonSink);
+}
+
+impl<T: CanonEncode> CanonEncode for Box<T> {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        self.as_ref().canon_encode(sink);
+    }
+}
+
+impl CanonEncode for String {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        sink.write_str(self);
+    }
+}
+
+impl<A: CanonEncode, B: CanonEncode> CanonEncode for (A, B) {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        self.0.canon_encode(sink);
+        self.1.canon_encode(sink);
+    }
+}
+
+/// Computes the span-free verbatim canonical surface digest of a parsed [`Program`].
+///
+/// Includes `items`, `tests`, and `pub_decls` while omitting module file-path provenance so
+/// formatting, comments, and whitespace changes leave the digest invariant.
+#[must_use]
+pub fn canon_surface(program: &Program) -> ContentDigest {
+    let mut sink = CanonSink::new(CANON_SURFACE_DOMAIN);
+    program.canon_encode(&mut sink);
+    sink.finish()
+}
+
+/// Parses `src` and returns its [`canon_surface`] digest.
+///
+/// # Errors
+/// Returns [`LangError`] if `src` fails to lex or parse.
+pub fn canon_surface_source(src: &str) -> Result<ContentDigest, LangError> {
+    let program = parse_program(src).map_err(|err| err.with_source_text(src))?;
+    Ok(canon_surface(&program))
+}
+
+/// Computes the span-free canonical digest of a single [`TopItem`].
+#[must_use]
+pub fn canon_top_item(item: &TopItem) -> ContentDigest {
+    let mut sink = CanonSink::new(CANON_ITEM_DOMAIN);
+    item.canon_encode(&mut sink);
+    sink.finish()
+}
+
+/// Computes the span-free canonical digest of a single [`Expr`].
+#[must_use]
+pub fn canon_expr(expr: &Expr) -> ContentDigest {
+    let mut sink = CanonSink::new(CANON_EXPR_DOMAIN);
+    expr.canon_encode(&mut sink);
+    sink.finish()
+}
+
+/// Returns the source [`Span`] of a [`Pat`] (used to recover flat N-tuple arity).
+#[must_use]
+#[deny(clippy::wildcard_enum_match_arm)]
+pub(crate) const fn pat_span(pat: &Pat) -> Span {
+    match pat {
+        Pat::Wild(s)
+        | Pat::Int(_, s)
+        | Pat::BigInt(_, s)
+        | Pat::Bool(_, s)
+        | Pat::Str(_, s)
+        | Pat::Var(_, s)
+        | Pat::At(_, _, s)
+        | Pat::Or(_, _, s)
+        | Pat::Some(_, s)
+        | Pat::None(s)
+        | Pat::Ok(_, s)
+        | Pat::Err(_, s)
+        | Pat::Tuple(_, _, s)
+        | Pat::Ctor { span: s, .. }
+        | Pat::CtorStruct { span: s, .. }
+        | Pat::Struct { span: s, .. }
+        | Pat::Bits(_, s)
+        | Pat::ListEmpty(s)
+        | Pat::ListSingle(_, s)
+        | Pat::ListCons { span: s, .. } => *s,
+    }
+}
+
+/// Flattens a parser-synthesized right-nested N-tuple expression `(e1, e2, ..., en)` into its
+/// surface elements without collapsing explicit nested pairs `(e1, (e2, e3))`.
+#[must_use]
+pub(crate) fn flatten_expr_tuple(expr: &Expr) -> Option<Vec<&Expr>> {
+    let Expr::Tuple(first, rest, outer_sp) = expr else {
+        return None;
+    };
+    let mut elems = vec![first.as_ref()];
+    let mut cur = rest.as_ref();
+    while let Expr::Tuple(a, b, inner_sp) = cur {
+        if outer_sp.end > 0 && inner_sp.end == outer_sp.end {
+            elems.push(a.as_ref());
+            cur = b.as_ref();
+        } else {
+            break;
+        }
+    }
+    elems.push(cur);
+    Some(elems)
+}
+
+/// Flattens a parser-synthesized right-nested N-tuple pattern `(p1, p2, ..., pn)` into its
+/// surface elements without collapsing explicit nested pairs `(p1, (p2, p3))`.
+#[must_use]
+pub(crate) fn flatten_pat_tuple(pat: &Pat) -> Option<Vec<&Pat>> {
+    let Pat::Tuple(first, rest, outer_sp) = pat else {
+        return None;
+    };
+    let mut elems = vec![first.as_ref()];
+    let mut cur = rest.as_ref();
+    while let Pat::Tuple(a, b, inner_sp) = cur {
+        if outer_sp.end > 0 && inner_sp.end == outer_sp.end {
+            elems.push(a.as_ref());
+            cur = b.as_ref();
+        } else {
+            break;
+        }
+    }
+    elems.push(cur);
+    Some(elems)
+}
+
+impl CanonEncode for DeclNamespace {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::Constant => 0,
+            Self::Value => 1,
+            Self::Query => 2,
+            Self::Type => 3,
+            Self::Machine => 4,
+            Self::Grammar => 5,
+            Self::Mapping => 6,
+            Self::Law => 7,
+            Self::Effect => 8,
+            Self::Tapes => 9,
+            Self::Tokens => 10,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for Program {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            items,
+            tests,
+            modules: _,
+            decl_modules: _,
+            pub_decls,
+        } = self;
+        sink.write_slice(items);
+        sink.write_slice(tests);
+        sink.write_usize(pub_decls.len());
+        for key in pub_decls {
+            let (ns, name): &DeclKey = key;
+            ns.canon_encode(sink);
+            sink.write_str(name);
+        }
+    }
+}
+
+impl CanonEncode for TopItem {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Import {
+                module,
+                names,
+                span: _,
+            } => {
+                sink.write_tag(0);
+                sink.write_str(module);
+                sink.write_slice(names);
+            }
+            Self::Const {
+                name,
+                ty,
+                value,
+                span: _,
+            } => {
+                sink.write_tag(1);
+                sink.write_str(name);
+                ty.canon_encode(sink);
+                value.canon_encode(sink);
+            }
+            Self::Struct(s) => {
+                sink.write_tag(2);
+                s.canon_encode(sink);
+            }
+            Self::Enum(e) => {
+                sink.write_tag(3);
+                e.canon_encode(sink);
+            }
+            Self::Fn(f) => {
+                sink.write_tag(4);
+                f.canon_encode(sink);
+            }
+            Self::TapesGroup {
+                name,
+                decls,
+                span: _,
+            } => {
+                sink.write_tag(5);
+                sink.write_str(name);
+                sink.write_slice(decls);
+            }
+            Self::Effect(h) => {
+                sink.write_tag(6);
+                h.canon_encode(sink);
+            }
+            Self::Law(l) => {
+                sink.write_tag(7);
+                l.canon_encode(sink);
+            }
+            Self::Mapping(m) => {
+                sink.write_tag(8);
+                m.canon_encode(sink);
+            }
+            Self::TokensGroup {
+                name,
+                entries,
+                span: _,
+            } => {
+                sink.write_tag(9);
+                sink.write_str(name);
+                sink.write_slice(entries);
+            }
+            Self::Grammar(g) => {
+                sink.write_tag(10);
+                g.canon_encode(sink);
+            }
+            Self::Machine(m) => {
+                sink.write_tag(11);
+                m.canon_encode(sink);
+            }
+            Self::Query(q) => {
+                sink.write_tag(12);
+                q.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for TypeExpr {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Unit => sink.write_tag(0),
+            Self::Bool => sink.write_tag(1),
+            Self::U8 => sink.write_tag(2),
+            Self::U16 => sink.write_tag(3),
+            Self::U32 => sink.write_tag(4),
+            Self::U64 => sink.write_tag(5),
+            Self::I64 => sink.write_tag(6),
+            Self::U256 => sink.write_tag(7),
+            Self::Int => sink.write_tag(8),
+            Self::Str => sink.write_tag(9),
+            Self::Bytes => sink.write_tag(10),
+            Self::Option(t) => {
+                sink.write_tag(11);
+                t.canon_encode(sink);
+            }
+            Self::Result(ok, err) => {
+                sink.write_tag(12);
+                ok.canon_encode(sink);
+                err.canon_encode(sink);
+            }
+            Self::List(t) => {
+                sink.write_tag(13);
+                t.canon_encode(sink);
+            }
+            Self::Trace(t) => {
+                sink.write_tag(14);
+                t.canon_encode(sink);
+            }
+            Self::Map(k, v) => {
+                sink.write_tag(15);
+                k.canon_encode(sink);
+                v.canon_encode(sink);
+            }
+            Self::Set(t) => {
+                sink.write_tag(16);
+                t.canon_encode(sink);
+            }
+            Self::Pool(t) => {
+                sink.write_tag(17);
+                t.canon_encode(sink);
+            }
+            Self::Tuple(a, b, is_tail) => {
+                sink.write_tag(18);
+                sink.write_bool(*is_tail);
+                a.canon_encode(sink);
+                b.canon_encode(sink);
+            }
+            Self::Named(name, args) => {
+                sink.write_tag(19);
+                sink.write_str(name);
+                sink.write_slice(args);
+            }
+        }
+    }
+}
+
+impl CanonEncode for FieldDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self { name, ty, span: _ } = self;
+        sink.write_str(name);
+        ty.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for Linearity {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::Copyable => 0,
+            Self::Affine => 1,
+            Self::Linear => 2,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for StructDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            linearity,
+            type_params,
+            fields,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        linearity.canon_encode(sink);
+        sink.write_slice(type_params);
+        sink.write_slice(fields);
+    }
+}
+
+impl CanonEncode for VariantKind {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Unit => sink.write_tag(0),
+            Self::Tuple(tys) => {
+                sink.write_tag(1);
+                sink.write_slice(tys);
+            }
+            Self::Struct(fields) => {
+                sink.write_tag(2);
+                sink.write_slice(fields);
+            }
+        }
+    }
+}
+
+impl CanonEncode for VariantDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            is_terminal,
+            kind,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_bool(*is_terminal);
+        kind.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for EnumDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            type_params,
+            variants,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(type_params);
+        sink.write_slice(variants);
+    }
+}
+
+impl CanonEncode for Param {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self { name, ty, span: _ } = self;
+        sink.write_str(name);
+        ty.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for FnDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            type_params,
+            is_partial,
+            decreases,
+            requires,
+            params,
+            ret_ty,
+            body,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(type_params);
+        sink.write_bool(*is_partial);
+        sink.write_opt(decreases.as_ref());
+        sink.write_opt(requires.as_ref());
+        sink.write_slice(params);
+        ret_ty.canon_encode(sink);
+        body.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for TapeDecl {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Field {
+                name,
+                readonly,
+                ty,
+                span: _,
+            } => {
+                sink.write_tag(0);
+                sink.write_str(name);
+                sink.write_bool(*readonly);
+                ty.canon_encode(sink);
+            }
+            Self::Spread { group, span: _ } => {
+                sink.write_tag(1);
+                sink.write_str(group);
+            }
+        }
+    }
+}
+
+impl CanonEncode for HookFnSig {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            params,
+            ret_ty,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(params);
+        ret_ty.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for HookDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            fns,
+            laws,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(fns);
+        sink.write_slice(laws);
+    }
+}
+
+impl CanonEncode for LawDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            body,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        body.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for LawBody {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Expr(e) => {
+                sink.write_tag(0);
+                e.canon_encode(sink);
+            }
+            Self::ForallVal { params, body } => {
+                sink.write_tag(1);
+                sink.write_slice(params);
+                body.canon_encode(sink);
+            }
+            Self::Steps {
+                s1,
+                s2,
+                machine,
+                kind,
+                body,
+            } => {
+                sink.write_tag(2);
+                sink.write_str(s1);
+                sink.write_str(s2);
+                sink.write_str(machine);
+                sink.write_str(kind);
+                body.canon_encode(sink);
+            }
+            Self::Runs {
+                first,
+                mid,
+                last,
+                machine,
+                kind,
+                body,
+            } => {
+                sink.write_tag(3);
+                sink.write_str(first);
+                sink.write_opt_str(mid.as_deref());
+                sink.write_str(last);
+                sink.write_str(machine);
+                sink.write_str(kind);
+                body.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for BitField {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Lit {
+                value,
+                width,
+                span: _,
+            } => {
+                sink.write_tag(0);
+                sink.write_i128(*value);
+                sink.write_u32(*width);
+            }
+            Self::Var {
+                name,
+                width,
+                span: _,
+            } => {
+                sink.write_tag(1);
+                sink.write_str(name);
+                sink.write_u32(*width);
+            }
+        }
+    }
+}
+
+impl CanonEncode for MappingArm {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self { lhs, rhs, span: _ } = self;
+        lhs.canon_encode(sink);
+        rhs.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for MappingDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            src_ty,
+            dst_ty,
+            arms,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        src_ty.canon_encode(sink);
+        dst_ty.canon_encode(sink);
+        sink.write_slice(arms);
+    }
+}
+
+impl CanonEncode for AttrItem {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Skip => sink.write_tag(0),
+            Self::Highlight(scope) => {
+                sink.write_tag(1);
+                sink.write_str(scope);
+            }
+        }
+    }
+}
+
+impl CanonEncode for TokenDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            attrs,
+            name,
+            ty,
+            pattern,
+            span: _,
+        } = self;
+        sink.write_slice(attrs);
+        sink.write_str(name);
+        sink.write_opt(ty.as_ref());
+        sink.write_str(pattern);
+    }
+}
+
+impl CanonEncode for Assoc {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::NonAssoc => 2,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for PrecLevel {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            assoc,
+            ctors,
+            span: _,
+        } = self;
+        assoc.canon_encode(sink);
+        sink.write_slice(ctors);
+    }
+}
+
+impl CanonEncode for TokenGroupEntry {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Spread { group, span: _ } => {
+                sink.write_tag(0);
+                sink.write_str(group);
+            }
+            Self::Token(decl) => {
+                sink.write_tag(1);
+                decl.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for GrammarRepeat {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::One => sink.write_tag(0),
+            Self::Opt => sink.write_tag(1),
+            Self::Many0 => sink.write_tag(2),
+            Self::Many1 => sink.write_tag(3),
+            Self::Sep0(sep) => {
+                sink.write_tag(4);
+                sink.write_str(sep);
+            }
+            Self::Sep1(sep) => {
+                sink.write_tag(5);
+                sink.write_str(sep);
+            }
+        }
+    }
+}
+
+impl CanonEncode for ByteReadKind {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::U8 => 0,
+            Self::U16Be => 1,
+            Self::U16Le => 2,
+            Self::U32Be => 3,
+            Self::U32Le => 4,
+            Self::Take => 5,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for GrammarItem {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Lit(s) => {
+                sink.write_tag(0);
+                sink.write_str(s);
+            }
+            Self::TokCap { tok_name, var } => {
+                sink.write_tag(1);
+                sink.write_str(tok_name);
+                sink.write_str(var);
+            }
+            Self::TokVariant {
+                enum_name,
+                variant,
+                vars,
+            } => {
+                sink.write_tag(2);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_slice(vars);
+            }
+            Self::ByteRead {
+                var,
+                kind,
+                len_expr,
+            } => {
+                sink.write_tag(3);
+                sink.write_str(var);
+                kind.canon_encode(sink);
+                sink.write_opt(len_expr.as_ref());
+            }
+            Self::NonTerm(var) => {
+                sink.write_tag(4);
+                sink.write_str(var);
+            }
+            Self::TypedNonTerm {
+                var,
+                nonterm,
+                args,
+                repeat,
+            } => {
+                sink.write_tag(5);
+                sink.write_str(var);
+                sink.write_str(nonterm);
+                sink.write_slice(args);
+                repeat.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for GrammarRhs {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Ctor {
+                enum_name,
+                variant,
+                args,
+            } => {
+                sink.write_tag(0);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_slice(args);
+            }
+            Self::UnitCtor { enum_name, variant } => {
+                sink.write_tag(1);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+            }
+            Self::BracketVar(var) => {
+                sink.write_tag(2);
+                sink.write_str(var);
+            }
+        }
+    }
+}
+
+impl CanonEncode for GrammarItemDecl {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::InlineToken(tok) => {
+                sink.write_tag(0);
+                tok.canon_encode(sink);
+            }
+            Self::Precedence { levels, span: _ } => {
+                sink.write_tag(1);
+                sink.write_slice(levels);
+            }
+            Self::Rule {
+                items,
+                rhs,
+                guard,
+                span: _,
+            } => {
+                sink.write_tag(2);
+                sink.write_slice(items);
+                rhs.canon_encode(sink);
+                sink.write_opt(guard.as_ref());
+            }
+            Self::NonTermBlock {
+                name,
+                params,
+                ast_ty,
+                items,
+                span: _,
+            } => {
+                sink.write_tag(3);
+                sink.write_str(name);
+                sink.write_slice(params);
+                sink.write_str(ast_ty);
+                sink.write_slice(items);
+            }
+        }
+    }
+}
+
+impl CanonEncode for GrammarDeclBlock {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            source,
+            ast_ty,
+            items,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_str(source);
+        sink.write_str(ast_ty);
+        sink.write_slice(items);
+    }
+}
+
+impl CanonEncode for StatePat {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Unit(name) => {
+                sink.write_tag(0);
+                sink.write_str(name);
+            }
+            Self::Tuple(name, args) => {
+                sink.write_tag(1);
+                sink.write_str(name);
+                sink.write_slice(args);
+            }
+            Self::Struct(name, fields) => {
+                sink.write_tag(2);
+                sink.write_str(name);
+                sink.write_slice(fields);
+            }
+        }
+    }
+}
+
+impl CanonEncode for StateExpr {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Unit(name) => {
+                sink.write_tag(0);
+                sink.write_str(name);
+            }
+            Self::Tuple(name, args) => {
+                sink.write_tag(1);
+                sink.write_str(name);
+                sink.write_slice(args);
+            }
+            Self::Struct(name, fields) => {
+                sink.write_tag(2);
+                sink.write_str(name);
+                sink.write_slice(fields);
+            }
+            Self::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                sink.write_tag(3);
+                cond.canon_encode(sink);
+                then_st.canon_encode(sink);
+                else_st.canon_encode(sink);
+            }
+            Self::Match { scrutinee, arms } => {
+                sink.write_tag(4);
+                scrutinee.canon_encode(sink);
+                sink.write_slice(arms);
+            }
+        }
+    }
+}
+
+impl CanonEncode for StateTrans {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self { from, to, span: _ } = self;
+        from.canon_encode(sink);
+        to.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for TapeDiff {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            tape,
+            pat,
+            after,
+            span: _,
+        } = self;
+        sink.write_str(tape);
+        pat.canon_encode(sink);
+        sink.write_opt(after.as_ref());
+    }
+}
+
+impl CanonEncode for WhereClause {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Requires(e, _) => {
+                sink.write_tag(0);
+                e.canon_encode(sink);
+            }
+            Self::Let(p, e, _) => {
+                sink.write_tag(1);
+                p.canon_encode(sink);
+                e.canon_encode(sink);
+            }
+            Self::Emit(e, _) => {
+                sink.write_tag(2);
+                e.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for RuleDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            is_override,
+            has_input_parens,
+            input,
+            extra_inputs,
+            state_trans,
+            ret_ty,
+            diffs,
+            where_clauses,
+            ret_expr,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_bool(*is_override);
+        sink.write_bool(*has_input_parens);
+        sink.write_opt(input.as_ref());
+        sink.write_slice(extra_inputs);
+        sink.write_opt(state_trans.as_ref());
+        sink.write_opt(ret_ty.as_ref());
+        sink.write_slice(diffs);
+        sink.write_slice(where_clauses);
+        sink.write_opt(ret_expr.as_ref());
+    }
+}
+
+impl CanonEncode for MachineItem {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Tapes(decls, _) => {
+                sink.write_tag(0);
+                sink.write_slice(decls);
+            }
+            Self::States(variants, _) => {
+                sink.write_tag(1);
+                sink.write_slice(variants);
+            }
+            Self::Rule(rule) => {
+                sink.write_tag(2);
+                rule.canon_encode(sink);
+            }
+            Self::RemoveRule(name, _) => {
+                sink.write_tag(3);
+                sink.write_str(name);
+            }
+        }
+    }
+}
+
+impl CanonEncode for MachineDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            hooks,
+            refines,
+            emits,
+            items,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(hooks);
+        sink.write_opt_str(refines.as_deref());
+        sink.write_opt(emits.as_ref());
+        sink.write_slice(items);
+    }
+}
+
+impl CanonEncode for QueryDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            params,
+            ret_ty,
+            body,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(params);
+        ret_ty.canon_encode(sink);
+        body.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for HookBind {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            hook,
+            op,
+            args,
+            result,
+            span: _,
+        } = self;
+        sink.write_str(hook);
+        sink.write_str(op);
+        sink.write_slice(args);
+        result.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for TestDecl {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            name,
+            hook_binds,
+            body,
+            span: _,
+        } = self;
+        sink.write_str(name);
+        sink.write_slice(hook_binds);
+        body.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for FieldPat {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Named(name, pat) => {
+                sink.write_tag(0);
+                sink.write_str(name);
+                pat.canon_encode(sink);
+            }
+            Self::Shorthand(name) => {
+                sink.write_tag(1);
+                sink.write_str(name);
+            }
+            Self::Rest => sink.write_tag(2),
+        }
+    }
+}
+
+impl CanonEncode for Pat {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive span-free canonical encoding over every Pat variant"
+    )]
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Wild(_) => sink.write_tag(0),
+            Self::Int(n, _) => {
+                sink.write_tag(1);
+                sink.write_i128(*n);
+            }
+            Self::BigInt(n, _) => {
+                sink.write_tag(2);
+                sink.write_str(&n.to_string());
+            }
+            Self::Bool(b, _) => {
+                sink.write_tag(3);
+                sink.write_bool(*b);
+            }
+            Self::Str(s, _) => {
+                sink.write_tag(4);
+                sink.write_str(s);
+            }
+            Self::Var(v, _) => {
+                sink.write_tag(5);
+                sink.write_str(v);
+            }
+            Self::At(v, inner, _) => {
+                sink.write_tag(6);
+                sink.write_str(v);
+                inner.canon_encode(sink);
+            }
+            Self::Or(a, b, _) => {
+                sink.write_tag(7);
+                a.canon_encode(sink);
+                b.canon_encode(sink);
+            }
+            Self::Some(p, _) => {
+                sink.write_tag(8);
+                p.canon_encode(sink);
+            }
+            Self::None(_) => sink.write_tag(9),
+            Self::Ok(p, _) => {
+                sink.write_tag(10);
+                p.canon_encode(sink);
+            }
+            Self::Err(p, _) => {
+                sink.write_tag(11);
+                p.canon_encode(sink);
+            }
+            Self::Tuple(_, _, _) => {
+                sink.write_tag(12);
+                if let Some(elems) = flatten_pat_tuple(self) {
+                    sink.write_usize(elems.len());
+                    for elem in elems {
+                        elem.canon_encode(sink);
+                    }
+                }
+            }
+            Self::Ctor {
+                enum_name,
+                variant,
+                args,
+                span: _,
+            } => {
+                sink.write_tag(13);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_slice(args);
+            }
+            Self::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                span: _,
+            } => {
+                sink.write_tag(14);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_slice(fields);
+            }
+            Self::Struct {
+                name,
+                fields,
+                span: _,
+            } => {
+                sink.write_tag(15);
+                sink.write_opt_str(name.as_deref());
+                sink.write_slice(fields);
+            }
+            Self::Bits(bfs, _) => {
+                sink.write_tag(16);
+                sink.write_slice(bfs);
+            }
+            Self::ListEmpty(_) => sink.write_tag(17),
+            Self::ListSingle(p, _) => {
+                sink.write_tag(18);
+                p.canon_encode(sink);
+            }
+            Self::ListCons {
+                head,
+                tail,
+                span: _,
+            } => {
+                sink.write_tag(19);
+                head.canon_encode(sink);
+                tail.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for QueryClause {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Requires(e, _) => {
+                sink.write_tag(0);
+                e.canon_encode(sink);
+            }
+            Self::RequiresForall {
+                var,
+                list_id,
+                pred,
+                span: _,
+            } => {
+                sink.write_tag(1);
+                sink.write_str(var);
+                sink.write_str(list_id);
+                pred.canon_encode(sink);
+            }
+            Self::Let(p, e, _) => {
+                sink.write_tag(2);
+                p.canon_encode(sink);
+                e.canon_encode(sink);
+            }
+        }
+    }
+}
+
+impl CanonEncode for HandleArm {
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let Self {
+            state_pat,
+            rule_name,
+            arg,
+            span: _,
+        } = self;
+        state_pat.canon_encode(sink);
+        sink.write_str(rule_name);
+        arg.canon_encode(sink);
+    }
+}
+
+impl CanonEncode for UnOp {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::Not => 0,
+            Self::Neg => 1,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for BinOp {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        let tag = match self {
+            Self::Add => 0,
+            Self::Sub => 1,
+            Self::Mul => 2,
+            Self::Div => 3,
+            Self::Rem => 4,
+            Self::BitAnd => 5,
+            Self::BitOr => 6,
+            Self::BitXor => 7,
+            Self::Shl => 8,
+            Self::Shr => 9,
+            Self::Concat => 10,
+            Self::Eq => 11,
+            Self::Ne => 12,
+            Self::Lt => 13,
+            Self::Le => 14,
+            Self::Gt => 15,
+            Self::Ge => 16,
+            Self::And => 17,
+            Self::Or => 18,
+            Self::Implies => 19,
+        };
+        sink.write_tag(tag);
+    }
+}
+
+impl CanonEncode for Expr {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive span-free canonical encoding over every Expr variant"
+    )]
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Unit(_) => sink.write_tag(0),
+            Self::Int(n, _) => {
+                sink.write_tag(1);
+                sink.write_i128(*n);
+            }
+            Self::BigInt(n, _) => {
+                sink.write_tag(2);
+                sink.write_str(&n.to_string());
+            }
+            Self::Bool(b, _) => {
+                sink.write_tag(3);
+                sink.write_bool(*b);
+            }
+            Self::Str(s, _) => {
+                sink.write_tag(4);
+                sink.write_str(s);
+            }
+            Self::Var(v, _) => {
+                sink.write_tag(5);
+                sink.write_str(v);
+            }
+            Self::Tuple(_, _, _) => {
+                sink.write_tag(6);
+                if let Some(elems) = flatten_expr_tuple(self) {
+                    sink.write_usize(elems.len());
+                    for elem in elems {
+                        elem.canon_encode(sink);
+                    }
+                }
+            }
+            Self::Forall {
+                var,
+                list_id,
+                pred,
+                span: _,
+            } => {
+                sink.write_tag(7);
+                sink.write_str(var);
+                sink.write_str(list_id);
+                pred.canon_encode(sink);
+            }
+            Self::Exists {
+                var,
+                list_id,
+                pred,
+                span: _,
+            } => {
+                sink.write_tag(8);
+                sink.write_str(var);
+                sink.write_str(list_id);
+                pred.canon_encode(sink);
+            }
+            Self::Some(e, _) => {
+                sink.write_tag(9);
+                e.canon_encode(sink);
+            }
+            Self::None(_) => sink.write_tag(10),
+            Self::Ok(e, _) => {
+                sink.write_tag(11);
+                e.canon_encode(sink);
+            }
+            Self::Err(e, _) => {
+                sink.write_tag(12);
+                e.canon_encode(sink);
+            }
+            Self::MachineInit {
+                machine,
+                fields,
+                hook_binds,
+                span: _,
+            } => {
+                sink.write_tag(13);
+                sink.write_str(machine);
+                sink.write_slice(fields);
+                sink.write_slice(hook_binds);
+            }
+            Self::MachineRun {
+                machine,
+                fields,
+                handle_arms,
+                hook_binds,
+                span: _,
+            } => {
+                sink.write_tag(14);
+                sink.write_str(machine);
+                sink.write_slice(fields);
+                sink.write_slice(handle_arms);
+                sink.write_slice(hook_binds);
+            }
+            Self::ListFold {
+                list,
+                init,
+                acc_var,
+                elem_var,
+                body,
+                span: _,
+            } => {
+                sink.write_tag(15);
+                list.canon_encode(sink);
+                init.canon_encode(sink);
+                sink.write_str(acc_var);
+                sink.write_str(elem_var);
+                body.canon_encode(sink);
+            }
+            Self::QualCall {
+                ns,
+                op,
+                args,
+                span: _,
+            } => {
+                sink.write_tag(16);
+                sink.write_str(ns);
+                sink.write_str(op);
+                match args {
+                    Some(xs) => {
+                        sink.write_tag(1);
+                        sink.write_slice(xs);
+                    }
+                    None => sink.write_tag(0),
+                }
+            }
+            Self::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+                span: _,
+            } => {
+                sink.write_tag(17);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_slice(fields);
+            }
+            Self::StructLit {
+                name,
+                base,
+                fields,
+                span: _,
+            } => {
+                sink.write_tag(18);
+                sink.write_str(name);
+                sink.write_opt(base.as_ref());
+                sink.write_slice(fields);
+            }
+            Self::List(xs, _) => {
+                sink.write_tag(19);
+                sink.write_slice(xs);
+            }
+            Self::ListCons {
+                head,
+                tail,
+                span: _,
+            } => {
+                sink.write_tag(20);
+                head.canon_encode(sink);
+                tail.canon_encode(sink);
+            }
+            Self::Call {
+                callee,
+                args,
+                span: _,
+            } => {
+                sink.write_tag(21);
+                sink.write_str(callee);
+                sink.write_slice(args);
+            }
+            Self::MethodCall {
+                base,
+                method,
+                args,
+                span: _,
+            } => {
+                sink.write_tag(22);
+                base.canon_encode(sink);
+                sink.write_str(method);
+                sink.write_slice(args);
+            }
+            Self::Field {
+                base,
+                field,
+                span: _,
+            } => {
+                sink.write_tag(23);
+                base.canon_encode(sink);
+                sink.write_str(field);
+            }
+            Self::Try(e, _) => {
+                sink.write_tag(24);
+                e.canon_encode(sink);
+            }
+            Self::Assert {
+                cond,
+                rest,
+                span: _,
+            } => {
+                sink.write_tag(25);
+                cond.canon_encode(sink);
+                sink.write_opt(rest.as_ref());
+            }
+            Self::Let {
+                pat,
+                ty,
+                value,
+                body,
+                span: _,
+            } => {
+                sink.write_tag(26);
+                pat.canon_encode(sink);
+                sink.write_opt(ty.as_ref());
+                value.canon_encode(sink);
+                body.canon_encode(sink);
+            }
+            Self::If {
+                cond,
+                then_br,
+                else_br,
+                span: _,
+            } => {
+                sink.write_tag(27);
+                cond.canon_encode(sink);
+                then_br.canon_encode(sink);
+                else_br.canon_encode(sink);
+            }
+            Self::Match {
+                scrutinee,
+                arms,
+                span: _,
+            } => {
+                sink.write_tag(28);
+                scrutinee.canon_encode(sink);
+                sink.write_slice(arms);
+            }
+            Self::TemporalMatch {
+                trace,
+                s1,
+                mid,
+                s2,
+                clauses,
+                then_br,
+                else_br,
+                span: _,
+            } => {
+                sink.write_tag(29);
+                trace.canon_encode(sink);
+                sink.write_str(s1);
+                sink.write_str(mid);
+                sink.write_str(s2);
+                sink.write_slice(clauses);
+                then_br.canon_encode(sink);
+                else_br.canon_encode(sink);
+            }
+            Self::Unary { op, expr, span: _ } => {
+                sink.write_tag(30);
+                op.canon_encode(sink);
+                expr.canon_encode(sink);
+            }
+            Self::Binary {
+                op,
+                lhs,
+                rhs,
+                span: _,
+            } => {
+                sink.write_tag(31);
+                op.canon_encode(sink);
+                lhs.canon_encode(sink);
+                rhs.canon_encode(sink);
+            }
+            Self::IsPat { expr, pat, span: _ } => {
+                sink.write_tag(32);
+                expr.canon_encode(sink);
+                pat.canon_encode(sink);
+            }
+            Self::Discard(e, _) => {
+                sink.write_tag(33);
+                e.canon_encode(sink);
+            }
+            Self::Lambda {
+                params,
+                body,
+                span: _,
+            } => {
+                sink.write_tag(34);
+                sink.write_slice(params);
+                body.canon_encode(sink);
+            }
+            Self::HandleEffect {
+                expr,
+                handlers,
+                span: _,
+            } => {
+                sink.write_tag(35);
+                expr.canon_encode(sink);
+                sink.write_slice(handlers);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canon_surface_source;
+
+    #[test]
+    fn canon_surface_ignores_comments_and_whitespace_and_detects_mutations() {
+        let a = "pub fn add(x: Int, y: Int) -> Int { x + y }\ntest t { add(1, 2) }\n";
+        let b = "// leading comment\n\npub   fn   add(\n    x: Int,\n    y: Int,\n) -> Int {\n    /* body */ x + y\n}\n\ntest t {\n    add(1, 2)\n}\n";
+        let mut_op = "pub fn add(x: Int, y: Int) -> Int { x - y }\ntest t { add(1, 2) }\n";
+        let mut_pub = "fn add(x: Int, y: Int) -> Int { x + y }\ntest t { add(1, 2) }\n";
+
+        assert_eq!(
+            canon_surface_source(a).expect("hash a"),
+            canon_surface_source(b).expect("hash b"),
+            "comments and whitespace must not alter canon_surface"
+        );
+        assert_ne!(
+            canon_surface_source(a).expect("hash a"),
+            canon_surface_source(mut_op).expect("hash mut_op"),
+            "operator mutation must rotate canon_surface"
+        );
+        assert_ne!(
+            canon_surface_source(a).expect("hash a"),
+            canon_surface_source(mut_pub).expect("hash mut_pub"),
+            "pub visibility toggle must rotate canon_surface"
+        );
+    }
+
+    #[test]
+    fn canon_surface_distinguishes_flat_triple_from_nested_pair() {
+        let flat_expr = "test t { (1, 2, 3) }\n";
+        let nested_expr = "test t { (1, (2, 3)) }\n";
+        assert_ne!(
+            canon_surface_source(flat_expr).expect("flat expr"),
+            canon_surface_source(nested_expr).expect("nested expr"),
+            "(1, 2, 3) and (1, (2, 3)) must never collide in canon_surface"
+        );
+
+        let flat_pat = "fn f(x: (Int, Int, Int)) -> Int { match x { (a, b, c) => a + b + c } }\n";
+        let nested_pat =
+            "fn f(x: (Int, (Int, Int))) -> Int { match x { (a, (b, c)) => a + b + c } }\n";
+        assert_ne!(
+            canon_surface_source(flat_pat).expect("flat pat"),
+            canon_surface_source(nested_pat).expect("nested pat"),
+            "(a, b, c) and (a, (b, c)) patterns must never collide in canon_surface"
+        );
+    }
+}

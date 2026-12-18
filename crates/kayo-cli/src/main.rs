@@ -10,6 +10,7 @@ pub mod certify_cmd;
 pub mod corpus_tools;
 pub mod daemon;
 pub mod explain_cmd;
+pub mod fmt_cmd;
 pub mod lean_cmd;
 pub mod migrate;
 pub mod oracle;
@@ -1218,6 +1219,8 @@ pub enum Command {
     Check(Box<CheckArgs>),
     /// Explain a canonical Kayo diagnostic refusal code (or `--list` all registered codes).
     Explain(explain_cmd::ExplainArgs),
+    /// Format `.kayo` source files with self-checking AST, comment, and idempotence verification.
+    Fmt(fmt_cmd::FmtArgs),
     /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
     Run(Box<RunArgs>),
     /// Build specification artifacts (`--target all|wit|editor|wasm-component`).
@@ -1568,6 +1571,11 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         }
         Command::Explain(args) => {
             let (clean, rendered) = explain_cmd::run(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Fmt(args) => {
+            let (clean, rendered) = fmt_cmd::run(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
