@@ -106,6 +106,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Report the verifier detail and the smallest source program that reproduces it.",
     },
     DiagnosticDoc {
+        code: "transform-unknown-fn",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "The function selected for alpha-renaming is missing",
+        explanation: "The transform renames local bindings within a top-level function declared in the supplied source file.",
+        how_to_fix: "Check the function name and supply the source file that declares it.",
+    },
+    DiagnosticDoc {
         code: "unbound-quantifier-list",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
