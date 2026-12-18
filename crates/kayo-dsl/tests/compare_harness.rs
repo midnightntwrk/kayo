@@ -23,11 +23,16 @@ fn repo_root() -> PathBuf {
 fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     let flow = repo_root().join("semantics/kayo-lang/hillclimb.toml");
     let cases = load_kayo_cases(&flow).expect("load hillclimb.toml cases");
+    let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");
     assert_eq!(
         cases.len(),
-        128,
-        "expected 128 corpus programs in hillclimb.toml"
+        manifest.program.iter().filter(|p| !p.modules()).count()
     );
+    let runtime = cases
+        .iter()
+        .filter(|(_, _, src)| kayo_dsl::lang::elaborate_spec(src).is_ok())
+        .count();
+    let refused = cases.len() - runtime;
 
     let legs = [
         CompareLeg::CoreEval,
@@ -42,22 +47,22 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     assert!(report.is_consistent(), "{}", report.render_text());
 
     let core = &report.summaries["core-eval"];
-    assert_eq!(core.runtime_agree, 67);
-    assert_eq!(core.runtime_total, 67);
-    assert_eq!(core.static_refusal_agree, 61);
+    assert_eq!(core.runtime_agree, runtime);
+    assert_eq!(core.runtime_total, runtime);
+    assert_eq!(core.static_refusal_agree, refused);
 
     let native = &report.summaries["native"];
-    assert_eq!(native.runtime_agree, 67);
-    assert_eq!(native.runtime_total, 67);
-    assert_eq!(native.static_refusal_agree, 61);
+    assert_eq!(native.runtime_agree, runtime);
+    assert_eq!(native.runtime_total, runtime);
+    assert_eq!(native.static_refusal_agree, refused);
     assert_eq!(native.incomplete, 0);
     assert_eq!(native.disagree, 0);
     assert_eq!(native.error, 0);
 
     let symbolic = &report.summaries["symbolic"];
-    assert_eq!(symbolic.runtime_agree, 67);
-    assert_eq!(symbolic.runtime_total, 67);
-    assert_eq!(symbolic.static_refusal_agree, 61);
+    assert_eq!(symbolic.runtime_agree, runtime);
+    assert_eq!(symbolic.runtime_total, runtime);
+    assert_eq!(symbolic.static_refusal_agree, refused);
     assert_eq!(symbolic.incomplete, 0);
     assert_eq!(symbolic.disagree, 0);
     assert_eq!(symbolic.error, 0);
@@ -69,7 +74,7 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
         assert_eq!(kore.disagree, 0);
     }
     if lean_runs {
-        assert_eq!(lean.static_refusal_agree, 61);
+        assert_eq!(lean.static_refusal_agree, refused);
     } else {
         assert_eq!(lean.not_run, cases.len());
         assert_eq!(lean.incomplete, 0);
@@ -78,8 +83,8 @@ fn differential_scoreboard_properties_and_mutations_on_flow_corpus() {
     assert!(!lean.blockers.contains_key("lean-stubbed-laws"));
     assert!(!lean.blockers.contains_key("lean-no-eval-entry"));
     if lean_runs {
-        assert_eq!(lean.runtime_agree, 67);
-        assert_eq!(lean.runtime_total, 67);
+        assert_eq!(lean.runtime_agree, runtime);
+        assert_eq!(lean.runtime_total, runtime);
         assert_eq!(lean.incomplete, 0);
         assert_eq!(lean.disagree, 0);
         assert_eq!(lean.error, 0);

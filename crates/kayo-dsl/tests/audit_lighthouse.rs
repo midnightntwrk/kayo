@@ -386,16 +386,27 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "checks")
         .expect("checks axis");
-    assert_eq!(checks.passed, 128);
+    let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow.join("hillclimb.toml"))
+        .expect("manifest");
+    assert_eq!(checks.passed, manifest.program.len());
     assert_eq!(checks.failed, 0);
     assert_eq!(checks.status, AxisStatus::Pass);
 
     // Structured per-subject check row + active hillclimb.toml projection
-    assert_eq!(report.projection_label, "result (end)");
-    assert_eq!(report.subjects.len(), 6);
+    assert!(report.projection_label.contains("static-check (check)"));
+    assert!(
+        report
+            .subjects
+            .iter()
+            .any(|r| r.name == "static-check:core-eval" && r.does_not_hold == 0)
+    );
     assert_eq!(report.subjects[0].name, "core-eval");
     assert_eq!(report.subjects[0].kind, "specification");
-    assert_eq!(report.subjects[0].runtime_holds, 67);
+    assert_eq!(
+        report.subjects[0].runtime_holds,
+        manifest.program.iter().filter(|p| !p.modules()).count()
+            - report.subjects[0].static_refusal_holds
+    );
     assert_eq!(report.subjects[0].does_not_hold, 0);
 
     // Dynamic rule/step obligations measured live on `semantics/kayo-lang/spec/`
@@ -453,8 +464,8 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
         .iter()
         .find(|a| a.key == "properties")
         .expect("declared properties axis");
-    assert_eq!(prop_ax.passed, 4);
-    assert_eq!(prop_ax.total, 4);
+    assert_eq!(prop_ax.passed, report.properties.len());
+    assert_eq!(prop_ax.total, report.properties.len());
     assert_eq!(prop_ax.status, AxisStatus::Pass);
 
     // Formal Proofs target `kayo-lang` itself: Z3 laws (10/10) + `KayoLang` LR(1) grammar unambiguity (1/1)!
@@ -479,7 +490,15 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(report.proofs.grammars[0].class, GrammarClass::Lr1);
     assert!(report.proofs.grammars[0].proved_unambiguous);
 
-    assert_eq!(report.cases.len(), 130);
+    assert_eq!(
+        report.cases.len(),
+        manifest.program.len()
+            + report
+                .cases
+                .iter()
+                .filter(|c| c.id.starts_with("spec::"))
+                .count()
+    );
     assert!(
         report.coverage.static_refusal_codes.len() >= 38,
         "expected >= 38 static refusal codes"
@@ -523,7 +542,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
 
     let next_txt = render_next_text(&report, 10);
     assert!(next_txt.contains("kayo hillclimb ("));
-    assert!(next_txt.contains("Subject Checks (projection: result (end))"));
+    assert!(next_txt.contains("Subject Checks (projection: result (end)"));
 
     let html_static = render_audit_html(&report, false);
     assert!(html_static.contains("const SERVE_MODE = false;"));
@@ -818,7 +837,12 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
             .collect::<Vec<_>>(),
         ["core-eval", "native", "symbolic", "kore-lean", "lean"]
     );
-    assert_eq!(report.subjects.len(), 6);
+    assert!(
+        report
+            .subjects
+            .iter()
+            .any(|r| r.name == "static-check:core-eval" && r.does_not_hold == 0)
+    );
     assert_eq!(report.subjects[5].name, "oracle:kayo-dsl");
     for h in &report.canonical_legs[1..] {
         assert_eq!(

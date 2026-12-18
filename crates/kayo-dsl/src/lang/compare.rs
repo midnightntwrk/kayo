@@ -931,11 +931,21 @@ fn kore_lean_session(core: &CoreProgram) -> Result<(PathBuf, PathBuf, PathBuf), 
 }
 
 fn eval_core_kore_lean(core: &CoreProgram) -> CanonicalOutcome {
+    eval_kore_timeout(core, KORE_LEAN_TIMEOUT_SECS)
+}
+
+pub(crate) fn eval_kore_timeout(core: &CoreProgram, seconds: u64) -> CanonicalOutcome {
     let (bin, def, dir) = match kore_lean_session(core) {
         Ok(s) => s,
         Err(o) => return o,
     };
-    let out = run_kore_lean(&bin, &def, "LblTestMain{}()", &dir, kore_lean_timeout(KORE_LEAN_TIMEOUT_SECS));
+    let out = run_kore_lean(
+        &bin,
+        &def,
+        "LblTestMain{}()",
+        &dir,
+        kore_lean_timeout(seconds),
+    );
     let _ = fs::remove_dir_all(&dir);
     out
 }

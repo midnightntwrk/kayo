@@ -780,6 +780,15 @@ pub struct HillclimbArgs {
     /// Comma-separated backend subjects overriding the manifest (core-eval,native,symbolic,kore-lean,lean,tooling).
     #[arg(long)]
     pub legs: Option<String>,
+    /// Comma-separated object backends, all, or none.
+    #[arg(long)]
+    pub object_legs: Option<String>,
+    /// Maximum number of parallel object workers.
+    #[arg(long)]
+    pub jobs: Option<usize>,
+    /// Bypass the shared artifact cache.
+    #[arg(long)]
+    pub no_cache: bool,
     /// Fast inner-loop mode (`core-eval` only + static coverage + mutations + Z3).
     #[arg(long)]
     pub fast: bool,
@@ -1512,6 +1521,9 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 target: &args.target,
                 legs: args.legs.as_deref(),
                 fast: args.fast,
+                object_legs: args.object_legs.as_deref(),
+                jobs: args.jobs,
+                no_cache: args.no_cache,
                 next: args.next,
                 next_limit: args.next_limit,
                 gate: args.gate,
@@ -2019,6 +2031,9 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
             target,
             legs: legs.as_deref(),
             fast: *fast,
+            object_legs: None,
+            jobs: None,
+            no_cache: false,
             next: *next,
             next_limit: *next_limit,
             gate: *gate,

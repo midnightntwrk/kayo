@@ -13,6 +13,10 @@ legs = ["core-eval"]
 
 [oracle]
 kind = "kayo-dsl"
+legs = ["core-eval"]
+prove = true
+jobs = 8
+kore_lean_timeout_secs = 120
 
 [budget]
 time_ms = 15000
@@ -31,6 +35,27 @@ reason = "refusalReason"
 [[projection]]
 name = "result"
 kind = "end"
+eval = "eval_kayo_source"
+oracle = "kayo-dsl-eval"
+applies_to = "single"
+compare = ["result"]
+
+[[projection]]
+name = "static-check"
+kind = "check"
+eval = "check_kayo_source"
+oracle = "kayo-dsl-check"
+applies_to = "single"
+legs = ["core-eval"]
+compare = ["result"]
+
+[[projection]]
+name = "modules-check"
+kind = "check"
+eval = "check_kayo_modules"
+oracle = "kayo-dsl-modules"
+applies_to = "modules"
+legs = ["core-eval"]
 compare = ["result"]
 
 # --- Part I: Core Data, Functions, Patterns, Termination & Codecs ---
@@ -38,11 +63,13 @@ compare = ["result"]
 [[program]]
 id = "01-wrapping-arith"
 file = "corpus/01-wrapping-arith.kayo"
+expected_bounds = ["fn checked_in_bounds:U8::Add", "fn checked_in_bounds:U8::Sub"]
 expect = "ok:tuple(int(13), tuple(tuple(int(4), tuple(int(254), int(144))), tuple(tuple(some(int(7)), none), int(0))))"
 
 [[program]]
 id = "02-checked-euclid-div-rem"
 file = "corpus/02-checked-euclid-div-rem.kayo"
+expected_bounds = []
 expect = "ok:tuple(tuple(tuple(none, none), tuple(int(8), int(2))), tuple(tuple(tuple(int(-3), int(2)), tuple(tuple(int(-2), int(1)), tuple(int(3), int(2)))), tuple(tuple(tuple(int(-2), int(-1)), tuple(tuple(int(-2), int(1)), tuple(int(2), int(-1)))), tuple(tuple(none, some(int(0))), tuple(some(int(-3)), some(int(2)))))))"
 
 [[program]]
@@ -90,16 +117,19 @@ expect = "ok:tuple(tuple(some(ctor(Arith::Add(ctor(Arith::Lit(int(1))), ctor(Ari
 [[program]]
 id = "11-tapes-atomic-swap"
 file = "corpus/11-tapes-atomic-swap.kayo"
+expected_bounds = ["Swapper::swap_once:U64::Add"]
 expect = "ok:struct(Tapes{a: int(102), b: int(10), bonus: int(2), done: bool(true)})"
 
 [[program]]
 id = "12-tapes-spread-disjoint"
 file = "corpus/12-tapes-spread-disjoint.kayo"
+expected_bounds = ["Counter::step_inc:U64::Add", "Counter::step_inc:U64::Add"]
 expect = "ok:struct(Tapes{acc: int(10), gas: int(0), pc: int(5), step_size: int(1)})"
 
 [[program]]
 id = "13-atomic-where-rollback"
 file = "corpus/13-atomic-where-rollback.kayo"
+expected_overlaps = { "Guarded::bad_branch:good_branch" = "unknown" }
 expect = "ok:struct(Counts{committed: int(1), leaked: int(0)})"
 
 [[program]]
@@ -115,21 +145,27 @@ expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
 [[program]]
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
+expected_laws = { "doubled_hash_even" = "unknown" }
 expect = "ok:bool(true)"
 
 [[program]]
 id = "17-law-steps-invariant-term"
 file = "corpus/17-law-steps-invariant-term.kayo"
+expected_laws = { "conservation_and_progress" = "refuted" }
+expected_bounds = ["TokenBank::transfer_one:U64::Add"]
 expect = "ok:struct(Tapes{alice: int(0), bob: int(10), gas: int(4)})"
 
 [[program]]
 id = "18-law-runs-reachability"
 file = "corpus/18-law-runs-reachability.kayo"
+expected_laws = { "drain_bounded" = "unknown" }
+expected_bounds = ["Drain::tick:U64::Add"]
 expect = "ok:bool(true)"
 
 [[program]]
 id = "19-query-fold-and-last"
 file = "corpus/19-query-fold-and-last.kayo"
+expected_laws = { "low_gas" = "unknown" }
 expect = "ok:tuple(int(14), int(86))"
 
 [[program]]
@@ -192,6 +228,8 @@ expect = "refused:decreases-not-decreasing"
 [[program]]
 id = "30-refuse-law-violated"
 file = "corpus/30-refuse-law-violated.kayo"
+expected_laws = { "supply_conserved" = "refuted" }
+expected_bounds = ["BuggyBank::inflate_transfer:U64::Add"]
 expect = "refused:assertion-failed"
 
 [[program]]
@@ -212,6 +250,7 @@ expect = "refused:unknown-precedence-ctor"
 [[program]]
 id = "37-refuse-int-underflow"
 file = "corpus/37-refuse-int-underflow.kayo"
+expected_bounds = ["UnsafeGas::bad_spend:U64::Sub"]
 expect = "refused:int-underflow"
 
 [[program]]
@@ -234,11 +273,13 @@ expect = "ok:tuple(bool(true), tuple(int(16), int(5)))"
 [[program]]
 id = "34-flagship-mini-evm"
 file = "corpus/34-flagship-mini-evm.kayo"
+expected_laws = { "evm_gas_strictly_decreases" = "unknown" }
 expect = "ok:tuple(int(39), list([int(9001)]))"
 
 [[program]]
 id = "35-flagship-mini-battle"
 file = "corpus/35-flagship-mini-battle.kayo"
+expected_bounds = []
 expect = "ok:tuple(int(14), int(0))"
 
 # --- Part V: Production Types, Collections, Multi-Machine & Extended Refusals ---
@@ -251,6 +292,7 @@ expect = "ok:tuple(int(5), tuple(int(32), bytes([0, 0, 187])))"
 [[program]]
 id = "42-i64-and-width-casts"
 file = "corpus/42-i64-and-width-casts.kayo"
+expected_bounds = ["fn signed_step:I64::Add", "fn signed_step:I64::Sub"]
 expect = "ok:tuple(int(15), tuple(int(1307), int(1307)))"
 
 [[program]]
@@ -266,16 +308,21 @@ expect = "ok:int(10)"
 [[program]]
 id = "45-fn-requires-and-checked-widths"
 file = "corpus/45-fn-requires-and-checked-widths.kayo"
+expected_bounds = []
 expect = "ok:tuple(int(110), tuple(int(45), int(50)))"
 
 [[program]]
 id = "46-multi-machine-coroutine-composition"
 file = "corpus/46-multi-machine-coroutine-composition.kayo"
+expected_bounds = ["Consumer::close:U64::Add", "Consumer::ingest:U64::Add", "Producer::emit_one:U64::Add", "Producer::finish:U64::Add"]
 expect = "ok:tuple(bool(true), tuple(bool(true), int(35)))"
 
 [[program]]
 id = "47-z3-disjoint-guards-and-law"
 file = "corpus/47-z3-disjoint-guards-and-law.kayo"
+expected_laws = { "sum_conserved" = "refuted" }
+expected_overlaps = { "DisjointStepper::transfer_left:transfer_right" = "disjoint" }
+expected_bounds = []
 expect = "ok:tuple(int(4), tuple(int(4), int(8)))"
 
 [[program]]
@@ -356,6 +403,7 @@ expect = "refused:int-overflow"
 [[program]]
 id = "63-refuse-fn-requires-failed"
 file = "corpus/63-refuse-fn-requires-failed.kayo"
+expected_bounds = []
 expect = "refused:fn-requires-failed"
 
 # --- Part IV: Stateful `compose`, Dynamic ECS (`Pool<M>` + `terminal`), Linearity (`linear`/`affine`), & Futhark SOACs (`|>`) ---
@@ -368,16 +416,19 @@ expect = "ok:tuple(list([int(4), int(8), int(12), int(24)]), list([tuple(int(2),
 [[program]]
 id = "65-compose-foldiboy-refines"
 file = "corpus/65-compose-foldiboy-refines.kayo"
+expected_bounds = ["Timer::tick:U64::Add"]
 expect = "ok:tuple(tuple(bool(true), bool(true)), tuple(tuple(int(47), int(33)), tuple(int(32), int(32))))"
 
 [[program]]
 id = "66-compose-ecs-battle-pool"
 file = "corpus/66-compose-ecs-battle-pool.kayo"
+expected_bounds = ["Player::regen:U64::Add"]
 expect = "ok:tuple(int(5), tuple(int(3), tuple(int(1), tuple(int(50), int(0)))))"
 
 [[program]]
 id = "67-compose-sigma-protocol-run"
 file = "corpus/67-compose-sigma-protocol-run.kayo"
+expected_bounds = ["Prover::commit:U64::Mul", "Prover::prove:U64::Add", "Prover::prove:U64::Mul"]
 expect = "ok:list([int(21), int(41), int(41)])"
 
 [[program]]
@@ -388,6 +439,8 @@ expect = "ok:tuple(tuple(int(60), int(1)), tuple(int(3), tuple(int(1), int(0))))
 [[program]]
 id = "69-compose-law-and-z3"
 file = "corpus/69-compose-law-and-z3.kayo"
+expected_laws = { "add_dmg_commutative" = "proved", "meter_ticks_monotone" = "unknown" }
+expected_bounds = ["Accum::add:U64::Add"]
 expect = "ok:tuple(int(2), int(12))"
 
 [[program]]
@@ -428,6 +481,8 @@ expect = "refused:affine-unconsumed"
 [[program]]
 id = "77-compose-emits-and-nested-while"
 file = "corpus/77-compose-emits-and-nested-while.kayo"
+expected_overlaps = { "GridWalker::visit_cell:next_row" = "disjoint" }
+expected_bounds = ["Counter::add:U64::Add", "GridWalker::visit_cell:U64::Add"]
 expect = "ok:tuple(int(14), tuple(int(2), int(6)))"
 
 [[program]]
@@ -438,6 +493,7 @@ expect = "ok:tuple(tuple(int(14), int(50)), tuple(int(15), int(10)))"
 [[program]]
 id = "79-compose-map-step-and-guarded-typestate"
 file = "corpus/79-compose-map-step-and-guarded-typestate.kayo"
+expected_bounds = ["Worker::activate:U64::Add", "Worker::run_job:U64::Add"]
 expect = "ok:int(22)"
 
 [[program]]
@@ -538,6 +594,7 @@ expect = "ok:tuple(map({str(\"alpha\") => int(1), str(\"zeta\") => int(2)}), tup
 [[program]]
 id = "99-mapping-multi-arg-and-grammar-ident"
 file = "corpus/99-mapping-multi-arg-and-grammar-ident.kayo"
+expected_overlaps = { "WireStep::step_pair:step_tagged" = "unknown" }
 expect = "ok:tuple(some(ctor(Ir::Bin(int(10), str(\"hi\")))), tuple(some(ctor_struct(Ir::Meta{k: int(42), name: str(\"meta\")})), tuple(some(ctor(IdentExpr::Add(ctor(IdentExpr::Var(str(\"x1_ok\"))), ctor(IdentExpr::Var(str(\"y2_z\")))))), list([tuple(str(\"x1_ok\"), str(\"ident\")), tuple(str(\"+\"), str(\"operator\")), tuple(str(\"y2_z\"), str(\"ident\"))]))))"
 
 [[program]]
@@ -592,6 +649,7 @@ expect = "ok:tuple(tuple(none, tuple(none, tuple(some(int(12)), tuple(int(115792
 [[program]]
 id = "109-refuse-u256-add-overflow"
 file = "corpus/109-refuse-u256-add-overflow.kayo"
+expected_bounds = ["fn bump:U256::Add"]
 expect = "refused:int-overflow"
 
 [[program]]
@@ -602,11 +660,13 @@ expect = "ok:tuple(int(44), tuple(bool(false), int(0)))"
 [[program]]
 id = "111-refuse-i64-div-overflow"
 file = "corpus/111-refuse-i64-div-overflow.kayo"
+expected_bounds = ["fn q:I64::Div"]
 expect = "refused:int-overflow"
 
 [[program]]
 id = "112-refuse-u64-mul-overflow"
 file = "corpus/112-refuse-u64-mul-overflow.kayo"
+expected_bounds = ["fn sq:U64::Mul"]
 expect = "refused:int-overflow"
 
 [[program]]
@@ -637,6 +697,7 @@ expect = "refused:effect-handler-mismatch"
 [[program]]
 id = "118-syntax-grammar-states-and-effects"
 file = "corpus/118-syntax-grammar-states-and-effects.kayo"
+expected_overlaps = { "Job::peek:dispatch" = "overlapping" }
 expect = "ok:tuple(int(5), tuple(int(165), tuple(int(2), tuple(int(18), tuple(int(12), int(5))))))"
 
 [[program]]
@@ -647,11 +708,13 @@ expect = "ok:tuple(int(1), tuple(int(3), tuple(int(3), tuple(int(3), tuple(int(5
 [[program]]
 id = "120-refuse-div-by-zero"
 file = "corpus/120-refuse-div-by-zero.kayo"
+expected_bounds = ["fn div_u8:U8::Div"]
 expect = "refused:div-by-zero"
 
 [[program]]
 id = "121-refuse-rem-by-zero"
 file = "corpus/121-refuse-rem-by-zero.kayo"
+expected_bounds = ["fn rem_u8:U8::Rem"]
 expect = "refused:div-by-zero"
 
 [[program]]

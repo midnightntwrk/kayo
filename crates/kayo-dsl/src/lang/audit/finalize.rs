@@ -96,6 +96,42 @@ pub(super) fn finalize_audit_report(
     }
 
     let canonical_legs = canonical_summary(&subjects, &mut axes, &mut gaps);
+    for row in subjects.iter().filter(|r| {
+        r.name.contains(':') && !r.name.starts_with("oracle:") && !r.name.starts_with("object:")
+    }) {
+        axes.push(AxisScore::build(
+            "checks",
+            &row.name,
+            row.name.clone(),
+            true,
+            row.runtime_holds + row.static_refusal_holds,
+            row.does_not_hold,
+            0,
+            row.inconclusive,
+            "all-cases",
+        ));
+    }
+    let object: Vec<_> = subjects
+        .iter()
+        .filter(|r| r.kind == "object" && r.name != "object:z3")
+        .collect();
+    if !object.is_empty() {
+        let passed = object
+            .iter()
+            .filter(|r| r.does_not_hold + r.inconclusive == 0 && r.runtime_domain > 0)
+            .count();
+        axes.push(AxisScore::build(
+            "checks",
+            "object-legs",
+            "Object Kayo Legs",
+            true,
+            passed,
+            object.len() - passed,
+            0,
+            0,
+            "all-cases",
+        ));
+    }
     let empty = canonical_legs.iter().all(|leg| leg.domain == 0);
     let not_run = if no_tests {
         "NOT RUN — no tests declared"
@@ -864,6 +900,8 @@ pub(super) fn finalize_audit_report(
 
     AuditReport {
         canonical_legs,
+        cache_hits: 0,
+        cache_misses: 0,
         title,
         target,
         review_ledger_path,

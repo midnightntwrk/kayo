@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "proves LR(1) unambiguity and T08 lossless CST + canonical AST roundtrip across all 126 files"
+    reason = "proves LR(1) unambiguity and T08 lossless CST + canonical AST roundtrip across all declared files"
 )]
 fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files() {
     let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
@@ -45,7 +45,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         eprintln!("  conflict {}: {c}", i + 1);
     }
 
-    // Parse all 97 corpus `.kayo` files using the self-hosted `KayoLang` grammar!
+    // Parse all corpus `.kayo` files using the self-hosted `KayoLang` grammar!
     let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
     let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
         .expect("read corpus dir")
@@ -54,7 +54,15 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 128, "expected 128 corpus files");
+    let lang = corpus_dir.parent().unwrap();
+    let declared = kayo_dsl::lang::flow::source_corpus_files(lang).expect("source corpus");
+    assert_eq!(
+        files,
+        declared
+            .into_iter()
+            .filter(|p| p.parent() == Some(corpus_dir.as_path()))
+            .collect::<Vec<_>>()
+    );
 
     // Also verify true metacircular self-parsing: KayoLang parses all of its own spec files!
     let spec_dir = repo_root().join("semantics/kayo-lang/spec");
@@ -114,7 +122,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
     );
     assert!(failed.is_empty(), "failed to parse {} corpus files", failed.len());
 
-    // T08 Bidirectional Roundtrip Laws on ALL 126 corpus + spec files:
+    // T08 Bidirectional Roundtrip Laws on all corpus + spec files:
     // 1. Lossless CST: `unparse_cst(parse_cst(src)) == src` byte-for-byte
     // 2. Canonical AST: `parse_cst(unparse(ast)).ast == ast`
     let g = &core.grammars[0];

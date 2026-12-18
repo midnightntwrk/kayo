@@ -13,7 +13,8 @@ use kayo_dsl::lang::audit::review::{
     save_review_ledger, waive_entry,
 };
 use kayo_dsl::lang::audit::{
-    AuditOptions, LegsSource, render_next_text, render_summary_text, run_audit,
+    AuditOptions, LegsSource, ObjectOptions, render_next_text, render_summary_text,
+    run_audit_with_objects,
 };
 use kayo_dsl::lang::compare::{CompareLeg, load_kayo_cases};
 use kayo_dsl::lang::flow::{is_kayo_flow_manifest, prepare_kayo_flow, resolve_hillclimb_manifest};
@@ -66,6 +67,12 @@ pub struct AuditCmdParams<'a> {
     pub legs: Option<&'a str>,
     /// Fast `core-eval`-only inner-loop mode.
     pub fast: bool,
+    /// Object-level backends.
+    pub object_legs: Option<&'a str>,
+    /// Worker limit.
+    pub jobs: Option<usize>,
+    /// Disable CAS.
+    pub no_cache: bool,
     /// Emit compact prioritized agent worklist (`--next`).
     pub next: bool,
     /// Maximum gaps displayed by `--next`.
@@ -115,8 +122,14 @@ fn load_manifest_cases(target: &Path) -> Result<Vec<(String, PathBuf, String)>, 
         let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
         let mut out = Vec::with_capacity(manifest.program.len());
         for p in &manifest.program {
-            let abs = base_dir.join(&p.file);
-            let src = std::fs::read_to_string(&abs).unwrap_or_default();
+            let (abs, src) = if manifest.spec.driver == "source" {
+                p.review_source(base_dir)
+                    .map_err(|e| CliError::Lang(Box::new(e)))?
+            } else {
+                let abs = base_dir.join(&p.file);
+                let src = std::fs::read_to_string(&abs).unwrap_or_default();
+                (abs, src)
+            };
             out.push((p.id.clone(), abs, src));
         }
         out.extend(loaded.self_test_sources());
@@ -148,7 +161,31 @@ pub fn run_dsl_audit(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
         gate: p.gate,
     };
 
-    let report = run_audit(p.target, &opts).map_err(|e| CliError::Lang(Box::new(e)))?;
+    let object_legs = match p.object_legs {
+        Some("all") => Some(CompareLeg::CANONICAL.to_vec()),
+        Some("none") => Some(vec![]),
+        Some(csv) => Some(parse_legs_csv(csv)?),
+        None => None,
+    };
+    let store = if p.no_cache {
+        None
+    } else {
+        Some(
+            crate::cache_adapter::CasArtifactCache::open(
+                crate::cache_adapter::default_user_cas_dir(),
+            )
+            .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+        )
+    };
+    let objects = ObjectOptions {
+        legs: object_legs,
+        jobs: p.jobs,
+        cache: store
+            .as_ref()
+            .map(|s| s as &dyn kayo_dsl::lang::cache::ArtifactCache),
+    };
+    let report = run_audit_with_objects(p.target, &opts, &objects)
+        .map_err(|e| CliError::Lang(Box::new(e)))?;
 
     if let Some(html_path) = p.html_out {
         if let Some(parent) = html_path.parent()

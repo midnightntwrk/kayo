@@ -654,7 +654,13 @@ fn current_exe_digest() -> &'static str {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
+    let mut command = std::process::Command::new(program);
+    if program == "lean" {
+        command.current_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"),
+        );
+    }
+    let output = command.args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }

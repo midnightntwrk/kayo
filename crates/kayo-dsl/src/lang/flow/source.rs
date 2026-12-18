@@ -1,0 +1,257 @@
+//! Source projection inputs and independent Rust oracles.
+use super::{
+    BTreeMap, Deserialize, KayoFlowManifest, KayoFlowProgramEntry, KayoManifest, LangError, Path,
+    PathBuf, PreparedVector, RefusalPhase, VectorProjection, check_and_elaborate,
+    escape_kayo_str_lit, eval_kayo_dsl_oracle, fs, invoke_external_jsonl_oracle,
+    load_program_with_overrides, parse_program,
+};
+use std::collections::BTreeSet;
+
+/// Domain of a source observation.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Domain {
+    /// One source file.
+    Single,
+    /// Module graph.
+    Modules,
+    /// Both input shapes.
+    #[default]
+    All,
+}
+
+/// An executable source projection.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SourceProjection {
+    /// Stable observation name.
+    pub name: String,
+    /// End result or check.
+    #[serde(default)]
+    pub kind: String,
+    /// Specification entry point.
+    pub eval: Option<String>,
+    /// Host comparator.
+    pub oracle: Option<String>,
+    /// Applicable program shapes.
+    #[serde(default)]
+    pub applies_to: Domain,
+    /// Explicit backends for this observation.
+    #[serde(default)]
+    pub legs: Vec<String>,
+    /// Projected result fields.
+    #[serde(default)]
+    pub compare: Vec<String>,
+}
+
+pub(super) fn error(detail: String) -> LangError {
+    LangError::Backend {
+        backend: "flow",
+        detail,
+    }
+}
+
+impl KayoFlowManifest {
+    pub(crate) fn projection_for(&self, v: &PreparedVector) -> Option<&SourceProjection> {
+        if let VectorProjection::Named(i) = v.projection {
+            self.projection.get(i)
+        } else {
+            None
+        }
+    }
+}
+
+impl KayoFlowProgramEntry {
+    /// Whether the input is a module graph.
+    #[must_use]
+    pub fn modules(&self) -> bool {
+        self.project.is_some() || !self.files.is_empty()
+    }
+
+    fn paths(&self, base: &Path) -> Result<(PathBuf, Vec<PathBuf>), LangError> {
+        if usize::from(!self.file.as_os_str().is_empty())
+            + usize::from(self.project.is_some())
+            + usize::from(!self.files.is_empty())
+            != 1
+        {
+            return Err(error(format!(
+                "{} requires exactly one of file, files or project",
+                self.id
+            )));
+        }
+        if let Some(project) = &self.project {
+            let pkg = KayoManifest::load(&base.join(project))?;
+            let mut paths = Vec::new();
+            for item in fs::read_dir(&pkg.root_dir).map_err(|e| error(e.to_string()))? {
+                let path = item.map_err(|e| error(e.to_string()))?.path();
+                if path.extension().is_some_and(|e| e == "kayo") {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            return Ok((pkg.entry_path(), paths));
+        }
+        if self.files.is_empty() {
+            let p = base.join(&self.file);
+            return Ok((p.clone(), vec![p]));
+        }
+        let paths: Vec<_> = self.files.iter().map(|f| base.join(f)).collect();
+        let entry = self.entry.as_deref().unwrap_or(Path::new("main.kayo"));
+        let root = paths
+            .iter()
+            .find(|p| p.ends_with(entry))
+            .or_else(|| self.entry.is_none().then(|| &paths[0]))
+            .ok_or_else(|| error(format!("{} missing entry {}", self.id, entry.display())))?;
+        Ok((root.clone(), paths))
+    }
+
+    fn sources(&self, base: &Path) -> Result<(PathBuf, BTreeMap<PathBuf, String>), LangError> {
+        let (root, paths) = self.paths(base)?;
+        let mut sources = BTreeMap::new();
+        for path in paths {
+            let src = fs::read_to_string(&path).map_err(|e| LangError::Io {
+                context: path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            if sources.insert(path, src).is_some() {
+                return Err(error(format!("{} duplicate source", self.id)));
+            }
+        }
+        if !sources.contains_key(&root) {
+            return Err(error(format!("{} missing entry", self.id)));
+        }
+        Ok((root, sources))
+    }
+
+    /// Return the exact text used for review and ledger hashing.
+    ///
+    /// # Errors
+    /// Fails if an input file cannot be loaded.
+    pub fn review_source(&self, base: &Path) -> Result<(PathBuf, String), LangError> {
+        let (root, sources) = self.sources(base)?;
+        let src = if self.modules() {
+            crate::lang::audit::review::multi_file_text(base, &root, &sources)
+        } else {
+            sources[&root].clone()
+        };
+        Ok((root, src))
+    }
+}
+
+/// List every source corpus path, including project members, without running the driver.
+///
+/// # Errors
+/// Returns manifest and project resolution errors.
+pub fn source_corpus_files(input: &Path) -> Result<BTreeSet<PathBuf>, LangError> {
+    let path = super::resolve_hillclimb_manifest(input);
+    let manifest = KayoFlowManifest::load(&path)?;
+    let mut paths = BTreeSet::new();
+    if manifest.spec.driver == "source" {
+        for entry in manifest.program {
+            paths.extend(entry.paths(path.parent().unwrap_or(Path::new(".")))?.1);
+        }
+    }
+    Ok(paths)
+}
+
+fn checked<T>(result: Result<T, LangError>) -> (Option<String>, Option<RefusalPhase>) {
+    match result {
+        Ok(_) => (Some("ok:ok".into()), None),
+        Err(e) => (
+            Some(format!(
+                "refused:{}",
+                e.refusal_code().unwrap_or("parse-error")
+            )),
+            Some(RefusalPhase::Static),
+        ),
+    }
+}
+
+pub(super) fn prepare(
+    manifest: &KayoFlowManifest,
+    entry: &KayoFlowProgramEntry,
+    base: &Path,
+    cmd: Option<&[String]>,
+) -> Result<Vec<PreparedVector>, LangError> {
+    let (root, sources) = entry.sources(base)?;
+    let src = &sources[&root];
+    let domain = if entry.modules() {
+        Domain::Modules
+    } else {
+        Domain::Single
+    };
+    let arg = if entry.modules() {
+        let mut modules = Vec::new();
+        for (file, text) in &sources {
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            modules.push(format!(
+                "({}, {})",
+                escape_kayo_str_lit(&name),
+                escape_kayo_str_lit(text)
+            ));
+        }
+        format!("[{}]", modules.join(","))
+    } else {
+        escape_kayo_str_lit(src)
+    };
+    let mut out = Vec::new();
+    for (i, p) in manifest.projection.iter().enumerate() {
+        if p.applies_to != Domain::All && p.applies_to != domain {
+            continue;
+        }
+        if !matches!(p.kind.as_str(), "" | "end" | "check" | "canonical")
+            || p.compare.iter().any(|c| c != "result")
+        {
+            return Err(error(format!("unsupported source projection {}", p.name)));
+        }
+        let primary = out.is_empty();
+        let id = if primary {
+            entry.id.clone()
+        } else {
+            format!("{}::{}", entry.id, p.name)
+        };
+        let pin = entry.expect.clone().filter(|_| primary);
+        let function = p
+            .eval
+            .as_deref()
+            .or(manifest.spec.eval.as_deref())
+            .unwrap_or("eval_source");
+        let oracle = p.oracle.as_deref().unwrap_or(&manifest.oracle.kind);
+        let (oracle_outcome, oracle_phase) = if let Some(argv) =
+            cmd.or_else(|| (oracle == "command").then_some(manifest.oracle.cmd.as_slice()))
+        {
+            (
+                Some(invoke_external_jsonl_oracle(argv, &id, &root, src)?),
+                None,
+            )
+        } else {
+            match oracle {
+                "kayo-dsl" | "kayo-dsl-eval" if !entry.modules() => {
+                    let (v, phase) = eval_kayo_dsl_oracle(src);
+                    (Some(v), phase)
+                }
+                "kayo-dsl-check" if !entry.modules() => {
+                    checked(parse_program(src).and_then(|prog| check_and_elaborate(&prog)))
+                }
+                "kayo-dsl-modules" if entry.modules() => checked(
+                    load_program_with_overrides(&root, &sources)
+                        .and_then(|prog| check_and_elaborate(&prog)),
+                ),
+                "" | "none" | "expected" => (pin.clone(), None),
+                _ => return Err(error(format!("{} invalid oracle {oracle}", entry.id))),
+            }
+        };
+        out.push(PreparedVector {
+            id,
+            kayo_test_src: format!("test __vec {{ {function}({arg}) }}"),
+            test_name: "__vec".into(),
+            oracle_outcome,
+            oracle_phase,
+            pinned_expect: pin,
+            projection: VectorProjection::Named(i),
+        });
+    }
+    if out.is_empty() {
+        return Err(error(format!("no projection for {}", entry.id)));
+    }
+    Ok(out)
+}

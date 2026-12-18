@@ -659,3 +659,35 @@ fn case_at_rev(id: &str, rev: &str, path: &Path, root: Option<&Path>) -> Option<
         .get(test.span.start..test.span.end)
         .map(str::to_owned)
 }
+
+pub(crate) fn multi_file_text(
+    base: &Path,
+    root: &Path,
+    sources: &BTreeMap<std::path::PathBuf, String>,
+) -> String {
+    let mut out = format!(
+        "// entry {}\n",
+        root.strip_prefix(base).unwrap_or(root).display()
+    );
+    for (path, source) in sources {
+        let _ = writeln!(
+            out,
+            "// file {} ({} bytes)",
+            path.strip_prefix(base).unwrap_or(path).display(),
+            source.len()
+        );
+        out.push_str(source);
+        out.push('\n');
+    }
+    out
+}
+
+/// Hash the same sorted, length-delimited source bundle displayed on a review card.
+#[must_use]
+pub fn blake3_multi_file(
+    base: &Path,
+    root: &Path,
+    sources: &BTreeMap<std::path::PathBuf, String>,
+) -> String {
+    blake3_hex(&multi_file_text(base, root, sources))
+}

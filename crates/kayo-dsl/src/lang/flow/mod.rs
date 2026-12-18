@@ -11,6 +11,10 @@
 
 pub mod evm_driver;
 pub mod mir_driver;
+mod source;
+pub(crate) mod artifacts;
+pub use source::source_corpus_files;
+pub use source::{Domain, SourceProjection};
 mod wasm_component;
 pub mod wasm_driver;
 
@@ -79,6 +83,16 @@ pub struct KayoFlowOracleSection {
     /// Command argv when `kind = "command"` (speaks JSONL `{"id","file","input"}` -> `{"outcome"}`).
     #[serde(default)]
     pub cmd: Vec<String>,
+    /// Object backends, separate from the specification backends.
+    #[serde(default)]
+    pub legs: Vec<String>,
+    /// Run object proof obligations.
+    #[serde(default)]
+    pub prove: bool,
+    /// Object worker limit.
+    pub jobs: Option<usize>,
+    /// Per-object KORE timeout.
+    pub kore_lean_timeout_secs: Option<u64>,
 }
 
 fn default_oracle_kind() -> String {
@@ -91,7 +105,21 @@ pub struct KayoFlowProgramEntry {
     /// Stable vector identifier.
     pub id: String,
     /// Relative vector file path (or test name when `driver = "kayo-tests"`).
+    #[serde(default)]
     pub file: PathBuf,
+    /// Module sources relative to the manifest.
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
+    /// Module entry (defaults to main.kayo).
+    pub entry: Option<PathBuf>,
+    /// Kayo package path.
+    pub project: Option<PathBuf>,
+    /// Exact law statuses keyed by law name.
+    pub expected_laws: Option<BTreeMap<String, String>>,
+    /// Exact overlap statuses keyed by machine and rule pair.
+    pub expected_overlaps: Option<BTreeMap<String, String>>,
+    /// Expected checked arithmetic warning sites.
+    pub expected_bounds: Option<Vec<String>>,
     /// Optional explicit expected outcome string (`ok:<...>` / `trap:<...>` / canonical outcome).
     #[serde(default)]
     pub expect: Option<String>,
@@ -111,6 +139,9 @@ pub struct KayoFlowManifest {
     /// Ordered corpus vector programs.
     #[serde(default)]
     pub program: Vec<KayoFlowProgramEntry>,
+    /// Named observations of the source driver.
+    #[serde(default)]
+    pub projection: Vec<SourceProjection>,
 }
 
 impl KayoFlowManifest {
@@ -217,6 +248,8 @@ pub enum VectorProjection {
     EvmCheck,
     /// Project source-driver `Ok(val)` / `Refused(code)` outcomes into `"ok:<val>"` / `"refused:<code>"`.
     SourceOutcome,
+    /// Source projection index in the manifest.
+    Named(usize),
 }
 
 /// Outcome for a single vector case in [`KayoFlowReport`].
@@ -449,17 +482,27 @@ pub fn prepare_kayo_flow(
     let entry_path = flow_dir.join(&manifest.spec.entry);
     let (base_program, wasm_hooks) = load_spec_and_hooks(&entry_path, &BTreeMap::new())?;
 
+    let mut ids = std::collections::BTreeSet::new();
     let mut vectors = Vec::with_capacity(manifest.program.len());
     for prog in &manifest.program {
         let vec_path = flow_dir.join(&prog.file);
-        let prepared = prepare_vectors_for_entry(
-            &manifest.spec.driver,
-            manifest.spec.eval.as_deref(),
-            &manifest.oracle,
-            oracle_cmd_override,
-            prog,
-            &vec_path,
-        )?;
+        let prepared = if manifest.spec.driver == "source" && !manifest.projection.is_empty() {
+            source::prepare(&manifest, prog, &flow_dir, oracle_cmd_override)?
+        } else {
+            prepare_vectors_for_entry(
+                &manifest.spec.driver,
+                manifest.spec.eval.as_deref(),
+                &manifest.oracle,
+                oracle_cmd_override,
+                prog,
+                &vec_path,
+            )?
+        };
+        for v in &prepared {
+            if !ids.insert(v.id.clone()) {
+                return Err(source::error(format!("duplicate vector {}", v.id)));
+            }
+        }
         vectors.push((prog.clone(), prepared));
     }
 
@@ -523,6 +566,21 @@ pub fn run_kayo_flow(
     legs_override: Option<&[CompareLeg]>,
     oracle_cmd_override: Option<&[String]>,
 ) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
+    run_cached(
+        manifest_path,
+        legs_override,
+        oracle_cmd_override,
+        &artifacts::Outcomes::default(),
+    )
+}
+
+#[expect(clippy::too_many_lines, reason="collects per-projection batches and restores source order")]
+pub(crate) fn run_cached(
+    manifest_path: &Path,
+    legs_override: Option<&[CompareLeg]>,
+    oracle_cmd_override: Option<&[String]>,
+    cache: &artifacts::Outcomes<'_>,
+) -> Result<(KayoFlowManifest, LoadedFlowSpec, KayoFlowReport), LangError> {
     let started = Instant::now();
     let (manifest, loaded) = prepare_kayo_flow(manifest_path, oracle_cmd_override)?;
     let legs = resolve_legs(&manifest.spec.legs, legs_override)?;
@@ -531,39 +589,69 @@ pub fn run_kayo_flow(
 
     // Flatten vectors and resolve each vector's `TestDecl` ONCE up front, then evaluate each leg
     // in single-compile batch mode (compiling `[spec]` ONCE per leg instead of N times!).
-    let mut flat_meta: Vec<(&PreparedVector, Option<&str>, bool)> = Vec::new();
+    let mut flat_meta = Vec::new();
     let mut resolved_tests: Vec<Result<crate::lang::ast::TestDecl, String>> = Vec::new();
     for (entry, vecs) in &loaded.vectors {
         for v in vecs {
-            flat_meta.push((v, entry.expect.as_deref(), entry.waive.is_some()));
+            let selected = manifest
+                .projection_for(v)
+                .filter(|p| !p.legs.is_empty())
+                .map_or_else(|| Ok(legs.clone()), |p| resolve_legs(&p.legs, None))?;
+            flat_meta.push((
+                v,
+                v.pinned_expect.as_deref(),
+                entry.waive.is_some(),
+                selected,
+            ));
             resolved_tests.push(resolve_vector_test(&base_core, v).map_err(|e| e.to_string()));
         }
     }
 
-    let valid_indices: Vec<usize> = resolved_tests
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| r.is_ok().then_some(i))
-        .collect();
-    let valid_test_refs: Vec<&crate::lang::ast::TestDecl> = valid_indices
-        .iter()
-        .filter_map(|&i| resolved_tests[i].as_ref().ok())
-        .collect();
-
-    let mut per_leg_outputs: BTreeMap<CompareLeg, Vec<CanonicalOutcome>> = BTreeMap::new();
-    for &leg in &legs {
-        let outs = evaluate_core_leg_batch_with_hooks(
-            leg,
-            &base_core,
-            &valid_test_refs,
-            &loaded.wasm_hooks,
-        );
-        per_leg_outputs.insert(leg, outs);
-    }
-
-    let mut valid_pos_by_flat: BTreeMap<usize, usize> = BTreeMap::new();
-    for (pos, &flat_idx) in valid_indices.iter().enumerate() {
-        valid_pos_by_flat.insert(flat_idx, pos);
+    let mut per_leg_outputs = BTreeMap::new();
+    let spec = if cache.cache.is_some()
+        && loaded.wasm_hooks.is_empty()
+        && manifest.spec.driver == "source"
+    {
+        Some(format!("{:?}", loaded.base_program).into_bytes())
+    } else {
+        None
+    };
+    for leg in CompareLeg::CANONICAL
+        .into_iter()
+        .chain([CompareLeg::Tooling])
+        .filter(|l| flat_meta.iter().any(|m| m.3.contains(l)))
+    {
+        let selected: Vec<_> = resolved_tests
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| flat_meta[*i].3.contains(&leg))
+            .filter_map(|(i, test)| Some((i, test.as_ref().ok()?)))
+            .collect();
+        let tests: Vec<_> = selected.iter().map(|(_, t)| *t).collect();
+        let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
+        let run =
+            || evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks);
+        let results = if let Some(spec) = &spec {
+            let mut inputs = vec![spec.as_slice()];
+            inputs.extend(
+                selected
+                    .iter()
+                    .map(|(i, _)| flat_meta[*i].0.kayo_test_src.as_bytes()),
+            );
+            cache.batch("hillclimb-spec", leg, &inputs, run)?
+        } else {
+            run()
+        };
+        if results.len() != selected.len() {
+            return Err(source::error(format!(
+                "{} batch length mismatch",
+                leg.as_str()
+            )));
+        }
+        for ((index, _), value) in selected.into_iter().zip(results) {
+            outputs[index] = value;
+        }
+        per_leg_outputs.insert(leg, outputs);
     }
 
     let mut cases = Vec::with_capacity(flat_meta.len());
@@ -571,7 +659,7 @@ pub fn run_kayo_flow(
     let mut does_not_hold = 0_usize;
     let mut waived = 0_usize;
 
-    for (flat_idx, (v, explicit_expect, is_waived)) in flat_meta.into_iter().enumerate() {
+    for (flat_idx, (v, explicit_expect, is_waived, legs)) in flat_meta.into_iter().enumerate() {
         let case_res = if let Err(err_msg) = &resolved_tests[flat_idx] {
             KayoFlowCaseReport {
                 id: v.id.clone(),
@@ -584,15 +672,8 @@ pub fn run_kayo_flow(
                 wall_ms: 0,
             }
         } else {
-            let pos = valid_pos_by_flat[&flat_idx];
-            grade_vector_leg_outcomes(
-                v,
-                explicit_expect,
-                is_waived,
-                &legs,
-                &per_leg_outputs,
-                pos,
-            )
+            let pos = flat_idx;
+            grade_vector_leg_outcomes(v, explicit_expect, is_waived, &legs, &per_leg_outputs, pos)
         };
         if case_res.waived {
             waived += 1;
@@ -652,13 +733,38 @@ pub fn run_kayo_flow_mutations(
     let baseline_by_id: BTreeMap<&str, &KayoFlowCaseReport> =
         baseline.cases.iter().map(|c| (c.id.as_str(), c)).collect();
 
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<_> = mutations
+        .iter()
+        .map(|_| std::sync::OnceLock::new())
+        .collect();
+    let jobs = manifest
+        .oracle
+        .jobs
+        .unwrap_or(1)
+        .max(1)
+        .min(mutations.len());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(slot) = slots.get(i) else { break };
+                    slot.get_or_init(|| {
+                        eval_single_mutation(&mutations[i], loaded, &baseline_by_id, mut_leg, full)
+                    });
+                }
+            });
+        }
+    });
     let mut entries = Vec::with_capacity(mutations.len());
     let mut killed = 0_usize;
     let mut survived = 0_usize;
     let mut does_not_hold = 0_usize;
 
-    for m in mutations {
-        let entry = eval_single_mutation(m, loaded, &baseline_by_id, mut_leg, full);
+    for slot in slots {
+        let entry = slot.into_inner().ok_or_else(||source::error("missing mutation outcome".into()))?;
+
         match entry.status.as_str() {
             "killed" | "static_refused" => killed += 1,
             _ => survived += 1,
@@ -679,6 +785,26 @@ pub fn run_kayo_flow_mutations(
     })
 }
 
+fn mutation_priority(
+    m: &KayoFlowMutationInput,
+    entry: &KayoFlowProgramEntry,
+    v: &PreparedVector,
+) -> usize {
+    let refusal = v.oracle_phase == Some(RefusalPhase::Static);
+    if m.overrides.keys().any(|p| p.ends_with("check.kayo")) {
+        2 * usize::from(!(refusal && entry.id.contains("-refuse-")))
+            + usize::from(!v.id.ends_with("::static-check"))
+    } else if m.overrides.keys().any(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("eval"))
+    }) {
+        2 * usize::from(refusal) + usize::from(v.id.contains("::"))
+    } else {
+        0
+    }
+}
+
+#[expect(clippy::too_many_lines, reason="orders candidate projections and records the first distinguishing observation")]
 fn eval_single_mutation(
     m: &KayoFlowMutationInput,
     loaded: &LoadedFlowSpec,
@@ -718,11 +844,7 @@ fn eval_single_mutation(
         let is_comp_suite = entry.id.contains("comp")
             || entry.id.contains("resource")
             || entry.id.contains("indirect-option");
-        let prio = if prefer_comp {
-            usize::from(!is_comp_suite)
-        } else {
-            usize::from(is_comp_suite)
-        };
+        let prio = usize::from(is_comp_suite != prefer_comp);
         for (vi, v) in vecs.iter().enumerate() {
             let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
                 continue;
@@ -733,7 +855,13 @@ fn eval_single_mutation(
             // Bucket into fast (< 250ms) vs slow (>= 250ms) first, then prefer matching domain,
             // then sort by wall_ms ascending and round-robin index `vi`.
             let slow_bucket = usize::from(base_case.wall_ms >= 250);
-            candidates.push((slow_bucket * 2 + prio, base_case.wall_ms, vi, (si << 20) | vi));
+            let affinity = mutation_priority(m, entry, v);
+            candidates.push((
+                affinity * 4 + slow_bucket * 2 + prio,
+                base_case.wall_ms,
+                vi,
+                (si << 20) | vi,
+            ));
         }
     }
     candidates.sort_unstable();
@@ -742,7 +870,7 @@ fn eval_single_mutation(
     for (_, _, _, packed) in candidates {
         let si = packed >> 20;
         let vi = packed & ((1 << 20) - 1);
-        let (entry, vecs) = &loaded.vectors[si];
+        let (_, vecs) = &loaded.vectors[si];
         let v = &vecs[vi];
         let Some(base_case) = baseline_by_id.get(v.id.as_str()) else {
             continue;
@@ -756,7 +884,7 @@ fn eval_single_mutation(
             &loaded.wasm_hooks,
             &[mut_leg],
             v,
-            entry.expect.as_deref(),
+            v.pinned_expect.as_deref(),
             false,
         );
         let got_val = res.legs.get(mut_leg.as_str());
@@ -989,7 +1117,7 @@ fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
         VectorProjection::WasmResult => wasm_driver::project_wasm_outcome(out),
         VectorProjection::MirResult => mir_driver::project_mir_outcome(out),
         VectorProjection::EvmCheck => evm_driver::project_evm_outcome(out),
-        VectorProjection::SourceOutcome => project_source_outcome(out),
+        VectorProjection::SourceOutcome | VectorProjection::Named(_) => project_source_outcome(out),
     }
 }
 
@@ -1478,7 +1606,7 @@ pub fn run_spec_ast_mutations_against_flow(
         let full_tag = format!("{spec_label}::{tag}");
         let mut killed_by_case: Option<String> = None;
         for &(_, si, vi) in &candidates {
-            let (entry, vecs) = &loaded.vectors[si];
+            let (_, vecs) = &loaded.vectors[si];
             let v = &vecs[vi];
             let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
                 continue;
@@ -1489,7 +1617,7 @@ pub fn run_spec_ast_mutations_against_flow(
                 &loaded.wasm_hooks,
                 &[CompareLeg::CoreEval],
                 v,
-                entry.expect.as_deref(),
+                v.pinned_expect.as_deref(),
                 false,
             );
             let got_val = res.legs.get("core-eval");

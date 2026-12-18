@@ -663,13 +663,26 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
         highlight_kayo(&c.source)
     );
 
+    if let Some(cell) = c.legs.get("object:z3") {
+        let (class, label) = if cell.status == LegCellStatus::Agree {
+            ("leg-ok", "OK")
+        } else {
+            ("leg-fail", "Mismatch")
+        };
+        let _ = writeln!(
+            out,
+            "<details><summary class=\"{class}\">Z3 · {label}</summary><pre>{} {}</pre></details>",
+            esc(cell.detail.as_deref().unwrap_or_default()),
+            esc(cell.output.as_deref().unwrap_or_default())
+        );
+    }
     // Concise factual footer: outcome · comparators · mutations · path
     let canonical = CompareLeg::CANONICAL.map(CompareLeg::as_str);
     let others = c
         .legs
         .keys()
         .map(String::as_str)
-        .filter(|name| !canonical.contains(name));
+        .filter(|name| !canonical.contains(name) && *name != "object:z3");
     let leg_summary: Vec<String> = canonical
         .into_iter()
         .chain(others)

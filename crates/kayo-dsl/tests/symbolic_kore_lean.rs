@@ -134,10 +134,15 @@ fn kore_lean_scoreboard_on_flow_corpus() {
         "REFERENCE finished={finished} runtime-refused={refused} static-refused={static_refused}"
     );
     let get = |leg: &str, k: &str| counts.get(&(leg, k.to_owned())).copied().unwrap_or(0);
+    let manifest = kayo_dsl::lang::flow::KayoFlowManifest::load(&flow).expect("manifest");
+    let singles: Vec<_> = manifest.program.iter().filter(|p| !p.modules()).collect();
+    assert_eq!(runtime + static_refused, singles.len());
     assert_eq!(
-        (finished, runtime, static_refused),
-        (54, 67, 61),
-        "reference outcome split"
+        finished,
+        singles
+            .iter()
+            .filter(|p| p.expect.as_ref().is_some_and(|v| v.starts_with("ok:")))
+            .count()
     );
     assert_eq!(get("symbolic", "agree"), runtime, "symbolic: {counts:?}");
     assert_eq!(

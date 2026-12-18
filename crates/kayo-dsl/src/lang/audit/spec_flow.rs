@@ -25,7 +25,7 @@ use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::flow::{
     KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage,
     find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
-    run_kayo_flow, run_kayo_flow_mutations, run_spec_ast_mutations_against_flow,
+    run_cached, run_kayo_flow_mutations, run_spec_ast_mutations_against_flow,
 };
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
@@ -329,13 +329,23 @@ pub(super) fn run_external_driver_audit(
     repo_root: Option<&Path>,
     git_head: Option<String>,
     opts: &AuditOptions,
+    objects: &super::ObjectOptions<'_>,
 ) -> Result<AuditReport, LangError> {
     let eff = match opts.legs_source {
         LegsSource::Default => resolve_legs(&KayoFlowManifest::load(target)?.spec.legs, None)?,
         LegsSource::Cli | LegsSource::Fast => opts.legs.clone(),
     };
     let disabled = disabled_reason(opts.legs_source, true);
-    let (manifest, loaded, flow_report) = run_kayo_flow(target, Some(&eff), None)?;
+    let cache = crate::lang::flow::artifacts::Outcomes::new(objects.cache);
+    let _lease = objects
+        .cache
+        .map(|c| c.acquire_lease("hillclimb"))
+        .transpose()
+        .map_err(|e| LangError::Backend {
+            backend: "artifact-cache",
+            detail: e.to_string(),
+        })?;
+    let (manifest, loaded, flow_report) = run_cached(target, Some(&eff), None, &cache)?;
     let oracle_name = format!("oracle:{}", flow_report.oracle);
     let base_core = check_and_elaborate(&loaded.base_program)?;
     let spec_label = loaded
@@ -346,7 +356,7 @@ pub(super) fn run_external_driver_audit(
         .to_owned();
 
     let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
-    let mut case_entries = Vec::with_capacity(flow_report.cases.len());
+    let mut case_entries: Vec<CaseAuditEntry> = Vec::with_capacity(flow_report.cases.len());
     let mut static_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -355,18 +365,27 @@ pub(super) fn run_external_driver_audit(
         .iter()
         .flat_map(|(entry, vectors)| vectors.iter().map(move |v| (entry, v)));
     for (fc, (entry, vector)) in flow_report.cases.iter().zip(vectors) {
-        let abs_path = base_dir.join(&entry.file);
-        let src = std::fs::read_to_string(&abs_path).unwrap_or_default();
+        let projection = manifest.projection_for(vector);
+        let secondary = projection.is_some_and(|p| manifest.projection.first() != Some(p));
+        let selected = if let Some(p) = projection.filter(|p| !p.legs.is_empty()) {
+            resolve_legs(&p.legs, None)?
+        } else {
+            eff.clone()
+        };
+        let (abs_path, src) = if manifest.spec.driver == "source" {
+            entry.review_source(base_dir)?
+        } else {
+            let path = base_dir.join(&entry.file);
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            (path, text)
+        };
         let rev_info = reconcile_case(&fc.id, &abs_path, &src, ledger, repo_root);
         let (group_key, group_label) = classify_case_group(&fc.id, &abs_path, flow_meta);
         let parity_ok = fc.holds || fc.waived;
-        let mut leg_map = leg_cells(&fc.leg_verdicts, &eff, &disabled, |name, _| {
+        let mut leg_map = leg_cells(&fc.leg_verdicts, &selected, &disabled, |name, _| {
             fc.legs.get(name).cloned()
         });
-        let oracle = match (
-            &fc.oracle,
-            vector.pinned_expect.as_ref().or(entry.expect.as_ref()),
-        ) {
+        let oracle = match (&fc.oracle, vector.pinned_expect.as_ref()) {
             (None, _) => LegVerdict::NotApplicable,
             (Some(actual), Some(pin)) if actual != pin => LegVerdict::Disagree {
                 expected: CanonicalOutcome::Finished { value: pin.clone() },
@@ -383,6 +402,28 @@ pub(super) fn run_external_driver_audit(
             oracle_name.clone(),
             LegCell::from_verdict(&oracle, fc.oracle.clone()),
         );
+        if secondary && let Some(p) = projection {
+            let extra = leg_map
+                .into_iter()
+                .filter(|(_, c)| c.status != LegCellStatus::NotRun)
+                .map(|(k, c)| (format!("{}:{k}", p.name), c));
+            if fc.id != entry.id
+                && let Some(case) = case_entries.last_mut()
+            {
+                case.legs.extend(extra);
+                case.parity_ok &= parity_ok;
+                continue;
+            }
+            leg_map = leg_cells(&BTreeMap::new(), &[], &disabled, |_, _| None);
+            leg_map.insert(
+                oracle_name.clone(),
+                LegCell::from_verdict(&LegVerdict::NotApplicable, None),
+            );
+            for cell in leg_map.values_mut() {
+                *cell = LegCell::from_verdict(&LegVerdict::NotApplicable, None);
+            }
+            leg_map.extend(extra);
+        }
         let observed_out = fc
             .oracle
             .as_deref()
@@ -425,6 +466,14 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
+    super::object::compare(
+        &manifest,
+        &mut case_entries,
+        objects,
+        &cache,
+        opts.run_prove,
+    )?;
+    let corpus_len = case_entries.len();
     // Dynamic rule, function & grammar-production coverage of `[spec]` accumulated across ALL corpus vectors
     let mut rule_rows = Vec::new();
     let mut grammar_prod_rows = Vec::new();
@@ -480,19 +529,22 @@ pub(super) fn run_external_driver_audit(
 
     // Execute curated sibling `MUTATIONS.toml` against the corpus (mutating `[spec]`, not corpus!)
     if opts.run_mutations
-        && let Some(cur) = curated.as_mut()
         && let Some(mut_path) = find_sibling_mutations_toml(target)
     {
         let spec_root = resolve_spec_root_dir(target, &manifest);
-        if let Ok(mut_inputs) = load_mutations_toml(&mut_path, &spec_root)
-            && let Ok(mrep) = run_kayo_flow_mutations(
-                &manifest,
-                &loaded,
-                &flow_report,
-                &mut_inputs,
-                Some(&[CompareLeg::CoreEval]),
-                false,
-            )
+        let mut_inputs = load_mutations_toml(&mut_path, &spec_root)?;
+        let cur = curated.as_mut().ok_or_else(|| LangError::Backend {
+            backend: "mutations",
+            detail: format!("{} has no mutations", mut_path.display()),
+        })?;
+        let mrep = run_kayo_flow_mutations(
+            &manifest,
+            &loaded,
+            &flow_report,
+            &mut_inputs,
+            Some(&[CompareLeg::CoreEval]),
+            false,
+        )?;
         {
             cur.total = mrep.total;
             cur.killed = mrep.killed;
@@ -563,7 +615,7 @@ pub(super) fn run_external_driver_audit(
     };
     let projection_label = format_projection_label(flow_meta, default_proj);
     proofs.lean_proof_package = proof_package(target, manifest.spec.lean_proofs_dir.as_deref());
-    let subjects = subject_rows(
+    let mut subjects = subject_rows(
         &case_entries,
         &eff,
         &disabled,
@@ -571,6 +623,40 @@ pub(super) fn run_external_driver_audit(
         Some(&oracle_name),
         &static_refusals,
     );
+    let extras: BTreeSet<_> = case_entries
+        .iter()
+        .flat_map(|c| c.legs.keys())
+        .filter(|name| name.contains(':') && !name.starts_with("oracle:"))
+        .collect();
+    for name in extras {
+        let (projection, leg) = name.split_once(':').expect("qualified subject");
+        let mut row = SubjectRow {
+            name: name.clone(),
+            kind: projection.into(),
+            projection: projection.into(),
+            leg: Some(leg.into()),
+            run_status: LegRunStatus::Ran,
+            ..SubjectRow::default()
+        };
+        for case in &case_entries {
+            let Some(cell) = case.legs.get(name) else {
+                row.outside_domain += 1;
+                continue;
+            };
+            if cell.status == LegCellStatus::StaticRefusalAgree {
+                row.static_refusal_domain += 1;
+                row.static_refusal_holds += 1;
+            } else {
+                row.runtime_domain += 1;
+                match cell.status {
+                    LegCellStatus::Agree => row.runtime_holds += 1,
+                    LegCellStatus::Incomplete | LegCellStatus::NotRun => row.inconclusive += 1,
+                    _ => row.does_not_hold += 1,
+                }
+            }
+        }
+        subjects.push(row);
+    }
     case_entries.extend(spec_self_tests(&base_core, &loaded, ledger, repo_root));
 
     let obligations = evaluate_obligations(
@@ -597,7 +683,7 @@ pub(super) fn run_external_driver_audit(
 
     let properties = evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
-    Ok(finalize_audit_report(
+    let mut report = finalize_audit_report(
         title,
         target_rel,
         rel_display(ledger_path, repo_root),
@@ -608,14 +694,17 @@ pub(super) fn run_external_driver_audit(
         opts,
         subjects,
         false,
-        flow_report.cases.len(),
+        corpus_len,
         case_entries,
         coverage,
         mutations,
         curated,
         properties,
         proofs,
-    ))
+    );
+    report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
+    report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
+    Ok(report)
 }
 
 
@@ -637,7 +726,25 @@ pub(super) fn evaluate_flow_properties(
         let mut resolved: Vec<(&str, &str)> = Vec::new();
         for cid in &spec.cases {
             if let Some(entry) = by_id.get(cid.as_str()) {
-                resolved.push((cid.as_str(), entry.outcome_summary.as_str()));
+                let prefix = if spec.projection.is_empty()
+                    || spec.projection == "result"
+                    || default_projection.split_whitespace().next() == Some(proj.as_str())
+                {
+                    String::new()
+                } else {
+                    format!("{proj}:")
+                };
+                if let Some(value) = CompareLeg::CANONICAL.iter().find_map(|leg| {
+                    entry
+                        .legs
+                        .get(&format!("{prefix}{}", leg.as_str()))?
+                        .output
+                        .as_deref()
+                }) {
+                    resolved.push((cid.as_str(), value));
+                } else {
+                    failures.push(format!("missing {proj} output for {cid}"));
+                }
             } else {
                 failures.push(format!("missing case `{cid}` in flow"));
             }

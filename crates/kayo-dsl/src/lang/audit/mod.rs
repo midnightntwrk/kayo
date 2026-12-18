@@ -11,6 +11,8 @@
 //! `[[group]]`, `[[projection]]`, and `[audit]` thresholds live directly in `FLOW.toml`.
 
 mod finalize;
+mod object;
+pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
 mod proofs;
@@ -765,6 +767,12 @@ pub struct CaseAuditEntry {
 pub struct AuditReport {
     /// Corpus execution summary in canonical order.
     pub canonical_legs: Vec<LegHeader>,
+    /// Verified outcomes recovered from CAS.
+    #[serde(default)]
+    pub cache_hits: usize,
+    /// Outcome computations requiring backend execution.
+    #[serde(default)]
+    pub cache_misses: usize,
     /// Display title (from `[audit]` in `FLOW.toml` or target path).
     pub title: String,
     /// Target flow manifest or specification path.
@@ -815,6 +823,18 @@ pub struct AuditReport {
 /// # Errors
 /// Returns [`LangError`] if the manifest, `REVIEW.toml`, or corpus files fail to load.
 pub fn run_audit(target: &Path, opts: &AuditOptions) -> Result<AuditReport, LangError> {
+    run_audit_with_objects(target, opts, &ObjectOptions::default())
+}
+
+/// Run hillclimb with explicit object comparisons and shared caching.
+///
+/// # Errors
+/// Propagates input, backend and cache errors.
+pub fn run_audit_with_objects(
+    target: &Path,
+    opts: &AuditOptions,
+    objects: &ObjectOptions<'_>,
+) -> Result<AuditReport, LangError> {
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
     let flow_meta = load_flow_audit_metadata(target)?;
@@ -834,6 +854,7 @@ pub fn run_audit(target: &Path, opts: &AuditOptions) -> Result<AuditReport, Lang
             repo_root.as_deref(),
             git_head,
             opts,
+            objects,
         )
     } else {
         run_kayo_corpus_audit(
