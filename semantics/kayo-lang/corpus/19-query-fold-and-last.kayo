@@ -28,6 +28,8 @@ machine MiniEvm emits EvmEvent {
     }
 }
 
+law low_gas: total_gas(MiniEvm::run({ ops: [Op::Low], gas: 3 })) == 3;
+
 query total_gas(trace: Trace<MiniEvm>) -> U64 {
     List::fold(trace, 0, |acc, step| match (step.event) {
         Option::Some(EvmEvent::OpExec { gas_cost }) => acc + gas_cost,
@@ -40,6 +42,7 @@ query remaining_gas(trace: Trace<MiniEvm>) -> U64 {
 }
 
 test query_fold_and_last {
+    assert(low_gas());
     let t = MiniEvm::run({ ops: [Op::Low, Op::Mid, Op::Low], gas: 100 });
     (total_gas(t), remaining_gas(t))
 }

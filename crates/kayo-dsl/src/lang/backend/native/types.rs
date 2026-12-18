@@ -245,6 +245,36 @@ impl TypeCtx {
                 if matches!(*k, TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64))
     }
 
+    pub(crate) fn comparison_types(
+        &self,
+        lhs: &Expr,
+        rhs: &Expr,
+        locals: &BTreeMap<String, TypeExpr>,
+    ) -> (Option<TypeExpr>, Option<TypeExpr>) {
+        let lt = self.infer_expr(lhs, locals);
+        let rt = self.infer_expr(rhs, locals);
+        let operand = |expr: &Expr, ty: Option<TypeExpr>, other: &Option<TypeExpr>| {
+            if let Expr::Int(n, _) = expr
+                && let Some(
+                    fixed @ (TypeExpr::U8
+                    | TypeExpr::U16
+                    | TypeExpr::U32
+                    | TypeExpr::U64
+                    | TypeExpr::I64),
+                ) = other
+            {
+                let width = crate::lang::core_ir::IntWidth::from_type(fixed);
+                return Some(if crate::lang::core_eval::mask_width(width, *n) == *n {
+                    fixed.clone()
+                } else {
+                    TypeExpr::Int
+                });
+            }
+            ty
+        };
+        (operand(lhs, lt.clone(), &rt), operand(rhs, rt, &lt))
+    }
+
     /// Read verified source types before resolving target-specific representations.
     #[must_use]
     pub fn infer_expr(&self, expr: &Expr, locals: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {

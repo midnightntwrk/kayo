@@ -177,6 +177,7 @@ end
 instance : BEq KType := ⟨__kayo_eq_KType⟩
 instance : BEq KTypeList := ⟨__kayo_eq_KTypeList⟩
 structure CheckedRule where
+  has_params : Bool
   from_state : (Option String)
   to_states : (List String)
   is_guarded : Bool
@@ -184,12 +185,12 @@ structure CheckedRule where
   param_tys : (List KType)
 def __kayo_canon_CheckedRule (x : CheckedRule) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 => "struct(CheckedRule{" ++ String.intercalate ", " [("from_state: " ++ (KayoCanon.kCanon a0)), ("is_guarded: " ++ (KayoCanon.kCanon a2)), ("param_tys: " ++ (KayoCanon.kCanon a4)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("to_states: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(CheckedRule{" ++ String.intercalate ", " [("from_state: " ++ (KayoCanon.kCanon a1)), ("has_params: " ++ (KayoCanon.kCanon a0)), ("is_guarded: " ++ (KayoCanon.kCanon a3)), ("param_tys: " ++ (KayoCanon.kCanon a5)), ("ret_ty: " ++ (KayoCanon.kCanon a4)), ("to_states: " ++ (KayoCanon.kCanon a2))] ++ "})"
 instance : KayoCanon CheckedRule := ⟨__kayo_canon_CheckedRule⟩
 instance : Repr CheckedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_CheckedRule (x y : CheckedRule) : Bool :=
   match x, y with
-  | .mk a0 a1 a2 a3 a4, .mk b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
+  | .mk a0 a1 a2 a3 a4 a5, .mk b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
 instance : BEq CheckedRule := ⟨__kayo_eq_CheckedRule⟩
 inductive KEffectBind where
   | Bind : String → String → KEffectBind
@@ -292,6 +293,7 @@ inductive KPat where
   | Wild : KPat
   | Var : String → KPat
   | IntLit : Int → KPat
+  | DecLit : KayoU256 → KPat
   | HexLit : String → KPat
   | BoolTrue : KPat
   | BoolFalse : KPat
@@ -342,6 +344,7 @@ def __kayo_canon_KPat (x : KPat) : String :=
   | .Wild => "ctor(KPat::Wild" ++ String.intercalate ", " [] ++ ")"
   | .Var a0 => "ctor(KPat::Var(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .IntLit a0 => "ctor(KPat::IntLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .DecLit a0 => "ctor(KPat::DecLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .HexLit a0 => "ctor(KPat::HexLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .BoolTrue => "ctor(KPat::BoolTrue" ++ String.intercalate ", " [] ++ ")"
   | .BoolFalse => "ctor(KPat::BoolFalse" ++ String.intercalate ", " [] ++ ")"
@@ -411,6 +414,7 @@ def __kayo_eq_KPat (x y : KPat) : Bool :=
   | .Wild, .Wild => true
   | .Var a0, .Var b0 => (a0 == b0)
   | .IntLit a0, .IntLit b0 => (a0 == b0)
+  | .DecLit a0, .DecLit b0 => (a0 == b0)
   | .HexLit a0, .HexLit b0 => (a0 == b0)
   | .BoolTrue, .BoolTrue => true
   | .BoolFalse, .BoolFalse => true
@@ -1164,6 +1168,30 @@ def __kayo_eq_KTapeDecl (x y : KTapeDecl) : Bool :=
   | .Spread a0, .Spread b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KTapeDecl := ⟨__kayo_eq_KTapeDecl⟩
+inductive KTapeDeclList where
+  | Nil : KTapeDeclList
+  | Single : KTapeDecl → KTapeDeclList
+  | Cons : KTapeDecl → KTapeDeclList → KTapeDeclList
+mutual
+def __kayo_canon_KTapeDeclList (x : KTapeDeclList) : String :=
+  match x with
+  | .Nil => "ctor(KTapeDeclList::Nil" ++ String.intercalate ", " [] ++ ")"
+  | .Single a0 => "ctor(KTapeDeclList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KTapeDeclList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTapeDeclList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KTapeDeclList := ⟨__kayo_canon_KTapeDeclList⟩
+instance : Repr KTapeDeclList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_KTapeDeclList (x y : KTapeDeclList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => true
+  | .Single a0, .Single b0 => (a0 == b0)
+  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KTapeDeclList a1 b1)
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq KTapeDeclList := ⟨__kayo_eq_KTapeDeclList⟩
 inductive KFieldDeclList where
   | Nil : KFieldDeclList
   | Single : KFieldDecl → KFieldDeclList
@@ -1215,7 +1243,54 @@ def __kayo_eq_KVariantDecl (x y : KVariantDecl) : Bool :=
   | .TermStruct a0 a1, .TermStruct b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KVariantDecl := ⟨__kayo_eq_KVariantDecl⟩
+inductive KVariantList where
+  | Nil : KVariantList
+  | Single : KVariantDecl → KVariantList
+  | Cons : KVariantDecl → KVariantList → KVariantList
+mutual
+def __kayo_canon_KVariantList (x : KVariantList) : String :=
+  match x with
+  | .Nil => "ctor(KVariantList::Nil" ++ String.intercalate ", " [] ++ ")"
+  | .Single a0 => "ctor(KVariantList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KVariantList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KVariantList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KVariantList := ⟨__kayo_canon_KVariantList⟩
+instance : Repr KVariantList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_KVariantList (x y : KVariantList) : Bool :=
+  match x, y with
+  | .Nil, .Nil => true
+  | .Single a0, .Single b0 => (a0 == b0)
+  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KVariantList a1 b1)
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq KVariantList := ⟨__kayo_eq_KVariantList⟩
+inductive KMachineItem where
+  | Tapes : KTapeDeclList → KMachineItem
+  | States : KVariantList → KMachineItem
+  | Rule : KRuleDecl → KMachineItem
+  | RemoveRule : String → KMachineItem
+def __kayo_canon_KMachineItem (x : KMachineItem) : String :=
+  match x with
+  | .Tapes a0 => "ctor(KMachineItem::Tapes(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .States a0 => "ctor(KMachineItem::States(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Rule a0 => "ctor(KMachineItem::Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .RemoveRule a0 => "ctor(KMachineItem::RemoveRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KMachineItem := ⟨__kayo_canon_KMachineItem⟩
+instance : Repr KMachineItem where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KMachineItem (x y : KMachineItem) : Bool :=
+  match x, y with
+  | .Tapes a0, .Tapes b0 => (a0 == b0)
+  | .States a0, .States b0 => (a0 == b0)
+  | .Rule a0, .Rule b0 => (a0 == b0)
+  | .RemoveRule a0, .RemoveRule b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KMachineItem := ⟨__kayo_eq_KMachineItem⟩
 structure CheckEnv where
+  pending : (KayoMap String Bool)
+  recovering : Bool
   private_items : (KayoMap String Bool)
   type_params : (KayoMap String (List String))
   resource_floor : (Option String)
@@ -1232,15 +1307,16 @@ structure CheckEnv where
   queries : (KayoSet String)
   fns_ret : (KayoMap String KType)
   declared_machines : (KayoSet String)
+  machine_items : (KayoMap String (List KMachineItem))
   machines : (KayoMap String CheckedMachine)
 def __kayo_canon_CheckEnv (x : CheckEnv) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a15)), ("effect_ops: " ++ (KayoCanon.kCanon a12)), ("enums: " ++ (KayoCanon.kCanon a5)), ("fns_ret: " ++ (KayoCanon.kCanon a14)), ("hooks: " ++ (KayoCanon.kCanon a11)), ("local_types: " ++ (KayoCanon.kCanon a7)), ("machines: " ++ (KayoCanon.kCanon a16)), ("private_items: " ++ (KayoCanon.kCanon a0)), ("queries: " ++ (KayoCanon.kCanon a13)), ("resource_floor: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a4)), ("struct_kinds: " ++ (KayoCanon.kCanon a3)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_group_names: " ++ (KayoCanon.kCanon a10)), ("tokens_groups: " ++ (KayoCanon.kCanon a9)), ("type_params: " ++ (KayoCanon.kCanon a1)), ("variants: " ++ (KayoCanon.kCanon a6))] ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a17)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a18)), ("machines: " ++ (KayoCanon.kCanon a19)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
 instance : KayoCanon CheckEnv := ⟨__kayo_canon_CheckEnv⟩
 instance : Repr CheckEnv where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_CheckEnv (x y : CheckEnv) : Bool :=
   match x, y with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19)
 instance : BEq CheckEnv := ⟨__kayo_eq_CheckEnv⟩
 inductive KWidth where
   | U8 : KWidth
@@ -1489,16 +1565,19 @@ def __kayo_eq_HookEntry (x y : HookEntry) : Bool :=
   | .mk a0 a1 a2 a3, .mk b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
 instance : BEq HookEntry := ⟨__kayo_eq_HookEntry⟩
 inductive KLawBody where
+  | Expr : KExpr → KLawBody
   | ForallSlice : KListPatElemList → String → String → KExpr → KLawBody
   | ForallVals : KParamList → KExpr → KLawBody
 def __kayo_canon_KLawBody (x : KLawBody) : String :=
   match x with
+  | .Expr a0 => "ctor(KLawBody::Expr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .ForallSlice a0 a1 a2 a3 => "ctor(KLawBody::ForallSlice(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .ForallVals a0 a1 => "ctor(KLawBody::ForallVals(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon KLawBody := ⟨__kayo_canon_KLawBody⟩
 instance : Repr KLawBody where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_KLawBody (x y : KLawBody) : Bool :=
   match x, y with
+  | .Expr a0, .Expr b0 => (a0 == b0)
   | .ForallSlice a0 a1 a2 a3, .ForallSlice b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .ForallVals a0 a1, .ForallVals b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
@@ -1948,75 +2027,6 @@ def __kayo_eq_KHookItem (x y : KHookItem) : Bool :=
   | .Law a0, .Law b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KHookItem := ⟨__kayo_eq_KHookItem⟩
-inductive KTapeDeclList where
-  | Nil : KTapeDeclList
-  | Single : KTapeDecl → KTapeDeclList
-  | Cons : KTapeDecl → KTapeDeclList → KTapeDeclList
-mutual
-def __kayo_canon_KTapeDeclList (x : KTapeDeclList) : String :=
-  match x with
-  | .Nil => "ctor(KTapeDeclList::Nil" ++ String.intercalate ", " [] ++ ")"
-  | .Single a0 => "ctor(KTapeDeclList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Cons a0 a1 => "ctor(KTapeDeclList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTapeDeclList a1)] ++ "))"
-termination_by structural x
-end
-instance : KayoCanon KTapeDeclList := ⟨__kayo_canon_KTapeDeclList⟩
-instance : Repr KTapeDeclList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-mutual
-def __kayo_eq_KTapeDeclList (x y : KTapeDeclList) : Bool :=
-  match x, y with
-  | .Nil, .Nil => true
-  | .Single a0, .Single b0 => (a0 == b0)
-  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KTapeDeclList a1 b1)
-  | _, _ => false
-termination_by structural x
-end
-instance : BEq KTapeDeclList := ⟨__kayo_eq_KTapeDeclList⟩
-inductive KVariantList where
-  | Nil : KVariantList
-  | Single : KVariantDecl → KVariantList
-  | Cons : KVariantDecl → KVariantList → KVariantList
-mutual
-def __kayo_canon_KVariantList (x : KVariantList) : String :=
-  match x with
-  | .Nil => "ctor(KVariantList::Nil" ++ String.intercalate ", " [] ++ ")"
-  | .Single a0 => "ctor(KVariantList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Cons a0 a1 => "ctor(KVariantList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KVariantList a1)] ++ "))"
-termination_by structural x
-end
-instance : KayoCanon KVariantList := ⟨__kayo_canon_KVariantList⟩
-instance : Repr KVariantList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-mutual
-def __kayo_eq_KVariantList (x y : KVariantList) : Bool :=
-  match x, y with
-  | .Nil, .Nil => true
-  | .Single a0, .Single b0 => (a0 == b0)
-  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KVariantList a1 b1)
-  | _, _ => false
-termination_by structural x
-end
-instance : BEq KVariantList := ⟨__kayo_eq_KVariantList⟩
-inductive KMachineItem where
-  | Tapes : KTapeDeclList → KMachineItem
-  | States : KVariantList → KMachineItem
-  | Rule : KRuleDecl → KMachineItem
-  | RemoveRule : String → KMachineItem
-def __kayo_canon_KMachineItem (x : KMachineItem) : String :=
-  match x with
-  | .Tapes a0 => "ctor(KMachineItem::Tapes(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .States a0 => "ctor(KMachineItem::States(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Rule a0 => "ctor(KMachineItem::Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .RemoveRule a0 => "ctor(KMachineItem::RemoveRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon KMachineItem := ⟨__kayo_canon_KMachineItem⟩
-instance : Repr KMachineItem where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KMachineItem (x y : KMachineItem) : Bool :=
-  match x, y with
-  | .Tapes a0, .Tapes b0 => (a0 == b0)
-  | .States a0, .States b0 => (a0 == b0)
-  | .Rule a0, .Rule b0 => (a0 == b0)
-  | .RemoveRule a0, .RemoveRule b0 => (a0 == b0)
-  | _, _ => false
-instance : BEq KMachineItem := ⟨__kayo_eq_KMachineItem⟩
 inductive KRefines where
   | Refines : String → String → KRefines
 def __kayo_canon_KRefines (x : KRefines) : String :=

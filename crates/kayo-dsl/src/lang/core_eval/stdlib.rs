@@ -607,6 +607,18 @@ pub(super) fn val_eq(a: &Val, b: &Val) -> bool {
         (Val::U256(x), Val::Int(_, y)) | (Val::Int(_, y), Val::U256(x)) => {
             KayoU256::from_i128(*y) == Some(*x)
         }
+        (Val::Map(xs), Val::Map(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .all(|(k, x)| map_lookup(ys, k).is_some_and(|y| val_eq(x, y)))
+        }
+        (Val::Set(xs), Val::Set(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .all(|x| ys.contains(x) || ys.iter().any(|y| val_eq(x, y)))
+        }
         (Val::Bytes(x), Val::Bytes(y)) => x == y,
         (Val::Tuple(a1, a2), Val::Tuple(b1, b2)) => val_eq(a1, b1) && val_eq(a2, b2),
         (Val::Some(x), Val::Some(y)) | (Val::Ok(x), Val::Ok(y)) | (Val::Err(x), Val::Err(y)) => {

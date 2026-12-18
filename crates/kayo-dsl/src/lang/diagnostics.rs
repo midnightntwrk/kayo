@@ -524,6 +524,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Move `Machine::run(...)` into a `test`, `query`, or `law` block, or invoke a single bounded sub-machine rule step instead.",
     },
     DiagnosticDoc {
+        code: "world2-cycle",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::LawsAndIsolation,
+        summary: "A query or law calls itself directly or indirectly",
+        explanation: "World-2 queries and laws must form an acyclic dependency graph so that each definition can be emitted after its callees.",
+        how_to_fix: "Break the cycle by factoring shared computation into a function or an independent query.",
+    },
+    DiagnosticDoc {
         code: "query-in-where",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::LawsAndIsolation,

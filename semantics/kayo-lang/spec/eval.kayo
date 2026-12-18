@@ -1014,6 +1014,7 @@ fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
 
 fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match (lb, args) {
+        (KLawBody::Expr(pred), []) => eval_expr(pred, w, Map::empty()),
         (KLawBody::ForallVals(ps_l, pred), vs) => {
             let lenv = bind_fn_params(param_list_vec(ps_l), vs, Map::empty());
             eval_expr(pred, w, lenv)
@@ -1229,9 +1230,7 @@ fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
 fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match expr {
         KExpr::Unit => EvalFlow::Ok(KVal::Unit),
-        KExpr::IntLit(n) => EvalFlow::Ok(if n <= U256::from_int(170141183460469231731687303715884105727) {
-            u256_to_int_val(n)
-        } else { KVal::U256Val(n) }),
+        KExpr::IntLit(n) => EvalFlow::Ok(decimal_value(n, KWidth::Int)),
         KExpr::HexLit(h) => match U256::from_hex(h) {
             Option::Some(u) => EvalFlow::Ok(KVal::U256Val(u)),
             Option::None => EvalFlow::Refused("type-mismatch-binop"),

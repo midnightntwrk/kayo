@@ -1491,3 +1491,133 @@ fn audit_r2_source_width() {
         Ok("tuple(int(2), int(-1))"),
     );
 }
+
+const GENERIC_U8: &str = "
+    fn ident<T>(v: T) -> T { v }
+    machine M {
+        tapes { x: U8 }
+        rule a { x: _ => 2 } where { requires 256 % ident(x) == 256; }
+        rule b { x: _ => 1 } where { requires x == 0; }
+    }
+    test t { M::run({x: 0}).last.tapes.x }";
+
+#[test]
+fn audit_r3_generic_u8() {
+    use kayo_dsl::lang::prove::OverlapZ3Status;
+    let core = elaborate_spec(GENERIC_U8).expect("typed guards");
+    if z3_available() {
+        let report = prove_core_laws_with_z3(&core).expect("Z3");
+        assert_eq!(report.overlaps[0].status, OverlapZ3Status::Disjoint);
+    }
+    for leg in [
+        CompareLeg::CoreEval,
+        CompareLeg::Symbolic,
+        CompareLeg::Native,
+        CompareLeg::Lean,
+    ] {
+        assert_eq!(
+            evaluate_leg(leg, GENERIC_U8),
+            CanonicalOutcome::Finished {
+                value: "int(1)".into()
+            },
+            "{leg:?}"
+        );
+    }
+}
+
+#[test]
+fn audit_r3_comparison_bounds() {
+    for (ty, bound) in [("U8", "256"), ("I64", "9223372036854775808")] {
+        let src = format!("law bound: forall x: {ty}. x < {bound}; test t {{ bound(0) }}");
+        if z3_available() {
+            let core = elaborate_spec(&src).expect("bound");
+            assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 1);
+        }
+        all_evaluators(&src, Ok("bool(true)"));
+    }
+}
+
+const LARGE_PATTERN: &str = "test t {
+    match 170141183460469231731687303715884105728 {
+        170141183460469231731687303715884105728 => true,
+        _ => false
+    }
+}";
+
+#[test]
+fn audit_r3_decimal_pattern() {
+    all_evaluators(LARGE_PATTERN, Ok("bool(true)"));
+}
+
+fn numeric_maps(width: &str) -> String {
+    format!(
+        "test t {{ let x: {width} = 2;
+        Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }}"
+    )
+}
+
+#[test]
+fn audit_r3_numeric_containers() {
+    for width in ["U256", "U8"] {
+        all_evaluators(&numeric_maps(width), Ok("bool(true)"));
+    }
+    all_evaluators(
+        "test t { let x: U8 = 2;
+         Map::insert(Map::empty(), x, [Set::insert(Set::empty(), x)]) ==
+         Map::insert(Map::empty(), 2, [Set::insert(Set::empty(), 2)]) }",
+        Ok("bool(true)"),
+    );
+}
+
+#[test]
+fn audit_r3_mixed_comparison_operators() {
+    all_evaluators(
+        "test t {
+            let b: U8 = 0; let h: U16 = 0; let w: U32 = 0; let d: U64 = 0; let i: I64 = 0;
+            b != 256 && !(256 == b) && h < 65536 && !(65536 <= h) &&
+            4294967296 > w && !(w >= 4294967296) && d < 18446744073709551616 &&
+            b > -1 && i > -9223372036854775809
+        }",
+        Ok("bool(true)"),
+    );
+}
+
+#[test]
+fn audit_r3_lean_rechecks_world2_order() {
+    use kayo_dsl::lang::backend::{Backend, lean::LeanBackend};
+    let mut core = elaborate_spec("query q() -> Bool { base() } law base: true;").expect("acyclic");
+    let cyclic = kayo_dsl::lang::parser::parse_program("law base: q();").expect("call");
+    let kayo_dsl::lang::ast::TopItem::Law(law) = &cyclic.items[0] else {
+        panic!("expected law");
+    };
+    core.laws[0].clone_from(law);
+    assert_eq!(
+        LeanBackend.emit(&core).expect_err("cycle").refusal_code(),
+        Some("world2-cycle")
+    );
+}
+
+#[test]
+fn audit_r3_conversion_sources() {
+    for (namespace, source, operations) in [
+        ("U8", "U8", "to_u32 to_u64 to_int to_u256"),
+        ("U16", "U16", "to_u64 to_int"),
+        ("U32", "U32", "to_u64 to_u8 to_int"),
+        ("U64", "U64", "to_u32 to_u8 to_i64 to_int to_u256"),
+        ("I64", "I64", "to_u64 to_int"),
+        ("U256", "U256", "to_u64 to_u8 to_int"),
+        ("Int", "Int", "to_u64 to_u256"),
+        ("U256", "Int", "from_int"),
+        ("U256", "U64", "from_u64"),
+    ] {
+        let other = if source == "U256" { "U8" } else { "U256" };
+        for op in operations.split_whitespace() {
+            for (ty, error) in [(source, None), (other, Some("type-mismatch"))] {
+                both_check(
+                    &format!("test t {{ let x: {ty} = 1; {namespace}::{op}(x) }}"),
+                    error,
+                );
+            }
+        }
+    }
+}

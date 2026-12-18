@@ -318,14 +318,7 @@ impl<'a> EmitCtx<'a> {
                         format!("(!{eq})")
                     };
                 }
-                let widen = self.computed_int_vs_fixed(lhs, rhs);
-                let ty = if widen { Some(TypeExpr::Int) } else { self.pick_cmp_type(lhs, rhs) };
-                let mut l = self.emit_expr(lhs, ty.as_ref());
-                let mut r = self.emit_expr(rhs, ty.as_ref());
-                if widen {
-                    l = format!("i128::from({l})");
-                    r = format!("i128::from({r})");
-                }
+                let (l, r) = self.comparison_operands(lhs, rhs);
                 let sym = match op {
                     BinOp::Eq => "==",
                     BinOp::Ne => "!=",
@@ -472,29 +465,38 @@ impl<'a> EmitCtx<'a> {
         ))
     }
 
-    /// A computed `Int` compared with a fixed-width integer compares numerically in `i128`.
-    fn computed_int_vs_fixed(&self, lhs: &Expr, rhs: &Expr) -> bool {
-        let fixed = |t: &Option<TypeExpr>| {
-            matches!(
-                t,
-                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 | TypeExpr::I64)
-            )
-        };
-        let computed = |e: &Expr| !matches!(e, Expr::Int(..) | Expr::BigInt(..));
-        let lt = self.types.infer_expr(lhs, &self.locals);
-        let rt = self.types.infer_expr(rhs, &self.locals);
-        (lt == Some(TypeExpr::Int) && computed(lhs) && fixed(&rt))
-            || (rt == Some(TypeExpr::Int) && computed(rhs) && fixed(&lt))
-    }
-
-    fn pick_cmp_type(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
-        let lt = self.types.infer_expr(lhs, &self.locals);
-        let rt = self.types.infer_expr(rhs, &self.locals);
-        match (lt, rt) {
+    fn comparison_operands(&mut self, lhs: &Expr, rhs: &Expr) -> (String, String) {
+        let (lt, rt) = self.types.comparison_types(lhs, rhs, &self.locals);
+        if let (Some(l), Some(r)) = (&lt, &rt)
+            && l != r
+            && is_int_type(l)
+            && is_int_type(r)
+        {
+            let wide = *l == TypeExpr::U256 || *r == TypeExpr::U256;
+            let mut emit = |expr: &Expr, ty: &TypeExpr| {
+                let raw = self.emit_expr(expr, Some(ty));
+                let int = match ty {
+                    TypeExpr::U256 => return raw,
+                    TypeExpr::Int => format!("{{ let __kayo_i: i128 = {raw}; __kayo_i }}"),
+                    _ => format!("i128::from({raw})"),
+                };
+                if wide {
+                    format!("KayoU256::from_i128({int})")
+                } else {
+                    int
+                }
+            };
+            return (emit(lhs, l), emit(rhs, r));
+        }
+        let ty = match (lt, rt) {
             (Some(TypeExpr::Int), Some(r)) => Some(r),
             (Some(l), _) => Some(l),
             (None, r) => r,
-        }
+        };
+        (
+            self.emit_expr(lhs, ty.as_ref()),
+            self.emit_expr(rhs, ty.as_ref()),
+        )
     }
 
     fn emit_field(&mut self, base: &Expr, field: &str) -> String {

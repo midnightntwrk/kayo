@@ -21,6 +21,52 @@ pub fn analyze_core_program(core: &mut CoreProgram) {
     compute_module_digests(core);
 }
 
+pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::LangError> {
+    use super::ast::LawBody;
+
+    let mut nodes: Vec<_> = core.queries.iter().map(|q| q.name.clone()).collect();
+    nodes.sort_unstable();
+    nodes.extend(core.laws.iter().map(|l| l.name.clone()));
+    let names = nodes.iter().map(String::as_str).collect();
+    let mut graph = BTreeMap::new();
+    let mut spans = BTreeMap::new();
+    for (name, body, span) in core
+        .queries
+        .iter()
+        .map(|q| (&q.name, &q.body, q.span))
+        .chain(core.laws.iter().map(|l| {
+            let body = match &l.body {
+                LawBody::Expr(body)
+                | LawBody::ForallVal { body, .. }
+                | LawBody::Steps { body, .. }
+                | LawBody::Runs { body, .. } => body,
+            };
+            (&l.name, body, l.span)
+        }))
+    {
+        let mut calls = BTreeSet::new();
+        collect_callees(body, &names, &mut calls);
+        graph.insert(name.clone(), calls);
+        spans.insert(name, span);
+    }
+    let mut order = Vec::new();
+    for group in tarjan_scc(&nodes, &graph) {
+        let first = &group[0];
+        if group.len() > 1 || graph[first].contains(first) {
+            return Err(super::LangError::refusal(
+                "world2-cycle",
+                spans[first],
+                format!(
+                    "recursive query or law dependency involving {}",
+                    group.join(", ")
+                ),
+            ));
+        }
+        order.extend(group);
+    }
+    Ok(order)
+}
+
 fn build_call_graph(
     core: &CoreProgram,
     fn_names: &BTreeSet<&str>,

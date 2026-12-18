@@ -138,6 +138,68 @@ impl Project {
     }
 }
 
+fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
+    use kayo_dsl::lang::core_eval::{Val, eval_fn_with_coverage};
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+
+    let mut probe = String::new();
+    let mut expected = String::new();
+    for (src, code) in [
+        (
+            "test t { let x: U256 = 18446744073709551616; U64::to_int(x) }",
+            "type-mismatch",
+        ),
+        ("test t { U8::to_u16(1) }", "unknown-width-op"),
+        ("test t { U8::from_int(1) }", "unknown-width-op"),
+        ("test t { U8::to_hex(1) }", "unknown-width-op"),
+        ("test t { 1.bogus() }", "type-mismatch"),
+        (
+            "query q() -> Bool { base() } law base: q();",
+            "world2-cycle",
+        ),
+        ("query q() -> Bool { q() }", "world2-cycle"),
+        ("law bad: bad();", "world2-cycle"),
+    ] {
+        assert_eq!(
+            elaborate_spec(src).expect_err(src).refusal_code(),
+            Some(code)
+        );
+        let got = eval_fn_with_coverage(
+            core,
+            "check_kayo_source",
+            vec![Val::Str(src.into())],
+            &BTreeMap::new(),
+        )
+        .0;
+        assert_eq!(
+            got,
+            EvalOutcome::Finished(Val::Err(Box::new(Val::Str(code.into())))),
+            "{src}"
+        );
+        writeln!(
+            probe,
+            "#eval IO.println (kayoFormatOutcome (__kayo_fn_check_kayo_source {src:?}))"
+        )
+        .expect("write comparison");
+        writeln!(expected, "finished:err(str(\"{code}\"))").expect("write comparison");
+    }
+    for src in [
+        "test t { match 170141183460469231731687303715884105728 { 170141183460469231731687303715884105728 => true, _ => false } }",
+        "test t { let x: U256 = 2; Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }",
+        "test t { let x: U8 = 2; Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }",
+        "query q() -> Bool { base() } law base: true; test t { q() }",
+    ] {
+        writeln!(
+            probe,
+            "#eval IO.println (kayoFormatOutcome (__kayo_fn_eval_kayo_source {src:?}))"
+        )
+        .expect("write comparison");
+        writeln!(expected, "finished:ok(str(\"bool(true)\"))").expect("write comparison");
+    }
+    assert_eq!(p.probe(&probe), expected);
+}
+
 #[test]
 fn self_hosted_project() {
     std::thread::Builder::new()
@@ -166,6 +228,7 @@ fn self_hosted_project() {
             );
             p.build();
             p.audit();
+            self_hosted_regressions(&p, core);
             let reduced = p.probe(
                 r#"
 #reduce KVal.Unit == KVal.Unit

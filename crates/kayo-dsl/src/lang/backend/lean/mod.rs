@@ -40,7 +40,7 @@ pub struct LeanBackend;
 
 impl Backend for LeanBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
-        let spec_lean = emit_lean_spec(core);
+        let spec_lean = emit_lean_spec(core)?;
         if spec_lean.contains("sorry")
             || spec_lean.contains("\naxiom ")
             || spec_lean.contains("\nunsafe ")
@@ -71,14 +71,20 @@ impl Backend for LeanBackend {
     }
 }
 
-fn emit_lean_spec_world1(out: &mut String, core: &CoreProgram, types: &TypeCtx) {
+fn emit_lean_spec_world1(
+    out: &mut String,
+    core: &CoreProgram,
+    types: &TypeCtx,
+) -> Result<(), LangError> {
     prelude::standalone(out);
     let mut project = Project::default();
-    emit_world(&mut project, core, types);
+    emit_world(&mut project, core, types)?;
     out.push_str(&project.shared);
+    Ok(())
 }
 
-fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) {
+fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Result<(), LangError> {
+    let order = crate::lang::analyze::world2_order(core)?;
     let out = &mut project.shared;
     if !types.timeout.is_empty() {
         out.push_str(include_str!("Fuel.lean"));
@@ -108,23 +114,25 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) {
     }
     let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
     let laws: BTreeMap<_, _> = core.laws.iter().map(|l| (l.name.as_str(), l)).collect();
-    for name in obligations::world2_order(core) {
+    for name in &order {
+        let name = name.as_str();
         if let Some(q) = queries.get(name) {
             emit_lean_query(project.source(Ns::Query, name), core, types, q);
         } else {
             emit_lean_law(project.source(Ns::Law, name), core, types, laws[name]);
         }
     }
+    Ok(())
 }
 
-fn emit_lean_spec(core: &CoreProgram) -> String {
+fn emit_lean_spec(core: &CoreProgram) -> Result<String, LangError> {
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
-    emit_lean_spec_world1(&mut out, core, &types);
+    emit_lean_spec_world1(&mut out, core, &types)?;
     // 11. World-2 isolated test entrypoint (`core.tests.first()` only!)
     emit_lean_test_main(&mut out, core, &types);
     out.push_str("end KayoSpec\n");
-    out
+    Ok(out)
 }
 
 /// Emit a single zero-`sorry`, zero-`axiom` Lean 4 file containing World-1 ONCE plus batch test
@@ -139,7 +147,7 @@ pub fn emit_batch_lean_spec(
 ) -> Result<String, LangError> {
     let types = TypeCtx::from_core(core);
     let mut out = String::with_capacity(16_384);
-    emit_lean_spec_world1(&mut out, core, &types);
+    emit_lean_spec_world1(&mut out, core, &types)?;
     for (idx, test) in tests.iter().enumerate() {
         let mut ectx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
         let hooks_e = ectx.emit_hooks_override(&test.hook_binds);

@@ -308,6 +308,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
         fn_effects: BTreeMap::new(),
         fn_recursion: BTreeMap::new(),
     };
+    super::analyze::world2_order(&core)?;
     desugar_tuple_field_indices_in_core(&mut core)?;
     core.semantic_digest = core.compute_world1_digest();
     crate::lang::analyze::analyze_core_program(&mut core);

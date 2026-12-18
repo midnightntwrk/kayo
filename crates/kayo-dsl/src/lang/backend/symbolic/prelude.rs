@@ -1086,7 +1086,7 @@ fn coercions_and_hooks(p: &mut P) {
             mask(w, &format!("IntEMod(u, {P64})"))
         ));
     }
-    p.l("Co(t, VInt(w, n)) => VInt(6, n) @30");
+    p.l("Co(TyInt(), VInt(w, n)) => VInt(6, n) @20");
     p.l("Co(TyO(t), VSome(x)) => VSome(Co(t, x)) @20");
     p.l("Co(TyR(a, b), VOk(x)) => VOk(Co(a, x)) @20");
     p.l("Co(TyR(a, b), VErr(x)) => VErr(Co(b, x)) @20");

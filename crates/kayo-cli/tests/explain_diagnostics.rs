@@ -137,3 +137,20 @@ fn dsl_check_renders_snippet_and_json_diagnostic_on_refusal() {
     assert!(diag["path"].as_str().is_some_and(|p| p.ends_with("22-refuse-readonly-mutation.kayo")));
     assert_eq!(diag["span"]["line"], 9);
 }
+
+#[test]
+fn world2_cycles_refused_before_emission() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let file = dir.path().join("cycle.kayo");
+    std::fs::write(&file, "query q() -> Bool { base() } law base: q();").expect("cycle");
+    for command in ["check", "emit"] {
+        let out = Command::new(kayo_bin())
+            .args(["dsl", command])
+            .arg(&file)
+            .output()
+            .expect("run kayo");
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("world2-cycle"), "{command}: {stderr}");
+    }
+}

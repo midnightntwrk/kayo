@@ -417,6 +417,9 @@ impl<'a> LeanEmitCtx<'a> {
                     );
                 }
             }
+            if matches!(e, Expr::Int(..)) && ty == Some(TypeExpr::Int) {
+                return (self.emit_typed(e, ty.as_ref()), var);
+            }
             (self.emit_expr(e, ty.as_ref()), var)
         };
         let (el, left) = operand(lhs, vl.clone());
@@ -2623,19 +2626,11 @@ impl<'a> LeanEmitCtx<'a> {
     }
 
     fn pick_cmp_type(&self, lhs: &Expr, rhs: &Expr) -> Option<TypeExpr> {
-        let lt = self.types.infer_expr(lhs, &self.locals);
-        let rt = self.types.infer_expr(rhs, &self.locals);
+        let (lt, rt) = self.types.comparison_types(lhs, rhs, &self.locals);
         match (lt, rt) {
-            (
-                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64),
-                Some(TypeExpr::Int),
-            ) if !matches!(rhs, Expr::Int(..)) => Some(TypeExpr::Int),
-            (
-                Some(TypeExpr::Int),
-                Some(TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64),
-            ) if !matches!(lhs, Expr::Int(..)) => Some(TypeExpr::Int),
-            (Some(TypeExpr::U256), Some(TypeExpr::Int | TypeExpr::I64))
-            | (Some(TypeExpr::Int | TypeExpr::I64), Some(TypeExpr::U256)) => Some(TypeExpr::Int),
+            (Some(ref l), Some(ref r)) if l != r && is_int_type(l) && is_int_type(r) => {
+                Some(TypeExpr::Int)
+            }
             (Some(TypeExpr::Int), Some(r)) if !matches!(r, TypeExpr::Int) => Some(r),
             (Some(l), _) if !matches!(l, TypeExpr::Int) => Some(l),
             (_, Some(r)) if !matches!(r, TypeExpr::Int) => Some(r),

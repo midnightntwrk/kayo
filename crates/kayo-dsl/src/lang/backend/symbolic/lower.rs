@@ -880,7 +880,7 @@ impl<'a> Lowerer<'a> {
         self.adt_names.contains(n)
     }
 
-    fn needs_co(&self, ty: &TypeExpr) -> bool {
+    fn needs_co(ty: &TypeExpr) -> bool {
         match ty {
             TypeExpr::U8
             | TypeExpr::U16
@@ -889,10 +889,12 @@ impl<'a> Lowerer<'a> {
             | TypeExpr::I64
             | TypeExpr::U256
             | TypeExpr::Int => true,
-            TypeExpr::Option(t) | TypeExpr::List(t) => self.needs_co(t),
-            TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => self.needs_co(a) || self.needs_co(b),
-            TypeExpr::Named(n, _) => !self.is_adt(n),
-            TypeExpr::Unit
+            TypeExpr::Option(t) | TypeExpr::List(t) => Self::needs_co(t),
+            TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, ..) => {
+                Self::needs_co(a) || Self::needs_co(b)
+            }
+            TypeExpr::Named(..)
+            | TypeExpr::Unit
             | TypeExpr::Bool
             | TypeExpr::Str
             | TypeExpr::Bytes
@@ -923,7 +925,7 @@ impl<'a> Lowerer<'a> {
     /// `coerce_type(ty, v)` as a DSL term (identity when the type can never hold an integer).
     #[must_use]
     pub fn co(&self, ty: &TypeExpr, v: &str) -> String {
-        if self.needs_co(ty) {
+        if Self::needs_co(ty) {
             format!("Co({}, {v})", Self::ty_term(ty))
         } else {
             v.to_owned()

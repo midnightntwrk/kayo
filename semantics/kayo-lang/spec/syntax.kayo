@@ -236,6 +236,7 @@ grammar KayoLang : KayoLex <-> KProgram {
     }
 
     KLawBody {
+        pred:KArmExpr <-> KLawBody::Expr(pred);
         "forall" "[" es:KListPatElemList "]" "in" Ident(m) "::" Ident(dom) "." pred:KArmExpr <-> KLawBody::ForallSlice(es, m, dom, pred);
         "forall" ps:KParamList "." pred:KArmExpr <-> KLawBody::ForallVals(ps, pred);
     }
@@ -334,7 +335,7 @@ grammar KayoLang : KayoLex <-> KProgram {
         "_" <-> KPat::Wild;
         Ident(x) <-> KPat::Var(x);
         Ident(x) "@" inner:KPatAtom <-> KPat::At(x, inner);
-        NumLit(n) <-> KPat::IntLit(n);
+        DecLit(n) <-> KPat::DecLit(n);
         HexLit(n) <-> KPat::HexLit(n);
         "true" <-> KPat::BoolTrue;
         "false" <-> KPat::BoolFalse;
@@ -354,7 +355,7 @@ grammar KayoLang : KayoLex <-> KProgram {
     KIsPat -> KPat {
         "_" <-> KPat::Wild;
         Ident(x) <-> KPat::Var(x);
-        NumLit(n) <-> KPat::IntLit(n);
+        DecLit(n) <-> KPat::DecLit(n);
         HexLit(n) <-> KPat::HexLit(n);
         "true" <-> KPat::BoolTrue;
         "false" <-> KPat::BoolFalse;

@@ -318,6 +318,7 @@ pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
             Option::Some(v) => if v == n { Option::Some(env) } else { Option::None },
             Option::None => Option::None,
         },
+        KPat::DecLit(n) => if vals_eq(KVal::U256Val(n), val) { Option::Some(env) } else { Option::None },
         KPat::HexLit(h) => match (U256::from_hex(h), val_to_u256(val)) {
             (Option::Some(a), Option::Some(b)) => if a == b { Option::Some(env) } else { Option::None },
             _ => Option::None,
@@ -484,10 +485,17 @@ fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, env: Map
 
 // --- Mapping Codec Reconstruction & Execution (`*_decode`, `*_encode`) ---
 
+pub fn decimal_value(n: U256, w: KWidth) -> KVal {
+    if w == KWidth::U256 || n > U256::from_int(170141183460469231731687303715884105727) {
+        KVal::U256Val(n)
+    } else { KVal::Int(w, U256::to_int(n)) }
+}
+
 fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {
     match pat {
         KPat::Var(x) => Map::get(env, x),
         KPat::IntLit(n) => Option::Some(KVal::Int(w, n)),
+        KPat::DecLit(n) => Option::Some(decimal_value(n, w)),
         KPat::BoolTrue => Option::Some(KVal::Bool(true)),
         KPat::BoolFalse => Option::Some(KVal::Bool(false)),
         KPat::StrLit(s) => Option::Some(KVal::Str(Str::unescape_lit(s))),

@@ -115,7 +115,7 @@ impl LeanBackend {
         let mut project = Project::new(core);
         project.shared.push_str(instances);
         let types = TypeCtx::from_core(core);
-        emit_world(&mut project, core, &types);
+        emit_world(&mut project, core, &types)?;
         emit_lean_test_main(
             project.files.entry(project.main.clone()).or_default(),
             core,

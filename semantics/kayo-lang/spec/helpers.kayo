@@ -194,7 +194,7 @@ fn expr_to_pat(e: KExpr) -> KPat {
         KExpr::Var(x) => KPat::Var(x),
         KExpr::IntLit(n) => if n <= U256::from_int(170141183460469231731687303715884105727) {
             KPat::IntLit(U256::to_int(n))
-        } else { KPat::HexLit(U256::to_hex(n)) },
+        } else { KPat::DecLit(n) },
         KExpr::HexLit(s) => KPat::HexLit(s),
         KExpr::BoolTrue => KPat::BoolTrue,
         KExpr::BoolFalse => KPat::BoolFalse,
