@@ -21,7 +21,9 @@ certify_machine Guarded "$corpus/13-atomic-where-rollback.kayo"
 certify_machine Utxo "$root/Utxo.kayo"
 
 extract_reference() {
-  printf 'import KayoBridge.Encode\n\nopen KayoSpec\nnamespace KayoBridge.Reference\n\n'
+  printf 'import KayoBridge.Encode\n\n'
+  sed -n '/^set_option autoImplicit /p; /^set_option linter.unusedVariables /p' "$root/TokenBank/Spec/Spec/Types.lean"
+  printf '\nopen KayoSpec\nnamespace KayoBridge.Reference\n\n'
   sed -n '/^inductive KayoRule/,/^def __KayoHooks.empty/p' "$root/TokenBank/Spec/Spec/Types.lean"
   for m in Sm83Coroutine TokenBank DisjointStepper Guarded Utxo; do
     echo
