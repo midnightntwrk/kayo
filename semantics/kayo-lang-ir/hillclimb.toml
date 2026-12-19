@@ -2,10 +2,11 @@
 entry = "kayo.toml"
 driver = "source"
 eval = "eval_core_dump"
-legs = ["core-eval"]
+legs = ["core-eval", "native", "symbolic", "kore-lean", "lean"]
 
 [oracle]
 kind = "expected"
+jobs = 6
 
 [[projection]]
 name = "result"
@@ -269,6 +270,26 @@ id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.core"
 expect = "refused:decreases-negative"
 
+[[program]]
+id = "fold-order"
+file = "corpus/fold-order.core"
+expect = "ok:int(12)"
+
+[[program]]
+id = "absent-key"
+file = "corpus/absent-key.core"
+expect = "ok:bool(false)"
+
+[[program]]
+id = "short-circuit-or"
+file = "corpus/short-circuit-or.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "bit-widths"
+file = "corpus/bit-widths.core"
+expect = "ok:tuple(int(-4), tuple(int(2), int(0)))"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -287,37 +308,94 @@ projection = "result"
 relation = "distinct_outputs"
 cases = ["108-u256-checked-saturating-div", "109-refuse-u256-add-overflow"]
 
+[[property]]
+name = "negation-refusals-equivalent"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["neg-u256-0", "neg-u256-1"]
+
+[[property]]
+name = "let-pattern-refusals-equivalent"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch"]
+
+[[property]]
+name = "decreases-refusals-distinct"
+projection = "result"
+relation = "distinct_outputs"
+cases = ["158-refuse-negative-measure", "29-refuse-decreases-violation"]
+
 [[obligation]]
 id = "binders"
 category = "Patterns"
-description = "Rebinding and nonlinear equality use numeric local identities"
-cases = ["04-patterns-nonlinear-or-at", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "shadow"]
-rules = ["fn::bind", "fn::lookup", "fn::accepts"]
+description = "Resolve shadowed locals by VarId, enforce repeated bindings and match alternatives, aliases, lists and bit fields"
+cases = ["04-patterns-nonlinear-or-at", "106-match-exhaustive-structural", "107-match-var-shadow-binds", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "bit-pattern", "shadow"]
+refusals = ["let-pattern-mismatch"]
+rules = ["fn::bind", "fn::lookup", "fn::accepts", "fn::select", "fn::bit_patterns"]
 
 [[obligation]]
 id = "arithmetic"
 category = "Numbers"
-description = "Wrap, check and saturate computed integer results at the explicit width"
-cases = ["01-wrapping-arith", "02-checked-euclid-div-rem", "108-u256-checked-saturating-div", "128-exact-integers"]
-rules = ["fn::residue", "fn::safe", "fn::saturate", "fn::checked"]
+description = "Wrap, check and saturate at the declared width and distinguish Euclidean division from truncation"
+cases = ["01-wrapping-arith", "02-checked-euclid-div-rem", "108-u256-checked-saturating-div", "111-refuse-i64-div-overflow", "120-refuse-div-by-zero", "121-refuse-rem-by-zero", "128-exact-integers", "underflow"]
+refusals = ["int-overflow", "int-underflow", "div-by-zero"]
+rules = ["fn::binary", "fn::residue", "fn::safe", "fn::saturate", "fn::checked"]
 
 [[obligation]]
 id = "casts"
 category = "Numbers"
 description = "Coercions use both the source and destination width"
 cases = ["42-i64-and-width-casts", "110-u256-narrow-eq-shift", "129-widths-bytes-wide-calls"]
-rules = ["fn::convert"]
+rules = ["fn::convert", "fn::annotate", "fn::cast"]
+
+[[obligation]]
+id = "bitwise"
+category = "Numbers"
+description = "Mask bitwise results to width, sign-extend signed right shifts and handle oversized shift counts"
+cases = ["41-u256-arith-and-bytes", "110-u256-narrow-eq-shift", "129-widths-bytes-wide-calls", "bit-widths", "values"]
+rules = ["fn::bit_op", "fn::cast"]
+
+[[obligation]]
+id = "u256-negation"
+category = "Numbers"
+description = "Reject U256 overflow and unary negation even at zero while preserving unbounded Int arithmetic"
+cases = ["109-refuse-u256-add-overflow", "128-exact-integers", "neg-u256-0", "neg-u256-1"]
+refusals = ["neg-non-int", "int-overflow"]
+rules = ["fn::eval", "fn::modulus", "fn::checked"]
 
 [[obligation]]
 id = "calls"
 category = "Functions"
-description = "A fresh frame handles early returns and decreasing recursion"
-cases = ["05-try-option-result-fn", "06-decreases-recursion", "29-refuse-decreases-violation"]
+description = "Handle early returns in the current frame and enforce nonnegative, strictly decreasing measures"
+cases = ["05-try-option-result-fn", "06-decreases-recursion", "29-refuse-decreases-violation", "158-refuse-negative-measure"]
+refusals = ["decreases-negative", "decreases-not-decreasing"]
 rules = ["fn::invoke", "fn::params", "fn::finish"]
 
 [[obligation]]
 id = "collections"
 category = "Data"
-description = "Evaluate list folds and quantifiers, and print ordered map and set entries"
-cases = ["07-collections-map-set-list", "operations", "ordered-keys", "record-order"]
-rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before", "fn::render"]
+description = "Fold and quantify over lists, deduplicate equal keys and order composite keys lexicographically"
+cases = ["07-collections-map-set-list", "43-collections-extended-and-patterns", "156-numeric-keys", "160-composite-keys", "absent-key", "fold-order", "operations", "ordered-keys", "record-order"]
+rules = ["fn::reduce", "fn::quantify", "fn::builtin", "fn::ordered", "fn::before", "fn::lex_before", "fn::insert_entry"]
+
+[[obligation]]
+id = "adts"
+category = "Data"
+description = "Match constructor fields and preserve untouched fields in struct updates"
+cases = ["03-adt-and-struct-update", "106-match-exhaustive-structural", "167-generic-ctor-and-struct-literals"]
+rules = ["fn::patterns", "fn::fields_match", "fn::assign", "fn::project"]
+
+[[obligation]]
+id = "str-bytes"
+category = "Data"
+description = "Slice strings and bytes, return optional lookups and round-trip big-endian U256 values"
+cases = ["41-u256-arith-and-bytes", "100-str-and-u256-stdlib", "operations"]
+rules = ["fn::builtin", "fn::opt_text", "fn::opt_byte", "fn::byte", "fn::index"]
+
+[[obligation]]
+id = "formatting"
+category = "Values"
+description = "Render canonical nested values with ordered fields, decimal bytes and escaped strings"
+cases = ["values", "ordered-keys", "129-widths-bytes-wide-calls"]
+rules = ["fn::render", "fn::render_fields", "fn::render_list", "fn::render_bytes", "fn::escape", "fn::join"]

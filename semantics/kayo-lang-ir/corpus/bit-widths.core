@@ -1,0 +1,2 @@
+core1
+test bit_widths ([Pair I64 [Pair U8 U8]] let (bind 0) I64 (I64 num -3) ([Pair I64 [Pair U8 U8]] let (bind 1) U8 (U8 num 129) ([Pair I64 [Pair U8 U8]] pair (I64 binary BitAnd I64 (I64 var 0) (I64 num -2)) ([Pair U8 U8] pair (U8 binary Shl U8 (U8 var 1) (U8 num 1)) (U8 binary Shr U8 (U8 var 1) (U8 num 64))))))

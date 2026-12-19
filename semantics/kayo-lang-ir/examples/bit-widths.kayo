@@ -1,0 +1,5 @@
+test bit_widths {
+    let n: I64 = (-3);
+    let x: U8 = 129;
+    (n & (-2), x << 1, x >> 64)
+}

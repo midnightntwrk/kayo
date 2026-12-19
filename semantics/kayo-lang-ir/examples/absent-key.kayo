@@ -1,0 +1,4 @@
+test absent_key {
+    let keys = Set::insert(Set::empty(), (1, 2));
+    Set::contains(keys, (1, 3))
+}

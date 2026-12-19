@@ -5,7 +5,7 @@
 mod seeded;
 
 use kayo_dsl::lang::{
-    compare::canonicalize_val,
+    compare::{CompareLeg, canonicalize_val},
     core_dump::dump_pure_core,
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage, eval_program},
     core_ir::CoreProgram,
@@ -70,6 +70,10 @@ fn pinned_dumps_are_live() {
     let (ir, surface) = oracles();
     let root = Path::new(SEMANTICS).join("kayo-lang-ir");
     let manifest = KayoFlowManifest::load(&root.join("hillclimb.toml")).expect("manifest");
+    assert_eq!(
+        manifest.spec.legs,
+        CompareLeg::CANONICAL.map(CompareLeg::as_str)
+    );
     for case in manifest.program {
         assert!(case.expect.is_some(), "unpinned {}", case.id);
         let file = format!("{}.kayo", case.id);
@@ -92,7 +96,7 @@ fn pinned_dumps_are_live() {
 
 #[test]
 fn negative_initial_measure_is_refused_before_the_base_case() {
-    use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_core_leg};
+    use kayo_dsl::lang::compare::{CanonicalOutcome, RefusalPhase, evaluate_core_leg};
 
     let (ir, surface) = oracles();
     let src = include_str!("../../../semantics/kayo-lang/corpus/158-refuse-negative-measure.kayo");

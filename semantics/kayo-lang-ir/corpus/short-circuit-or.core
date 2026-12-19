@@ -1,0 +1,2 @@
+core1
+test short_circuit_or (Bool binary Or Logical (Bool true) (Bool binary Eq Comparison (Int binary Div Int (Int num 1) (Int num 0)) (Int num 0)))

@@ -1,0 +1,2 @@
+core1
+test fold_order (Int fold ([List Int] list (Int num 1) (Int num 2)) (Int num 0) 0 1 (Int binary Add Int (Int binary Mul Int (Int var 0) (Int num 10)) (Int var 1)))

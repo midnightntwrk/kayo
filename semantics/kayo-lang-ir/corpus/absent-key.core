@@ -1,0 +1,2 @@
+core1
+test absent_key (Bool let (bind 0) Unknown ([Set [Pair Int Int]] builtin SetInsert ([Set [Pair Int Int]] builtin SetEmpty) ([Pair Int Int] pair (Int num 1) (Int num 2))) (Bool builtin SetContains ([Set [Pair Int Int]] var 0) ([Pair Int Int] pair (Int num 1) (Int num 3))))

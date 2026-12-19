@@ -1,0 +1,3 @@
+test fold_order {
+    List::fold([1, 2], 0, |acc, digit| acc * 10 + digit)
+}

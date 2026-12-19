@@ -40,8 +40,176 @@ replace = "Result::Err(_) => CoreVal::Opt(Option::Some(cast(w, n))),"
 
 [[mutation]]
 id = "overflow-bound"
-misunderstanding = "The first integer above the maximum still fits"
+misunderstanding = "The exclusive upper bound still fits, including I64::MIN / -1 and U256::MAX + 1"
 [[mutation.edit]]
 file = "spec/eval_core.kayo"
 find = "n >= lo + m"
 replace = "n > lo + m"
+
+[[mutation]]
+id = "at-loses-whole"
+misunderstanding = "An at-pattern binds only the variables in its subpattern"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "accepts(sub, x, bind(env, v, x))"
+replace = "accepts(sub, x, env)"
+
+[[mutation]]
+id = "or-left-only"
+misunderstanding = "Failure of the first alternative rejects the whole or-pattern"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "Option::None => accepts(b, x, env)"
+replace = "Option::None => Option::None"
+
+[[mutation]]
+id = "bits-low-first"
+misunderstanding = "The first written bit field occupies the least significant bits"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "bit_patterns(List::reverse(parts), n, env)"
+replace = "bit_patterns(parts, n, env)"
+
+[[mutation]]
+id = "fields-presence-only"
+misunderstanding = "Finding a field in a struct or struct variant suffices even if its pattern fails"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "fields_match(rest, fs, accepts(p, Map::get(fs, k)?, env)?)"
+replace = "fields_match(rest, fs, match accepts(p, Map::get(fs, k)?, env) { Option::Some(next) => next, Option::None => env })"
+
+[[mutation]]
+id = "cons-empty-tail"
+misunderstanding = "A list cons pattern always binds an empty tail"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "accepts(t, CoreVal::Seq(vs), accepts(h, v, env)?)"
+replace = "accepts(t, CoreVal::Seq([]), accepts(h, v, env)?)"
+
+[[mutation]]
+id = "bitwise-unmasked"
+misunderstanding = "AND, OR, XOR and shifts retain the unsigned intermediate bits regardless of result width"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "cast(w, U256::to_int(bits))"
+replace = "CoreVal::Num(w, U256::to_int(bits))"
+
+[[mutation]]
+id = "shift-count-modulo"
+misunderstanding = "Left and right shift counts wrap modulo the register size"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "if b > limit { limit } else { b }"
+replace = "{ b % limit }"
+
+[[mutation]]
+id = "truncating-operators"
+misunderstanding = "Signed division rounds toward zero and remainder takes the dividend sign"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "checked(mode, a / b)"
+replace = "checked(mode, Int::trunc_div(a, b))"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "checked(mode, a % b)"
+replace = "checked(mode, Int::trunc_rem(a, b))"
+
+[[mutation]]
+id = "zero-quotient"
+misunderstanding = "Dividing by zero produces zero"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = '"Div" => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) }'
+replace = '"Div" => if b == 0 { Result::Ok(cast(mode, 0)) }'
+
+[[mutation]]
+id = "negate-u256"
+misunderstanding = "Unary minus on U256 wraps modulo 2^256"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = '("Neg", CoreVal::Num("U256", _)) => Result::Err(Exit::Fault("neg-non-int"))'
+replace = '("Neg", CoreVal::Num("U256", i)) => Result::Ok(cast("U256", 0 - i))'
+
+[[mutation]]
+id = "negative-initial-measure"
+misunderstanding = "The nonnegative measure check starts at the first recursive call"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "if m < 0 {"
+replace = "if m < 0 && caller.measure != Option::None {"
+
+[[mutation]]
+id = "non-strict-decreases"
+misunderstanding = "A recursive call may preserve its measure"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "name != n || m < old"
+replace = "name != n || m <= old"
+
+[[mutation]]
+id = "fold-right-to-left"
+misunderstanding = "List::fold visits the last element first"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "reduce(vs, eval(z, e, w)?, a, v, b, e, w)"
+replace = "reduce(List::reverse(vs), eval(z, e, w)?, a, v, b, e, w)"
+
+[[mutation]]
+id = "quantifier-dual"
+misunderstanding = "The quantifier flag selects existence when true and universality when false"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = 'quantify(q == "true", xs, v, b, e, w)'
+replace = 'quantify(q != "true", xs, v, b, e, w)'
+
+[[mutation]]
+id = "eager-boolean"
+misunderstanding = "Both operands of conjunction and disjunction must evaluate successfully"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = '("And", CoreVal::Bool(false)) => Result::Ok(l),'
+replace = '("And", CoreVal::Bool(false)) | ("Or", CoreVal::Bool(true)) => { let _ = eval(b, e, w)?; Result::Ok(l) },'
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = '("Or", CoreVal::Bool(true)) | ("Implies", CoreVal::Bool(false))'
+replace = '("Implies", CoreVal::Bool(false))'
+
+[[mutation]]
+id = "try-continues"
+misunderstanding = "The question mark passes None or Err on to the surrounding expression"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "=> Result::Err(Exit::Return(v)),"
+replace = "=> Result::Ok(v),"
+
+[[mutation]]
+id = "pair-key-prefix"
+misunderstanding = "Ordered entries with the same first tuple component represent a single key"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "if before(p.0, head.0) {"
+replace = "if match (p.0, head.0) { (CoreVal::Pair(a, _), CoreVal::Pair(b, _)) => a == b, _ => false } { xs } else if before(p.0, head.0) {"
+
+[[mutation]]
+id = "remove-no-op"
+misunderstanding = "Map::remove returns the original map"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "CoreVal::Dict(Map::remove(m, k))"
+replace = "CoreVal::Dict(m)"
+
+[[mutation]]
+id = "contains-nonempty"
+misunderstanding = "Set membership succeeds whenever the set has any entries"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "(BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k)))"
+replace = "(BuiltinOp::SetContains, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Bool(Map::entries(m) != []))"
+
+[[mutation]]
+id = "raw-string-output"
+misunderstanding = "Canonical strings can include literal control characters, quotes and backslashes"
+[[mutation.edit]]
+file = "spec/eval_core.kayo"
+find = "escape(s, 0, 0)"
+replace = "s"

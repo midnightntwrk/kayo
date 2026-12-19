@@ -34,10 +34,24 @@ fn cli_dump_is_canonical() {
 
 #[test]
 fn pure_core_gate() {
-    let json = kayo(&["hillclimb", "semantics/kayo-lang-ir", "--gate", "--json"]);
+    let json = kayo(&[
+        "hillclimb",
+        "semantics/kayo-lang-ir",
+        "--legs",
+        "core-eval",
+        "--gate",
+        "--json",
+    ]);
     let report: Value = serde_json::from_slice(&json).expect("audit JSON");
     assert_eq!(report["gate_ok"], true);
     assert_eq!(report["soundness_ok"], true);
+    for entry in report["curated_mutations"]["entries"]
+        .as_array()
+        .expect("curated mutations")
+    {
+        assert_eq!(entry["status"], "killed", "{entry}");
+        assert!(entry["killer_case"].is_string(), "{entry}");
+    }
     let grammar = &report["proofs"]["grammars"][0];
     assert_eq!(grammar["class"], "lr1");
     assert_eq!(grammar["conflicts"], serde_json::json!([]));
