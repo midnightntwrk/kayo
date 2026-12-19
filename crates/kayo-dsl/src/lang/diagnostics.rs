@@ -319,6 +319,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Add `emits <EventType>` to the `machine` declaration or remove the `emit` statement.",
     },
     DiagnosticDoc {
+        code: "rule-return-without-type",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::MachinesAndTypestates,
+        summary: "A rule `where` block contains a trailing return expression without an explicit `-> RetTy`",
+        explanation: "Standalone machine transitions do not evaluate trailing `where` return expressions; only callable/handler rules with an explicit `-> RetTy` return a value.",
+        how_to_fix: "Add `-> RetTy` to the rule header or turn the trailing expression into `requires ...;` or `let _ = ...;`.",
+    },
+    DiagnosticDoc {
         code: "invalid-override",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,

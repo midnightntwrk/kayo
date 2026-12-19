@@ -378,3 +378,78 @@ fn checked_division_preserves_options_and_operand_refusals() {
         assert_eq!(law.status, expected, "{law:?}");
     }
 }
+
+#[test]
+fn bare_where_expr_without_return_type_is_refused() {
+    let source = "
+      machine M {
+        tapes { x: Int }
+        states { A, terminal B }
+        rule step: A -> B { x: n => n + 1 } where { 1 / 0 }
+      }
+    ";
+    let err = elaborate_spec(source).expect_err("bare where expr without -> RetTy must refuse");
+    assert!(
+        err.to_string().contains("rule-return-without-type"),
+        "expected rule-return-without-type, got: {err}"
+    );
+}
+
+#[test]
+fn standalone_ret_expr_and_int_div_do_not_falsely_prove_steps_or_bounds() {
+    if !z3_available() {
+        return;
+    }
+    let source = "
+      machine M {
+        tapes { x: Int, y: U8 }
+        states { A, terminal B }
+        rule step() -> Int: A -> B {
+          x: n => n + 1,
+          y: b => b + 1,
+        } where {
+          1 / 0
+        }
+      }
+      law false_step: forall [s, t] in M::steps. t.tapes.x == s.tapes.x;
+    ";
+    let core = elaborate_spec(source).expect("typed rule with -> Int");
+    let report = prove_core_laws_with_z3(&core).expect("Z3");
+    assert_eq!(report.laws[0].status, LawProofStatus::Refuted, "{report:?}");
+    assert!(
+        !report.bounds_warnings.is_empty(),
+        "U8 overflow must be warned, not masked by ret_expr: {report:?}"
+    );
+}
+
+#[test]
+fn int_division_by_zero_in_update_is_reported_by_bounds_and_not_popped() {
+    if !z3_available() {
+        return;
+    }
+    let source = "
+      machine M {
+        tapes { x: Int, y: U8 }
+        states { A, terminal B }
+        rule step: A -> B {
+          x: n => (n / 0) + 1,
+          y: b => b + 1,
+        }
+      }
+      law false_step: forall [s, t] in M::steps. t.tapes.x == 0;
+    ";
+    let core = elaborate_spec(source).expect("elaborate");
+    let report = prove_core_laws_with_z3(&core).expect("Z3");
+    assert_ne!(
+        report.laws[0].status,
+        LawProofStatus::Proved,
+        "intermediate Int div0 must not be popped by outer Int add: {report:?}"
+    );
+    assert!(
+        report
+            .bounds_warnings
+            .iter()
+            .any(|w| w.op.contains("Int::Div")),
+        "W::Int division-by-zero must be emitted as a bounds warning: {report:?}"
+    );
+}

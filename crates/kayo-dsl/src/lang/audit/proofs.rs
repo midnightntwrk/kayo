@@ -31,9 +31,20 @@ pub(super) fn collect_core_proofs(
         summary,
     );
     if summary.z3_available {
-        let Ok(rep) = prove_core_laws_with_z3(core) else {
-            // An absent report cannot certify scanner disjointness.
-            return;
+        let rep = match prove_core_laws_with_z3(core) {
+            Ok(rep) => rep,
+            Err(err) => {
+                summary.laws_total += 1;
+                summary.laws_unknown += 1;
+                summary.laws.push(ProofLawRow {
+                    case_id: id.to_owned(),
+                    law_name: "<z3-prover>".to_owned(),
+                    status: "tool-error".to_owned(),
+                    discharge: None,
+                    detail: format!("Z3 invocation failed: {err}"),
+                });
+                return;
+            }
         };
         summary.checked_specs.insert(id.into());
         fold_prove_report(id, &rep, summary);

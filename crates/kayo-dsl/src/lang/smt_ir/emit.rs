@@ -362,10 +362,8 @@ impl Query {
             .chain(self.updates.iter().map(|(_, e)| (e, false)))
         {
             let value = enc.expr(e, "true");
-            for (width, op, check, _) in enc.checks.drain(..) {
-                if width != W::Int {
-                    out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
-                }
+            for (_width, op, check, _) in enc.checks.drain(..) {
+                out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
                 let _ = writeln!(enc.text, "(assert {check})");
             }
             if guard {
@@ -382,7 +380,19 @@ impl Query {
         let mut enc = Encoder::new(self);
         for (target, e) in &self.updates {
             enc.expr(e, "true");
-            if target.is_some() && matches!(e, E::Arith(Mode::Checked, ..)) {
+            let outer_pushes_check = matches!(
+                e,
+                E::Arith(Mode::Checked, op, w, _, _)
+                    if *w != W::Int
+                        || matches!(
+                            op,
+                            SmtArithOp::Div
+                                | SmtArithOp::Rem
+                                | SmtArithOp::TruncDiv
+                                | SmtArithOp::TruncRem
+                        )
+            );
+            if target.is_some() && outer_pushes_check {
                 enc.checks.pop();
             }
         }

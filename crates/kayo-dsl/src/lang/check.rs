@@ -1229,6 +1229,16 @@ fn validate_sealed_rule(
         }
     }
     if let Some(ret_expr) = &rule.ret_expr {
+        if rule.ret_ty.is_none() {
+            return Err(LangError::refusal(
+                "rule-return-without-type",
+                ret_expr.span(),
+                format!(
+                    "bare trailing expression in `where` block of rule `{}` requires an explicit `-> RetTy`",
+                    rule.name
+                ),
+            ));
+        }
         check_rule_expr(ret_expr, allowed_hooks, rule.span, pre)?;
     }
     Ok(())

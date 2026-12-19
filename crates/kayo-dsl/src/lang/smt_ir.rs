@@ -879,10 +879,6 @@ impl<'a> Lower<'a> {
         if let Some(st) = &r.state_trans {
             self.payload(m, &st.to, &env)?;
         }
-        if let Some(ret) = &r.ret_expr {
-            let v = self.lower_to_smt_ir(ret, &env, 0)?;
-            self.query.updates.push((None, v));
-        }
         let mut post = BTreeMap::new();
         for t in &m.tapes {
             let mut after = pre.get(&t.name)?.expr()?;

@@ -146,7 +146,10 @@ impl ProveReport {
             }
             Z3Outcome::Sat(model) => model,
             Z3Outcome::Unknown(msg) => format!("unknown ({msg})"),
-            Z3Outcome::ToolError(msg) => format!("tool error ({msg})"),
+            Z3Outcome::ToolError(msg) => {
+                self.tool_errors += 1;
+                format!("tool error ({msg})")
+            }
         };
         self.bounds_warnings.push(BoundsWarning {
             location: location.to_owned(),
@@ -359,8 +362,10 @@ fn prove_core_laws_impl(
                     OverlapZ3Status::Overlapping,
                     format!("overlap witness: {model}"),
                 ),
-                Z3Outcome::Unknown(msg) | Z3Outcome::ToolError(msg) => {
-                    (OverlapZ3Status::Unknown, msg)
+                Z3Outcome::Unknown(msg) => (OverlapZ3Status::Unknown, msg),
+                Z3Outcome::ToolError(msg) => {
+                    report.tool_errors += 1;
+                    (OverlapZ3Status::Unknown, format!("tool error ({msg})"))
                 }
             }
         } else {
@@ -491,8 +496,18 @@ fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> 
             Z3Outcome::Unsat => {
                 if let Some(prem_script) = query.premises_only_script() {
                     vacuity_checked += 1;
-                    if matches!(run_z3(&prem_script)?, Z3Outcome::Unsat) {
-                        vacuous_cases += 1;
+                    match run_z3(&prem_script)? {
+                        Z3Outcome::Unsat => vacuous_cases += 1,
+                        Z3Outcome::Sat(_) => {}
+                        Z3Outcome::Unknown(msg) => {
+                            return entry(
+                                LawProofStatus::Unknown,
+                                Some(format!("vacuity check inconclusive: {msg}")),
+                            );
+                        }
+                        Z3Outcome::ToolError(msg) => {
+                            return entry(LawProofStatus::ToolError, Some(msg));
+                        }
                     }
                 }
             }
