@@ -11,51 +11,65 @@ grammar CoreDump: CoreLex <-> CoreProgram {
     CoreProgram {
         "core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest* <-> CoreProgram::Program(ss, cs, fs, ts);
     }
+
     DataDecl {
         "struct" Name(n) "[" ps:ParamName* "]" "[" fs:FieldTy* "]" <-> DataDecl::Struct(n, ps, fs);
         "enum" Name(n) "[" ps:ParamName* "]" "[" vs:Variant* "]" <-> DataDecl::Enum(n, ps, vs);
     }
+
     ParamName {
         Name(n) <-> ParamName::Name(n);
     }
+
     FieldTy {
         "(" Name(n) t:CoreTy ")" <-> FieldTy::Field(n, t);
     }
+
     Variant {
         "(" Name(n) "unit" ")" <-> Variant::Unit(n);
         "(" Name(n) "tuple" ts:CoreTy* ")" <-> Variant::Tuple(n, ts);
         "(" Name(n) "record" fs:FieldTy* ")" <-> Variant::Record(n, fs);
     }
+
     CoreConst {
         "const" Name(n) t:CoreTy x:CoreExpr <-> CoreConst::Const(n, t, x);
     }
+
     CoreFn {
         "fn" Name(n) Name(p) "[" ts:ParamName* "]" "[" ps:Param* "]" t:CoreTy r:MaybeExpr d:MaybeExpr b:CoreExpr <-> CoreFn::Fn(n, p, ts, ps, t, r, d, b);
     }
+
     Param {
         "(" v:VarId t:CoreTy ")" <-> Param::Arg(v, t);
     }
+
     CoreTest {
         "test" Name(n) b:CoreExpr <-> CoreTest::Test(n, b);
     }
+
     CoreTy {
         Name(n) <-> CoreTy::Atom(n);
         "[" Name(n) ts:CoreTy* "]" <-> CoreTy::App(n, ts);
     }
+
     Signed {
         Nat(n) <-> Signed::Positive(n);
         "-" Nat(n) <-> Signed::Negative(n);
     }
+
     VarId {
         Nat(i) <-> VarId::Id(i);
     }
+
     MaybeExpr {
         "_" <-> MaybeExpr::Absent;
         x:CoreExpr <-> MaybeExpr::Present(x);
     }
+
     CoreExpr {
         "(" t:CoreTy x:Node ")" <-> CoreExpr::Typed(t, x);
     }
+
     Node {
         "unit" <-> Node::Unit;
         "num" n:Signed <-> Node::Num(n);
@@ -89,12 +103,15 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "binary" Name(op) Name(m) a:CoreExpr b:CoreExpr <-> Node::Binary(op, m, a, b);
         "is" x:CoreExpr p:CorePat <-> Node::Is(x, p);
     }
+
     FieldExpr {
         "(" Name(k) x:CoreExpr ")" <-> FieldExpr::Field(k, x);
     }
+
     Arm {
         p:CorePat b:CoreExpr <-> Arm::Case(p, b);
     }
+
     CorePat {
         "(" "wild" ")" <-> CorePat::Wild;
         "(" "num" n:Signed ")" <-> CorePat::Num(n);
@@ -118,14 +135,17 @@ grammar CoreDump: CoreLex <-> CoreProgram {
         "(" "single" p:CorePat ")" <-> CorePat::Single(p);
         "(" "cons" a:CorePat b:CorePat ")" <-> CorePat::Cons(a, b);
     }
+
     BitPart {
         "lit" Nat(n) Nat(w) <-> BitPart::Lit(n, w);
         "take" v:VarId Nat(w) <-> BitPart::Take(v, w);
     }
+
     FieldPat {
         "(" Name(k) p:CorePat ")" <-> FieldPat::Field(k, p);
         ".." <-> FieldPat::Rest;
     }
+
     BuiltinOp {
         "MapEmpty" <-> BuiltinOp::MapEmpty;
         "MapInsert" <-> BuiltinOp::MapInsert;

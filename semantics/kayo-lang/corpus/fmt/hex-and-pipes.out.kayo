@@ -1,0 +1,25 @@
+// Hex literals, pipe chains, nested generics, right-shift, and `bits!` codecs (messy input).
+enum Nib {
+    Val(U8)
+}
+
+fn first_val(xs: List<Option<U8>>) -> U8 {
+    match xs {
+        [Option::Some(v), ..] => v,
+        _ => 0x00,
+    }
+}
+
+mapping nib_map: U8 <-> Nib {
+    bits![0xA:4, lo:4] <-> Nib::Val(lo),
+}
+
+test fmt_hex_pipes {
+    let shifted: U64 = 64 >> 2;
+    let xs: List<U8> = [0x01, 0x02, 0x03];
+    let total = xs
+        |> List::map(|v| U8::wrapping_add(v, 0x01))
+        |> List::fold(0x00, |acc, v| U8::wrapping_add(acc, v));
+    let hd = first_val([Option::Some(total)]);
+    (shifted, hd, nib_map_decode(0xA5))
+}

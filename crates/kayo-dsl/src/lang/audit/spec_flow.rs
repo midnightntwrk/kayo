@@ -505,6 +505,73 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
+    let mut fmt_fired_rules: BTreeSet<String> = BTreeSet::new();
+    for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+        let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
+        for case in &mut case_entries {
+            if !Path::new(&case.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+            {
+                continue;
+            }
+            // Skip intentional syntax/parse-error negative corpus cases cleanly.
+            let parsed = crate::lang::parser::parse_cst(&case.source);
+            if !parsed.is_ok() {
+                case.legs.insert(
+                    leg_key.clone(),
+                    LegCell::from_verdict(
+                        &LegVerdict::StaticRefusalAgree,
+                        Some("refused:parse-error".to_owned()),
+                    ),
+                );
+                continue;
+            }
+            match crate::lang::fmt::format_source_detailed(
+                &case.source,
+                crate::lang::fmt::FormatOptions::default(),
+            ) {
+                Ok(det) => {
+                    for (node_name, hits) in &det.coverage.node_kinds {
+                        if *hits > 0 {
+                            fmt_fired_rules.insert(format!("fmt::{node_name}"));
+                        }
+                    }
+                    for (slot, hits) in &det.coverage.slots {
+                        if *hits > 0 {
+                            fmt_fired_rules.insert(format!("fmt_slot::{slot}"));
+                        }
+                    }
+                    let out_hash = super::review::blake3_hex(&det.formatted);
+                    case.legs.insert(
+                        leg_key.clone(),
+                        LegCell::from_verdict(
+                            &LegVerdict::Agree,
+                            Some(format!("ok:blake3:{out_hash}")),
+                        ),
+                    );
+                }
+                Err(err) => {
+                    case.parity_ok = false;
+                    case.legs.insert(
+                        leg_key.clone(),
+                        LegCell::from_verdict(
+                            &LegVerdict::Disagree {
+                                expected: CanonicalOutcome::Finished {
+                                    value: "ok:cst-fmt-invariants".to_owned(),
+                                },
+                                actual: CanonicalOutcome::Finished {
+                                    value: format!("err:{err}"),
+                                },
+                            },
+                            Some(format!("err:{err}")),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     super::object::compare(
         &manifest,
         &mut case_entries,
@@ -516,7 +583,7 @@ pub(super) fn run_external_driver_audit(
     // Dynamic rule, function & grammar-production coverage of `[spec]` accumulated across ALL corpus vectors
     let mut rule_rows = Vec::new();
     let mut grammar_prod_rows = Vec::new();
-    let mut fired_rules = BTreeSet::new();
+    let mut fired_rules = fmt_fired_rules;
     let spec_cov = collect_flow_spec_coverage(&base_core, &loaded);
     for m in &base_core.machines {
         for r in &m.rules {
@@ -759,7 +826,13 @@ pub(super) fn run_external_driver_audit(
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
-    let transform_summary = audit_core_transforms(&base_core, spec_cov.case_dep_sets.len());
+    let spec_root = crate::lang::flow::resolve_spec_root_dir(target, &manifest);
+    let transform_summary = audit_core_transforms(
+        &base_core,
+        spec_cov.case_dep_sets.len(),
+        &spec_root,
+        flow_meta.audit.require_fmt,
+    );
     let tf_failed = transform_summary.failures.len();
     report.axes.push(super::AxisScore::build(
         "checks",
@@ -788,14 +861,20 @@ pub(super) fn run_external_driver_audit(
     Ok(report)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs all 7 native Core-IR, comment, fmt, and whitespace invariance checks"
+)]
 fn audit_core_transforms(
     base_core: &crate::lang::core_ir::CoreProgram,
     case_depsets_recorded: usize,
+    spec_root: &Path,
+    require_fmt_fixed_point: bool,
 ) -> super::TransformAuditSummary {
     let base_table = base_core.digest_table();
     let mut failures = Vec::new();
     let mut passed = 0_usize;
-    let total = 4_usize;
+    let mut total = 4_usize;
 
     // 1. World-1 digest matches sealed CoreDigestTable.
     if base_core.semantic_digest == base_table.world1_digest.to_string() {
@@ -859,6 +938,112 @@ fn audit_core_transforms(
         ));
     }
 
+    // 5..7. Source-level whitespace, comment & `kayo fmt` invariance checks over `[spec]` files.
+    let mut spec_kayo_files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(spec_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("kayo") {
+                spec_kayo_files.push(path);
+            }
+        }
+    }
+    spec_kayo_files.sort();
+    if !spec_kayo_files.is_empty() {
+        // 5. `prepend_comment` leaves `canon_surface` bit-for-bit invariant.
+        total += 1;
+        let mut comment_inv_ok = true;
+        for file in &spec_kayo_files {
+            if let Ok(src) = std::fs::read_to_string(file) {
+                let commented =
+                    crate::lang::transform::prepend_comment(&src, "ca-transform-probe");
+                match (
+                    crate::lang::hash::canon_surface_source(&src),
+                    crate::lang::hash::canon_surface_source(&commented),
+                ) {
+                    (Ok(a), Ok(b)) if a == b => {}
+                    _ => {
+                        comment_inv_ok = false;
+                        failures.push(format!(
+                            "comment-invariance: prepending a comment altered canon_surface of `{}`",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+        }
+        if comment_inv_ok {
+            passed += 1;
+        }
+
+        // 6. Every `[spec]` file satisfies all 5 CST `kayo fmt` invariants (and canonical fixed
+        // point when `[hillclimb] require_fmt = true`).
+        total += 1;
+        let mut fmt_spec_ok = true;
+        for file in &spec_kayo_files {
+            if let Ok(src) = std::fs::read_to_string(file) {
+                match crate::lang::fmt::format_source_detailed(
+                    &src,
+                    crate::lang::fmt::FormatOptions::default(),
+                ) {
+                    Ok(det) if !require_fmt_fixed_point || det.unchanged => {}
+                    Ok(_) => {
+                        fmt_spec_ok = false;
+                        failures.push(format!(
+                            "spec-fmt-fixed-point: `{}` is not formatted canonically (run `kayo fmt`)",
+                            file.display()
+                        ));
+                    }
+                    Err(err) => {
+                        fmt_spec_ok = false;
+                        failures.push(format!(
+                            "spec-fmt-invariant: `{}` failed CST formatter oracle: {err}",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+        }
+        if fmt_spec_ok {
+            passed += 1;
+        }
+
+        // 7. Seeded whitespace-perturbation metamorphic check: perturbing indentation/spaces
+        // preserves `canon_surface` AND converges to the exact same `blake3(fmt(src))`.
+        total += 1;
+        let mut ws_meta_ok = true;
+        if let Some(sample_file) = spec_kayo_files.first()
+            && let Ok(src) = std::fs::read_to_string(sample_file)
+        {
+            let perturbed = perturb_safe_whitespace(&src);
+            match (
+                crate::lang::fmt::format_source(&src),
+                crate::lang::fmt::format_source(&perturbed),
+                crate::lang::hash::canon_surface_source(&src),
+                crate::lang::hash::canon_surface_source(&perturbed),
+            ) {
+                (Ok(fa), Ok(fb), Ok(ha), Ok(hb)) if fa == fb && ha == hb => {}
+                (Ok(fa), Ok(fb), _, _) if fa != fb => {
+                    ws_meta_ok = false;
+                    failures.push(format!(
+                        "whitespace-convergence: perturbed `{}` did not converge to identical formatted bytes",
+                        sample_file.display()
+                    ));
+                }
+                _ => {
+                    ws_meta_ok = false;
+                    failures.push(format!(
+                        "whitespace-invariance: perturbed `{}` drifted in canon_surface or parse",
+                        sample_file.display()
+                    ));
+                }
+            }
+        }
+        if ws_meta_ok {
+            passed += 1;
+        }
+    }
+
     super::TransformAuditSummary {
         world1_decls_hashed: base_table.defs.len(),
         case_depsets_recorded,
@@ -868,7 +1053,67 @@ fn audit_core_transforms(
     }
 }
 
+/// Deterministic seeded whitespace perturbation that shifts indentation and horizontal spacing
+/// without altering tokens, string literals, comments, trailing commas, or line structure.
+fn perturb_safe_whitespace(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 128);
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        // Deterministically scramble indentation depth (0, 2, 7 spaces rotating by line index).
+        let extra = match idx % 3 {
+            0 => "",
+            1 => "  ",
+            _ => "       ",
+        };
+        out.push_str(extra);
+        let mut in_str = false;
+        let mut esc = false;
+        let bytes = trimmed.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if !in_str && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                out.push_str(&trimmed[i..]);
+                break;
+            }
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                out.push(char::from(b));
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            out.push(char::from(b));
+            if matches!(b, b',' | b'=') && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+                out.push_str("  ");
+            }
+            i += 1;
+        }
+        out.push('\n');
+    }
+    out
+}
 
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "evaluates equivalent_outputs, distinct_outputs, and fixed_point flow properties"
+)]
 pub(super) fn evaluate_flow_properties(
     specs: &[FlowPropertySpec],
     cases: &[CaseAuditEntry],
@@ -895,13 +1140,23 @@ pub(super) fn evaluate_flow_properties(
                 } else {
                     format!("{proj}:")
                 };
-                if let Some(value) = CompareLeg::CANONICAL.iter().find_map(|leg| {
-                    entry
-                        .legs
-                        .get(&format!("{prefix}{}", leg.as_str()))?
-                        .output
-                        .as_deref()
-                }) {
+                let value = CompareLeg::CANONICAL
+                    .iter()
+                    .find_map(|leg| {
+                        entry
+                            .legs
+                            .get(&format!("{prefix}{}", leg.as_str()))?
+                            .output
+                            .as_deref()
+                    })
+                    .or_else(|| {
+                        entry
+                            .legs
+                            .get(&format!("{prefix}kayo-dsl-fmt"))?
+                            .output
+                            .as_deref()
+                    });
+                if let Some(value) = value {
                     resolved.push((cid.as_str(), value));
                 } else {
                     failures.push(format!("missing {proj} output for {cid}"));
@@ -910,10 +1165,30 @@ pub(super) fn evaluate_flow_properties(
                 failures.push(format!("missing case `{cid}` in flow"));
             }
         }
-        if resolved.len() < 2 && failures.is_empty() {
-            failures.push("property requires at least 2 cases".to_owned());
+        let min_cases = if spec.relation == PropertyRelation::FixedPoint {
+            1
+        } else {
+            2
+        };
+        if resolved.len() < min_cases && failures.is_empty() {
+            failures.push(format!("property requires at least {min_cases} case(s)"));
         } else if failures.is_empty() {
             match spec.relation {
+                PropertyRelation::FixedPoint => {
+                    for &(cid, val) in &resolved {
+                        if let Some(entry) = by_id.get(cid) {
+                            let expected = format!(
+                                "ok:blake3:{}",
+                                super::review::blake3_hex(&entry.source)
+                            );
+                            if val != expected {
+                                failures.push(format!(
+                                    "`{cid}` is not a formatting fixed point (expected `{expected}`, got `{val}`)"
+                                ));
+                            }
+                        }
+                    }
+                }
                 PropertyRelation::EquivalentOutputs => {
                     let (first_id, first_val) = resolved[0];
                     for &(cid, val) in &resolved[1..] {

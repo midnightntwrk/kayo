@@ -9,9 +9,11 @@ pub mod cache_adapter;
 pub mod certify_cmd;
 pub mod corpus_tools;
 pub mod daemon;
+pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
 pub mod lean_cmd;
+pub mod lsp_cmd;
 pub mod migrate;
 pub mod oracle;
 
@@ -1241,8 +1243,14 @@ pub enum Command {
     Check(Box<CheckArgs>),
     /// Explain a canonical Kayo diagnostic refusal code (or `--list` all registered codes).
     Explain(explain_cmd::ExplainArgs),
-    /// Format `.kayo` source files with self-checking AST, comment, and idempotence verification.
+    /// Format `.kayo` source files with self-checking CST, token-spelling, comment, and idempotence verification.
     Fmt(fmt_cmd::FmtArgs),
+    /// Launch the Kayo LSP 3.17 language server over stdio (supports `--spec <spec.kayo>` for any user grammar DSL).
+    Lsp(lsp_cmd::LspArgs),
+    /// 1-shot structured semantic, diagnostic, symbol, hover, blast-radius, and Z3 proof inspection for humans & AI agents.
+    Inspect(lsp_cmd::InspectArgs),
+    /// Semantic declaration-level diff over `DefDigest { I, S, T }` and transitive reverse-cone blast radius.
+    Diff(diff_cmd::DiffArgs),
     /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
     Run(Box<RunArgs>),
     /// Build specification artifacts (`--target all|wit|editor|wasm-component`).
@@ -1608,6 +1616,20 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
         }
         Command::Fmt(args) => {
             let (clean, rendered) = fmt_cmd::run(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Lsp(args) => {
+            lsp_cmd::run_lsp(args)?;
+            Ok(true)
+        }
+        Command::Inspect(args) => {
+            let (clean, rendered) = lsp_cmd::run_inspect(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Diff(args) => {
+            let (clean, rendered) = diff_cmd::run(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }

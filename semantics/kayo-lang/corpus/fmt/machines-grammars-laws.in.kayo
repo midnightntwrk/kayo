@@ -1,0 +1,23 @@
+// Machines, grammars with separated lists, laws with quantifiers, and fold queries (messy input).
+enum   MiniExpr{Lit(Int),Pair(List<MiniExpr>)}
+tokens   MiniLex{
+#[skip]   Ws="[ \t\r\n]+",
+Num:Int="[0-9]+",
+}
+grammar   MiniG:MiniLex<->MiniExpr{
+Num(n)<->MiniExpr::Lit(n);
+"["   xs:{MiniExpr   ","}+   "]"<->MiniExpr::Pair(xs);
+}
+machine   StepCounter{
+tapes{count:U64,limit:U64}
+rule   inc{count:c=>c+1}where{requires   c<limit;}
+}
+law   monotone_step:forall   [s1,s2]   in   StepCounter::steps.s2.tapes.count>s1.tapes.count;
+query   total_steps(trace:Trace<StepCounter>)->U64{
+List::fold(trace,0,|acc,_step|acc+1)
+}
+test   fmt_full_surface{
+let   tr=StepCounter::run({count:0,limit:3});
+let   parsed=MiniG_parse(["[","1",",","2","]"]);
+(tr.last.tapes.count,total_steps(tr),parsed is Option::Some(_))
+}

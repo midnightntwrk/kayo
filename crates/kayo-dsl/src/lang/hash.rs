@@ -18,7 +18,7 @@ use crate::lang::ast::{
 };
 use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
 use crate::lang::parser::parse_program;
-use crate::lang::span::{LangError, Span};
+use crate::lang::span::LangError;
 
 /// Schema version of [`canon_surface`] framing.
 pub const CANON_SURFACE_VERSION: u32 = 1;
@@ -183,34 +183,6 @@ pub fn canon_expr(expr: &Expr) -> ContentDigest {
     let mut sink = CanonSink::new(CANON_EXPR_DOMAIN);
     expr.canon_encode(&mut sink);
     sink.finish()
-}
-
-/// Returns the source [`Span`] of a [`Pat`].
-#[must_use]
-#[deny(clippy::wildcard_enum_match_arm)]
-pub(crate) const fn pat_span(pat: &Pat) -> Span {
-    match pat {
-        Pat::Wild(s)
-        | Pat::Int(_, s)
-        | Pat::BigInt(_, s)
-        | Pat::Bool(_, s)
-        | Pat::Str(_, s)
-        | Pat::Var(_, s)
-        | Pat::At(_, _, s)
-        | Pat::Or(_, _, s)
-        | Pat::Some(_, s)
-        | Pat::None(s)
-        | Pat::Ok(_, s)
-        | Pat::Err(_, s)
-        | Pat::Tuple(.., s)
-        | Pat::Ctor { span: s, .. }
-        | Pat::CtorStruct { span: s, .. }
-        | Pat::Struct { span: s, .. }
-        | Pat::Bits(_, s)
-        | Pat::ListEmpty(s)
-        | Pat::ListSingle(_, s)
-        | Pat::ListCons { span: s, .. } => *s,
-    }
 }
 
 /// Flattens a parser-synthesized right-nested N-tuple expression `(e1, e2, ..., en)` into its

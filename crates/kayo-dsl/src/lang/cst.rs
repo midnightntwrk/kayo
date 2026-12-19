@@ -9,7 +9,8 @@
 //! 2. **Canonical AST roundtrip**: `parse_str(unparse(ast)) == Some(ast)` with automatic minimal
 //!    parenthesization derived directly from the grammar's `precedence { ... }` table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_eval::Val;
@@ -18,6 +19,8 @@ use crate::lang::grammar_lr::{
     CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
     try_skip_grammar_trivia_for_grammar,
 };
+use crate::lang::syntax_tree::{GreenElement, GreenNode, GreenToken, RedNode, SyntaxKind, TriviaItem};
+use crate::lang::trivia::TriviaKind;
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -667,4 +670,840 @@ fn join_tokens_safely(toks: &[String]) -> String {
         out.push_str(tok);
     }
     out
+}
+
+// ============================================================================
+// Wave 3: Unified Green/Red CST, Context-Aware CPCT+ Error Recovery &
+// Topiary-Style Generic DSL Formatting for Any `CoreGrammar`
+// ============================================================================
+
+/// Reserved [`SyntaxKind`] tags for [`CoreGrammar`] lossless Green/Red CSTs.
+pub const GRAMMAR_ROOT_KIND: SyntaxKind = SyntaxKind(0);
+/// Error-recovery wrapper node kind in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_ERROR_KIND: SyntaxKind = SyntaxKind(1);
+/// Leaf token kind in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_TOKEN_KIND: SyntaxKind = SyntaxKind(2);
+/// Synthetic EOF token kind carrying trailing file trivia in [`CoreGrammar`] CSTs.
+pub const GRAMMAR_EOF_KIND: SyntaxKind = SyntaxKind(3);
+/// Base offset added to CFG nonterminal indices (`4 + nt_idx`).
+pub const GRAMMAR_NT_BASE: u16 = 4;
+
+/// A single syntax error and minimal CPCT+ repair recorded during resilient LR parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrammarParseDiagnostic {
+    /// Source span where the error occurred.
+    pub span: NodeSpan,
+    /// Human-readable diagnostic message.
+    pub message: String,
+    /// Human-readable description of the applied CPCT+ repair (`insert ...` / `delete ...`).
+    pub repair: String,
+}
+
+/// Output of resilient lossless Green/Red CST parsing for any [`CoreGrammar`]
+/// ([`parse_grammar_cst_resilient`]).
+#[derive(Debug, Clone)]
+pub struct GrammarCstResult {
+    /// Unified lossless Green/Red CST root (`root.full_text() == src` unconditionally).
+    pub root: Arc<GreenNode>,
+    /// Reduced AST value when zero errors occurred (`Some` iff `diagnostics.is_empty()`).
+    pub ast: Option<Val>,
+    /// Exact diagnostics and CPCT+ repairs encountered during parsing.
+    pub diagnostics: Vec<GrammarParseDiagnostic>,
+    /// Human-readable nonterminal name lookup indexed by `SyntaxKind.0 - GRAMMAR_NT_BASE`.
+    pub nonterm_names: Vec<String>,
+}
+
+impl GrammarCstResult {
+    /// Returns a [`RedNode`] root facade over `self.root`.
+    #[must_use]
+    pub fn red_root(&self) -> Arc<RedNode> {
+        RedNode::new_root(Arc::clone(&self.root))
+    }
+
+    /// Returns `true` when parsing succeeded with zero errors.
+    #[must_use]
+    pub const fn is_ok(&self) -> bool {
+        self.diagnostics.is_empty() && self.ast.is_some()
+    }
+
+    /// Resolves a [`SyntaxKind`] back to a display label.
+    #[must_use]
+    pub fn kind_name(&self, kind: SyntaxKind) -> String {
+        match kind {
+            GRAMMAR_ROOT_KIND => "Root".to_owned(),
+            GRAMMAR_ERROR_KIND => "Error".to_owned(),
+            GRAMMAR_TOKEN_KIND => "Token".to_owned(),
+            GRAMMAR_EOF_KIND => "Eof".to_owned(),
+            other => {
+                let idx = usize::from(other.0.saturating_sub(GRAMMAR_NT_BASE));
+                self.nonterm_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("NT#{idx}"))
+            }
+        }
+    }
+}
+
+/// Splits raw trivia bytes (`whitespace`, `\n`, `// ...`, `/* ... */`) into Roslyn/Biome
+/// [`TriviaItem`]s without losing a single byte.
+fn split_raw_trivia_items(raw: &str) -> Vec<TriviaItem> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            out.push(TriviaItem {
+                kind: TriviaKind::Newline,
+                text: "\n".into(),
+            });
+            i += 1;
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(TriviaItem {
+                kind: TriviaKind::LineComment,
+                text: raw[start..i].into(),
+            });
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i = bytes.len();
+            }
+            out.push(TriviaItem {
+                kind: TriviaKind::BlockComment,
+                text: raw[start..i].into(),
+            });
+        } else {
+            let start = i;
+            while i < bytes.len()
+                && bytes[i] != b'\n'
+                && !(bytes[i] == b'/'
+                    && i + 1 < bytes.len()
+                    && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*'))
+            {
+                i += 1;
+            }
+            out.push(TriviaItem {
+                kind: TriviaKind::Whitespace,
+                text: raw[start..i].into(),
+            });
+        }
+    }
+    out
+}
+
+/// Partitions raw inter-token trivia into `(prev_trailing, next_leading)` using the exact Roslyn /
+/// Biome ownership rule (trailing up to & including the first `\n`; leading after that `\n`).
+fn split_roslyn_gap(gap: &str) -> (Vec<TriviaItem>, Vec<TriviaItem>) {
+    let mut trailing = Vec::new();
+    let mut leading = Vec::new();
+    let mut saw_nl = false;
+    for item in split_raw_trivia_items(gap) {
+        if saw_nl {
+            leading.push(item);
+        } else {
+            let is_nl = item.is_newline();
+            trailing.push(item);
+            if is_nl {
+                saw_nl = true;
+            }
+        }
+    }
+    (trailing, leading)
+}
+
+#[derive(Clone, Debug)]
+enum CpctOp {
+    Insert(usize),
+    Delete,
+}
+
+type ScanMemo = BTreeMap<(usize, usize), Option<(usize, String, usize, usize)>>;
+
+fn memo_scan(
+    g: &CoreGrammar,
+    table: &LrTable,
+    state: usize,
+    src: &str,
+    byte_pos: usize,
+    memo: &mut ScanMemo,
+) -> Option<(usize, String, usize, usize)> {
+    if let Some(cached) = memo.get(&(state, byte_pos)) {
+        return cached.clone();
+    }
+    let res = scan_next_token_context_aware(g, table, state, src, byte_pos);
+    memo.insert((state, byte_pos), res.clone());
+    res
+}
+
+/// Bounded Diekmann & Tratt CPCT+ minimal-cost repair search over `(state_stack, byte_pos)` pairs
+/// with memoized Tier A context-aware scanning (cost <= 3, expanded nodes <= 500).
+#[expect(
+    clippy::too_many_lines,
+    reason = "bounded Diekmann-Tratt CPCT+ BFS over context-aware (state_stack, byte_pos)"
+)]
+fn find_cpct_repair(
+    g: &CoreGrammar,
+    table: &LrTable,
+    state_stack: &[usize],
+    src: &str,
+    byte_pos: usize,
+    memo: &mut ScanMemo,
+) -> Option<CpctOp> {
+    const MAX_COST: usize = 3;
+    const MAX_NODES: usize = 500;
+    const VALIDATE_SHIFTS: usize = 3;
+
+    #[derive(Clone)]
+    struct SearchNode {
+        stack: Vec<usize>,
+        pos: usize,
+        cost: usize,
+        first_op: Option<CpctOp>,
+    }
+
+    fn can_shift_n(
+        g: &CoreGrammar,
+        table: &LrTable,
+        mut stack: Vec<usize>,
+        src: &str,
+        mut pos: usize,
+        shifts_needed: usize,
+        memo: &mut ScanMemo,
+    ) -> bool {
+        let mut shifts = 0usize;
+        let mut steps = 0usize;
+        while shifts < shifts_needed && steps < 64 {
+            steps += 1;
+            let Some(&state) = stack.last() else {
+                return false;
+            };
+            let Some((tid, _, _, next_pos)) = memo_scan(g, table, state, src, pos, memo) else {
+                return false;
+            };
+            match table.actions[state].get(&tid).copied() {
+                Some(LrAction::Accept) => return true,
+                Some(LrAction::Shift(ns)) => {
+                    stack.push(ns);
+                    pos = next_pos;
+                    shifts += 1;
+                }
+                Some(LrAction::Reduce(pidx)) => {
+                    let prod = &table.cfg.prods[pidx];
+                    let pop_n = prod.rhs.len();
+                    if stack.len() <= pop_n {
+                        return false;
+                    }
+                    stack.truncate(stack.len() - pop_n);
+                    let top = *stack.last().unwrap_or(&0);
+                    if matches!(prod.action, CfgAction::Accept) {
+                        return true;
+                    }
+                    let Some(&ns) = table.gotos[top].get(&prod.lhs) else {
+                        return false;
+                    };
+                    stack.push(ns);
+                }
+                Some(LrAction::NonAssocError) | None => return false,
+            }
+        }
+        shifts >= shifts_needed
+    }
+
+    let mut queue = VecDeque::new();
+    queue.push_back(SearchNode {
+        stack: state_stack.to_vec(),
+        pos: byte_pos,
+        cost: 0,
+        first_op: None,
+    });
+    let mut expanded = 0usize;
+
+    while let Some(node) = queue.pop_front() {
+        if expanded >= MAX_NODES {
+            break;
+        }
+        expanded += 1;
+        if node.cost > 0
+            && can_shift_n(g, table, node.stack.clone(), src, node.pos, VALIDATE_SHIFTS, memo)
+        {
+            return node.first_op;
+        }
+        if node.cost >= MAX_COST {
+            continue;
+        }
+        let Some(&state) = node.stack.last() else {
+            continue;
+        };
+
+        // 1. Try inserting any valid terminal accepted in `state`.
+        for (&tid, &action) in &table.actions[state] {
+            if matches!(table.cfg.terms[tid], CfgTerm::Eof) {
+                continue;
+            }
+            let mut next_stack = node.stack.clone();
+            let ok = match action {
+                LrAction::Shift(ns) => {
+                    next_stack.push(ns);
+                    true
+                }
+                LrAction::Reduce(pidx) => {
+                    let prod = &table.cfg.prods[pidx];
+                    let pop_n = prod.rhs.len();
+                    if next_stack.len() > pop_n {
+                        next_stack.truncate(next_stack.len() - pop_n);
+                        let top = *next_stack.last().unwrap_or(&0);
+                        if let Some(&ns) = table.gotos[top].get(&prod.lhs) {
+                            next_stack.push(ns);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                LrAction::Accept | LrAction::NonAssocError => false,
+            };
+            if ok {
+                queue.push_back(SearchNode {
+                    stack: next_stack,
+                    pos: node.pos,
+                    cost: node.cost + 1,
+                    first_op: node.first_op.clone().or(Some(CpctOp::Insert(tid))),
+                });
+            }
+        }
+
+        // 2. Try deleting the next token/character at `node.pos`.
+        if let Some((_, _, _, next_pos)) = memo_scan(g, table, state, src, node.pos, memo)
+            && next_pos > node.pos
+        {
+            queue.push_back(SearchNode {
+                stack: node.stack.clone(),
+                pos: next_pos,
+                cost: node.cost + 1,
+                first_op: node.first_op.clone().or(Some(CpctOp::Delete)),
+            });
+        }
+    }
+    None
+}
+
+/// Parses `src` with `g` into the unified lossless Green/Red CST ([`GreenNode`]) with automatic
+/// context-aware CPCT+ error recovery over `(lr_state, byte_offset)` pairs.
+///
+/// Guarantees `result.root.full_text() == src` unconditionally — even on broken/partial inputs.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "shift-reduce Green CST builder with bounded context-aware CPCT+ error recovery"
+)]
+pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResult {
+    let table = cached_lalr1_table(g);
+    let nonterm_names: Vec<String> = table.cfg.nonterms.iter().map(|nt| nt.name.clone()).collect();
+
+    // Fast path on valid input: run exact LR(1) shift-reduce building interior `GreenNode`s!
+    let mut state_stack: Vec<usize> = vec![0];
+    let mut green_stack: Vec<GreenElement> = Vec::new();
+    let mut diagnostics: Vec<GrammarParseDiagnostic> = Vec::new();
+    let mut memo: ScanMemo = BTreeMap::new();
+    let mut byte_pos = 0usize;
+    let mut pending_leading: Vec<TriviaItem> = Vec::new();
+    let mut shifted_any = false;
+    let mut steps = 0usize;
+    let max_steps = src.len().saturating_mul(16).max(256);
+
+    // Track last pushed token pointer via an index table so we can attach Roslyn trailing trivia
+    // cleanly on every shift without extra passes.
+    let mut raw_tokens: Vec<(usize, usize, String)> = Vec::new();
+    let mut shift_history: Vec<(usize, usize)> = Vec::new(); // (tok_start, tok_end)
+
+    while steps < max_steps {
+        steps += 1;
+        let state = *state_stack.last().unwrap_or(&0);
+        let scanned = memo_scan(g, &table, state, src, byte_pos, &mut memo);
+
+        let action = scanned
+            .as_ref()
+            .and_then(|(tid, _, _, _)| table.actions[state].get(tid).copied());
+
+        match (scanned, action) {
+            (Some((_tid, text, tok_start, next_pos)), Some(LrAction::Shift(next_state))) => {
+                let gap = src.get(byte_pos..tok_start).unwrap_or("");
+                if shifted_any {
+                    let (prev_trail, next_lead) = split_roslyn_gap(gap);
+                    attach_trailing_to_last_green(&mut green_stack, prev_trail);
+                    pending_leading.extend(next_lead);
+                } else {
+                    pending_leading.extend(split_raw_trivia_items(gap));
+                }
+                let leading = std::mem::take(&mut pending_leading);
+                let gtok = Arc::new(GreenToken::new(
+                    GRAMMAR_TOKEN_KIND,
+                    leading,
+                    text.clone(),
+                    Vec::new(),
+                ));
+                green_stack.push(GreenElement::Token(gtok));
+                state_stack.push(next_state);
+                raw_tokens.push((tok_start, next_pos, text));
+                shift_history.push((tok_start, next_pos));
+                byte_pos = next_pos;
+                shifted_any = true;
+            }
+            (_, Some(LrAction::Reduce(prod_idx))) => {
+                let prod = &table.cfg.prods[prod_idx];
+                let pop_n = prod.rhs.len();
+                if state_stack.len() <= pop_n || green_stack.len() < pop_n {
+                    break;
+                }
+                let start_idx = green_stack.len() - pop_n;
+                let children: Vec<GreenElement> = green_stack.drain(start_idx..).collect();
+                state_stack.truncate(state_stack.len() - pop_n);
+                if matches!(prod.action, CfgAction::Accept) {
+                    let tail_gap = src.get(byte_pos..).unwrap_or("");
+                    let mut root_children = children;
+                    if !tail_gap.is_empty() {
+                        if shifted_any {
+                            let (prev_trail, eof_lead) = split_roslyn_gap(tail_gap);
+                            attach_trailing_to_last_green(&mut root_children, prev_trail);
+                            root_children.push(GreenElement::Token(Arc::new(GreenToken::new(
+                                GRAMMAR_EOF_KIND,
+                                eof_lead,
+                                "",
+                                Vec::new(),
+                            ))));
+                        } else {
+                            root_children.push(GreenElement::Token(Arc::new(GreenToken::new(
+                                GRAMMAR_EOF_KIND,
+                                split_raw_trivia_items(tail_gap),
+                                "",
+                                Vec::new(),
+                            ))));
+                        }
+                    }
+                    let root = Arc::new(GreenNode::new(GRAMMAR_ROOT_KIND, root_children));
+                    let ast = if diagnostics.is_empty() {
+                        parse_cst_lr(g, src).map(|c| c.ast)
+                    } else {
+                        None
+                    };
+                    return GrammarCstResult {
+                        root,
+                        ast,
+                        diagnostics,
+                        nonterm_names,
+                    };
+                }
+                let nt_kind = SyntaxKind(
+                    GRAMMAR_NT_BASE.saturating_add(u16::try_from(prod.lhs).unwrap_or(0)),
+                );
+                let node = Arc::new(GreenNode::new(nt_kind, children));
+                let top = *state_stack.last().unwrap_or(&0);
+                let Some(&next_state) = table.gotos[top].get(&prod.lhs) else {
+                    green_stack.push(GreenElement::Node(node));
+                    break;
+                };
+                state_stack.push(next_state);
+                green_stack.push(GreenElement::Node(node));
+            }
+            (_, Some(LrAction::Accept)) => {
+                let tail_gap = src.get(byte_pos..).unwrap_or("");
+                if !tail_gap.is_empty() {
+                    if shifted_any {
+                        let (prev_trail, eof_lead) = split_roslyn_gap(tail_gap);
+                        attach_trailing_to_last_green(&mut green_stack, prev_trail);
+                        green_stack.push(GreenElement::Token(Arc::new(GreenToken::new(
+                            GRAMMAR_EOF_KIND,
+                            eof_lead,
+                            "",
+                            Vec::new(),
+                        ))));
+                    } else {
+                        green_stack.push(GreenElement::Token(Arc::new(GreenToken::new(
+                            GRAMMAR_EOF_KIND,
+                            split_raw_trivia_items(tail_gap),
+                            "",
+                            Vec::new(),
+                        ))));
+                    }
+                }
+                let root = Arc::new(GreenNode::new(GRAMMAR_ROOT_KIND, green_stack));
+                let ast = if diagnostics.is_empty() {
+                    parse_cst_lr(g, src).map(|c| c.ast)
+                } else {
+                    None
+                };
+                return GrammarCstResult {
+                    root,
+                    ast,
+                    diagnostics,
+                    nonterm_names,
+                };
+            }
+            (scanned_opt, _) => {
+                // Syntax error! Run bounded context-aware CPCT+ repair.
+                let expected: Vec<String> = table.actions[state]
+                    .keys()
+                    .take(4)
+                    .map(|&tid| table.cfg.terms[tid].display())
+                    .collect();
+                let err_span = match &scanned_opt {
+                    Some((_, _, s, e)) => NodeSpan::from_bytes(src, *s, *e),
+                    None => NodeSpan::from_bytes(src, byte_pos, (byte_pos + 1).min(src.len())),
+                };
+                let found_desc = match &scanned_opt {
+                    Some((_, txt, _, _)) if !txt.is_empty() => format!("`{txt}`"),
+                    _ => "end of input".to_owned(),
+                };
+
+                if let Some(op) = find_cpct_repair(g, &table, &state_stack, src, byte_pos, &mut memo)
+                {
+                    match op {
+                        CpctOp::Insert(tid) => {
+                            let repair_label = format!("insert {}", table.cfg.terms[tid].display());
+                            diagnostics.push(GrammarParseDiagnostic {
+                                span: err_span,
+                                message: format!(
+                                    "unexpected {found_desc}; expected one of {}",
+                                    expected.join(", ")
+                                ),
+                                repair: repair_label,
+                            });
+                            if let Some(LrAction::Shift(ns)) = table.actions[state].get(&tid).copied()
+                            {
+                                // Synthetic zero-width ghost error node (preserves exact source bytes!).
+                                let ghost = Arc::new(GreenNode::new(GRAMMAR_ERROR_KIND, Vec::new()));
+                                green_stack.push(GreenElement::Node(ghost));
+                                state_stack.push(ns);
+                                continue;
+                            }
+                        }
+                        CpctOp::Delete => {
+                            if let Some((_, txt, tok_start, next_pos)) = scanned_opt
+                                && next_pos > byte_pos
+                            {
+                                diagnostics.push(GrammarParseDiagnostic {
+                                    span: err_span,
+                                    message: format!(
+                                        "unexpected {found_desc}; expected one of {}",
+                                        expected.join(", ")
+                                    ),
+                                    repair: format!("delete `{txt}`"),
+                                });
+                                let bad_slice = src.get(byte_pos..next_pos).unwrap_or("");
+                                let err_tok = Arc::new(GreenToken::new(
+                                    GRAMMAR_ERROR_KIND,
+                                    std::mem::take(&mut pending_leading),
+                                    bad_slice,
+                                    Vec::new(),
+                                ));
+                                green_stack.push(GreenElement::Node(Arc::new(GreenNode::new(
+                                    GRAMMAR_ERROR_KIND,
+                                    vec![GreenElement::Token(err_tok)],
+                                ))));
+                                byte_pos = next_pos;
+                                let _ = tok_start;
+                                shifted_any = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Fallback panic-mode slice so every remaining byte is still losslessly preserved.
+                diagnostics.push(GrammarParseDiagnostic {
+                    span: err_span,
+                    message: format!(
+                        "unexpected {found_desc}; expected one of {}",
+                        expected.join(", ")
+                    ),
+                    repair: "skip remaining unparseable tokens".to_owned(),
+                });
+                break;
+            }
+        }
+    }
+
+    // Preserve any unconsumed tail bytes inside a lossless Error node so `root.full_text() == src`.
+    if byte_pos < src.len() {
+        let rest = src.get(byte_pos..).unwrap_or("");
+        let tail_tok = Arc::new(GreenToken::new(
+            GRAMMAR_ERROR_KIND,
+            std::mem::take(&mut pending_leading),
+            rest,
+            Vec::new(),
+        ));
+        green_stack.push(GreenElement::Node(Arc::new(GreenNode::new(
+            GRAMMAR_ERROR_KIND,
+            vec![GreenElement::Token(tail_tok)],
+        ))));
+    } else if !pending_leading.is_empty() {
+        green_stack.push(GreenElement::Token(Arc::new(GreenToken::new(
+            GRAMMAR_EOF_KIND,
+            pending_leading,
+            "",
+            Vec::new(),
+        ))));
+    }
+
+    GrammarCstResult {
+        root: Arc::new(GreenNode::new(GRAMMAR_ROOT_KIND, green_stack)),
+        ast: None,
+        diagnostics,
+        nonterm_names,
+    }
+}
+
+fn attach_trailing_to_last_green(stack: &mut [GreenElement], trailing: Vec<TriviaItem>) {
+    fn attach_last_in_node(node: &mut GreenNode, trailing: Vec<TriviaItem>) -> bool {
+        for el in node.children.iter_mut().rev() {
+            match el {
+                GreenElement::Token(tok_arc) => {
+                    if !tok_arc.text.is_empty() {
+                        let tok = Arc::make_mut(tok_arc);
+                        let add_len: usize = trailing.iter().map(|t| t.text.len()).sum();
+                        tok.trailing.extend(trailing);
+                        tok.text_len += add_len;
+                        node.text_len += add_len;
+                        return true;
+                    }
+                }
+                GreenElement::Node(child_arc) => {
+                    let before = child_arc.text_len;
+                    let child = Arc::make_mut(child_arc);
+                    if attach_last_in_node(child, trailing.clone()) {
+                        let added = child.text_len - before;
+                        node.text_len += added;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    if trailing.is_empty() {
+        return;
+    }
+    for el in stack.iter_mut().rev() {
+        match el {
+            GreenElement::Token(tok_arc) => {
+                if !tok_arc.text.is_empty() {
+                    let tok = Arc::make_mut(tok_arc);
+                    let add_len: usize = trailing.iter().map(|t| t.text.len()).sum();
+                    tok.trailing.extend(trailing);
+                    tok.text_len += add_len;
+                    return;
+                }
+            }
+            GreenElement::Node(node_arc) => {
+                let node = Arc::make_mut(node_arc);
+                if attach_last_in_node(node, trailing.clone()) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`].
+///
+/// Formats `src` directly over [`parse_grammar_cst_resilient`]'s lossless Green CST, applying
+/// clean structural spacing & indentation cues (`{ ... }` blocks, `( )`/`[ ]` delimiters, `;`/`,`,
+/// preserved raw token slices and Roslyn/Biome comments), then verifies AST equivalence, comment
+/// preservation, and idempotence before returning.
+///
+/// # Errors
+/// Returns an error message if `src` fails to parse or if the self-check oracle disagrees.
+pub fn format_grammar_source(g: &CoreGrammar, src: &str) -> Result<String, String> {
+    let before = parse_grammar_cst_resilient(g, src);
+    if !before.is_ok() {
+        let first = before
+            .diagnostics
+            .first()
+            .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
+        return Err(first);
+    }
+    let formatted = format_grammar_green(&before.root);
+    if formatted == src {
+        return Ok(formatted);
+    }
+    let after = parse_grammar_cst_resilient(g, &formatted);
+    if !after.is_ok() {
+        return Err("generic formatter self-check failed: output did not re-parse".to_owned());
+    }
+    if before.ast != after.ast {
+        return Err("generic formatter self-check failed: AST drifted".to_owned());
+    }
+    if before.root.comment_texts() != after.root.comment_texts() {
+        return Err("generic formatter self-check failed: comments changed".to_owned());
+    }
+    let second = format_grammar_green(&after.root);
+    if second != formatted {
+        return Err("generic formatter self-check failed: output is not idempotent".to_owned());
+    }
+    Ok(formatted)
+}
+
+fn format_grammar_green(root: &GreenNode) -> String {
+    let tokens = root.tokens();
+    let mut out = String::with_capacity(root.text_len + 32);
+    let mut indent = 0usize;
+    let mut prev_text: Option<&str> = None;
+
+    let push_indent = |buf: &mut String, level: usize| {
+        for _ in 0..(level * 4) {
+            buf.push(' ');
+        }
+    };
+
+    for tok in &tokens {
+        if tok.kind == GRAMMAR_EOF_KIND {
+            for c in tok.leading_comments() {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                push_indent(&mut out, indent);
+                out.push_str(&c.text);
+                out.push('\n');
+            }
+            continue;
+        }
+        let text = &*tok.text;
+        if text == "}" {
+            indent = indent.saturating_sub(1);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            prev_text = None;
+        }
+        for c in tok.leading_comments() {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            push_indent(&mut out, indent);
+            out.push_str(&c.text);
+            out.push('\n');
+            prev_text = None;
+        }
+        if out.is_empty() || out.ends_with('\n') {
+            push_indent(&mut out, indent);
+        } else if let Some(prev) = prev_text
+            && generic_needs_space(prev, text)
+        {
+            out.push(' ');
+        }
+        out.push_str(text);
+        let mut had_line_comment = false;
+        for c in tok.trailing_comments() {
+            out.push(' ');
+            out.push_str(&c.text);
+            if c.kind == TriviaKind::LineComment {
+                out.push('\n');
+                had_line_comment = true;
+            }
+        }
+        if text == "{" {
+            indent += 1;
+            if !had_line_comment {
+                out.push('\n');
+            }
+            prev_text = None;
+        } else if text == ";" {
+            if !had_line_comment {
+                out.push('\n');
+            }
+            prev_text = None;
+        } else if had_line_comment {
+            prev_text = None;
+        } else {
+            prev_text = Some(text);
+        }
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn generic_needs_space(prev: &str, next: &str) -> bool {
+    if matches!(next, "," | ";" | ")" | "]" | "." | ":" | "::") {
+        return false;
+    }
+    if matches!(prev, "(" | "[" | "." | "::") {
+        return false;
+    }
+    if next == "(" && prev.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::elaborate_spec;
+
+    fn sample_arith_grammar() -> CoreGrammar {
+        let spec = r#"
+enum Expr { Lit(Int), Add(Expr, Expr), Mul(Expr, Expr) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar Arith: Lex <-> Expr {
+    Num(n) <-> Expr::Lit(n);
+    a "+" b <-> Expr::Add(a, b);
+    a "*" b <-> Expr::Mul(a, b);
+    "(" e ")" <-> e;
+    precedence {
+        left Expr::Mul;
+        left Expr::Add;
+    }
+}
+"#;
+        let core = elaborate_spec(spec).expect("elaborate arith grammar");
+        core.grammars.into_iter().next().expect("Arith grammar")
+    }
+
+    #[test]
+    fn grammar_resilient_cst_is_lossless_recovers_with_cpct_and_formats_generically() {
+        let g = sample_arith_grammar();
+        // 1. Valid input with comments & messy spacing: lossless CST + generic formatting!
+        let messy = "/* header */ 1   +  (2  *   3) // trailing\n";
+        let ok = parse_grammar_cst_resilient(&g, messy);
+        assert!(ok.is_ok(), "diagnostics: {:?}", ok.diagnostics);
+        assert_eq!(ok.root.full_text(), messy, "valid CST must be 100% lossless");
+
+        let formatted = format_grammar_source(&g, messy).expect("generic format");
+        assert!(formatted.contains("1 + (2 * 3)"), "got: {formatted}");
+        assert!(formatted.contains("/* header */"), "got: {formatted}");
+        assert!(formatted.contains("// trailing"), "got: {formatted}");
+
+        // 2. Broken input (`1 + + 2`): CPCT+ recovers cleanly and preserves every byte losslessly!
+        let broken = "1 + + 2\n";
+        let rec = parse_grammar_cst_resilient(&g, broken);
+        assert!(!rec.is_ok(), "broken input must emit CPCT+ diagnostic");
+        assert_eq!(
+            rec.root.full_text(),
+            broken,
+            "error-recovered CST must preserve 100% of original bytes"
+        );
+        assert!(
+            rec.diagnostics.iter().any(|d| d.repair.contains("delete") || d.repair.contains("insert")),
+            "expected CPCT+ repair: {:?}",
+            rec.diagnostics
+        );
+    }
 }

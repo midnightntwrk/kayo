@@ -214,6 +214,11 @@ pub(super) fn prepare(
         if p.applies_to != Domain::All && p.applies_to != domain {
             continue;
         }
+        if p.kind == "fmt" {
+            // Host-tool formatting projection evaluated natively over every single-file corpus
+            // entry during `kayo hillclimb` audit (no duplicate `.kayo` formatter required in [spec]).
+            continue;
+        }
         if !matches!(p.kind.as_str(), "" | "end" | "check" | "canonical")
             || p.compare.iter().any(|c| c != "result")
         {

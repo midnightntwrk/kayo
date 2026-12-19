@@ -1,0 +1,778 @@
+#![forbid(unsafe_code)]
+//! Shared incremental semantic & IDE engine for `kayo lsp` and `kayo inspect` (human + AI agents).
+//!
+//! Built directly on top of Layer 0's unified lossless Green/Red CST ([`parse_cst`] and
+//! [`parse_grammar_cst_resilient`]) and `DefDigest { interface, semantic, transitive }` early
+//! cutoff ([`CoreDigestTable`] + [`reverse_cone`]) — zero `salsa` dependency and `wasm32`-clean.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use serde::{Deserialize, Serialize};
+
+use crate::lang::ast::{Program, TopItem};
+use crate::lang::cache::{ArtifactCache, ToolchainId};
+use crate::lang::check::check_and_elaborate;
+use crate::lang::core_hash::CoreDigestTable;
+use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
+use crate::lang::cst::{
+    GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult,
+    format_grammar_source, parse_grammar_cst_resilient,
+};
+use crate::lang::diagnostics::lookup_diagnostic;
+use crate::lang::fmt::{
+    FormatError, FormatOptions, format_source_with_options, lint_smashed_lines,
+};
+use crate::lang::parser::cst::{CstParseResult, KayoSyntaxKind, parse_cst};
+use crate::lang::prove::{LawProofEntry, LawProofStatus, prove_core_laws_with_z3_cached};
+use crate::lang::span::{LangError, Span};
+use crate::lang::syntax_tree::{RedNode, offset_to_line_col};
+use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
+
+/// Diagnostic severity matching LSP (`1 = Error`, `2 = Warning`, `3 = Information`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdeSeverity {
+    /// Lexical, syntax, or static semantic refusal.
+    Error,
+    /// Non-blocking structural lint warning (e.g., `smashed-line`).
+    Warning,
+    /// Informational overlay (e.g., proof status).
+    Information,
+}
+
+impl IdeSeverity {
+    /// LSP numeric severity (`1 = Error`, `2 = Warning`, `3 = Information`).
+    #[must_use]
+    pub const fn lsp_code(self) -> u8 {
+        match self {
+            Self::Error => 1,
+            Self::Warning => 2,
+            Self::Information => 3,
+        }
+    }
+}
+
+/// 1-based line/column source range for IDE / agent responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeRange {
+    /// 1-based start line.
+    pub start_line: u32,
+    /// 1-based start column.
+    pub start_col: u32,
+    /// 1-based end line.
+    pub end_line: u32,
+    /// 1-based end column.
+    pub end_col: u32,
+}
+
+impl IdeRange {
+    /// Constructs an [`IdeRange`] from byte offsets `(start, end)` in `src`.
+    #[must_use]
+    pub fn from_bytes(src: &str, start: usize, end: usize) -> Self {
+        let (sl, sc) = offset_to_line_col(src, start);
+        let (el, ec) = offset_to_line_col(src, end.max(start));
+        Self {
+            start_line: sl,
+            start_col: sc,
+            end_line: el,
+            end_col: ec,
+        }
+    }
+
+    /// Converts a [`Span`] into an [`IdeRange`] using `src` for end coordinates.
+    #[must_use]
+    pub fn from_span(src: &str, span: Span) -> Self {
+        Self::from_bytes(src, span.start, span.end)
+    }
+}
+
+/// Single diagnostic emitted by [`WorkspaceEngine`] or [`GenericDslEngine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeDiagnostic {
+    /// Source range.
+    pub range: IdeRange,
+    /// Diagnostic severity.
+    pub severity: IdeSeverity,
+    /// Canonical diagnostic code (`KY####`, `smashed-line`, or `cpct-recovery`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Human-readable message.
+    pub message: String,
+    /// Optional `kayo explain` hint / repair suggestion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// Outline / document symbol entry extracted directly from the lossless CST (works even when the
+/// file contains syntax errors!).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeSymbol {
+    /// Declaration name.
+    pub name: String,
+    /// Kind label (`fn`, `struct`, `enum`, `machine`, `rule`, `law`, `query`, `grammar`, ...).
+    pub kind: String,
+    /// Full declaration range.
+    pub range: IdeRange,
+    /// Identifier selection range.
+    pub selection_range: IdeRange,
+}
+
+/// Definition target returned by go-to-definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeLocation {
+    /// Document URI.
+    pub uri: String,
+    /// Target symbol range.
+    pub range: IdeRange,
+    /// Target symbol name.
+    pub name: String,
+    /// Declaration kind label.
+    pub kind: String,
+}
+
+/// Hover payload returned for a cursor position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeHover {
+    /// Markdown hover body (signature, type, fields, or Z3 law proof status + counterexample).
+    pub markdown: String,
+    /// Token range covered by the hover.
+    pub range: IdeRange,
+}
+
+/// Declaration-level content-addressing & reverse-cone blast radius snapshot (for `kayo inspect`
+/// and `kayo/blastRadius` SLSP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeBlastRadius {
+    /// Declaration key (`namespace::name`).
+    pub decl: String,
+    /// Interface digest (early-cutoff boundary).
+    pub interface_digest: String,
+    /// Semantic body digest.
+    pub semantic_digest: String,
+    /// Transitive closure digest.
+    pub transitive_digest: String,
+    /// Every declaration in the reverse dependency cone that depends on `decl`.
+    pub reverse_cone: Vec<String>,
+}
+
+/// Early-cutoff delta summary recorded on [`WorkspaceEngine::update_document`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlyCutoffSummary {
+    /// `true` iff no declaration's `interface` digest changed (dependent files can skip re-check!).
+    pub early_cutoff_hit: bool,
+    /// Declarations whose `interface` digest changed.
+    pub interface_changed: Vec<String>,
+    /// Declarations whose `semantic` digest changed.
+    pub semantic_changed: Vec<String>,
+    /// Declarations whose `transitive` digest changed.
+    pub transitive_changed: Vec<String>,
+}
+
+impl EarlyCutoffSummary {
+    fn from_blast_radius(report: &BlastRadiusReport) -> Self {
+        let fmt_key = |k: &DeclKey| format!("{:?}::{}", k.0, k.1);
+        Self {
+            early_cutoff_hit: report.interface_changed.is_empty() && report.removed.is_empty(),
+            interface_changed: report.interface_changed.iter().map(fmt_key).collect(),
+            semantic_changed: report.semantic_changed.iter().map(fmt_key).collect(),
+            transitive_changed: report.transitive_changed.iter().map(fmt_key).collect(),
+        }
+    }
+}
+
+/// Cached per-document snapshot maintained by [`WorkspaceEngine`].
+#[derive(Debug, Clone)]
+pub struct DocumentSnapshot {
+    /// Document URI.
+    pub uri: String,
+    /// Exact source text.
+    pub text: String,
+    /// Lossless resilient CST parse result.
+    pub cst: CstParseResult,
+    /// Sealed Core-IR when static checking succeeded on `partial_program`.
+    pub core: Option<CoreProgram>,
+    /// Stratified Merkle-SCC digest table (`DefDigest { I, S, T }`) when `core` is available.
+    pub digests: Option<CoreDigestTable>,
+    /// Live diagnostics (parse + static `KY####` + `smashed-line` lints).
+    pub diagnostics: Vec<IdeDiagnostic>,
+    /// CST document outline symbols.
+    pub symbols: Vec<IdeSymbol>,
+    /// Early-cutoff summary compared against the previous version of this document.
+    pub cutoff: EarlyCutoffSummary,
+}
+
+/// Stateful incremental workspace engine for `.kayo` files, shared by `kayo lsp` and `kayo inspect`.
+#[derive(Debug, Default)]
+pub struct WorkspaceEngine {
+    docs: BTreeMap<String, DocumentSnapshot>,
+}
+
+impl WorkspaceEngine {
+    /// Creates an empty [`WorkspaceEngine`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            docs: BTreeMap::new(),
+        }
+    }
+
+    /// Removes a closed document from memory.
+    pub fn close_document(&mut self, uri: &str) {
+        self.docs.remove(uri);
+    }
+
+    /// Returns the cached snapshot for `uri`, if open.
+    #[must_use]
+    pub fn snapshot(&self, uri: &str) -> Option<&DocumentSnapshot> {
+        self.docs.get(uri)
+    }
+
+    /// Parses, checks, lints, and updates the [`DocumentSnapshot`] for `uri` using `DefDigest`
+    /// early-cutoff tracking.
+    pub fn update_document(&mut self, uri: &str, text: String) -> &DocumentSnapshot {
+        let prev_digests = self.docs.get(uri).and_then(|d| d.digests.clone());
+        let cst = parse_cst(&text);
+        let mut diagnostics = Vec::new();
+
+        // 1. Lex/parse diagnostics from resilient CST parse.
+        for err in &cst.errors {
+            diagnostics.push(lang_error_to_diagnostic(&text, err));
+        }
+
+        // 2. Static checking over the resilient `partial_program` (all healthy top-level decls
+        // still type-check even when a sibling function has syntax errors!).
+        let mut core = None;
+        let mut digests = None;
+        if !cst.partial_program.items.is_empty() || !cst.partial_program.tests.is_empty() {
+            match check_and_elaborate(&cst.partial_program) {
+                Ok(elaborated) => {
+                    let table = elaborated.digest_table();
+                    digests = Some(table);
+                    core = Some(elaborated);
+                }
+                Err(err) => {
+                    let overlaps_parse_err = err.span().is_some_and(|sp| {
+                        cst.error_spans
+                            .iter()
+                            .any(|ep| sp.start < ep.end && ep.start < sp.end)
+                    });
+                    if !overlaps_parse_err {
+                        diagnostics.push(lang_error_to_diagnostic(&text, &err));
+                    }
+                }
+            }
+        }
+
+        // 3. Structural anti-smashing lint warnings over the lossless CST.
+        for lint in lint_smashed_lines(&text, &cst.root) {
+            diagnostics.push(IdeDiagnostic {
+                range: IdeRange::from_bytes(&text, lint.start, lint.end),
+                severity: IdeSeverity::Warning,
+                code: Some("smashed-line".to_owned()),
+                message: lint.message,
+                hint: Some("Add a trailing comma to expand cleanly across lines".to_owned()),
+            });
+        }
+
+        // 4. Compute early-cutoff delta vs previous snapshot via `DefDigest { I, S, T }`.
+        let cutoff = match (&prev_digests, &digests) {
+            (Some(before), Some(after)) => {
+                EarlyCutoffSummary::from_blast_radius(&measure_blast_radius(before, after))
+            }
+            _ => EarlyCutoffSummary::default(),
+        };
+
+        let symbols = extract_kayo_symbols(&text, &cst.red_root());
+
+        let snap = DocumentSnapshot {
+            uri: uri.to_owned(),
+            text,
+            cst,
+            core,
+            digests,
+            diagnostics,
+            symbols,
+            cutoff,
+        };
+        self.docs
+            .entry(uri.to_owned())
+            .and_modify(|slot| *slot = snap.clone())
+            .or_insert(snap)
+    }
+
+    /// Formats an open document using the Wave 1 CST-native formatter.
+    ///
+    /// # Errors
+    /// Returns [`FormatError`] on parse or self-check failure.
+    pub fn format_document(&self, uri: &str) -> Result<String, FormatError> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Err(FormatError::InputParse(LangError::parse(
+                Span::new(0, 0, 1, 1),
+                format!("document not open: {uri}"),
+            )));
+        };
+        format_source_with_options(&doc.text, FormatOptions::default())
+    }
+
+    /// Resolves hover markdown at 1-based `(line, col)` in `uri`, optionally querying live Z3
+    /// proof verdicts (cached via `cache`) when hovering a `law` declaration.
+    #[must_use]
+    pub fn hover(
+        &self,
+        uri: &str,
+        line: u32,
+        col: u32,
+        prove_laws: bool,
+        cache: Option<&dyn ArtifactCache>,
+    ) -> Option<IdeHover> {
+        let doc = self.docs.get(uri)?;
+        let offset = line_col_to_offset(&doc.text, line, col)?;
+        let tok = doc.cst.red_root().token_at_offset(offset)?;
+        let ident = tok.text();
+        if ident.is_empty() {
+            return None;
+        }
+        let (ts, te) = tok.trimmed_range();
+        let range = IdeRange::from_bytes(&doc.text, ts, te);
+
+        let md = describe_symbol_in_program(
+            ident,
+            &doc.cst.partial_program,
+            doc.core.as_ref(),
+            doc.digests.as_ref(),
+            prove_laws,
+            cache,
+        )?;
+        Some(IdeHover {
+            markdown: md,
+            range,
+        })
+    }
+
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` across all open documents.
+    #[must_use]
+    pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
+        let doc = self.docs.get(uri)?;
+        let offset = line_col_to_offset(&doc.text, line, col)?;
+        let tok = doc.cst.red_root().token_at_offset(offset)?;
+        let ident = tok.text();
+        if ident.is_empty() {
+            return None;
+        }
+        // Prefer same-document symbol first, then search across open workspace documents.
+        if let Some(sym) = doc.symbols.iter().find(|s| s.name == ident) {
+            return Some(IdeLocation {
+                uri: doc.uri.clone(),
+                range: sym.selection_range,
+                name: sym.name.clone(),
+                kind: sym.kind.clone(),
+            });
+        }
+        for other in self.docs.values() {
+            if other.uri == uri {
+                continue;
+            }
+            if let Some(sym) = other.symbols.iter().find(|s| s.name == ident) {
+                return Some(IdeLocation {
+                    uri: other.uri.clone(),
+                    range: sym.selection_range,
+                    name: sym.name.clone(),
+                    kind: sym.kind.clone(),
+                });
+            }
+        }
+        None
+    }
+
+    /// Computes stratified [`IdeBlastRadius`] (`DefDigest { I, S, T }` + `reverse_cone`) for a
+    /// named declaration in `uri`.
+    #[must_use]
+    pub fn blast_radius_of(&self, uri: &str, decl_name: &str) -> Option<IdeBlastRadius> {
+        let doc = self.docs.get(uri)?;
+        let table = doc.digests.as_ref()?;
+        let (key, def) = table
+            .defs
+            .iter()
+            .find(|(k, _)| k.1 == decl_name || format!("{:?}::{}", k.0, k.1) == decl_name)?;
+        let mut seeds = BTreeSet::new();
+        seeds.insert(key.clone());
+        let cone = reverse_cone(table, &seeds);
+        Some(IdeBlastRadius {
+            decl: format!("{:?}::{}", key.0, key.1),
+            interface_digest: def.interface.to_string(),
+            semantic_digest: def.semantic.to_string(),
+            transitive_digest: def.transitive.to_string(),
+            reverse_cone: cone
+                .into_iter()
+                .map(|k| format!("{:?}::{}", k.0, k.1))
+                .collect(),
+        })
+    }
+
+    /// Runs cached Z3 law proofs on `uri` (for `kayo inspect --prove` and LSP proof overlays).
+    #[must_use]
+    pub fn prove_laws(
+        &self,
+        uri: &str,
+        cache: Option<&dyn ArtifactCache>,
+    ) -> Vec<LawProofEntry> {
+        let Some(core) = self.docs.get(uri).and_then(|d| d.core.as_ref()) else {
+            return Vec::new();
+        };
+        run_cached_z3_laws(core, cache)
+    }
+}
+
+fn run_cached_z3_laws(core: &CoreProgram, cache: Option<&dyn ArtifactCache>) -> Vec<LawProofEntry> {
+    if core.laws.is_empty() {
+        return Vec::new();
+    }
+    let res = if let Some(c) = cache {
+        prove_core_laws_with_z3_cached(core, c, &ToolchainId::current())
+    } else {
+        crate::lang::prove::prove_core_laws_with_z3(core)
+    };
+    res.map_or_else(|_| Vec::new(), |r| r.laws)
+}
+
+fn describe_symbol_in_program(
+    ident: &str,
+    prog: &Program,
+    core: Option<&CoreProgram>,
+    digests: Option<&CoreDigestTable>,
+    prove_laws: bool,
+    cache: Option<&dyn ArtifactCache>,
+) -> Option<String> {
+    for item in &prog.items {
+        match item {
+            TopItem::Fn(f) if f.name == ident => {
+                let params: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {:?}", p.name, p.ty))
+                    .collect();
+                let mut md = format!(
+                    "```kayo\n{}fn {}({}) -> {:?}\n```",
+                    if f.is_partial { "partial " } else { "" },
+                    f.name,
+                    params.join(", "),
+                    f.ret_ty
+                );
+                append_digest_footer(&mut md, digests, DeclNamespace::Value, &f.name);
+                return Some(md);
+            }
+            TopItem::Struct(s) if s.name == ident => {
+                let fields: Vec<String> = s
+                    .fields
+                    .iter()
+                    .map(|f| format!("    {}: {:?},", f.name, f.ty))
+                    .collect();
+                let mut md = format!("```kayo\nstruct {} {{\n{}\n}}\n```", s.name, fields.join("\n"));
+                append_digest_footer(&mut md, digests, DeclNamespace::Type, &s.name);
+                return Some(md);
+            }
+            TopItem::Enum(e) if e.name == ident => {
+                let vars: Vec<String> = e.variants.iter().map(|v| format!("    {},", v.name)).collect();
+                let mut md = format!("```kayo\nenum {} {{\n{}\n}}\n```", e.name, vars.join("\n"));
+                append_digest_footer(&mut md, digests, DeclNamespace::Type, &e.name);
+                return Some(md);
+            }
+            TopItem::Machine(m) if m.name == ident => {
+                let mut md = format!("```kayo\nmachine {}\n```", m.name);
+                append_digest_footer(&mut md, digests, DeclNamespace::Machine, &m.name);
+                return Some(md);
+            }
+            TopItem::Law(l) if l.name == ident => {
+                let mut md = format!("```kayo\nlaw {}\n```", l.name);
+                if prove_laws
+                    && let Some(c) = core
+                    && let Some(entry) = run_cached_z3_laws(c, cache)
+                        .into_iter()
+                        .find(|e| e.name == l.name)
+                {
+                    let badge = match entry.status {
+                        LawProofStatus::Proved => "Z3: Proved",
+                        LawProofStatus::Refuted => "Z3: Refuted",
+                        LawProofStatus::Unknown => "Z3: Unknown",
+                        LawProofStatus::ToolError => "Z3: ToolError",
+                    };
+                    md.push_str("\n\n**");
+                    md.push_str(badge);
+                    md.push_str("**");
+                    if let Some(detail) = entry.detail {
+                        md.push_str("\n\n");
+                        md.push_str(&detail);
+                    }
+                }
+                append_digest_footer(&mut md, digests, DeclNamespace::Law, &l.name);
+                return Some(md);
+            }
+            TopItem::Const { name, ty, .. } if name == ident => {
+                let mut md = format!("```kayo\nconst {name}: {ty:?}\n```");
+                append_digest_footer(&mut md, digests, DeclNamespace::Constant, name);
+                return Some(md);
+            }
+            TopItem::Query(q) if q.name == ident => {
+                return Some(format!("```kayo\nquery {}(...) -> {:?}\n```", q.name, q.ret_ty));
+            }
+            TopItem::Effect(e) if e.name == ident => {
+                let ops: Vec<String> = e.fns.iter().map(|f| format!("    fn {}(...);", f.name)).collect();
+                return Some(format!("```kayo\neffect {} {{\n{}\n}}\n```", e.name, ops.join("\n")));
+            }
+            TopItem::Grammar(g) if g.name == ident => {
+                return Some(format!(
+                    "```kayo\ngrammar {}: {} <-> {}\n```",
+                    g.name, g.source, g.ast_ty
+                ));
+            }
+            TopItem::Mapping(m) if m.name == ident => {
+                return Some(format!(
+                    "```kayo\nmapping {}: {:?} <-> {:?}\n```",
+                    m.name, m.src_ty, m.dst_ty
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn append_digest_footer(
+    md: &mut String,
+    digests: Option<&CoreDigestTable>,
+    ns: DeclNamespace,
+    name: &str,
+) {
+    if let Some(table) = digests
+        && let Some(def) = table.defs.get(&(ns, name.to_owned()))
+    {
+        let i_short: String = def.interface.to_string().chars().take(12).collect();
+        let t_short: String = def.transitive.to_string().chars().take(12).collect();
+        let _ = write!(md, "\n\n`DefDigest` I=`{i_short}` T=`{t_short}`");
+    }
+}
+
+fn lang_error_to_diagnostic(src: &str, err: &LangError) -> IdeDiagnostic {
+    let range = err.span().map_or(
+        IdeRange {
+            start_line: 1,
+            start_col: 1,
+            end_line: 1,
+            end_col: 1,
+        },
+        |sp| IdeRange::from_span(src, sp),
+    );
+    let slug = err.refusal_code().unwrap_or("parse-error");
+    let doc = lookup_diagnostic(slug);
+    let code = doc.map_or_else(|| slug.to_owned(), |d| d.code.to_owned());
+    IdeDiagnostic {
+        range,
+        severity: IdeSeverity::Error,
+        code: Some(code),
+        message: err.to_string(),
+        hint: doc.map(|d| format!("{} — run `kayo explain {}`", d.summary, d.code)),
+    }
+}
+
+fn extract_kayo_symbols(src: &str, root: &std::sync::Arc<RedNode>) -> Vec<IdeSymbol> {
+    let mut out = Vec::new();
+    for child in root.child_nodes() {
+        let Some(kind) = KayoSyntaxKind::from_syntax_kind(child.kind()) else {
+            continue;
+        };
+        if !kind.is_top_decl() || kind == KayoSyntaxKind::ImportDecl {
+            continue;
+        }
+        let kind_label = match kind {
+            KayoSyntaxKind::ConstDecl => "const",
+            KayoSyntaxKind::StructDecl => "struct",
+            KayoSyntaxKind::EnumDecl => "enum",
+            KayoSyntaxKind::FnDecl => "fn",
+            KayoSyntaxKind::TapesDecl => "tapes",
+            KayoSyntaxKind::EffectDecl => "effect",
+            KayoSyntaxKind::LawDecl => "law",
+            KayoSyntaxKind::MappingDecl => "mapping",
+            KayoSyntaxKind::TokensDecl => "tokens",
+            KayoSyntaxKind::GrammarDecl => "grammar",
+            KayoSyntaxKind::MachineDecl => "machine",
+            KayoSyntaxKind::QueryDecl => "query",
+            KayoSyntaxKind::TestDecl => "test",
+            _ => continue,
+        };
+        let (ns, ne) = child.trimmed_range();
+        // First `TokIdent` child token inside the declaration header is its symbol name.
+        if let Some(name_tok) = child.children().into_iter().find_map(|el| match el {
+            crate::lang::syntax_tree::RedElement::Token(t)
+                if KayoSyntaxKind::from_syntax_kind(t.kind()) == Some(KayoSyntaxKind::TokIdent) =>
+            {
+                Some(t)
+            }
+            _ => None,
+        }) {
+            let (ss, se) = name_tok.trimmed_range();
+            out.push(IdeSymbol {
+                name: name_tok.text().to_owned(),
+                kind: kind_label.to_owned(),
+                range: IdeRange::from_bytes(src, ns, ne),
+                selection_range: IdeRange::from_bytes(src, ss, se),
+            });
+        }
+    }
+    out
+}
+
+/// Converts 1-based `(line, col)` to a byte offset in `src`.
+#[must_use]
+pub fn line_col_to_offset(src: &str, target_line: u32, target_col: u32) -> Option<usize> {
+    let mut line = 1u32;
+    let mut col = 1u32;
+    for (idx, ch) in src.char_indices() {
+        if line == target_line && col == target_col {
+            return Some(idx);
+        }
+        if ch == '\n' {
+            if line == target_line {
+                return Some(idx);
+            }
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    if line == target_line {
+        Some(src.len())
+    } else {
+        None
+    }
+}
+
+/// Generic IDE / LSP engine for ANY user-defined [`CoreGrammar`] (`kayo lsp --spec mylang.kayo`).
+#[derive(Debug, Clone)]
+pub struct GenericDslEngine {
+    grammar: CoreGrammar,
+    docs: BTreeMap<String, (String, GrammarCstResult)>,
+}
+
+impl GenericDslEngine {
+    /// Creates a new generic DSL engine driven by `grammar`.
+    #[must_use]
+    pub const fn new(grammar: CoreGrammar) -> Self {
+        Self {
+            grammar,
+            docs: BTreeMap::new(),
+        }
+    }
+
+    /// Updates a document using resilient context-aware CPCT+ parsing and returns live diagnostics.
+    pub fn update_document(&mut self, uri: &str, text: String) -> Vec<IdeDiagnostic> {
+        let parsed = parse_grammar_cst_resilient(&self.grammar, &text);
+        let diags: Vec<IdeDiagnostic> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| IdeDiagnostic {
+                range: IdeRange::from_bytes(&text, d.span.start, d.span.end),
+                severity: IdeSeverity::Error,
+                code: Some("cpct-recovery".to_owned()),
+                message: d.message.clone(),
+                hint: Some(format!("CPCT+ repair: {}", d.repair)),
+            })
+            .collect();
+        self.docs.insert(uri.to_owned(), (text, parsed));
+        diags
+    }
+
+    /// Returns CST outline symbols for all user nonterminals in `uri`.
+    #[must_use]
+    pub fn document_symbols(&self, uri: &str) -> Vec<IdeSymbol> {
+        let Some((src, res)) = self.docs.get(uri) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        collect_generic_symbols(src, res, &res.red_root(), &mut out);
+        out
+    }
+
+    /// Formats `uri` using the Topiary-inspired generic CST formatter ([`format_grammar_source`]).
+    ///
+    /// # Errors
+    /// Returns an error description on parse or self-check failure.
+    pub fn format_document(&self, uri: &str) -> Result<String, String> {
+        let Some((src, _)) = self.docs.get(uri) else {
+            return Err(format!("document not open: {uri}"));
+        };
+        format_grammar_source(&self.grammar, src)
+    }
+}
+
+fn collect_generic_symbols(
+    src: &str,
+    res: &GrammarCstResult,
+    node: &std::sync::Arc<RedNode>,
+    out: &mut Vec<IdeSymbol>,
+) {
+    let k = node.kind();
+    if k != GRAMMAR_ROOT_KIND && k != GRAMMAR_ERROR_KIND && k.0 >= GRAMMAR_NT_BASE {
+        let name = res.kind_name(k);
+        if !name.starts_with("__") {
+            let (s, e) = node.trimmed_range();
+            let range = IdeRange::from_bytes(src, s, e);
+            out.push(IdeSymbol {
+                name: name.clone(),
+                kind: "nonterminal".to_owned(),
+                range,
+                selection_range: range,
+            });
+        }
+    }
+    for child in node.child_nodes() {
+        collect_generic_symbols(src, res, &child, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_engine_recovers_symbols_diagnostics_hover_and_early_cutoff() {
+        let mut engine = WorkspaceEngine::new();
+        let uri = "file:///demo.kayo";
+        let v1 = "pub fn helper(x: Int) -> Int {\n    x + 1\n}\n\npub fn caller(y: Int) -> Int {\n    helper(y)\n}\n";
+        let snap1 = engine.update_document(uri, v1.to_owned());
+        assert!(snap1.diagnostics.is_empty(), "{:?}", snap1.diagnostics);
+        assert_eq!(snap1.symbols.len(), 2);
+
+        // Hover over `helper` on line 6 col 6 -> shows signature + DefDigest.
+        let hov = engine.hover(uri, 6, 6, false, None).expect("hover helper");
+        assert!(hov.markdown.contains("fn helper"), "{}", hov.markdown);
+        assert!(hov.markdown.contains("DefDigest"), "{}", hov.markdown);
+
+        // Go-to-definition from call site `helper(y)` jumps to line 1!
+        let def = engine.goto_definition(uri, 6, 6).expect("goto def");
+        assert_eq!(def.name, "helper");
+        assert_eq!(def.range.start_line, 1);
+
+        // Blast radius of `helper` includes `caller` in reverse_cone!
+        let br = engine.blast_radius_of(uri, "helper").expect("blast radius");
+        assert!(br.reverse_cone.iter().any(|d| d.ends_with("::caller")), "{:?}", br.reverse_cone);
+
+        // Body-only edit to `helper` triggers early cutoff (`interface_changed` is empty!).
+        let v2 = "pub fn helper(x: Int) -> Int {\n    x + 2\n}\n\npub fn caller(y: Int) -> Int {\n    helper(y)\n}\n";
+        let snap2 = engine.update_document(uri, v2.to_owned());
+        assert!(snap2.cutoff.early_cutoff_hit, "body edit must hit early cutoff: {:?}", snap2.cutoff);
+        assert!(snap2.cutoff.semantic_changed.iter().any(|d| d.ends_with("::helper")));
+    }
+
+    #[test]
+    fn workspace_engine_keeps_outline_and_diagnostics_alive_on_half_typed_file() {
+        let mut engine = WorkspaceEngine::new();
+        let uri = "file:///broken.kayo";
+        let broken = "fn a() -> Int {\n    1\n}\n\nfn b(x: Int) -> Int {\n    Result::Err(\n}\n\nfn c() -> Int {\n    2\n}\n";
+        let snap = engine.update_document(uri, broken.to_owned());
+        assert!(!snap.diagnostics.is_empty(), "broken fn b must emit diagnostic");
+        assert_eq!(snap.symbols.len(), 3, "CST outline must still list a, b, c");
+        assert!(snap.core.is_some(), "healthy fns a & c must still elaborate!");
+    }
+}

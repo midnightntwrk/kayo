@@ -191,13 +191,23 @@ impl Parser {
                 continue;
             }
 
-            let Some((op, l_bp, r_bp)) = infix_bp(self.peek_kind()) else {
+            let is_shr = *self.peek_kind() == TokenKind::Gt
+                && self.peek_at(1).kind == TokenKind::Gt
+                && self.peek().span.end == self.peek_at(1).span.start;
+            let Some((op, l_bp, r_bp)) = (if is_shr {
+                Some((BinOp::Shr, 15, 16))
+            } else {
+                infix_bp(self.peek_kind())
+            }) else {
                 break;
             };
             if l_bp < min_bp {
                 break;
             }
             self.bump();
+            if is_shr {
+                self.bump();
+            }
             let rhs = self.parse_bp(r_bp)?;
             let sp = lhs.span().merge(rhs.span());
             lhs = Expr::Binary {
@@ -903,7 +913,6 @@ const fn infix_bp(kind: &TokenKind) -> Option<(BinOp, u8, u8)> {
         TokenKind::Caret => Some((BinOp::BitXor, 11, 12)),
         TokenKind::Amp => Some((BinOp::BitAnd, 13, 14)),
         TokenKind::Shl => Some((BinOp::Shl, 15, 16)),
-        TokenKind::Shr => Some((BinOp::Shr, 15, 16)),
         TokenKind::Plus => Some((BinOp::Add, 17, 18)),
         TokenKind::Minus => Some((BinOp::Sub, 17, 18)),
         TokenKind::PlusPlus => Some((BinOp::Concat, 17, 18)),
