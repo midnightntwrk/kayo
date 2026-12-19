@@ -79,16 +79,16 @@ id = "grammar-infix-disabled"
 misunderstanding = "object-language `grammar` ignores precedence-ranked infix rules"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "let res_infix = if lvl > 0 && List::len(infix_ops) > 0 {"
-  replace = "let res_infix = if false && List::len(infix_ops) > 0 {"
+  find = "    if r_lvl > 0 && t_lvl > 0 {"
+  replace = "    if false && r_lvl > 0 && t_lvl > 0 {"
 
 [[mutation]]
 id = "grammar-bracket-ignored"
 misunderstanding = "grouping bracket rule `\"(\" a \")\" => a;` fails to strip outer parentheses"
   [[mutation.edit]]
   file = "eval_base.kayo"
-  find = "if n >= 3 && List::get_or(toks, 0, \"\") == open && List::get_or(toks, n - 1, \"\") == close && parens_balanced_inner(toks, 1, n - 1, 0) {"
-  replace = "if false && n >= 3 && List::get_or(toks, 0, \"\") == open && List::get_or(toks, n - 1, \"\") == close && parens_balanced_inner(toks, 1, n - 1, 0) {"
+  find = "        CfgAction::Pass(i) => List::get(popped, i),"
+  replace = "        CfgAction::Pass(_) => Option::None,"
 
 [[mutation]]
 id = "grammar-highlight-scope-ignored"
@@ -103,8 +103,8 @@ id = "struct-update-drops-base"
 misunderstanding = "struct update `new S { ..base, f: v }` forgets base fields"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "EvalFlow::Ok(KVal::Struct(_, bmap)) => eval_field_inits(rest, w, env, merge_str_maps(acc, bmap)),"
-  replace = "EvalFlow::Ok(KVal::Struct(_, _)) => eval_field_inits(rest, w, env, acc),"
+  find = "EvalFlow::Ok(KVal::Struct(_, bmap)) => eval_field_inits_eff(rest, w, env, merge_str_maps(acc, bmap), effs1),"
+  replace = "EvalFlow::Ok(KVal::Struct(_, _)) => eval_field_inits_eff(rest, w, env, acc, effs1),"
 
 [[mutation]]
 id = "decreases-allows-equal"
@@ -215,8 +215,8 @@ misunderstanding = "`?` on `Result` is silently permitted inside a machine rule 
   replace = "if false && in_rule && is_res {\n                Result::Err(\"result-try-in-rule\")"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                EvalFlow::Refused(\"result-try-in-rule\")\n            } else {"
-  replace = "            EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                EvalFlow::PropNone\n            } else {"
+  find = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::Refused(\"result-try-in-rule\")\n                } else {"
+  replace = "                EvalFlow::Ok(KVal::ErrVal(e)) => if w.in_rule_mode {\n                    EvalFlow::PropNone\n                } else {"
 
 [[mutation]]
 id = "unknown-tokens-group-accepted"

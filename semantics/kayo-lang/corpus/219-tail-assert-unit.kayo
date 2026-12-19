@@ -1,0 +1,10 @@
+fn check_unit(x: Int) -> Unit {
+    assert(x > 0)
+}
+
+test tail_assert_unit {
+    let a: Unit = check_unit(1);
+    let b: Unit = { assert(true) };
+    let _ = (a, b);
+    assert(1 + 1 == 2)
+}

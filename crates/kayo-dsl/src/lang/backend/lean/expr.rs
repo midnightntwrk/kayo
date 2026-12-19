@@ -611,7 +611,7 @@ impl<'a> LeanEmitCtx<'a> {
     ) -> String {
         let vc = self.fresh("as");
         let ec = self.emit_expr(cond, Some(&TypeExpr::Bool));
-        let next = rest.map_or_else(|| "(pure true)".to_owned(), |r| self.emit_expr(r, expected));
+        let next = rest.map_or_else(|| "(pure ())".to_owned(), |r| self.emit_expr(r, expected));
         format!(
             "(do let {vc} ← {ec}; if {vc} then {next} else KayoLift.kRefuse \"assertion-failed\")"
         )

@@ -591,7 +591,7 @@ impl<'a> EmitCtx<'a> {
         expected: Option<&TypeExpr>,
     ) -> String {
         let c = self.emit_expr(cond, Some(&TypeExpr::Bool));
-        let tail = rest.map_or_else(|| "true".to_owned(), |r| self.emit_expr(r, expected));
+        let tail = rest.map_or_else(|| "()".to_owned(), |r| self.emit_expr(r, expected));
         format!("{{ if !({c}) {{ return Err(\"assertion-failed\"); }} {tail} }}")
     }
 

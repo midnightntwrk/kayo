@@ -1481,7 +1481,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             crate::lang::core_eval::EvalOutcome::Finished(v) => {
                 if let Some(test) = core.tests.first()
                     && let Err(why) =
-                        crate::lang::compare::check_test_val_against_ty(&v, test)
+                        crate::lang::compare::check_val_against_ty(&v, test.body.ty())
                 {
                     return (
                         format!("error:output-type-mismatch:{why}"),
@@ -1505,7 +1505,7 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
         match out {
             crate::lang::core_eval::EvalOutcome::Finished(v) => {
                 if let Err(why) =
-                    crate::lang::compare::check_test_val_against_ty(&v, test)
+                    crate::lang::compare::check_val_against_ty(&v, test.body.ty())
                 {
                     return (
                         format!("error:output-type-mismatch:{why}"),

@@ -1076,7 +1076,7 @@ impl<'a> Lowerer<'a> {
                 Self::caps(cx, &Self::mention_set(&[r]), &[]),
                 self.ex(r, cx),
             ),
-            None => (Vec::new(), "VBool(true)".to_owned()),
+            None => (Vec::new(), "VUnit()".to_owned()),
         };
         self.branch(
             "As",

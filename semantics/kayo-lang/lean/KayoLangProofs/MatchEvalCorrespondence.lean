@@ -135,28 +135,28 @@ theorem choose_arm (wf : Fits env defaultFuel xs (pat p v t))
     exact ⟨_, .guarded mat merged guard⟩
 
 macro "dispatch_step" : tactic => `(tactic|
-  (unfold __kayo_fn_eval_match_arms_fuel
+  (unfold __kayo_fn_eval_match_arms_eff_fuel
    rw [runFuel]
    simp only [kayo_eval_trace_method_call_step, kayo_eval_trace_method_call_body,
-     __kayo_body_eval_match_arms, KayoBody.run, Bind.bind, KayoBody.bind,
+     __kayo_body_eval_match_arms_eff, KayoBody.run, Bind.bind, KayoBody.bind,
      KayoBody.request, KayoBody.lift, KayoLift.kLift, pure, KayoBody.constVal, *]))
 
-theorem dispatch_choice {result} (regular : __kayo_fn_is_temporal_pat p = none)
+theorem dispatch_choice {result} {effs : Bindings} (regular : __kayo_fn_is_temporal_pat p = none)
     (choice : Choice k p v w e wh result) :
-    __kayo_fn_eval_match_arms_fuel (k + 1) (.Arm p wh rhs :: arms) v w e =
+    __kayo_fn_eval_match_arms_eff_fuel (k + 1) (.Arm p wh rhs :: arms) v w e effs =
       match result with
-      | none => __kayo_fn_eval_match_arms_fuel k arms v w e
-      | some locals => __kayo_fn_eval_expr_fuel k rhs w locals := by
+      | none => __kayo_fn_eval_match_arms_eff_fuel k arms v w e effs
+      | some locals => __kayo_fn_eval_expr_eff_fuel k rhs w locals effs := by
   cases choice with
   | miss h =>
     dispatch_step
-    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms arms v w e) with
+    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms_eff arms v w e effs) with
     | ok a => cases a <;> rfl
     | _ => rfl
   | @plain bound locals h g =>
     dispatch_step
-    unfold __kayo_fn_eval_expr_fuel
-    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr rhs w locals) with
+    unfold __kayo_fn_eval_expr_eff_fuel
+    cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr_eff rhs w locals effs) with
     | ok a => cases a <;> rfl
     | _ => rfl
   | @guarded bound locals b opt h g guard =>
@@ -168,26 +168,26 @@ theorem dispatch_choice {result} (regular : __kayo_fn_is_temporal_pat p = none)
       cases result with
       | none =>
         dispatch_step
-        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms arms v w e) with
+        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_match_arms_eff arms v w e effs) with
         | ok a => cases a <;> rfl
         | _ => rfl
       | some out =>
         dispatch_step
-        unfold __kayo_fn_eval_expr_fuel
-        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr rhs w out) with
+        unfold __kayo_fn_eval_expr_eff_fuel
+        cases runFuel kayo_eval_trace_method_call_step k (.call_eval_expr_eff rhs w out effs) with
         | ok a => cases a <;> rfl
         | _ => rfl
     | _ => rw [r] at guard; contradiction
 
-def Selected (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e : Bindings)
-    (result : Outcome EvalFlow) :=
+def Selected (fuel : Nat) (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings)
+    (result : Outcome (EvalFlow × Bindings)) :=
   ∃ pre p wh rhs rest locals, arms = pre ++ .Arm p wh rhs :: rest ∧
     Choice (fuel - pre.length - 1) p v w e wh (some locals) ∧
-    result = __kayo_fn_eval_expr_fuel (fuel - pre.length - 1) rhs w locals
+    result = __kayo_fn_eval_expr_eff_fuel (fuel - pre.length - 1) rhs w locals effs
 
-theorem dispatch_available (core : CoreArms env v t arms) (avail : Available arms v)
+theorem dispatch_available {effs : Bindings} (core : CoreArms env v t arms) (avail : Available arms v)
     (fuel : arms.length ≤ k) (guards : GuardsReady k arms v w e) :
-    Selected k arms v w e (__kayo_fn_eval_match_arms_fuel k arms v w e) := by
+    Selected k arms v w e effs (__kayo_fn_eval_match_arms_eff_fuel k arms v w e effs) := by
   induction arms generalizing k with
   | nil => obtain ⟨_, _, _, mem, _⟩ := avail; contradiction
   | cons arm rest ih =>
@@ -218,44 +218,44 @@ theorem dispatch_available (core : CoreArms env v t arms) (avail : Available arm
 
 variable {red : List UInt64}
 
-theorem exhaustive_dispatch
+theorem exhaustive_dispatch {effs : Bindings}
     (layout : ∀ rs, Normalizes arms rs → WellFormed env rs [t])
     (core : CoreArms env v t arms)
     (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e) :
-    Selected defaultFuel arms v w e (__kayo_fn_eval_match_arms arms v w e) := by
+    Selected defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) := by
   obtain ⟨_, _, norm, mem, hit⟩ := match_coverage_sound layout coverage
   exact dispatch_available core (covered_arm_available core norm mem hit) fuel guards
 
-def BodiesSafe (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e : Bindings) :=
-  ∀ pre p wh rhs rest locals, arms = pre ++ .Arm p wh rhs :: rest →
+def BodiesSafe (arms : List KMatchArm) (v : KVal) (w : EvalWorld) (e effs : Bindings) :=
+  ∀ pre p wh rhs rest locals effs', arms = pre ++ .Arm p wh rhs :: rest →
     Choice (defaultFuel - pre.length - 1) p v w e wh (some locals) →
-    __kayo_fn_eval_expr_fuel (defaultFuel - pre.length - 1) rhs w locals ≠
-      .ok (.Refused "non-exhaustive-match")
+    __kayo_fn_eval_expr_eff_fuel (defaultFuel - pre.length - 1) rhs w locals effs ≠
+      .ok (.Refused "non-exhaustive-match", effs')
 
-theorem exhaustive_check_never_non_exhaustive
+theorem exhaustive_check_never_non_exhaustive {effs effs' : Bindings}
     (layout : ∀ rs, Normalizes arms rs → WellFormed env rs [t])
     (core : CoreArms env v t arms)
     (coverage : __kayo_fn_match_coverage arms env = .ok (true, red))
     (fuel : arms.length ≤ defaultFuel) (guards : GuardsReady defaultFuel arms v w e)
-    (bodies : BodiesSafe arms v w e) :
-    Selected defaultFuel arms v w e (__kayo_fn_eval_match_arms arms v w e) ∧
-    __kayo_fn_eval_match_arms arms v w e ≠ .ok (.Refused "non-exhaustive-match") := by
-  have selected := exhaustive_dispatch layout core coverage fuel guards
+    (bodies : BodiesSafe arms v w e effs) :
+    Selected defaultFuel arms v w e effs (__kayo_fn_eval_match_arms_eff arms v w e effs) ∧
+    __kayo_fn_eval_match_arms_eff arms v w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
+  have selected := exhaustive_dispatch (effs := effs) layout core coverage fuel guards
   refine ⟨selected, ?_⟩
   obtain ⟨pre, q, g, b, tail, out, eq, c, h⟩ := selected
   rw [h]
-  exact bodies pre q g b tail out eq c
+  exact bodies pre q g b tail out effs' eq c
 
 def boolArms := [arm .BoolTrue, arm .BoolFalse]
 
 set_option maxRecDepth 8192 in
-theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e : Bindings) :
+theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e effs effs' : Bindings) :
     __kayo_fn_check_match_arms_static boolArms (some .Bool) __kayo_fn_empty_check_env
       false false false .empty = .ok (.ok ()) ∧
     __kayo_fn_match_coverage boolArms __kayo_fn_empty_check_env = .ok (true, []) ∧
-    Selected defaultFuel boolArms (.Bool b) w e (__kayo_fn_eval_match_arms boolArms (.Bool b) w e) ∧
-    __kayo_fn_eval_match_arms boolArms (.Bool b) w e ≠ .ok (.Refused "non-exhaustive-match") := by
+    Selected defaultFuel boolArms (.Bool b) w e effs (__kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs) ∧
+    __kayo_fn_eval_match_arms_eff boolArms (.Bool b) w e effs ≠ .ok (.Refused "non-exhaustive-match", effs') := by
   have coverage : __kayo_fn_match_coverage boolArms __kayo_fn_empty_check_env = .ok (true, []) := by
     decide +kernel
   refine ⟨rfl, coverage, exhaustive_check_never_non_exhaustive
@@ -300,7 +300,7 @@ theorem boolean_dispatch (b : Bool) (w : EvalWorld) (e : Bindings) :
   · intro pre p g rhs tail eq
     have mem : KMatchArm.Arm p (some g) rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
     simp [boolArms, arm] at mem
-  · intro pre p wh rhs tail locals eq _
+  · intro pre p wh rhs tail locals effs'' eq _
     have mem : KMatchArm.Arm p wh rhs ∈ boolArms := eq ▸ List.mem_append_right _ (.head _)
     simp [boolArms, arm] at mem
     have unit : rhs = .Unit := mem.elim (·.2.2) (·.2.2)

@@ -73,7 +73,13 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
     verify_core(&core)
 }
 
-pub(super) fn check(
+/// Run every declared `[hillclimb] compiler_cases` entry and return the map from observed
+/// refusal code to exercising fixture paths.
+///
+/// # Errors
+///
+/// Returns [`LangError`] if any fixture fails to produce its expected refusal code.
+pub fn check(
     target: &Path,
     cases: &[CompilerCase],
 ) -> Result<BTreeMap<String, Vec<String>>, LangError> {

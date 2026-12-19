@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use kayo_dsl::lang::check::check_and_elaborate;
 use kayo_dsl::lang::compare::load_kayo_cases;
 use kayo_dsl::lang::core_eval::{eval_program, EvalOutcome};
+use kayo_dsl::lang::diagnostics;
 use kayo_dsl::lang::hillclimb::generate_surface_mutants;
 use kayo_dsl::lang::parser::parse_program;
 
@@ -39,67 +40,28 @@ fn assert_refused(label: &str, src: &str, expected_code: &str) {
     );
 }
 
-/// Extract every static refusal code emitted by `check.rs` and `compose/`.
+/// Drive static refusal coverage directly from the authoritative `diagnostics.rs` registry.
 fn collect_compiler_refusal_codes() -> BTreeSet<String> {
-    let mut codes = BTreeSet::new();
-    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lang");
-    let mut files = vec![src_dir.join("check.rs")];
-    let compose_dir = src_dir.join("compose");
-    for entry in std::fs::read_dir(&compose_dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", compose_dir.display()))
-    {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            files.push(path);
-        }
-    }
-    for path in files {
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        // Match `LangError::refusal(\n? *"<code-name>"`
-        let bytes = text.as_bytes();
-        let needle = b"LangError::refusal(";
-        let mut i = 0;
-        while i + needle.len() < bytes.len() {
-            if &bytes[i..i + needle.len()] == needle {
-                let mut j = i + needle.len();
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'"' {
-                    let start = j + 1;
-                    let mut end = start;
-                    while end < bytes.len() && bytes[end] != b'"' {
-                        end += 1;
-                    }
-                    if end < bytes.len() {
-                        codes.insert(text[start..end].to_owned());
-                    }
-                }
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
-    }
-    // Dynamic linear/affine scope-exit codes computed from `Linearity` enum in `compose.rs`
-    codes.insert("linear-unconsumed".to_owned());
-    codes.insert("affine-unconsumed".to_owned());
-    codes
+    diagnostics::static_refusal_codes()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
 fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     let required = collect_compiler_refusal_codes();
     assert!(
-        required.len() >= 34,
-        "expected at least 34 refusal codes in check.rs + compose.rs, found {}",
+        required.len() >= 50,
+        "expected at least 50 static refusal codes in diagnostics.rs, found {}",
         required.len()
     );
 
     let lang = repo_root().join("semantics/kayo-lang");
+    let manifest = lang.join("hillclimb.toml");
     let mut covered = BTreeSet::new();
-    for (_, _, src) in load_kayo_cases(&lang.join("hillclimb.toml")).expect("flow corpus") {
+
+    // 1. Single-file corpus entries in hillclimb.toml
+    for (_, _, src) in load_kayo_cases(&manifest).expect("flow corpus") {
         if let Ok(prog) = parse_program(&src)
             && let Err(err) = check_and_elaborate(&prog)
             && let Some(code) = err.refusal_code()
@@ -107,7 +69,30 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
             covered.insert(code.to_owned());
         }
     }
-    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus") {
+    // 2. Multi-file project entries in hillclimb.toml (e.g. private-import, duplicate-declaration)
+    let flow_meta = kayo_dsl::lang::flow::KayoFlowManifest::load(&manifest).expect("load flow meta");
+    for proj in &flow_meta.program {
+        if proj.files.len() > 1 {
+            let entry = lang.join(proj.files.last().expect("entry"));
+            if let Err(err) = kayo_dsl::lang::elaborate_project_or_path(&entry)
+                && let Some(code) = err.refusal_code()
+            {
+                covered.insert(code.to_owned());
+            }
+        }
+    }
+    // 3. Dedicated compiler_cases fixtures in hillclimb.toml
+    let audit_meta = kayo_dsl::lang::audit::load_flow_audit_metadata(&manifest)
+        .expect("load flow audit metadata");
+    let cc_hits = kayo_dsl::lang::audit::compiler_cases::check(
+        &manifest,
+        &audit_meta.audit.compiler_cases,
+    )
+    .expect("compiler_cases check");
+    covered.extend(cc_hits.into_keys());
+    // 4. Dedicated compiler-refusals directory
+    for (code, _, src) in load_kayo_cases(&lang.join("compiler-refusals")).expect("compiler corpus")
+    {
         assert_refused(&code, &src, &code);
         covered.insert(code);
     }
@@ -115,7 +100,7 @@ fn all_compiler_static_refusal_codes_covered_in_flow_corpus() {
     let missing: Vec<&String> = required.difference(&covered).collect();
     assert!(
         missing.is_empty(),
-        "static refusal codes in check.rs/compose.rs missing from flow and compiler refusal corpora: {missing:?}"
+        "static refusal codes in diagnostics.rs missing from hillclimb.toml / compiler_cases / compiler-refusals: {missing:?}"
     );
 }
 

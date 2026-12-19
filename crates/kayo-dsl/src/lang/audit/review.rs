@@ -912,7 +912,7 @@ mod tests {
             .collect();
         assert_eq!(entries.len(), 1);
 
-        // Legacy v1 ledger loads cleanly.
+        // Legacy v1 ledger is rejected (schema v2 required).
         let v1 = r#"
 schema = 1
 [cases.legacy]
@@ -920,9 +920,7 @@ blake3 = "deadbeef"
 status = "approved"
 "#;
         std::fs::write(&path, v1).expect("write v1");
-        let v1_loaded = load_review_ledger(&path).expect("load v1");
-        assert_eq!(v1_loaded.schema, 1);
-        assert!(v1_loaded.cases.contains_key("legacy"));
+        assert!(load_review_ledger(&path).is_err());
 
         // Future unsupported schema is rejected.
         std::fs::write(&path, "schema = 99\n").expect("write v99");

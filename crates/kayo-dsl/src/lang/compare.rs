@@ -1109,36 +1109,6 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
     check_canon_val_against_ty(&parsed, ty)
 }
 
-/// Temporary compatibility bridge for tail `assert(c)`: `typecheck.rs` already types tail
-/// `assert(c)` as `Unit`, while all evaluators still return `bool(true)` until the specs,
-/// backends, and corpus are unified on `Unit`.
-fn ends_with_tail_assert(expr: &crate::lang::core_ir::Expr) -> bool {
-    match expr {
-        crate::lang::core_ir::Expr::Assert { rest: None, .. } => true,
-        crate::lang::core_ir::Expr::Assert { rest: Some(r), .. }
-        | crate::lang::core_ir::Expr::Let { body: r, .. } => ends_with_tail_assert(r),
-        crate::lang::core_ir::Expr::If {
-            then_br, else_br, ..
-        } => ends_with_tail_assert(then_br) || ends_with_tail_assert(else_br),
-        crate::lang::core_ir::Expr::Match { arms, .. } => {
-            arms.iter().any(|(_, body)| ends_with_tail_assert(body))
-        }
-        _ => false,
-    }
-}
-
-/// Check a `core_eval` value against `test.body.ty()`, applying the temporary tail-`assert` bridge
-/// until tail `assert(c)` evaluates to `Unit` across all legs.
-pub(crate) fn check_test_val_against_ty(val: &Val, test: &TestDecl) -> Result<(), String> {
-    if *test.body.ty() == CoreTy::Unit
-        && matches!(val, Val::Bool(true))
-        && ends_with_tail_assert(&test.body)
-    {
-        return Ok(());
-    }
-    check_val_against_ty(val, test.body.ty())
-}
-
 fn validate_leg_outcome(
     leg: CompareLeg,
     outcome: CanonicalOutcome,
@@ -1147,21 +1117,15 @@ fn validate_leg_outcome(
     if leg == CompareLeg::Tooling {
         return outcome;
     }
-    if let (Some(test), CanonicalOutcome::Finished { value }) = (test, &outcome) {
-        if *test.body.ty() == CoreTy::Unit
-            && value == "bool(true)"
-            && ends_with_tail_assert(&test.body)
-        {
-            return outcome;
-        }
-        if let Err(why) = check_canonical_output_against_ty(value, test.body.ty()) {
-            return CanonicalOutcome::Error {
-                message: format!(
-                    "output-type-mismatch({}): {why} (got `{value}`)",
-                    leg.as_str()
-                ),
-            };
-        }
+    if let (Some(test), CanonicalOutcome::Finished { value }) = (test, &outcome)
+        && let Err(why) = check_canonical_output_against_ty(value, test.body.ty())
+    {
+        return CanonicalOutcome::Error {
+            message: format!(
+                "output-type-mismatch({}): {why} (got `{value}`)",
+                leg.as_str()
+            ),
+        };
     }
     outcome
 }
@@ -1276,12 +1240,7 @@ fn evaluate_batch(
             .zip(tests.iter())
             .map(|(out, test)| match out {
                 EvalOutcome::Finished(val) => {
-                    let tail_assert_bool = *test.body.ty() == CoreTy::Unit
-                        && matches!(val, Val::Bool(true))
-                        && ends_with_tail_assert(&test.body);
-                    if !tail_assert_bool
-                        && let Err(why) = check_val_against_ty(&val, test.body.ty())
-                    {
+                    if let Err(why) = check_val_against_ty(&val, test.body.ty()) {
                         CanonicalOutcome::Error {
                             message: format!("output-type-mismatch(core-eval): {why}"),
                         }
@@ -1367,17 +1326,12 @@ fn eval_leg_core(source: &str) -> CanonicalOutcome {
 fn eval_core_program(program: &CoreProgram) -> CanonicalOutcome {
     match eval_program(program) {
         EvalOutcome::Finished(val) => {
-            if let Some(test) = program.tests.first() {
-                let tail_assert_bool = *test.body.ty() == CoreTy::Unit
-                    && matches!(val, Val::Bool(true))
-                    && ends_with_tail_assert(&test.body);
-                if !tail_assert_bool
-                    && let Err(why) = check_val_against_ty(&val, test.body.ty())
-                {
-                    return CanonicalOutcome::Error {
-                        message: format!("output-type-mismatch(core-eval): {why}"),
-                    };
-                }
+            if let Some(test) = program.tests.first()
+                && let Err(why) = check_val_against_ty(&val, test.body.ty())
+            {
+                return CanonicalOutcome::Error {
+                    message: format!("output-type-mismatch(core-eval): {why}"),
+                };
             }
             CanonicalOutcome::Finished {
                 value: canonicalize_val(&val),
@@ -1396,17 +1350,12 @@ fn eval_core_program_with_hooks(
 ) -> CanonicalOutcome {
     match eval_program_with_wasm_hooks(program, wasm_hooks) {
         EvalOutcome::Finished(val) => {
-            if let Some(test) = program.tests.first() {
-                let tail_assert_bool = *test.body.ty() == CoreTy::Unit
-                    && matches!(val, Val::Bool(true))
-                    && ends_with_tail_assert(&test.body);
-                if !tail_assert_bool
-                    && let Err(why) = check_val_against_ty(&val, test.body.ty())
-                {
-                    return CanonicalOutcome::Error {
-                        message: format!("output-type-mismatch(core-eval): {why}"),
-                    };
-                }
+            if let Some(test) = program.tests.first()
+                && let Err(why) = check_val_against_ty(&val, test.body.ty())
+            {
+                return CanonicalOutcome::Error {
+                    message: format!("output-type-mismatch(core-eval): {why}"),
+                };
             }
             CanonicalOutcome::Finished {
                 value: canonicalize_val(&val),

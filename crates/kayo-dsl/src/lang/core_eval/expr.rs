@@ -455,7 +455,7 @@ pub(super) fn eval_list_fold(
 pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: &Env) -> EvalFlow {
     match eval_expr(cond, w, env) {
         EvalFlow::Ok(Val::Bool(true)) => {
-            rest.map_or(EvalFlow::Ok(Val::Bool(true)), |r| eval_expr(r, w, env))
+            rest.map_or(EvalFlow::Ok(Val::Unit), |r| eval_expr(r, w, env))
         }
         EvalFlow::Ok(Val::Bool(false)) => EvalFlow::Refused("assertion-failed".to_owned()),
         EvalFlow::Ok(_) => EvalFlow::Refused("assert-non-bool".to_owned()),

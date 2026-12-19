@@ -656,7 +656,7 @@ fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
         },
         Node::Assert(c, b) => if eval(c, e, w)? == CoreVal::Bool(true) {
             match b {
-                MaybeExpr::Absent => Result::Ok(CoreVal::Bool(true)),
+                MaybeExpr::Absent => Result::Ok(CoreVal::Unit),
                 MaybeExpr::Present(a) => eval(a, e, w),
             }
         } else {

@@ -49,6 +49,10 @@ pub enum KType {
     Bytes,
     Named(Str),
     LiteralRange(Int, Int),
+    Any,
+    Conflict,
+    MachineStep(KType),
+    MachineTapes(KType),
     Generic(Str, KTypeList),
     Tuple(KType, KTypeList),
 }

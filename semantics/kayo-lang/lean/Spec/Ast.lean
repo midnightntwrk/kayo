@@ -25,6 +25,10 @@ inductive KType where
   | Bytes : KType
   | Named : String → KType
   | LiteralRange : Int → Int → KType
+  | Any : KType
+  | Conflict : KType
+  | MachineStep : KType → KType
+  | MachineTapes : KType → KType
   | Generic : String → KTypeList → KType
   | Tuple : KType → KTypeList → KType
 inductive KTypeList where
@@ -48,6 +52,10 @@ def __kayo_canon_KType (x : KType) : String :=
   | .Bytes => "ctor(KType::Bytes" ++ String.intercalate ", " [] ++ ")"
   | .Named a0 => "ctor(KType::Named(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .LiteralRange a0 a1 => "ctor(KType::LiteralRange(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Any => "ctor(KType::Any" ++ String.intercalate ", " [] ++ ")"
+  | .Conflict => "ctor(KType::Conflict" ++ String.intercalate ", " [] ++ ")"
+  | .MachineStep a0 => "ctor(KType::MachineStep(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
+  | .MachineTapes a0 => "ctor(KType::MachineTapes(" ++ String.intercalate ", " [(__kayo_canon_KType a0)] ++ "))"
   | .Generic a0 a1 => "ctor(KType::Generic(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KTypeList a1)] ++ "))"
   | .Tuple a0 a1 => "ctor(KType::Tuple(" ++ String.intercalate ", " [(__kayo_canon_KType a0), (__kayo_canon_KTypeList a1)] ++ "))"
 termination_by structural x
@@ -78,6 +86,10 @@ def __kayo_eq_KType (x y : KType) : Bool :=
   | .Bytes, .Bytes => true
   | .Named a0, .Named b0 => (a0 == b0)
   | .LiteralRange a0 a1, .LiteralRange b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Any, .Any => true
+  | .Conflict, .Conflict => true
+  | .MachineStep a0, .MachineStep b0 => (__kayo_eq_KType a0 b0)
+  | .MachineTapes a0, .MachineTapes b0 => (__kayo_eq_KType a0 b0)
   | .Generic a0 a1, .Generic b0 b1 => (a0 == b0) && (__kayo_eq_KTypeList a1 b1)
   | .Tuple a0 a1, .Tuple b0 b1 => (__kayo_eq_KType a0 b0) && (__kayo_eq_KTypeList a1 b1)
   | _, _ => false
@@ -1195,6 +1207,35 @@ def __kayo_eq_KLawBody (x y : KLawBody) : Bool :=
   | .ForallVals a0 a1, .ForallVals b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KLawBody := ⟨__kayo_eq_KLawBody⟩
+inductive KMappingArm where
+  | Arm : KPat → KPat → KMappingArm
+def __kayo_canon_KMappingArm (x : KMappingArm) : String :=
+  match x with
+  | .Arm a0 a1 => "ctor(KMappingArm::Arm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+instance : KayoCanon KMappingArm := ⟨__kayo_canon_KMappingArm⟩
+instance : Repr KMappingArm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KMappingArm (x y : KMappingArm) : Bool :=
+  match x, y with
+  | .Arm a0 a1, .Arm b0 b1 => (a0 == b0) && (a1 == b1)
+instance : BEq KMappingArm := ⟨__kayo_eq_KMappingArm⟩
+inductive KAttr where
+  | Flag : String → KAttr
+  | Arg : String → String → KAttr
+  | Decreases : KExpr → KAttr
+def __kayo_canon_KAttr (x : KAttr) : String :=
+  match x with
+  | .Flag a0 => "ctor(KAttr::Flag(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Arg a0 a1 => "ctor(KAttr::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Decreases a0 => "ctor(KAttr::Decreases(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KAttr := ⟨__kayo_canon_KAttr⟩
+instance : Repr KAttr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KAttr (x y : KAttr) : Bool :=
+  match x, y with
+  | .Flag a0, .Flag b0 => (a0 == b0)
+  | .Arg a0 a1, .Arg b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Decreases a0, .Decreases b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KAttr := ⟨__kayo_eq_KAttr⟩
 inductive KIdList where
   | Nil : KIdList
   | Single : String → KIdList
@@ -1219,6 +1260,36 @@ def __kayo_eq_KIdList (x y : KIdList) : Bool :=
 termination_by structural x
 end
 instance : BEq KIdList := ⟨__kayo_eq_KIdList⟩
+inductive KOptTypeParams where
+  | None : KOptTypeParams
+  | Some : KIdList → KOptTypeParams
+def __kayo_canon_KOptTypeParams (x : KOptTypeParams) : String :=
+  match x with
+  | .None => "ctor(KOptTypeParams::None" ++ String.intercalate ", " [] ++ ")"
+  | .Some a0 => "ctor(KOptTypeParams::Some(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KOptTypeParams := ⟨__kayo_canon_KOptTypeParams⟩
+instance : Repr KOptTypeParams where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KOptTypeParams (x y : KOptTypeParams) : Bool :=
+  match x, y with
+  | .None, .None => true
+  | .Some a0, .Some b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KOptTypeParams := ⟨__kayo_eq_KOptTypeParams⟩
+inductive KFnDecl where
+  | Fn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
+  | PartialFn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
+def __kayo_canon_KFnDecl (x : KFnDecl) : String :=
+  match x with
+  | .Fn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::Fn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
+  | .PartialFn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::PartialFn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
+instance : KayoCanon KFnDecl := ⟨__kayo_canon_KFnDecl⟩
+instance : Repr KFnDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KFnDecl (x y : KFnDecl) : Bool :=
+  match x, y with
+  | .Fn a0 a1 a2 a3 a4 a5 a6, .Fn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
+  | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
+  | _, _ => false
+instance : BEq KFnDecl := ⟨__kayo_eq_KFnDecl⟩
 inductive KGrammarRhs where
   | Ctor : String → String → KIdList → KGrammarRhs
   | UnitCtor : String → String → KGrammarRhs
@@ -1273,65 +1344,6 @@ def __kayo_eq_KGrammarSym (x y : KGrammarSym) : Bool :=
   | .TypedSep1 a0 a1 a2, .TypedSep1 b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | _, _ => false
 instance : BEq KGrammarSym := ⟨__kayo_eq_KGrammarSym⟩
-inductive KMappingArm where
-  | Arm : KPat → KPat → KMappingArm
-def __kayo_canon_KMappingArm (x : KMappingArm) : String :=
-  match x with
-  | .Arm a0 a1 => "ctor(KMappingArm::Arm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-instance : KayoCanon KMappingArm := ⟨__kayo_canon_KMappingArm⟩
-instance : Repr KMappingArm where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KMappingArm (x y : KMappingArm) : Bool :=
-  match x, y with
-  | .Arm a0 a1, .Arm b0 b1 => (a0 == b0) && (a1 == b1)
-instance : BEq KMappingArm := ⟨__kayo_eq_KMappingArm⟩
-inductive KAttr where
-  | Flag : String → KAttr
-  | Arg : String → String → KAttr
-  | Decreases : KExpr → KAttr
-def __kayo_canon_KAttr (x : KAttr) : String :=
-  match x with
-  | .Flag a0 => "ctor(KAttr::Flag(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Arg a0 a1 => "ctor(KAttr::Arg(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Decreases a0 => "ctor(KAttr::Decreases(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon KAttr := ⟨__kayo_canon_KAttr⟩
-instance : Repr KAttr where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KAttr (x y : KAttr) : Bool :=
-  match x, y with
-  | .Flag a0, .Flag b0 => (a0 == b0)
-  | .Arg a0 a1, .Arg b0 b1 => (a0 == b0) && (a1 == b1)
-  | .Decreases a0, .Decreases b0 => (a0 == b0)
-  | _, _ => false
-instance : BEq KAttr := ⟨__kayo_eq_KAttr⟩
-inductive KOptTypeParams where
-  | None : KOptTypeParams
-  | Some : KIdList → KOptTypeParams
-def __kayo_canon_KOptTypeParams (x : KOptTypeParams) : String :=
-  match x with
-  | .None => "ctor(KOptTypeParams::None" ++ String.intercalate ", " [] ++ ")"
-  | .Some a0 => "ctor(KOptTypeParams::Some(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-instance : KayoCanon KOptTypeParams := ⟨__kayo_canon_KOptTypeParams⟩
-instance : Repr KOptTypeParams where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KOptTypeParams (x y : KOptTypeParams) : Bool :=
-  match x, y with
-  | .None, .None => true
-  | .Some a0, .Some b0 => (a0 == b0)
-  | _, _ => false
-instance : BEq KOptTypeParams := ⟨__kayo_eq_KOptTypeParams⟩
-inductive KFnDecl where
-  | Fn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
-  | PartialFn : (List KAttr) → String → KOptTypeParams → KParamList → KType → (Option KExpr) → KBlock → KFnDecl
-def __kayo_canon_KFnDecl (x : KFnDecl) : String :=
-  match x with
-  | .Fn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::Fn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
-  | .PartialFn a0 a1 a2 a3 a4 a5 a6 => "ctor(KFnDecl::PartialFn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4), (KayoCanon.kCanon a5), (KayoCanon.kCanon a6)] ++ "))"
-instance : KayoCanon KFnDecl := ⟨__kayo_canon_KFnDecl⟩
-instance : Repr KFnDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_eq_KFnDecl (x y : KFnDecl) : Bool :=
-  match x, y with
-  | .Fn a0 a1 a2 a3 a4 a5 a6, .Fn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
-  | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
-  | _, _ => false
-instance : BEq KFnDecl := ⟨__kayo_eq_KFnDecl⟩
 inductive KQualCtor where
   | Ctor : String → String → KQualCtor
 def __kayo_canon_KQualCtor (x : KQualCtor) : String :=

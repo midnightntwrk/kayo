@@ -152,7 +152,7 @@ expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
 expected_laws = { "doubled_hash_even" = "unknown", "Crypto::deterministic" = "unknown" }
-expect = "ok:bool(true)"
+expect = "ok:unit"
 
 [[program]]
 id = "17-law-steps-invariant-term"
@@ -166,7 +166,7 @@ id = "18-law-runs-reachability"
 file = "corpus/18-law-runs-reachability.kayo"
 expected_laws = { "drain_bounded" = "unknown" }
 expected_bounds = ["Drain::tick:U64::Add"]
-expect = "ok:bool(true)"
+expect = "ok:unit"
 
 [[program]]
 id = "19-query-fold-and-last"
@@ -1227,6 +1227,16 @@ expect = "refused:int-overflow"
 id = "218-refuse-map-get-or-overflow"
 file = "corpus/218-refuse-map-get-or-overflow.kayo"
 expect = "refused:int-overflow"
+
+[[program]]
+id = "219-tail-assert-unit"
+file = "corpus/219-tail-assert-unit.kayo"
+expect = "ok:unit"
+
+[[program]]
+id = "220-grammar-lr1-parse"
+file = "corpus/220-grammar-lr1-parse.kayo"
+expect = "ok:tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"x\"), none, ctor(E::Add(ctor(E::Call(str(\"f\"), list([ctor(E::Lit(int(1))), ctor(E::Lit(int(2)))]))), ctor(E::Mul(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), tuple(some(ctor(Prog::One(ctor(Stmt::Let(str(\"y\"), none, ctor(E::Pow(ctor(E::Lit(int(2))), ctor(E::Pow(ctor(E::Lit(int(3))), ctor(E::Lit(int(4)))))))))))), none))"
 
 [[program]]
 id = "visibility-machine-init"

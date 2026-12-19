@@ -1,0 +1,59 @@
+tokens ExprLex {
+    #[skip]
+    Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Id: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+enum E {
+    Lit(Int),
+    Var(Str),
+    Call(Str, List<E>),
+    Add(E, E),
+    Mul(E, E),
+    Pow(E, E),
+    Eq(E, E),
+}
+
+enum Stmt {
+    Let(Str, Option<E>, E),
+}
+
+enum Prog {
+    One(Stmt),
+}
+
+grammar MiniLr : ExprLex <-> Prog {
+    Prog {
+        s:Stmt <-> Prog::One(s);
+    }
+
+    Stmt {
+        "let" Id(name) ann:E? "=" rhs:E ";" <-> Stmt::Let(name, ann, rhs);
+    }
+
+    E {
+        Num(n) <-> E::Lit(n);
+        Id(x) <-> E::Var(x);
+        Id(f) "(" args:{E ","}* ")" <-> E::Call(f, args);
+        "(" e ")" <-> e;
+        a "^" b <-> E::Pow(a, b);
+        a "*" b <-> E::Mul(a, b);
+        a "+" b <-> E::Add(a, b);
+        a "==" b <-> E::Eq(a, b);
+
+        precedence {
+            right E::Pow;
+            left E::Mul;
+            left E::Add;
+            non_assoc E::Eq;
+        }
+    }
+}
+
+test lr1_multi_nonterminal_and_assoc {
+    let p1 = MiniLr_parse_str("let x = f(1, 2) + 3 * 4;");
+    let p2 = MiniLr_parse_str("let y = 2 ^ 3 ^ 4;");
+    let p3 = MiniLr_parse_str("let bad = 1 == 2 == 3;");
+    (p1, (p2, p3))
+}

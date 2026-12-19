@@ -43,7 +43,7 @@ def __kayo_test_main : String :=
   let res : Outcome _ := do
     let __kayo_hooks := __KayoHooks.empty
     let __kayo_hooks ← (pure __kayo_hooks)
-    (do let __k_lv_0 ← (__kayo_fn_eval_core_dump "core1 test t (U8 builtin IntWrappingAdd U8 (U8 num 255) (U8 num 1))"); (let out := __k_lv_0; (do let __k_as_1 ← (match out with | (Except.ok s) => (pure (s == "int(0)")) | _ => (pure false)); if __k_as_1 then (pure true) else KayoLift.kRefuse "assertion-failed")))
+    (do let __k_lv_0 ← (__kayo_fn_eval_core_dump "core1 test t (U8 builtin IntWrappingAdd U8 (U8 num 255) (U8 num 1))"); (let out := __k_lv_0; (do let __k_as_1 ← (match out with | (Except.ok s) => (pure (s == "int(0)")) | _ => (pure false)); if __k_as_1 then (pure ()) else KayoLift.kRefuse "assertion-failed")))
   kayoFormatOutcome res
 
 
