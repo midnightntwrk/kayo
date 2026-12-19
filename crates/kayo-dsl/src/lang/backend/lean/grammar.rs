@@ -357,8 +357,20 @@ fn emit_lr(out: &mut String, g: &CoreGrammar) {
         "def parse (ts : List String) : Option {ast} := do\n  let .n1 v ← parseLoop ((ts.length + 1) * {}) [0] [] ts | none\n  return v\nend {n}LR",
         2 * t.state_count + cfg.prods.len()
     );
+    let skip_line_comment = g.tokens.iter().any(|t| {
+        t.is_skip
+            && g.token_dfas
+                .get(&t.name)
+                .is_some_and(|dfa| dfa.matches_exact("//x"))
+    });
+    let skip_block_comment = g.tokens.iter().any(|t| {
+        t.is_skip
+            && g.token_dfas
+                .get(&t.name)
+                .is_some_and(|dfa| dfa.matches_exact("/* x */"))
+    });
     let _ = writeln!(
         out,
-        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast} :=\n  __kayo_fn_{n}_parse (__kayo_fn_{n}_lex src)"
+        "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast} :=\n  __kayo_fn_{n}_parse (__kayo_fn_{n}_lex src)"
     );
 }

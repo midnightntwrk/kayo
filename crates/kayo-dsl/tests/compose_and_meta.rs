@@ -74,7 +74,10 @@ impl Package {
             .expect("audit"),
         );
         eprintln!("{}\n{log}", self.0.display());
-        assert!(log.contains("Checked ") && log.contains("0 forbidden tokens"));
+        assert!(
+            log.contains("lake check accepted"),
+            "expected lake check acceptance, got: {log}"
+        );
     }
     fn fixture(&self, source: &str) -> PathBuf {
         let file = self.0.join("fixture.kayo");
@@ -266,6 +269,12 @@ fn ledger_composition() {
         &[],
         "theorem commute_1_2",
     );
+    let lake_path = p.0.join("lakefile.lean");
+    let mut lake = fs::read_to_string(&lake_path).expect("read lakefile");
+    if !lake.contains("lean_lib LedgerProof") {
+        lake.push_str("\n@[default_target] lean_lib LedgerProof\n");
+        fs::write(&lake_path, lake).expect("write lakefile");
+    }
     p.audit();
 }
 
@@ -467,19 +476,101 @@ machine Compact emits Int {
         };
         assert!(emit_meta(&core, "Compact", MetaKind::NonInterference, &cfg).is_err());
     }
+}
+
+#[test]
+fn input_rule_noninterference_and_invariants() {
+    // Input-rule machine leaking secret to public tape MUST be refuted with `theorem interference`!
     let input_leak = r"
 machine InputLeak {
     tapes { pub_out: Int, secret: Int, }
     rule leak(x: Int) { pub_out: _ => s + x, secret: s, }
 }";
-    let leak_core = elaborate_spec(input_leak).expect("input leak");
-    let leak_cfg = MetaConfig {
-        public_tapes: vec!["pub_out".into()],
-        secret_tapes: vec!["secret".into()],
-        ..MetaConfig::default()
-    };
-    assert!(
-        emit_meta(&leak_core, "InputLeak", MetaKind::NonInterference, &leak_cfg).is_err(),
-        "autonomous noninterference proof must refuse machines with input rules"
-    );
+    {
+        let p = Package::new("input_leak");
+        p.generate(
+            &p.fixture(input_leak),
+            "InputLeak",
+            "noninterference",
+            &["--public", "pub_out", "--secret", "secret"],
+            "theorem interference",
+        );
+        p.audit();
+    }
+    // Secret-dependent refusal leak MUST be refuted with `theorem interference`!
+    let refusal_leak = r"
+machine RefusalLeak {
+    tapes { pub_out: Int, secret: Int, }
+    rule divide {
+        pub_out: x => x / s,
+        secret: s,
+    }
+}";
+    {
+        let p = Package::new("refusal_leak");
+        p.generate(
+            &p.fixture(refusal_leak),
+            "RefusalLeak",
+            "noninterference",
+            &["--public", "pub_out", "--secret", "secret"],
+            "theorem interference",
+        );
+        p.audit();
+    }
+    // Genuinely non-interferent input-rule machine MUST prove `theorem secure_labeled`!
+    let input_safe = r"
+machine InputSafe {
+    tapes { pub_out: Int, secret: Int, }
+    rule bump(x: Int) { pub_out: p => p + x, secret: s => s + 1, }
+}";
+    {
+        let p = Package::new("input_safe");
+        p.generate(
+            &p.fixture(input_safe),
+            "InputSafe",
+            "noninterference",
+            &["--public", "pub_out", "--secret", "secret"],
+            "theorem secure_labeled",
+        );
+        p.audit();
+    }
+    // Input-rule invariant proof and counterexample violation!
+    let input_inv = r"
+machine InputInv {
+    tapes { a: Int, b: Int, }
+    rule transfer(x: Int) {
+        a: av => av - x,
+        b: bv => bv + x,
+    } where { requires x >= 0; requires av >= x; }
+}";
+    {
+        let p = Package::new("input_inv_ok");
+        p.generate(
+            &p.fixture(input_inv),
+            "InputInv",
+            "invariant",
+            &["--invariant", "a + b == 10 && a >= 0"],
+            "theorem preserved_labeled",
+        );
+        p.audit();
+    }
+    let input_inv_bad = r"
+machine InputInvBad {
+    tapes { a: Int, b: Int, }
+    rule mint(x: Int) {
+        a: av => av + x + 1,
+        b: bv => bv,
+    }
+}";
+    {
+        let p = Package::new("input_inv_bad");
+        p.generate(
+            &p.fixture(input_inv_bad),
+            "InputInvBad",
+            "invariant",
+            &["--invariant", "a + b == 10"],
+            "theorem violation",
+        );
+        p.audit();
+    }
 }

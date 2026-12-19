@@ -1096,3 +1096,39 @@ pub fn eval_outcome_to_canonical(outcome: EvalOutcome) -> CanonicalOutcome {
         EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
     }
 }
+
+/// Summary of Lean trace translation validation across concrete machine cases.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeanTraceValidationSummary {
+    /// Total concrete traces checked by Lean's kernel.
+    pub checked: usize,
+    /// Total transitions validated across all traces.
+    pub transitions: usize,
+    /// Validation errors (empty when every trace matches `<M>Run` under Lean).
+    pub failures: Vec<String>,
+}
+
+/// Validate concrete `CoreEval` machine traces against emitted Lean `<M>Step`/`<M>Run`
+/// transition relations using Lean's kernel (`decide`/`rfl`).
+#[must_use]
+pub fn run_lean_trace_translation_validation(
+    cases: &[(String, CoreProgram)],
+    prelude_dir: &std::path::Path,
+) -> LeanTraceValidationSummary {
+    let mut summary = LeanTraceValidationSummary::default();
+    for (id, core) in cases {
+        if core.machines.is_empty() {
+            continue;
+        }
+        match crate::lang::backend::lean::validate_core_eval_trace_in_lean(core, prelude_dir) {
+            Ok(rep) => {
+                summary.checked += 1;
+                summary.transitions += rep.transitions_checked;
+            }
+            Err(e) => {
+                summary.failures.push(format!("{id}: {e}"));
+            }
+        }
+    }
+    summary
+}

@@ -1,5 +1,8 @@
 module
 
+public import KayoPrelude.Effects
+public import KayoPrelude.Collections
+
 @[expose] public section
 namespace KayoSpec
 
@@ -132,5 +135,128 @@ def TerminatesBy (R : σ → σ → Prop) (measure : σ → Nat) : Prop :=
 theorem TerminatesBy.wellFounded {m : σ → Nat} (h : TerminatesBy R m) :
     WellFounded (fun b a => R a b) :=
   Subrelation.wf (fun step => h step) (measure m).wf
+
+/-- Outcome of a single labeled machine transition (success, refusal, or timeout). -/
+inductive KayoStepOut (Cfg Ev : Type) where
+  | ok (cfg : Cfg) (ev : Option Ev)
+  | refused (code : String)
+  | timeout
+  deriving Repr, BEq
+
+/-- A valid machine trace where every consecutive step is justified by a labeled `.ok` transition. -/
+inductive KayoTrace {Rec Cfg Label Ev : Type}
+    (toCfg : Rec → Cfg)
+    (toEv : Rec → Option Ev)
+    (step : Cfg → Label → KayoStepOut Cfg Ev → Prop) : List Rec → Prop where
+  | single (r : Rec) : KayoTrace toCfg toEv step [r]
+  | snoc {tr : List Rec} {prev next : Rec} {lbl : Label}
+      (h_tr : KayoTrace toCfg toEv step tr)
+      (h_last : kayoListLast tr = .ok prev)
+      (h_step : step (toCfg prev) lbl (.ok (toCfg next) (toEv next))) :
+      KayoTrace toCfg toEv step (tr ++ [next])
+
+/-- A complete run starting from a valid initial record and following only valid labeled transitions. -/
+def KayoRun {Rec Cfg Label Ev : Type}
+    (isInit : Rec → Prop)
+    (toCfg : Rec → Cfg)
+    (toEv : Rec → Option Ev)
+    (step : Cfg → Label → KayoStepOut Cfg Ev → Prop)
+    (tr : List Rec) : Prop :=
+  (∃ r0 rest, tr = r0 :: rest ∧ isInit r0) ∧ KayoTrace toCfg toEv step tr
+
+theorem KayoRun.single {Rec Cfg Label Ev : Type}
+    {isInit : Rec → Prop} {toCfg : Rec → Cfg} {toEv : Rec → Option Ev}
+    {step : Cfg → Label → KayoStepOut Cfg Ev → Prop}
+    {r0 : Rec} (h_init : isInit r0) :
+    KayoRun isInit toCfg toEv step [r0] :=
+  ⟨⟨r0, [], rfl, h_init⟩, .single r0⟩
+
+theorem KayoRun.snoc {Rec Cfg Label Ev : Type}
+    {isInit : Rec → Prop} {toCfg : Rec → Cfg} {toEv : Rec → Option Ev}
+    {step : Cfg → Label → KayoStepOut Cfg Ev → Prop}
+    {tr : List Rec} {prev next : Rec} {lbl : Label}
+    (h_run : KayoRun isInit toCfg toEv step tr)
+    (h_last : kayoListLast tr = .ok prev)
+    (h_step : step (toCfg prev) lbl (.ok (toCfg next) (toEv next))) :
+    KayoRun isInit toCfg toEv step (tr ++ [next]) := by
+  rcases h_run with ⟨⟨r0, rest, rfl, h_init⟩, h_tr⟩
+  exact ⟨⟨r0, rest ++ [next], rfl, h_init⟩, .snoc h_tr h_last h_step⟩
+
+/-- Fuel-bounded generic machine trace runner executing `autoExec` to quiescence and falling back to `handler`. -/
+def kayoRunLoop {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg)
+    (mkRec : Cfg → Option Ev → Rec)
+    (autoExec : Cfg → Outcome (Option (Cfg × Option Ev)))
+    (handler : Cfg → Outcome (Option (Cfg × Option Ev)))
+    : Nat → List Rec → Outcome (List Rec)
+  | 0, _ => .timeout
+  | n + 1, tr => do
+    let last ← KayoLift.kLift (kayoListLast tr)
+    let cur := toCfg last
+    match (← autoExec cur) with
+    | Option.some (nxt, ev) => kayoRunLoop toCfg mkRec autoExec handler n (tr ++ [mkRec nxt ev])
+    | Option.none =>
+      match (← handler cur) with
+      | Option.some (nxt, ev) => kayoRunLoop toCfg mkRec autoExec handler n (tr ++ [mkRec nxt ev])
+      | Option.none => .ok tr
+
+/-- Generic soundness theorem proving that `kayoRunLoop` extending a valid `KayoRun`
+via `autoExec` or `handler` transitions only ever returns a valid `KayoRun`. -/
+theorem kayoRunLoop_sound {Rec Cfg Label Ev : Type}
+    {isInit : Rec → Prop} {toCfg : Rec → Cfg} {toEv : Rec → Option Ev}
+    {mkRec : Cfg → Option Ev → Rec}
+    (h_mkCfg : ∀ c ev, toCfg (mkRec c ev) = c)
+    (h_mkEv : ∀ c ev, toEv (mkRec c ev) = ev)
+    {step : Cfg → Label → KayoStepOut Cfg Ev → Prop}
+    {autoExec : Cfg → Outcome (Option (Cfg × Option Ev))}
+    (h_auto : ∀ c nxt ev, autoExec c = .ok (some (nxt, ev)) → ∃ lbl, step c lbl (.ok nxt ev))
+    {handler : Cfg → Outcome (Option (Cfg × Option Ev))}
+    (h_handler : ∀ c nxt ev, handler c = .ok (some (nxt, ev)) → ∃ lbl, step c lbl (.ok nxt ev))
+    : ∀ n tr out, KayoRun isInit toCfg toEv step tr →
+      kayoRunLoop toCfg mkRec autoExec handler n tr = .ok out →
+      KayoRun isInit toCfg toEv step out := by
+  intro n
+  induction n with
+  | zero =>
+    intro tr out _ h
+    simp [kayoRunLoop] at h
+  | succ n ih =>
+    intro tr out h_run h
+    simp only [kayoRunLoop] at h
+    cases h_last : kayoListLast tr with
+    | refused e =>
+      simp [h_last, Bind.bind, Outcome.bind, KayoLift.kLift] at h
+    | ok last =>
+      simp [h_last, Bind.bind, Outcome.bind, KayoLift.kLift] at h
+      cases h_a : autoExec (toCfg last) with
+      | refused e => simp [h_a] at h
+      | timeout => simp [h_a] at h
+      | ok optA =>
+        simp [h_a] at h
+        cases optA with
+        | some pair =>
+          rcases pair with ⟨nxt, ev⟩
+          obtain ⟨lbl, h_step⟩ := h_auto (toCfg last) nxt ev h_a
+          have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
+            rw [h_mkCfg, h_mkEv]
+            exact h_step
+          exact ih _ _ (h_run.snoc h_last h_step') h
+        | none =>
+          cases h_h : handler (toCfg last) with
+          | refused e => simp [h_h] at h
+          | timeout => simp [h_h] at h
+          | ok optH =>
+            simp [h_h] at h
+            cases optH with
+            | some pair =>
+              rcases pair with ⟨nxt, ev⟩
+              obtain ⟨lbl, h_step⟩ := h_handler (toCfg last) nxt ev h_h
+              have h_step' : step (toCfg last) lbl (.ok (toCfg (mkRec nxt ev)) (toEv (mkRec nxt ev))) := by
+                rw [h_mkCfg, h_mkEv]
+                exact h_step
+              exact ih _ _ (h_run.snoc h_last h_step') h
+            | none =>
+              cases h
+              exact h_run
 
 end KayoSpec

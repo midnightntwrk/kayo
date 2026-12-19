@@ -328,6 +328,73 @@ fn literals(e: &Expr, out: &mut BTreeSet<i128>) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Ok(Val),
+    Refused(String),
+    Timeout,
+    Skipped,
+}
+
+fn sample_input_args(r: &RuleDecl) -> Option<Vec<(Vec<Expr>, String)>> {
+    let params: Vec<&TypeExpr> = r
+        .input
+        .iter()
+        .chain(&r.extra_inputs)
+        .map(|(_, ty)| ty)
+        .collect();
+    if params.is_empty() {
+        return Some(vec![(Vec::new(), String::new())]);
+    }
+    let mut rows: Vec<(Vec<Expr>, String)> = vec![(Vec::new(), String::new())];
+    for ty in params {
+        let choices: Vec<(Expr, String)> = match ty {
+            TypeExpr::Bool => vec![
+                (Expr::Bool(false, T::Bool), " false".to_owned()),
+                (Expr::Bool(true, T::Bool), " true".to_owned()),
+            ],
+            TypeExpr::Int => vec![
+                (Expr::Int(0, T::Int(IntWidth::Int)), " (0 : Int)".to_owned()),
+                (Expr::Int(1, T::Int(IntWidth::Int)), " (1 : Int)".to_owned()),
+            ],
+            TypeExpr::I64 => vec![
+                (Expr::Int(0, T::Int(IntWidth::I64)), " (0 : Int)".to_owned()),
+                (Expr::Int(1, T::Int(IntWidth::I64)), " (1 : Int)".to_owned()),
+            ],
+            TypeExpr::U8 | TypeExpr::U16 | TypeExpr::U32 | TypeExpr::U64 => {
+                let lt = lean_type(ty);
+                let w = IntWidth::from_type(ty);
+                vec![
+                    (Expr::Int(0, T::Int(w)), format!(" (0 : {lt})")),
+                    (Expr::Int(1, T::Int(w)), format!(" (1 : {lt})")),
+                ]
+            }
+            _ => return None,
+        };
+        rows = rows
+            .into_iter()
+            .flat_map(|(exprs, lean_s)| {
+                choices.iter().map(move |(e, ls)| {
+                    let mut next = exprs.clone();
+                    next.push(e.clone());
+                    (next, format!("{lean_s}{ls}"))
+                })
+            })
+            .take(4)
+            .collect();
+    }
+    Some(rows)
+}
+
+fn input_rule_entries(m: &CoreMachine) -> Vec<(String, &RuleDecl)> {
+    m.rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.has_input_parens || r.input.is_some())
+        .map(|(i, r)| (format!("{}_{i}", lean_ident(&r.name)), r))
+        .collect()
+}
+
 impl Search {
     fn new(core: &CoreProgram, m: &CoreMachine, inv: Option<&Expr>) -> Option<Self> {
         let mut constants = BTreeSet::from([0, 1, 2]);
@@ -461,15 +528,58 @@ impl Search {
         eval_program(&probe_core)
     }
 
-    fn ordered(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<Val> {
+    fn evaluate_input(&mut self, seed: usize, rule_name: &str, args: &[Expr]) -> EvalOutcome {
+        let seed = &self.seeds[seed];
+        let body = Expr::MethodCall {
+            base: Box::new(seed.init.clone()),
+            method: rule_name.to_owned(),
+            args: args.to_vec(),
+            result_ty: seed.init.ty().clone(),
+        };
+        let test_body = Expr::Field {
+            base: Box::new(body),
+            field: "last".to_owned(),
+            result_ty: T::Step(self.core.machines[self.machine].name.clone()),
+        };
+        let Ok(probe_core) = self.core.try_reseal(|draft| {
+            draft.tests[0].body = test_body;
+            if seed.state != 0 {
+                draft.machines[self.machine].states.swap(0, seed.state);
+            }
+        }) else {
+            return EvalOutcome::Refused("invalid-core".to_owned());
+        };
+        eval_program(&probe_core)
+    }
+
+    fn probe_auto(&mut self, seed: usize, rs: &[Rule<'_>]) -> ProbeOutcome {
         for r in rs {
             match self.evaluate(seed, &[r]) {
-                EvalOutcome::Finished(v) => return Some(v),
+                EvalOutcome::Finished(v) => return ProbeOutcome::Ok(v),
                 EvalOutcome::Refused(reason) if reason == "input-rule-not-enabled" => (),
-                EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. } => return None,
+                EvalOutcome::Refused(code) => return ProbeOutcome::Refused(code),
+                EvalOutcome::Incomplete { .. } => return ProbeOutcome::Timeout,
             }
         }
-        None
+        ProbeOutcome::Skipped
+    }
+
+    fn probe_input(&mut self, seed: usize, rule_name: &str, args: &[Expr]) -> ProbeOutcome {
+        match self.evaluate_input(seed, rule_name, args) {
+            EvalOutcome::Finished(v) => ProbeOutcome::Ok(v),
+            EvalOutcome::Refused(reason) if reason == "input-rule-not-enabled" => {
+                ProbeOutcome::Skipped
+            }
+            EvalOutcome::Refused(code) => ProbeOutcome::Refused(code),
+            EvalOutcome::Incomplete { .. } => ProbeOutcome::Timeout,
+        }
+    }
+
+    fn ordered(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<Val> {
+        match self.probe_auto(seed, rs) {
+            ProbeOutcome::Ok(v) => Some(v),
+            ProbeOutcome::Refused(_) | ProbeOutcome::Timeout | ProbeOutcome::Skipped => None,
+        }
     }
 
     fn run(&mut self, seed: usize, rs: &[&Rule<'_>]) -> Option<Val> {
@@ -570,7 +680,7 @@ fn overlap(search: &mut Search, rs: &[Rule<'_>], conflict: bool) -> Option<(Stri
     None
 }
 
-const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, kayoCheckInt, KayoRes.bind";
+const REDUCE: &str = "Bind.bind, Pure.pure, KayoLift.kLift, KayoInt.kAdd, KayoInt.kSub, KayoInt.kMul, KayoInt.kDiv, KayoInt.kRem, KayoInt.kTruncDiv, KayoInt.kTruncRem, KayoInt.kNeg, kayoCheckInt, KayoRes.bind";
 
 fn unordered(out: &mut String, n: &str, rs: &[Rule<'_>]) {
     for (i, r) in rs.iter().enumerate() {
@@ -828,6 +938,10 @@ fn supply_predicate(core: &CoreProgram, m: &CoreMachine) -> Result<(String, Stri
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits invariant preservation, progress, and violation proofs over labeled transitions"
+)]
 fn invariant(
     out: &mut String,
     m: &CoreMachine,
@@ -836,6 +950,7 @@ fn invariant(
     core: &CoreProgram,
 ) -> Result<(), LangError> {
     let n = &m.name;
+    let inputs = input_rule_entries(m);
     let (assertion, parameter) = if let Some(src) = &cfg.invariant {
         let (expr, inv) = predicate(m, src)?;
         let _ = writeln!(out, "def I (c : {n}Cfg) : Prop := {inv}");
@@ -851,11 +966,30 @@ fn invariant(
                     let _ = writeln!(
                         out,
                         r"
-theorem violation : ∃ a b, {n}StepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
-  refine ⟨{}, _, ⟨_, {n}_step_sound rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
+theorem violation : ∃ a b, {n}HandledStepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
+  refine ⟨{}, _, ⟨_, .auto, {n}_step_sound rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
                         s.seeds[k].cfg
                     );
                     return Ok(());
+                }
+                for (rn, r) in &inputs {
+                    let Some(arg_sets) = sample_input_args(r) else {
+                        continue;
+                    };
+                    for (arg_exprs, lean_args) in arg_sets {
+                        if let ProbeOutcome::Ok(b) = s.probe_input(k, &r.name, &arg_exprs)
+                            && s.holds(&b, &expr) == Some(false)
+                        {
+                            let _ = writeln!(
+                                out,
+                                r"
+theorem violation : ∃ a b, {n}HandledStepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b := by
+  refine ⟨{}, _, ⟨_, .input_{rn}{lean_args}, .input_{rn}{lean_args} rfl⟩, ?_, ?_⟩ <;> unfold I <;> decide",
+                                s.seeds[k].cfg
+                            );
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
@@ -874,20 +1008,44 @@ theorem violation : ∃ a b, {n}StepRel __KayoHooks.empty a b ∧ I a ∧ ¬ I b
         format!("{n}_step_fn h c = .propNone")
     };
     let simp = ordered_simp(n, rs);
+    let mut input_arms = String::new();
+    for (rn, r) in &inputs {
+        let mut binders = String::new();
+        for k in 0..r.input.iter().chain(&r.extra_inputs).count() {
+            let _ = write!(binders, " arg{k}");
+        }
+        let _ = writeln!(
+            input_arms,
+            "  | input_{rn}{binders} =>\n    simp [I, {n}_eval_label, {n}_rule_{rn}, {REDUCE}] at p hi ⊢\n    repeat' split at p\n    all_goals grind"
+        );
+    }
     let _ = writeln!(
         out,
         r"
 def Final (h : __KayoHooks) (c : {n}Cfg) : Prop := {term}
 
+theorem preserved_labeled (h : __KayoHooks) {{a b : {n}Cfg}} {{lbl : {n}Label}} {{ev}}
+    (step : {n}Step h a lbl (.ok b ev)) (hi : {assertion} a) : {assertion} b := by
+  have p := {n}_labeled_step_complete step
+  cases lbl with
+  | auto =>
+    simp [I, {n}_eval_label, {simp}] at p hi ⊢
+    repeat' split at p
+    all_goals grind
+{input_arms}
 theorem preserved (h : __KayoHooks) : Preserved ({n}StepRel h) {assertion} := by
-  rintro a b ⟨ev, step⟩ hi
-  have p := {n}_step_complete step
-  simp [I, {simp}] at p hi ⊢
-  repeat' split at p
-  all_goals grind
+  rintro a b ⟨_, step⟩ hi
+  exact preserved_labeled {parameter}h step hi
+
+theorem preserved_handled (h : __KayoHooks) : Preserved ({n}HandledStepRel h) {assertion} := by
+  rintro a b ⟨_, _, step⟩ hi
+  exact preserved_labeled {parameter}h step hi
 
 theorem reachable (h : __KayoHooks) {{a b}} (ab : {n}Star h a b) (ha : {assertion} a) : {assertion} b :=
   ab.preserved (preserved {parameter}h) ha
+
+theorem reachable_handled (h : __KayoHooks) {{a b}} (ab : {n}HandledStar h a b) (ha : {assertion} a) : {assertion} b :=
+  ab.preserved (preserved_handled {parameter}h) ha
 
 theorem progress (h : __KayoHooks) : Progress ({n}StepRel h) {assertion} (Final h) := by
   intro a hi
@@ -933,22 +1091,75 @@ fn public_equal(a: &Val, b: &Val, cfg: &MetaConfig) -> bool {
             || x == y)
 }
 
-fn leak(s: &mut Search, rs: &[Rule<'_>], cfg: &MetaConfig) -> Option<(String, String)> {
-    let mut seen: Vec<(String, Val, Val)> = vec![];
-    for k in 0..s.seeds.len() {
-        let Some(a) = s.run(k, &[]) else { continue };
-        let Some(x) = s.ordered(k, rs) else {
+fn public_outcome_equal(a: &ProbeOutcome, b: &ProbeOutcome, cfg: &MetaConfig) -> bool {
+    match (a, b) {
+        (ProbeOutcome::Ok(x), ProbeOutcome::Ok(y)) => {
+            public_equal(x, y, cfg)
+                && matches!(
+                    (x, y),
+                    (Val::Step { event: left, .. }, Val::Step { event: right, .. }) if left == right
+                )
+        }
+        (ProbeOutcome::Refused(c1), ProbeOutcome::Refused(c2)) => c1 == c2,
+        (ProbeOutcome::Timeout, ProbeOutcome::Timeout)
+        | (ProbeOutcome::Skipped, ProbeOutcome::Skipped) => true,
+        _ => false,
+    }
+}
+
+fn leak(
+    search: &mut Search,
+    machine: &CoreMachine,
+    rs: &[Rule<'_>],
+    cfg: &MetaConfig,
+) -> Option<(String, String, String)> {
+    // 1. Probe automatic step transitions (including refusal/timeout/skip divergence).
+    let mut seen: Vec<(String, Val, ProbeOutcome)> = vec![];
+    for idx in 0..search.seeds.len() {
+        let Some(start) = search.run(idx, &[]) else {
             continue;
         };
-        for (j, b, y) in &seen {
-            if public_equal(&a, b, cfg)
-                && (!public_equal(&x, y, cfg)
-                    || matches!((&x, y), (Val::Step { event: left, .. }, Val::Step { event: right, .. }) if left != right))
+        let outcome = search.probe_auto(idx, rs);
+        for (other_cfg, other_start, other_outcome) in &seen {
+            if public_equal(&start, other_start, cfg)
+                && !public_outcome_equal(&outcome, other_outcome, cfg)
             {
-                return Some((s.seeds[k].cfg.clone(), j.clone()));
+                return Some((
+                    search.seeds[idx].cfg.clone(),
+                    other_cfg.clone(),
+                    ".auto".to_owned(),
+                ));
             }
         }
-        seen.push((s.seeds[k].cfg.clone(), a, x));
+        seen.push((search.seeds[idx].cfg.clone(), start, outcome));
+    }
+    // 2. Probe every input/callable rule with sampled arguments.
+    let mname = &machine.name;
+    for (rn, rule) in input_rule_entries(machine) {
+        let Some(arg_sets) = sample_input_args(rule) else {
+            continue;
+        };
+        for (arg_exprs, lean_args) in arg_sets {
+            let mut input_seen: Vec<(String, Val, ProbeOutcome)> = vec![];
+            for idx in 0..search.seeds.len() {
+                let Some(start) = search.run(idx, &[]) else {
+                    continue;
+                };
+                let outcome = search.probe_input(idx, &rule.name, &arg_exprs);
+                for (other_cfg, other_start, other_outcome) in &input_seen {
+                    if public_equal(&start, other_start, cfg)
+                        && !public_outcome_equal(&outcome, other_outcome, cfg)
+                    {
+                        return Some((
+                            search.seeds[idx].cfg.clone(),
+                            other_cfg.clone(),
+                            format!("{mname}Label.input_{rn}{lean_args}"),
+                        ));
+                    }
+                }
+                input_seen.push((search.seeds[idx].cfg.clone(), start, outcome));
+            }
+        }
     }
     None
 }
@@ -994,6 +1205,10 @@ fn projection(m: &CoreMachine, cfg: &MetaConfig) -> Result<String, LangError> {
     Ok(obs)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "emits labeled noninterference proof and interference witness modules"
+)]
 fn privacy(
     out: &mut String,
     m: &CoreMachine,
@@ -1007,6 +1222,12 @@ fn privacy(
         .as_ref()
         .map_or_else(|| "Unit".to_owned(), lean_type);
     let obs = projection(m, cfg)?;
+    let inputs = input_rule_entries(m);
+    let simp = ordered_simp(n, rs);
+    let mut all_simp = simp.clone();
+    for (rn, _) in &inputs {
+        let _ = write!(all_simp, ", {n}_rule_{rn}");
+    }
     let _ = writeln!(
         out,
         r"
@@ -1015,46 +1236,104 @@ def EqPub (a b : {n}Cfg) := Public a = Public b
 abbrev Logged := {n}Cfg × List {ev}
 def Obs (a : Logged) := (Public a.1, a.2)
 def LoggedStep (h : __KayoHooks) (a b : Logged) : Prop :=
-  ∃ e, {n}Step h a.1 e b.1 ∧ b.2 = a.2 ++ e.toList"
+  ∃ e, {n}AutoStep h a.1 e b.1 ∧ b.2 = a.2 ++ e.toList
+def view (r : KayoRule ({n}Cfg × Option {ev})) := match r with
+  | .ok (c, e) => some (KayoStepOut.ok (Public c) e)
+  | .refused code => some (KayoStepOut.refused code)
+  | .timeout => some KayoStepOut.timeout
+  | .propNone => none
+def ObsStepOut (out : KayoStepOut {n}Cfg {ev}) := match out with
+  | .ok c e => KayoStepOut.ok (Public c) e
+  | .refused code => KayoStepOut.refused code
+  | .timeout => KayoStepOut.timeout"
     );
-    if let Some((a, b)) = search.and_then(|s| leak(s, rs, cfg)) {
+    if let Some((a, b, lbl)) = search.and_then(|s| leak(s, m, rs, cfg)) {
         let _ = writeln!(
             out,
             r"
-theorem interference : ∃ a b x y e f, EqPub a b ∧ {n}Step __KayoHooks.empty a e x ∧
-    {n}Step __KayoHooks.empty b f y ∧ Obs (x,e.toList) ≠ Obs (y,f.toList) := by
-  refine ⟨{a}, {b}, _, _, _, _, rfl, {n}_step_sound rfl, {n}_step_sound rfl, ?_⟩
-  simp [Obs, Public]"
+theorem interference : ∃ a b lbl, EqPub a b ∧
+    view ({n}_eval_label __KayoHooks.empty a lbl) ≠ view ({n}_eval_label __KayoHooks.empty b lbl) := by
+  refine ⟨{a}, {b}, {lbl}, by simp [EqPub, Public], ?_⟩
+  simp [view, {n}_eval_label, {all_simp}, Public]"
         );
     } else {
-        let simp = ordered_simp(n, rs);
+        let mut input_arms = String::new();
+        for (rn, r) in &inputs {
+            let mut binders = String::new();
+            for k in 0..r.input.iter().chain(&r.extra_inputs).count() {
+                let _ = write!(binders, " arg{k}");
+            }
+            let _ = writeln!(
+                input_arms,
+                "  | input_{rn}{binders} =>\n    simp [EqPub, Public, view, {n}_eval_label, {n}_rule_{rn}, {REDUCE}] at *\n    all_goals grind"
+            );
+        }
         let _ = writeln!(
             out,
             r"
-def view (r : KayoRule ({n}Cfg × Option {ev})) := match r with
-  | .ok (c,e) => some (Public c,e)
-  | _ => none
-theorem agree (h : __KayoHooks) (a b : {n}Cfg) (eq : EqPub a b) :
-    view ({n}_step_fn h a) = view ({n}_step_fn h b) := by
-  simp [EqPub, Public, view, {simp}] at *
-  all_goals grind
-theorem forward (h : __KayoHooks) {{a b x e}} (eq : EqPub a b) (p : {n}Step h a e x) :
-    ∃ y, {n}Step h b e y ∧ EqPub x y := by
-  have v := agree h a b eq
-  rw [{n}_step_complete p] at v
-  cases q : {n}_step_fn h b with
-  | ok z =>
-    obtain ⟨y,f⟩ := z
-    rw [q] at v
-    obtain ⟨he, rfl⟩ := Prod.mk.inj (Option.some.inj v)
-    exact ⟨y, {n}_step_sound q, he⟩
-  | _ => rw [q] at v; contradiction
+theorem agree (h : __KayoHooks) (a b : {n}Cfg) (lbl : {n}Label) (eq : EqPub a b) :
+    view ({n}_eval_label h a lbl) = view ({n}_eval_label h b lbl) := by
+  cases lbl with
+  | auto =>
+    simp [EqPub, Public, view, {n}_eval_label, {simp}] at *
+    all_goals grind
+{input_arms}
+theorem forward_labeled (h : __KayoHooks) {{a b : {n}Cfg}} {{lbl : {n}Label}} {{out : KayoStepOut {n}Cfg {ev}}}
+    (eq : EqPub a b) (p : {n}Step h a lbl out) :
+    ∃ out', {n}Step h b lbl out' ∧ ObsStepOut out = ObsStepOut out' := by
+  have v := agree h a b lbl eq
+  have hp := {n}_labeled_step_complete p
+  cases out with
+  | ok x e =>
+    rw [hp] at v
+    cases q : {n}_eval_label h b lbl with
+    | ok z =>
+      obtain ⟨y, f⟩ := z
+      rw [q] at v
+      simp [view] at v
+      exact ⟨.ok y f, {n}_labeled_step_sound q, by simp [ObsStepOut, v]⟩
+    | _ => rw [q] at v; simp [view] at v
+  | refused code =>
+    rw [hp] at v
+    cases q : {n}_eval_label h b lbl with
+    | refused c' =>
+      rw [q] at v
+      simp [view] at v
+      exact ⟨.refused c', {n}_labeled_step_sound q, by simp [ObsStepOut, v]⟩
+    | _ => rw [q] at v; simp [view] at v
+  | timeout =>
+    rw [hp] at v
+    cases q : {n}_eval_label h b lbl with
+    | timeout =>
+      rw [q] at v
+      exact ⟨.timeout, {n}_labeled_step_sound q, rfl⟩
+    | _ => rw [q] at v; simp [view] at v
+
+theorem forward (h : __KayoHooks) {{a b x e}} (eq : EqPub a b) (p : {n}AutoStep h a e x) :
+    ∃ y, {n}AutoStep h b e y ∧ EqPub x y := by
+  obtain ⟨out', q, hobs⟩ := forward_labeled h eq p
+  cases out' with
+  | ok y f =>
+    simp [ObsStepOut] at hobs
+    obtain ⟨he, rfl⟩ := hobs
+    exact ⟨y, q, he⟩
+  | refused _ => simp [ObsStepOut] at hobs
+  | timeout => simp [ObsStepOut] at hobs
 
 theorem one_step (h : __KayoHooks) {{a b x y e f}} (eq : EqPub a b)
-    (p : {n}Step h a e x) (q : {n}Step h b f y) : EqPub x y ∧ e = f := by
-  have v := agree h a b eq
-  rw [{n}_step_complete p, {n}_step_complete q] at v
-  exact Prod.mk.inj (Option.some.inj v)
+    (p : {n}AutoStep h a e x) (q : {n}AutoStep h b f y) : EqPub x y ∧ e = f := by
+  have v := agree h a b .auto eq
+  rw [{n}_labeled_step_complete p, {n}_labeled_step_complete q] at v
+  simp [view] at v
+  exact v
+
+theorem secure_labeled (h : __KayoHooks) {{a b : {n}Cfg}} {{lbl : {n}Label}}
+    {{out₁ out₂ : KayoStepOut {n}Cfg {ev}}} (eq : EqPub a b)
+    (p : {n}Step h a lbl out₁) (q : {n}Step h b lbl out₂) :
+    ObsStepOut out₁ = ObsStepOut out₂ := by
+  obtain ⟨out', q', hobs⟩ := forward_labeled h eq p
+  have eq_out := {n}_labeled_deterministic q' q
+  exact eq_out ▸ hobs
 
 theorem liftStar {{σ ω : Type}} {{R : σ → σ → Prop}} {{obs : σ → ω}}
     (sim : ∀ {{a b x}}, obs a = obs b → R a x → ∃ y, R b y ∧ obs x = obs y)
@@ -1077,19 +1356,19 @@ theorem liftStar {{σ ω : Type}} {{R : σ → σ → Prop}} {{obs : σ → ω}}
 
 theorem secure (h : __KayoHooks) : NonInterferent ({n}StepRel h) Public EqPub := by
   apply liftStar _ ({n}_deterministic h)
-  rintro a b x eq ⟨e,p⟩
-  obtain ⟨y,q,he⟩ := forward h eq p
-  exact ⟨y,⟨e,q⟩,he⟩
+  rintro a b x eq ⟨e, p⟩
+  obtain ⟨y, q, he⟩ := forward h eq p
+  exact ⟨y, ⟨e, q⟩, he⟩
 
 theorem secure_events (h : __KayoHooks) :
     NonInterferent (LoggedStep h) Obs (fun a b => Obs a = Obs b) := by
   apply liftStar
-  · rintro a b x eq ⟨e,p,hx⟩
-    obtain ⟨ha,hb⟩ := Prod.mk.inj eq
-    obtain ⟨y,q,he⟩ := forward h ha p
-    exact ⟨(y,b.2 ++ e.toList),⟨e,q,rfl⟩,Prod.ext he (hx.trans (by rw [hb]; rfl))⟩
-  · rintro a b c ⟨e,p,hb⟩ ⟨f,q,hc⟩
-    obtain ⟨he,rfl⟩ := {n}_step_deterministic p q
+  · rintro a b x eq ⟨e, p, hx⟩
+    obtain ⟨ha, hb⟩ := Prod.mk.inj eq
+    obtain ⟨y, q, he⟩ := forward h ha p
+    exact ⟨(y, b.2 ++ e.toList), ⟨e, q, rfl⟩, Prod.ext he (hx.trans (by rw [hb]; rfl))⟩
+  · rintro a b c ⟨e, p, hb⟩ ⟨f, q, hc⟩
+    obtain ⟨he, rfl⟩ := {n}_step_deterministic p q
     exact Prod.ext he (hb.trans hc.symm)
 "
         );
@@ -1128,18 +1407,12 @@ pub fn emit_meta(
         .iter()
         .find(|m| m.name == machine)
         .ok_or_else(|| error(format!("unknown machine {machine}")))?;
-    if matches!(kind, MetaKind::InvariantProgress | MetaKind::NonInterference)
-        && m.rules
-            .iter()
-            .any(|r| r.input.is_some() || r.has_input_parens)
-    {
-        return Err(error(format!(
-            "machine `{machine}` declares input/callable rules, which are not modeled by autonomous Lean `{kind:?}` proofs"
-        )));
-    }
     let callable = matches!(kind, MetaKind::Confluence | MetaKind::Determinism);
     let rs = rules(m, callable);
-    if rs.is_empty() && kind != MetaKind::Determinism {
+    let has_any_rules = !rs.is_empty()
+        || (matches!(kind, MetaKind::InvariantProgress | MetaKind::NonInterference)
+            && !m.rules.is_empty());
+    if !has_any_rules && kind != MetaKind::Determinism {
         return Err(error("no applicable rules for this property"));
     }
     let mut out = format!(

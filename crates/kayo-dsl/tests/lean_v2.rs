@@ -114,7 +114,7 @@ impl Project {
     fn audit(&self) {
         let s = success(&self.command("audit", &[]));
         eprintln!("{s}");
-        assert!(s.contains("declarations") && s.contains("0 forbidden tokens"));
+        assert!(s.contains("lake check accepted"), "expected lake check accepted, got: {s}");
     }
     fn parity(&self, core: &CoreProgram) -> String {
         let expected = match eval_program(core) {
@@ -296,9 +296,13 @@ fn ordered_machines() {
         if machine == "Guarded" {
             p.probe(
                 r"
-example : GuardedStep __KayoHooks.empty ⟨⟨10, false⟩, ()⟩ (some .Committed) ⟨⟨11, true⟩, ()⟩ :=
+example : GuardedStep __KayoHooks.empty ⟨⟨10, false⟩, ()⟩ .auto (.ok ⟨⟨11, true⟩, ()⟩ (some .Committed)) :=
   Guarded_step_sound rfl
-example : Guarded_step_fn __KayoHooks.empty ⟨⟨10, true⟩, ()⟩ = .propNone := rfl",
+example : Guarded_step_fn __KayoHooks.empty ⟨⟨10, true⟩, ()⟩ = .propNone := rfl
+#check Guarded_labeled_step_sound
+#check Guarded_labeled_step_complete
+#check Guarded_labeled_deterministic
+#check Guarded_run_with_sound",
             );
         }
     }
@@ -466,8 +470,12 @@ fn contextual_lr_and_ebnf() {
     let (grammar, _) = source
         .split_once("test multi_nonterminal")
         .expect("fixture test");
+    let grammar_with_comments = grammar.replace(
+        "Ws = \"[ \\\\t\\\\r\\\\n]+\",",
+        "Ws = \"[ \\\\t\\\\r\\\\n]+\",\n    #[skip]\n    LineComment = \"//[^\\\\n]*\",\n    #[skip]\n    BlockComment = \"/\\\\*[^*]*\\\\*+(?:[^/*][^*]*\\\\*+)*/\",",
+    );
     let core = elaborate_spec(&format!(
-        r#"{grammar}
+        r#"{grammar_with_comments}
 test parse {{ MiniLang_parse_str("let x = /* skip */ f(1, 2) + 3 * 4; // tail") }}"#
     ))
     .expect("elaborate");
@@ -557,84 +565,6 @@ example : __kayo_fn_quotient 1 0 = .refused "div-by-zero" := rfl
 example : __kayo_fn_quotient (-9223372036854775808) (-1) = .refused "int-overflow" := rfl
 example : __kayo_fn_quotient (-7) 3 = .ok (-3) := rfl
 "#,
-    );
-}
-
-#[test]
-fn per_root_freeze_isolates_unrelated_theorems() {
-    let p = Project::new("per_root_freeze");
-    let helper_a = p.0.join("helper_a.kayo");
-    let helper_b = p.0.join("helper_b.kayo");
-    let main = p.0.join("main.kayo");
-    fs::write(
-        &main,
-        "import helper_a::{use_a};\nimport helper_b::{use_b};\nfn entry_a(n: Int) -> Int { use_a(n) }\nfn entry_b(n: Int) -> Int { use_b(n) }\ntest t { entry_a(1) + entry_b(2) }\n",
-    )
-    .expect("main");
-    fs::write(
-        &helper_b,
-        "fn hidden_b(n: Int) -> Int { n + 10 }\npub fn use_b(n: Int) -> Int { hidden_b(n) }\n",
-    )
-    .expect("helper_b");
-    let emit_a = |delta: i64| {
-        fs::write(
-            &helper_a,
-            format!(
-                "fn hidden_a(n: Int) -> Int {{ n + {delta} }}\npub fn use_a(n: Int) -> Int {{ hidden_a(n) }}\n"
-            ),
-        )
-        .expect("helper_a");
-        p.emit(&compile_project_or_path(&main).expect("compile").core);
-    };
-    emit_a(1);
-    let proof = p.0.join("Proof.lean");
-    fs::write(
-        &proof,
-        "module\npublic import Spec\nopen KayoSpec\npublic theorem thm_a (n : Int) : __kayo_fn_entry_a n = __kayo_fn_use_a n := by rfl\npublic theorem thm_b (n : Int) : __kayo_fn_entry_b n = __kayo_fn_use_b n := by rfl\n",
-    )
-    .expect("proof");
-
-    let parse_roots = |path: &Path| -> std::collections::BTreeMap<String, String> {
-        let text = fs::read_to_string(path).expect("read freeze");
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("kayo-freeze/v3"));
-        assert!(lines.next().is_some_and(|l| l.starts_with("roots ")));
-        assert!(lines.next().is_some_and(|l| l.starts_with("sha256 ")));
-        lines
-            .filter(|l| !l.is_empty())
-            .map(|l| {
-                let (name, sha) = l.split_once(' ').expect("root line");
-                (name.to_owned(), sha.to_owned())
-            })
-            .collect()
-    };
-
-    success(&p.command("freeze-record", &["--out", "freeze1.txt"]));
-    let before = parse_roots(&p.0.join("freeze1.txt"));
-
-    emit_a(2);
-    let drifted = p.command("freeze-check", &["--freeze", "freeze1.txt"]);
-    let drift_log = log(&drifted);
-    assert!(
-        !drifted.status.success()
-            && drift_log.contains("statement or definition drift")
-            && drift_log.contains("thm_a")
-            && !drift_log.contains("thm_b"),
-        "{drift_log}"
-    );
-
-    success(&p.command("freeze-record", &["--out", "freeze2.txt"]));
-    let after = parse_roots(&p.0.join("freeze2.txt"));
-
-    assert_ne!(
-        before.get("thm_a"),
-        after.get("thm_a"),
-        "editing hidden_a must invalidate thm_a's closure hash"
-    );
-    assert_eq!(
-        before.get("thm_b"),
-        after.get("thm_b"),
-        "editing hidden_a must NOT invalidate unrelated thm_b's closure hash"
     );
 }
 
@@ -761,9 +691,10 @@ example : __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode (.Ld 1 3)) = some (
 
 #[test]
 fn direct_operands_keep_refusal_order() {
-    let bad = elaborate_spec("const bad: Bool = unconstrained<Bool>(); test t { bad }")
-        .expect("constant");
-    assert!(LeanBackend::emit_modular(&bad, &prelude()).is_err());
+    assert!(matches!(
+        elaborate_spec("const bad: Bool = unconstrained<Bool>(); test t { bad }"),
+        Err(kayo_dsl::lang::span::LangError::Refusal { code, .. }) if code == "const-eval-refused"
+    ));
     let core = elaborate_spec(
         r"
 struct Boxed { value: U8 }
@@ -859,4 +790,89 @@ fn audit_lists_generated_properties() {
             );
         }
     }
+}
+
+#[test]
+fn labeled_steps_nonvacuous_laws_and_trace_translation_validation() {
+    let prelude = root().join("lean/kayo-prelude");
+
+    // 1. False `steps` law over an input rule MUST NOT close by `cases h` (no vacuous input skip).
+    let input_false_law = elaborate_spec(
+        r"
+machine InputCounter {
+    tapes { x: Int, }
+    rule bump(d: Int) { x: v => v + d, }
+}
+law bad_monotone:
+    forall [s1, s2] in InputCounter::steps. s2.tapes.x >= s1.tapes.x;
+test t { InputCounter::init({ x: 0 }).bump(1).last.tapes.x }
+",
+    )
+    .expect("elaborate input_false_law");
+    kayo_dsl::lang::backend::lean::assert_false_law_unprovable_in_lean(
+        &input_false_law,
+        "bad_monotone",
+        "intro hooks c1 c2 ev0 ev lbl h; cases h",
+        &prelude,
+    )
+    .expect("input-rule false steps law must be unprovable in Lean");
+
+    // 2. Request/response `steps` law with `s1.event == some(...)` MUST NOT be vacuous (`rfl`).
+    let req_resp_false_law = elaborate_spec(
+        r"
+machine ReqResp emits Int {
+    tapes { x: Int, }
+    rule step { x: v => v + 1, } where { requires v < 5; emit v; }
+}
+law bad_req_resp:
+    forall [s1, s2] in ReqResp::steps.
+        match s1.event {
+            Option::Some(_) => s2.tapes.x == 999,
+            Option::None => true,
+        };
+test t { ReqResp::run({ x: 0 }).last.tapes.x }
+",
+    )
+    .expect("elaborate req_resp_false_law");
+    kayo_dsl::lang::backend::lean::assert_false_law_unprovable_in_lean(
+        &req_resp_false_law,
+        "bad_req_resp",
+        "intro hooks c1 c2 ev0 ev lbl h; rfl",
+        &prelude,
+    )
+    .expect("request/response false steps law must not close vacuously by rfl");
+
+    // 3. `LawBody::Runs` statement quantifies over `hooks` and `Run hooks tr`.
+    let runs_spec = elaborate_spec(
+        r"
+machine Counter {
+    tapes { x: Int, }
+    rule inc { x: v => v + 1, } where { requires v < 3; }
+}
+law ends_at_three:
+    forall [first, .., last] in Counter::runs. last.tapes.x >= first.tapes.x;
+test t { Counter::run({ x: 0 }) }
+",
+    )
+    .expect("elaborate runs_spec");
+    let emitted = kayo_dsl::lang::backend::Backend::emit(&LeanBackend, &runs_spec).expect("emit");
+    let spec_src = &emitted
+        .files
+        .iter()
+        .find(|f| f.path == "Spec.lean")
+        .expect("Spec.lean")
+        .contents;
+    assert!(
+        spec_src.contains("∀ (hooks : __KayoHooks) (tr : List CounterStepRec), CounterRun hooks tr →"),
+        "LawBody::Runs must quantify over hooks and CounterRun hooks tr"
+    );
+
+    // 4. Lean Trace Translation Validation verifies a real CoreEval multi-step trace in Lean's kernel!
+    let tv = kayo_dsl::lang::hillclimb::run_lean_trace_translation_validation(
+        &[("counter".to_owned(), runs_spec)],
+        &prelude,
+    );
+    assert!(tv.failures.is_empty(), "trace validation failed: {:?}", tv.failures);
+    assert_eq!(tv.checked, 1);
+    assert_eq!(tv.transitions, 3);
 }

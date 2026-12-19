@@ -84,14 +84,14 @@ def quoted : List Char → Nat
   | '\\' :: _ :: rest => quoted rest + 2
   | _ :: rest => quoted rest + 1
 
-def lex (symbols : List (List Char)) (src : String) : List String :=
+def lex (skipLineComment skipBlockComment : Bool) (symbols : List (List Char)) (src : String) : List String :=
   let rec loop : Nat → List Char → List String → List String
     | 0, _, acc | _, [], acc => acc.reverse
     | fuel+1, cs@(c :: rest), acc =>
       let emit := fun n => loop fuel (cs.drop n) (String.ofList (cs.take n) :: acc)
       if [9, 10, 12, 13, 32].contains c.toNat then loop fuel rest acc
-      else if ['/','/'].isPrefixOf cs then loop fuel (rest.dropWhile (· != '\n')) acc
-      else if ['/','*'].isPrefixOf cs then loop fuel (blockEnd rest.tail) acc
+      else if skipLineComment && ['/','/'].isPrefixOf cs then loop fuel (rest.dropWhile (· != '\n')) acc
+      else if skipBlockComment && ['/','*'].isPrefixOf cs then loop fuel (blockEnd rest.tail) acc
       else if c == '"' then emit (1 + quoted rest)
       else if c == '0' && (rest.head? == some 'x' || rest.head? == some 'X') then
         emit (2 + (rest.tail.takeWhile hexDigit).length)
@@ -185,7 +185,7 @@ def parse (ts : List String) : Option KAst := do
   let .n1 v ← parseLoop ((ts.length + 1) * 25) [0] [] ts | none
   return v
 end MiniKLR
-def __kayo_fn_MiniK_lex (src : String) : List String := MiniKLR.lex MiniKLR.symbols src
+def __kayo_fn_MiniK_lex (src : String) : List String := MiniKLR.lex false false MiniKLR.symbols src
 def __kayo_fn_MiniK_parse (ts : List String) : Option KAst := MiniKLR.parse ts
 def __kayo_fn_MiniK_parse_str (src : String) : Option KAst :=
   __kayo_fn_MiniK_parse (__kayo_fn_MiniK_lex src)
@@ -233,17 +233,33 @@ def MiniKCompiler_rule_compile_rule_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg :
 def MiniKCompiler_rule_apply_k_rule_1 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniKCompilerCfg) : KayoRule (MiniKCompilerCfg × Option KEvent) :=
   (let src_rules := __kayo_cfg.tapes.src_rules; let kore_out := __kayo_cfg.tapes.kore_out; let parsed_rules := __kayo_cfg.tapes.parsed_rules; let term := __kayo_cfg.tapes.term; let rewritten := __kayo_cfg.tapes.rewritten; (match __kayo_cfg.tapes.src_rules with | [] => (match __kayo_cfg.tapes.parsed_rules with | __k_lh_5 :: __k_lt_6 => (match __k_lh_5 with | KAst.Rule __k_cv_7 __k_cv_8 => (let lhs := __k_cv_7; (let rhs := __k_cv_8; (let t := __kayo_cfg.tapes.term; (if __kayo_cfg.tapes.rewritten == false then (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_match_and_subst lhs t rhs)); KayoRule.unwrap __k_tr_1); (let next_t := __k_wl_0; (do let __k_wev_2 ← (pure (KEvent.Rewrote next_t)); (do let __k_nt_3 ← (pure next_t); let __k_nt_4 ← (pure true); pure ({ tapes := { __kayo_cfg.tapes with term := __k_nt_3, rewritten := __k_nt_4 }, state := __kayo_cfg.state }, (Option.some __k_wev_2)))))) else KayoRule.propNone)))) | _ => KayoRule.propNone) | [] => KayoRule.propNone) | _ => KayoRule.propNone))
 
-inductive MiniKCompilerStep (hooks : __KayoHooks) : MiniKCompilerCfg → Option KEvent → MiniKCompilerCfg → Prop where
-  | rule_compile_rule_0 {c c' : MiniKCompilerCfg} {ev : Option KEvent} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c ev c'
-  | rule_apply_k_rule_1 {c c' : MiniKCompilerCfg} {ev : Option KEvent} (skip0 : MiniKCompiler_rule_compile_rule_0 hooks c = .propNone) (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c ev c'
+inductive MiniKCompilerLabel where
+  | auto
+
+inductive MiniKCompilerStep (hooks : __KayoHooks) : MiniKCompilerCfg → MiniKCompilerLabel → KayoStepOut MiniKCompilerCfg KEvent → Prop where
+  | rule_compile_rule_0 {c c' : MiniKCompilerCfg} {ev : Option KEvent} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c .auto (.ok c' ev)
+  | rule_compile_rule_0_refused {c : MiniKCompilerCfg} {code : String} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = .refused code) : MiniKCompilerStep hooks c .auto (.refused code)
+  | rule_compile_rule_0_timeout {c : MiniKCompilerCfg} (hit : MiniKCompiler_rule_compile_rule_0 hooks c = .timeout) : MiniKCompilerStep hooks c .auto .timeout
+  | rule_apply_k_rule_1 {c c' : MiniKCompilerCfg} {ev : Option KEvent} (skip0 : MiniKCompiler_rule_compile_rule_0 hooks c = .propNone) (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c .auto (.ok c' ev)
+  | rule_apply_k_rule_1_refused {c : MiniKCompilerCfg} {code : String} (skip0 : MiniKCompiler_rule_compile_rule_0 hooks c = .propNone) (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = .refused code) : MiniKCompilerStep hooks c .auto (.refused code)
+  | rule_apply_k_rule_1_timeout {c : MiniKCompilerCfg} (skip0 : MiniKCompiler_rule_compile_rule_0 hooks c = .propNone) (hit : MiniKCompiler_rule_apply_k_rule_1 hooks c = .timeout) : MiniKCompilerStep hooks c .auto .timeout
 
 def MiniKCompiler_step_fn (hooks : __KayoHooks) (c : MiniKCompilerCfg) : KayoRule (MiniKCompilerCfg × Option KEvent) :=
   (kayoDispatch (MiniKCompiler_rule_compile_rule_0 hooks c) (fun _ => (kayoDispatch (MiniKCompiler_rule_apply_k_rule_1 hooks c) (fun _ => KayoRule.propNone))))
 
-section
-variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniKCompilerCfg} {ev ev₁ ev₂ : Option KEvent}
+def MiniKCompiler_eval_label (hooks : __KayoHooks) (c : MiniKCompilerCfg) : MiniKCompilerLabel → KayoRule (MiniKCompilerCfg × Option KEvent)
+  | .auto => MiniKCompiler_step_fn hooks c
 
-theorem MiniKCompiler_step_sound (h : MiniKCompiler_step_fn hooks c = .ok (c', ev)) : MiniKCompilerStep hooks c ev c' := by
+def MiniKCompilerAutoStep (hooks : __KayoHooks) (c : MiniKCompilerCfg) (ev : Option KEvent) (c' : MiniKCompilerCfg) : Prop :=
+  MiniKCompilerStep hooks c .auto (.ok c' ev)
+
+def MiniKCompilerHandledStep (hooks : __KayoHooks) (c : MiniKCompilerCfg) (ev : Option KEvent) (c' : MiniKCompilerCfg) : Prop :=
+  ∃ lbl, MiniKCompilerStep hooks c lbl (.ok c' ev)
+
+section
+variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniKCompilerCfg} {ev ev₁ ev₂ : Option KEvent} {code : String}
+
+theorem MiniKCompiler_step_sound (h : MiniKCompiler_step_fn hooks c = .ok (c', ev)) : MiniKCompilerAutoStep hooks c ev c' := by
   unfold MiniKCompiler_step_fn at h
   rcases kayoDispatch_ok.mp h with hit | ⟨skip0, h⟩
   · exact .rule_compile_rule_0 hit
@@ -251,17 +267,79 @@ theorem MiniKCompiler_step_sound (h : MiniKCompiler_step_fn hooks c = .ok (c', e
   · exact .rule_apply_k_rule_1 skip0 hit
   cases h
 
-theorem MiniKCompiler_step_complete (h : MiniKCompilerStep hooks c ev c') : MiniKCompiler_step_fn hooks c = .ok (c', ev) := by
+theorem MiniKCompiler_step_complete (h : MiniKCompilerAutoStep hooks c ev c') : MiniKCompiler_step_fn hooks c = .ok (c', ev) := by
   unfold MiniKCompiler_step_fn
   cases h with
   | rule_compile_rule_0 hit => exact (kayoDispatch_ok.mpr (.inl hit))
   | rule_apply_k_rule_1 skip0 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inl hit))⟩))
 
-theorem MiniKCompiler_step_deterministic (a : MiniKCompilerStep hooks c ev₁ c₁) (b : MiniKCompilerStep hooks c ev₂ c₂) :
+theorem MiniKCompiler_step_refused_sound (h : MiniKCompiler_step_fn hooks c = .refused code) : MiniKCompilerStep hooks c .auto (.refused code) := by
+  unfold MiniKCompiler_step_fn at h
+  rcases kayoDispatch_refused.mp h with hit | ⟨skip0, h⟩
+  · exact .rule_compile_rule_0_refused hit
+  rcases kayoDispatch_refused.mp h with hit | ⟨skip1, h⟩
+  · exact .rule_apply_k_rule_1_refused skip0 hit
+  cases h
+
+theorem MiniKCompiler_step_refused_complete (h : MiniKCompilerStep hooks c .auto (.refused code)) : MiniKCompiler_step_fn hooks c = .refused code := by
+  unfold MiniKCompiler_step_fn
+  cases h with
+  | rule_compile_rule_0_refused hit => exact (kayoDispatch_refused.mpr (.inl hit))
+  | rule_apply_k_rule_1_refused skip0 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inl hit))⟩))
+
+theorem MiniKCompiler_step_timeout_sound (h : MiniKCompiler_step_fn hooks c = .timeout) : MiniKCompilerStep hooks c .auto .timeout := by
+  unfold MiniKCompiler_step_fn at h
+  rcases kayoDispatch_timeout.mp h with hit | ⟨skip0, h⟩
+  · exact .rule_compile_rule_0_timeout hit
+  rcases kayoDispatch_timeout.mp h with hit | ⟨skip1, h⟩
+  · exact .rule_apply_k_rule_1_timeout skip0 hit
+  cases h
+
+theorem MiniKCompiler_step_timeout_complete (h : MiniKCompilerStep hooks c .auto .timeout) : MiniKCompiler_step_fn hooks c = .timeout := by
+  unfold MiniKCompiler_step_fn
+  cases h with
+  | rule_compile_rule_0_timeout hit => exact (kayoDispatch_timeout.mpr (.inl hit))
+  | rule_apply_k_rule_1_timeout skip0 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inl hit))⟩))
+
+theorem MiniKCompiler_labeled_step_sound {lbl : MiniKCompilerLabel} {out : KayoStepOut MiniKCompilerCfg KEvent}
+    (h : MiniKCompiler_eval_label hooks c lbl = match out with
+      | .ok c' ev => .ok (c', ev)
+      | .refused code => .refused code
+      | .timeout => .timeout) : MiniKCompilerStep hooks c lbl out := by
+  cases lbl with
+  | auto =>
+    cases out with
+    | ok c' ev => exact MiniKCompiler_step_sound h
+    | refused code => exact MiniKCompiler_step_refused_sound h
+    | timeout => exact MiniKCompiler_step_timeout_sound h
+
+theorem MiniKCompiler_labeled_step_complete {lbl : MiniKCompilerLabel} {out : KayoStepOut MiniKCompilerCfg KEvent}
+    (h : MiniKCompilerStep hooks c lbl out) :
+    MiniKCompiler_eval_label hooks c lbl = match out with
+      | .ok c' ev => .ok (c', ev)
+      | .refused code => .refused code
+      | .timeout => .timeout := by
+  unfold MiniKCompiler_eval_label
+  cases h with
+  | rule_compile_rule_0 hit => exact (kayoDispatch_ok.mpr (.inl hit))
+  | rule_compile_rule_0_refused hit => exact (kayoDispatch_refused.mpr (.inl hit))
+  | rule_compile_rule_0_timeout hit => exact (kayoDispatch_timeout.mpr (.inl hit))
+  | rule_apply_k_rule_1 skip0 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inl hit))⟩))
+  | rule_apply_k_rule_1_refused skip0 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inl hit))⟩))
+  | rule_apply_k_rule_1_timeout skip0 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inl hit))⟩))
+
+theorem MiniKCompiler_step_deterministic (a : MiniKCompilerAutoStep hooks c ev₁ c₁) (b : MiniKCompilerAutoStep hooks c ev₂ c₂) :
     c₁ = c₂ ∧ ev₁ = ev₂ :=
   Prod.mk.inj (KayoRule.ok.inj ((MiniKCompiler_step_complete a).symm.trans (MiniKCompiler_step_complete b)))
 
-def MiniKCompilerStepRel (hooks : __KayoHooks) (c c' : MiniKCompilerCfg) : Prop := ∃ ev, MiniKCompilerStep hooks c ev c'
+theorem MiniKCompiler_labeled_deterministic {lbl : MiniKCompilerLabel} {out₁ out₂ : KayoStepOut MiniKCompilerCfg KEvent}
+    (a : MiniKCompilerStep hooks c lbl out₁) (b : MiniKCompilerStep hooks c lbl out₂) : out₁ = out₂ := by
+  have eq := (MiniKCompiler_labeled_step_complete a).symm.trans (MiniKCompiler_labeled_step_complete b)
+  cases out₁ <;> cases out₂ <;> simp_all
+
+def MiniKCompilerStepRel (hooks : __KayoHooks) (c c' : MiniKCompilerCfg) : Prop := ∃ ev, MiniKCompilerAutoStep hooks c ev c'
+
+def MiniKCompilerHandledStepRel (hooks : __KayoHooks) (c c' : MiniKCompilerCfg) : Prop := ∃ ev, MiniKCompilerHandledStep hooks c ev c'
 
 theorem MiniKCompiler_deterministic (hooks : __KayoHooks) : Deterministic (MiniKCompilerStepRel hooks) := by
   rintro a b d ⟨_, h⟩ ⟨_, k⟩
@@ -270,6 +348,8 @@ theorem MiniKCompiler_deterministic (hooks : __KayoHooks) : Deterministic (MiniK
 abbrev MiniKCompilerStar (hooks : __KayoHooks) := Star (MiniKCompilerStepRel hooks)
 abbrev MiniKCompilerPreserved (hooks : __KayoHooks) := Preserved (MiniKCompilerStepRel hooks)
 abbrev MiniKCompilerProgress (hooks : __KayoHooks) := Progress (MiniKCompilerStepRel hooks)
+abbrev MiniKCompilerHandledStar (hooks : __KayoHooks) := Star (MiniKCompilerHandledStepRel hooks)
+abbrev MiniKCompilerHandledPreserved (hooks : __KayoHooks) := Preserved (MiniKCompilerHandledStepRel hooks)
 end
 
 def MiniKCompiler_init_trace (tapes : MiniKCompilerTapes) : List MiniKCompilerStepRec :=
@@ -282,23 +362,46 @@ def MiniKCompiler_step_exec (hooks : __KayoHooks) (c : MiniKCompilerCfg) : Outco
   | .refused code => .refused code
   | .propNone => .ok none
 
-def MiniKCompiler_run_loop (__kayo_hooks : __KayoHooks) : Nat → List MiniKCompilerStepRec → (MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent))) → Outcome (List MiniKCompilerStepRec)
-  | 0, _, _ => .timeout
-  | n + 1, tr, handler => do
-    let last ← KayoLift.kLift (kayoListLast tr)
-    let cur : MiniKCompilerCfg := { tapes := last.tapes, state := last.state }
-    match (← MiniKCompiler_step_exec __kayo_hooks cur) with
-    | Option.some (nxt, ev) => MiniKCompiler_run_loop __kayo_hooks n (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }]) handler
-    | Option.none =>
-      match (← handler cur) with
-      | Option.some (nxt, ev) => MiniKCompiler_run_loop __kayo_hooks n (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }]) handler
-      | Option.none => .ok tr
+def MiniKCompiler_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List MiniKCompilerStepRec) (handler : MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent))) : Outcome (List MiniKCompilerStepRec) :=
+  kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (MiniKCompiler_step_exec __kayo_hooks) handler n tr
 
 def MiniKCompiler_run_with (__kayo_hooks : __KayoHooks) (tapes : MiniKCompilerTapes) (handler : MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent))) : Outcome (List MiniKCompilerStepRec) :=
   MiniKCompiler_run_loop __kayo_hooks 200000 (MiniKCompiler_init_trace tapes) handler
 
 def MiniKCompiler_resume (__kayo_hooks : __KayoHooks) (tr : List MiniKCompilerStepRec) : Outcome (List MiniKCompilerStepRec) :=
   MiniKCompiler_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)
+
+def MiniKCompilerTrace (hooks : __KayoHooks) : List MiniKCompilerStepRec → Prop :=
+  KayoTrace (fun r => { tapes := r.tapes, state := r.state }) (fun r => r.event) (MiniKCompilerStep hooks)
+
+def MiniKCompilerRun (hooks : __KayoHooks) : List MiniKCompilerStepRec → Prop :=
+  KayoRun (fun r => r.state = () ∧ r.event = Option.none)
+    (fun r => { tapes := r.tapes, state := r.state }) (fun r => r.event) (MiniKCompilerStep hooks)
+
+theorem MiniKCompiler_step_exec_sound (hooks : __KayoHooks) (c nxt : MiniKCompilerCfg) (ev : Option KEvent)
+    (h : MiniKCompiler_step_exec hooks c = .ok (Option.some (nxt, ev))) :
+    ∃ lbl, MiniKCompilerStep hooks c lbl (.ok nxt ev) := by
+  unfold MiniKCompiler_step_exec at h
+  cases h_fn : MiniKCompiler_step_fn hooks c with
+  | ok pair =>
+    rw [h_fn] at h
+    have eq := Option.some.inj (Outcome.ok.inj h)
+    subst eq
+    exact ⟨.auto, MiniKCompiler_step_sound h_fn⟩
+  | timeout => rw [h_fn] at h; cases h
+  | refused _ => rw [h_fn] at h; cases h
+  | propNone => rw [h_fn] at h; cases h
+
+theorem MiniKCompiler_run_with_sound (hooks : __KayoHooks) (tapes : MiniKCompilerTapes)
+    (handler : MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent)))
+    (h_handler : ∀ c nxt ev, handler c = .ok (Option.some (nxt, ev)) → ∃ lbl, MiniKCompilerStep hooks c lbl (.ok nxt ev))
+    {tr : List MiniKCompilerStepRec}
+    (h_run : MiniKCompiler_run_with hooks tapes handler = .ok tr) :
+    MiniKCompilerRun hooks tr :=
+  kayoRunLoop_sound
+    (fun _ _ => rfl) (fun _ _ => rfl)
+    (MiniKCompiler_step_exec_sound hooks) h_handler
+    200000 (MiniKCompiler_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
 
 def __kayo_query_compiled_kore_and_term (__kayo_hooks : __KayoHooks) (trace : (List MiniKCompilerStepRec)) : Outcome ((List String) × (KAst × (List (String × String)))) :=
   (do let __k_lv_1 ← (do let __k_fb_0 ← (KayoLift.kLift (kayoListLast trace)); pure (__k_fb_0).tapes); (let last := __k_lv_1; (do let __k_t2_3 ← (do let __k_t2_2 ← (pure (__kayo_fn_MiniK_highlight ["rule", "X", "+", "0", "=>", "X"])); pure ((last).term, __k_t2_2)); pure ((last).kore_out, __k_t2_3))))

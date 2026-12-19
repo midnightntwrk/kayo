@@ -90,7 +90,7 @@ impl Inputs {
 
     // Generate traces from actual transitions. Shrinking inputs replays the same
     // program instead of splicing unrelated snapshots into a synthetic trace.
-    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool) -> String {
+    fn trace(&mut self, core: &CoreProgram, machine: &str, complete: bool, any_init_event: bool) -> String {
         let tr = format!("tr{}", self.args.len());
         let m = core
             .machines
@@ -104,7 +104,17 @@ impl Inputs {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let init = format!("{machine}_init_trace {{ {fields} }}");
+        let init = if any_init_event {
+            let init_st = m
+                .states
+                .first()
+                .map_or_else(|| "()".to_owned(), |s| format!("{machine}State.{}", s.name));
+            let ev_ty = m.emits.clone().unwrap_or(TypeExpr::Unit);
+            let ev0 = self.add(&TypeExpr::Option(Box::new(ev_ty)));
+            format!("[{{ tapes := {{ {fields} }}, state := {init_st}, event := {ev0} }}]")
+        } else {
+            format!("{machine}_init_trace {{ {fields} }}")
+        };
         if complete
             && m.rules
                 .iter()
@@ -128,12 +138,13 @@ impl Inputs {
             .iter()
             .any(|r| r.input.is_none() && !r.has_input_parens)
         {
-            actions.push(format!("{machine}_step_exec __KayoHooks.empty cur"));
+            actions.push(format!("{machine}_eval_label __KayoHooks.empty cur .auto"));
         }
-        for r in m
+        for (idx, r) in m
             .rules
             .iter()
-            .filter(|r| r.input.is_some() || r.has_input_parens)
+            .enumerate()
+            .filter(|(_, r)| r.input.is_some() || r.has_input_parens)
         {
             let args = r
                 .input
@@ -142,10 +153,13 @@ impl Inputs {
                 .map(|(_, t)| self.add(t))
                 .collect::<Vec<_>>()
                 .join(" ");
-            actions.push(format!(
-                "{machine}_input_step_{} __KayoHooks.empty cur {args}",
-                lean_ident(&r.name)
-            ));
+            let rn = format!("{}_{idx}", lean_ident(&r.name));
+            let label = if args.is_empty() {
+                format!(".input_{rn}")
+            } else {
+                format!("(.input_{rn} {args})")
+            };
+            actions.push(format!("{machine}_eval_label __KayoHooks.empty cur {label}"));
         }
         let count = actions.len();
         let mut dispatch = String::new();
@@ -159,8 +173,8 @@ impl Inputs {
       let some last := {tr}.getLast? | return none
       let cur : {machine}Cfg := {{ tapes := last.tapes, state := last.state }}
       let step := match action.toNat % {count} with
-{dispatch}        | _ => .ok none
-      if let .ok (some (next, ev)) := step then
+{dispatch}        | _ => .propNone
+      if let .ok (next, ev) := step then
         {tr} := {tr} ++ [{{ tapes := next.tapes, state := next.state, event := ev }}]"
         );
         tr
@@ -180,7 +194,7 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
                     if let TypeExpr::Trace(inner) = &p.ty
                         && let TypeExpr::Named(name, _) = inner.as_ref()
                     {
-                        return inputs.trace(core, name, false);
+                        return inputs.trace(core, name, false, false);
                     }
                     inputs.add(&p.ty)
                 })
@@ -188,8 +202,13 @@ fn predicate(core: &CoreProgram, law: &LawDecl, needed: &mut BTreeSet<String>) -
                 .join(" ");
             format!("verdict ({call} {args})")
         }
-        LawBody::Steps { machine, .. } | LawBody::Runs { machine, .. } => {
-            let tr = inputs.trace(core, machine, matches!(law.body, LawBody::Runs { .. }));
+        LawBody::Steps { machine, .. } => {
+            let tr = inputs.trace(core, machine, false, true);
+            let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
+            format!("verdict ({call} {tr})")
+        }
+        LawBody::Runs { machine, .. } => {
+            let tr = inputs.trace(core, machine, true, false);
             let _ = writeln!(inputs.setup, "    if {tr}.length < 2 then return none");
             format!("verdict ({call} {tr})")
         }
@@ -381,38 +400,9 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
     out
 }
 
-pub(crate) fn statement(core: &CoreProgram, law: &LawDecl) -> String {
+pub(crate) fn statement(_core: &CoreProgram, law: &LawDecl) -> String {
     let name = lean_ident(&law.name);
-    let mut prop = format!("KayoSpec.law_{name}");
-    if let LawBody::Steps { machine, .. } = &law.body
-        && let Some(m) = core.machines.iter().find(|m| &m.name == machine)
-    {
-        for rule in m
-            .rules
-            .iter()
-            .filter(|r| r.input.is_some() || r.has_input_parens)
-        {
-            let mut params = Inputs::default();
-            let args = rule
-                .input
-                .iter()
-                .chain(&rule.extra_inputs)
-                .map(|(_, t)| params.add(t))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let method = lean_ident(&rule.name);
-            let binders = params.args.join(" ");
-            let _ = write!(
-                prop,
-                r" ∧
-  (∀ (hooks : __KayoHooks) (a b : {machine}Cfg) (ev) {binders},
-    {machine}_input_step_{method} hooks a {args} = .ok (some (b, ev)) →
-    __kayo_law_{name} hooks [{{ tapes := a.tapes, state := a.state, event := none }},
-      {{ tapes := b.tapes, state := b.state, event := ev }}] = .ok true)"
-            );
-        }
-    }
-    format!("def {name}_stmt : Prop := {prop}")
+    format!("def {name}_stmt : Prop := KayoSpec.law_{name}")
 }
 
 fn statements(core: &CoreProgram, report: &ProveReport) -> String {

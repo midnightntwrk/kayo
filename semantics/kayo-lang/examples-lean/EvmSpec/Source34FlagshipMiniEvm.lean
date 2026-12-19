@@ -83,18 +83,36 @@ def MiniEvm_rule_exec_add_1 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniEvmCf
 def MiniEvm_rule_exec_hash_2 (__kayo_hooks : __KayoHooks) (__kayo_cfg : MiniEvmCfg) : KayoRule (MiniEvmCfg × Option EvmEvent) :=
   (let stack := __kayo_cfg.tapes.stack; let gas := __kayo_cfg.tapes.gas; let g_base := __kayo_cfg.tapes.g_base; let g_hash := __kayo_cfg.tapes.g_hash; let code := __kayo_cfg.tapes.code; (match __kayo_cfg.tapes.code with | __k_lh_8 :: __k_lt_9 => (match __k_lh_8 with | EvmOp.Hash => (let rest := __k_lt_9; (match __kayo_cfg.tapes.stack with | __k_lh_6 :: __k_lt_7 => (let x := __k_lh_6; (let tail := __k_lt_7; (let g := __kayo_cfg.tapes.gas; (do let __k_wr_0 ← (pure (decide (g >= g_hash))); if __k_wr_0 then (do let __k_wev_1 ← (pure (EvmEvent.Op g_hash)); (do let __k_nt_2 ← (do let __k_hd_3 ← (KayoLift.kLift (__kayo_hook_evmcrypto_keccak __kayo_hooks x)); pure (__k_hd_3 :: tail)); let __k_nt_4 ← (KayoLift.kLift (KayoInt.kSub g g_hash)); let __k_nt_5 ← (pure rest); pure ({ tapes := { __kayo_cfg.tapes with stack := __k_nt_2, gas := __k_nt_4, code := __k_nt_5 }, state := __kayo_cfg.state }, (Option.some __k_wev_1)))) else KayoRule.propNone)))) | [] => KayoRule.propNone)) | _ => KayoRule.propNone) | [] => KayoRule.propNone))
 
-inductive MiniEvmStep (hooks : __KayoHooks) : MiniEvmCfg → Option EvmEvent → MiniEvmCfg → Prop where
-  | rule_exec_push_0 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (hit : MiniEvm_rule_exec_push_0 hooks c = .ok (c', ev)) : MiniEvmStep hooks c ev c'
-  | rule_exec_add_1 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (hit : MiniEvm_rule_exec_add_1 hooks c = .ok (c', ev)) : MiniEvmStep hooks c ev c'
-  | rule_exec_hash_2 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (skip1 : MiniEvm_rule_exec_add_1 hooks c = .propNone) (hit : MiniEvm_rule_exec_hash_2 hooks c = .ok (c', ev)) : MiniEvmStep hooks c ev c'
+inductive MiniEvmLabel where
+  | auto
+
+inductive MiniEvmStep (hooks : __KayoHooks) : MiniEvmCfg → MiniEvmLabel → KayoStepOut MiniEvmCfg EvmEvent → Prop where
+  | rule_exec_push_0 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (hit : MiniEvm_rule_exec_push_0 hooks c = .ok (c', ev)) : MiniEvmStep hooks c .auto (.ok c' ev)
+  | rule_exec_push_0_refused {c : MiniEvmCfg} {code : String} (hit : MiniEvm_rule_exec_push_0 hooks c = .refused code) : MiniEvmStep hooks c .auto (.refused code)
+  | rule_exec_push_0_timeout {c : MiniEvmCfg} (hit : MiniEvm_rule_exec_push_0 hooks c = .timeout) : MiniEvmStep hooks c .auto .timeout
+  | rule_exec_add_1 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (hit : MiniEvm_rule_exec_add_1 hooks c = .ok (c', ev)) : MiniEvmStep hooks c .auto (.ok c' ev)
+  | rule_exec_add_1_refused {c : MiniEvmCfg} {code : String} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (hit : MiniEvm_rule_exec_add_1 hooks c = .refused code) : MiniEvmStep hooks c .auto (.refused code)
+  | rule_exec_add_1_timeout {c : MiniEvmCfg} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (hit : MiniEvm_rule_exec_add_1 hooks c = .timeout) : MiniEvmStep hooks c .auto .timeout
+  | rule_exec_hash_2 {c c' : MiniEvmCfg} {ev : Option EvmEvent} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (skip1 : MiniEvm_rule_exec_add_1 hooks c = .propNone) (hit : MiniEvm_rule_exec_hash_2 hooks c = .ok (c', ev)) : MiniEvmStep hooks c .auto (.ok c' ev)
+  | rule_exec_hash_2_refused {c : MiniEvmCfg} {code : String} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (skip1 : MiniEvm_rule_exec_add_1 hooks c = .propNone) (hit : MiniEvm_rule_exec_hash_2 hooks c = .refused code) : MiniEvmStep hooks c .auto (.refused code)
+  | rule_exec_hash_2_timeout {c : MiniEvmCfg} (skip0 : MiniEvm_rule_exec_push_0 hooks c = .propNone) (skip1 : MiniEvm_rule_exec_add_1 hooks c = .propNone) (hit : MiniEvm_rule_exec_hash_2 hooks c = .timeout) : MiniEvmStep hooks c .auto .timeout
 
 def MiniEvm_step_fn (hooks : __KayoHooks) (c : MiniEvmCfg) : KayoRule (MiniEvmCfg × Option EvmEvent) :=
   (kayoDispatch (MiniEvm_rule_exec_push_0 hooks c) (fun _ => (kayoDispatch (MiniEvm_rule_exec_add_1 hooks c) (fun _ => (kayoDispatch (MiniEvm_rule_exec_hash_2 hooks c) (fun _ => KayoRule.propNone))))))
 
-section
-variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniEvmCfg} {ev ev₁ ev₂ : Option EvmEvent}
+def MiniEvm_eval_label (hooks : __KayoHooks) (c : MiniEvmCfg) : MiniEvmLabel → KayoRule (MiniEvmCfg × Option EvmEvent)
+  | .auto => MiniEvm_step_fn hooks c
 
-theorem MiniEvm_step_sound (h : MiniEvm_step_fn hooks c = .ok (c', ev)) : MiniEvmStep hooks c ev c' := by
+def MiniEvmAutoStep (hooks : __KayoHooks) (c : MiniEvmCfg) (ev : Option EvmEvent) (c' : MiniEvmCfg) : Prop :=
+  MiniEvmStep hooks c .auto (.ok c' ev)
+
+def MiniEvmHandledStep (hooks : __KayoHooks) (c : MiniEvmCfg) (ev : Option EvmEvent) (c' : MiniEvmCfg) : Prop :=
+  ∃ lbl, MiniEvmStep hooks c lbl (.ok c' ev)
+
+section
+variable {hooks : __KayoHooks} {c c' c₁ c₂ : MiniEvmCfg} {ev ev₁ ev₂ : Option EvmEvent} {code : String}
+
+theorem MiniEvm_step_sound (h : MiniEvm_step_fn hooks c = .ok (c', ev)) : MiniEvmAutoStep hooks c ev c' := by
   unfold MiniEvm_step_fn at h
   rcases kayoDispatch_ok.mp h with hit | ⟨skip0, h⟩
   · exact .rule_exec_push_0 hit
@@ -104,18 +122,89 @@ theorem MiniEvm_step_sound (h : MiniEvm_step_fn hooks c = .ok (c', ev)) : MiniEv
   · exact .rule_exec_hash_2 skip0 skip1 hit
   cases h
 
-theorem MiniEvm_step_complete (h : MiniEvmStep hooks c ev c') : MiniEvm_step_fn hooks c = .ok (c', ev) := by
+theorem MiniEvm_step_complete (h : MiniEvmAutoStep hooks c ev c') : MiniEvm_step_fn hooks c = .ok (c', ev) := by
   unfold MiniEvm_step_fn
   cases h with
   | rule_exec_push_0 hit => exact (kayoDispatch_ok.mpr (.inl hit))
   | rule_exec_add_1 skip0 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inl hit))⟩))
   | rule_exec_hash_2 skip0 skip1 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inr ⟨skip1, (kayoDispatch_ok.mpr (.inl hit))⟩))⟩))
 
-theorem MiniEvm_step_deterministic (a : MiniEvmStep hooks c ev₁ c₁) (b : MiniEvmStep hooks c ev₂ c₂) :
+theorem MiniEvm_step_refused_sound (h : MiniEvm_step_fn hooks c = .refused code) : MiniEvmStep hooks c .auto (.refused code) := by
+  unfold MiniEvm_step_fn at h
+  rcases kayoDispatch_refused.mp h with hit | ⟨skip0, h⟩
+  · exact .rule_exec_push_0_refused hit
+  rcases kayoDispatch_refused.mp h with hit | ⟨skip1, h⟩
+  · exact .rule_exec_add_1_refused skip0 hit
+  rcases kayoDispatch_refused.mp h with hit | ⟨skip2, h⟩
+  · exact .rule_exec_hash_2_refused skip0 skip1 hit
+  cases h
+
+theorem MiniEvm_step_refused_complete (h : MiniEvmStep hooks c .auto (.refused code)) : MiniEvm_step_fn hooks c = .refused code := by
+  unfold MiniEvm_step_fn
+  cases h with
+  | rule_exec_push_0_refused hit => exact (kayoDispatch_refused.mpr (.inl hit))
+  | rule_exec_add_1_refused skip0 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inl hit))⟩))
+  | rule_exec_hash_2_refused skip0 skip1 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inr ⟨skip1, (kayoDispatch_refused.mpr (.inl hit))⟩))⟩))
+
+theorem MiniEvm_step_timeout_sound (h : MiniEvm_step_fn hooks c = .timeout) : MiniEvmStep hooks c .auto .timeout := by
+  unfold MiniEvm_step_fn at h
+  rcases kayoDispatch_timeout.mp h with hit | ⟨skip0, h⟩
+  · exact .rule_exec_push_0_timeout hit
+  rcases kayoDispatch_timeout.mp h with hit | ⟨skip1, h⟩
+  · exact .rule_exec_add_1_timeout skip0 hit
+  rcases kayoDispatch_timeout.mp h with hit | ⟨skip2, h⟩
+  · exact .rule_exec_hash_2_timeout skip0 skip1 hit
+  cases h
+
+theorem MiniEvm_step_timeout_complete (h : MiniEvmStep hooks c .auto .timeout) : MiniEvm_step_fn hooks c = .timeout := by
+  unfold MiniEvm_step_fn
+  cases h with
+  | rule_exec_push_0_timeout hit => exact (kayoDispatch_timeout.mpr (.inl hit))
+  | rule_exec_add_1_timeout skip0 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inl hit))⟩))
+  | rule_exec_hash_2_timeout skip0 skip1 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inr ⟨skip1, (kayoDispatch_timeout.mpr (.inl hit))⟩))⟩))
+
+theorem MiniEvm_labeled_step_sound {lbl : MiniEvmLabel} {out : KayoStepOut MiniEvmCfg EvmEvent}
+    (h : MiniEvm_eval_label hooks c lbl = match out with
+      | .ok c' ev => .ok (c', ev)
+      | .refused code => .refused code
+      | .timeout => .timeout) : MiniEvmStep hooks c lbl out := by
+  cases lbl with
+  | auto =>
+    cases out with
+    | ok c' ev => exact MiniEvm_step_sound h
+    | refused code => exact MiniEvm_step_refused_sound h
+    | timeout => exact MiniEvm_step_timeout_sound h
+
+theorem MiniEvm_labeled_step_complete {lbl : MiniEvmLabel} {out : KayoStepOut MiniEvmCfg EvmEvent}
+    (h : MiniEvmStep hooks c lbl out) :
+    MiniEvm_eval_label hooks c lbl = match out with
+      | .ok c' ev => .ok (c', ev)
+      | .refused code => .refused code
+      | .timeout => .timeout := by
+  unfold MiniEvm_eval_label
+  cases h with
+  | rule_exec_push_0 hit => exact (kayoDispatch_ok.mpr (.inl hit))
+  | rule_exec_push_0_refused hit => exact (kayoDispatch_refused.mpr (.inl hit))
+  | rule_exec_push_0_timeout hit => exact (kayoDispatch_timeout.mpr (.inl hit))
+  | rule_exec_add_1 skip0 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inl hit))⟩))
+  | rule_exec_add_1_refused skip0 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inl hit))⟩))
+  | rule_exec_add_1_timeout skip0 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inl hit))⟩))
+  | rule_exec_hash_2 skip0 skip1 hit => exact (kayoDispatch_ok.mpr (.inr ⟨skip0, (kayoDispatch_ok.mpr (.inr ⟨skip1, (kayoDispatch_ok.mpr (.inl hit))⟩))⟩))
+  | rule_exec_hash_2_refused skip0 skip1 hit => exact (kayoDispatch_refused.mpr (.inr ⟨skip0, (kayoDispatch_refused.mpr (.inr ⟨skip1, (kayoDispatch_refused.mpr (.inl hit))⟩))⟩))
+  | rule_exec_hash_2_timeout skip0 skip1 hit => exact (kayoDispatch_timeout.mpr (.inr ⟨skip0, (kayoDispatch_timeout.mpr (.inr ⟨skip1, (kayoDispatch_timeout.mpr (.inl hit))⟩))⟩))
+
+theorem MiniEvm_step_deterministic (a : MiniEvmAutoStep hooks c ev₁ c₁) (b : MiniEvmAutoStep hooks c ev₂ c₂) :
     c₁ = c₂ ∧ ev₁ = ev₂ :=
   Prod.mk.inj (KayoRule.ok.inj ((MiniEvm_step_complete a).symm.trans (MiniEvm_step_complete b)))
 
-def MiniEvmStepRel (hooks : __KayoHooks) (c c' : MiniEvmCfg) : Prop := ∃ ev, MiniEvmStep hooks c ev c'
+theorem MiniEvm_labeled_deterministic {lbl : MiniEvmLabel} {out₁ out₂ : KayoStepOut MiniEvmCfg EvmEvent}
+    (a : MiniEvmStep hooks c lbl out₁) (b : MiniEvmStep hooks c lbl out₂) : out₁ = out₂ := by
+  have eq := (MiniEvm_labeled_step_complete a).symm.trans (MiniEvm_labeled_step_complete b)
+  cases out₁ <;> cases out₂ <;> simp_all
+
+def MiniEvmStepRel (hooks : __KayoHooks) (c c' : MiniEvmCfg) : Prop := ∃ ev, MiniEvmAutoStep hooks c ev c'
+
+def MiniEvmHandledStepRel (hooks : __KayoHooks) (c c' : MiniEvmCfg) : Prop := ∃ ev, MiniEvmHandledStep hooks c ev c'
 
 theorem MiniEvm_deterministic (hooks : __KayoHooks) : Deterministic (MiniEvmStepRel hooks) := by
   rintro a b d ⟨_, h⟩ ⟨_, k⟩
@@ -124,6 +213,8 @@ theorem MiniEvm_deterministic (hooks : __KayoHooks) : Deterministic (MiniEvmStep
 abbrev MiniEvmStar (hooks : __KayoHooks) := Star (MiniEvmStepRel hooks)
 abbrev MiniEvmPreserved (hooks : __KayoHooks) := Preserved (MiniEvmStepRel hooks)
 abbrev MiniEvmProgress (hooks : __KayoHooks) := Progress (MiniEvmStepRel hooks)
+abbrev MiniEvmHandledStar (hooks : __KayoHooks) := Star (MiniEvmHandledStepRel hooks)
+abbrev MiniEvmHandledPreserved (hooks : __KayoHooks) := Preserved (MiniEvmHandledStepRel hooks)
 end
 
 
@@ -144,10 +235,31 @@ theorem MiniEvm_readonly_step (hooks : __KayoHooks) (a b : MiniEvmCfg) (h : Mini
     repeat' split at hit
     all_goals cases hit <;> rfl
 
+theorem MiniEvm_readonly_labeled_step (hooks : __KayoHooks) (a b : MiniEvmCfg) (lbl : MiniEvmLabel) (ev)
+    (fired : MiniEvmStep hooks a lbl (.ok b ev)) : (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
+  cases fired
+  case rule_exec_push_0 hit =>
+    dsimp only [MiniEvm_rule_exec_push_0, Bind.bind, pure] at hit
+    repeat' split at hit
+    all_goals cases hit <;> rfl
+  case rule_exec_add_1 _ hit =>
+    dsimp only [MiniEvm_rule_exec_add_1, Bind.bind, pure] at hit
+    repeat' split at hit
+    all_goals cases hit <;> rfl
+  case rule_exec_hash_2 _ _ hit =>
+    dsimp only [MiniEvm_rule_exec_hash_2, Bind.bind, pure] at hit
+    repeat' split at hit
+    all_goals cases hit <;> rfl
+
 theorem MiniEvm_readonly_star (hooks : __KayoHooks) (a b : MiniEvmCfg) (h : MiniEvmStar hooks a b) :
     (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
   exact h.preserved (I := fun c => (c.tapes.g_base, c.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash))
     (fun x y step same => (MiniEvm_readonly_step hooks x y step).trans same) rfl
+
+theorem MiniEvm_readonly_handled_star (hooks : __KayoHooks) (a b : MiniEvmCfg) (h : MiniEvmHandledStar hooks a b) :
+    (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
+  exact h.preserved (I := fun c => (c.tapes.g_base, c.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash))
+    (fun x y ⟨ev, lbl, step⟩ same => (MiniEvm_readonly_labeled_step hooks x y lbl ev step).trans same) rfl
 
 def MiniEvm_init_trace (tapes : MiniEvmTapes) : List MiniEvmStepRec :=
   [{ tapes := tapes, state := (), event := Option.none }]
@@ -159,23 +271,46 @@ def MiniEvm_step_exec (hooks : __KayoHooks) (c : MiniEvmCfg) : Outcome (Option (
   | .refused code => .refused code
   | .propNone => .ok none
 
-def MiniEvm_run_loop (__kayo_hooks : __KayoHooks) : Nat → List MiniEvmStepRec → (MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent))) → Outcome (List MiniEvmStepRec)
-  | 0, _, _ => .timeout
-  | n + 1, tr, handler => do
-    let last ← KayoLift.kLift (kayoListLast tr)
-    let cur : MiniEvmCfg := { tapes := last.tapes, state := last.state }
-    match (← MiniEvm_step_exec __kayo_hooks cur) with
-    | Option.some (nxt, ev) => MiniEvm_run_loop __kayo_hooks n (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }]) handler
-    | Option.none =>
-      match (← handler cur) with
-      | Option.some (nxt, ev) => MiniEvm_run_loop __kayo_hooks n (tr ++ [{ tapes := nxt.tapes, state := nxt.state, event := ev }]) handler
-      | Option.none => .ok tr
+def MiniEvm_run_loop (__kayo_hooks : __KayoHooks) (n : Nat) (tr : List MiniEvmStepRec) (handler : MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent))) : Outcome (List MiniEvmStepRec) :=
+  kayoRunLoop (fun r => { tapes := r.tapes, state := r.state }) (fun c ev => { tapes := c.tapes, state := c.state, event := ev }) (MiniEvm_step_exec __kayo_hooks) handler n tr
 
 def MiniEvm_run_with (__kayo_hooks : __KayoHooks) (tapes : MiniEvmTapes) (handler : MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent))) : Outcome (List MiniEvmStepRec) :=
   MiniEvm_run_loop __kayo_hooks 200000 (MiniEvm_init_trace tapes) handler
 
 def MiniEvm_resume (__kayo_hooks : __KayoHooks) (tr : List MiniEvmStepRec) : Outcome (List MiniEvmStepRec) :=
   MiniEvm_run_loop __kayo_hooks 200000 tr (fun _ => .ok Option.none)
+
+def MiniEvmTrace (hooks : __KayoHooks) : List MiniEvmStepRec → Prop :=
+  KayoTrace (fun r => { tapes := r.tapes, state := r.state }) (fun r => r.event) (MiniEvmStep hooks)
+
+def MiniEvmRun (hooks : __KayoHooks) : List MiniEvmStepRec → Prop :=
+  KayoRun (fun r => r.state = () ∧ r.event = Option.none)
+    (fun r => { tapes := r.tapes, state := r.state }) (fun r => r.event) (MiniEvmStep hooks)
+
+theorem MiniEvm_step_exec_sound (hooks : __KayoHooks) (c nxt : MiniEvmCfg) (ev : Option EvmEvent)
+    (h : MiniEvm_step_exec hooks c = .ok (Option.some (nxt, ev))) :
+    ∃ lbl, MiniEvmStep hooks c lbl (.ok nxt ev) := by
+  unfold MiniEvm_step_exec at h
+  cases h_fn : MiniEvm_step_fn hooks c with
+  | ok pair =>
+    rw [h_fn] at h
+    have eq := Option.some.inj (Outcome.ok.inj h)
+    subst eq
+    exact ⟨.auto, MiniEvm_step_sound h_fn⟩
+  | timeout => rw [h_fn] at h; cases h
+  | refused _ => rw [h_fn] at h; cases h
+  | propNone => rw [h_fn] at h; cases h
+
+theorem MiniEvm_run_with_sound (hooks : __KayoHooks) (tapes : MiniEvmTapes)
+    (handler : MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent)))
+    (h_handler : ∀ c nxt ev, handler c = .ok (Option.some (nxt, ev)) → ∃ lbl, MiniEvmStep hooks c lbl (.ok nxt ev))
+    {tr : List MiniEvmStepRec}
+    (h_run : MiniEvm_run_with hooks tapes handler = .ok tr) :
+    MiniEvmRun hooks tr :=
+  kayoRunLoop_sound
+    (fun _ _ => rfl) (fun _ _ => rfl)
+    (MiniEvm_step_exec_sound hooks) h_handler
+    200000 (MiniEvm_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
 
 def __kayo_query_total_gas (__kayo_hooks : __KayoHooks) (trace : (List MiniEvmStepRec)) : Outcome UInt64 :=
   (do let __k_fl_0 ← (pure trace); let __k_fi_1 ← (pure (0 : UInt64)); __k_fl_0.foldlM (fun acc step => (do let __k_scrut_2 ← (pure (step).event); (match __k_scrut_2 with | (Option.some (EvmEvent.Op (cost := cost) ..)) => (KayoLift.kLift (KayoInt.kAdd acc cost)) | _ => (pure acc)))) __k_fi_1)
@@ -189,7 +324,7 @@ def __kayo_law_evm_gas_strictly_decreases (__kayo_hooks : __KayoHooks) (tr : Lis
   go tr
 
 def law_evm_gas_strictly_decreases : Prop :=
-  ∀ (hooks : __KayoHooks) (c1 c2 : MiniEvmCfg) (ev), MiniEvmStep hooks c1 ev c2 → __kayo_law_evm_gas_strictly_decreases hooks [{ tapes := c1.tapes, state := c1.state, event := Option.none }, { tapes := c2.tapes, state := c2.state, event := ev }] = Outcome.ok true
+  ∀ (hooks : __KayoHooks) (c1 c2 : MiniEvmCfg) (ev0 ev : Option EvmEvent) (lbl : MiniEvmLabel), MiniEvmStep hooks c1 lbl (.ok c2 ev) → __kayo_law_evm_gas_strictly_decreases hooks [{ tapes := c1.tapes, state := c1.state, event := ev0 }, { tapes := c2.tapes, state := c2.state, event := ev }] = Outcome.ok true
 
 def __kayo_test_main : String :=
   let res : Outcome _ := do

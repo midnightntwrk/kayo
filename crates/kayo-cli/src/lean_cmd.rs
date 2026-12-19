@@ -72,6 +72,16 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
                 "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
             )
         })?;
+    let lakefile_path = args.out.join("lakefile.lean");
+    let preserved_libs: Vec<String> = std::fs::read_to_string(&lakefile_path)
+        .ok()
+        .map(|s| {
+            s.lines()
+                .filter(|l| l.trim_start().starts_with("@[default_target] lean_lib "))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     LeanBackend::write_modular_project(&core, &args.out, &prelude)?;
     let suffix = if is_counterexample {
         "Counterexample"
@@ -81,13 +91,20 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     let mod_name = format!("{}Meta{:?}{suffix}", args.machine, args.kind);
     let path = args.out.join(format!("{mod_name}.lean"));
     std::fs::write(&path, proof)?;
-    let lakefile_path = args.out.join("lakefile.lean");
     if let Ok(mut lakefile) = std::fs::read_to_string(&lakefile_path) {
-        let decl = format!("@[default_target] lean_lib {mod_name}");
-        if !lakefile.contains(&decl) {
-            lakefile.push('\n');
-            lakefile.push_str(&decl);
-            lakefile.push('\n');
+        let mut changed = false;
+        for line in preserved_libs
+            .into_iter()
+            .chain(std::iter::once(format!("@[default_target] lean_lib {mod_name}")))
+        {
+            if !lakefile.contains(&line) {
+                lakefile.push('\n');
+                lakefile.push_str(&line);
+                lakefile.push('\n');
+                changed = true;
+            }
+        }
+        if changed {
             std::fs::write(&lakefile_path, lakefile)?;
         }
     }

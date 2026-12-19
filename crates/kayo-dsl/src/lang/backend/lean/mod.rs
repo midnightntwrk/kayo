@@ -8,8 +8,13 @@ pub mod audit;
 pub mod certify;
 pub mod meta;
 pub mod obligations;
+pub mod trace_val;
 pub use certify::certify;
 pub use meta::{MetaConfig, MetaKind, emit_meta, is_counterexample_module};
+pub use trace_val::{
+    TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
+    validate_core_eval_trace_in_lean,
+};
 mod data;
 mod direct;
 mod expr;
@@ -747,6 +752,12 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             ..
         } => {
             let st_ty = TypeExpr::Named(format!("{machine}__Step"), Vec::new());
+            let ev_ty = core
+                .machines
+                .iter()
+                .find(|m| m.name == *machine)
+                .and_then(|m| m.emits.as_ref())
+                .map_or_else(|| "Unit".to_owned(), lean_type);
             ectx.locals.insert(s1.clone(), st_ty.clone());
             ectx.locals.insert(s2.clone(), st_ty);
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
@@ -758,7 +769,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (c1 c2 : {machine}Cfg) (ev), {machine}Step hooks c1 ev c2 → __kayo_law_{lname} hooks [{{ tapes := c1.tapes, state := c1.state, event := Option.none }}, {{ tapes := c2.tapes, state := c2.state, event := ev }}] = Outcome.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (c1 c2 : {machine}Cfg) (ev0 ev : Option {ev_ty}) (lbl : {machine}Label), {machine}Step hooks c1 lbl (.ok c2 ev) → __kayo_law_{lname} hooks [{{ tapes := c1.tapes, state := c1.state, event := ev0 }}, {{ tapes := c2.tapes, state := c2.state, event := ev }}] = Outcome.ok true\n"
             );
         }
         LawBody::Runs {
@@ -788,7 +799,7 @@ fn emit_lean_law(out: &mut String, core: &CoreProgram, types: &TypeCtx, law: &La
             );
             let _ = writeln!(
                 out,
-                "def law_{lname} : Prop :=\n  ∀ (tr : List {machine}StepRec), __kayo_law_{lname} __KayoHooks.empty tr = Outcome.ok true\n"
+                "def law_{lname} : Prop :=\n  ∀ (hooks : __KayoHooks) (tr : List {machine}StepRec), {machine}Run hooks tr → __kayo_law_{lname} hooks tr = Outcome.ok true\n"
             );
         }
     }
