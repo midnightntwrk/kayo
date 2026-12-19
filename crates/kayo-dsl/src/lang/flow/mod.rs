@@ -199,7 +199,7 @@ pub struct KayoFlowManifest {
 
 impl KayoFlowManifest {
     /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
-    /// and unknown fields in every manifest section (`CA-12`).
+    /// and unknown fields in every manifest section.
     ///
     /// # Errors
     ///
@@ -212,7 +212,7 @@ impl KayoFlowManifest {
         Self::parse_str(&raw, &path.display().to_string())
     }
 
-    /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string (`CA-12`).
+    /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string.
     ///
     /// # Errors
     ///
@@ -850,8 +850,8 @@ pub fn run_kayo_flow_mutations(
     )
 }
 
-/// Execute a `MUTATIONS.toml` campaign with optional `CaseDepSet` conic filtering (`CA-34`) and
-/// content-addressed [`MutantKillWitness`] 1-eval re-verification (`CA-29`).
+/// Execute a `MUTATIONS.toml` campaign with optional `CaseDepSet` conic filtering and
+/// content-addressed [`MutantKillWitness`] 1-eval re-verification.
 ///
 /// # Errors
 ///
@@ -1002,7 +1002,7 @@ fn eval_single_mutation(
     let patched_table = (cache.is_some() || case_dep_sets.is_some())
         .then(|| patched_core.digest_table());
 
-    // 1-eval MutantKillWitness re-verification (`CA-29`): never trust a bare cached boolean —
+    // 1-eval MutantKillWitness re-verification: never trust a bare cached boolean —
     // re-evaluate ONLY the recorded killer case on `patched_core` to confirm it still kills.
     if !full
         && let (Some(c), Some(tc), Some(bt), Some(pt)) =
@@ -1050,7 +1050,7 @@ fn eval_single_mutation(
         }
     }
 
-    // Deterministic candidate ordering (`CA-29`): never sort by wall-clock `wall_ms` so killer
+    // Deterministic candidate ordering: never sort by wall-clock `wall_ms` so killer
     // case identity is 100% reproducible across machines and runs.
     let prefer_comp = m.id.contains("comp")
         || m.overrides.keys().any(|p| {
@@ -1073,7 +1073,7 @@ fn eval_single_mutation(
             if !base_case.holds {
                 continue;
             }
-            // Conic mutation filter (`CA-34`): skip cases provably outside the mutant's reverse
+            // Conic mutation filter: skip cases provably outside the mutant's reverse
             // dependency cone when `CaseDepSet`s are available on `CoreEval`.
             if mut_leg == CompareLeg::CoreEval
                 && let (Some(deps), Some(pt)) = (case_dep_sets, patched_table.as_ref())
@@ -1676,7 +1676,7 @@ struct MutationEditToml {
 
 /// Load a `MUTATIONS.toml` catalog and build in-memory source overrides against `spec_root`.
 ///
-/// Fails loudly (`CA-13`) on empty catalogs, duplicate mutation IDs, empty edit lists, no-op
+/// Fails loudly on empty catalogs, duplicate mutation IDs, empty edit lists, no-op
 /// edits (`find == replace`), missing `find` patterns, or ambiguous non-unique `find` matches.
 ///
 /// # Errors
@@ -1860,7 +1860,7 @@ pub struct FlowSpecCoverage {
     pub fns: BTreeMap<String, usize>,
     /// Grammar production reduction hits (`"grammar::G::Nt -> ..."` -> count).
     pub grammar_prods: BTreeMap<String, usize>,
-    /// Per-case dynamic + negative [`CaseDepSet`] witnesses for conic mutation filtering (`CA-34`).
+    /// Per-case dynamic + negative [`CaseDepSet`] witnesses for conic mutation filtering.
     pub case_dep_sets: BTreeMap<String, CaseDepSet>,
 }
 
@@ -1948,7 +1948,7 @@ pub fn run_spec_ast_mutations_against_flow(
         .unwrap_or("spec")
         .to_owned();
 
-    // Order baseline vectors deterministically (`CA-29`: never sort by wall_ms).
+    // Order baseline vectors deterministically (never sort by wall_ms).
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     for (si, (entry, vecs)) in loaded.vectors.iter().enumerate() {
         if entry.waive.is_some() {
@@ -2124,7 +2124,7 @@ bogus_key = true
         assert!(!kayo_muts.is_empty());
 
         let tmp_dir = std::env::temp_dir().join(format!(
-            "kayo-ca13-mut-test-{}",
+            "kayo-mutation-catalog-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp_dir);

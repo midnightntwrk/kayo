@@ -1099,6 +1099,42 @@ fn obj_match_single_rule(g: ObjGrammar, r: ObjGrammarRule, toks: List<Str>) -> O
         } else {
             Option::None
         },
+        ([KGrammarSym::Lit(open_l), sym, KGrammarSym::Lit(close_l)], KGrammarRhs::Ctor(en, vn, KIdList::Single(arg))) => {
+            let (name, nt, sep_l, empty_ok) = match sym {
+                KGrammarSym::TypedSep0(v, ty, s) => Option::Some((v, ty, s, true)),
+                KGrammarSym::TypedSep1(v, ty, s) => Option::Some((v, ty, s, false)),
+                _ => Option::None,
+            }?;
+            let open = Str::unescape_lit(open_l);
+            let close = Str::unescape_lit(close_l);
+            if name == arg && nt == en && n >= 2 && List::get_or(toks, 0, "") == open && List::get_or(toks, n - 1, "") == close {
+                let values = if n == 2 && empty_ok {
+                    []
+                } else {
+                    let inner = List::take(List::drop(toks, 1), n - 2);
+                    let sep = Str::unescape_lit(sep_l);
+                    let start: Option<(Int, List<Str>, List<KVal>)> = Option::Some((0, [], []));
+                    let parsed = List::fold(inner, start, |prev, tok| {
+                        let (depth, item, acc) = prev?;
+                        if depth == 0 && tok == sep {
+                            let v = obj_parse_tokens(g, item)?;
+                            Option::Some((0, [], List::push(acc, v)))
+                        } else if depth == 0 && tok == close {
+                            Option::None
+                        } else {
+                            let next = if tok == open { depth + 1 } else if tok == close { depth - 1 } else { depth };
+                            Option::Some((next, List::push(item, tok), acc))
+                        }
+                    });
+                    let (depth, item, acc) = parsed?;
+                    let last = if depth == 0 { obj_parse_tokens(g, item) } else { Option::None };
+                    List::push(acc, last?)
+                };
+                Option::Some(KVal::Ctor(en, vn, [KVal::List(values)]))
+            } else {
+                Option::None
+            }
+        },
         ([KGrammarSym::Lit(open_l), KGrammarSym::NonTerm(_), KGrammarSym::Lit(close_l)], KGrammarRhs::BracketVar(_)) => {
             let open = Str::unescape_lit(open_l);
             let close = Str::unescape_lit(close_l);

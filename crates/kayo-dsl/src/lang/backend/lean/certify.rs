@@ -31,8 +31,21 @@ fn error(e: impl Into<String>) -> LangError {
     }
 }
 
+/// Scope of the generated simulation evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CertificateEvidence {
+    /// Concrete trace replay.
+    TraceOnly,
+    /// Autonomous rule and dispatch equations. Input edges use the supplied Lean relation.
+    GeneralEquations,
+    /// Conditional handler composition using the supplied component simulations.
+    EffectComposition,
+}
+
 /// A complete Lake project, including the original definition and the trace driver.
 pub struct Certification {
+    /// Strength and scope of the generated certificate.
+    pub evidence: CertificateEvidence,
     /// Number of certified transitions, including handled inputs.
     pub steps: usize,
     /// Distinct symbol profiles checked against the parsed definition.
@@ -712,7 +725,7 @@ fn equation_head(p: &Pattern) -> Option<&str> {
     }
 }
 
-fn equation_slice(def: &Definition, machine: &CoreMachine) -> String {
+fn equation_slice(def: &Definition, machine: &CoreMachine) -> Definition {
     let mut pending = vec![];
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for sentence in def.modules.iter().flat_map(|m| &m.sentences) {
@@ -757,7 +770,7 @@ fn equation_slice(def: &Definition, machine: &CoreMachine) -> String {
             _ => false,
         });
     }
-    slice.to_kore_string()
+    slice
 }
 
 mod equations;
@@ -766,7 +779,7 @@ mod effects;
 
 enum Evidence {
     Trace,
-    Equations(String),
+    Equations((String, String)),
     Effect(String),
 }
 
@@ -841,6 +854,17 @@ fn emission_check(name: &str, evidence: &Evidence) -> String {
       unless slice.axioms.contains (clause.formula group) do
         throw <| IO.userError s!"EqSim equation mismatch for {group.name}"
       count := count + 1
+  let certified := EqCert.equations.flatMap fun g => g.clauses.map (·.formula g)
+  let source ← IO.FS.readFile "runtime.kore"
+  unless KayoPrelude.sha256 source.toUTF8 == EqCert.runtimeDigest do
+    throw <| IO.userError "runtime equation digest mismatch"
+  let .ok runtime := Parser.definition source
+    | throw <| IO.userError "invalid runtime equations"
+  let fixed := (Signature.ofModule runtime "KAYO-RUNTIME").axioms
+  let emitted := slice.axioms.filter fun f => (EquationOrder.lhs? f.body).isSome
+  let remaining := certified.foldl (fun rest f => rest.erase f) emitted
+  unless remaining == fixed && slice.axioms.length == emitted.length + 1 do
+    throw <| IO.userError "uncertified operational equation"
   IO.println s!"EqSim checked {count} defining equations, {EqCert.profiles.length} profiles and rewrite""#
         }
         Evidence::Effect(_) => {
@@ -851,6 +875,7 @@ fn emission_check(name: &str, evidence: &Evidence) -> String {
     format!(
         r#"import {module}
 import KoreLean.Parser
+import KayoPrelude.Sha256
 
 open KoreLean
 namespace Bridge.{name}
@@ -1014,6 +1039,11 @@ fn lakefile(name: &str, evidence: &Evidence, prelude: &Path, bridge: &Path) -> S
         Evidence::Trace => format!("`Bridge.{name}"),
         _ => format!("`Bridge.{name}, `{}", evidence.module(name)),
     };
+    let (input, dep) = if matches!(evidence, Evidence::Equations(_)) {
+        ("input_file runtimeKore where\n  path := \"runtime.kore\"\n", ", runtimeKore")
+    } else {
+        ("", "")
+    };
     format!(
         r#"import Lake
 open Lake DSL
@@ -1031,9 +1061,9 @@ input_file traceKore where
   path := "trace.kore"
 input_file equationsKore where
   path := "equations.kore"
-
+{input}
 @[default_target] lean_lib SpecCertificates where
-  needs := #[definitionKore, traceKore, equationsKore]
+  needs := #[definitionKore, traceKore, equationsKore{dep}]
   roots := #[`Bridge.{name}Emission, `Bridge.{name}Certificates]
 "#,
         lean_str_lit(&prelude.to_string_lossy()),
@@ -1089,7 +1119,13 @@ pub fn certify(
             rows.len()
         )));
     }
-    let evidence = Evidence::select(core, m, &def);
+    let slice = equation_slice(&def, m);
+    let evidence = Evidence::select(core, m, &slice);
+    let kind = match &evidence {
+        Evidence::Trace => CertificateEvidence::TraceOnly,
+        Evidence::Equations(_) => CertificateEvidence::GeneralEquations,
+        Evidence::Effect(_) => CertificateEvidence::EffectComposition,
+    };
     let mut add = |path: &str, contents: String| {
         files.push(EmittedFile {
             path: path.into(),
@@ -1111,7 +1147,7 @@ pub fn certify(
         &format!("Bridge/{name}Certificates.lean"),
         certificates(name, &rows),
     );
-    add("equations.kore", equation_slice(&def, m));
+    add("equations.kore", slice.to_kore_string());
     add(
         &format!("Bridge/{name}Emission.lean"),
         emission_check(name, &evidence),
@@ -1119,10 +1155,14 @@ pub fn certify(
     add("tools/AuditBridge.lean", audit(name, &evidence));
     match evidence {
         Evidence::Trace => (),
-        Evidence::Equations(proof) => add(&format!("Bridge/{name}EqCert.lean"), proof),
+        Evidence::Equations((proof, runtime)) => {
+            add(&format!("Bridge/{name}EqCert.lean"), proof);
+            add("runtime.kore", runtime);
+        }
         Evidence::Effect(proof) => add(&format!("Bridge/{name}EffectCert.lean"), proof),
     }
     Ok(Certification {
+        evidence: kind,
         steps: rows.len() - 1,
         constructors,
         files,

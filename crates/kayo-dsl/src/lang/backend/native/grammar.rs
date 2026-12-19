@@ -153,7 +153,9 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
-            if i < bytes.len() && bytes[i] == b'!' && SYM_LITS.contains(&&src[start..=i]) { i += 1; }
+            if let Some(&lit) = SYM_LITS.iter().find(|&&lit| src[start..].starts_with(lit)) {
+                i = i.max(start + lit.len());
+            }
             out.push(String::from(&src[start..i]));
             continue;
         }
@@ -940,7 +942,7 @@ fn grammar_ast_rust_type(ty: &str) -> String {
 }
 
 /// Emit `__kayo_fn_<G>_parse_cst`, `__kayo_fn_<G>_unparse_cst`, and precedence-aware
-/// `__kayo_fn_<G>_unparse` for `NativeLayer` parity with `CoreEval` (`T08`).
+/// `__kayo_fn_<G>_unparse` for `NativeLayer` parity with `CoreEval`.
 #[expect(
     clippy::too_many_lines,
     reason = "generates per-nonterminal precedence-aware unparser and CST wrappers"

@@ -518,59 +518,62 @@ pub(super) fn finalize_audit_report(
             ));
         }
 
-        // Lean 4 Codec Roundtrips (`mapping <->`)
-        let rt_rows: Vec<_> = proofs
-            .lean_theorems
-            .iter()
-            .filter(|t| t.kind == "codec-roundtrip")
-            .collect();
-        if !rt_rows.is_empty() {
-            let rt_proved = rt_rows.iter().filter(|t| t.status == "proved").count();
-            let rt_bad = rt_rows.iter().filter(|t| !t.zero_sorry).count();
-            let rt_unchecked = rt_rows.len().saturating_sub(rt_proved + rt_bad);
-            axes.push(AxisScore::build(
-                "proofs",
+        for (kind, key, label) in [
+            (
+                "codec-roundtrip",
                 "lean-roundtrips",
-                "Codec Roundtrips [Lean 4]",
-                false,
-                rt_proved,
-                rt_bad,
-                0,
-                rt_unchecked,
-                "proofs",
-            ));
-            if rt_bad > 0 {
-                soundness_failures.push(format!(
-                    "Lean 4 codec roundtrip theorem(s) contained sorry/axiom: {rt_bad}"
-                ));
+                "Codec Roundtrips (within declared domains)",
+            ),
+            ("codec-canonical", "lean-canonical", "Codec Canonicality"),
+            (
+                "readonly-input",
+                "lean-readonly-input",
+                "Readonly Preservation (callable rules)",
+            ),
+            (
+                "readonly-step",
+                "lean-readonly-step",
+                "Readonly Preservation (autonomous step)",
+            ),
+            (
+                "readonly-star",
+                "lean-readonly-star",
+                "Readonly Preservation (autonomous runs)",
+            ),
+            ("step-soundness", "lean-step-sound", "Step Soundness"),
+            (
+                "step-completeness",
+                "lean-step-complete",
+                "Step Completeness",
+            ),
+            ("determinism", "lean-determinism", "Determinism"),
+        ] {
+            let rows: Vec<_> = proofs
+                .lean_theorems
+                .iter()
+                .filter(|t| t.kind == kind)
+                .collect();
+            if rows.is_empty() {
+                continue;
             }
-        }
-
-        // Lean 4 Executable Step Soundness (`MStep? → MStep`)
-        let ss_rows: Vec<_> = proofs
-            .lean_theorems
-            .iter()
-            .filter(|t| t.kind == "step-soundness")
-            .collect();
-        if !ss_rows.is_empty() {
-            let ss_proved = ss_rows.iter().filter(|t| t.status == "proved").count();
-            let ss_bad = ss_rows.iter().filter(|t| !t.zero_sorry).count();
-            let ss_unchecked = ss_rows.len().saturating_sub(ss_proved + ss_bad);
+            let proved = rows
+                .iter()
+                .filter(|t| t.status == "proved" && t.zero_sorry)
+                .count();
+            let bad = rows.iter().filter(|t| t.status == "unverified").count();
             axes.push(AxisScore::build(
                 "proofs",
-                "lean-step-sound",
-                "Step Soundness [Lean 4]",
+                key,
+                format!("{label} [Lean 4]"),
                 false,
-                ss_proved,
-                ss_bad,
+                proved,
+                bad,
                 0,
-                ss_unchecked,
+                rows.len() - proved - bad,
                 "proofs",
             ));
-            if ss_bad > 0 {
-                soundness_failures.push(format!(
-                    "Lean 4 step_sound theorem(s) contained sorry/axiom: {ss_bad}"
-                ));
+            if bad > 0 {
+                soundness_failures.push(format!("Lean 4 {kind} has {bad} unverified theorem(s)"));
             }
         }
 

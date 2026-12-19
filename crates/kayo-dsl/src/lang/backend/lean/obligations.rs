@@ -382,9 +382,9 @@ fn generators(core: &CoreProgram, mut needed: BTreeSet<String>) -> String {
     out
 }
 
-fn statement(core: &CoreProgram, law: &LawDecl) -> String {
+pub(crate) fn statement(core: &CoreProgram, law: &LawDecl) -> String {
     let name = lean_ident(&law.name);
-    let mut prop = format!("law_{name}");
+    let mut prop = format!("KayoSpec.law_{name}");
     if let LawBody::Steps { machine, .. } = &law.body
         && let Some(m) = core.machines.iter().find(|m| &m.name == machine)
     {
@@ -464,7 +464,7 @@ pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(),
         .canonicalize()
         .map_err(|e| backend_error(&e))?;
     let path = lean_str_lit(&plausible.to_string_lossy());
-    if core.laws.len() != report.laws.len()
+    if core.smt.laws.len() != report.laws.len()
         || core
             .laws
             .iter()
@@ -518,7 +518,15 @@ pub(crate) fn run(
         .filter_map(|line| serde_json::from_str::<Diagnostic>(line).ok())
         .map(|d| (d.name, d.check))
         .collect();
-    if !matches!(out.status.code(), Some(0 | 1)) || results.len() != report.unknown {
+    if !matches!(out.status.code(), Some(0 | 1))
+        || results.len()
+            != report
+                .laws
+                .iter()
+                .take(core.laws.len())
+                .filter(|law| law.status == LawProofStatus::Unknown)
+                .count()
+    {
         return Err(backend_error(&String::from_utf8_lossy(&out.stderr)));
     }
     Ok(results)

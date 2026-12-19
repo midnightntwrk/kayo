@@ -63,7 +63,7 @@ enum SmtExpr {
     Var(SmtVarId, IntWidth),
     IntLit(String, IntWidth),
     BoolLit(bool),
-    Enabled(Box<SmtExpr>),
+    Outcome(Vec<SmtExpr>),
     Exists(Vec<(SmtVarId, Option<W>)>, Box<SmtExpr>),
     Bits(BinOp, W, Box<SmtExpr>, Box<SmtExpr>),
     Not(Box<SmtExpr>),
@@ -108,8 +108,8 @@ impl E {
             | Self::Coerce(_, w, _) => Some(*w),
             Self::Optional(SmtOption::Some(e) | SmtOption::Payload(e)) => e.width(),
             Self::Apply(_, w, _) => *w,
+            Self::Outcome(_) => Some(W::Int),
             Self::Exists(..)
-            | Self::Enabled(_)
             | Self::BoolLit(_)
             | Self::Not(_)
             | Self::BoolBin(..)
@@ -202,6 +202,7 @@ pub(crate) struct Plan {
     pub laws: Vec<Law>,
     pub pairs: Vec<Pair>,
     pub bounds: Vec<(String, Query)>,
+    pub unsupported_bounds: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Law {
@@ -219,18 +220,18 @@ pub(crate) struct Pair {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Binding {
-    Opaque,
     Scalar(E),
     Tape(String),
     Snapshot(BTreeMap<String, E>),
 }
-type Scope = BTreeMap<String, Binding>;
+type Scope = BTreeMap<u32, Binding>;
+type Tapes = BTreeMap<String, Binding>;
 
 impl Binding {
     fn expr(&self) -> Option<E> {
         match self {
             Self::Scalar(e) => Some(e.clone()),
-            Self::Tape(_) | Self::Snapshot(_) | Self::Opaque => None,
+            Self::Tape(_) | Self::Snapshot(_) => None,
         }
     }
 }
@@ -274,7 +275,7 @@ impl<'a> Lower<'a> {
     fn params(&mut self, params: &[Param]) -> Option<Scope> {
         params
             .iter()
-            .map(|p| Some((p.name.clone(), Binding::Scalar(self.input(&p.ty)?))))
+            .map(|p| Some((p.id, Binding::Scalar(self.input(&p.ty)?))))
             .collect()
     }
 
@@ -346,10 +347,7 @@ impl<'a> Lower<'a> {
                 raw.coerce(&p.ty)?
             };
             let id = self.fresh();
-            scope.insert(
-                p.name.clone(),
-                Binding::Scalar(E::variable(id, val.width())),
-            );
+            scope.insert(p.id, Binding::Scalar(E::variable(id, val.width())));
             bindings.push((id, val));
         }
         let raw = self.lower_to_smt_ir(&f.body, &scope, depth)?;
@@ -423,7 +421,7 @@ impl<'a> Lower<'a> {
             }
             Expr::Bool(v, _) => E::BoolLit(*v),
             Expr::Var(n, _) => {
-                let v = env.get(&n.name_hint)?;
+                let v = env.get(&n.id)?;
                 if let Binding::Tape(t) = v {
                     return self.application(format!("tape:{t}"), vec![], Some(W::Int));
                 }
@@ -449,7 +447,7 @@ impl<'a> Lower<'a> {
                 let Expr::Var(name, _) = base.as_ref() else {
                     return None;
                 };
-                let Binding::Snapshot(tapes) = env.get(&name.name_hint)? else {
+                let Binding::Snapshot(tapes) = env.get(&name.id)? else {
                     return None;
                 };
                 if mid != "tapes" {
@@ -560,10 +558,7 @@ impl<'a> Lower<'a> {
                 let mut scope = env.clone();
                 let id = self.fresh();
                 if let Pat::Bind(n) = pat {
-                    scope.insert(
-                        n.name_hint.clone(),
-                        Binding::Scalar(E::variable(id, val.width())),
-                    );
+                    scope.insert(n.id, Binding::Scalar(E::variable(id, val.width())));
                 } else if !matches!(pat, Pat::Wild) {
                     return None;
                 }
@@ -666,8 +661,8 @@ impl<'a> Lower<'a> {
         (result.width().is_some() != matches!(ty, Ty::Bool)).then_some(result)
     }
 
-    fn tapes(&mut self, m: &CoreMachine) -> Option<Scope> {
-        let mut env = Scope::new();
+    fn tapes(&mut self, m: &CoreMachine) -> Option<Tapes> {
+        let mut env = Tapes::new();
         for t in &m.tapes {
             let v = if let Some(v) = self.input(&t.ty) {
                 Binding::Scalar(v)
@@ -683,14 +678,14 @@ impl<'a> Lower<'a> {
     fn pattern(&mut self, p: &Pat, v: &Binding, bindings: &mut Scope) -> Option<()> {
         match p {
             Pat::EqVar(n) => {
-                let prev = bindings.get(&n.name_hint)?;
+                let prev = bindings.get(&n.id)?;
                 if prev.expr()?.width() != v.expr()?.width() {
                     return None;
                 }
                 self.query.guards.push(prev.expr()?.equal(v.expr()?));
             }
             Pat::Bind(n) | Pat::At(n, ..) => {
-                bindings.insert(n.name_hint.clone(), v.clone());
+                bindings.insert(n.id, v.clone());
                 if let Pat::At(_, inner) = p {
                     self.pattern(inner, v, bindings)?;
                 }
@@ -759,7 +754,9 @@ impl<'a> Lower<'a> {
                     let v = Binding::Scalar(self.shared_input(format!("state.{key}"), &f.ty)?);
                     if let FieldPat::Named(_, pat) = field {
                         self.pattern(pat, &v, &mut scope)?;
-                    } else if scope.insert(key.clone(), v).is_some() {
+                    } else if let FieldPat::Shorthand(n) = field
+                        && scope.insert(n.id, v).is_some()
+                    {
                         return None;
                     }
                 }
@@ -768,16 +765,16 @@ impl<'a> Lower<'a> {
         Some(scope)
     }
 
-    fn guards(&mut self, m: &CoreMachine, r: &RuleDecl, pre: &Scope) -> Option<Scope> {
-        let mut scope = pre.clone();
+    fn head(&mut self, m: &CoreMachine, r: &RuleDecl, pre: &Tapes) -> Option<Scope> {
+        let mut scope = Scope::new();
+        for (name, tape) in pre {
+            scope.insert(*r.inputs.get(name)?, tape.clone());
+        }
         let mut pats = Scope::new();
         for diff in &r.diffs {
             let tape = pre.get(&diff.tape)?;
             if matches!(tape, Binding::Tape(_)) && !matches!(diff.pat, Pat::Bind(..) | Pat::Wild) {
                 self.projected_pattern = true;
-                let mut names = std::collections::BTreeSet::new();
-                super::backend::collect_pat_vars(&diff.pat, &mut names);
-                pats.extend(names.into_iter().map(|n| (n, Binding::Opaque)));
             } else {
                 self.pattern(&diff.pat, tape, &mut pats)?;
             }
@@ -788,10 +785,15 @@ impl<'a> Lower<'a> {
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
             scope.insert(
-                name.clone(),
+                *r.inputs.get(name)?,
                 Binding::Scalar(self.shared_input(format!("argument.{}.{}", r.name, name), ty)?),
             );
         }
+        Some(scope)
+    }
+
+    fn guards(&mut self, m: &CoreMachine, r: &RuleDecl, pre: &Tapes) -> Option<Scope> {
+        let mut scope = self.head(m, r, pre)?;
         for c in &r.where_clauses {
             match c {
                 WhereClause::Requires(e) => {
@@ -801,15 +803,6 @@ impl<'a> Lower<'a> {
                 WhereClause::Let(p, e) => {
                     let value = self.lower_to_smt_ir(e, &scope, 0)?;
                     let mut bindings = Scope::new();
-                    if self.shared.is_some() {
-                        let id = self.fresh();
-                        self.query
-                            .guards
-                            .push(value.clone().bind(id, E::BoolLit(true)));
-                        self.pattern(p, &Binding::Scalar(value), &mut bindings)?;
-                        scope.extend(bindings);
-                        continue;
-                    }
                     if scalar(&e.ty().repr()?).is_err() {
                         if matches!(e.ty(), Ty::Option(_)) {
                             let id = self.fresh();
@@ -833,7 +826,6 @@ impl<'a> Lower<'a> {
                     self.pattern(p, &Binding::Scalar(bound), &mut bindings)?;
                     scope.extend(bindings);
                 }
-                WhereClause::Emit(..) if self.shared.is_some() => {}
                 WhereClause::Emit(..) => return None,
             }
         }
@@ -881,7 +873,7 @@ impl<'a> Lower<'a> {
         &mut self,
         m: &CoreMachine,
         r: &RuleDecl,
-        pre: &Scope,
+        pre: &Tapes,
     ) -> Option<BTreeMap<String, E>> {
         let env = self.guards(m, r, pre)?;
         if let Some(st) = &r.state_trans {
@@ -912,10 +904,10 @@ impl<'a> Lower<'a> {
     fn law(
         core: &'a CoreProgram,
         machines: &[CoreMachine],
-        law: &LawBody,
+        law: &super::core_ir::CoreLaw,
     ) -> Option<Vec<(String, Query)>> {
         let mut ctx = Self::new(core);
-        let (params, body) = match law {
+        let (params, body) = match &law.body {
             LawBody::Expr(e) => (&[][..], e),
             LawBody::ForallVal { params, body } => (params.as_slice(), body),
             LawBody::Runs { .. } => return None,
@@ -942,8 +934,8 @@ impl<'a> Lower<'a> {
                             .map(|(n, v)| Some((n, v.expr()?)))
                             .collect::<Option<_>>()?;
                         let scope = Scope::from([
-                            (s1.clone(), Binding::Snapshot(pre)),
-                            (s2.clone(), Binding::Snapshot(post)),
+                            (*law.inputs.get(s1)?, Binding::Snapshot(pre)),
+                            (*law.inputs.get(s2)?, Binding::Snapshot(post)),
                         ]);
                         c.query.goal = Some(c.lower_to_smt_ir(body, &scope, 0)?);
                         Some((format!("{machine}::{}", r.name), c.query))
@@ -979,7 +971,73 @@ impl Query {
     }
 }
 
+fn has_checked_arithmetic(e: &Expr) -> bool {
+    if matches!(
+        e,
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            ..
+        } | Expr::Unary { op: UnOp::Neg, .. }
+            | Expr::QualCall {
+                builtin: Some(B::IntTruncDiv(_) | B::IntTruncRem(_)),
+                ..
+            }
+    ) && matches!(e.ty(), Ty::Int(w) if *w != W::Int)
+    {
+        return true;
+    }
+    let mut found = false;
+    super::core_ir::for_each_child(e, &mut |child| found |= has_checked_arithmetic(child));
+    found
+}
+
 impl Plan {
+    fn function_bounds(&mut self, core: &CoreProgram) {
+        for f in &core.fns {
+            if !f
+                .requires
+                .iter()
+                .chain(&f.decreases)
+                .chain([&f.body])
+                .any(has_checked_arithmetic)
+            {
+                continue;
+            }
+            let location = format!("fn {}", f.name);
+            let mut c = Lower::new(core);
+            let lowered = (|| {
+                let env = c.params(&f.params)?;
+                if let Some(req) = &f.requires {
+                    let g = c.lower_to_smt_ir(req, &env, 0)?;
+                    c.query.guards.push(g);
+                }
+                for e in f.decreases.iter().chain([&f.body]) {
+                    let value = c.lower_to_smt_ir(e, &env, 0)?;
+                    c.query.updates.push((None, value));
+                }
+                Some(())
+            })();
+            if lowered.is_some() {
+                self.bounds.push((location, c.query));
+            } else {
+                self.unsupported_bounds.push(location);
+            }
+        }
+        for k in &core.consts {
+            if !has_checked_arithmetic(&k.value) {
+                continue;
+            }
+            let location = format!("const {}", k.name);
+            let mut c = Lower::new(core);
+            if let Some(e) = c.lower_to_smt_ir(&k.value, &Scope::new(), 0) {
+                c.query.updates.push((None, e));
+                self.bounds.push((location, c.query));
+            } else {
+                self.unsupported_bounds.push(location);
+            }
+        }
+    }
+
     pub fn lower(core: &CoreProgram) -> (Self, OverlapSummary) {
         let machines = &core.machines;
         let mut overlaps = OverlapSummary::default();
@@ -988,31 +1046,21 @@ impl Plan {
             ..Self::default()
         };
         for law in &core.laws {
-            let cases = Lower::law(core, machines, &law.body);
+            let cases = Lower::law(core, machines, law);
             plan.laws.push(Law {
                 name: law.name.clone(),
                 cases,
             });
         }
-        for f in &core.fns {
-            if f.is_partial || f.params.is_empty() || scalar(&f.ret_ty).is_err() {
-                continue;
-            }
-            let mut c = Lower::new(core);
-            let Some(env) = c.params(&f.params) else {
-                continue;
-            };
-            if let Some(req) = &f.requires {
-                let Some(g) = c.lower_to_smt_ir(req, &env, 0) else {
-                    continue;
-                };
-                c.query.guards.push(g);
-            }
-            if let Some(e) = c.lower_to_smt_ir(&f.body, &env, 0) {
-                c.query.updates.push((None, e));
-                plan.bounds.push((format!("fn {}", f.name), c.query));
+        for hook in &core.hooks {
+            for law in &hook.laws {
+                plan.laws.push(Law {
+                    name: format!("{}::{}", hook.name, law.name),
+                    cases: Lower::law(core, machines, law),
+                });
             }
         }
+        plan.function_bounds(core);
         for m in machines {
             for (i, r) in m.rules.iter().enumerate() {
                 let mut c = Lower::new(core);
@@ -1021,6 +1069,21 @@ impl Plan {
                 {
                     plan.bounds
                         .push((format!("{}::{}", m.name, r.name), c.query));
+                } else if r
+                    .diffs
+                    .iter()
+                    .filter_map(|d| d.after.as_ref())
+                    .chain(&r.ret_expr)
+                    .chain(r.state_trans.iter().map(|t| &t.to))
+                    .chain(r.where_clauses.iter().map(|clause| match clause {
+                        WhereClause::Let(_, e)
+                        | WhereClause::Requires(e)
+                        | WhereClause::Emit(e) => e,
+                    }))
+                    .any(has_checked_arithmetic)
+                {
+                    plan.unsupported_bounds
+                        .push(format!("{}::{}", m.name, r.name));
                 }
                 if r.input.is_some() || r.has_input_parens {
                     continue;

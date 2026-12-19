@@ -189,6 +189,7 @@ fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
         "test t { let x: U256 = 2; Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }",
         "test t { let x: U8 = 2; Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }",
         "query q() -> Bool { base() } law base: true; test t { q() }",
+        "fn f(unconstrained: Int) -> Bool { unconstrained < 2 } test t { f(1) }",
     ] {
         writeln!(
             probe,
@@ -196,6 +197,15 @@ fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
         )
         .expect("write comparison");
         writeln!(expected, "finished:ok(str(\"bool(true)\"))").expect("write comparison");
+    }
+    let choice = "test t { unconstrained<U8>() }";
+    for (entry, result) in [("check", "ok(str(\"ok\"))"), ("eval", "err(str(\"unconstrained\"))")] {
+        writeln!(
+            probe,
+            "#eval IO.println (kayoFormatOutcome (__kayo_fn_{entry}_kayo_source {choice:?}))"
+        )
+        .expect("write choice probe");
+        writeln!(expected, "finished:{result}").expect("write choice result");
     }
     assert_eq!(p.probe(&probe), expected);
 }
@@ -611,6 +621,7 @@ machine Fast refines Base {
 machine Pair {
     tapes { readonly delta: U8, readonly cap: U8, count: U8 }
     rule tick { count: n => n + delta, } where { requires n < cap; }
+    rule reset(value: U8) { count: _ => value }
 }
 test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
 ",
@@ -622,6 +633,7 @@ test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
     p.audit();
     p.parity(&core);
     p.probe(r"
+#check Pair_reset_1_readonly_input
 def related (a : FastCfg) (b : BaseCfg) := a.tapes.limit = b.tapes.limit ∧ a.tapes.done = b.tapes.done
 
 theorem sim (hooks : __KayoHooks) : Fast_refines_Base hooks related := by
@@ -673,17 +685,20 @@ example : __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode (.Ld 1 3)) = some (
 
 #[test]
 fn direct_operands_keep_refusal_order() {
+    let bad = elaborate_spec("const bad: Bool = unconstrained<Bool>(); test t { bad }")
+        .expect("constant");
+    assert!(LeanBackend::emit_modular(&bad, &prelude()).is_err());
     let core = elaborate_spec(
         r"
 struct Boxed { value: U8 }
-enum Answer { Pair(U8, Bool) }
+enum Answer { Pair(U8, Bool), Named { firsta: Int, secondb: Int } }
 fn pack(x: Boxed) -> Answer { Answer::Pair(x.value & 3, !(x.value == 0)) }
 fn first(n: Int) -> Int { n / 0 }
 fn second(n: Int) -> Int { assert(n == 0); n }
 test go {
     let a = pack(new Boxed { value: 5 });
     let b = false && (second(1) == 2);
-    (a, (b, (first(1), second(2))))
+    (a, (b, Answer::Named { secondb: first(1), firsta: second(2) }))
 }
 ",
     )
@@ -737,13 +752,33 @@ fn audit_lists_generated_properties() {
     ] {
         let report =
             run_audit(&root().join("semantics/kayo-lang/corpus").join(file), &opts).expect("audit");
+        let html = kayo_dsl::lang::audit::html::render_audit_html(&report, false);
+        assert!(html.contains("pending or unverified"));
+        assert!(!html.contains("0 sorry (kernel audit passed)"));
+        let keys = if file.starts_with("09") {
+            &["lean-roundtrips", "lean-canonical"][..]
+        } else {
+            &[
+                "lean-step-sound",
+                "lean-step-complete",
+                "lean-determinism",
+                "lean-readonly-step",
+                "lean-readonly-star",
+            ][..]
+        };
+        for key in keys {
+            assert!(
+                report.axes.iter().any(|a| a.key == *key && a.uncovered > 0),
+                "{key}"
+            );
+        }
         for name in names {
             assert!(
                 report
                     .proofs
                     .lean_theorems
                     .iter()
-                    .any(|row| row.theorem_name == *name && row.zero_sorry),
+                    .any(|row| row.theorem_name == *name && !row.zero_sorry),
                 "{name}"
             );
         }

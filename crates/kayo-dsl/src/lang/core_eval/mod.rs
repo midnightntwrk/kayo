@@ -601,18 +601,31 @@ fn function_world<'a>(
     }
 }
 
+fn initialize_constants(world: &mut World<'_>) -> Result<(), String> {
+    for c in &world.program.consts {
+        let v = match eval_expr(&c.value, world, &Env::new()) {
+            EvalFlow::Ok(v) => v,
+            EvalFlow::Refused(reason) => {
+                return Err(format!("cannot initialize {} ({reason})", c.name));
+            }
+            _ => return Err(format!("cannot initialize {}", c.name)),
+        };
+        world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_constants(program: &CoreProgram) -> Result<(), String> {
+    initialize_constants(&mut function_world(program, &BTreeMap::new()))
+}
+
 pub(crate) fn grammar_roundtrip(
     program: &CoreProgram,
     g: &CoreGrammar,
     source: &str,
 ) -> Result<(), String> {
     let mut world = function_world(program, &BTreeMap::new());
-    for c in &program.consts {
-        let EvalFlow::Ok(v) = eval_expr(&c.value, &world, &Env::new()) else {
-            return Err(format!("cannot initialize {}", c.name));
-        };
-        world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
-    }
+    initialize_constants(&mut world)?;
     let Val::Some(ast) = grammar::grammar_parse_str(g, source, &world) else {
         return Err("AST parse refused".into());
     };

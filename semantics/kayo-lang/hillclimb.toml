@@ -151,7 +151,7 @@ expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
 [[program]]
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
-expected_laws = { "doubled_hash_even" = "unknown" }
+expected_laws = { "doubled_hash_even" = "unknown", "Crypto::deterministic" = "unknown" }
 expect = "ok:bool(true)"
 
 [[program]]
@@ -910,6 +910,16 @@ file = "corpus/157-ordered-options-bytes-utf8.kayo"
 expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(bytes([1, 255]), str(\"é\\n語🌊\")))"
 
 [[program]]
+id = "choice"
+file = "corpus/choice.kayo"
+expect = "refused:unconstrained"
+
+[[program]]
+id = "choice-condition"
+file = "corpus/choice-condition.kayo"
+expect = "refused:unconstrained"
+
+[[program]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.kayo"
 expect = "refused:decreases-negative"
@@ -1543,34 +1553,42 @@ expect = "ok:ok"
 [[program]]
 id = "fmt-hex-and-pipes-in"
 file = "corpus/fmt/hex-and-pipes.in.kayo"
+expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
 
 [[program]]
 id = "fmt-hex-and-pipes-out"
 file = "corpus/fmt/hex-and-pipes.out.kayo"
+expect = "ok:tuple(int(16), tuple(int(9), some(ctor(Nib::Val(int(5))))))"
 
 [[program]]
 id = "fmt-trailing-comma-structs-in"
 file = "corpus/fmt/trailing-comma-and-structs.in.kayo"
+expect = "ok:tuple(int(3), tuple(int(60), int(11)))"
 
 [[program]]
 id = "fmt-trailing-comma-structs-out"
 file = "corpus/fmt/trailing-comma-and-structs.out.kayo"
+expect = "ok:tuple(int(3), tuple(int(60), int(11)))"
 
 [[program]]
 id = "fmt-comments-attachments-in"
 file = "corpus/fmt/comments-and-attachments.in.kayo"
+expect = "ok:int(26)"
 
 [[program]]
 id = "fmt-comments-attachments-out"
 file = "corpus/fmt/comments-and-attachments.out.kayo"
+expect = "ok:int(26)"
 
 [[program]]
 id = "fmt-machines-grammars-laws-in"
 file = "corpus/fmt/machines-grammars-laws.in.kayo"
+expect = "ok:tuple(int(3), tuple(int(4), bool(true)))"
 
 [[program]]
 id = "fmt-machines-grammars-laws-out"
 file = "corpus/fmt/machines-grammars-laws.out.kayo"
+expect = "ok:tuple(int(3), tuple(int(4), bool(true)))"
 
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 

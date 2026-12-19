@@ -187,15 +187,21 @@ impl Project {
             ));
             String::new()
         } else {
-            let clauses = match name {
-                "TokenBank" => 15,
-                "Utxo" => 14,
-                "Sm83Coroutine" => 23,
-                "DisjointStepper" => 24,
-                "Guarded" | "MeteredCounter" => 20,
-                "TaskQueue" => 16,
-                _ => panic!("missing equation count for {name}"),
+            assert!(report.contains("Evidence GeneralEquations"), "{report}");
+            let equations = |file| {
+                parse_definition(&self.read(file))
+                    .expect("parsed theory")
+                    .modules
+                    .iter()
+                    .flat_map(|m| &m.sentences)
+                    .filter(|s| {
+                        matches!(s, Sentence::Axiom {pattern, ..}
+                        if !matches!(pattern.as_ref(), Pattern::Rewrites { .. }))
+                    })
+                    .count()
             };
+            let clauses = equations("equations.kore") - equations("runtime.kore");
+            assert!(clauses > 6);
             assert!(
                 report.contains(&format!("EqSim checked {clauses} defining equations")),
                 "{report}"
@@ -402,6 +408,49 @@ fn explicit_initial_configuration() {
 }
 
 fn tamper_guard(p: &Project) {
+    let files =
+        ["definition.kore", "trace.kore", "equations.kore"].map(|file| (file, p.read(file)));
+    for (file, src) in &files {
+        let mut def = parse_definition(src).expect("parse emitted definition");
+        let altered = parse_definition(&src.replacen(
+            "LblBGt{}(Varp2:SortVal{}",
+            "LblBGe{}(Varp2:SortVal{}",
+            1,
+        ))
+        .expect("altered guard");
+        let (module, extra) = def
+            .modules
+            .iter_mut()
+            .zip(altered.modules)
+            .find_map(|(module, other)| {
+                let extra = other
+                    .sentences
+                    .into_iter()
+                    .find(|s| !module.sentences.contains(s))?;
+                Some((module, extra))
+            })
+            .expect("changed equation");
+        module.sentences.push(extra);
+        fs::write(p.0.join(file), def.to_kore_string()).expect("append rule");
+    }
+    let rejected = p.audit();
+    assert!(
+        !rejected.status.success() && log(&rejected).contains("uncertified operational equation"),
+        "{}",
+        log(&rejected)
+    );
+    for (file, src) in files {
+        fs::write(p.0.join(file), src).expect("restore");
+    }
+    let runtime = p.read("runtime.kore");
+    fs::write(p.0.join("runtime.kore"), format!("{runtime}\n")).expect("change runtime");
+    let rejected = p.audit();
+    assert!(
+        !rejected.status.success() && log(&rejected).contains("runtime equation digest mismatch"),
+        "{}",
+        log(&rejected)
+    );
+    fs::write(p.0.join("runtime.kore"), runtime).expect("restore runtime");
     let original = p.read("definition.kore");
     let altered = original.replacen("LblBGt{}(Varp2:SortVal{}", "LblBGe{}(Varp2:SortVal{}", 1);
     assert_ne!(original, altered);
@@ -519,7 +568,7 @@ example (c : ClientState) (b : Bus__Inst) :
 }
 
 #[test]
-fn c06_machine_independence() {
+fn certification_is_independent_of_example_names() {
     fn scan(dir: &Path, extension: &str) {
         for entry in fs::read_dir(dir).expect("source directory") {
             let path = entry.expect("source file").path();
@@ -527,6 +576,17 @@ fn c06_machine_independence() {
                 scan(&path, extension);
             } else if path.extension().is_some_and(|e| e == extension) {
                 let source = fs::read_to_string(&path).expect("source");
+                for word in source.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                    let lower = word.to_ascii_lowercase();
+                    if let Some(suffix) = lower.strip_prefix("ca") {
+                        let number = suffix.trim_start_matches('-');
+                        assert!(
+                            !number.starts_with(|c: char| c.is_ascii_digit()),
+                            "{} contains a ticket label {word}",
+                            path.display()
+                        );
+                    }
+                }
                 for machine in [
                     "Sm83Coroutine",
                     "TokenBank",
@@ -630,5 +690,31 @@ example : KoreStep EqCert.combined (toKore (config 1)) (toKore (config 2)) :=
   EqCert.withInputs.forward (.inr ⟨rfl, none, rfl⟩)
 example : (config 5).state = .Finished := rfl
 example : (config 5).tapes = ⟨[], .Slow, 2⟩ := rfl",
+    );
+}
+
+#[test]
+fn strict_certification_rejects_trace_downgrade() {
+    use kayo_dsl::lang::backend::lean::certify::CertificateEvidence;
+    let project = Project::new("callable");
+    let input = project.0.join("main.kayo");
+    let src = "machine Input { tapes { value: U8 } rule put(n: U8) { value: _ => n } } test t { Input::run({ value: 0 }) }";
+    fs::write(&input, src).expect("source");
+    let core = elaborate_spec(src).expect("compile");
+    assert_eq!(
+        certify(&core, "Input", None).expect("certify").evidence,
+        CertificateEvidence::TraceOnly
+    );
+    let out = Command::new(cli())
+        .args(["lean", "certify"])
+        .arg(input)
+        .args(["--machine", "Input", "--require-equations", "--out"])
+        .arg(project.0.join("out"))
+        .output()
+        .expect("CLI");
+    assert!(
+        !out.status.success() && log(&out).contains("TraceOnly"),
+        "{}",
+        log(&out)
     );
 }

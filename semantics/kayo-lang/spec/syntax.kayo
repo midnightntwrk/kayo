@@ -443,6 +443,7 @@ grammar KayoLang: KayoLex <-> KProgram {
     }
 
     KNoBraceExpr -> KExpr {
+        "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
         "(" e:KExpr ")" <-> e;
         "(" a:KExpr "," rest:KExprList ")" <-> KExpr::Tuple(a, rest);
@@ -517,6 +518,7 @@ grammar KayoLang: KayoLex <-> KProgram {
 
     // 8. Full Expressions with explicit operator precedence (tightest -> loosest)
     KExpr {
+        "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
         "(" e ")" <-> e;
         "(" a "," rest:KExprList ")" <-> KExpr::Tuple(a, rest);

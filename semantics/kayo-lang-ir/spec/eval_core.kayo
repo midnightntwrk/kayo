@@ -603,6 +603,7 @@ fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal,
 fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
     let CoreExpr::Typed(t, node) = x;
     match node {
+        Node::Unconstrained => Result::Err(Exit::Fault("unconstrained")),
         Node::Unit => Result::Ok(CoreVal::Unit),
         Node::True => Result::Ok(CoreVal::Bool(true)),
         Node::False => Result::Ok(CoreVal::Bool(false)),

@@ -71,6 +71,7 @@ grammar CoreDump: CoreLex <-> CoreProgram {
     }
 
     Node {
+        "unconstrained" <-> Node::Unconstrained;
         "unit" <-> Node::Unit;
         "num" n:Signed <-> Node::Num(n);
         "true" <-> Node::True;

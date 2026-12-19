@@ -374,6 +374,7 @@ inductive KBlock where
 inductive KCondExpr where
   | Wrap : KExpr → KCondExpr
 inductive KExpr where
+  | Unconstrained : KType → KExpr
   | Unit : KExpr
   | IntLit : Int → KExpr
   | FixedLit : KType → Int → KExpr
@@ -480,6 +481,7 @@ def __kayo_canon_KCondExpr (x : KCondExpr) : String :=
 termination_by structural x
 def __kayo_canon_KExpr (x : KExpr) : String :=
   match x with
+  | .Unconstrained a0 => "ctor(KExpr::Unconstrained(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Unit => "ctor(KExpr::Unit" ++ String.intercalate ", " [] ++ ")"
   | .IntLit a0 => "ctor(KExpr::IntLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .FixedLit a0 a1 => "ctor(KExpr::FixedLit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
@@ -644,6 +646,7 @@ def __kayo_eq_KCondExpr (x y : KCondExpr) : Bool :=
 termination_by structural x
 def __kayo_eq_KExpr (x y : KExpr) : Bool :=
   match x, y with
+  | .Unconstrained a0, .Unconstrained b0 => (a0 == b0)
   | .Unit, .Unit => true
   | .IntLit a0, .IntLit b0 => (a0 == b0)
   | .FixedLit a0 a1, .FixedLit b0 b1 => (a0 == b0) && (a1 == b1)

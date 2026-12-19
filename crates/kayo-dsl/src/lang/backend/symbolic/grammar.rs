@@ -68,9 +68,6 @@ sym GLexWs(B, I, T, I, I, V, V) : V fn
 sym GLexSl(I, I, T, I, I, V, V) : V fn
 sym GLexD(B, I, T, I, I, V, V) : V fn
 sym GLexI(B, I, T, I, I, V, V) : V fn
-sym GLexBang(I, T, I, I, V, V) : V fn
-sym GLexBangK(B, I, T, I, I, V, V) : V fn
-sym GLexBangM(B, I) : I fn
 sym GLexLit(I, I, T, I, I, V, V) : V fn
 sym GLexLitK(B, I, I, T, I, I, V, V) : V fn
 sym GLexPush(T, I, I, I, V, V) : V fn
@@ -168,13 +165,8 @@ GLexSl(48, 88, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(2, s, IntAdd(i, 2),
 GLexSl(c, d, s, i, n, lits, acc) => GLexD(IsDig(c), c, s, i, n, lits, acc) @owise
 GLexD(true, c, s, i, n, lits, acc) => GLexPush(s, i, SpanCls(0, s, i, n), n, lits, acc) @20
 GLexD(false, c, s, i, n, lits, acc) => GLexI(IsIdS(c), c, s, i, n, lits, acc) @20
-GLexI(true, c, s, i, n, lits, acc) => GLexBang(SpanCls(1, s, i, n), s, i, n, lits, acc) @20
+GLexI(true, c, s, i, n, lits, acc) => GLexPush(s, i, IntMax(SpanCls(1, s, i, n), IntAdd(i, LitAt(s, i, n, GLexLits(lits, c)))), n, lits, acc) @20
 GLexI(false, c, s, i, n, lits, acc) => GLexLit(LitAt(s, i, n, GLexLits(lits, c)), c, s, i, n, lits, acc) @20
-GLexBang(j, s, i, n, lits, acc) => GLexBangK(IntEq(ChOr(s, j, n), 33), j, s, i, n, lits, acc) @20
-GLexBangK(true, j, s, i, n, lits, acc) => GLexPush(s, i, GLexBangM(StrIn(SafeSub(s, i, IntAdd(j, 1)), GLexLits(lits, -1)), j), n, lits, acc) @20
-GLexBangK(false, j, s, i, n, lits, acc) => GLexPush(s, i, j, n, lits, acc) @20
-GLexBangM(true, j) => IntAdd(j, 1) @20
-GLexBangM(false, j) => j @20
 GLexLit(m, c, s, i, n, lits, acc) => GLexLitK(IntGt(m, 0), m, c, s, i, n, lits, acc) @20
 GLexLitK(true, m, c, s, i, n, lits, acc) => GLexPush(s, i, IntAdd(i, m), n, lits, acc) @20
 GLexLitK(false, m, c, s, i, n, lits, acc) => GLexPush(s, i, IntMin(IntAdd(i, U8Len(c)), n), n, lits, acc) @20
@@ -381,16 +373,12 @@ impl Lowerer<'_> {
         }
         self.eq(&format!("{name}(Abr(x)) => Abr(x) @10"));
         // Index longest-first punctuation candidates by their leading byte.
-        // A single ASCII byte is already the lexer's fallback. The sentinel
-        // bucket is used only for identifiers followed by an exclamation mark.
+        // A single ASCII byte is already the lexer's fallback.
         let lits = format!("VStr({})", lit_str(&name));
         if matches!(suffix, "_lex" | "_parse_str") {
             let mut buckets: BTreeMap<i32, Vec<String>> = BTreeMap::new();
             for literal in sym_lits(g) {
                 if literal.len() > 1 {
-                    if literal.ends_with('!') {
-                        buckets.entry(-1).or_default().push(literal.clone());
-                    }
                     let first = i32::from(literal.as_bytes()[0]);
                     buckets.entry(first).or_default().push(literal);
                 }

@@ -416,7 +416,7 @@ fn render_axis_row(out: &mut String, ax: &AxisScore, report: &AuditReport) {
                 "rule-obligations" | "grammar-obligations" => "unreached (0 hits)",
                 "declared-obligations" => "unreached",
                 "z3-laws" | "z3-overlaps" => "inconclusive",
-                "lean-roundtrips" | "lean-step-sound" => "emitted zero-sorry (run Lean subject to check live)",
+                key if key.starts_with("lean-") => "pending kernel audit",
                 "grammar-unambiguity" => "conflicts / advisory",
                 "z3-bounds" => "possible overflow",
                 _ => "Inconclusive",
@@ -483,8 +483,8 @@ fn axis_help(key: &str) -> &'static str {
         "mutations" => "Automatically injects small bugs into `[spec]`'s surface `.kayo` AST (`+`→`-`, drop `requires`, swap `if`, flip `Bool`), re-elaborates to Core-IR, and checks whether the corpus catches them. Killed = outcome changed; Survived = corpus blind spot.",
         "z3-laws" => "Translates every `law name: forall ...` in your `.kayo` files to SMT-LIB2 and asks Z3 for a counterexample across ALL inputs. `proved` = `unsat`; `refuted` = concrete counterexample (hard soundness failure); `inconclusive` = outside QF_LIA/QF_NIA fragment (needs Lean 4).",
         "z3-overlaps" => "Checks pairs of autonomous `machine` rules whose guards aren't syntactically disjoint by asking Z3 whether `guard_A ∧ guard_B` is satisfiable (preventing non-deterministic ambiguity).",
-        "lean-roundtrips" => "Zero-`sorry` Lean 4 `theorem <mapping>_roundtrip : decode (encode x) = some x` proofs automatically emitted and type-checked by `LeanLayer` for every `mapping <->`.",
-        "lean-step-sound" => "Zero-`sorry` Lean 4 `theorem <M>_step_sound : MStep? c = some c' → MStep c c'` proofs automatically emitted and type-checked by `LeanLayer` for every autonomous `machine`.",
+        "lean-roundtrips" => "Generated mapping theorems check decoding after encoding within the stated domain.",
+        "lean-step-sound" => "Generated step soundness theorems relate successful autonomous execution to the step relation.",
         "grammar-unambiguity" => "Formal grammar class check on every `grammar` block: `LL(1)` and precedence-resolved `LR(1)` mathematically prove unambiguity. When conflicts exist, bounded search looks for a concrete shortest ambiguous token sequence. Advisory by default; set `[hillclimb] grammar_class = \"lr1\"` or `\"ll1\"` in `hillclimb.toml` to enforce.",
         "z3-bounds" => "Advisory check on every checked fixed-width `+`/`-`/`*` inside `machine` rules: `safe` means Z3 proved overflow/underflow unreachable under the rule's guards; warnings show extreme inputs that trigger runtime overflow refusal.",
         "review" => "Reconciles every corpus file's BLAKE3 content identity against `REVIEW.toml`. Unchanged signed-off files stay `approved`; edited files become `changed` with inline diffs vs their signed-off commit; edited waivers become `stale waiver` soundness failures.",
@@ -1476,7 +1476,6 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
         }
     }
 
-
     // 5. Z3 Arithmetic Bounds
     let _ = writeln!(
         out,
@@ -1602,24 +1601,32 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
     }
     let show_case = report.mode == "kayo-corpus";
     let case_hdr = if show_case { "<th>Case</th>" } else { "" };
-    let bad: Vec<_> = report
+    let (ok, bad): (Vec<_>, Vec<_>) = report
         .proofs
         .lean_theorems
         .iter()
-        .filter(|t| t.status != "proved")
-        .collect();
-    let ok: Vec<_> = report
-        .proofs
-        .lean_theorems
-        .iter()
-        .filter(|t| t.status == "proved")
-        .collect();
+        .partition(|t| t.status == "proved" && t.zero_sorry);
+    let audit = if bad.is_empty() {
+        "0 sorry (kernel audit passed)".to_owned()
+    } else {
+        format!("{} pending or unverified", bad.len())
+    };
     let _ = writeln!(
         out,
-        "  <h2>Lean 4 Theorems (Mappings &amp; Machines) — {} / {} proved (0 sorry)</h2>",
+        "  <h2>Lean 4 Theorems (Mappings &amp; Machines) — {} / {} proved, {audit}</h2>",
         ok.len(),
         report.proofs.lean_theorems.len()
     );
+    for row in &report.proofs.lean_theorems {
+        if !row.domain.is_empty() {
+            let _ = writeln!(
+                out,
+                "<p>Conditional theorem <code>{}</code></p><pre>{}</pre>",
+                esc(&row.theorem_name),
+                esc(&row.domain.join("\n"))
+            );
+        }
+    }
     if !bad.is_empty() {
         let has_fail = bad.iter().any(|t| t.status == "unverified");
         let (box_cls, hdr_cls, tbl_cls, ico, title) = if has_fail {
@@ -1663,7 +1670,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
             out,
             FoldTone::Ok,
             ok.len(),
-            &format!("Proved Lean 4 Theorems ({} proved, 0 sorry)", ok.len()),
+            &format!("Proved Lean 4 Theorems ({} proved)", ok.len()),
             &tbl,
         );
     }

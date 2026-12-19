@@ -34,6 +34,21 @@ fn arithmetic(op: SmtArithOp, a: &str, b: &str) -> String {
     }
 }
 
+fn refusal_code(w: W, op: SmtArithOp, val: &str, rhs: &str) -> String {
+    let min = if w == W::I64 {
+        fmt_smt_int(i64::MIN.into())
+    } else {
+        "0".into()
+    };
+    let direction = format!("(ite (< {val} {min}) 3 4)");
+    match op {
+        SmtArithOp::Div | SmtArithOp::Rem | SmtArithOp::TruncDiv | SmtArithOp::TruncRem => {
+            format!("(ite (= {rhs} 0) 2 {direction})")
+        }
+        _ => direction,
+    }
+}
+
 fn mask_smt(width: W, value: &str) -> String {
     match width {
         W::Int => value.to_owned(),
@@ -64,14 +79,14 @@ fn range(w: W, x: &str) -> String {
 #[derive(Default)]
 struct Encoder {
     text: String,
-    checks: Vec<(W, String, String)>,
+    checks: Vec<(W, String, String, String)>,
 }
 
-/// Default Z3 resource limit folded into deterministic SMT scripts and Z3 CAS keys (`CA-08`/`CA-32`).
+/// Default Z3 resource limit folded into deterministic SMT scripts and Z3 CAS keys.
 pub(crate) const Z3_DEFAULT_RLIMIT: u64 = 5_000_000;
 
-/// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys (`CA-32`).
-pub(crate) const Z3_ENC_VERSION: u32 = 1;
+/// Schema version of the SMT-LIB2 encoder folded into Z3 CAS keys.
+pub(crate) const Z3_ENC_VERSION: u32 = 2;
 
 impl Encoder {
     fn new(q: &Query) -> Self {
@@ -113,18 +128,25 @@ impl Encoder {
     }
 
     fn require_defined(&mut self) {
-        for (_, _, check) in self.checks.drain(..) {
+        for (_, _, check, _) in self.checks.drain(..) {
             let _ = writeln!(self.text, "(assert {check})");
         }
     }
 
     fn property_term(&mut self, e: &E, path: &str) -> String {
         match e {
-            E::Enabled(e) => {
-                let start = self.checks.len();
-                let mut terms = vec![self.expr(e, "true")];
-                terms.extend(self.checks.drain(start..).map(|(_, _, check)| check));
-                format!("(and {})", terms.join(" "))
+            E::Outcome(stages) => {
+                // 0 permits fallback, 1 commits, 2..4 abort dispatch with the first runtime error.
+                let mut next = "1".to_owned();
+                for stage in stages.iter().rev() {
+                    let start = self.checks.len();
+                    let test = self.expr(stage, "true");
+                    next = format!("(ite {test} {next} 0)");
+                    for (_, _, check, refusal) in self.checks.drain(start..).rev() {
+                        next = format!("(ite {check} {next} {refusal})");
+                    }
+                }
+                next
             }
             E::Exists(vars, e) => {
                 let mut names = String::new();
@@ -169,7 +191,7 @@ impl Encoder {
                     .join(" ");
                 format!("(uf{id} {values})")
             }
-            E::Enabled(_) | E::Exists(..) | E::Bits(..) => self.property_term(e, path),
+            E::Outcome(_) | E::Exists(..) | E::Bits(..) => self.property_term(e, path),
             E::Var(id, _) => format!("v{}", id.0),
             E::IntLit(n, _) => n
                 .strip_prefix('-')
@@ -224,10 +246,12 @@ impl Encoder {
                         if defined == "true" {
                             return val;
                         }
+                        let refusal = refusal_code(*w, *op, &val, &rhs);
                         self.checks.push((
                             *w,
                             format!("{w:?}::{op:?}"),
                             format!("(=> {path} {defined})"),
+                            refusal,
                         ));
                         val
                     }
@@ -250,7 +274,8 @@ impl Encoder {
                 let bind = |body: &str| format!("(let ((v{} {lhs})) {body})", id.0);
                 let first = self.checks.len();
                 let rhs = self.expr(b, path);
-                for (_, _, check) in &mut self.checks[first..] {
+                for (_, _, check, refusal) in &mut self.checks[first..] {
+                    *refusal = bind(refusal);
                     *check = bind(check);
                 }
                 bind(&rhs)
@@ -277,7 +302,7 @@ impl Query {
         if let Some(goal) = &self.goal {
             let val = enc.expr(goal, "true");
             let _ = write!(enc.text, "(assert (not (and {val}");
-            for (_, _, check) in enc.checks {
+            for (_, _, check, _) in enc.checks {
                 let _ = write!(enc.text, " {check}");
             }
             enc.text.push_str(")))\n");
@@ -285,12 +310,12 @@ impl Query {
         enc.text
     }
 
-    /// Ordered SMT variable names (`v{id}`) matching the query's declared inputs (`CA-08`).
+    /// Ordered SMT variable names (`v{id}`) matching the query's declared inputs.
     pub(crate) fn input_names(&self) -> Vec<String> {
         self.inputs.iter().map(|(id, _)| format!("v{}", id.0)).collect()
     }
 
-    /// Emits a premises-only SMT script for vacuity detection (`CA-08`).
+    /// Emits a premises-only SMT script for vacuity detection.
     ///
     /// Returns `Some(script)` when the query has explicit preconditions (`guards`, or a top-level
     /// `lhs ==> rhs` implication goal) whose joint satisfiability should be verified before
@@ -325,15 +350,26 @@ impl Query {
     }
 
     pub(crate) fn bounds(&self) -> Vec<(String, String)> {
-        let mut enc = Encoder::new(self);
+        let mut enc = Encoder::new(&Query {
+            guards: vec![],
+            ..self.clone()
+        });
         let mut out = vec![];
-        for (_, e) in &self.updates {
-            enc.expr(e, "true");
-            for (width, op, check) in enc.checks.drain(..) {
+        for (e, guard) in self
+            .guards
+            .iter()
+            .map(|g| (g, true))
+            .chain(self.updates.iter().map(|(_, e)| (e, false)))
+        {
+            let value = enc.expr(e, "true");
+            for (width, op, check, _) in enc.checks.drain(..) {
                 if width != W::Int {
                     out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
                 }
                 let _ = writeln!(enc.text, "(assert {check})");
+            }
+            if guard {
+                let _ = writeln!(enc.text, "(assert {value})");
             }
         }
         out
@@ -354,7 +390,7 @@ impl Query {
             return None;
         }
         enc.text.push_str("(assert (not (and");
-        for (_, _, check) in enc.checks {
+        for (_, _, check, _) in enc.checks {
             let _ = write!(enc.text, " {check}");
         }
         enc.text.push_str(")))\n");

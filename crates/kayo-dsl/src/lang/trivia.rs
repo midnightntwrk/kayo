@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Lossless lexer trivia side-table for `kayo-lang` (`CA-16`).
+//! Lossless lexer trivia side-table for `kayo-lang`.
 //!
 //! Captures every whitespace run, newline, `//` line comment, and `/* ... */` block comment with
 //! exact byte/line/column [`Span`]s alongside the standard [`Token`] stream without altering the

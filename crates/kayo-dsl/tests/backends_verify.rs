@@ -67,7 +67,7 @@ fn all_valid_specs_compile_across_all_4_backends() {
         assert!(kore_file.contents.contains("module KAYO-SPEC"));
         assert!(
             !kore_file.contents.contains("kayoDigest"),
-            "{name}: definition.kore must keep digests in sidecar manifest.json (CA-03)"
+            "{name}: definition.kore must keep digests in sidecar manifest.json"
         );
         let sym_manifest = compiled
             .symbolic
@@ -94,7 +94,7 @@ fn all_valid_specs_compile_across_all_4_backends() {
             .expect("Cargo.toml");
         assert!(
             !native_cargo.contents.contains("Semantic digest:"),
-            "{name}: Cargo.toml must not embed global semantic digest (CA-03)"
+            "{name}: Cargo.toml must not embed global semantic digest"
         );
 
         // A4 LeanLayer: `set_option autoImplicit false`, zero `sorry`, clean `lakefile.lean`
@@ -117,7 +117,7 @@ fn all_valid_specs_compile_across_all_4_backends() {
             .expect("lakefile.lean");
         assert!(
             !lakefile.contents.contains("Semantic digest:"),
-            "{name}: lakefile.lean must not embed global semantic digest (CA-03)"
+            "{name}: lakefile.lean must not embed global semantic digest"
         );
     }
 }

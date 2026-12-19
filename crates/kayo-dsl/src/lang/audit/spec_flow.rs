@@ -477,7 +477,13 @@ pub(super) fn run_external_driver_audit(
         } else {
             "finished".to_owned()
         };
-        if check_sources && outcome_kind == "finished" {
+        if check_sources
+            && vector
+                .pinned_expect
+                .as_deref()
+                .or(observed_out)
+                .is_some_and(|s| !s.starts_with("refused:"))
+        {
             if entry.modules() {
                 for (path, text) in members {
                     let member = path.strip_prefix(base_dir).unwrap_or(&path);
@@ -891,7 +897,7 @@ fn audit_core_transforms(
     with_w2.tests.insert(
         0,
         crate::lang::core_ir::TestDecl {
-            name: "__ca36_w2_probe".to_owned(),
+            name: "__query_dependency_probe".to_owned(),
             hook_binds: Vec::new(),
             body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
         },
@@ -918,7 +924,7 @@ fn audit_core_transforms(
     // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
     let mut appended = base_core.clone();
     appended.fns.push(crate::lang::core_ir::FnDecl {
-        name: "__ca36_isolated_probe".to_owned(),
+        name: "__isolated_rule_probe".to_owned(),
         type_params: Vec::new(),
         is_partial: false,
         decreases: None,
@@ -1108,7 +1114,6 @@ fn perturb_safe_whitespace(src: &str) -> String {
     }
     out
 }
-
 
 #[expect(
     clippy::too_many_lines,

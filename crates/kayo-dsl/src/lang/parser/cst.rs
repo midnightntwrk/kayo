@@ -1334,6 +1334,18 @@ mod tests {
     }
 
     #[test]
+    fn cst_distinguishes_nested_unconstrained_calls_from_comparisons() {
+        let src = concat!(
+            "fn choose() -> List<Option<Int>> { unconstrained<List<Option<Int>>>() }\n",
+            "fn below(unconstrained: Int, limit: Int) -> Bool { unconstrained < limit }\n",
+        );
+        let res = parse_cst(src);
+        assert!(res.is_ok(), "errors: {:?}", res.errors);
+        assert_eq!(res.root.full_text(), src);
+        assert_eq!(res.partial_program.items.len(), 2);
+    }
+
+    #[test]
     fn cst_handles_nested_generics_and_shr_without_pending_gt() {
         let src = "fn f(xs: List<Option<Int>>, n: U64) -> U64 {\n    n >> 1\n}\n";
         let res = parse_cst(src);

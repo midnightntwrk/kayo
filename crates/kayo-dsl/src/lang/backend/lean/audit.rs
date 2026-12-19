@@ -7,15 +7,15 @@ use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Error};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const LEAN_RECEIPT_NAMESPACE: &str = "lean-freeze-receipt";
-const LEAN_RECEIPT_SCHEMA: u16 = 1;
+const LEAN_RECEIPT_SCHEMA: u16 = 2;
 const DOMAIN_LEAN_RECEIPT: &[u8] = b"kayo-cli:v1:lean-freeze-receipt\0";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,13 +23,106 @@ struct LeanFreezeReceipt {
     freeze_sha: ContentDigest,
     module_hashes: BTreeMap<String, ContentDigest>,
     audit_script_sha: ContentDigest,
+    closure: ContentDigest,
     verified_ok: bool,
+}
+
+fn hash_package(
+    dir: &Path,
+    seen: &mut BTreeSet<PathBuf>,
+    hash: &mut blake3::Hasher,
+) -> io::Result<()> {
+    let root = dir.canonicalize()?;
+    if !seen.insert(root.clone()) {
+        return Ok(());
+    }
+    update_len_prefixed(hash, root.as_os_str().as_encoded_bytes());
+    let mut paths = BTreeSet::new();
+    let mut modules = vec![];
+    collect_modules(&root, "", &mut modules)?;
+    modules.sort();
+    for file in modules
+        .into_iter()
+        .map(|m| format!("{}.lean", m.replace('.', "/")))
+        .chain(
+            [
+                "lean-toolchain",
+                "lakefile.lean",
+                "lakefile.toml",
+                "lake-manifest.json",
+            ]
+            .map(String::from),
+        )
+    {
+        let path = root.join(&file);
+        if !path.try_exists()? {
+            continue;
+        }
+        let src = fs::read_to_string(path)?;
+        update_len_prefixed(hash, file.as_bytes());
+        update_len_prefixed(hash, src.as_bytes());
+        match file.as_str() {
+            "lake-manifest.json" => {
+                let lock: serde_json::Value = serde_json::from_str(&src)?;
+                for pkg in lock["packages"]
+                    .as_array()
+                    .ok_or_else(|| Error::other("missing Lake packages"))?
+                {
+                    if pkg["type"] == "path" {
+                        let dir = pkg["dir"]
+                            .as_str()
+                            .ok_or_else(|| Error::other("missing Lake path"))?;
+                        paths.insert(root.join(dir));
+                    }
+                }
+            }
+            "lakefile.toml" => {
+                let config: toml::Value = toml::from_str(&src).map_err(Error::other)?;
+                for pkg in config
+                    .get("require")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(dir) = pkg.get("path").and_then(toml::Value::as_str) {
+                        paths.insert(root.join(dir));
+                    }
+                }
+            }
+            "lakefile.lean" => {
+                let flat = src
+                    .lines()
+                    .map(|line| line.split("--").next().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                for req in flat.split("require ").skip(1) {
+                    let Some((_, tail)) = req.split_once("from ") else {
+                        continue;
+                    };
+                    if let Some(literal) = tail.trim_start().strip_prefix('"') {
+                        let (dir, _) = literal
+                            .split_once('"')
+                            .ok_or_else(|| Error::other("invalid Lake path"))?;
+                        paths.insert(root.join(dir));
+                    } else if !tail.trim_start().starts_with("git ") {
+                        return Err(Error::other("cannot verify computed Lake dependency path"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for path in paths {
+        hash_package(&path, seen, hash)?;
+    }
+    Ok(())
 }
 
 fn compute_lean_receipt_inputs(
     dir: &Path,
     freeze_path: &Path,
     modules: &[String],
+    binding: &str,
 ) -> Result<(ContentDigest, LeanFreezeReceipt, usize), io::Error> {
     let freeze = fs::read_to_string(freeze_path)?;
     let freeze_sha = ContentDigest::from_bytes(*blake3::hash(freeze.as_bytes()).as_bytes());
@@ -48,6 +141,8 @@ fn compute_lean_receipt_inputs(
 
     let mut hasher = blake3::Hasher::new();
     hasher.update(DOMAIN_LEAN_RECEIPT);
+    update_len_prefixed(&mut hasher, binding.as_bytes());
+    hash_package(dir, &mut BTreeSet::new(), &mut hasher)?;
     hasher.update(freeze_sha.as_bytes());
     hasher.update(audit_script_sha.as_bytes());
     update_len_prefixed(&mut hasher, &toolchain_bytes);
@@ -68,6 +163,7 @@ fn compute_lean_receipt_inputs(
             freeze_sha,
             module_hashes,
             audit_script_sha,
+            closure: payload_digest,
             verified_ok: true,
         },
         freeze.lines().skip(3).count(),
@@ -133,8 +229,11 @@ fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<()
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == ".lake" || name == "lakefile.lean" {
+        if name == ".lake" || name == ".git" || name == "lakefile.lean" {
             continue;
+        }
+        if entry.file_type()?.is_symlink() && path.is_dir() {
+            return Err(Error::other("unsupported linked Lean directory"));
         }
         if entry.file_type()?.is_dir() {
             collect_modules(&path, &format!("{prefix}{name}."), out)?;
@@ -157,7 +256,7 @@ fn collect_modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<()
     Ok(())
 }
 
-fn audit(dir: &Path, cmd: Mode, modules: &[String]) -> io::Result<String> {
+fn audit(dir: &Path, cmd: Mode, modules: &[String], binding: &str) -> io::Result<String> {
     let mut audit = Command::new("lake");
     audit
         .current_dir(dir)
@@ -188,6 +287,7 @@ fn audit(dir: &Path, cmd: Mode, modules: &[String]) -> io::Result<String> {
         writeln!(input, "import «{}»", module.replace('.', "».«"))?;
     }
     input.write_all(include_bytes!("Audit.lean"))?;
+    writeln!(input, "{binding}")?;
     drop(input);
     checked(&child.wait_with_output()?)
 }
@@ -226,6 +326,15 @@ fn checked(output: &std::process::Output) -> io::Result<String> {
 /// # Errors
 /// Returns diagnostics from the build, audit, or freeze comparison.
 pub fn run(dir: &Path, mode: Mode, cache: Option<&dyn ArtifactCache>) -> io::Result<String> {
+    run_bound(dir, mode, cache, "")
+}
+
+pub(crate) fn run_bound(
+    dir: &Path,
+    mode: Mode,
+    cache: Option<&dyn ArtifactCache>,
+    binding: &str,
+) -> io::Result<String> {
     if fs::read_to_string(dir.join("lean-toolchain"))?.trim() != TOOLCHAIN {
         return Err(Error::other(format!("expected {TOOLCHAIN}")));
     }
@@ -233,8 +342,10 @@ pub fn run(dir: &Path, mode: Mode, cache: Option<&dyn ArtifactCache>) -> io::Res
     collect_modules(dir, "", &mut modules)?;
     modules.sort();
     let tc = ToolchainId::current().with_lean_version(TOOLCHAIN);
-    let receipt = if let Mode::Check(path) = mode {
-        let (digest, expected, count) = compute_lean_receipt_inputs(dir, path, &modules)?;
+    let mut receipt = if let Mode::Check(path) = mode
+        && dir.join("lake-manifest.json").try_exists()?
+    {
+        let (digest, expected, count) = compute_lean_receipt_inputs(dir, path, &modules, binding)?;
         if cache.is_some_and(|store| try_lean_receipt_hit(store, &tc, digest, &expected)) {
             return Ok(format!(
                 "Verified cached Lean freeze receipt ({} modules, key={})\nVerified {count} theorems against {}",
@@ -256,13 +367,19 @@ pub fn run(dir: &Path, mode: Mode, cache: Option<&dyn ArtifactCache>) -> io::Res
         build.arg("-Kheartbeats=true").env("KAYO_HEARTBEATS", "1");
     }
     let mut log = checked(&build.arg("build").output()?)?;
+    if let Mode::Check(path) = mode
+        && receipt.is_none()
+    {
+        let (_, expected, _) = compute_lean_receipt_inputs(dir, path, &modules, binding)?;
+        receipt = Some((path, expected));
+    }
     if !matches!(mode, Mode::Build(_)) {
-        let report = audit(dir, mode, &modules)
+        let report = audit(dir, mode, &modules, binding)
             .map_err(|err| Error::new(err.kind(), format!("{log}{err}")))?;
         log.push_str(&report);
     }
     if let Some((path, expected)) = receipt {
-        let (digest, after, _) = compute_lean_receipt_inputs(dir, path, &modules)?;
+        let (digest, after, _) = compute_lean_receipt_inputs(dir, path, &modules, binding)?;
         if after != expected {
             return Err(Error::other("Lean package changed during verification"));
         }
@@ -280,6 +397,46 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn transitive_path_inputs_and_sealed_spec_invalidate_receipts() {
+        let tmp = tempdir().expect("root");
+        let root = tmp.path().join("proof");
+        let dep = tmp.path().join("dep");
+        let leaf = tmp.path().join("leaf");
+        for dir in [&root, &dep, &leaf] {
+            fs::create_dir(dir).expect("dir");
+        }
+        let freeze = root.join("freeze.txt");
+        fs::write(&freeze, "roots").expect("freeze");
+        fs::write(root.join("lakefile.lean"), "require dep from \"../dep\"").expect("dep");
+        fs::write(
+            dep.join("lakefile.toml"),
+            "[[require]]\nname='leaf'\npath='../leaf'",
+        )
+        .expect("leaf");
+        let file = leaf.join("Lib.lean");
+        fs::write(&file, "def x := 1").expect("source");
+        let key = |spec| {
+            compute_lean_receipt_inputs(&root, &freeze, &[], spec)
+                .expect("inputs")
+                .0
+        };
+        let initial = key("first");
+        assert_ne!(initial, key("changed"));
+        fs::write(&file, "def x := 2").expect("edit");
+        assert_ne!(initial, key("first"));
+
+        fs::write(root.join("lakefile.lean"), "import Lake").expect("manifest only");
+        fs::write(
+            root.join("lake-manifest.json"),
+            r#"{"packages":[{"type":"path","dir":"../dep"}]}"#,
+        )
+        .expect("manifest");
+        let resolved = key("first");
+        fs::write(&file, "def x := 3").expect("transitive edit");
+        assert_ne!(resolved, key("first"));
+    }
+
+    #[test]
     fn lean_freeze_receipt_skips_unchanged_and_invalidates_on_module_or_toolchain_edit() {
         let dir = tempdir().expect("tempdir");
         fs::write(dir.path().join("lean-toolchain"), format!("{TOOLCHAIN}\n")).expect("tc");
@@ -291,7 +448,7 @@ mod tests {
 
         let modules = vec!["Spec.Ast".to_owned()];
         let (digest1, receipt1, _) =
-            compute_lean_receipt_inputs(dir.path(), &freeze, &modules).expect("inputs");
+            compute_lean_receipt_inputs(dir.path(), &freeze, &modules, "").expect("inputs");
         let cache = MemoryCache::new();
         let tc1 = ToolchainId::dev().with_lean_version("Lean 4.37.0");
 
@@ -306,7 +463,7 @@ mod tests {
         // 1-byte edit to any Lean module must miss.
         fs::write(dir.path().join("Spec/Ast.lean"), "def x := 2\n").expect("edit ast");
         let (digest2, receipt2, _) =
-            compute_lean_receipt_inputs(dir.path(), &freeze, &modules).expect("inputs2");
+            compute_lean_receipt_inputs(dir.path(), &freeze, &modules, "").expect("inputs2");
         assert_ne!(digest1, digest2);
         assert!(!try_lean_receipt_hit(&cache, &tc1, digest2, &receipt2));
     }

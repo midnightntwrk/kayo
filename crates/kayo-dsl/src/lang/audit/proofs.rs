@@ -130,16 +130,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
             .map(|f| f.contents.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let zero_sorry = !combined.contains("sorry")
-            && !combined.contains("\naxiom ")
-            && !combined.contains("native_decide");
-        let status = if !zero_sorry {
-            "unverified"
-        } else if lean_live_ok {
-            "proved"
-        } else {
-            "emitted-zero-sorry"
-        };
+        let status = if lean_live_ok { "compiled" } else { "emitted" };
         for line in combined.lines() {
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix("theorem ")
@@ -148,6 +139,7 @@ pub(super) fn collect_lean_and_grammar_proofs(
                 let Some((_, kind)) = [
                     ("_encode_decode_canonical", "codec-canonical"),
                     ("_roundtrip", "codec-roundtrip"),
+                    ("_readonly_input", "readonly-input"),
                     ("_readonly_step", "readonly-step"),
                     ("_readonly_star", "readonly-star"),
                     ("_step_sound", "step-soundness"),
@@ -158,12 +150,38 @@ pub(super) fn collect_lean_and_grammar_proofs(
                 .find(|(suffix, _)| name.ends_with(suffix)) else {
                     continue;
                 };
+                let domain = if kind == "codec-roundtrip" {
+                    name.strip_suffix("_decode_encode_roundtrip")
+                        .and_then(|mapping| {
+                            let prefix = format!("def {mapping}_well_formed ");
+                            let predicate =
+                                combined.split_once(&prefix)?.1.split_once("theorem ")?.0;
+                            Some(
+                                predicate
+                                    .lines()
+                                    .filter(|line| line.trim_start().starts_with('|'))
+                                    .map(|line| {
+                                        let label = if line.ends_with("=> False") {
+                                            "Excluded constructor"
+                                        } else {
+                                            "Domain"
+                                        };
+                                        format!("{label} {}", line.trim())
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .unwrap_or_default()
+                } else {
+                    vec![]
+                };
                 out.lean_theorems.push(ProofLeanRow {
+                    domain,
                     case_id: case_id.to_owned(),
                     theorem_name: name.to_owned(),
                     kind: kind.to_owned(),
                     status: status.to_owned(),
-                    zero_sorry,
+                    zero_sorry: false,
                 });
             }
         }

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Native metamorphic digest and blast-radius invariance transforms (`CA-26`).
+//! Native metamorphic digest and blast-radius invariance transforms.
 //!
 //! Provides deterministic source-level transformations that verify canonical digest invariants
 //! (comment invariance, World-2 isolation, zero blast-radius leak for independent declarations,
@@ -829,16 +829,14 @@ test smoke {
         //    any pre-existing declaration across all 7 modules!
         let appended_src = append_independent_fn(
             &eval_base_src,
-            "fn __ca26_isolated_probe(x: Int) -> Int { x + 7 }",
+            "fn __isolated_function_probe(x: Int) -> Int { x + 7 }",
         );
         overrides.insert(eval_base_path.clone(), appended_src);
         let (_, appended_core) =
             load_and_elaborate_with_overrides(&entry, &overrides).expect("appended spec");
         let report = measure_blast_radius(&base_table, &appended_core.digest_table());
-        let expected = BTreeSet::from([(
-            DeclNamespace::Value,
-            "__ca26_isolated_probe".to_owned(),
-        )]);
+        let expected =
+            BTreeSet::from([(DeclNamespace::Value, "__isolated_function_probe".to_owned())]);
         assert_eq!(report.transitive_changed, expected);
         assert_eq!(
             report.unchanged.len(),

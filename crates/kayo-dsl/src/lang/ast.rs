@@ -560,7 +560,7 @@ pub enum GrammarRepeat {
     Sep1(String),
 }
 
-/// Built-in binary wire-stream read primitive inside `grammar G : Bytes <-> Ast` (`T10`).
+/// Built-in binary wire-stream read primitive inside `grammar G : Bytes <-> Ast`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ByteReadKind {
     /// `Bytes::u8` (1 byte unsigned integer)

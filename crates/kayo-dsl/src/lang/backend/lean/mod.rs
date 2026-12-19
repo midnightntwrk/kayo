@@ -134,6 +134,9 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
         }
     }
     emit_lean_hooks(&mut project.shared, core);
+    if !core.consts.is_empty() {
+        crate::lang::core_eval::check_constants(core).map_err(|e| project::backend_error(&e))?;
+    }
     emit_lean_consts(&mut project.shared, core, types);
     for g in &core.grammars {
         emit_lean_grammar(project.source(Ns::Grammar, &g.name), g);

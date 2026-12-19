@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "proves LR(1) unambiguity and T08 lossless CST + canonical AST roundtrip across all declared files"
+    reason = "proves LR(1) unambiguity and lossless CST + canonical AST roundtrip across all declared files"
 )]
 fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files() {
     let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
@@ -122,7 +122,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
     );
     assert!(failed.is_empty(), "failed to parse {} corpus files", failed.len());
 
-    // T08 Bidirectional Roundtrip Laws on all corpus + spec files:
+    // Bidirectional Roundtrip Laws on all corpus + spec files:
     // 1. Lossless CST: `unparse_cst(parse_cst(src)) == src` byte-for-byte
     // 2. Canonical AST: `parse_cst(unparse(ast)).ast == ast`
     let g = &core.grammars[0];
@@ -181,7 +181,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         }
     }
     eprintln!(
-        "T08 Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
+        "Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
         files.len(),
         files.len()
     );
@@ -190,7 +190,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
     }
     assert!(
         rt_failures.is_empty(),
-        "{} T08 roundtrip failures out of {} files",
+        "{} roundtrip failures out of {} files",
         rt_failures.len(),
         files.len()
     );
@@ -248,6 +248,50 @@ fn self_hosted_static_checker_matches_rust_oracle_on_all_corpus_files() {
         eprintln!("  MISMATCH: {m}");
     }
     assert!(mismatches.is_empty(), "{} static checker mismatches", mismatches.len());
+}
+
+#[test]
+fn flat_grammar_recursive_lists_agree_with_the_self_hosted_evaluator() {
+    use kayo_dsl::lang::{core_eval::eval_program, elaborate_spec};
+
+    let spec = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let project = load_project_with_overrides(&spec, &BTreeMap::new()).expect("load spec");
+    let hosted = check_and_elaborate(&project.program).expect("elaborate spec");
+    for (repeat, tokens, expected) in [
+        ("+", r#""[", "1", ",", "[", "2", ",", "3", "]", "]""#, true),
+        ("+", r#""[", "]""#, false),
+        ("*", r#""[", "]""#, true),
+        ("*", r#""[", "1", ",", "]""#, false),
+        ("+", r#""[", "[", "1", "]""#, false),
+    ] {
+        let src = format!(
+            r#"enum Tree {{ Leaf(Int), Branch(List<Tree>) }}
+tokens Lex {{ Num: Int = "[0-9]+", }}
+grammar Parse : Lex <-> Tree {{
+    Num(n) <-> Tree::Leaf(n);
+    "[" xs:{{Tree ","}}{repeat} "]" <-> Tree::Branch(xs);
+}}
+test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
+        );
+        let core = elaborate_spec(&src).expect("elaborate grammar");
+        assert_eq!(
+            eval_program(&core),
+            EvalOutcome::Finished(Val::Bool(expected)),
+            "{src}"
+        );
+        let got = eval_fn_with_coverage(
+            &hosted,
+            "eval_kayo_source",
+            vec![Val::Str(src.clone())],
+            &BTreeMap::new(),
+        )
+        .0;
+        assert_eq!(
+            got,
+            EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(format!("bool({expected})"))))),
+            "{src}"
+        );
+    }
 }
 
 #[test]

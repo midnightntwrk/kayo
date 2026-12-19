@@ -2636,7 +2636,7 @@ impl<'a> Lowerer<'a> {
                 rf("hook-unbound")
             ));
         }
-        self.eq("QMiss(ns, op, as) => VCtor(ns, op, as) @owise");
+        self.eq(super::prelude::CONSTRUCTOR_FALLBACK);
     }
 
     fn ext_hooks(&mut self) {

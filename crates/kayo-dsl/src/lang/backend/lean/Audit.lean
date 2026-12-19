@@ -5,6 +5,12 @@ import KayoPrelude.Audit
 open Lean KayoPrelude.Audit
 set_option maxHeartbeats 0
 
+private def checkFrozenLaw (root statement : Name) : CoreM Unit := do
+  let env ← getEnv
+  let some (.thmInfo thm) := env.find? root | throwError "missing theorem {root}"
+  let .ok true := Kernel.isDefEq env {} thm.type (mkConst statement)
+    | throwError "theorem {root} does not prove {statement}"
+
 run_cmd Lean.Elab.Command.liftCoreM do
   let env ← getEnv
   let modules := ((← IO.getEnv "KAYO_AUDIT_MODULES").getD "").splitOn "," |>.map String.toName

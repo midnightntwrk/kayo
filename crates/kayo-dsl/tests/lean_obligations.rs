@@ -48,8 +48,8 @@ fn unknown_laws_compile_and_shrink() {
         TOOLCHAIN
     );
     let src = fs::read_to_string(root.join("Obligations.lean")).expect("statements");
-    assert!(src.contains("def identity_list_stmt : Prop := law_identity_list"));
-    assert!(src.contains("def too_short_stmt : Prop := law_too_short"));
+    assert!(src.contains("def identity_list_stmt : Prop := KayoSpec.law_identity_list"));
+    assert!(src.contains("def too_short_stmt : Prop := KayoSpec.law_too_short"));
     assert!(!src.contains("known_stmt"));
     for p in [root.to_owned(), root.join("Spec")] {
         for file in fs::read_dir(p).expect("sources") {

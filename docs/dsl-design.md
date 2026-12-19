@@ -441,14 +441,26 @@ machine SigmaProtocol {
    The emitter splits declarations into `Spec/<Module>.lean` by source owner.
    `kayo lean freeze-check` checks per-root dependency closures and caches verified receipts.
 
+### Certificate scope
+
+`kayo lean certify` reports `Certification.evidence` before it writes the project.
+Use `--require-equations` to reject a downgrade and `--build --audit` to check the generated evidence.
+`GeneralEquations` covers autonomous rule and dispatch equations.
+The emission audit removes every certified clause exactly once and checks that the remaining definitions match the digest-bound symbolic prelude in `runtime.kore`.
+The simulation uses the bridge interpretation of those builtins and assumes the supplied Lean input relation for callable edges.
+`EffectComposition` establishes conditional composition of component simulations.
+It does not verify handler equations.
+`TraceOnly` establishes concrete replay.
+
 ### Generated Lean statements
 
 | Generated name | Contract |
 | --- | --- |
 | `*_encode_decode_canonical` | If decoding `raw` returns `some val`, encoding `val` recovers exactly `raw`. |
-| `*_decode_encode_roundtrip` | Decoding the encoding of `val` returns `some val`. A packed byte layout can require a `*_well_formed val` hypothesis proving the fields fit. |
-| `*_readonly_step` | One successful transition preserves the tuple of readonly tapes. |
-| `*_readonly_star` | Every finite sequence of transitions, including zero steps, preserves those tapes. |
+| `*_decode_encode_roundtrip` | Decoding the encoding of `val` returns `some val`. A packed byte layout can require a `*_well_formed val` hypothesis restricting field widths and excluding reserved encodings. |
+| `*_readonly_step` | One successful autonomous transition preserves the tuple of readonly tapes. |
+| `*_readonly_star` | Every finite sequence of autonomous transitions, including zero steps, preserves those tapes. |
+| `*_readonly_input` | A successful invocation of the named callable rule preserves the readonly tapes. |
 | `<child>_refines_<base>` | The generated abbreviation instantiates `KayoRefinement` with the two step relations and a user-supplied relation between configurations. |
 
 The emitter generates codec theorems for supported pure mapping shapes and preservation theorems for machines with readonly tapes.
@@ -491,14 +503,14 @@ The default is `any` except for `lean_proofs` (`advisory`), `laws` (`no_refutati
 | Assertion | Evidence required |
 | --- | --- |
 | `determinism` | `ordered` excludes `unconstrained<T>()`. `strict` also requires disjoint autonomous rules, with no inconclusive pairs. Concrete evaluation refuses an unconstrained choice. |
-| `progress` | `no_dead_rules` checks structural reachability from the first declared state and satisfiability of each rule's patterns and guards. `deadlock_free` additionally requires guard coverage of every nonterminal state, including the implicit state of a stateless machine. A callable rule can cover a configuration when some well-typed argument enables it. |
+| `progress` | `no_dead_rules` checks structural reachability from the first declared state and a successful execution for each rule under ordered dispatch. `deadlock_free` additionally requires successful transition coverage of every nonterminal state, including the implicit state of a stateless machine. A callable rule can cover a configuration when some well-typed argument permits it to complete. Refusals abort dispatch. Unsupported bodies fail the check. |
 | `totality` | `total_fns` excludes every declared partial function. |
-| `step_complexity` | `o1` excludes cycles in the functions called by a rule and collection folds, combinators and quantifiers anywhere along those calls. |
-| `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. For grammars both policies require AST equality after unparsing and reparsing, and byte-for-byte CST recovery of every file in each positive source case. |
-| `allowed_effects` | Every external hook namespace must appear in the list. An empty list requires a self-contained specification. |
-| `bounds` | `strict` or the legacy `fail_on_bounds_warnings = true` rejects checked-arithmetic warnings. |
-| `lean_proofs`, `laws` | `verified` requires a live declaration and axiom audit and a matching theorem freeze. An unchanged package can reuse a verified receipt. Refuted laws fail. Under `all_proved`, a Z3 unknown needs a verified frozen theorem named `law_<name>` or an explicit law waiver. |
-| `noninterference` | `strict` compares two copies of each configured rule with shared public tapes, state and arguments. Independent secrets must preserve enablement, successful execution, public updates, emitted events and control state. |
+| `step_complexity` | `o1` requires acyclic function and constant dependencies. It excludes collection folds, quantifiers and operations outside the constant-cost allowlist. |
+| `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. For grammars both policies require at least one positive source file, AST equality after unparsing and reparsing, and byte-for-byte CST recovery of every file in each positive source case. |
+| `allowed_effects` | Every external hook namespace and machine effect header must appear in the list. An empty list requires a self-contained specification. |
+| `bounds` | `strict` or the legacy `fail_on_bounds_warnings = true` rejects checked-arithmetic warnings, unsupported checked operations and inconclusive solver results. |
+| `lean_proofs`, `laws` | `verified` requires a live declaration and axiom audit and a matching theorem freeze. Generated modules must match the sealed spec. Receipt reuse requires unchanged local dependencies. Refuted laws fail, including effect-local laws. Under `all_proved`, a Z3 unknown requires a frozen theorem checked against the generated law proposition including callable transitions, or an explicit law waiver. |
+| `noninterference` | `strict` compares two copies of each configured rule with shared public tapes, state and arguments. Each configured secret set must be nonempty. Independent secrets must preserve ordered dispatch, refusal codes, successful execution, public updates, emitted events, return values and control state. |
 
 For multi-file inputs the codec checks each member separately.
 Only the review ledger uses the concatenated bundle with file headers.

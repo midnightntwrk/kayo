@@ -4,7 +4,7 @@ use kayo_dsl::lang::{
         AuditOptions, AuditReport, LegsSource, html::render_audit_html, render_next_text, run_audit,
     },
     backend::lean::{
-        TOOLCHAIN,
+        LeanBackend,
         audit::{self, Mode},
     },
     compare::CompareLeg,
@@ -238,7 +238,26 @@ enum Term { Lit(Int) }
 grammar Text : Lex <-> Term { Term { Num(n) <-> Term::Lit(n); } }
 "#;
     let policy = "codec_policy='roundtrip'";
-    let clean = audit_spec(spec, policy);
+    let dir = tempdir().expect("grammar");
+    let clean = run(dir.path(), spec, policy, "12");
+    let manifest = dir.path().join("hillclimb.toml");
+    let text = fs::read_to_string(&manifest).expect("manifest");
+    let rerun = || {
+        run_audit(
+            dir.path(),
+            &AuditOptions {
+                run_mutations: false,
+                run_prove: false,
+                gate: true,
+                ..AuditOptions::default()
+            },
+        )
+        .expect("rerun")
+    };
+    fs::write(&manifest, format!("{text}\nwaive='reviewed'\n")).expect("waived");
+    pass(&rerun());
+    fs::write(&manifest, text.replace("ok:ok", "refused:bad")).expect("no positives");
+    fail(&rerun(), "codec_policy", "no positive source cases");
     pass(&clean);
     assert!(clean.spec_properties[0].evidence[0].contains("1 positive"));
     fail(
@@ -334,28 +353,46 @@ fn law_waiver_is_explicit_and_scoped() {
 fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
     let dir = tempdir().expect("project");
     let policy = "lean_proofs='verified'\nlaws='all_proved'";
-    let check = || run(dir.path(), UNKNOWN, policy, "");
+    let source = format!("{CLEAN}\n{UNKNOWN}");
+    let check = || run(dir.path(), &source, policy, "");
     fail(
         &audit_spec(CLEAN, "lean_proofs='verified'"),
         "lean_proofs",
         "missing Lean",
     );
+    fail(&check(), "lean_proofs", "missing Lean");
     let lean = dir.path().join("lean");
     fs::create_dir(&lean).expect("package");
     let prelude = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../lean/kayo-prelude")
         .canonicalize()
         .expect("prelude");
-    fs::write(lean.join("lean-toolchain"), TOOLCHAIN).expect("pin");
-    fs::write(lean.join("lakefile.lean"),format!("import Lake\nopen Lake DSL\npackage proofs\nrequire «kayo-prelude» from \"{}\"\n@[default_target] lean_lib Proofs\n",prelude.display())).expect("lakefile");
+    let core = kayo_dsl::lang::compile_project_or_path(&dir.path().join("spec.kayo"))
+        .expect("core")
+        .core;
+    LeanBackend::write_modular_project(&core, &lean, &prelude).expect("emit");
+    let lakefile = lean.join("lakefile.lean");
+    let lake = fs::read_to_string(&lakefile).expect("lake");
+    fs::write(
+        lakefile,
+        format!("{lake}\n@[default_target] lean_lib Proofs\n"),
+    )
+    .expect("lakefile");
     let module = lean.join("Proofs.lean");
-    let theorem =
-        "theorem law_identity_list (xs : List Int) : (xs ++ []).length = xs.length := by simp\n";
-    fs::write(&module, theorem).expect("theorem");
+    let theorem = "import Spec\nopen KayoSpec\ntheorem law_identity_list : KayoSpec.law_identity_list := by\n  intro xs\n  simp [__kayo_law_identity_list, Bind.bind, Pure.pure, Outcome.bind]\n";
     let freeze = lean.join("freeze.txt");
+    let unrelated = "import Spec\nnamespace Unrelated\ntheorem law_identity_list : True := trivial\nend Unrelated\n";
+    fs::write(&module, unrelated).expect("unrelated");
+    audit::run(&lean, Mode::Record(&freeze), None).expect("record unrelated");
+    let negative = check();
+    fail(&negative, "laws", "identity_list unknown");
+    fail(&negative, "lean_proofs", "does not prove");
+    fs::write(&module, theorem).expect("theorem");
     audit::run(&lean, Mode::Record(&freeze), None).expect("record");
     let ok = check();
     pass(&ok);
+    assert!(render_audit_html(&ok, false).contains("0 sorry (kernel audit passed)"));
+    assert!(!render_audit_html(&negative, false).contains("0 sorry (kernel audit passed)"));
     assert_eq!(ok.proofs.laws_unknown, 1);
     assert!(ok.proofs.lean_pending_laws.is_empty());
     assert!(
@@ -363,17 +400,21 @@ fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
             .iter()
             .any(|r| r.evidence.iter().any(|e| e.contains("law_identity_list")))
     );
-    pass(&run(dir.path(), CLEAN, "lean_proofs='verified'", ""));
-    fs::write(&module, theorem.replace("by simp", "by sorry")).expect("tamper");
-    let invalid = check();
-    fail(&invalid, "lean_proofs", "forbidden token");
-    fail(&invalid, "laws", "identity_list unknown");
-    fs::write(&module, theorem.replace("List Int", "List Nat")).expect("drift");
     fail(
         &run(dir.path(), CLEAN, "lean_proofs='verified'", ""),
         "lean_proofs",
-        "drift",
+        "stale generated module",
     );
+    fs::write(
+        &module,
+        format!("{theorem}theorem tampered : True := by sorry\n"),
+    )
+    .expect("tamper");
+    let invalid = check();
+    fail(&invalid, "lean_proofs", "forbidden token");
+    fail(&invalid, "laws", "identity_list unknown");
+    fs::write(&module, unrelated).expect("drift");
+    fail(&check(), "lean_proofs", "drift");
 }
 
 #[test]
@@ -482,4 +523,149 @@ expect = "ok:ok"
         "codec_policy",
         "bundle::dep.kayo AST parse refused",
     );
+}
+
+#[test]
+fn ordered_refusals_and_lexical_events_are_observable() {
+    let policy = "noninterference='strict'\nsecret_tapes={M=['key']}";
+    let event = "machine M emits U8 { tapes { key: U8, pubx: U8 } rule top { key: k, pubx: 0 => 1 } where { emit k; let k = 0; } }";
+    fail(
+        &audit_spec(event, policy),
+        "noninterference",
+        "event leak witness",
+    );
+    for body in [
+        "requires k + 1 == 0;",
+        "let v = k + 1; requires false;",
+        "emit k + 1; requires false;",
+    ] {
+        let spec = format!(
+            "machine M emits U8 {{ tapes {{ key: U8, pubx: U8 }} rule top {{ key: k }} where {{ {body} }} rule fallback {{ pubx: 0 => 1 }} }}"
+        );
+        fail(
+            &audit_spec(&spec, policy),
+            "noninterference",
+            "timing leak witness",
+        );
+    }
+    let reasons =
+        "machine M { tapes { key: U8 } rule top { key: k => if k == 0 { k - 1 } else { k / 0 } } }";
+    fail(
+        &audit_spec(reasons, policy),
+        "noninterference",
+        "timing leak witness",
+    );
+    let shadowed = "machine M { tapes { key: U8, pubx: U8 } rule first { pubx: _ => 1 } rule hidden { key: k, pubx: _ => k } }";
+    pass(&audit_spec(shadowed, policy));
+    fail(
+        &audit_spec(shadowed, "progress='no_dead_rules'"),
+        "progress",
+        "dead rule hidden",
+    );
+}
+
+#[test]
+fn progress_requires_completed_transitions() {
+    for rhs in ["Option::None?", "n / 0"] {
+        let spec = format!("machine M {{ tapes {{ x: U8 }} rule top {{ x: n => {rhs} }} }}");
+        for policy in ["progress='deadlock_free'", "progress='no_dead_rules'"] {
+            fail(
+                &audit_spec(&spec, policy),
+                "progress",
+                "dead rule top (UNSAT)",
+            );
+        }
+    }
+    let stuck = "machine M { tapes { x: U8 } rule top { x: n } where { requires n + 1 == 1; } rule backup { x: _ => 0 } }";
+    fail(
+        &audit_spec(stuck, "progress='deadlock_free'"),
+        "progress",
+        "stuck state",
+    );
+}
+
+#[test]
+fn declaration_kinds_and_typed_costs() {
+    let collision = "const f: Int = 0; fn f() -> Int { unconstrained<Int>() } machine M { tapes { x: Int } rule r { x: _ => f() } }";
+    fail(
+        &audit_spec(collision, "determinism='strict'"),
+        "determinism",
+        "unconstrained",
+    );
+    let reverse =
+        "machine Work { tapes { xs: List<Int> } rule reverse() { xs: ys => List::reverse(ys) } }";
+    fail(
+        &audit_spec(reverse, "step_complexity='o1'"),
+        "step_complexity",
+        "List::reverse",
+    );
+    for (op, args) in [("concat", "ys, ys"), ("take", "ys, 1"), ("drop", "ys, 1")] {
+        let call = format!("List::{op}");
+        let spec = reverse.replace("List::reverse(ys)", &format!("{call}({args})"));
+        fail(
+            &audit_spec(&spec, "step_complexity='o1'"),
+            "step_complexity",
+            &call,
+        );
+    }
+    let entries = "machine Work { tapes { xs: Map<Int, Int> } rule scan() { xs: ys } where { let items = Map::entries(ys); } }";
+    fail(
+        &audit_spec(entries, "step_complexity='o1'"),
+        "step_complexity",
+        "Map::entries",
+    );
+    let indirect = "const xs: List<Int> = List::reverse([1,2]); fn f() -> List<Int> { xs } machine M { tapes { x: List<Int> } rule r { x: _ => f() } }";
+    fail(
+        &audit_spec(indirect, "step_complexity='o1'"),
+        "step_complexity",
+        "List::reverse",
+    );
+}
+
+#[test]
+fn effects_and_manifest_targets_cannot_be_ignored() {
+    fail(
+        &audit_spec(
+            "effect E { fn read() -> U8; law impossible: false; }",
+            "laws='all_proved'",
+        ),
+        "laws",
+        "E::impossible refuted",
+    );
+    fail(
+        &audit_spec(
+            "machine M [Ghost] { tapes { x: U8 } rule act { x: _ => 0 } }",
+            "allowed_effects=[]",
+        ),
+        "allowed_effects",
+        "Ghost",
+    );
+    for (key, value) in [
+        ("determinism", "strict"),
+        ("progress", "deadlock_free"),
+        ("step_complexity", "o1"),
+        ("codec_policy", "roundtrip"),
+        ("grammar_class", "lr1"),
+    ] {
+        fail(
+            &audit_spec(CLEAN, &format!("{key}_overrides={{Typo='{value}'}}")),
+            key,
+            "unknown override target Typo",
+        );
+    }
+    fail(
+        &audit_spec(CLEAN, "noninterference='strict'\nsecret_tapes={Boxed=[]}"),
+        "noninterference",
+        "empty secret_tapes",
+    );
+    for src in [
+        "fn bad() -> U8 { let x: U8 = 255; x + 1 }",
+        "fn bad(x: U8) -> U8 requires x + 1 == 0 { x }",
+    ] {
+        fail(
+            &audit_spec(src, "bounds='strict'"),
+            "bounds",
+            "arithmetic bounds warning",
+        );
+    }
 }

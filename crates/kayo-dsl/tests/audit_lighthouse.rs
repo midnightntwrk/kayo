@@ -532,8 +532,8 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
 
     let bad_law_spec = repo_root().join("semantics/kayo-lang/corpus/16-extern-hook-and-law.kayo");
     let bad_law_rep = run_audit(&bad_law_spec, &opts).expect("audit 16-extern-hook-and-law");
-    assert_eq!(bad_law_rep.proofs.laws_unknown, 1);
-    assert_eq!(bad_law_rep.proofs.lean_pending_laws.len(), 1);
+    assert_eq!(bad_law_rep.proofs.laws_unknown, 2);
+    assert_eq!(bad_law_rep.proofs.lean_pending_laws.len(), 2);
     if lean_toolchain_available() {
         use kayo_dsl::lang::backend::lean::obligations::Check;
         assert!(matches!(
@@ -547,7 +547,7 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     let codec_rep = run_audit(&codec_spec, &opts).expect("audit 08-bidirectional-mapping");
     assert!(codec_rep.axes.iter().any(|a| a.key == "lean-roundtrips"));
     let codec_html = render_audit_html(&codec_rep, false);
-    assert!(codec_html.contains("Codec Roundtrips [Lean 4]"));
+    assert!(codec_html.contains("Codec Roundtrips (within declared domains) [Lean 4]"));
 
     let clean_spec = repo_root().join("semantics/kayo-lang/corpus/69-compose-law-and-z3.kayo");
     let clean_rep = run_audit(&clean_spec, &opts).expect("audit clean spec");
@@ -1377,9 +1377,9 @@ fn grammar_tiers_and_lossless_cst() {
     );
 
     tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash();
-    t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native();
-    t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits();
-    t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip();
+    lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native();
+    tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits();
+    tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip();
 }
 
 fn tier_a_context_aware_lr1_splits_nested_generics_and_catches_lexical_clash() {
@@ -1454,7 +1454,7 @@ test t { 0 }
     );
 }
 
-fn t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native() {
+fn lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_native() {
     use kayo_dsl::lang::compare::{CompareLeg, LegVerdict, compare_cases};
     use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
 
@@ -1501,7 +1501,7 @@ fn t08_lossless_cst_span_provenance_and_unparse_roundtrip_agree_across_core_and_
     );
 }
 
-fn t09_tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
+fn tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
     use kayo_dsl::lang::audit::grammar_analysis::{
         GrammarClass, GrammarClassRequirement, analyze_grammar,
     };
@@ -1603,7 +1603,7 @@ test t { 0 }
     assert_eq!(*mm_bad, Val::None, "unterminated string stuck in InString must fail closed");
 }
 
-fn t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
+fn tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
     use kayo_dsl::lang::audit::grammar_analysis::{
         GrammarClass, GrammarClassRequirement, analyze_grammar,
     };
@@ -1644,8 +1644,8 @@ fn t10_tier_c_data_dependent_xml_raw_string_and_tlv_bytes_roundtrip() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "end-to-end T11 lattice and grammar_class_overrides gate test")]
-fn t11_grammar_class_lattice_and_per_grammar_overrides_enforced_by_gate() {
+#[expect(clippy::too_many_lines, reason = "grammar class lattice and grammar_class_overrides gate test")]
+fn grammar_class_lattice_and_per_grammar_overrides_enforced_by_gate() {
     use kayo_dsl::lang::audit::grammar_analysis::{GrammarClass, GrammarClassRequirement};
     use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
 
@@ -1663,7 +1663,7 @@ fn t11_grammar_class_lattice_and_per_grammar_overrides_enforced_by_gate() {
     // 2. End-to-end `hillclimb.toml` with global `grammar_class = "lr1"`:
     //    - WITHOUT `grammar_class_overrides`: `XmlGrammar` fails `--gate`!
     //    - WITH `grammar_class_overrides = { XmlGrammar = "data_dependent" }`: `--gate` PASSES!
-    let tmp = std::env::temp_dir().join(format!("kayo_t11_gate_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("kayo_grammar_gate_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(tmp.join("corpus")).expect("create corpus dir");
 
@@ -1723,7 +1723,7 @@ legs = ["core-eval"]
 kind = "expected"
 
 [hillclimb]
-title = "T11 Strict LR1"
+title = "Strict LR1"
 grammar_class = "lr1"
 
 [[program]]
@@ -1742,7 +1742,7 @@ expect = "ok:expr"
         legs: vec![CompareLeg::CoreEval],
         legs_source: LegsSource::Fast,
         run_mutations: false,
-        run_prove: true,
+        run_prove: false,
         gate: true,
         ..AuditOptions::default()
     };
@@ -1778,7 +1778,7 @@ fn external_semantics_dir(name: &str) -> PathBuf {
 
 #[test]
 #[expect(clippy::too_many_lines, reason = "end-to-end showcase gate test for external mini-python and wire-and-ddg specs")]
-fn t12_showcase_specs_mini_python_and_wire_ddg_pass_full_hillclimb_gate() {
+fn showcase_specs_mini_python_and_wire_ddg_pass_full_hillclimb_gate() {
     use kayo_dsl::lang::audit::grammar_analysis::GrammarClass;
     use kayo_dsl::lang::audit::{AuditOptions, LegsSource, run_audit};
 

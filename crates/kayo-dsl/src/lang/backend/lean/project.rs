@@ -225,7 +225,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn ca21_types_split_by_owner_isolates_leaf_module_type_edits() {
+    fn types_split_by_owner_isolates_leaf_module_type_edits() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let entry = root.join("semantics/kayo-lang/spec/main.kayo");
         let prelude = root.join("lean/kayo-prelude");
@@ -252,7 +252,7 @@ mod tests {
 
         // Adding a module-local struct in `check.kayo` changes ONLY `Spec/Check.lean`!
         let check_src = fs::read_to_string(&check_path).expect("read check.kayo");
-        let edited_check = format!("{check_src}\nstruct Ca21LocalProbe {{ x: Int }}\n");
+        let edited_check = format!("{check_src}\nstruct LocalTypeProbe {{ x: Int }}\n");
         let mut overrides = BTreeMap::new();
         overrides.insert(check_path, edited_check);
         let (_, edited_core) =
