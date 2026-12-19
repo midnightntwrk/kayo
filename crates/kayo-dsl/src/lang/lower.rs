@@ -1284,7 +1284,9 @@ impl<'a> Lower<'a> {
             lr_table: None,
             format: g.format.clone(),
         };
-        cg.lr_table = Some(crate::lang::grammar_lr::build_lalr1_table(&cg));
+        cg.lr_table = Some(std::sync::Arc::new(
+            crate::lang::grammar_lr::build_lalr1_table(&cg),
+        ));
         cg
     }
 }

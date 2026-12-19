@@ -9,23 +9,28 @@
 //! 2. **Canonical AST roundtrip**: `parse_str(unparse(ast)) == Some(ast)` with automatic minimal
 //!    parenthesization derived directly from the grammar's `precedence { ... }` table.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::lang::core_eval::Val;
 use crate::lang::core_ir::{
-    Assoc, CoreFormatDirective, CoreGrammar, CoreGrammarRule, CoreNonTerm, FormatTarget,
-    GrammarItem, GrammarRepeat, GrammarRhs, IntWidth, TypeExpr,
+    Assoc, CoreGrammar, CoreGrammarRule, CoreNonTerm, GrammarItem, GrammarRepeat, GrammarRhs,
+    IntWidth, TypeExpr,
 };
-use crate::lang::fmt::SmashedLineLint;
 use crate::lang::grammar_lr::{
-    CfgAction, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, cached_lalr1_table,
+    CfgAction, CfgTerm, EbnfNtKind, GrammarDigest, LrAction, LrTable, cached_lalr1_table,
     scan_next_token_context_aware, try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::syntax_tree::{
-    GreenElement, GreenNode, GreenToken, RedNode, SyntaxKind, TriviaItem, offset_to_line_col,
+    GreenElement, GreenNode, GreenToken, RedNode, SyntaxKind, TriviaItem,
 };
 use crate::lang::trivia::TriviaKind;
+
+pub use crate::lang::fmt::generic::{
+    GenericFmtCoverage, GenericFmtMutantKind, GenericFormatDetailed, expand_grammar_smashed_lines,
+    format_grammar_source, format_grammar_source_detailed, format_grammar_source_with_mutant,
+    grammar_format_directive_keys, grammar_production_labels, reachable_terminal_pairs,
+};
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -799,14 +804,32 @@ pub struct GrammarParseDiagnostic {
     pub repair: String,
 }
 
+/// EBNF repetition classification for a CFG production (eliminates impossible boolean combinations).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EbnfListKind {
+    /// Regular non-repetition production.
+    None,
+    /// Unseparated repetition (`X*` / `X+`).
+    Many,
+    /// Separated repetition (`{E sep}*` / `{E sep}+`) carrying its literal separator.
+    Sep(String),
+}
+
+/// Precedence operator arity classification for a CFG production.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrecArity {
+    /// Not a ranked precedence operator.
+    None,
+    /// Ranked unary operator (`level > 0`, 1 non-literal operand).
+    Unary,
+    /// Ranked binary operator (`level > 0`, 2 non-literal operands).
+    Binary,
+}
+
 /// Production-level metadata attached to each interior `SyntaxKind` (`GRAMMAR_NT_BASE + prod_idx`)
 /// produced by [`parse_grammar_cst_resilient`], powering both Option D2 declarative `format { ... }`
 /// formatting and generic 5-axis `hillclimb` completeness (`FMT-1`, `FMT-2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent EBNF/precedence classification flags on CFG production metadata"
-)]
 pub struct GrammarProdMeta {
     /// Nonterminal name owning this production.
     pub nonterm: String,
@@ -816,16 +839,41 @@ pub struct GrammarProdMeta {
     pub ctor: Option<String>,
     /// Optional child binding names aligned 1:1 with `GreenNode::children`.
     pub child_bindings: Vec<Option<String>>,
-    /// `true` when this production belongs to an EBNF separated list (`{E ","}*` / `{E ","}+`).
-    pub is_sep_list: bool,
-    /// Separator literal when `is_sep_list` is `true` (e.g. `","`).
-    pub sep_lit: Option<String>,
-    /// `true` when this production belongs to an EBNF repetition (`X*` / `X+`).
-    pub is_many_list: bool,
-    /// `true` when this is a ranked unary operator (`level > 0`, 1 non-literal operand).
-    pub is_prec_unary: bool,
-    /// `true` when this is a ranked binary operator (`level > 0`, 2 non-literal operands).
-    pub is_prec_binary: bool,
+    /// EBNF repetition classification (`None` / `Many` / `Sep(lit)`).
+    pub ebnf_list: EbnfListKind,
+    /// Ranked operator precedence arity (`None` / `Unary` / `Binary`).
+    pub prec_arity: PrecArity,
+}
+
+/// Cached production metadata + nonterminal name table shared across parses of the same grammar.
+#[derive(Debug, Clone)]
+pub(crate) struct CachedProdMeta {
+    pub(crate) nonterm_names: Arc<Vec<String>>,
+    pub(crate) prod_meta: Arc<Vec<GrammarProdMeta>>,
+}
+
+pub(crate) fn cached_prod_meta(g: &CoreGrammar, table: &LrTable) -> Arc<CachedProdMeta> {
+    static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<CachedProdMeta>>>> = OnceLock::new();
+    let key = GrammarDigest::of(g);
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Arc::clone(hit);
+    }
+    let prod_meta = build_prod_meta(g, table);
+    let nonterm_names = prod_meta.iter().map(|m| m.nonterm.clone()).collect();
+    let built = Arc::new(CachedProdMeta {
+        nonterm_names: Arc::new(nonterm_names),
+        prod_meta: Arc::new(prod_meta),
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&built));
+    }
+    built
 }
 
 /// Output of resilient lossless Green/Red CST parsing for any [`CoreGrammar`]
@@ -839,9 +887,9 @@ pub struct GrammarCstResult {
     /// Exact diagnostics and CPCT+ repairs encountered during parsing.
     pub diagnostics: Vec<GrammarParseDiagnostic>,
     /// Human-readable nonterminal name lookup indexed by `SyntaxKind.0 - GRAMMAR_NT_BASE`.
-    pub nonterm_names: Vec<String>,
+    pub nonterm_names: Arc<Vec<String>>,
     /// Rich per-production metadata indexed by `SyntaxKind.0 - GRAMMAR_NT_BASE`.
-    pub prod_meta: Vec<GrammarProdMeta>,
+    pub prod_meta: Arc<Vec<GrammarProdMeta>>,
 }
 
 impl GrammarCstResult {
@@ -886,7 +934,7 @@ impl GrammarCstResult {
     }
 }
 
-/// Splits raw trivia bytes (`whitespace`, `\n`, `// ...`, `/* ... */`) into Roslyn/Biome
+/// Splits raw trivia bytes (`whitespace`, `\n`/`\r\n`, `// ...`, `/* ... */`) into Roslyn/Biome
 /// [`TriviaItem`]s without losing a single byte.
 fn split_raw_trivia_items(raw: &str) -> Vec<TriviaItem> {
     let mut out = Vec::new();
@@ -899,10 +947,19 @@ fn split_raw_trivia_items(raw: &str) -> Vec<TriviaItem> {
                 text: "\n".into(),
             });
             i += 1;
+        } else if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            out.push(TriviaItem {
+                kind: TriviaKind::Newline,
+                text: "\r\n".into(),
+            });
+            i += 2;
         } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             let start = i;
             i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len()
+                && bytes[i] != b'\n'
+                && !(bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n')
+            {
                 i += 1;
             }
             out.push(TriviaItem {
@@ -928,6 +985,7 @@ fn split_raw_trivia_items(raw: &str) -> Vec<TriviaItem> {
             let start = i;
             while i < bytes.len()
                 && bytes[i] != b'\n'
+                && !(bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n')
                 && !(bytes[i] == b'/'
                     && i + 1 < bytes.len()
                     && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*'))
@@ -1141,6 +1199,48 @@ fn find_cpct_repair(
     None
 }
 
+fn reduce_cfg_action_val(action: &CfgAction, children: Vec<Val>) -> Option<Val> {
+    match action {
+        CfgAction::Accept | CfgAction::PassThrough => children.into_iter().next(),
+        CfgAction::OptNone => Some(Val::None),
+        CfgAction::OptSome => Some(Val::Some(Box::new(children.into_iter().next()?))),
+        CfgAction::ListEmpty => Some(Val::List(Vec::new())),
+        CfgAction::ListSingle => Some(Val::List(vec![children.into_iter().next()?])),
+        CfgAction::ListPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            xs.push(it.next()?);
+            Some(Val::List(xs))
+        }
+        CfgAction::ListSepPush => {
+            let mut it = children.into_iter();
+            let Val::List(mut xs) = it.next()? else {
+                return None;
+            };
+            let _sep = it.next()?;
+            xs.push(it.next()?);
+            Some(Val::List(xs))
+        }
+        CfgAction::UserRule { rhs, arg_slots } => match rhs {
+            GrammarRhs::BracketVar(_) => children.get(*arg_slots.first()?).cloned(),
+            GrammarRhs::UnitCtor { enum_name, variant } => {
+                Some(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()))
+            }
+            GrammarRhs::Ctor {
+                enum_name, variant, ..
+            } => {
+                let mut args = Vec::with_capacity(arg_slots.len());
+                for &slot in arg_slots {
+                    args.push(children.get(slot)?.clone());
+                }
+                Some(Val::Ctor(enum_name.clone(), variant.clone(), args))
+            }
+        },
+    }
+}
+
 /// Parses `src` with `g` into the unified lossless Green/Red CST ([`GreenNode`]) with automatic
 /// context-aware CPCT+ error recovery over `(lr_state, byte_offset)` pairs.
 ///
@@ -1152,12 +1252,15 @@ fn find_cpct_repair(
 )]
 pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResult {
     let table = cached_lalr1_table(g);
-    let prod_meta = build_prod_meta(g, &table);
-    let nonterm_names: Vec<String> = prod_meta.iter().map(|m| m.nonterm.clone()).collect();
+    let cached_meta = cached_prod_meta(g, &table);
+    let prod_meta = Arc::clone(&cached_meta.prod_meta);
+    let nonterm_names = Arc::clone(&cached_meta.nonterm_names);
 
-    // Fast path on valid input: run exact LR(1) shift-reduce building interior `GreenNode`s!
+    // Fast path on valid input: run exact LR(1) shift-reduce building interior `GreenNode`s AND
+    // reducing `Val` AST in a SINGLE pass (zero second `parse_cst_lr` pass!).
     let mut state_stack: Vec<usize> = vec![0];
     let mut green_stack: Vec<GreenElement> = Vec::new();
+    let mut val_stack: Option<Vec<Val>> = Some(Vec::new());
     let mut diagnostics: Vec<GrammarParseDiagnostic> = Vec::new();
     let mut memo: ScanMemo = BTreeMap::new();
     let mut byte_pos = 0usize;
@@ -1165,11 +1268,6 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
     let mut shifted_any = false;
     let mut steps = 0usize;
     let max_steps = src.len().saturating_mul(16).max(256);
-
-    // Track last pushed token pointer via an index table so we can attach Roslyn trailing trivia
-    // cleanly on every shift without extra passes.
-    let mut raw_tokens: Vec<(usize, usize, String)> = Vec::new();
-    let mut shift_history: Vec<(usize, usize)> = Vec::new(); // (tok_start, tok_end)
 
     while steps < max_steps {
         steps += 1;
@@ -1181,7 +1279,7 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
             .and_then(|(tid, _, _, _)| table.actions[state].get(tid).copied());
 
         match (scanned, action) {
-            (Some((_tid, text, tok_start, next_pos)), Some(LrAction::Shift(next_state))) => {
+            (Some((tid, text, tok_start, next_pos)), Some(LrAction::Shift(next_state))) => {
                 let gap = src.get(byte_pos..tok_start).unwrap_or("");
                 if shifted_any {
                     let (prev_trail, next_lead) = split_roslyn_gap(gap);
@@ -1190,17 +1288,22 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                 } else {
                     pending_leading.extend(split_raw_trivia_items(gap));
                 }
+                if let Some(vs) = &mut val_stack {
+                    if let Some(v) = token_val_for_cst(g, &table, tid, &text) {
+                        vs.push(v);
+                    } else {
+                        val_stack = None;
+                    }
+                }
                 let leading = std::mem::take(&mut pending_leading);
                 let gtok = Arc::new(GreenToken::new(
                     GRAMMAR_TOKEN_KIND,
                     leading,
-                    text.clone(),
+                    text,
                     Vec::new(),
                 ));
                 green_stack.push(GreenElement::Token(gtok));
                 state_stack.push(next_state);
-                raw_tokens.push((tok_start, next_pos, text));
-                shift_history.push((tok_start, next_pos));
                 byte_pos = next_pos;
                 shifted_any = true;
             }
@@ -1213,6 +1316,20 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                 let start_idx = green_stack.len() - pop_n;
                 let children: Vec<GreenElement> = green_stack.drain(start_idx..).collect();
                 state_stack.truncate(state_stack.len() - pop_n);
+                let reduced_val = if let Some(vs) = &mut val_stack {
+                    if vs.len() >= pop_n {
+                        let vstart = vs.len() - pop_n;
+                        let popped: Vec<Val> = vs.drain(vstart..).collect();
+                        reduce_cfg_action_val(&prod.action, popped)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if reduced_val.is_none() {
+                    val_stack = None;
+                }
                 if matches!(prod.action, CfgAction::Accept) {
                     let tail_gap = src.get(byte_pos..).unwrap_or("");
                     let mut root_children = children;
@@ -1237,7 +1354,7 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                     }
                     let root = Arc::new(GreenNode::new(GRAMMAR_ROOT_KIND, root_children));
                     let ast = if diagnostics.is_empty() {
-                        parse_cst_lr(g, src).map(|c| c.ast)
+                        reduced_val
                     } else {
                         None
                     };
@@ -1260,6 +1377,9 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                 };
                 state_stack.push(next_state);
                 green_stack.push(GreenElement::Node(node));
+                if let (Some(vs), Some(v)) = (&mut val_stack, reduced_val) {
+                    vs.push(v);
+                }
             }
             (_, Some(LrAction::Accept)) => {
                 let tail_gap = src.get(byte_pos..).unwrap_or("");
@@ -1284,7 +1404,7 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                 }
                 let root = Arc::new(GreenNode::new(GRAMMAR_ROOT_KIND, green_stack));
                 let ast = if diagnostics.is_empty() {
-                    parse_cst_lr(g, src).map(|c| c.ast)
+                    val_stack.and_then(|mut vs| vs.pop())
                 } else {
                     None
                 };
@@ -1297,6 +1417,7 @@ pub fn parse_grammar_cst_resilient(g: &CoreGrammar, src: &str) -> GrammarCstResu
                 };
             }
             (scanned_opt, _) => {
+                val_stack = None;
                 // Syntax error! Run bounded context-aware CPCT+ repair.
                 let expected: Vec<String> = table.actions[state]
                     .keys()
@@ -1415,31 +1536,26 @@ fn build_prod_meta(g: &CoreGrammar, table: &LrTable) -> Vec<GrammarProdMeta> {
     let mut out = Vec::with_capacity(table.cfg.prods.len());
     for prod in &table.cfg.prods {
         let nt = &table.cfg.nonterms[prod.lhs];
-        let (is_sep_list, sep_lit, is_many_list) = match nt.ebnf_kind {
+        let ebnf_list = match nt.ebnf_kind {
             EbnfNtKind::Sep0(sep1_nt) => {
-                let lit = match table
-                    .cfg
-                    .nonterms
-                    .get(sep1_nt)
-                    .map(|n| n.ebnf_kind)
-                {
+                let lit = match table.cfg.nonterms.get(sep1_nt).map(|n| n.ebnf_kind) {
                     Some(EbnfNtKind::Sep1(_, sep_tid)) => match &table.cfg.terms[sep_tid] {
-                        CfgTerm::Lit(s) => Some(s.clone()),
-                        _ => None,
+                        CfgTerm::Lit(s) => s.clone(),
+                        _ => ",".to_owned(),
                     },
-                    _ => None,
+                    _ => ",".to_owned(),
                 };
-                (true, lit, false)
+                EbnfListKind::Sep(lit)
             }
             EbnfNtKind::Sep1(_, sep_tid) => {
                 let lit = match &table.cfg.terms[sep_tid] {
-                    CfgTerm::Lit(s) => Some(s.clone()),
-                    _ => None,
+                    CfgTerm::Lit(s) => s.clone(),
+                    _ => ",".to_owned(),
                 };
-                (true, lit, false)
+                EbnfListKind::Sep(lit)
             }
-            EbnfNtKind::Many0(_) | EbnfNtKind::Many1(_) => (false, None, true),
-            _ => (false, None, false),
+            EbnfNtKind::Many0(_) | EbnfNtKind::Many1(_) => EbnfListKind::Many,
+            _ => EbnfListKind::None,
         };
         let ctor = match &prod.action {
             CfgAction::UserRule {
@@ -1453,31 +1569,41 @@ fn build_prod_meta(g: &CoreGrammar, table: &LrTable) -> Vec<GrammarProdMeta> {
             _ => None,
         };
         let child_bindings = match &prod.action {
-            CfgAction::UserRule { rhs, .. } => find_rule_child_bindings(g, &nt.name, rhs, prod.rhs.len()),
+            CfgAction::UserRule { rhs, .. } => {
+                find_rule_child_bindings(g, &nt.name, rhs, prod.rhs.len())
+            }
             _ => vec![None; prod.rhs.len()],
         };
         let non_lit_count = prod
             .rhs
             .iter()
             .filter(|sym| match sym {
-                CfgSym::Term(tid) => !matches!(table.cfg.terms[*tid], CfgTerm::Lit(_)),
-                CfgSym::NonTerm(_) => true,
+                crate::lang::grammar_lr::CfgSym::Term(tid) => {
+                    !matches!(table.cfg.terms[*tid], CfgTerm::Lit(_))
+                }
+                crate::lang::grammar_lr::CfgSym::NonTerm(_) => true,
             })
             .count();
         let lit_count = prod.rhs.len().saturating_sub(non_lit_count);
-        let is_prec_unary = prod.level > 0 && non_lit_count == 1 && lit_count >= 1;
-        let is_prec_binary = prod.level > 0 && non_lit_count == 2 && lit_count >= 1;
+        let prec_arity = if prod.level > 0 && lit_count >= 1 {
+            if non_lit_count == 1 {
+                PrecArity::Unary
+            } else if non_lit_count == 2 {
+                PrecArity::Binary
+            } else {
+                PrecArity::None
+            }
+        } else {
+            PrecArity::None
+        };
 
         out.push(GrammarProdMeta {
             nonterm: nt.name.clone(),
             label: ctor.clone().unwrap_or_else(|| prod.label.clone()),
             ctor,
             child_bindings,
-            is_sep_list,
-            sep_lit,
-            is_many_list,
-            is_prec_unary,
-            is_prec_binary,
+            ebnf_list,
+            prec_arity,
         });
     }
     out
@@ -1567,1166 +1693,6 @@ fn attach_trailing_to_last_green(stack: &mut [GreenElement], trailing: Vec<Trivi
                 }
             }
         }
-    }
-}
-
-/// Coverage & lint summary produced by formatting any user-defined [`CoreGrammar`] (`FMT-1`/`FMT-2`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GenericFmtCoverage {
-    /// Production labels (`Enum::Variant` or `CfgProd::label`) formatted.
-    pub prods_hit: BTreeSet<String>,
-    /// Declared `format { ... }` directive keys exercised during formatting.
-    pub directives_hit: BTreeSet<String>,
-    /// Adjacent terminal-class pairs `(prev, next)` formatted.
-    pub token_pairs_hit: BTreeSet<(String, String)>,
-}
-
-impl GenericFmtCoverage {
-    /// Merges another [`GenericFmtCoverage`] into `self`.
-    pub fn merge(&mut self, other: &Self) {
-        self.prods_hit.extend(other.prods_hit.iter().cloned());
-        self.directives_hit
-            .extend(other.directives_hit.iter().cloned());
-        self.token_pairs_hit
-            .extend(other.token_pairs_hit.iter().cloned());
-    }
-}
-
-/// Detailed result of formatting a user-defined [`CoreGrammar`] source string.
-#[derive(Debug, Clone)]
-pub struct GenericFormatDetailed {
-    /// Canonical formatted source text.
-    pub formatted: String,
-    /// `true` if `formatted == input` (already a fixed point).
-    pub unchanged: bool,
-    /// Coverage recorded across productions, `format { ... }` directives, and terminal pairs.
-    pub coverage: GenericFmtCoverage,
-    /// Generic `smashed-line` lints emitted for crammed single-line steerable lists.
-    pub lints: Vec<SmashedLineLint>,
-}
-
-/// Deliberate generic-formatter fault injections used by `kayo hillclimb` (`FMT-2`) to verify
-/// any user-DSL `fmt` corpus kills 100% of formatter regressions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GenericFmtMutantKind {
-    /// Omit trailing separator on multi-line steerable lists (when trailing sep is enabled).
-    DropSteerableTrailingSep,
-    /// Drop indentation inside multi-line `block` / `indent` regions.
-    DropBlockIndent,
-    /// Collapse multi-line steerable lists back to a single line.
-    CollapseMultilineSteerable,
-    /// Drop same-line trailing comments.
-    DropTrailingComment,
-    /// Insert spurious space on tight pairs (`tight` / `tight_before` / `tight_inside`).
-    BreakTightPair,
-}
-
-impl GenericFmtMutantKind {
-    /// Exhaustive list of generic formatter mutants.
-    pub const ALL: &'static [Self] = &[
-        Self::DropSteerableTrailingSep,
-        Self::DropBlockIndent,
-        Self::CollapseMultilineSteerable,
-        Self::DropTrailingComment,
-        Self::BreakTightPair,
-    ];
-
-    /// Stable mutant identifier for `hillclimb` reports.
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::DropSteerableTrailingSep => "generic-fmt-mut::drop-steerable-trailing-sep",
-            Self::DropBlockIndent => "generic-fmt-mut::drop-block-indent",
-            Self::CollapseMultilineSteerable => "generic-fmt-mut::collapse-multiline-steerable",
-            Self::DropTrailingComment => "generic-fmt-mut::drop-trailing-comment",
-            Self::BreakTightPair => "generic-fmt-mut::break-tight-pair",
-        }
-    }
-}
-
-/// Enumerates all user-declared production labels in `g` (used by `FMT-2` generic completeness).
-#[must_use]
-pub fn grammar_production_labels(g: &CoreGrammar) -> Vec<String> {
-    let table = cached_lalr1_table(g);
-    let metas = build_prod_meta(g, &table);
-    let mut labels = BTreeSet::new();
-    for (idx, prod) in table.cfg.prods.iter().enumerate() {
-        if matches!(prod.action, CfgAction::UserRule { .. })
-            && let Some(m) = metas.get(idx)
-        {
-            labels.insert(m.label.clone());
-        }
-    }
-    labels.into_iter().collect()
-}
-
-/// Enumerates all declared `format { ... }` directive keys in `g` (for `FMT-2` completeness).
-#[must_use]
-pub fn grammar_format_directive_keys(g: &CoreGrammar) -> Vec<String> {
-    CompiledFormatPolicy::from_grammar(g).declared_keys
-}
-
-/// Enumerates reachable adjacent terminal-class pairs `(prev, next)` directly from `g`'s
-/// `LR(1)` automaton / `FIRST` + `FOLLOW` sets (for `FMT-2` generic token-boundary completeness).
-#[must_use]
-pub fn reachable_terminal_pairs(g: &CoreGrammar) -> Vec<(String, String)> {
-    let table = cached_lalr1_table(g);
-    let mut pairs = BTreeSet::new();
-    let term_class = |tid: usize| -> Option<String> {
-        match &table.cfg.terms[tid] {
-            CfgTerm::Eof => None,
-            CfgTerm::Lit(s) => Some(format!("lit:{s}")),
-            CfgTerm::Tok(name) => Some(format!("tok:{name}")),
-        }
-    };
-    for prod in &table.cfg.prods {
-        for i in 0..prod.rhs.len().saturating_sub(1) {
-            let left_terms: Vec<usize> = match prod.rhs[i] {
-                CfgSym::Term(t) => vec![t],
-                CfgSym::NonTerm(_) => continue,
-            };
-            let right_terms: Vec<usize> = match prod.rhs[i + 1] {
-                CfgSym::Term(t) => vec![t],
-                CfgSym::NonTerm(nt) => table.cfg.first[nt].iter().copied().collect(),
-            };
-            for &lt in &left_terms {
-                for &rt in &right_terms {
-                    if let (Some(a), Some(b)) = (term_class(lt), term_class(rt)) {
-                        pairs.insert((a, b));
-                    }
-                }
-            }
-        }
-    }
-    pairs.into_iter().collect()
-}
-
-/// Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`]
-/// (`FMT-1`).
-///
-/// Applies Tier-0 zero-annotation defaults layered with any co-located World-2 `format { ... }`
-/// directives (5 orthogonal primitives + `in Ctor { ... }` scoped overrides), then verifies
-/// re-parse, AST equality, comment text + line-comment slot fidelity, and strict idempotence.
-///
-/// # Errors
-/// Returns an error message if `src` fails to parse or if the self-check oracle disagrees.
-pub fn format_grammar_source(g: &CoreGrammar, src: &str) -> Result<String, String> {
-    format_grammar_source_detailed(g, src).map(|d| d.formatted)
-}
-
-/// Formats `src` under `g`, returning formatted output together with [`GenericFmtCoverage`] and
-/// generic `smashed-line` lints (`FMT-1`/`FMT-2`).
-///
-/// # Errors
-/// Returns an error message if `src` fails to parse or fails any preservation/idempotence check.
-pub fn format_grammar_source_detailed(
-    g: &CoreGrammar,
-    src: &str,
-) -> Result<GenericFormatDetailed, String> {
-    format_grammar_internal(g, src, None)
-}
-
-/// Formats `src` under `g` with a deliberate [`GenericFmtMutantKind`] fault injected (`FMT-2`).
-///
-/// # Errors
-/// Returns an error message when parsing fails or the self-check oracle kills the mutant.
-pub fn format_grammar_source_with_mutant(
-    g: &CoreGrammar,
-    src: &str,
-    mutant: GenericFmtMutantKind,
-) -> Result<String, String> {
-    format_grammar_internal(g, src, Some(mutant)).map(|d| d.formatted)
-}
-
-fn format_grammar_internal(
-    g: &CoreGrammar,
-    src: &str,
-    mutant: Option<GenericFmtMutantKind>,
-) -> Result<GenericFormatDetailed, String> {
-    let before = parse_grammar_cst_resilient(g, src);
-    if !before.is_ok() {
-        let first = before
-            .diagnostics
-            .first()
-            .map_or_else(|| "parse failed".to_owned(), |d| d.message.clone());
-        return Err(first);
-    }
-    let policy = CompiledFormatPolicy::from_grammar(g);
-    let (formatted, coverage, lints) = format_grammar_cst_once(&before, &policy, src, mutant);
-    if formatted == src && mutant.is_none() {
-        return Ok(GenericFormatDetailed {
-            formatted,
-            unchanged: true,
-            coverage,
-            lints,
-        });
-    }
-    let after = parse_grammar_cst_resilient(g, &formatted);
-    if !after.is_ok() {
-        let diag = after
-            .diagnostics
-            .first()
-            .map_or_else(|| "unknown".to_owned(), |d| d.message.clone());
-        return Err(format!(
-            "generic formatter self-check failed: output did not re-parse ({diag}):\n{formatted}"
-        ));
-    }
-    if before.ast != after.ast {
-        return Err("generic formatter self-check failed: AST drifted".to_owned());
-    }
-    if let Err(detail) = check_generic_comments(&before.root, &after.root) {
-        return Err(format!(
-            "generic formatter self-check failed: comments changed ({detail})"
-        ));
-    }
-    let (second, _, after_lints) = format_grammar_cst_once(&after, &policy, &formatted, mutant);
-    if second != formatted {
-        return Err("generic formatter self-check failed: output is not idempotent".to_owned());
-    }
-    Ok(GenericFormatDetailed {
-        formatted,
-        unchanged: false,
-        coverage,
-        lints: after_lints,
-    })
-}
-
-fn check_generic_comments(before: &GreenNode, after: &GreenNode) -> Result<(), String> {
-    let cb = before.comment_attachments();
-    let ca = after.comment_attachments();
-    if cb.len() != ca.len() {
-        return Err(format!("count {} -> {}", cb.len(), ca.len()));
-    }
-    for (idx, (b, a)) in cb.iter().zip(ca.iter()).enumerate() {
-        if b.text != a.text {
-            return Err(format!("comment #{idx} text drifted"));
-        }
-        if b.slot != a.slot && b.text.starts_with("//") {
-            return Err(format!("line comment #{idx} changed slot"));
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug, Default, Clone)]
-struct SpaceScope {
-    tight_before: BTreeSet<String>,
-    tight_after: BTreeSet<String>,
-    space_before: BTreeSet<String>,
-    space_after: BTreeSet<String>,
-    tight_inside: Vec<(String, String)>,
-    space_inside: Vec<(String, String)>,
-}
-
-#[derive(Debug, Default, Clone)]
-struct CompiledFormatPolicy {
-    root_scope: SpaceScope,
-    scoped: BTreeMap<String, SpaceScope>,
-    tight_targets: BTreeSet<String>,
-    block_targets: BTreeSet<String>,
-    inline_targets: BTreeSet<String>,
-    indent_targets: BTreeSet<String>,
-    line_targets: BTreeSet<String>,
-    blank_line_targets: BTreeSet<String>,
-    group_targets: BTreeSet<String>,
-    steerable_targets: BTreeMap<String, bool>,
-    verbatim_targets: BTreeSet<String>,
-    declared_keys: Vec<String>,
-}
-
-fn format_target_key(t: &FormatTarget) -> String {
-    match t {
-        FormatTarget::Ctor { enum_name, variant } => format!("{enum_name}::{variant}"),
-        FormatTarget::CtorField {
-            enum_name,
-            variant,
-            field,
-        } => format!("{enum_name}::{variant}.{field}"),
-        FormatTarget::NonTerm(nt) => nt.clone(),
-    }
-}
-
-impl CompiledFormatPolicy {
-    fn from_grammar(g: &CoreGrammar) -> Self {
-        let mut policy = Self::default();
-        let Some(spec) = &g.format else {
-            return policy;
-        };
-        for dir in &spec.directives {
-            policy.apply_directive(None, dir);
-        }
-        policy.declared_keys.sort();
-        policy.declared_keys.dedup();
-        policy
-    }
-
-    fn scope_mut(&mut self, scope: Option<&str>) -> &mut SpaceScope {
-        match scope {
-            Some(k) => self.scoped.entry(k.to_owned()).or_default(),
-            None => &mut self.root_scope,
-        }
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustive dispatch across all 17 CoreFormatDirective variants"
-    )]
-    fn apply_directive(&mut self, scope: Option<&str>, dir: &CoreFormatDirective) {
-        let prefix = scope.map_or_else(String::new, |s| format!("in:{s}:"));
-        match dir {
-            CoreFormatDirective::Tight(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}tight:{k}"));
-                    self.tight_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::TightBefore(lits) => {
-                for l in lits {
-                    self.declared_keys.push(format!("{prefix}tight_before:{l}"));
-                    self.scope_mut(scope).tight_before.insert(l.clone());
-                }
-            }
-            CoreFormatDirective::TightAfter(lits) => {
-                for l in lits {
-                    self.declared_keys.push(format!("{prefix}tight_after:{l}"));
-                    self.scope_mut(scope).tight_after.insert(l.clone());
-                }
-            }
-            CoreFormatDirective::TightAround(lits) => {
-                for l in lits {
-                    self.declared_keys.push(format!("{prefix}tight_around:{l}"));
-                    let sc = self.scope_mut(scope);
-                    sc.tight_before.insert(l.clone());
-                    sc.tight_after.insert(l.clone());
-                }
-            }
-            CoreFormatDirective::SpaceBefore(lits) => {
-                for l in lits {
-                    self.declared_keys.push(format!("{prefix}space_before:{l}"));
-                    self.scope_mut(scope).space_before.insert(l.clone());
-                }
-            }
-            CoreFormatDirective::SpaceAfter(lits) => {
-                for l in lits {
-                    self.declared_keys.push(format!("{prefix}space_after:{l}"));
-                    self.scope_mut(scope).space_after.insert(l.clone());
-                }
-            }
-            CoreFormatDirective::TightInside { open, close } => {
-                self.declared_keys
-                    .push(format!("{prefix}tight_inside:{open}:{close}"));
-                self.scope_mut(scope)
-                    .tight_inside
-                    .push((open.clone(), close.clone()));
-            }
-            CoreFormatDirective::SpaceInside { open, close } => {
-                self.declared_keys
-                    .push(format!("{prefix}space_inside:{open}:{close}"));
-                self.scope_mut(scope)
-                    .space_inside
-                    .push((open.clone(), close.clone()));
-            }
-            CoreFormatDirective::Line(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}line:{k}"));
-                    self.line_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::BlankLine(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}blank_line:{k}"));
-                    self.blank_line_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Group(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}group:{k}"));
-                    self.group_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Block(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}block:{k}"));
-                    self.block_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Inline(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}inline:{k}"));
-                    self.inline_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Indent(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}indent:{k}"));
-                    self.indent_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Steerable {
-                no_trailing_sep,
-                targets,
-            } => {
-                for t in targets {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}steerable:{k}"));
-                    self.steerable_targets.insert(k, *no_trailing_sep);
-                }
-            }
-            CoreFormatDirective::Verbatim(ts) => {
-                for t in ts {
-                    let k = format_target_key(t);
-                    self.declared_keys.push(format!("{prefix}verbatim:{k}"));
-                    self.verbatim_targets.insert(k);
-                }
-            }
-            CoreFormatDirective::Scoped { scopes, directives } => {
-                for sc in scopes {
-                    let sk = format_target_key(sc);
-                    for inner in directives {
-                        self.apply_directive(Some(&sk), inner);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn format_grammar_cst_once(
-    cst: &GrammarCstResult,
-    policy: &CompiledFormatPolicy,
-    src: &str,
-    mutant: Option<GenericFmtMutantKind>,
-) -> (String, GenericFmtCoverage, Vec<SmashedLineLint>) {
-    let mut f = GenericCstFormatter {
-        cst,
-        policy,
-        src,
-        mutant,
-        out: String::with_capacity(cst.root.text_len + 64),
-        indent: 0,
-        prev_text: None,
-        prev_had_trailing_trivia: false,
-        tight_depth: 0,
-        scope_stack: Vec::new(),
-        active_tight_inside: Vec::new(),
-        active_space_inside: Vec::new(),
-        just_opened_tight_inside: false,
-        just_opened_space_inside: false,
-        coverage: GenericFmtCoverage::default(),
-        lints: Vec::new(),
-    };
-    f.fmt_node(&cst.root, 0);
-    if !f.out.is_empty() && !f.out.ends_with('\n') {
-        f.out.push('\n');
-    }
-    (f.out, f.coverage, f.lints)
-}
-
-struct GenericCstFormatter<'a> {
-    cst: &'a GrammarCstResult,
-    policy: &'a CompiledFormatPolicy,
-    src: &'a str,
-    mutant: Option<GenericFmtMutantKind>,
-    out: String,
-    indent: usize,
-    prev_text: Option<String>,
-    prev_had_trailing_trivia: bool,
-    tight_depth: usize,
-    scope_stack: Vec<String>,
-    active_tight_inside: Vec<String>,
-    active_space_inside: Vec<String>,
-    just_opened_tight_inside: bool,
-    just_opened_space_inside: bool,
-    coverage: GenericFmtCoverage,
-    lints: Vec<SmashedLineLint>,
-}
-
-impl GenericCstFormatter<'_> {
-    fn at_line_start(&self) -> bool {
-        self.out.is_empty() || self.out.ends_with('\n')
-    }
-
-    fn push_indent(&mut self) {
-        let level = if self.mutant == Some(GenericFmtMutantKind::DropBlockIndent) {
-            0
-        } else {
-            self.indent
-        };
-        for _ in 0..(level * 4) {
-            self.out.push(' ');
-        }
-    }
-
-    fn ensure_newline(&mut self) {
-        if !self.at_line_start() {
-            self.out.push('\n');
-        }
-        self.prev_text = None;
-    }
-
-    fn ensure_blank_line(&mut self) {
-        if self.out.is_empty() {
-            return;
-        }
-        self.ensure_newline();
-        if !self.out.ends_with("\n\n") {
-            self.out.push('\n');
-        }
-        self.prev_text = None;
-    }
-
-    fn active_scopes(&self) -> Vec<(Option<&str>, &SpaceScope)> {
-        let mut out = Vec::with_capacity(self.scope_stack.len() + 1);
-        for key in self.scope_stack.iter().rev() {
-            if let Some(sc) = self.policy.scoped.get(key) {
-                out.push((Some(key.as_str()), sc));
-            }
-        }
-        out.push((None, &self.policy.root_scope));
-        out
-    }
-
-    fn match_tight_inside_opener(&self, text: &str) -> Option<(Option<String>, String)> {
-        for (sk, sc) in self.active_scopes() {
-            for (open, close) in &sc.tight_inside {
-                if open == text {
-                    return Some((sk.map(str::to_owned), close.clone()));
-                }
-            }
-        }
-        None
-    }
-
-    fn match_space_inside_opener(&self, text: &str) -> Option<(Option<String>, String)> {
-        for (sk, sc) in self.active_scopes() {
-            for (open, close) in &sc.space_inside {
-                if open == text {
-                    return Some((sk.map(str::to_owned), close.clone()));
-                }
-            }
-        }
-        None
-    }
-
-    fn decide_space(&mut self, prev: &str, next: &str, adjacent_raw: bool) -> bool {
-        if self.just_opened_tight_inside {
-            return self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-        }
-        if self.just_opened_space_inside {
-            return true;
-        }
-        if self.active_tight_inside.last().is_some_and(|c| c == next) {
-            return self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-        }
-        if self.active_space_inside.last().is_some_and(|c| c == next) {
-            return true;
-        }
-        if self.tight_depth > 0 {
-            return self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-        }
-        // Preserve adjacent `>>` tokens (nested generics / right shift).
-        if prev == ">" && next == ">" && adjacent_raw {
-            return false;
-        }
-        for (sk, sc) in self.active_scopes() {
-            let prefix = sk.map_or_else(String::new, |s| format!("in:{s}:"));
-            if sc.space_before.contains(next) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}space_before:{next}"));
-                return true;
-            }
-            if sc.space_after.contains(prev) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}space_after:{prev}"));
-                return true;
-            }
-            if sc.tight_before.contains(next) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}tight_before:{next}"));
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}tight_around:{next}"));
-                return self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-            }
-            if sc.tight_after.contains(prev) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}tight_after:{prev}"));
-                self.coverage
-                    .directives_hit
-                    .insert(format!("{prefix}tight_around:{prev}"));
-                return self.mutant == Some(GenericFmtMutantKind::BreakTightPair);
-            }
-        }
-        // Tier-0 universal defaults:
-        if matches!(next, "," | ";" | ")" | "]") {
-            return false;
-        }
-        if matches!(prev, "(" | "[") {
-            return false;
-        }
-        true
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "recursive generic CST formatter applying scopes, blocks, steerable lists, and vertical breaks"
-    )]
-    fn fmt_node(&mut self, node: &GreenNode, byte_start: usize) {
-        let meta = self.cst.prod_info(node.kind);
-        if let Some(m) = meta {
-            self.coverage.prods_hit.insert(m.label.clone());
-            // Check `verbatim` escape on constructor or nonterminal.
-            if let Some(ctor) = &m.ctor
-                && self.policy.verbatim_targets.contains(ctor)
-            {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("verbatim:{ctor}"));
-                self.emit_verbatim_node(node);
-                return;
-            }
-            if self.policy.verbatim_targets.contains(&m.nonterm) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("verbatim:{}", m.nonterm));
-                self.emit_verbatim_node(node);
-                return;
-            }
-            // Check explicit `steerable` nonterminal or Tier-0 EBNF `{E sep}*` separated list.
-            let steerable_opt = self
-                .policy
-                .steerable_targets
-                .get(&m.nonterm)
-                .copied()
-                .or_else(|| {
-                    m.ctor
-                        .as_ref()
-                        .and_then(|c| self.policy.steerable_targets.get(c).copied())
-                });
-            if let Some(no_trailing_sep) = steerable_opt {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("steerable:{}", m.nonterm));
-                if self.try_fmt_steerable_list(node, byte_start, ",", no_trailing_sep) {
-                    return;
-                }
-            } else if m.is_sep_list {
-                let sep = m.sep_lit.as_deref().unwrap_or(",");
-                if self.try_fmt_steerable_list(node, byte_start, sep, false) {
-                    return;
-                }
-            }
-        }
-
-        let mut pushed_scopes = 0usize;
-        let mut pushed_tight = false;
-        let mut is_block_node = false;
-        let mut is_inline_node = false;
-
-        if let Some(m) = meta {
-            if self.policy.scoped.contains_key(&m.nonterm) {
-                self.scope_stack.push(m.nonterm.clone());
-                pushed_scopes += 1;
-            }
-            if let Some(ctor) = &m.ctor
-                && self.policy.scoped.contains_key(ctor)
-            {
-                self.scope_stack.push(ctor.clone());
-                pushed_scopes += 1;
-            }
-            let tight_hit = m
-                .ctor
-                .as_ref()
-                .is_some_and(|c| self.policy.tight_targets.contains(c))
-                || self.policy.tight_targets.contains(&m.nonterm)
-                || m.is_prec_unary;
-            if tight_hit {
-                if let Some(c) = &m.ctor
-                    && self.policy.tight_targets.contains(c)
-                {
-                    self.coverage.directives_hit.insert(format!("tight:{c}"));
-                }
-                self.tight_depth += 1;
-                pushed_tight = true;
-            }
-            if let Some(c) = &m.ctor {
-                if self.policy.block_targets.contains(c) {
-                    self.coverage.directives_hit.insert(format!("block:{c}"));
-                    is_block_node = true;
-                }
-                if self.policy.inline_targets.contains(c) {
-                    self.coverage.directives_hit.insert(format!("inline:{c}"));
-                    is_inline_node = true;
-                }
-            }
-            if self.policy.block_targets.contains(&m.nonterm) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("block:{}", m.nonterm));
-                is_block_node = true;
-            }
-            if self.policy.inline_targets.contains(&m.nonterm) {
-                self.coverage
-                    .directives_hit
-                    .insert(format!("inline:{}", m.nonterm));
-                is_inline_node = true;
-            }
-        }
-
-        // Tier-0 automatic block detection for `{ ... }` productions unless marked `inline` or
-        // explicitly styled via `tight_inside "{" "}"` / `space_inside "{" "}"`.
-        let has_brace_delims = node.children.iter().any(|el| {
-            matches!(el, GreenElement::Token(t) if &*t.text == "{")
-        }) && node.children.iter().any(|el| {
-            matches!(el, GreenElement::Token(t) if &*t.text == "}")
-        });
-        let brace_styled_inline = is_inline_node
-            || self.match_tight_inside_opener("{").is_some()
-            || self.match_space_inside_opener("{").is_some();
-        let format_braces_as_block = has_brace_delims && (is_block_node || !brace_styled_inline);
-
-        // If this nonterminal itself is declared `line` (e.g. `line KBlock;`), format recursive
-        // statement-sequence children on separate lines!
-        let is_line_nt = meta.is_some_and(|m| self.policy.line_targets.contains(&m.nonterm));
-        if is_line_nt && let Some(m) = meta {
-            self.coverage
-                .directives_hit
-                .insert(format!("line:{}", m.nonterm));
-        }
-
-        let mut cur_offset = byte_start;
-        for (idx, el) in node.children.iter().enumerate() {
-            let el_len = el.text_len();
-            let binding_key = meta.and_then(|m| {
-                let ctor = m.ctor.as_deref()?;
-                let field = m.child_bindings.get(idx)?.as_deref()?;
-                Some(format!("{ctor}.{field}"))
-            });
-
-            // Check `blank_line` / `line` vertical list formatting on repeated child bindings.
-            if let Some(bk) = &binding_key {
-                if self.policy.blank_line_targets.contains(bk)
-                    && let GreenElement::Node(child_node) = el
-                {
-                    self.coverage
-                        .directives_hit
-                        .insert(format!("blank_line:{bk}"));
-                    self.fmt_vertical_list(child_node, cur_offset, true);
-                    cur_offset += el_len;
-                    continue;
-                }
-                if self.policy.line_targets.contains(bk)
-                    && let GreenElement::Node(child_node) = el
-                {
-                    self.coverage.directives_hit.insert(format!("line:{bk}"));
-                    self.fmt_vertical_list(child_node, cur_offset, false);
-                    cur_offset += el_len;
-                    continue;
-                }
-                if self.policy.indent_targets.contains(bk)
-                    && let GreenElement::Node(child_node) = el
-                {
-                    self.coverage.directives_hit.insert(format!("indent:{bk}"));
-                    self.ensure_newline();
-                    self.indent += 1;
-                    self.fmt_node(child_node, cur_offset);
-                    self.indent = self.indent.saturating_sub(1);
-                    self.ensure_newline();
-                    cur_offset += el_len;
-                    continue;
-                }
-            }
-
-            match el {
-                GreenElement::Node(child) => {
-                    self.fmt_node(child, cur_offset);
-                    if is_line_nt
-                        && idx + 1 < node.children.len()
-                        && self.cst.prod_info(child.kind).map(|cm| cm.nonterm.as_str())
-                            != meta.map(|m| m.nonterm.as_str())
-                    {
-                        self.ensure_newline();
-                    }
-                }
-                GreenElement::Token(tok) => {
-                    if format_braces_as_block && &*tok.text == "{" {
-                        let empty_block = node
-                            .children
-                            .get(idx + 1)
-                            .is_some_and(|n| matches!(n, GreenElement::Token(t) if &*t.text == "}" && !t.has_comments()));
-                        self.emit_token(tok);
-                        if !empty_block {
-                            self.ensure_newline();
-                            self.indent += 1;
-                        }
-                    } else if format_braces_as_block && &*tok.text == "}" {
-                        let empty_block = idx > 0
-                            && matches!(&node.children[idx - 1], GreenElement::Token(t) if &*t.text == "{");
-                        if empty_block && !tok.has_comments() {
-                            self.prev_text = None;
-                            self.emit_token(tok);
-                        } else {
-                            self.emit_dangling_leading_comments(tok);
-                            self.indent = self.indent.saturating_sub(1);
-                            self.ensure_newline();
-                            self.emit_token_skip_leading_comments(tok);
-                        }
-                    } else {
-                        self.emit_token(tok);
-                        if (format_braces_as_block || is_line_nt) && &*tok.text == ";" {
-                            self.ensure_newline();
-                        }
-                    }
-                }
-            }
-            cur_offset += el_len;
-        }
-
-        if pushed_tight {
-            self.tight_depth = self.tight_depth.saturating_sub(1);
-        }
-        for _ in 0..pushed_scopes {
-            self.scope_stack.pop();
-        }
-    }
-
-    fn emit_verbatim_node(&mut self, node: &GreenNode) {
-        if let Some(first) = node.tokens().first() {
-            let text = &*first.text;
-            if self.at_line_start() {
-                self.push_indent();
-            } else if let Some(prev) = self.prev_text.clone()
-                && self.decide_space(&prev, text, false)
-            {
-                self.out.push(' ');
-            }
-        }
-        let raw = node.full_text();
-        let trimmed = raw.trim();
-        self.out.push_str(trimmed);
-        if let Some(last) = node.tokens().last() {
-            self.prev_text = Some(last.text.to_string());
-            self.prev_had_trailing_trivia = !last.trailing.is_empty();
-        }
-    }
-
-    fn fmt_vertical_list(&mut self, node: &GreenNode, byte_start: usize, blank_lines: bool) {
-        let mut items: Vec<(usize, Arc<GreenNode>)> = Vec::new();
-        collect_repeated_items(self.cst, node, byte_start, &mut items);
-        if !items.is_empty() && !self.at_line_start() {
-            self.ensure_newline();
-        }
-        let mut prev_ctor: Option<String> = None;
-        for (idx, (off, item)) in items.into_iter().enumerate() {
-            let cur_ctor = self
-                .cst
-                .prod_info(item.kind)
-                .and_then(|m| m.ctor.clone())
-                .or_else(|| {
-                    item.children.first().and_then(|el| match el {
-                        GreenElement::Node(n) => self.cst.prod_info(n.kind).and_then(|m| m.ctor.clone()),
-                        GreenElement::Token(_) => None,
-                    })
-                });
-            if idx > 0 {
-                let grouped = cur_ctor.as_ref().is_some_and(|c| {
-                    prev_ctor.as_deref() == Some(c.as_str())
-                        && self.policy.group_targets.contains(c)
-                });
-                if grouped {
-                    if let Some(c) = &cur_ctor {
-                        self.coverage.directives_hit.insert(format!("group:{c}"));
-                    }
-                    self.ensure_newline();
-                } else if blank_lines {
-                    self.ensure_blank_line();
-                } else {
-                    self.ensure_newline();
-                }
-            }
-            self.fmt_node(&item, off);
-            self.ensure_newline();
-            prev_ctor = cur_ctor;
-        }
-    }
-
-    fn try_fmt_steerable_list(
-        &mut self,
-        node: &GreenNode,
-        byte_start: usize,
-        sep: &str,
-        no_trailing_sep: bool,
-    ) -> bool {
-        let mut items: Vec<(usize, GreenElement)> = Vec::new();
-        let mut seps: Vec<Arc<GreenToken>> = Vec::new();
-        collect_separated_items(self.cst, node, byte_start, sep, &mut items, &mut seps);
-        if items.is_empty() {
-            return false;
-        }
-        let has_trailing_sep = seps.len() >= items.len();
-        let raw_tokens = node.tokens();
-        let has_newline = raw_tokens
-            .iter()
-            .any(|t| t.has_leading_newline() || t.has_trailing_newline());
-        let has_line_comment = raw_tokens.iter().any(|t| t.has_line_comment());
-
-        let collapse = self.mutant == Some(GenericFmtMutantKind::CollapseMultilineSteerable);
-        let is_multiline = !collapse && (has_trailing_sep || has_newline || has_line_comment);
-
-        if is_multiline {
-            if !self.at_line_start() {
-                self.ensure_newline();
-            }
-            let emit_trailing = !no_trailing_sep
-                && self.mutant != Some(GenericFmtMutantKind::DropSteerableTrailingSep);
-            let len = items.len();
-            for (idx, (off, item)) in items.into_iter().enumerate() {
-                match &item {
-                    GreenElement::Node(n) => self.fmt_node(n, off),
-                    GreenElement::Token(t) => self.emit_token(t),
-                }
-                let is_last = idx + 1 == len;
-                if !is_last || emit_trailing {
-                    if let Some(sep_tok) = seps.get(idx) {
-                        self.emit_token(sep_tok);
-                    } else {
-                        self.out.push_str(sep);
-                    }
-                }
-                self.ensure_newline();
-            }
-        } else {
-            // Single-line compact layout + generic `smashed-line` lint check!
-            let start_out = self.out.len();
-            let len = items.len();
-            for (idx, (off, item)) in items.into_iter().enumerate() {
-                match &item {
-                    GreenElement::Node(n) => self.fmt_node(n, off),
-                    GreenElement::Token(t) => self.emit_token(t),
-                }
-                if idx + 1 < len {
-                    if let Some(sep_tok) = seps.get(idx) {
-                        self.emit_token(sep_tok);
-                    } else {
-                        self.out.push_str(sep);
-                        self.prev_text = Some(sep.to_owned());
-                    }
-                }
-            }
-            let rendered_width = self.out.len().saturating_sub(start_out);
-            let has_giant = raw_tokens.iter().any(|t| t.text.len() >= 48);
-            if len >= 4 && rendered_width > 140 && !has_giant {
-                let (line, col) = offset_to_line_col(self.src, byte_start);
-                self.lints.push(SmashedLineLint {
-                    start: byte_start,
-                    end: byte_start + node.text_len,
-                    line,
-                    col,
-                    kind: self.cst.kind_name(node.kind),
-                    item_count: len,
-                    width: rendered_width,
-                    message: format!(
-                        "{len}-item {} crammed onto one {rendered_width}-char line; add a newline or trailing `{sep}` to expand",
-                        self.cst.kind_name(node.kind)
-                    ),
-                });
-            }
-        }
-        true
-    }
-
-    fn emit_dangling_leading_comments(&mut self, close_tok: &GreenToken) {
-        for c in close_tok.leading_comments() {
-            self.ensure_newline();
-            self.push_indent();
-            self.out.push_str(&c.text);
-            self.out.push('\n');
-            self.prev_text = None;
-        }
-    }
-
-    fn emit_token_skip_leading_comments(&mut self, tok: &GreenToken) {
-        if self.at_line_start() {
-            self.push_indent();
-        }
-        let text = &*tok.text;
-        self.out.push_str(text);
-        self.emit_trailing_comments(tok);
-        if !tok.trailing.iter().any(|t| t.kind == TriviaKind::LineComment) {
-            self.prev_text = Some(text.to_owned());
-            self.prev_had_trailing_trivia = !tok.trailing.is_empty();
-        }
-    }
-
-    fn emit_trailing_comments(&mut self, tok: &GreenToken) {
-        if self.mutant == Some(GenericFmtMutantKind::DropTrailingComment) {
-            return;
-        }
-        let mut had_line = false;
-        for c in tok.trailing_comments() {
-            self.out.push(' ');
-            self.out.push_str(&c.text);
-            if c.kind == TriviaKind::LineComment {
-                had_line = true;
-            }
-        }
-        if had_line {
-            self.out.push('\n');
-            self.prev_text = None;
-        }
-    }
-
-    fn emit_token(&mut self, tok: &GreenToken) {
-        if tok.kind == GRAMMAR_EOF_KIND {
-            for c in tok.leading_comments() {
-                self.ensure_newline();
-                self.push_indent();
-                self.out.push_str(&c.text);
-                self.out.push('\n');
-            }
-            return;
-        }
-
-        // Emit leading comments (preserving single blank line when author put one).
-        let mut prev_comment = false;
-        let mut newlines_since = 0usize;
-        for item in &tok.leading {
-            if item.is_newline() {
-                newlines_since += 1;
-            } else if item.is_comment() {
-                let want_blank = if prev_comment {
-                    newlines_since >= 2
-                } else {
-                    newlines_since >= 1 && !self.out.is_empty()
-                };
-                if want_blank && !self.out.ends_with("{\n") {
-                    self.ensure_blank_line();
-                } else {
-                    self.ensure_newline();
-                }
-                self.push_indent();
-                self.out.push_str(&item.text);
-                self.out.push('\n');
-                prev_comment = true;
-                newlines_since = 0;
-                self.prev_text = None;
-            }
-        }
-        if prev_comment && newlines_since >= 2 {
-            self.ensure_blank_line();
-        }
-
-        let text = &*tok.text;
-        let adjacent_raw = !self.prev_had_trailing_trivia && tok.leading.is_empty();
-
-        // Check if closing an active paired delimiter (`tight_inside` / `space_inside`) BEFORE
-        // checking opener (so symmetric pairs like `"|" "|"` close cleanly!).
-        let closing_tight = self.active_tight_inside.last().is_some_and(|c| c == text);
-        let closing_space = self.active_space_inside.last().is_some_and(|c| c == text);
-
-        if self.at_line_start() {
-            self.push_indent();
-        } else if let Some(prev) = self.prev_text.clone() {
-            self.coverage
-                .token_pairs_hit
-                .insert((prev.clone(), text.to_owned()));
-            if self.decide_space(&prev, text, adjacent_raw) {
-                self.out.push(' ');
-            }
-        }
-
-        self.just_opened_tight_inside = false;
-        self.just_opened_space_inside = false;
-        if closing_tight {
-            self.active_tight_inside.pop();
-        } else if closing_space {
-            self.active_space_inside.pop();
-        } else if let Some((sk, close)) = self.match_tight_inside_opener(text) {
-            let prefix = sk.map_or_else(String::new, |s| format!("in:{s}:"));
-            self.coverage
-                .directives_hit
-                .insert(format!("{prefix}tight_inside:{text}:{close}"));
-            self.active_tight_inside.push(close);
-            self.just_opened_tight_inside = true;
-        } else if let Some((sk, close)) = self.match_space_inside_opener(text) {
-            let prefix = sk.map_or_else(String::new, |s| format!("in:{s}:"));
-            self.coverage
-                .directives_hit
-                .insert(format!("{prefix}space_inside:{text}:{close}"));
-            self.active_space_inside.push(close);
-            self.just_opened_space_inside = true;
-        }
-
-        self.out.push_str(text);
-        self.emit_trailing_comments(tok);
-        if !tok.trailing.iter().any(|t| t.kind == TriviaKind::LineComment) {
-            self.prev_text = Some(text.to_owned());
-            self.prev_had_trailing_trivia = !tok.trailing.is_empty();
-        }
-    }
-}
-
-fn collect_repeated_items(
-    cst: &GrammarCstResult,
-    node: &GreenNode,
-    byte_start: usize,
-    out: &mut Vec<(usize, Arc<GreenNode>)>,
-) {
-    let is_list_wrapper = cst
-        .prod_info(node.kind)
-        .is_some_and(|m| m.is_many_list || m.nonterm.ends_with("List"));
-    if is_list_wrapper {
-        let mut off = byte_start;
-        for el in &node.children {
-            let len = el.text_len();
-            if let GreenElement::Node(n) = el {
-                collect_repeated_items(cst, n, off, out);
-            }
-            off += len;
-        }
-    } else if !node.children.is_empty() {
-        out.push((byte_start, Arc::new(node.clone())));
-    }
-}
-
-fn collect_separated_items(
-    cst: &GrammarCstResult,
-    node: &GreenNode,
-    byte_start: usize,
-    sep: &str,
-    items: &mut Vec<(usize, GreenElement)>,
-    seps: &mut Vec<Arc<GreenToken>>,
-) {
-    let my_nt = cst.prod_info(node.kind).map(|m| m.nonterm.as_str());
-    let mut off = byte_start;
-    for el in &node.children {
-        let len = el.text_len();
-        match el {
-            GreenElement::Token(t) if &*t.text == sep => seps.push(Arc::clone(t)),
-            GreenElement::Node(n)
-                if cst.prod_info(n.kind).map(|m| m.nonterm.as_str()) == my_nt
-                    || cst.prod_info(n.kind).is_some_and(|m| m.is_sep_list) =>
-            {
-                collect_separated_items(cst, n, off, sep, items, seps);
-            }
-            other => {
-                if other.text_len() > 0 {
-                    items.push((off, other.clone()));
-                }
-            }
-        }
-        off += len;
     }
 }
 

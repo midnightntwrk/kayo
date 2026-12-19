@@ -208,6 +208,7 @@ pub enum KFormatArgs {
     Lits(KStrLitList),
     Inside(Str, Str),
     Targets(KFormatTargetList),
+    OptTargets(Str, KFormatTargetList),
 }
 
 pub enum KFormatTarget {

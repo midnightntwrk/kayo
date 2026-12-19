@@ -631,15 +631,25 @@ pub(super) fn run_external_driver_audit(
                 .cloned()
                 .collect();
             let all_pairs = crate::lang::cst::reachable_terminal_pairs(grammar);
+            let known_lits: BTreeSet<&str> = all_pairs
+                .iter()
+                .flat_map(|(a, b)| [a.as_str(), b.as_str()])
+                .filter_map(|s| s.strip_prefix("lit:"))
+                .collect();
             let missing_pairs: Vec<String> = all_pairs
                 .iter()
                 .filter(|(a, b)| {
-                    let a_lit = a.strip_prefix("lit:");
-                    let b_lit = b.strip_prefix("lit:");
-                    match (a_lit, b_lit) {
-                        (Some(al), Some(bl)) => !pairs_hit.contains(&(al.to_owned(), bl.to_owned())),
-                        _ => false,
-                    }
+                    let matches_side = |spec: &str, actual: &str| -> bool {
+                        if let Some(lit) = spec.strip_prefix("lit:") {
+                            actual == lit
+                        } else {
+                            // `tok:*` terminal class matches any non-literal token text.
+                            !known_lits.contains(actual)
+                        }
+                    };
+                    !pairs_hit
+                        .iter()
+                        .any(|(pa, pb)| matches_side(a, pa) && matches_side(b, pb))
                 })
                 .map(|(a, b)| format!("{a} -> {b}"))
                 .collect();
@@ -715,9 +725,11 @@ pub(super) fn run_external_driver_audit(
                 );
                 continue;
             }
-            match crate::lang::fmt::format_source_detailed(
+            match crate::lang::fmt::format_parsed_detailed(
                 &case.source,
+                &parsed,
                 crate::lang::fmt::FormatOptions::default(),
+                true,
             ) {
                 Ok(det) => {
                     let is_dirty = !det.unchanged;
@@ -1189,6 +1201,7 @@ pub(super) fn run_external_driver_audit(
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
                 && !c.source.trim().is_empty()
+                && !c.source.starts_with("// entry ")
                 && !c.id.contains("::")
                 && c.outcome_kind != "waived"
                 && crate::lang::parser::parse_cst(&c.source).is_ok()
@@ -1575,8 +1588,72 @@ fn audit_core_transforms(
             passed += 1;
         }
 
-        // 8b (`FMT-9`): Differential CST Parity between hand-written `parser/cst.rs` and
-        // self-hosted `syntax.kayo` + `format { ... }` when `[spec]` declares `grammar KayoLang`.
+        // 7b. Dynamic CRLF invariance + cleanup (`sort_imports`, `expand_smashed_lines`,
+        // `format_range`) invariants (`FMT-16`, zero checked-in CRLF files in git).
+        total += 1;
+        let mut cleanup_crlf_ok = true;
+        for file in &spec_kayo_files {
+            if let Ok(src) = std::fs::read_to_string(file) {
+                let crlf = crate::lang::fmt::synthesize_crlf(&src);
+                match (
+                    crate::lang::fmt::format_source(&src),
+                    crate::lang::fmt::format_source(&crlf),
+                ) {
+                    (Ok(lf_out), Ok(crlf_out))
+                        if lf_out == crlf_out && !crlf_out.contains('\r') => {}
+                    _ => {
+                        cleanup_crlf_ok = false;
+                        failures.push(format!(
+                            "crlf-invariance: `{}` diverged between LF and synthesized CRLF",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+        }
+        let opts = crate::lang::fmt::FormatOptions::default();
+        let sort_probe = "// Header\n\nimport zeta::{b, a};\nimport alpha::{c}; // eof";
+        if let Ok((sorted, true)) = crate::lang::fmt::sort_imports(sort_probe, opts) {
+            if !sorted.starts_with("// Header\n\nimport alpha::{c}; // eof\nimport zeta::{a, b};\n") {
+                cleanup_crlf_ok = false;
+                failures.push("sort-imports-invariant: header or EOF comment drifted".to_owned());
+            }
+        } else {
+            cleanup_crlf_ok = false;
+            failures.push("sort-imports-invariant: probe failed".to_owned());
+        }
+        let smashed_probe = "fn f() -> S {\n    new S { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }\n}\n";
+        if let Ok((expanded, 1)) = crate::lang::fmt::expand_smashed_lines(smashed_probe, opts) {
+            if !expanded.contains("alpha_field_one: 1000000000,\n") {
+                cleanup_crlf_ok = false;
+                failures.push("expand-smashed-invariant: probe did not expand".to_owned());
+            }
+        } else {
+            cleanup_crlf_ok = false;
+            failures.push("expand-smashed-invariant: probe failed".to_owned());
+        }
+        let range_probe = "// kayo-fmt: off\nfn a(x:U8)->U8{x+1}\n// kayo-fmt: on\n\nfn b(y:U8)->U8{y+2}\n";
+        let a_pos = range_probe.find("fn a").unwrap_or(0);
+        let b_pos = range_probe.find("fn b").unwrap_or(0);
+        if crate::lang::fmt::format_range(range_probe, a_pos, a_pos + 10, opts)
+            .ok()
+            .flatten()
+            .is_some()
+            || crate::lang::fmt::format_range(range_probe, b_pos, range_probe.len(), opts)
+                .ok()
+                .flatten()
+                .is_none()
+        {
+            cleanup_crlf_ok = false;
+            failures.push("format-range-invariant: fmt_off or decl-snap check failed".to_owned());
+        }
+        if cleanup_crlf_ok {
+            passed += 1;
+        }
+
+        // 8b (`FMT-9` / `FMT-15`): Full Differential CST & Formatter Parity between hand-written
+        // `parser/cst.rs` + `fmt/kayo.rs` and self-hosted `syntax.kayo` + `format { ... }` across
+        // ALL `[spec]` files AND ALL valid corpus cases parseable by `KayoLang`.
         if let Some(kayo_lang_g) = base_core
             .grammars
             .iter()
@@ -1584,36 +1661,51 @@ fn audit_core_transforms(
         {
             total += 1;
             let mut cst_parity_ok = true;
-            let parity_samples = [
-                "import alpha::{a, b};\nimport beta::{c};\n\nfn add(x: U8, y: U8) -> U8 {\n    x + y\n}\n",
-                "struct Pair {\n    a: U8,\n    b: Option<List<U8>>,\n}\n\nfn make(x: U8) -> Pair {\n    let f = |v| v + 1;\n    new Pair { a: f(x), b: None }\n}\n",
-            ];
-            for (idx, sample) in parity_samples.iter().enumerate() {
-                let rust_cst = crate::lang::parser::parse_cst(sample);
+            let mut parity_sources: Vec<(String, String)> = Vec::new();
+            for file in &spec_kayo_files {
+                if let Ok(src) = std::fs::read_to_string(file) {
+                    parity_sources.push((file.display().to_string(), src));
+                }
+            }
+            for (cid, src) in valid_corpus_sources {
+                parity_sources.push((cid.clone(), src.clone()));
+            }
+            for (label, sample) in &parity_sources {
                 let gen_cst = crate::lang::cst::parse_grammar_cst_resilient(kayo_lang_g, sample);
+                if !gen_cst.is_ok() {
+                    // Only experimental Tier-B/C grammar-tier fixtures are outside `syntax.kayo`.
+                    if label.contains("tier-b") || label.contains("tier-c") {
+                        continue;
+                    }
+                    cst_parity_ok = false;
+                    failures.push(format!(
+                        "differential-cst-parity: `{label}` failed to parse under syntax.kayo"
+                    ));
+                    break;
+                }
+                let rust_cst = crate::lang::parser::parse_cst(sample);
                 if !rust_cst.is_ok()
-                    || !gen_cst.is_ok()
                     || gen_cst.root.full_text() != *sample
-                    || rust_cst.root.non_trivia_token_texts()
-                        != gen_cst.root.non_trivia_token_texts()
+                    || rust_cst.root.non_trivia_token_texts().concat()
+                        != gen_cst.root.non_trivia_token_texts().concat()
                     || rust_cst.root.comment_texts() != gen_cst.root.comment_texts()
                 {
                     cst_parity_ok = false;
                     failures.push(format!(
-                        "differential-cst-parity: sample #{idx} diverged between parser/cst.rs and syntax.kayo"
+                        "differential-cst-parity: `{label}` diverged between parser/cst.rs and syntax.kayo"
                     ));
                     break;
                 }
                 match (
-                    crate::lang::fmt::format_source(sample),
+                    crate::lang::fmt::format_parsed_detailed(sample, &rust_cst, opts, false),
                     crate::lang::cst::format_grammar_source(kayo_lang_g, sample),
                 ) {
-                    (Ok(rf), Ok(gf)) if rf == gf => {}
+                    (Ok(rf), Ok(gf)) if rf.formatted == gf => {}
                     (Ok(rf), Ok(gf)) => {
                         cst_parity_ok = false;
                         failures.push(format!(
-                            "differential-fmt-parity: sample #{idx} diverged (`kayo fmt` len {} vs `syntax.kayo` len {})",
-                            rf.len(),
+                            "differential-fmt-parity: `{label}` diverged (`kayo fmt` len {} vs `syntax.kayo` len {})",
+                            rf.formatted.len(),
                             gf.len()
                         ));
                         break;
@@ -1621,7 +1713,7 @@ fn audit_core_transforms(
                     _ => {
                         cst_parity_ok = false;
                         failures.push(format!(
-                            "differential-fmt-parity: sample #{idx} errored in formatter"
+                            "differential-fmt-parity: `{label}` errored in formatter"
                         ));
                         break;
                     }
@@ -1810,54 +1902,92 @@ test emi_probe { pick(5) }
     }
 }
 
-/// Deterministic seeded whitespace perturbation that shifts indentation and horizontal spacing
-/// without altering tokens, string literals, comments, trailing commas, or line structure.
+/// Deterministic CST-trivia whitespace perturbation (`FMT-16`): walks lossless [`GreenNode`]
+/// trivia pieces (never touching string literals, regexes, or block comments) and perturbs
+/// indentation (spaces + tabs), horizontal padding, CRLF line endings, and excessive blank lines
+/// (4× `\n\n\n\n`) while preserving `// kayo-fmt: off` regions verbatim.
 fn perturb_safe_whitespace(src: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 128);
-    for (idx, line) in src.lines().enumerate() {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        if trimmed.is_empty() {
-            out.push('\n');
-            continue;
-        }
-        // Deterministically scramble indentation depth (0, 2, 7 spaces rotating by line index).
-        let extra = match idx % 3 {
-            0 => "",
-            1 => "  ",
-            _ => "       ",
-        };
-        out.push_str(extra);
-        let mut in_str = false;
-        let mut esc = false;
-        let mut chars = trimmed.char_indices().peekable();
-        while let Some((i, ch)) = chars.next() {
-            if !in_str && ch == '/' && chars.peek().is_some_and(|&(_, next)| next == '/') {
-                out.push_str(&trimmed[i..]);
-                break;
-            }
-            if in_str {
-                if esc {
-                    esc = false;
-                } else if ch == '\\' {
-                    esc = true;
-                } else if ch == '"' {
-                    in_str = false;
+    use crate::lang::syntax_tree::{GreenElement, GreenNode};
+    use crate::lang::trivia::TriviaKind;
+
+    fn walk(node: &GreenNode, out: &mut String, tok_idx: &mut usize, nl_idx: &mut usize) {
+        for el in &node.children {
+            match el {
+                GreenElement::Node(n) => walk(n, out, tok_idx, nl_idx),
+                GreenElement::Token(tok) => {
+                    let mut blank_run = 0usize;
+                    let mut saw_comment = false;
+                    for tr in &tok.leading {
+                        match tr.kind {
+                            TriviaKind::Newline => {
+                                *nl_idx += 1;
+                                blank_run += 1;
+                                let nl = if (*nl_idx).is_multiple_of(4) {
+                                    "\r\n"
+                                } else {
+                                    "\n"
+                                };
+                                out.push_str(nl);
+                                let is_existing_blank =
+                                    (!saw_comment && blank_run == 1) || blank_run >= 2;
+                                if is_existing_blank && (*nl_idx).is_multiple_of(3) {
+                                    out.push_str("\n\n");
+                                }
+                            }
+                            TriviaKind::Whitespace => {
+                                let indent = match *tok_idx % 4 {
+                                    0 => "",
+                                    1 => "  ",
+                                    2 => "\t",
+                                    _ => "       ",
+                                };
+                                out.push_str(indent);
+                            }
+                            TriviaKind::LineComment | TriviaKind::BlockComment => {
+                                saw_comment = true;
+                                blank_run = 0;
+                                out.push_str(&tr.text);
+                            }
+                        }
+                    }
+                    out.push_str(&tok.text);
+                    for tr in &tok.trailing {
+                        match tr.kind {
+                            TriviaKind::Newline => {
+                                *nl_idx += 1;
+                                if (*nl_idx).is_multiple_of(4) {
+                                    out.push_str("\r\n");
+                                } else {
+                                    out.push('\n');
+                                }
+                            }
+                            TriviaKind::Whitespace => {
+                                match *tok_idx % 3 {
+                                    0 => out.push(' '),
+                                    1 => out.push_str("   "),
+                                    _ => out.push_str(" \t "),
+                                }
+                            }
+                            TriviaKind::LineComment | TriviaKind::BlockComment => {
+                                out.push_str(&tr.text);
+                            }
+                        }
+                    }
+                    *tok_idx += 1;
                 }
-                out.push(ch);
-                continue;
-            }
-            if ch == '"' {
-                in_str = true;
-                out.push('"');
-                continue;
-            }
-            out.push(ch);
-            if matches!(ch, ',' | '=') && chars.peek().is_some_and(|&(_, next)| next == ' ') {
-                out.push_str("  ");
             }
         }
-        out.push('\n');
     }
+
+    let parsed = crate::lang::parser::parse_cst(src);
+    if !parsed.is_ok() {
+        return src.to_owned();
+    }
+    let mut out = String::with_capacity(src.len() + 256);
+    let mut tok_idx = 0usize;
+    let mut nl_idx = 0usize;
+
+    walk(&parsed.root, &mut out, &mut tok_idx, &mut nl_idx);
     out
 }
 

@@ -11,6 +11,19 @@ pub use super::core_nodes::*;
 pub use crate::lang::ast::{FormatDirective, FormatTarget};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde serialize_with passes a reference to the Option field"
+)]
+fn serialize_opt_arc<S, T>(val: &Option<Arc<T>>, ser: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+    T: Serialize,
+{
+    val.as_deref().serialize(ser)
+}
 
 /// Integer representation used by the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -264,8 +277,12 @@ pub enum CoreFormatDirective {
     },
     /// Repeated binding/nonterminal separated by single newline.
     Line(Vec<FormatTarget>),
+    /// Author-steered trailing newline after prefix items/annotations.
+    SoftLine(Vec<FormatTarget>),
     /// Repeated binding/nonterminal separated by blank line.
     BlankLine(Vec<FormatTarget>),
+    /// Author-steered flat-indented infix operator chain.
+    Chain(Vec<FormatTarget>),
     /// Pack consecutive same-constructor items with a single newline inside a `blank_line` list.
     Group(Vec<FormatTarget>),
     /// Delimited multi-line indented block.
@@ -312,7 +329,9 @@ impl CoreFormatDirective {
                 close: close.clone(),
             },
             FormatDirective::Line(v) => Self::Line(v.clone()),
+            FormatDirective::SoftLine(v) => Self::SoftLine(v.clone()),
             FormatDirective::BlankLine(v) => Self::BlankLine(v.clone()),
+            FormatDirective::Chain(v) => Self::Chain(v.clone()),
             FormatDirective::Group(v) => Self::Group(v.clone()),
             FormatDirective::Block(v) => Self::Block(v.clone()),
             FormatDirective::Inline(v) => Self::Inline(v.clone()),
@@ -354,7 +373,8 @@ pub struct CoreGrammar {
     /// Compiled deterministic byte-level token DFAs keyed by token name.
     pub token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa>,
     /// Certified `LALR(1)` parse table built once during elaboration.
-    pub lr_table: Option<crate::lang::grammar_lr::LrTable>,
+    #[serde(serialize_with = "serialize_opt_arc")]
+    pub lr_table: Option<Arc<crate::lang::grammar_lr::LrTable>>,
     /// Optional co-located World-2 declarative `format { ... }` specification (excluded from
     /// World-1 `canon_core_grammar` hashing!).
     #[serde(skip_serializing_if = "Option::is_none")]

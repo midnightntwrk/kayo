@@ -700,8 +700,12 @@ pub enum FormatDirective {
     },
     /// Repeated binding/nonterminal separated by single newline (`\n`).
     Line(Vec<FormatTarget>),
+    /// Author-steered trailing newline after prefix items/annotations (`soft_line KAttr;`).
+    SoftLine(Vec<FormatTarget>),
     /// Repeated binding/nonterminal separated by blank line (`\n\n`).
     BlankLine(Vec<FormatTarget>),
+    /// Author-steered flat-indented infix operator chain (`chain KExpr::Pipe, KExpr::And;`).
+    Chain(Vec<FormatTarget>),
     /// Pack consecutive items of these constructor(s) with a single newline inside a `blank_line` list.
     Group(Vec<FormatTarget>),
     /// Delimited multi-line indented block (`block KTopItem::Struct, ...`).

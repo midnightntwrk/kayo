@@ -20,7 +20,7 @@ grammar MiniG: MiniLex <-> MiniDoc {
         tight_after "#";
         blank_line MiniDoc::Doc.items;
         group MiniItem::Imp, MiniItem::Def;
-        steerable MiniItem;
+        steerable(no_trailing_sep) MiniItem;
         in MiniItem::Def {
             tight_inside "(" ")";
             tight_before ",", ";";

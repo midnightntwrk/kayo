@@ -2145,11 +2145,13 @@ inductive KFormatArgs where
   | Lits : KStrLitList → KFormatArgs
   | Inside : String → String → KFormatArgs
   | Targets : KFormatTargetList → KFormatArgs
+  | OptTargets : String → KFormatTargetList → KFormatArgs
 def __kayo_canon_KFormatArgs (x : KFormatArgs) : String :=
   match x with
   | .Lits a0 => "ctor(KFormatArgs::Lits(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Inside a0 a1 => "ctor(KFormatArgs::Inside(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Targets a0 => "ctor(KFormatArgs::Targets(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .OptTargets a0 a1 => "ctor(KFormatArgs::OptTargets(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
 instance : KayoCanon KFormatArgs := ⟨__kayo_canon_KFormatArgs⟩
 instance : Repr KFormatArgs where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_eq_KFormatArgs (x y : KFormatArgs) : Bool :=
@@ -2157,17 +2159,20 @@ def __kayo_eq_KFormatArgs (x y : KFormatArgs) : Bool :=
   | .Lits a0, .Lits b0 => (a0 == b0)
   | .Inside a0 a1, .Inside b0 b1 => (a0 == b0) && (a1 == b1)
   | .Targets a0, .Targets b0 => (a0 == b0)
+  | .OptTargets a0 a1, .OptTargets b0 b1 => (a0 == b0) && (a1 == b1)
   | _, _ => false
 instance : BEq KFormatArgs := ⟨__kayo_eq_KFormatArgs⟩
 def __kayo_tag_KFormatArgs : KFormatArgs → Nat
   | .Lits _ => 0
   | .Inside _ _ => 1
   | .Targets _ => 2
+  | .OptTargets _ _ => 3
 def __kayo_lt_KFormatArgs (x y : KFormatArgs) : Bool :=
   match x, y with
   | .Lits a0, .Lits b0 => (KayoKeyOrd.kLt a0 b0)
   | .Inside a0 a1, .Inside b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | .Targets a0, .Targets b0 => (KayoKeyOrd.kLt a0 b0)
+  | .OptTargets a0 a1, .OptTargets b0 b1 => (if (a0 == b0) then (KayoKeyOrd.kLt a1 b1) else (KayoKeyOrd.kLt a0 b0))
   | x', y' => __kayo_tag_KFormatArgs x' < __kayo_tag_KFormatArgs y'
 instance : KayoKeyOrd KFormatArgs := ⟨__kayo_lt_KFormatArgs⟩
 inductive KFormatDir where

@@ -975,6 +975,14 @@ impl CanonEncode for FormatDirective {
                 sink.write_slice(scopes);
                 sink.write_slice(directives);
             }
+            Self::SoftLine(v) => {
+                sink.write_tag(17);
+                sink.write_slice(v);
+            }
+            Self::Chain(v) => {
+                sink.write_tag(18);
+                sink.write_slice(v);
+            }
         }
     }
 }

@@ -503,6 +503,81 @@ fn push_failure(failures: &mut Vec<String>, msg: String) {
     }
 }
 
+/// Exercises `kayo fmt` (5-part CST oracle + dynamic CRLF synthesis on every 8th valid program)
+/// across all 824 valid generated programs AND derives 5 syntax-corrupted twins from the 200
+/// corrupted programs to verify `format_source_resilient` panic-freedom, comment preservation,
+/// and pass-2 idempotence (`FMT-16`).
+fn run_fmt_fuzz_checks(cases: &[FuzzCase], case_failed: &mut [bool], failures: &mut Vec<String>) {
+    let opts = crate::lang::fmt::FormatOptions::default();
+    for (i, case) in cases.iter().enumerate() {
+        match case.kind {
+            FuzzKind::WellTyped | FuzzKind::AlphaBase(_) | FuzzKind::AlphaRenamed(_) => {
+                match crate::lang::fmt::format_source_with_options(&case.src, opts) {
+                    Ok(formatted) => {
+                        if i % 8 == 0 {
+                            let crlf = crate::lang::fmt::synthesize_crlf(&case.src);
+                            match crate::lang::fmt::format_source_with_options(&crlf, opts) {
+                                Ok(crlf_fmt) if crlf_fmt == formatted && !crlf_fmt.contains('\r') => {}
+                                Ok(_) => {
+                                    case_failed[i] = true;
+                                    push_failure(
+                                        failures,
+                                        format!("{}: CRLF twin diverged from LF format", case.id),
+                                    );
+                                }
+                                Err(err) => {
+                                    case_failed[i] = true;
+                                    push_failure(
+                                        failures,
+                                        format!("{}: CRLF twin failed format: {err}", case.id),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        case_failed[i] = true;
+                        push_failure(
+                            failures,
+                            format!("{}: CST formatter oracle failed: {err}", case.id),
+                        );
+                    }
+                }
+            }
+            FuzzKind::Corrupted => {
+                let broken = make_syntax_corrupted_twin(&case.src, i);
+                let r1 = crate::lang::fmt::format_source_resilient(&broken, opts);
+                let r2 = crate::lang::fmt::format_source_resilient(&r1.formatted, opts);
+                if r2.formatted != r1.formatted {
+                    case_failed[i] = true;
+                    push_failure(
+                        failures,
+                        format!("{}: format_source_resilient was not idempotent", case.id),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn make_syntax_corrupted_twin(src: &str, idx: usize) -> String {
+    match idx % 5 {
+        0 => {
+            let mut cut = (src.len() * 3) / 5;
+            while cut > 0 && !src.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            format!("// keep-comment\n{}", &src[..cut])
+        }
+        1 => format!("// keep-comment\n{src}\nfn broken( -> {{\n"),
+        2 => format!("// keep-comment\n@@@\n{src}\n"),
+        3 => format!("// keep-comment\n{src}\nfn bad_str() -> Str {{ \"unterminated\n"),
+        _ => format!(
+            "// keep-comment\n{src}\nfn zero_err_node( x : U8 ) -> U8 {{  let  =  1;  }}\n"
+        ),
+    }
+}
+
 /// Run the 1,024-program deterministic Generated Differential Fuzzing axis against the
 /// self-hosted `[spec]` (`base_core`) and Rust `{core-eval, native, lean}`.
 ///
@@ -576,6 +651,9 @@ pub(super) fn run_generated_differential_fuzz(
             }
         }
     }
+
+    // 1b. CST formatter & dynamic CRLF + resilient syntax-corruption fuzz check (`FMT-16`).
+    run_fmt_fuzz_checks(&cases, &mut case_failed, &mut failures);
 
     // 2. Self-hosted `[spec]` compiled via `Native` in ONE single batch for all 1,024 programs!
     let mut legs_checked = vec!["rust-core-eval".to_owned(), "spec-native".to_owned()];

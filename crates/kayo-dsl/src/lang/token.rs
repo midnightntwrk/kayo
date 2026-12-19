@@ -411,11 +411,11 @@ impl<'a> Lexer<'a> {
     fn skip_ws_and_comments(&mut self) -> Result<bool, LangError> {
         let len = self.bytes.len();
         let b = self.bytes[self.i];
-        if b == b'\n' {
+        if b == b'\n' || (b == b'\r' && self.i + 1 < len && self.bytes[self.i + 1] == b'\n') {
             let start = self.i;
             let start_line = self.line;
             let start_col = self.col;
-            self.i += 1;
+            self.i += if b == b'\r' { 2 } else { 1 };
             self.line += 1;
             self.col = 1;
             self.push_trivia(TriviaKind::Newline, start, start_line, start_col);
@@ -425,7 +425,13 @@ impl<'a> Lexer<'a> {
             let start = self.i;
             let start_line = self.line;
             let start_col = self.col;
-            while self.i < len && self.bytes[self.i].is_ascii_whitespace() && self.bytes[self.i] != b'\n' {
+            while self.i < len
+                && self.bytes[self.i].is_ascii_whitespace()
+                && self.bytes[self.i] != b'\n'
+                && !(self.bytes[self.i] == b'\r'
+                    && self.i + 1 < len
+                    && self.bytes[self.i + 1] == b'\n')
+            {
                 self.i += 1;
                 self.col += 1;
             }
@@ -438,7 +444,12 @@ impl<'a> Lexer<'a> {
             let start_col = self.col;
             self.i += 2;
             self.col += 2;
-            while self.i < len && self.bytes[self.i] != b'\n' {
+            while self.i < len
+                && self.bytes[self.i] != b'\n'
+                && !(self.bytes[self.i] == b'\r'
+                    && self.i + 1 < len
+                    && self.bytes[self.i + 1] == b'\n')
+            {
                 self.i += 1;
                 self.col += 1;
             }

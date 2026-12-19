@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::lang::ast::Program;
-use crate::lang::parser::{Parser, parse_tokens};
+use crate::lang::parser::{Parser, parse_tokens_recoverable};
 use crate::lang::span::{LangError, Span};
 use crate::lang::syntax_tree::{
     GreenNode, GreenToken, RawTokenSpan, RedNode, SyntaxKind, TreeBuilder, attach_trivia_roslyn,
@@ -548,11 +548,10 @@ impl KayoSyntaxKind {
 pub struct CstParseResult {
     /// Lossless green CST root (`root.full_text() == src` unconditionally).
     pub root: Arc<GreenNode>,
-    /// Full surface AST if zero lexical or syntax errors occurred.
-    pub program: Option<Program>,
-    /// Resilient partial AST containing every healthy top-level item and test (equal to `program`
-    /// when `errors.is_empty()`).
+    /// Full or resiliently recovered surface AST (complete iff [`Self::is_ok`] is `true`).
     pub partial_program: Program,
+    /// `true` iff `partial_program` is a complete, error-free surface AST.
+    has_full_program: bool,
     /// All lexical and syntax errors discovered across the file.
     pub errors: Vec<LangError>,
     /// Source spans of recovered error ranges (for suppressing cascade diagnostics in `kayo lsp`).
@@ -569,7 +568,17 @@ impl CstParseResult {
     /// Returns `true` when parsing succeeded with zero errors.
     #[must_use]
     pub const fn is_ok(&self) -> bool {
-        self.errors.is_empty() && self.program.is_some()
+        self.errors.is_empty() && self.has_full_program
+    }
+
+    /// Returns the complete surface [`Program`] when parsing succeeded with zero errors.
+    #[must_use]
+    pub const fn program(&self) -> Option<&Program> {
+        if self.is_ok() {
+            Some(&self.partial_program)
+        } else {
+            None
+        }
     }
 }
 
@@ -603,23 +612,36 @@ pub fn parse_cst(src: &str) -> CstParseResult {
     let mut cst_builder = KayoCstBuilder::new(&lexed.tokens[..non_eof_len], &green_tokens);
     let (root, top_ranges) = cst_builder.build();
 
-    // Fast path: when there are no lex errors, parse the entire token stream once without re-lexing.
-    if lexed.errors.is_empty()
-        && let Ok(prog) = parse_tokens(lexed.tokens.clone())
-    {
-        return CstParseResult {
-            root,
-            program: Some(prog.clone()),
-            partial_program: prog,
-            errors: Vec::new(),
-            error_spans: Vec::new(),
-        };
-    }
+    // Fast path: when there are no lex errors, move `lexed.tokens` into the parser without cloning
+    // `Vec<Token>` or `Program` on the common valid path.
+    let recovered_tokens = if lexed.errors.is_empty() {
+        match parse_tokens_recoverable(lexed.tokens) {
+            Ok(prog) => {
+                return CstParseResult {
+                    root,
+                    partial_program: prog,
+                    has_full_program: true,
+                    errors: Vec::new(),
+                    error_spans: Vec::new(),
+                };
+            }
+            Err((_, toks)) => toks,
+        }
+    } else {
+        lexed.tokens
+    };
 
-    // Resilient recovery path: parse each top-level declaration token slice independently so a
-    // half-typed edit in one function/rule never kills diagnostics for the rest of the file.
-    let mut errors: Vec<LangError> = lexed
-        .errors
+    recover_top_level_decls(src, root, &recovered_tokens, lexed.errors, &top_ranges)
+}
+
+fn recover_top_level_decls(
+    src: &str,
+    root: Arc<GreenNode>,
+    recovered_tokens: &[Token],
+    lex_errors: Vec<LangError>,
+    top_ranges: &[(usize, usize, bool)],
+) -> CstParseResult {
+    let mut errors: Vec<LangError> = lex_errors
         .into_iter()
         .map(|e| e.with_source_text(src))
         .collect();
@@ -628,11 +650,11 @@ pub fn parse_cst(src: &str) -> CstParseResult {
     let mut tests = Vec::new();
     let mut pub_decls = BTreeSet::new();
 
-    for (start_idx, end_idx, is_err_chunk) in top_ranges {
+    for &(start_idx, end_idx, is_err_chunk) in top_ranges {
         if start_idx >= end_idx {
             continue;
         }
-        let slice = &lexed.tokens[start_idx..end_idx];
+        let slice = &recovered_tokens[start_idx..end_idx];
         let chunk_span = slice[0].span.merge(slice[slice.len() - 1].span);
         if is_err_chunk {
             if !slice.iter().any(|t| matches!(t.kind, TokenKind::Error(_))) {
@@ -667,6 +689,8 @@ pub fn parse_cst(src: &str) -> CstParseResult {
             Err(err) => {
                 if let Some(sp) = err.span() {
                     error_spans.push(sp);
+                } else {
+                    error_spans.push(chunk_span);
                 }
                 errors.push(err.with_source_text(src));
             }
@@ -683,8 +707,8 @@ pub fn parse_cst(src: &str) -> CstParseResult {
 
     CstParseResult {
         root,
-        program: None,
         partial_program,
+        has_full_program: false,
         errors,
         error_spans,
     }
@@ -863,8 +887,11 @@ impl<'a> KayoCstBuilder<'a> {
                     }
                 }
             }
-            KayoSyntaxKind::ConstDecl | KayoSyntaxKind::LawDecl => {
+            KayoSyntaxKind::ConstDecl => {
                 self.parse_until_semi();
+            }
+            KayoSyntaxKind::LawDecl => {
+                self.parse_law_until_semi();
             }
             KayoSyntaxKind::EnumDecl => {
                 self.parse_header_then_block(BraceCtx::EnumOrStatesBody);
@@ -925,6 +952,31 @@ impl<'a> KayoCstBuilder<'a> {
             consumed_any = true;
             if matches!(self.peek(), Some(TokenKind::Semi)) {
                 self.bump();
+                break;
+            }
+            self.parse_atom_in(BraceCtx::General);
+        }
+    }
+
+    /// Consumes a `law` body up to its terminating `;`, continuing past internal `let pat = val;`
+    /// bindings inside the `KArmExpr` predicate.
+    fn parse_law_until_semi(&mut self) {
+        let mut consumed_any = false;
+        let mut in_let_binding = false;
+        while !self.at_eof() {
+            if consumed_any && self.classify_top_decl().is_some() {
+                break;
+            }
+            consumed_any = true;
+            if matches!(self.peek(), Some(TokenKind::KwLet)) {
+                in_let_binding = true;
+            }
+            if matches!(self.peek(), Some(TokenKind::Semi)) {
+                self.bump();
+                if in_let_binding {
+                    in_let_binding = false;
+                    continue;
+                }
                 break;
             }
             self.parse_atom_in(BraceCtx::General);
@@ -1103,11 +1155,27 @@ impl<'a> KayoCstBuilder<'a> {
                 Some(TokenKind::KwOverride | TokenKind::KwRule) => {
                     self.builder.start_node(SyntaxKind::from(KayoSyntaxKind::MachineRule));
                     // Consume rule header up to diffs `{ ... }`
-                    while !self.at_eof()
-                        && !matches!(self.peek(), Some(TokenKind::LBrace | TokenKind::RBrace))
-                    {
+                    let mut saw_transition_colon = false;
+                    while !self.at_eof() && !matches!(self.peek(), Some(TokenKind::RBrace)) {
+                        if matches!(self.peek(), Some(TokenKind::Colon)) {
+                            saw_transition_colon = true;
+                        }
+                        if matches!(self.peek(), Some(TokenKind::LBrace)) {
+                            if saw_transition_colon
+                                && self.looks_like_rule_state_struct_brace(self.pos)
+                            {
+                                self.parse_delim_group(
+                                    KayoSyntaxKind::BraceLit,
+                                    &TokenKind::RBrace,
+                                    BraceCtx::General,
+                                );
+                                continue;
+                            }
+                            break;
+                        }
                         // State pattern/expr structs inside `: From { ... } -> To { ... }`
-                        if matches!(self.peek(), Some(TokenKind::Ident(_)))
+                        if saw_transition_colon
+                            && matches!(self.peek(), Some(TokenKind::Ident(_)))
                             && matches!(self.peek_at(1), Some(TokenKind::LBrace))
                             && self.looks_like_rule_state_struct_brace(self.pos + 1)
                         {
@@ -1137,28 +1205,34 @@ impl<'a> KayoCstBuilder<'a> {
         }
     }
 
-    /// Distinguishes `StateVariant { field }` inside a rule's `: From -> To` transition from the
-    /// rule's own diffs block `{ tape: pat => expr, }`.
+    /// Distinguishes `StateVariant { field }` or `if c { StateA } else { StateB }` inside a
+    /// rule's `: From -> To` transition from the rule's own diffs block `{ tape: pat => expr, }`.
     fn looks_like_rule_state_struct_brace(&self, lbrace_idx: usize) -> bool {
-        // After the matching `}` of a state struct, we see `->` or `{` (the rule diffs block).
+        // After the matching `}` of a state struct / branch, we see `->`, `else`, or `{` (the
+        // rule diffs block) — and a state struct never contains `=>` at depth 1 (unless `match`).
         let mut depth = 0usize;
         let mut i = lbrace_idx;
+        let mut has_top_fat_arrow = false;
         while i < self.tokens.len() {
             match self.tokens[i].kind {
                 TokenKind::LBrace => depth += 1,
+                TokenKind::FatArrow if depth == 1 => has_top_fat_arrow = true,
                 TokenKind::RBrace => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return matches!(
-                            self.tokens.get(i + 1).map(|t| &t.kind),
+                        let next = self.tokens.get(i + 1).map(|t| &t.kind);
+                        if matches!(
+                            next,
                             Some(
                                 TokenKind::ThinArrow
                                     | TokenKind::LBrace
                                     | TokenKind::KwElse
                                     | TokenKind::Comma
-                                    | TokenKind::RBrace
                             )
-                        );
+                        ) {
+                            return true;
+                        }
+                        return !has_top_fat_arrow && matches!(next, Some(TokenKind::RBrace));
                     }
                 }
                 _ => {}
@@ -1326,8 +1400,8 @@ impl<'a> KayoCstBuilder<'a> {
             return false;
         };
         match &prev.kind {
-            // `M::init({ ... })`, `M::run({ ... })`, `f({ ... })`, `is { ... }`
-            TokenKind::LParen | TokenKind::KwIs => true,
+            // `M::init({ ... })`, `M::run({ ... })`, `f({ ... })`, `is { ... }`, `let { ... }`
+            TokenKind::LParen | TokenKind::KwIs | TokenKind::KwLet => true,
             // `new StructName { ... }` or `Enum::Variant { ... }` or `StructPat { ... }`
             TokenKind::Ident(name) => {
                 // Reject `match x { ... }`, `if x { ... }`, `for ...` — check token before `name`.

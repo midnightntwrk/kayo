@@ -168,139 +168,169 @@ impl Parser {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustive contextual directive parser for grammar format { ... } blocks"
-    )]
     fn parse_format_directives(&mut self) -> Result<Vec<FormatDirective>, LangError> {
         let mut directives = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
-            let dsp = self.span();
-            if self.eat(&TokenKind::KwIn) {
-                let scopes = self.parse_format_targets()?;
-                self.expect(&TokenKind::LBrace, "`{`")?;
-                let inner = self.parse_format_directives()?;
-                let end = self.expect(&TokenKind::RBrace, "`}`")?;
-                directives.push(FormatDirective::Scoped {
-                    scopes,
-                    directives: inner,
-                    span: dsp.merge(end),
-                });
-                continue;
-            }
-            let (verb, vsp) = self.expect_ident()?;
-            let dir = match verb.as_str() {
-                "tight" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Tight(targets)
-                }
-                "tight_before" => {
-                    let lits = self.parse_format_str_list()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::TightBefore(lits)
-                }
-                "tight_after" => {
-                    let lits = self.parse_format_str_list()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::TightAfter(lits)
-                }
-                "tight_around" => {
-                    let lits = self.parse_format_str_list()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::TightAround(lits)
-                }
-                "space_before" => {
-                    let lits = self.parse_format_str_list()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::SpaceBefore(lits)
-                }
-                "space_after" => {
-                    let lits = self.parse_format_str_list()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::SpaceAfter(lits)
-                }
-                "tight_inside" => {
-                    let (open, _) = self.expect_str()?;
-                    let (close, _) = self.expect_str()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::TightInside { open, close }
-                }
-                "space_inside" => {
-                    let (open, _) = self.expect_str()?;
-                    let (close, _) = self.expect_str()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::SpaceInside { open, close }
-                }
-                "line" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Line(targets)
-                }
-                "blank_line" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::BlankLine(targets)
-                }
-                "group" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Group(targets)
-                }
-                "block" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Block(targets)
-                }
-                "inline" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Inline(targets)
-                }
-                "indent" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Indent(targets)
-                }
-                "steerable" => {
-                    let mut no_trailing_sep = false;
-                    if self.eat(&TokenKind::LParen) {
-                        let (opt, opt_sp) = self.expect_ident()?;
-                        if opt != "no_trailing_sep" {
-                            return Err(LangError::parse(
-                                opt_sp,
-                                format!(
-                                    "unknown `steerable(...)` option `{opt}`; expected `no_trailing_sep`"
-                                ),
-                            ));
-                        }
-                        no_trailing_sep = true;
-                        self.expect(&TokenKind::RParen, "`)`")?;
-                    }
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Steerable {
-                        no_trailing_sep,
-                        targets,
-                    }
-                }
-                "verbatim" => {
-                    let targets = self.parse_format_targets()?;
-                    self.expect(&TokenKind::Semi, "`;`")?;
-                    FormatDirective::Verbatim(targets)
-                }
-                other => {
-                    return Err(LangError::parse(
-                        vsp,
-                        format!(
-                            "unknown `format` directive `{other}`; expected one of `tight`, `tight_before`, `tight_after`, `tight_around`, `space_before`, `space_after`, `tight_inside`, `space_inside`, `line`, `blank_line`, `group`, `block`, `inline`, `indent`, `steerable`, `verbatim`, or `in`"
-                        ),
-                    ));
-                }
-            };
-            directives.push(dir);
+            directives.push(self.parse_single_format_directive()?);
         }
         Ok(directives)
+    }
+
+    fn parse_single_format_directive(&mut self) -> Result<FormatDirective, LangError> {
+        let dsp = self.span();
+        if self.eat(&TokenKind::KwIn) {
+            let scopes = self.parse_format_targets()?;
+            self.expect(&TokenKind::LBrace, "`{`")?;
+            let inner = self.parse_format_directives()?;
+            let end = self.expect(&TokenKind::RBrace, "`}`")?;
+            return Ok(FormatDirective::Scoped {
+                scopes,
+                directives: inner,
+                span: dsp.merge(end),
+            });
+        }
+        let (verb, vsp) = self.expect_ident()?;
+        self.parse_format_verb_directive(&verb, vsp)
+    }
+
+    fn parse_format_verb_directive(
+        &mut self,
+        verb: &str,
+        vsp: Span,
+    ) -> Result<FormatDirective, LangError> {
+        if let Some(dir) = self.try_parse_format_spacing_directive(verb)? {
+            return Ok(dir);
+        }
+        let dir = match verb {
+            "tight" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Tight(targets)
+            }
+            "line" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Line(targets)
+            }
+            "soft_line" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::SoftLine(targets)
+            }
+            "blank_line" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::BlankLine(targets)
+            }
+            "chain" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Chain(targets)
+            }
+            "group" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Group(targets)
+            }
+            "block" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Block(targets)
+            }
+            "inline" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Inline(targets)
+            }
+            "indent" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Indent(targets)
+            }
+            "steerable" => {
+                let mut no_trailing_sep = false;
+                if self.eat(&TokenKind::LParen) {
+                    let (opt, opt_sp) = self.expect_ident()?;
+                    if opt != "no_trailing_sep" {
+                        return Err(LangError::parse(
+                            opt_sp,
+                            format!(
+                                "unknown `steerable(...)` option `{opt}`; expected `no_trailing_sep`"
+                            ),
+                        ));
+                    }
+                    no_trailing_sep = true;
+                    self.expect(&TokenKind::RParen, "`)`")?;
+                }
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Steerable {
+                    no_trailing_sep,
+                    targets,
+                }
+            }
+            "verbatim" => {
+                let targets = self.parse_format_targets()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::Verbatim(targets)
+            }
+            other => {
+                return Err(LangError::parse(
+                    vsp,
+                    format!(
+                        "unknown `format` directive `{other}`; expected one of `tight`, `tight_before`, `tight_after`, `tight_around`, `space_before`, `space_after`, `tight_inside`, `space_inside`, `line`, `soft_line`, `blank_line`, `chain`, `group`, `block`, `inline`, `indent`, `steerable`, `verbatim`, or `in`"
+                    ),
+                ));
+            }
+        };
+        Ok(dir)
+    }
+
+    fn try_parse_format_spacing_directive(
+        &mut self,
+        verb: &str,
+    ) -> Result<Option<FormatDirective>, LangError> {
+        let dir = match verb {
+            "tight_before" => {
+                let lits = self.parse_format_str_list()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::TightBefore(lits)
+            }
+            "tight_after" => {
+                let lits = self.parse_format_str_list()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::TightAfter(lits)
+            }
+            "tight_around" => {
+                let lits = self.parse_format_str_list()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::TightAround(lits)
+            }
+            "space_before" => {
+                let lits = self.parse_format_str_list()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::SpaceBefore(lits)
+            }
+            "space_after" => {
+                let lits = self.parse_format_str_list()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::SpaceAfter(lits)
+            }
+            "tight_inside" => {
+                let (open, _) = self.expect_str()?;
+                let (close, _) = self.expect_str()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::TightInside { open, close }
+            }
+            "space_inside" => {
+                let (open, _) = self.expect_str()?;
+                let (close, _) = self.expect_str()?;
+                self.expect(&TokenKind::Semi, "`;`")?;
+                FormatDirective::SpaceInside { open, close }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(dir))
     }
 
     fn parse_format_str_list(&mut self) -> Result<Vec<String>, LangError> {

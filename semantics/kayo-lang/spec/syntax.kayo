@@ -268,6 +268,7 @@ grammar KayoLang: KayoLex <-> KProgram {
     }
 
     KFormatArgs {
+        "(" Ident(opt) ")" ts:KFormatTargetList <-> KFormatArgs::OptTargets(opt, ts);
         StrLit(a) StrLit(b) <-> KFormatArgs::Inside(a, b);
         ls:KStrLitList <-> KFormatArgs::Lits(ls);
         ts:KFormatTargetList <-> KFormatArgs::Targets(ts);
@@ -514,30 +515,15 @@ grammar KayoLang: KayoLex <-> KProgram {
         a "==>" b <-> KExpr::Implies(a, b);
 
         precedence {
-            left KExpr::Field,
-            KExpr::Index,
-            KExpr::MethodCall,
-            KExpr::Try;
-            right KExpr::Neg,
-            KExpr::Not;
-            left KExpr::Mul,
-            KExpr::Div,
-            KExpr::Rem;
-            left KExpr::Add,
-            KExpr::Sub,
-            KExpr::Concat;
-            left KExpr::Shl,
-            KExpr::Shr;
+            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try;
+            right KExpr::Neg, KExpr::Not;
+            left KExpr::Mul, KExpr::Div, KExpr::Rem;
+            left KExpr::Add, KExpr::Sub, KExpr::Concat;
+            left KExpr::Shl, KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
             left KExpr::BitOr;
-            non_assoc KExpr::IsPat,
-            KExpr::Eq,
-            KExpr::Ne,
-            KExpr::Lt,
-            KExpr::Le,
-            KExpr::Gt,
-            KExpr::Ge;
+            non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
             right KExpr::Implies;
@@ -604,38 +590,20 @@ grammar KayoLang: KayoLex <-> KProgram {
         a "|>" b <-> KExpr::Pipe(a, b);
 
         precedence {
-            left KExpr::Field,
-            KExpr::Index,
-            KExpr::MethodCall,
-            KExpr::Try,
-            KExpr::Handle;
-            right KExpr::Neg,
-            KExpr::Not;
-            left KExpr::Mul,
-            KExpr::Div,
-            KExpr::Rem;
-            left KExpr::Add,
-            KExpr::Sub,
-            KExpr::Concat;
-            left KExpr::Shl,
-            KExpr::Shr;
+            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;
+            right KExpr::Neg, KExpr::Not;
+            left KExpr::Mul, KExpr::Div, KExpr::Rem;
+            left KExpr::Add, KExpr::Sub, KExpr::Concat;
+            left KExpr::Shl, KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
             left KExpr::BitOr;
-            non_assoc KExpr::IsPat,
-            KExpr::Eq,
-            KExpr::Ne,
-            KExpr::Lt,
-            KExpr::Le,
-            KExpr::Gt,
-            KExpr::Ge;
+            non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
             right KExpr::Implies;
             left KExpr::Pipe;
-            right KExpr::Lambda,
-            KExpr::Forall,
-            KExpr::Exists;
+            right KExpr::Lambda, KExpr::Forall, KExpr::Exists;
         }
     }
 
@@ -757,21 +725,44 @@ grammar KayoLang: KayoLex <-> KProgram {
 
     format {
         tight_before ":", ",", ";";
-        tight_after "#", "..";
+        tight_after "#", "..", "bits!";
         tight_around ".", "::";
 
-        block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Match, KExpr::Block;
-        inline KTopItem::Import, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct;
-        line KBlock;
-        blank_line KProgram::Program.items, KProgram::Program.tests;
-        group KTopItem::Import;
+        block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Match, KExpr::Block, KStateExpr::If;
+        inline KTopItem::Import, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KStateExpr::Match, KExpr::MachineInit, KExpr::MachineRun, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule;
+        line KBlock, KArmExpr, KTopItem::Effect.hs, KGrammarItemDecl::Precedence.lvls, KGrammarItemDecl::Format.dirs, KFormatDir::Scoped.dirs;
+        soft_line KAttr;
+        blank_line KProgram::Program.items, KProgram::Program.tests, KMachineDecl::Machine.items, KTopItem::Grammar.ds, KGrammarIdentTail::NonTermBlock.ds, KGrammarIdentTail::NonTermBlockSelf.ds;
+        chain KExpr::Pipe, KExpr::And, KExpr::Or, KExpr::Implies;
+        group KTopItem::Import, KGrammarItemDecl::InlineToken, KGrammarItemDecl::RuleEmpty, KGrammarItemDecl::RuleLead, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule, KGrammarIdentTail::NonTermRule;
 
-        steerable KFieldDeclList, KParamList, KVariantList, KIdList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList;
+        steerable KFieldDeclList, KParamList, KVariantList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList, KListElemList, KListPatElemList, KBitFieldList, KHookBindList, KEffectBindList, KTapeDiffList, KTapeOrInitList, KFieldPatList;
+        steerable(no_trailing_sep) KStateMatchArmList;
 
-        tight KAttr::Flag, KAttr::Arg, KAttr::Decreases, KBitField::Lit, KBitField::HexLit, KBitField::Var, KExpr::Field, KExpr::Index, KExpr::Try, KExpr::Neg, KExpr::Not;
+        tight KAttr::Flag, KAttr::Arg, KBitField::Lit, KBitField::HexLit, KBitField::Var;
 
-        in KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple {
+        in KExpr::Neg {
+            tight_after "-";
+        }
+        in KExpr::Not {
+            tight_after "!";
+        }
+        in KExpr::Try {
+            tight_before "?";
+        }
+        in KAttr::Decreases {
+            tight_inside "[" "]";
             tight_before "(";
+        }
+        in KStmt::Discard {
+            tight_after "discard";
+        }
+        in KFnDecl::Fn, KFnDecl::PartialFn, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarRhs::Ctor, KAttr::Arg, KFormatArgs::OptTargets {
+            tight_before "(";
+        }
+        in KExpr::Unconstrained {
+            tight_after "unconstrained<";
+            tight_before ">", "(";
         }
         in KType::Generic, KOptTypeParams::Some {
             tight_before "<";
@@ -786,9 +777,15 @@ grammar KayoLang: KayoLex <-> KProgram {
         in KTopItem::Import {
             tight_before "{";
             tight_inside "{" "}";
+            steerable(no_trailing_sep) KIdList;
         }
-        in KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct {
+        in KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct, KVariantDecl::Struct, KVariantDecl::TermStruct, KStatePat::Struct, KStateExpr::Struct, KExpr::MachineInit, KExpr::MachineRun {
             space_inside "{" "}";
+        }
+        in KGrammarSym::TypedOne, KGrammarSym::TypedOpt, KGrammarSym::TypedMany0, KGrammarSym::TypedMany1, KGrammarSym::TypedSep0, KGrammarSym::TypedSep1, KGrammarIdentTail::TypedOneRule, KGrammarIdentTail::TypedOptRule, KGrammarIdentTail::TypedMany0Rule, KGrammarIdentTail::TypedMany1Rule, KGrammarIdentTail::TypedSep0Rule, KGrammarIdentTail::TypedSep1Rule {
+            tight_around ":";
+            tight_inside "{" "}";
+            tight_before "?", "*", "+";
         }
     }
 }

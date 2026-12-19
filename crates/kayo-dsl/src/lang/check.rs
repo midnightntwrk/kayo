@@ -842,7 +842,9 @@ fn validate_format_directives(
         match dir {
             FormatDirective::Tight(ts)
             | FormatDirective::Line(ts)
+            | FormatDirective::SoftLine(ts)
             | FormatDirective::BlankLine(ts)
+            | FormatDirective::Chain(ts)
             | FormatDirective::Group(ts)
             | FormatDirective::Block(ts)
             | FormatDirective::Inline(ts)

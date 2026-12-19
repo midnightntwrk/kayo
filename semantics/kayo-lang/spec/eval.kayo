@@ -871,8 +871,7 @@ partial fn key_like(k: KVal, sample: KVal) -> KVal {
             KVal::Map(List::fold(
                 Map::entries(xs),
                 Map::empty(),
-                |acc,
-                p| Map::insert(acc, List::fold(samples, p.0, |x, q| key_like(x, q.0)), List::fold(samples, p.1, |x, q| key_like(x, q.1))),
+                |acc, p| Map::insert(acc, List::fold(samples, p.0, |x, q| key_like(x, q.0)), List::fold(samples, p.1, |x, q| key_like(x, q.1))),
             ))
         },
         (KVal::Set(xs), KVal::Set(ys)) => {

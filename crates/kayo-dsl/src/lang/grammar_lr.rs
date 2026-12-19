@@ -260,7 +260,7 @@ impl GrammarDigest {
 pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
     static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<LrTable>>>> = OnceLock::new();
     if let Some(table) = &grammar.lr_table {
-        return Arc::new(table.clone());
+        return Arc::clone(table);
     }
     let key = GrammarDigest::of(grammar);
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
