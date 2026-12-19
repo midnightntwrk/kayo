@@ -204,7 +204,12 @@ pub type ExternalHookFn =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookBindingKind {
     HostClosure,
-    GuestDispatcher { entry: EntryIndex },
+    GuestDispatcher {
+        entry: EntryIndex,
+        engine_identity: &'static str,
+        fuel_per_call: u64,
+        max_memory_bytes: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -297,6 +302,8 @@ impl ExternalHookRegistry {
         entry: EntryIndex,
         dispatcher: Arc<dyn GuestHookDispatch>,
     ) -> &mut Self {
+        let engine_identity = dispatcher.engine_identity();
+        let cfg = *dispatcher.pool_config();
         let func: ExternalHookFn = Arc::new(move |args: &[ExternalHookValue]| {
             if !dispatcher.supports_entry(entry) {
                 return Err(format!(
@@ -313,7 +320,12 @@ impl ExternalHookRegistry {
         self.hooks.insert(
             hook_name.into(),
             RegisteredHook {
-                kind: HookBindingKind::GuestDispatcher { entry },
+                kind: HookBindingKind::GuestDispatcher {
+                    entry,
+                    engine_identity,
+                    fuel_per_call: cfg.fuel_per_call,
+                    max_memory_bytes: cfg.max_memory_bytes,
+                },
                 func,
             },
         );
@@ -400,9 +412,20 @@ impl ExternalHookRegistry {
                 HookBindingKind::HostClosure => {
                     hasher.update(&[0_u8]);
                 }
-                HookBindingKind::GuestDispatcher { entry: idx } => {
+                HookBindingKind::GuestDispatcher {
+                    entry: idx,
+                    engine_identity,
+                    fuel_per_call,
+                    max_memory_bytes,
+                } => {
                     hasher.update(&[1_u8]);
                     hasher.update(&idx.0.to_le_bytes());
+                    let eng_len = u64::try_from(engine_identity.len()).unwrap_or(u64::MAX);
+                    hasher.update(&eng_len.to_le_bytes());
+                    hasher.update(engine_identity.as_bytes());
+                    hasher.update(&fuel_per_call.to_le_bytes());
+                    let mem = u64::try_from(max_memory_bytes).unwrap_or(u64::MAX);
+                    hasher.update(&mem.to_le_bytes());
                 }
             }
         }

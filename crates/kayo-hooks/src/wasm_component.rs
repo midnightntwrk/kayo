@@ -21,8 +21,9 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
 
 use crate::HookError;
 use crate::guest::{
-    ComponentVal, DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES, DEFAULT_MAX_MEMORY_BYTES,
-    DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES, GuestPoolConfig, WasmBinaryKind, to_wit_kebab,
+    COMPONENT_ENGINE_ID, ComponentVal, DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES,
+    DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES, GUEST_ENGINE_ID,
+    GuestPoolConfig, WasmBinaryKind, to_wit_kebab,
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
@@ -406,12 +407,12 @@ impl WasmComponentDispatcher {
 }
 
 /// Unified WebAssembly hook runtime supporting both Wasm Components (primary, `wasmtime`) and
-/// legacy Core Wasm ABI v1 modules (`wasmi`), auto-detected from the 8-byte binary header.
+/// Core Wasm ABI v1 modules (`wasmtime`), auto-detected from the 8-byte binary header.
 #[derive(Debug)]
 pub enum WasmHookRuntime {
     /// WebAssembly Component Model binary executed via `wasmtime`.
     Component(Box<WasmComponentDispatcher>),
-    /// Legacy core WebAssembly Guest Plugin ABI v1 module executed via `wasmi`.
+    /// Core WebAssembly Guest Plugin ABI v1 module executed via `wasmtime`.
     #[cfg(feature = "wasm-hooks")]
     CoreModule(WasmGuestDispatcher),
 }
@@ -424,6 +425,28 @@ impl WasmHookRuntime {
             Self::Component(c) => c.wasm_bytes(),
             #[cfg(feature = "wasm-hooks")]
             Self::CoreModule(m) => m.wasm_bytes(),
+        }
+    }
+
+    /// Returns the stable engine identity tag (`wasmtime-component-v1` or `wasmtime-core-v1`)
+    /// for folding into content-addressed cache keys.
+    #[must_use]
+    pub const fn engine_identity(&self) -> &'static str {
+        match self {
+            Self::Component(_) => COMPONENT_ENGINE_ID,
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(_) => GUEST_ENGINE_ID,
+        }
+    }
+
+    /// Returns the pool configuration (`fuel_per_call`, `max_memory_bytes`, ...) governing this
+    /// runtime for folding into content-addressed cache keys.
+    #[must_use]
+    pub const fn pool_config(&self) -> &GuestPoolConfig {
+        match self {
+            Self::Component(c) => c.pool_config(),
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(m) => m.pool_config_ref(),
         }
     }
 

@@ -1,4 +1,4 @@
-//! Pure-Rust WebAssembly guest hook dispatcher powered by `wasmi`.
+//! Deterministic WebAssembly Core ABI v1 guest hook dispatcher powered by `wasmtime`.
 //!
 //! # Guest Plugin ABI (v1)
 //!
@@ -14,9 +14,9 @@
 //!   - `> 0`: packed `((resp_ptr as u64) << 32) | (resp_len as u64)` pointing to the ABI v1
 //!     encoded response payload inside linear memory.
 //!
-//! Every call executes inside a fresh isolated [`wasmi::Store`] bounded by
+//! Every call executes inside a fresh isolated [`wasmtime::Store`] bounded by
 //! [`GuestPoolConfig::fuel_per_call`] and [`GuestPoolConfig::per_instance_memory_bytes`],
-//! preventing any cross-call mutable state leakage.
+//! preventing any cross-call mutable state leakage (with `pulley32` fallback on `wasm32`).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -24,15 +24,15 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use wasmi::errors::{ErrorKind, MemoryError, TableError};
-use wasmi::{
-    Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode,
-    ValType,
+use wasmtime::{
+    Config, Engine, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
+    Trap, ValType,
 };
 
 use crate::HookError;
 use crate::guest::{
-    DEFAULT_MAX_TABLE_ELEMENTS, EntryIndex, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
+    DEFAULT_MAX_TABLE_ELEMENTS, EntryIndex, GUEST_ENGINE_ID, GuestCallResponse, GuestHookDispatch,
+    GuestPoolConfig,
 };
 
 /// Required linear memory export name for guest hook modules.
@@ -60,10 +60,12 @@ impl Drop for ActiveCallGuard<'_> {
     }
 }
 
-/// Pure-Rust `wasmi` implementation of [`GuestHookDispatch`].
+/// Deterministic `wasmtime` Core ABI v1 implementation of [`GuestHookDispatch`].
 ///
-/// Compiles a `.wasm` binary once at construction time and services each [`GuestHookDispatch::invoke`]
-/// call inside a fresh, fuel-metered, memory-limited [`wasmi::Store`].
+/// Compiles a `.wasm` binary once at construction time with `consume_fuel(true)` and
+/// `cranelift_nan_canonicalization(true)` (and `pulley32` on `wasm32`), and services each
+/// [`GuestHookDispatch::invoke`] call inside a fresh, fuel-metered, memory-limited
+/// [`wasmtime::Store`].
 pub struct WasmGuestDispatcher {
     engine: Engine,
     module: Module,
@@ -96,10 +98,7 @@ impl WasmGuestDispatcher {
     pub fn from_wasm_bytes(wasm_bytes: &[u8], config: GuestPoolConfig) -> Result<Self, HookError> {
         config.validate()?;
 
-        let mut engine_config = Config::default();
-        engine_config.consume_fuel(true);
-        let engine = Engine::new(&engine_config);
-
+        let engine = build_pure_core_engine()?;
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|err| HookError::GuestTrap(format!("invalid wasm guest module: {err}")))?;
 
@@ -153,11 +152,21 @@ impl WasmGuestDispatcher {
     pub fn invocation_count(&self) -> u64 {
         self.invocations.load(Ordering::Relaxed)
     }
+
+    /// Borrows the pool configuration governing this dispatcher.
+    #[must_use]
+    pub const fn pool_config_ref(&self) -> &GuestPoolConfig {
+        &self.config
+    }
 }
 
 impl GuestHookDispatch for WasmGuestDispatcher {
     fn pool_config(&self) -> &GuestPoolConfig {
         &self.config
+    }
+
+    fn engine_identity(&self) -> &'static str {
+        GUEST_ENGINE_ID
     }
 
     fn supports_entry(&self, entry: EntryIndex) -> bool {
@@ -211,30 +220,30 @@ impl GuestHookDispatch for WasmGuestDispatcher {
         store.limiter(|state| &mut state.limits);
         store
             .set_fuel(self.config.fuel_per_call)
-            .map_err(|err| map_wasmi_error(&err))?;
+            .map_err(|err| map_wasmtime_core_error(&err))?;
 
         let linker = Linker::<GuestStoreState>::new(&self.engine);
         let instance = linker
-            .instantiate_and_start(&mut store, &self.module)
-            .map_err(|err| map_wasmi_error(&err))?;
+            .instantiate(&mut store, &self.module)
+            .map_err(|err| map_wasmtime_core_error(&err))?;
 
         let memory = instance
-            .get_memory(&store, GUEST_MEMORY_EXPORT)
+            .get_memory(&mut store, GUEST_MEMORY_EXPORT)
             .ok_or_else(|| {
                 HookError::GuestTrap(format!(
                     "wasm guest module missing linear memory export `{GUEST_MEMORY_EXPORT}`"
                 ))
             })?;
         let alloc_fn = instance
-            .get_typed_func::<i32, i32>(&store, GUEST_ALLOC_EXPORT)
-            .map_err(|err| map_wasmi_error(&err))?;
+            .get_typed_func::<i32, i32>(&mut store, GUEST_ALLOC_EXPORT)
+            .map_err(|err| map_wasmtime_core_error(&err))?;
         let call_fn = instance
-            .get_typed_func::<(i32, i32, i32), i64>(&store, GUEST_HOOK_CALL_EXPORT)
-            .map_err(|err| map_wasmi_error(&err))?;
+            .get_typed_func::<(i32, i32, i32), i64>(&mut store, GUEST_HOOK_CALL_EXPORT)
+            .map_err(|err| map_wasmtime_core_error(&err))?;
 
         let req_ptr_i32 = alloc_fn
             .call(&mut store, req_len_i32)
-            .map_err(|err| map_wasmi_error(&err))?;
+            .map_err(|err| map_wasmtime_core_error(&err))?;
         let req_ptr = usize::try_from(req_ptr_i32).map_err(|_| {
             HookError::GuestResourceExhausted(format!(
                 "guest `{GUEST_ALLOC_EXPORT}({req_len_i32})` failed with code {req_ptr_i32}"
@@ -253,7 +262,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 
         let packed = call_fn
             .call(&mut store, (entry_i32, req_ptr_i32, req_len_i32))
-            .map_err(|err| map_wasmi_error(&err))?;
+            .map_err(|err| map_wasmtime_core_error(&err))?;
 
         let payload = read_packed_guest_response(&store, memory, packed, memory_limit)?;
         Ok(GuestCallResponse {
@@ -265,7 +274,7 @@ impl GuestHookDispatch for WasmGuestDispatcher {
 
 fn read_packed_guest_response(
     store: &Store<GuestStoreState>,
-    memory: wasmi::Memory,
+    memory: Memory,
     packed: i64,
     memory_limit: usize,
 ) -> Result<Vec<u8>, HookError> {
@@ -330,7 +339,11 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
 
     match module.get_export(GUEST_ALLOC_EXPORT) {
         Some(ExternType::Func(func_ty))
-            if func_ty.params() == [ValType::I32] && func_ty.results() == [ValType::I32] => {}
+            if matches!(func_ty.params().collect::<Vec<_>>().as_slice(), [ValType::I32])
+                && matches!(
+                    func_ty.results().collect::<Vec<_>>().as_slice(),
+                    [ValType::I32]
+                ) => {}
         Some(_) => {
             return Err(HookError::GuestTrap(format!(
                 "wasm guest export `{GUEST_ALLOC_EXPORT}` must have signature (i32) -> i32"
@@ -345,8 +358,13 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
 
     match module.get_export(GUEST_HOOK_CALL_EXPORT) {
         Some(ExternType::Func(func_ty))
-            if func_ty.params() == [ValType::I32, ValType::I32, ValType::I32]
-                && func_ty.results() == [ValType::I64] => {}
+            if matches!(
+                func_ty.params().collect::<Vec<_>>().as_slice(),
+                [ValType::I32, ValType::I32, ValType::I32]
+            ) && matches!(
+                func_ty.results().collect::<Vec<_>>().as_slice(),
+                [ValType::I64]
+            ) => {}
         Some(_) => {
             return Err(HookError::GuestTrap(format!(
                 "wasm guest export `{GUEST_HOOK_CALL_EXPORT}` must have signature (i32, i32, i32) -> i64"
@@ -362,36 +380,55 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
     Ok(())
 }
 
-fn map_wasmi_error(err: &wasmi::Error) -> HookError {
-    if matches!(
-        err.as_trap_code(),
-        Some(TrapCode::OutOfFuel | TrapCode::GrowthOperationLimited)
-    ) {
-        return HookError::GuestResourceExhausted(err.to_string());
+fn build_pure_core_engine() -> Result<Engine, HookError> {
+    let mut cfg = Config::new();
+    cfg.consume_fuel(true);
+    cfg.wasm_relaxed_simd(false);
+    cfg.cranelift_nan_canonicalization(true);
+    #[cfg(target_arch = "wasm32")]
+    {
+        cfg.target("pulley32").map_err(|err| {
+            HookError::GuestTrap(format!("failed to configure pulley32 target: {err}"))
+        })?;
+        cfg.signals_based_traps(false);
+        cfg.memory_guard_size(0);
+        cfg.memory_reservation(0);
+        cfg.memory_init_cow(false);
     }
-    match err.kind() {
-        ErrorKind::Fuel(_)
-        | ErrorKind::ResumableOutOfFuel(_)
-        | ErrorKind::Limits(_)
-        | ErrorKind::Memory(
-            MemoryError::OutOfFuel { .. }
-            | MemoryError::OutOfBoundsGrowth
-            | MemoryError::ResourceLimiterDeniedAllocation
-            | MemoryError::MinimumSizeOverflow
-            | MemoryError::MaximumSizeOverflow,
-        )
-        | ErrorKind::Table(
-            TableError::OutOfFuel { .. }
-            | TableError::GrowOutOfBounds
-            | TableError::ResourceLimiterDeniedAllocation,
-        ) => HookError::GuestResourceExhausted(err.to_string()),
-        _ => HookError::GuestTrap(err.to_string()),
+    Engine::new(&cfg).map_err(|err| {
+        HookError::GuestTrap(format!("failed to initialize wasmtime core engine: {err}"))
+    })
+}
+
+fn map_wasmtime_core_error(err: &wasmtime::Error) -> HookError {
+    for cause in err.chain() {
+        if let Some(trap) = cause.downcast_ref::<Trap>()
+            && matches!(trap, Trap::OutOfFuel)
+        {
+            return HookError::GuestResourceExhausted("guest fuel exhausted".to_owned());
+        }
+    }
+    let full = format!("{err:#}");
+    let lower = full.to_ascii_lowercase();
+    if lower.contains("out of fuel")
+        || lower.contains("fuel exhausted")
+        || lower.contains("guest resource exhausted")
+        || lower.contains("resource limiter")
+        || ((lower.contains("memory") || lower.contains("table") || lower.contains("instance"))
+            && (lower.contains("limit")
+                || lower.contains("grow")
+                || lower.contains("maximum")
+                || lower.contains("denied")))
+    {
+        HookError::GuestResourceExhausted(full)
+    } else {
+        HookError::GuestTrap(full)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{WasmGuestDispatcher, map_wasmi_error};
+    use super::{WasmGuestDispatcher, map_wasmtime_core_error};
     use crate::HookError;
     use crate::guest::{EntryIndex, GuestAllocationStrategy, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES};
 
@@ -688,7 +725,7 @@ mod tests {
         assert!(matches!(missing_exports, Err(HookError::GuestTrap(_))));
 
         // Ensure error helper maps generic trap cleanly
-        let generic = map_wasmi_error(&wasmi::Error::new("synthetic"));
+        let generic = map_wasmtime_core_error(&wasmtime::format_err!("synthetic"));
         assert!(matches!(generic, HookError::GuestTrap(_)));
     }
 

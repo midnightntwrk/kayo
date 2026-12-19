@@ -26,9 +26,10 @@ pub use float_format::{
     FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
 };
 pub use guest::{
-    ComponentVal, DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES, DEFAULT_MAX_MEMORY_BYTES,
-    EntryIndex, GuestAllocationStrategy, GuestCallResponse, GuestHookDispatch, GuestPoolConfig,
-    WASM_PAGE_BYTES, WasmBinaryKind, to_wit_kebab, wasm_components_enabled, wasm_hooks_enabled,
+    COMPONENT_ENGINE_ID, ComponentVal, DEFAULT_FUEL_PER_CALL, DEFAULT_MAX_INSTANCES,
+    DEFAULT_MAX_MEMORY_BYTES, EntryIndex, GUEST_ENGINE_ID, GuestAllocationStrategy,
+    GuestCallResponse, GuestHookDispatch, GuestPoolConfig, WASM_PAGE_BYTES, WasmBinaryKind,
+    to_wit_kebab, wasm_components_enabled, wasm_hooks_enabled,
 };
 pub use mint::MIntValue;
 pub use registry::{

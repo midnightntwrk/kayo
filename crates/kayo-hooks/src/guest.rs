@@ -1,8 +1,8 @@
 //! Capped-pool WebAssembly guest hook runtime contract.
 //!
-//! Pure-Rust configuration and dispatch types are always available. The pure-Rust `wasmi`
-//! interpreter integration is gated behind the optional `wasm-hooks` Cargo feature (disabled by
-//! default so development and release binaries stay lean).
+//! Pure-Rust configuration and dispatch types are always available. The `wasmtime` Core ABI v1
+//! and Component Model runtimes are gated behind the optional `wasm-hooks` / `wasm-components`
+//! Cargo features (disabled by default so development and release binaries stay lean).
 
 use serde::{Deserialize, Serialize};
 
@@ -152,10 +152,22 @@ pub struct GuestCallResponse {
     pub strategy_used: GuestAllocationStrategy,
 }
 
+/// Stable cache identity string for the Core ABI v1 Wasmtime guest engine & fuel model.
+pub const GUEST_ENGINE_ID: &str = "wasmtime-core-v1";
+
+/// Stable cache identity string for the Component Model Wasmtime hook engine & fuel model.
+pub const COMPONENT_ENGINE_ID: &str = "wasmtime-component-v1";
+
 /// Host dispatch contract for invoking external WebAssembly guest hooks.
 pub trait GuestHookDispatch: Send + Sync {
     /// Returns the pool and memory-cap configuration governing this dispatcher.
     fn pool_config(&self) -> &GuestPoolConfig;
+
+    /// Returns a stable identifier for the backing WebAssembly engine & fuel accounting model,
+    /// folded into content-addressed cache keys so engine/fuel changes never serve stale entries.
+    fn engine_identity(&self) -> &'static str {
+        "custom-guest-v1"
+    }
 
     /// Returns whether `entry` is registered with this dispatcher.
     fn supports_entry(&self, entry: EntryIndex) -> bool;
