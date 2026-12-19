@@ -99,7 +99,7 @@ id = "shift-count-modulo"
 misunderstanding = "Left and right shift counts wrap modulo the register size"
 [[mutation.edit]]
 file = "spec/eval_core.kayo"
-find = "if b > limit { limit } else { b }"
+find = "if b > limit {\n        limit\n    } else {\n        b\n    }"
 replace = "{ b % limit }"
 
 [[mutation]]
@@ -119,8 +119,8 @@ id = "zero-quotient"
 misunderstanding = "Dividing by zero produces zero"
 [[mutation.edit]]
 file = "spec/eval_core.kayo"
-find = '"Div" => if b == 0 { Result::Err(Exit::Fault("div-by-zero")) }'
-replace = '"Div" => if b == 0 { Result::Ok(cast(mode, 0)) }'
+find = "\"Div\" => if b == 0 {\n                Result::Err(Exit::Fault(\"div-by-zero\"))"
+replace = "\"Div\" => if b == 0 {\n                Result::Ok(cast(mode, 0))"
 
 [[mutation]]
 id = "negate-u256"
