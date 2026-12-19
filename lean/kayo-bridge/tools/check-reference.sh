@@ -21,15 +21,15 @@ certify_machine Guarded "$corpus/13-atomic-where-rollback.kayo"
 certify_machine Utxo "$root/Utxo.kayo"
 
 extract_reference() {
-  printf 'import KayoBridge.Encode\n\n'
+  printf 'import KayoBridge.RuleOutcome\nimport KayoBridge.Encode\n\n'
   sed -n '/^set_option autoImplicit /p; /^set_option linter.unusedVariables /p' "$root/TokenBank/Spec/Spec/Types.lean"
-  printf '\nopen KayoSpec\nnamespace KayoBridge.Reference\n\n'
-  sed -n '/^inductive KayoRule/,/^def __KayoHooks.empty/p' "$root/TokenBank/Spec/Spec/Types.lean"
+  printf '\nopen KayoSpec\nnamespace KayoBridge.Reference\n\nopen RuleOutcome\n\n'
+  sed -n '/^structure __KayoHooks/,/^def __KayoHooks.empty/p' "$root/TokenBank/Spec/Spec/Types.lean"
   for m in Sm83Coroutine TokenBank DisjointStepper Guarded Utxo; do
     echo
-    sed -n '/^inductive Reg where\|^inductive Ev where/,/^inductive KayoRule/{
-      /^inductive KayoRule/!p
-    }' "$root/$m/Spec/Spec/Types.lean"
+    sed -n "/^inductive Reg where\|^inductive Ev where/,/^structure ${m}Tapes/{
+      /^structure ${m}Tapes/!p
+    }" "$root/$m/Spec/Spec/"*.lean
     sed -n "/^structure ${m}Tapes/,/^end$/{
       /^structure ${m}StepRec/,/^def ${m}_rule_/{ /^def ${m}_rule_/!d; }
       p
@@ -39,12 +39,12 @@ extract_reference() {
       /^namespace Bridge\./d
       /^instance : ToKore ${m}StepRec/d
       p
-    }" "$root/$m/Bridge/$m.lean"
+    }" "$root/$m/Bridge/$m.lean" | sed -E 's/^instance encode[^ ]+ :/instance :/'
   done
   echo 'end KayoBridge.Reference'
 }
 
-lake build KayoBridge KoreLean.Parser
+lake build KayoBridge KayoBridgeExamples KoreLean.Parser
 extract_reference > "$root/Reference.lean"
-diff -u KayoBridge/Reference.lean "$root/Reference.lean"
+diff -u examples/Reference.lean "$root/Reference.lean"
 lake env lean --run tools/CheckEmission.lean "$root"

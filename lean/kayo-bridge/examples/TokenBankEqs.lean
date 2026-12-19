@@ -67,7 +67,7 @@ theorem wr_7_1_eq {M : KoreModel} (sound : EqSound M emittedEqs)
 theorem wr_6_0_eq {M : KoreModel} (sound : EqSound M emittedEqs)
     (u_alice u_bob u_gas u_a u_b u_g ev tc sc h d : Pat) :
     M.op "LblWr'6" [valBool true, u_alice, u_bob, u_gas, u_a, u_b, u_g, ev, tc, sc, h, d] =
-      M.op "LblRf'5" [sc, coerceInt (valInt 3 (number u_a - number (valInt 6 1) : Nat)), coerceInt (add u_b (valInt 6 1)), coerceInt (valInt 3 (number u_g - number (valInt 6 2) : Nat)), ev, tc] := by
+      M.op "LblRf'5" [sc, coerceInt (sub u_a (valInt 6 1)), coerceInt (add u_b (valInt 6 1)), coerceInt (sub u_g (valInt 6 2)), ev, tc] := by
   exact sound.primary wr_6 (by right; right; right; left) wr_6_0 (by left)
     [valBool true, u_alice, u_bob, u_gas, u_a, u_b, u_g, ev, tc, sc, h, d] rfl rfl
 

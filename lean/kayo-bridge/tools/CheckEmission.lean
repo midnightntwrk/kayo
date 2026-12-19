@@ -1,3 +1,4 @@
+import examples.EqExamples
 import KayoBridge
 import KoreLean.Parser
 open KayoBridge KayoBridge.GeneralSimExamples KoreLean

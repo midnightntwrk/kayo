@@ -1,8 +1,8 @@
 import KayoBridge.EqDispatch
-import KayoBridge.GeneralSimExamples
+import KayoBridge.RuleOutcome
 
 namespace KayoBridge
-open KoreLean KayoSpec Reference
+open KoreLean KayoSpec RuleOutcome
 
 namespace KoreModel
 open KoreRuleSet
@@ -162,6 +162,39 @@ theorem EquationProof.verified (proof : EquationProof step k eqs l eval)
   equations := sound
   rewrite := M.rewrite_sound k
   exactSteps := M.exact_rewrite k
+
+def KoreModel.withInput (N : KoreModel) (rules : KoreRuleSet) (layout : Layout S)
+    (input : S → S → Prop) : KoreRuleSet :=
+  rules.projectSteps fun p q =>
+    N.raw rules p q ∨ ∃ a b, p = toKore a ∧ q = toKore b ∧
+      N.pick rules.machine (layout.tapes a) (layout.state a) hooksNil rules.picker = stepStuck ∧
+      input a b
+
+theorem EquationProof.withInput [Faithful S] (proof : EquationProof step k eqs l eval)
+    (sound : EqSound M eqs) (input : S → S → Prop) :
+    VerifiedSimulation (fun a b => step a b ∨ eval a = .propNone ∧ input a b)
+      toKore (M.withInput k l input) := by
+  have config (a : S) : k.Config (toKore a) := ⟨_, _, proof.encode a⟩
+  have stuck (a : S) :
+      M.pick k.machine (l.tapes a) (l.state a) hooksNil k.picker = stepStuck ↔ eval a = .propNone := by
+    rw [proof.reduce sound]
+    cases eval a with
+    | ok v => cases v; simp [Layout.output, stepOk, stepStuck, ctor_inj]
+    | _ => simp [Layout.output, abort, stepStuck, ctor_inj]
+  constructor
+  · intro a b edge
+    apply (k.projectSteps_iff _ _ _).mpr
+    refine ⟨config _, config _, ?_⟩
+    rcases edge with e | ⟨none, hit⟩
+    · exact .inl ((k.projectSteps_iff _ _ _).mp ((proof.verified sound).forward e)).2.2
+    · exact .inr ⟨a, b, rfl, rfl, (stuck a).mpr none, hit⟩
+  · intro a q edge
+    obtain ⟨src, dst, raw | ⟨b, u, eq, rfl, no, hit⟩⟩ := (k.projectSteps_iff _ _ _).mp edge
+    · obtain ⟨u, eq, h⟩ := (proof.verified sound).backward
+        ((k.projectSteps_iff _ _ _).mpr ⟨src, dst, raw⟩)
+      exact ⟨u, eq, .inl h⟩
+    · obtain rfl := toKore_inj eq
+      exact ⟨u, rfl, .inr ⟨(stuck _).mp no, hit⟩⟩
 
 theorem EqVerifiedSimulation.lift (sim : EqVerifiedSimulation M eqs step k)
     (old : ForwardSim step toKore k) {s : S} {p : Pat}

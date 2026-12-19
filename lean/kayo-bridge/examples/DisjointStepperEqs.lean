@@ -95,7 +95,7 @@ theorem wr_15_1_eq {M : KoreModel} (sound : EqSound M emittedEqs)
 theorem wr_14_0_eq {M : KoreModel} (sound : EqSound M emittedEqs)
     (u_fuel u_x u_y u_a u_b u_f ev tc sc h d : Pat) :
     M.op "LblWr'14" [valBool true, u_fuel, u_x, u_y, u_a, u_b, u_f, ev, tc, sc, h, d] =
-      M.op "LblRf'13" [sc, coerceInt (add u_a (valInt 6 1)), coerceInt (valInt 3 (number u_b - number (valInt 6 1) : Nat)), coerceInt (valInt 3 (number u_f - number (valInt 6 1) : Nat)), ev, tc] := by
+      M.op "LblRf'13" [sc, coerceInt (add u_a (valInt 6 1)), coerceInt (sub u_b (valInt 6 1)), coerceInt (sub u_f (valInt 6 1)), ev, tc] := by
   exact sound.primary wr_14 (by right; right; right; left) wr_14_0 (by left)
     [valBool true, u_fuel, u_x, u_y, u_a, u_b, u_f, ev, tc, sc, h, d] rfl rfl
 
@@ -137,7 +137,7 @@ theorem wr_7_1_eq {M : KoreModel} (sound : EqSound M emittedEqs)
 theorem wr_6_0_eq {M : KoreModel} (sound : EqSound M emittedEqs)
     (u_fuel u_x u_y u_a u_b u_f ev tc sc h d : Pat) :
     M.op "LblWr'6" [valBool true, u_fuel, u_x, u_y, u_a, u_b, u_f, ev, tc, sc, h, d] =
-      M.op "LblRf'5" [sc, coerceInt (valInt 3 (number u_a - number (valInt 6 1) : Nat)), coerceInt (add u_b (valInt 6 1)), coerceInt (valInt 3 (number u_f - number (valInt 6 1) : Nat)), ev, tc] := by
+      M.op "LblRf'5" [sc, coerceInt (sub u_a (valInt 6 1)), coerceInt (add u_b (valInt 6 1)), coerceInt (sub u_f (valInt 6 1)), ev, tc] := by
   exact sound.primary wr_6 (by right; right; right; right; right; right; right; left) wr_6_0 (by left)
     [valBool true, u_fuel, u_x, u_y, u_a, u_b, u_f, ev, tc, sc, h, d] rfl rfl
 

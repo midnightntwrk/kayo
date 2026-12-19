@@ -13,12 +13,12 @@ private def sources : IO (Array Name) := do
     if let some word := forbiddenToken? (← IO.FS.readFile file) then
       throw <| IO.userError s!"{file} contains forbidden token {word}"
     let parts := (file.withExtension "").components.filter (· != ".")
-    if parts.head? == some "KayoBridge" then
+    if parts.head? == some "KayoBridge" || parts.head? == some "examples" then
       modules := modules.push (String.intercalate "." parts).toName
   for m in [`KayoBridge, `KayoBridge.Encode, `KayoBridge.Machine, `KayoBridge.Model,
-      `KayoBridge.Trace, `KayoBridge.Examples, `KayoBridge.Certificates, `KayoBridge.RuleSim,
-      `KayoBridge.EffectSim, `KayoBridge.Reference, `KayoBridge.GeneralSimExamples,
-      `KayoBridge.EqModel, `KayoBridge.EqSim, `KayoBridge.EqExamples] do
+      `KayoBridge.Trace, `examples.Examples, `KayoBridge.Certificates, `KayoBridge.RuleSim,
+      `KayoBridge.EffectSim, `examples.Reference, `examples.GeneralSimExamples,
+      `KayoBridge.EqModel, `KayoBridge.EqSim, `examples.EqExamples] do
     unless modules.contains m do throw <| IO.userError s!"missing source for {m}"
   IO.println s!"Checked {count} source files, 0 forbidden tokens"
   return modules.qsort Name.lt
@@ -28,11 +28,11 @@ private def loadModules (names : Array Name) : IO Environment :=
 
 private def checkCore (modules : Array Name) : IO Unit := do
   let logic ← loadModules #[`KoreLean.Logic]
-  let core ← loadModules (modules.filter fun m => !(`KayoBridge.Certificates).isPrefixOf m)
+  let core ← loadModules (modules.filter fun m => (`KayoBridge).isPrefixOf m && m != `KayoBridge.Certificates)
   let allowedModules := logic.header.moduleNames.filter ((`KoreLean).isPrefixOf ·)
   if allowedModules.size > 72 then throw <| IO.userError "KORE logic closure exceeds 72 modules"
   for m in core.header.moduleNames do
-    if (`KayoBridge.Certificates).isPrefixOf m then
+    if (`KayoBridge.Certificates).isPrefixOf m || (`examples).isPrefixOf m then
       throw <| IO.userError s!"core imports {m}"
     if !(`KoreLean).isPrefixOf m then continue
     unless allowedModules.contains m do throw <| IO.userError s!"outside KoreLean.Logic: {m}"
@@ -47,7 +47,7 @@ private def audit (modules : Array Name) : CoreM Unit := do
   let mut theorems := 0
   let mut count := 0
   for m in env.header.moduleNames, data in env.header.moduleData do
-    unless (`KayoBridge).isPrefixOf m do continue
+    unless (`KayoBridge).isPrefixOf m || (`examples).isPrefixOf m do continue
     unless modules.contains m do throwError "no source for {m}"
     count := count + 1
     names := names ++ data.constNames

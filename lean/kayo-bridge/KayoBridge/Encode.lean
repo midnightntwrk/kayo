@@ -171,4 +171,15 @@ instance : Faithful (α × β) where
     rintro ⟨a, b⟩ ⟨c, d⟩
     simp [toKore, encodePair, valTuple, ctor_inj]
 
+theorem strDV_inj {s t : String} : strDV s = strDV t ↔ s = t :=
+  ⟨fun h => toKore_inj (α := String) (congrArg (fun p => ctor "LblVStr" [p]) h), congrArg _⟩
+
+theorem field_inj {name : String} {x y xs ys : Pat} :
+    fieldCons name x xs = fieldCons name y ys ↔ x = y ∧ xs = ys := by
+  simp [fieldCons, ctor_inj]
+
+theorem valList_inj {xs ys : List α} :
+    valList (encodeList toKore xs) = valList (encodeList toKore ys) ↔ xs = ys :=
+  toKore_inj_iff (α := List α)
+
 end KayoBridge

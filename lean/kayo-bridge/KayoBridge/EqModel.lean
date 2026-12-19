@@ -21,17 +21,60 @@ def number : Pat → Nat
 
 def overflow := ctor "LblAbr" [ctor "LblRefused" [strDV "int-overflow"]]
 
+def underflow := ctor "LblAbr" [ctor "LblRefused" [strDV "int-underflow"]]
+
+def width : Pat → Nat
+  | .app _ [.dv _ w, _] => w.toNat?.getD 3
+  | _ => 3
+
+theorem width_int (w : Nat) (n : Int) : width (valInt w n) = w := by
+  change (toString (Int.ofNat w) |>.toNat?).getD 3 = w
+  rw [Int.toString_eq_repr]
+  change w.repr.toNat?.getD 3 = w
+  rw [Nat.toNat?_repr]
+  rfl
+
+def limit : Nat → Nat
+  | 0 => 255
+  | 1 => 65535
+  | 2 => 4294967295
+  | _ => 18446744073709551615
+
 def add (x y : Pat) : Pat :=
   let n := number x + number y
-  if n > 18446744073709551615 then overflow else valInt 3 n
+  if n > limit (width x) then overflow else valInt (width x) n
+
+def mul (x y : Pat) : Pat :=
+  let n := number x * number y
+  if n > limit (width x) then overflow else valInt (width x) n
+
+def sub (x y : Pat) : Pat :=
+  if number x < number y then underflow else valInt (width x) (number x - number y : Nat)
 
 def wrap : List Pat → Pat
   | [.app _ [x, .app _ [y, _]], _] => valInt 0 ((number x + number y) % 256)
   | _ => valUnit
 
-def coerceInt : Pat → Pat
-  | .app ⟨"LblVInt", []⟩ [w, x] => ctor "LblVInt" [if w = intDV 6 then intDV 3 else w, x]
+def targetWidth : Pat → Nat
+  | .app _ [w] => if w = intDV 0 then 0 else if w = intDV 1 then 1 else if w = intDV 2 then 2 else 3
+  | _ => 3
+
+def coerceInt (p : Pat) (target : Nat := 3) : Pat :=
+  match p with
+  | .app ⟨"LblVInt", []⟩ [w, x] => ctor "LblVInt" [if w = intDV 6 then intDV target else w, x]
   | p => p
+
+def equalValue (x y : Pat) : Bool :=
+  match y with
+  | .app ⟨"LblVInt", []⟩ _ => decide (number x = number y)
+  | _ => decide (x = y)
+
+theorem equal_int (x : Pat) (w : Nat) (n : Int) :
+    equalValue x (valInt w n) = decide (number x = number (valInt w n)) := rfl
+
+theorem equal_ctor (a b c d : String) (xs ys : Pat) :
+    equalValue (valCtor a b xs) (valCtor c d ys) =
+      decide (valCtor a b xs = valCtor c d ys) := rfl
 
 def apply (M : KoreModel) (f : String) (xs : List Pat) : Pat :=
   match f with
@@ -39,10 +82,11 @@ def apply (M : KoreModel) (f : String) (xs : List Pat) : Pat :=
   | "LblBGe" => valBool (decide (number (xs[0]?.getD valUnit) ≥ number (xs[1]?.getD valUnit)))
   | "LblBLt" => valBool (decide (number (xs[0]?.getD valUnit) < number (xs[1]?.getD valUnit)))
   | "LblBLe" => valBool (decide (number (xs[0]?.getD valUnit) ≤ number (xs[1]?.getD valUnit)))
-  | "LblBEq" => valBool (decide (number (xs[0]?.getD valUnit) = number (xs[1]?.getD valUnit)))
+  | "LblBEq" => valBool (equalValue (xs[0]?.getD valUnit) (xs[1]?.getD valUnit))
   | "LblBAdd" => add (xs[0]?.getD valUnit) (xs[1]?.getD valUnit)
-  | "LblBSub" => valInt 3 (number (xs[0]?.getD valUnit) - number (xs[1]?.getD valUnit) : Nat)
-  | "LblCo" => coerceInt (xs[1]?.getD valUnit)
+  | "LblBSub" => sub (xs[0]?.getD valUnit) (xs[1]?.getD valUnit)
+  | "LblBMul" => mul (xs[0]?.getD valUnit) (xs[1]?.getD valUnit)
+  | "LblCo" => coerceInt (xs[1]?.getD valUnit) (targetWidth (xs[0]?.getD valUnit))
   | "LblWL" => ctor "LblLCons" xs
   | "LblQC'U8'wrapping-5f-add" => wrap xs
   | "LblMCfg" | "LblMHalt" | "LblMErr" | "LblStepOk" | "LblStepStuck" | "LblAbr"
@@ -57,6 +101,17 @@ def logic (M : KoreModel) (R : KSort → Pat → Pat → Prop) : KoreLean.Model 
   token := fun s v p => p = .dv s v
   rel := fun h xs p => p = M.apply h.name xs
   step := R
+
+theorem co_val (w target : Nat) (n : Int) (h : w ≠ 6) :
+    coerceInt (valInt w n) target = valInt w n := by
+  simp [coerceInt, valInt, ctor, intDV_inj]; omega
+
+theorem co_lit (n : Int) (w : Nat) : coerceInt (valInt 6 n) w = valInt w n := rfl
+theorem co_overflow (w : Nat) : coerceInt overflow w = ctor "LblAbr" [ctor "LblRefused" [strDV "int-overflow"]] := rfl
+theorem co_underflow (w : Nat) : coerceInt underflow w = ctor "LblAbr" [ctor "LblRefused" [strDV "int-underflow"]] := rfl
+theorem wrap_add (a b h : Pat) (w : Nat) :
+    coerceInt (wrap [listCons a (listCons b listNil), h]) w =
+      valInt 0 ((number a + number b) % 256 : Nat) := rfl
 
 end KoreModel
 

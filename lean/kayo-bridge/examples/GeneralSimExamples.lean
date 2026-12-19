@@ -1,8 +1,8 @@
-import KayoBridge.Reference
+import examples.Reference
 import KayoBridge.RuleSim
 
 namespace KayoBridge.GeneralSimExamples
-open KoreLean KayoSpec Reference
+open KoreLean KayoSpec Reference RuleOutcome
 
 section
 variable {S E : Type} [ToKore S]
@@ -94,10 +94,6 @@ theorem simulate {k : KoreRuleSet} {step : S → S → Prop}
     | _ => simp [eq, result] at h
 
 end
-
-theorem field_inj {name : String} {x y xs ys : Pat} :
-    fieldCons name x xs = fieldCons name y ys ↔ x = y ∧ xs = ys := by
-  simp [fieldCons, ctor_inj]
 
 instance : Faithful TokenBankCfg where
   injective := by

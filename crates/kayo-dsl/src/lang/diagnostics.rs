@@ -183,7 +183,7 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::PatternsAndTypes,
         summary: "A `match` expression does not cover all possible input shapes",
-        explanation: "Kayo checks pattern usefulness (Maranget exhaustiveness) statically so every reachable scrutinee value matches at least one unguarded arm. Guarded arms (`if ...`) do not contribute to exhaustiveness because guards may fail at runtime.",
+        explanation: "Kayo checks pattern usefulness (Maranget exhaustiveness) statically so every reachable scrutinee value matches at least one unguarded arm. Arms with guards (`if ...`) do not contribute to exhaustiveness because guards may fail at runtime.",
         how_to_fix: "Add arms for the missing pattern witness reported in the diagnostic message, or add an unguarded fallback arm.",
     },
     DiagnosticDoc {

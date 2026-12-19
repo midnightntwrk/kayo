@@ -1,12 +1,13 @@
+import examples.GeneralSimExamples
 import KayoBridge.EqSim
-import KayoBridge.TokenBankEqs
-import KayoBridge.DisjointStepperEqs
-import KayoBridge.GuardedEqs
-import KayoBridge.Sm83CoroutineEqs
-import KayoBridge.UtxoEqs
+import examples.TokenBankEqs
+import examples.DisjointStepperEqs
+import examples.GuardedEqs
+import examples.Sm83CoroutineEqs
+import examples.UtxoEqs
 
 namespace KayoBridge.GeneralSimExamples
-open KoreLean KayoSpec Reference KoreModel
+open KoreLean KayoSpec Reference RuleOutcome KoreModel
 
 variable {M : KoreModel}
 
@@ -35,8 +36,8 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : TokenBankCf
   have hg := UInt64.toNat_lt g
   by_cases pa : a.toNat > 0
   · by_cases pg : g.toNat ≥ 2
-    · simp only [number_int, num0, num1, num2, pa, pg, decide_true, wr_7_0_eq sound, wr_6_0_eq sound, add,
-        co_u64, and_self, ite_true]
+    · simp only [number_int, num0, num1, num2, pa, pg, decide_true, wr_7_0_eq sound, wr_6_0_eq sound, add, width_int, limit,
+        sub, show ¬a.toNat < 1 by omega, show ¬g.toNat < 2 by omega, ite_false, co_u64, and_self, ite_true]
       by_cases ov : b.toNat + 1 > 18446744073709551615
       · rw [ite_eq_left ov, ite_eq_left ov]
         exact rf_5_0_eq sound _ _ _ _ _ _
@@ -89,7 +90,7 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : UtxoCfg) :
     · by_cases pb : b = 0
       · subst b
         have := a.toNat_lt
-        simp [pa, show number (valInt 3 0) = 0 from number_int 3 0, wr_5_0_eq sound, wr_4_0_eq sound, add,
+        simp [pa, show number (valInt 3 0) = 0 from number_int 3 0, wr_5_0_eq sound, wr_4_0_eq sound, add, width_int, limit,
           show ¬18446744073709551615 < a.toNat by omega, rf_3_0_eq sound]
         rfl
       · have nz : b.toNat ≠ 0 := fun e => pb (UInt64.toNat_inj.mp e)
@@ -144,7 +145,7 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : DisjointSte
   · simp only [number_int, num0, pf, decide_true, wr_7_0_eq sound, wr_15_0_eq sound, true_and]
     by_cases gt : a.toNat > b.toNat
     · have bound : ¬18446744073709551615 < b.toNat + 1 := by omega
-      simp [gt, wr_6_0_eq sound, add, bound, co_u64, rf_5_0_eq sound, pickstep_1_eq sound pickMem,
+      simp [gt, wr_6_0_eq sound, add, width_int, limit, sub, show ¬a.toNat < 1 by omega, show ¬f.toNat < 1 by omega, bound, co_u64, rf_5_0_eq sound, pickstep_1_eq sound pickMem,
         kayoDispatch, Layout.output, layout, toKore, encodeOption, optNone, UInt64.toNat_ofNat',
         Nat.mod_eq_of_lt (show a.toNat - 1 < 2^64 by omega),
         Nat.mod_eq_of_lt (show b.toNat + 1 < 2^64 by omega),
@@ -152,7 +153,7 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : DisjointSte
     · simp only [gt, decide_false, wr_6_1_eq sound, pickstep_0_eq sound pickMem, ite_false, kayoDispatch]
       by_cases lt : a.toNat < b.toNat
       · have bound : ¬18446744073709551615 < a.toNat + 1 := by omega
-        simp [lt, wr_14_0_eq sound, add, bound, co_u64, rf_13_0_eq sound, Layout.output, layout,
+        simp [lt, wr_14_0_eq sound, add, width_int, limit, sub, show ¬b.toNat < 1 by omega, show ¬f.toNat < 1 by omega, bound, co_u64, rf_13_0_eq sound, Layout.output, layout,
           toKore, encodeOption, optNone, UInt64.toNat_ofNat',
           Nat.mod_eq_of_lt (show a.toNat + 1 < 2^64 by omega),
           Nat.mod_eq_of_lt (show b.toNat - 1 < 2^64 by omega),
@@ -198,7 +199,7 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : GuardedCfg)
   cases done
   · rw [r_guarded_0_0_eq sound, r_guarded_1_0_eq sound, we_5_0_eq sound]
     by_cases gt : x.toNat > 50
-    · simp only [number_int, num50, gt, decide_true, wr_4_0_eq sound, add, num100,
+    · simp only [number_int, num50, gt, decide_true, wr_4_0_eq sound, add, width_int, limit, num100,
         true_and, ite_true]
       by_cases ov : x.toNat + 100 > 18446744073709551615
       · rw [ite_eq_left ov, ite_eq_left ov]
@@ -211,7 +212,7 @@ theorem picker (sound : EqSound M emittedEqs) (h : __KayoHooks) (s : GuardedCfg)
         · simp [abort, valInt, ctor_inj]
     · have le := Nat.le_of_not_gt gt
       simp [gt, le, wr_4_1_eq sound, pickstep_0_eq sound pickMem, wr_11_0_eq sound, we_10_0_eq sound,
-        add, show ¬18446744073709551615 < x.toNat + 1 by omega, co_u64, rf_9_0_eq sound,
+        add, width_int, limit, show ¬18446744073709551615 < x.toNat + 1 by omega, co_u64, rf_9_0_eq sound,
         kayoDispatch, Layout.output, layout, toKore, encodeOption, optSome,
         Nat.mod_eq_of_lt (show x.toNat + 1 < 2^64 by omega)]
   · rw [r_guarded_0_1_eq sound, r_guarded_1_1_eq sound, pickstep_0_eq sound pickMem]

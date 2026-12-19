@@ -202,6 +202,8 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
 /// Operations on a generated Lake package.
 #[derive(Debug, clap::Subcommand)]
 pub enum LeanCommand {
+    /// Generate and optionally audit a machine certification project.
+    Certify(crate::certify_cmd::CertifyArgs),
     /// Generate a determinism, invariant, confluence or noninterference proof or counterexample.
     Meta(Box<MetaArgs>),
     /// Emit typed statements and executable `KayoPlausible` checks for unresolved laws.
@@ -319,6 +321,7 @@ fn audit(dir: &Path, cmd: &LeanCommand, modules: &[String]) -> Result<bool, CliE
 
 pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
     let dir = match cmd {
+        LeanCommand::Certify(args) => return crate::certify_cmd::run(args),
         LeanCommand::Meta(args) => return meta(args),
         LeanCommand::Obligations { file, out } => {
             let core = kayo_dsl::lang::elaborate_project_or_path(file)?;

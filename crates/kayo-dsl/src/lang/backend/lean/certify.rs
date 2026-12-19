@@ -304,11 +304,30 @@ fn record_chain<'a>(fields: impl Iterator<Item = (&'a str, &'a TypeExpr)>) -> St
 struct Encoders {
     source: String,
     seen: BTreeSet<String>,
+    faithful: String,
 }
 
 impl Encoders {
+    fn faithful(&mut self, ty: &str) {
+        let _ = writeln!(
+            self.faithful,
+            r"
+set_option linter.unusedSimpArgs false in
+instance : Faithful {ty} where
+  injective := by
+    intro x y
+    cases x <;> cases y <;> unfold toKore <;>
+      simp [encode{ty}, valCtor, valCtorS, valStruct, ctor_inj, cfg_inj, listCons,
+        fieldCons, strDV_inj, valList_inj] <;> grind"
+        );
+    }
+
     fn variants(&mut self, ty: &str, owner: &str, vs: &[VariantDecl]) {
-        let _ = writeln!(self.source, "instance : ToKore {ty} where\n  toKore");
+        self.faithful(ty);
+        let _ = writeln!(
+            self.source,
+            "instance encode{ty} : ToKore {ty} where\n  toKore"
+        );
         for v in vs {
             let (head, len, payload) = match &v.kind {
                 VariantKind::Unit => ("valCtor", 0, "listNil".to_owned()),
@@ -360,10 +379,11 @@ impl Encoders {
                     for f in &s.fields {
                         self.data(core, &f.ty)?;
                     }
+                    self.faithful(name);
                     let fields = record_chain(s.fields.iter().map(|f| (f.name.as_str(), &f.ty)));
                     let _ = writeln!(
                         self.source,
-                        "instance : ToKore {name} where\n  toKore x := valStruct {} {fields}\n",
+                        "instance encode{name} : ToKore {name} where\n  toKore x := valStruct {} {fields}\n",
                         lean_str_lit(name)
                     );
                 } else {
@@ -411,6 +431,11 @@ impl Encoders {
         for t in &m.tapes {
             enc.data(core, &t.ty)?;
         }
+        for rule in &m.rules {
+            for (_, ty) in rule.input.iter().chain(&rule.extra_inputs) {
+                enc.data(core, ty)?;
+            }
+        }
         if let Some(t) = &m.emits {
             enc.data(core, t)?;
         }
@@ -423,16 +448,19 @@ impl Encoders {
         let event = m.emits.as_ref().map_or_else(|| "toKore".into(), encoder);
         let _ = writeln!(
             enc.source,
-            r"instance : ToKore {name}Tapes where
+            r"instance encode{name}Tapes : ToKore {name}Tapes where
   toKore x := {tapes}
 
-instance : ToKore {name}Cfg where
+instance encode{name}Cfg : ToKore {name}Cfg where
   toKore c := cfg {machine} (toKore c.tapes) (toKore c.state) hooksNil
 
 instance : ToKore {name}StepRec where
   toKore r := valStep {machine} (toKore r.tapes) (toKore r.state) (encodeOption {event} r.event)
 "
         );
+        enc.faithful(&format!("{name}Tapes"));
+        enc.faithful(&format!("{name}Cfg"));
+        enc.source.push_str(&enc.faithful);
         Ok(enc)
     }
 }
@@ -684,7 +712,7 @@ fn equation_head(p: &Pattern) -> Option<&str> {
     }
 }
 
-fn equation_slice(def: &Definition) -> String {
+fn equation_slice(def: &Definition, machine: &CoreMachine) -> String {
     let mut pending = vec![];
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for sentence in def.modules.iter().flat_map(|m| &m.sentences) {
@@ -697,6 +725,12 @@ fn equation_slice(def: &Definition) -> String {
         }
     }
     let mut heads = BTreeSet::from(["LblPickStep"]);
+    for i in 0..machine.rules.len() {
+        let symbol = format!("LblR'{}'{i}", esc(&machine.name));
+        if let Some(eqs) = groups.get(symbol.as_str()) {
+            pending.extend(eqs);
+        }
+    }
     pending.extend(groups.remove("LblPickStep").unwrap_or_default());
     while let Some(p) = pending.pop() {
         if let Pattern::Application { symbol, .. } = p
@@ -726,417 +760,22 @@ fn equation_slice(def: &Definition) -> String {
     slice.to_kore_string()
 }
 
-struct EquationAdapter {
-    project: &'static str,
-    result: &'static str,
-    inputs: &'static str,
-}
+mod equations;
 
-fn equation_adapter(m: &CoreMachine) -> Option<EquationAdapter> {
-    let name = m.name.as_str();
-    let tapes: &[&str] = match name {
-        "TokenBank" => &["alice", "bob", "gas"],
-        "DisjointStepper" => &["x", "y", "fuel"],
-        "Guarded" => &["x", "done"],
-        "Utxo" => &["unspent", "paid"],
-        "Sm83Coroutine" => &["ops", "a", "b"],
-        _ => return None,
-    };
-    if !m
-        .tapes
-        .iter()
-        .map(|t| t.name.as_str())
-        .eq(tapes.iter().copied())
-    {
-        return None;
-    }
-    let inputs = "rfl";
-    Some(match name {
-        "TokenBank" => EquationAdapter {
-            project: r"def project (s : TokenBankCfg) : Reference.TokenBankCfg :=
-  ⟨⟨s.tapes.alice, s.tapes.bob, s.tapes.gas⟩, ()⟩",
-            result: r"  simp only [project, Reference.TokenBank_step_fn, TokenBank_step_fn, Reference.kayoDispatch,
-    kayoDispatch, Reference.TokenBank_rule_transfer_one_0, TokenBank_rule_transfer_one_0,
-    Bind.bind, Pure.pure, KayoLift.kLift]
-  cases (decide (s.tapes.alice > 0)) <;> cases (decide (s.tapes.gas ≥ 2)) <;>
-    cases KayoInt.kSub s.tapes.alice 1 <;> cases KayoInt.kAdd s.tapes.bob 1 <;> cases KayoInt.kSub s.tapes.gas 2 <;> rfl",
-            inputs,
-        },
-        "DisjointStepper" => EquationAdapter {
-            project: r"def project (s : DisjointStepperCfg) : Reference.DisjointStepperCfg :=
-  ⟨⟨s.tapes.x, s.tapes.y, s.tapes.fuel⟩, ()⟩",
-            result: r"  simp only [project, Reference.DisjointStepper_step_fn, DisjointStepper_step_fn, Reference.kayoDispatch,
-    kayoDispatch, Reference.DisjointStepper_rule_transfer_left_0, DisjointStepper_rule_transfer_left_0, Reference.DisjointStepper_rule_transfer_right_1, DisjointStepper_rule_transfer_right_1,
-    Bind.bind, Pure.pure, KayoLift.kLift]
-  cases (decide (s.tapes.fuel > 0)) <;> cases (decide (s.tapes.x > s.tapes.y)) <;> cases (decide (s.tapes.x < s.tapes.y)) <;> try rfl
-  all_goals cases KayoInt.kSub s.tapes.fuel 1 <;>
-    first | (cases KayoInt.kSub s.tapes.x 1 <;> cases KayoInt.kAdd s.tapes.y 1 <;> rfl)
-          | (cases KayoInt.kAdd s.tapes.x 1 <;> cases KayoInt.kSub s.tapes.y 1 <;> rfl)",
-            inputs,
-        },
-        "Guarded" => EquationAdapter {
-            project: r"def project (s : GuardedCfg) : Reference.GuardedCfg :=
-  ⟨⟨s.tapes.x, s.tapes.done⟩, ()⟩",
-            result: r"  cases done : s.tapes.done <;> simp only [done, project, Reference.Guarded_step_fn, Guarded_step_fn, Reference.kayoDispatch,
-    kayoDispatch, Reference.Guarded_rule_bad_branch_0, Guarded_rule_bad_branch_0, Reference.Guarded_rule_good_branch_1, Guarded_rule_good_branch_1,
-    Bind.bind, Pure.pure, KayoLift.kLift]
-  all_goals cases (decide (s.tapes.x > 50)) <;> cases (decide (s.tapes.x ≤ 50)) <;>
-    cases KayoInt.kAdd s.tapes.x 100 <;> cases KayoInt.kAdd s.tapes.x 1 <;> rfl",
-            inputs,
-        },
-        "Utxo" => EquationAdapter {
-            project: r"def project (s : UtxoCfg) : Reference.UtxoCfg :=
-  ⟨⟨s.tapes.unspent, s.tapes.paid⟩, match s.state with | .Available => .Available | .Spent => .Spent⟩",
-            result: r"  cases hs : s.state <;> simp only [hs, project, Reference.Utxo_step_fn, Utxo_step_fn, Reference.kayoDispatch,
-    kayoDispatch, Reference.Utxo_rule_redeem_0, Utxo_rule_redeem_0,
-    Bind.bind, Pure.pure, KayoLift.kLift]
-  all_goals cases (decide (s.tapes.unspent > 0)) <;> cases (s.tapes.paid == 0) <;> cases KayoInt.kAdd s.tapes.paid s.tapes.unspent <;> rfl",
-            inputs: r"cases s with | mk t st => cases st <;> rfl",
-        },
-        "Sm83Coroutine" => EquationAdapter {
-            project: r"def reg : Reg → Reference.Reg
-  | .A => .A
-  | .B => .B
-
-def op : Op → Reference.Op
-  | .IncA => .IncA
-  | .Halt => .Halt
-  | .ReadJoy r => .ReadJoy (reg r)
-
-def project (s : Sm83CoroutineCfg) : Reference.Sm83CoroutineCfg :=
-  ⟨⟨s.tapes.ops.map op, s.tapes.a, s.tapes.b⟩, match s.state with
-    | .Running => .Running
-    | .WaitingJoypad r => .WaitingJoypad (reg r)
-    | .Halted => .Halted⟩
-
-theorem ops_eq (ops : List Op) :
-    encodeList toKore (ops.map op) = encodeList toKore ops := by
-  induction ops with
-  | nil => rfl
-  | cons o os ih =>
-    simp only [List.map_cons, encodeList, ih]
-    rcases o with ⟨_ | _⟩ | _ | _ <;> rfl",
-            result: r"  rcases s with ⟨⟨_ | ⟨⟨_ | _⟩ | _ | _, _⟩, _, _⟩, _ | _ | _⟩ <;>
-    first | rfl | (simp only [project, List.map_cons, op, reg,
-      Reference.Sm83Coroutine_step_fn, Sm83Coroutine_step_fn,
-      Reference.Sm83Coroutine_rule_req_joypad_0, Sm83Coroutine_rule_req_joypad_0,
-      Reference.Sm83Coroutine_rule_halt_cpu_3, Sm83Coroutine_rule_halt_cpu_3,
-      Reference.Sm83Coroutine_rule_inc_a_2, Sm83Coroutine_rule_inc_a_2,
-      Reference.kayoDispatch, kayoDispatch, Bind.bind, Pure.pure,
-      convert, Layout.output, layout, fields, toKore, Function.comp_apply]; erw [ops_eq]; rfl)",
-            inputs: r"rcases s with ⟨_, _ | ⟨_ | _⟩ | _⟩ <;>
-      simp only [project, layout, fields, toKore, Function.comp_apply] <;> erw [ops_eq] <;> rfl",
-        },
-        _ => return None,
-    })
-}
-
-fn equation_certificate(name: &str, adapter: &EquationAdapter) -> String {
-    let EquationAdapter {
-        project,
-        result,
-        inputs,
-    } = adapter;
-    format!(
-        r"import Bridge.{name}
-import KayoBridge.EqSim
-import KayoBridge.EqExamples
-
-set_option autoImplicit false
-set_option maxHeartbeats 8000000
-open KayoSpec KayoBridge KoreLean GeneralSimExamples.{name}
-namespace Bridge.{name}.EqCert
-
-def equations : EmittedEqSet := emittedEqs
-def rewrite : Rule := rules.emitted
-def profiles : List SymbolDecl := rules.symbols
-def model := termModel equations
-def projected := model.projected rules
-
-theorem eqSound : EqSound model equations := term_sound
-
-{project}
-
-def fields : Layout {name}Cfg := ⟨fun s => toKore s.tapes, fun s => toKore s.state⟩
-
-def convert {{α : Type}} : KayoRule α → Reference.KayoRule α
-  | .ok a => .ok a
-  | .propNone => .propNone
-  | .refused e => .refused e
-  | .timeout => .timeout
-
-theorem result_eq (h : __KayoHooks) (s : {name}Cfg) :
-    layout.output (Reference.{name}_step_fn .empty (project s)) =
-    fields.output (convert ({name}_step_fn h s)) := by
-{result}
-
-theorem equationProof (h : __KayoHooks) :
-    EquationProof ({name}StepRel h) rules equations fields (convert ∘ {name}_step_fn h) where
-  encode := fun _ => rfl
-  spec := by
-    intro s u
-    apply exists_congr
-    intro ev
-    rw [show {name}Step h s ev u ↔ {name}_step_fn h s = .ok (u, ev) from
-      ⟨{name}_step_complete, {name}_step_sound⟩, Function.comp_apply]
-    cases {name}_step_fn h s <;> simp [convert]
-  reduce := by
-    intro M sound s
-    rw [Function.comp_apply, ← result_eq, ← picker sound]
-    {inputs}
-  dispatch := by left
-
-variable (h : __KayoHooks)
-
-theorem verified : EqVerifiedSimulation model equations ({name}StepRel h) rules :=
-  (equationProof h).verified eqSound
-
-theorem forward : ForwardSim ({name}StepRel h) toKore projected := (verified h).forward
-theorem backward : BackwardSim ({name}StepRel h) toKore projected := (verified h).backward
-
-theorem arbitrary_length (n : Nat) (s : {name}Cfg) (p : Pat) :
-    KoreSteps projected n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN ({name}StepRel h) n s u :=
-  (verified h).steps
-
-theorem invariant_transfer {{P : {name}Cfg → Prop}} {{s : {name}Cfg}} {{p : Pat}}
-    (pres : {name}Preserved h P) (init : P s) (run : KoreStar projected (toKore s) p) :
-    ∃ u, p = toKore u ∧ P u := (verified h).invariant pres init run
-
-end Bridge.{name}.EqCert
-"
-    )
-}
-
-fn busmem_certificate(core: &CoreProgram, m: &CoreMachine) -> Option<String> {
-    let [cpu_tape, bus_tape, fuel] = m.tapes.as_slice() else {
-        return None;
-    };
-    let [rule] = m.rules.as_slice() else {
-        return None;
-    };
-    if !m.states.is_empty()
-        || rule.has_input_parens
-        || fuel.ty != TypeExpr::U64
-        || (
-            cpu_tape.name.as_str(),
-            bus_tape.name.as_str(),
-            fuel.name.as_str(),
-        ) != ("cpu", "bus", "fuel")
-    {
-        return None;
-    }
-    let instance = |ty: &TypeExpr| {
-        let TypeExpr::Named(t, _) = ty else {
-            return None;
-        };
-        let n = t.strip_suffix("__Inst")?;
-        core.machines.iter().find(|c| c.name == n)
-    };
-    let child = instance(&cpu_tape.ty)?;
-    let handler = instance(&bus_tape.ty)?;
-    if !child.states.is_empty()
-        || !handler.states.is_empty()
-        || !child
-            .tapes
-            .iter()
-            .map(|t| (t.name.as_str(), &t.ty))
-            .eq([("pc", &TypeExpr::U16), ("a", &TypeExpr::U8)])
-        || handler.tapes.len() != 1
-        || handler.tapes[0].ty != TypeExpr::List(Box::new(TypeExpr::U8))
-    {
-        return None;
-    }
-    let (name, cpu, bus) = (&m.name, &child.name, &handler.name);
-    let cycle = lean_ident(&rule.name);
-    let (specialization, method) = rule.where_clauses.iter().find_map(|clause| {
-        let WhereClause::Let(_, Expr::Call { callee, .. }) = clause else {
-            return None;
-        };
-        let method = child
-            .rules
-            .iter()
-            .find(|r| {
-                *callee
-                    == crate::lang::compose::specialization_name(
-                        cpu,
-                        &r.name,
-                        &[("BusMem".into(), bus.into())],
-                    )
-            })?
-            .name
-            .as_str();
-        Some((callee, method))
-    })?;
-    let idx = child.rules.iter().position(|r| r.name == method)?;
-    let components = busmem_components(name, cpu, bus, method, idx);
-    let swap = busmem_swap(name, cpu, bus);
-    Some(format!(
-        r"{components}
-def splitCfg (s : {name}Cfg) : Cpu × {bus}__Inst := ((s.tapes.cpu, s.tapes.fuel), s.tapes.bus)
-def pack (s : Cpu × {bus}__Inst) : {name}Cfg := ⟨⟨s.1.1, s.2, s.1.2⟩, ()⟩
-
-theorem cycle_iff (h : __KayoHooks) (s u : {name}Cfg) :
-    {name}StepRel h s u ↔ HandledStep child bus (splitCfg s) (splitCfg u) := by
-  rw [show {name}StepRel h s u ↔ ∃ e, {name}_step_fn h s = .ok (u, e) from
-    exists_congr fun _ => ⟨{name}_step_complete, {name}_step_sound⟩]
-  rcases s with ⟨⟨c,b,f⟩,⟨⟩⟩
-  rcases u with ⟨⟨d,a,n⟩,⟨⟩⟩
-  have handle : __kayo_fn_{specialization} c b =
-      (resume c (read b c.pc), b) := by
-    simp [resume, __kayo_fn_{cpu}__call_{method}, __kayo_hook_busmem_read, Bind.bind,
-      Pure.pure, KayoRes.bind, KayoLift.kLift]
-    rfl
-  simp only [{name}_step_fn, {name}_rule_{cycle}_0, Bind.bind, Pure.pure, KayoLift.kLift,
-    handle, kayoDispatch, HandledStep, child, bus, splitCfg, KayoInt.kSub, UInt64.lt_iff_toNat_lt]
-  by_cases pos : 0 < f.toNat
-  · simp [pos, Nat.ne_of_gt pos]
-    constructor
-    · rintro ⟨rfl, rfl, rfl⟩
-      exact ⟨_, _, ⟨rfl, rfl, rfl⟩, rfl⟩
-    · rintro ⟨q, r, ⟨rfl, rfl, rfl⟩, hit⟩
-      change (b, read b _) = (a, r) at hit
-      cases hit
-      exact ⟨rfl, rfl, rfl⟩
-  · simp [pos]
-
-{swap}"
-    ))
-}
-
-fn busmem_components(name: &str, cpu: &str, bus: &str, method: &str, idx: usize) -> String {
-    format!(
-        r#"import Bridge.{name}
-import KayoBridge.EffectSim
-open KayoSpec KayoBridge
-namespace Bridge.{name}.EffectCert
-set_option autoImplicit false
-
-instance : Faithful {cpu}__Inst where
-  injective := by
-    rintro ⟨p,a⟩ ⟨q,b⟩ h
-    change valStruct _ (fieldCons _ (toKore a) (fieldCons _ (toKore p) fieldNil)) =
-      valStruct _ (fieldCons _ (toKore b) (fieldCons _ (toKore q) fieldNil)) at h
-    simp [valStruct, ctor_inj, GeneralSimExamples.field_inj] at h
-    obtain ⟨rfl, rfl⟩ := h
-    rfl
-
-instance : Faithful {bus}__Inst where
-  injective := by
-    rintro ⟨xs⟩ ⟨ys⟩ h
-    change valStruct _ (fieldCons _ (toKore xs) fieldNil) =
-      valStruct _ (fieldCons _ (toKore ys) fieldNil) at h
-    simp [valStruct, ctor_inj, GeneralSimExamples.field_inj] at h
-    exact congrArg _ h
-
-def BusMem : EffectSpec where
-  Req := UInt16
-  Resp := UInt8
-  View := UInt16 → UInt8
-  EffectLaw := fun read q r next => read q = r ∧ next = read
-
-abbrev Cpu := {cpu}__Inst × UInt64
-def resume (c : {cpu}__Inst) (byte : UInt8) : {cpu}__Inst :=
-  match __kayo_fn_{cpu}__call_{method} {{ busmem_read := [(c.pc, byte)] }} c with
-  | .ok d => d
-  | .refused _ => c
-
-theorem resume_ok (c : {cpu}__Inst) (byte : UInt8) :
-    __kayo_fn_{cpu}__call_{method} {{ busmem_read := [(c.pc, byte)] }} c = .ok (resume c byte) := by
-  simp [resume, __kayo_fn_{cpu}__call_{method}, __kayo_hook_busmem_read, Bind.bind,
-    Pure.pure, KayoRes.bind, KayoLift.kLift]
-
-def child : EffStep BusMem Cpu := fun s q r u =>
-  s.2 > 0 ∧ q = s.1.pc ∧ u = (resume s.1 r, .ofNat (s.2.toNat - 1))
-
-def read (b : {bus}__Inst) (q : UInt16) := (__kayo_fn_{bus}__call_read b q).2
-
-def bus : EffectHandler BusMem {bus}__Inst where
-  observe := read
-  step := fun b q r u => __kayo_fn_{bus}__call_read b q = (u, r)
-  lawful := by
-    intro b q r u hit
-    change (b, read b q) = (u, r) at hit
-    cases hit
-    exact ⟨rfl, rfl⟩
-
-def cpuSim : ComponentSim child :=
-  component "{cpu}" child (fun q r s u =>
-    s.2 > 0 ∧ q = s.1.pc ∧
-    {cpu}_rule_{method}_{idx} {{ busmem_read := [(q, r)] }} s.1.toCfg = .ok (u.1.toCfg, none) ∧
-    u.2 = .ofNat (s.2.toNat - 1)) (by
-      rintro ⟨c, f⟩ q r ⟨d, n⟩
-      refine and_congr_right fun _ => and_congr_right fun eq => ?_
-      subst q
-      change UInt8 at r
-      simp [{cpu}_rule_{method}_{idx}, resume, __kayo_fn_{cpu}__call_{method}, Bind.bind, Pure.pure, KayoRes.bind, KayoLift.kLift,
-        __kayo_hook_busmem_read, {cpu}__Inst.toCfg, Prod.mk.injEq]
-      cases d
-      simp [eq_comm])
-
-def internal : HandledMachine child bus :=
-  ⟨cpuSim, component "{bus}" bus.step (fun q r b u => (b, read b q) = (u, r))
-    (fun _ _ _ _ => Iff.rfl)⟩
-"#
-    )
-}
-
-fn busmem_swap(name: &str, cpu: &str, bus: &str) -> String {
-    format!(
-        r#"def wasm (w : BusMemHooks) : EffectHandler BusMem Nat :=
-  .host (fun _ => w.read) (fun n q => (w.read q, n + 1)) (fun _ _ => ⟨rfl, rfl⟩)
-
-def external (w : BusMemHooks) : HandledMachine child (wasm w) :=
-  ⟨cpuSim, component "WasmBusMem" (wasm w).step
-    (fun q r n v => (w.read q, n + 1) = (r, v)) (fun _ _ _ _ => Iff.rfl)⟩
-
-def paired (w : BusMemHooks) (b : {bus}__Inst) (_ : Nat) := read b = w.read
-
-theorem equivalent (w : BusMemHooks) : HandlerEquiv bus (wasm w) (paired w) where
-  same := fun _ _ h => h
-  forth := by
-    intro b n q r u eq hit
-    change (b, read b q) = (u, r) at hit
-    cases hit
-    exact ⟨n + 1, Prod.ext (congrFun eq.symm q) rfl, eq⟩
-  back := by
-    intro b n q r v eq hit
-    change (w.read q, n + 1) = (r, v) at hit
-    cases hit
-    exact ⟨b, Prod.ext rfl (congrFun eq q), eq⟩
-
-theorem effect_swap_equiv (w : BusMemHooks) (c : Cpu) (b : {bus}__Inst) (n : Nat)
-    (same : ∀ q, read b q = w.read q) : SwapEquiv internal (external w) (paired w) c b n :=
-  KayoBridge.effect_swap_equiv internal (external w) (equivalent w)
-    (internal.injective (component_injective "{cpu}") (component_injective "{bus}"))
-    ((external w).injective (component_injective "{cpu}") (component_injective "WasmBusMem"))
-    c (funext same)
-
-theorem handled_forward_sim (h : __KayoHooks) :
-    ForwardSim ({name}StepRel h) (internal.encode ∘ splitCfg) internal.rules :=
-  fun {{_ _}} e => KayoBridge.handled_forward_sim internal ((cycle_iff h _ _).mp e)
-
-theorem handled_backward_sim (h : __KayoHooks) :
-    BackwardSim ({name}StepRel h) (internal.encode ∘ splitCfg) internal.rules := by
-  intro s p e
-  obtain ⟨u, eq, hit⟩ := KayoBridge.handled_backward_sim internal (a := splitCfg s) e
-  exact ⟨pack u, eq, (cycle_iff h _ _).mpr hit⟩
-end Bridge.{name}.EffectCert
-"#
-    )
-}
+mod effects;
 
 enum Evidence {
     Trace,
-    Equations(EquationAdapter),
+    Equations(String),
     Effect(String),
 }
 
 impl Evidence {
-    fn select(core: &CoreProgram, m: &CoreMachine) -> Self {
-        if let Some(proof) = busmem_certificate(core, m) {
+    fn select(core: &CoreProgram, m: &CoreMachine, def: &Definition) -> Self {
+        if let Some(proof) = effects::certificate(core, m) {
             Self::Effect(proof)
-        } else if let Some(adapter) = equation_adapter(m) {
-            Self::Equations(adapter)
+        } else if let Some(proof) = equations::certificate(m, def) {
+            Self::Equations(proof)
         } else {
             Self::Trace
         }
@@ -1153,6 +792,7 @@ impl Evidence {
                 "EqCert.backward",
                 "EqCert.arbitrary_length",
                 "EqCert.invariant_transfer",
+                "EqCert.withInputs",
             ],
             Self::Effect(_) => &[
                 "EffectCert.resume_ok",
@@ -1449,7 +1089,7 @@ pub fn certify(
             rows.len()
         )));
     }
-    let evidence = Evidence::select(core, m);
+    let evidence = Evidence::select(core, m, &def);
     let mut add = |path: &str, contents: String| {
         files.push(EmittedFile {
             path: path.into(),
@@ -1471,7 +1111,7 @@ pub fn certify(
         &format!("Bridge/{name}Certificates.lean"),
         certificates(name, &rows),
     );
-    add("equations.kore", equation_slice(&def));
+    add("equations.kore", equation_slice(&def, m));
     add(
         &format!("Bridge/{name}Emission.lean"),
         emission_check(name, &evidence),
@@ -1479,10 +1119,7 @@ pub fn certify(
     add("tools/AuditBridge.lean", audit(name, &evidence));
     match evidence {
         Evidence::Trace => (),
-        Evidence::Equations(adapter) => add(
-            &format!("Bridge/{name}EqCert.lean"),
-            equation_certificate(name, &adapter),
-        ),
+        Evidence::Equations(proof) => add(&format!("Bridge/{name}EqCert.lean"), proof),
         Evidence::Effect(proof) => add(&format!("Bridge/{name}EffectCert.lean"), proof),
     }
     Ok(Certification {

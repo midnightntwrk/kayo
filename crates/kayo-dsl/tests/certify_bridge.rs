@@ -49,7 +49,14 @@ fn cli() -> &'static Path {
     CLI.get_or_init(|| {
         let build = Command::new(env!("CARGO"))
             .current_dir(root())
-            .args(["build", "-p", "kayo-cli", "--message-format=json"])
+            .args([
+                "build",
+                "-j",
+                "4",
+                "-p",
+                "kayo-cli",
+                "--message-format=json",
+            ])
             .output()
             .expect("build CLI");
         success(&build);
@@ -113,7 +120,11 @@ impl Project {
         let def = parse_definition(&self.read("definition.kore")).expect("parse original KORE");
         let mut heads = BTreeSet::new();
         let shared = include_str!("../../../lean/kayo-bridge/KayoBridge/Encode.lean");
-        for line in shared.lines().chain(src.lines()) {
+        for line in shared
+            .lines()
+            .take_while(|s| !s.starts_with("class Faithful"))
+            .chain(src.lines())
+        {
             let Some((_, rest)) = line.split_once("ctor \"") else {
                 continue;
             };
@@ -158,7 +169,7 @@ impl Project {
 
     fn verify(&self, input: &Path, name: &str, steps: usize, probe: &str) {
         let out = Command::new(cli())
-            .arg("certify")
+            .args(["lean", "certify"])
             .arg(input)
             .args(["--machine", name, "--out"])
             .arg(&self.0)
@@ -177,10 +188,12 @@ impl Project {
             String::new()
         } else {
             let clauses = match name {
-                "TokenBank" | "Utxo" => 13,
-                "Sm83Coroutine" => 16,
-                "DisjointStepper" => 18,
-                "Guarded" => 19,
+                "TokenBank" => 15,
+                "Utxo" => 14,
+                "Sm83Coroutine" => 23,
+                "DisjointStepper" => 24,
+                "Guarded" | "MeteredCounter" => 20,
+                "TaskQueue" => 16,
                 _ => panic!("missing equation count for {name}"),
             };
             assert!(
@@ -190,6 +203,10 @@ impl Project {
             format!(
                 r"
 open KayoBridge KoreLean
+example : Faithful {name}Cfg := inferInstance
+example (n : Nat) (s : {name}Cfg) (p : Pat) :
+    KoreSteps EqCert.combined n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN transition n s u :=
+  EqCert.withInputs.steps
 example : EqSound EqCert.model EqCert.equations := EqCert.eqSound
 example (n : Nat) (s : {name}Cfg) (p : Pat) :
     KoreSteps EqCert.projected n (toKore s) p ↔ ∃ u, p = toKore u ∧ StepsN ({name}StepRel hooks) n s u :=
@@ -276,13 +293,18 @@ fn guarded_bank() {
 example : __kayo_law_conservation_and_progress hooks trace = .ok true := trace_conservation_and_progress
 example : (config 3).tapes = ⟨0, 10, 4⟩ := rfl
 example : ∀ i : Node, (config i).tapes.alice.toNat + (config i).tapes.bob.toNat = 10 := by decide +kernel
-example : ¬ EqSound GeneralSimExamples.inertModel EqCert.equations :=
-  GeneralSimExamples.inert_picker_refuted",
+def inert : KoreModel := ⟨fun _ _ => stepStuck⟩
+example : ¬ EqSound inert EqCert.equations := by
+  intro sound
+  have h := EqCert.rule0 sound hooks (config 0)
+  exact (by decide +kernel : stepStuck ≠ EqCert.fields.output
+    (EqCert.convert (TokenBank_rule_transfer_one_0 hooks (config 0)))) h",
     );
     let inert = p.lean(
         r"import Bridge.TokenBankEqCert
 open KayoBridge Bridge.TokenBank
-example : EqSound GeneralSimExamples.inertModel EqCert.equations := EqCert.eqSound",
+def inert : KoreModel := ⟨fun _ _ => stepStuck⟩
+example : EqSound inert EqCert.equations := EqCert.eqSound",
     );
     assert!(
         !inert.status.success() && log(&inert).contains("Type mismatch"),
@@ -490,8 +512,123 @@ example : KoreSteps internal.rules 2 (internal.encode (splitCfg (config 0)))
   forward_sim_steps (s := config 0) (u := config 2) (EffectCert.handled_forward_sim hooks)
     (.succ (b := config 1) (show HardwareGbStepRel hooks (config 0) (config 1) from ⟨none, HardwareGb_step_sound rfl⟩)
       (.succ (show HardwareGbStepRel hooks (config 1) (config 2) from ⟨none, HardwareGb_step_sound rfl⟩) .zero))
-example (c : Cpu) (b : Bus__Inst) :
+example (c : ClientState) (b : Bus__Inst) :
     SwapEquiv internal (external ⟨read b⟩) (paired ⟨read b⟩) c b 0 :=
   EffectCert.effect_swap_equiv _ _ _ _ (fun _ => rfl)",
+    );
+}
+
+#[test]
+fn c06_machine_independence() {
+    fn scan(dir: &Path, extension: &str) {
+        for entry in fs::read_dir(dir).expect("source directory") {
+            let path = entry.expect("source file").path();
+            if path.is_dir() {
+                scan(&path, extension);
+            } else if path.extension().is_some_and(|e| e == extension) {
+                let source = fs::read_to_string(&path).expect("source");
+                for machine in [
+                    "Sm83Coroutine",
+                    "TokenBank",
+                    "DisjointStepper",
+                    "MiniEvm",
+                    "Sm83Spec",
+                    "EvmSpec",
+                    "Guarded",
+                    "Utxo",
+                    "MeteredCounter",
+                    "TaskQueue",
+                ] {
+                    assert!(
+                        !source.contains(machine),
+                        "{} mentions {machine}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    scan(&root().join("crates/kayo-dsl/src"), "rs");
+    scan(&root().join("lean/kayo-bridge/KayoBridge"), "lean");
+}
+
+#[test]
+fn guarded_multi_tape() {
+    let src = Project::new("guarded_multi_tape_source");
+    let input = src.0.join("main.kayo");
+    fs::write(
+        &input,
+        r"
+machine MeteredCounter {
+    tapes { budget: U16, total: U32, enabled: Bool, }
+    rule charge {
+        enabled: true,
+        total: n => n + 3,
+        budget: b => b - 2,
+    } where {
+        requires b >= 2;
+        requires n < 100;
+    }
+    rule close {
+        enabled: true => false,
+        budget: b,
+    } where { requires b < 2; }
+}
+test metered { MeteredCounter::run({ budget: 7, total: 2, enabled: true }).last.tapes }
+",
+    )
+    .expect("held-out machine");
+    Project::new("guarded_multi_tape").verify(
+        &input,
+        "MeteredCounter",
+        4,
+        r"
+example : (config 3).tapes = ⟨1, 11, true⟩ := rfl
+example : (config 4).tapes = ⟨1, 11, false⟩ := rfl",
+    );
+}
+
+#[test]
+fn typestate_list_with_inputs() {
+    let src = Project::new("typestate_list_with_inputs_source");
+    let input = src.0.join("main.kayo");
+    fs::write(
+        &input,
+        r"
+enum Job { Fast, Slow }
+machine TaskQueue {
+    tapes { pending: List<Job>, current: Job, completed: U64, }
+    states { Ready, Busy, Finished, }
+    rule take: Ready -> Busy {
+        pending: [job, rest @ ..] => rest,
+        current: _ => job,
+    }
+    rule finish(count: U64): Busy -> Ready {
+        completed: n => n + count,
+    }
+    rule stop: Ready -> Finished {
+        pending: [],
+    }
+}
+test drain {
+    let t = TaskQueue::run({ pending: [Job::Fast, Job::Slow], current: Job::Slow, completed: 0 })
+      handle { Busy => finish(1), };
+    t.last.tapes
+}
+",
+    )
+    .expect("held-out machine");
+    Project::new("typestate_list_with_inputs").verify(
+        &input,
+        "TaskQueue",
+        5,
+        r"
+example : (config 1).state = .Busy := rfl
+example : handled (config 1) (config 2) := ⟨rfl, none, rfl⟩
+example : handled (config 3) (config 4) := ⟨rfl, none, rfl⟩
+example : KoreStep EqCert.combined (toKore (config 1)) (toKore (config 2)) :=
+  EqCert.withInputs.forward (.inr ⟨rfl, none, rfl⟩)
+example : (config 5).state = .Finished := rfl
+example : (config 5).tapes = ⟨[], .Slow, 2⟩ := rfl",
     );
 }

@@ -607,7 +607,7 @@ pub struct ProofBoundsRow {
 pub struct ProofLeanRow {
     /// Case ID or spec name.
     pub case_id: String,
-    /// Lean theorem identifier (e.g. `sm83_op_roundtrip`, `TokenBank_step_sound`).
+    /// Lean theorem identifier for the checked obligation.
     pub theorem_name: String,
     /// Obligation kind (`codec-roundtrip` or `step-soundness`).
     pub kind: String,
