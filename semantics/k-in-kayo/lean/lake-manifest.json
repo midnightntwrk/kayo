@@ -6,9 +6,9 @@
    "name": "«kayo-prelude»",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "../kayo-prelude",
+   "dir": "../../../lean/kayo-prelude",
    "copy": false,
    "configFile": "lakefile.lean"}],
- "name": "«kayo-lang-proofs»",
+ "name": "«mini-k-proofs»",
  "lakeDir": ".lake",
  "fixedToolchain": false}

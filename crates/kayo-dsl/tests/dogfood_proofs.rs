@@ -63,22 +63,38 @@ fn check_imports(dir: &Path) {
     }
 }
 
+fn package_path(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics")
+        .join(path)
+}
+
 #[test]
 fn dogfood_proofs() {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-lang-proofs");
     let kayo = cli();
+    for (path, specs) in [
+        ("kayo-lang/lean", 1),
+        ("kayo-lang-ir/lean", 1),
+        ("k-in-kayo/lean", 1),
+        ("kayo-lang/examples-lean", 2),
+    ] {
+        check_package(&kayo, &package_path(path), specs);
+    }
+}
+
+fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let generate = || {
         checked(
             Command::new("./generate.sh")
-                .current_dir(&package)
-                .env("KAYO", &kayo),
+                .current_dir(package)
+                .env("KAYO", kayo),
         )
     };
-    let build = || checked(Command::new("lake").current_dir(&package).arg("build"));
+    let build = || checked(Command::new("lake").current_dir(package).arg("build"));
     let lean = |args: &[&str]| {
         checked(
-            Command::new(&kayo)
-                .current_dir(&package)
+            Command::new(kayo)
+                .current_dir(package)
                 .arg("lean")
                 .args(args),
         )
@@ -90,15 +106,15 @@ fn dogfood_proofs() {
             .trim(),
         "leanprover/lean4:v4.37.0"
     );
-    let version = checked(Command::new("lean").current_dir(&package).arg("--version"));
+    let version = checked(Command::new("lean").current_dir(package).arg("--version"));
     assert!(version.contains("version 4.37.0,"), "{version}");
     generate();
-    check_imports(&package);
+    check_imports(package);
     build();
     let unchanged = generate();
     assert_eq!(
         unchanged.matches("Wrote 0 changed files").count(),
-        4,
+        specs,
         "{unchanged}"
     );
     let replay = build();
@@ -111,6 +127,31 @@ fn dogfood_proofs() {
     let freeze = lean(&["freeze-check", ".", "--freeze", "freeze.txt"]);
     let roots = fs::read_to_string(package.join("freeze.txt")).expect("theorem freeze");
     let count = roots.lines().skip(3).count();
+    let required: &[&str] = if package.ends_with("k-in-kayo/lean") {
+        &[
+            "minik_substitution_iff",
+            "minik_step",
+            "minik_kore_preserved",
+            "minik_trace_length",
+        ]
+    } else if package.ends_with("examples-lean") {
+        &[
+            "sm83_terminal_unique",
+            "sm83_opcode_roundtrip",
+            "evm_terminal_unique",
+            "evm_schedule_step",
+            "evm_schedule_preserved",
+        ]
+    } else {
+        &[]
+    };
+    for name in required {
+        let prefix = format!("KayoLangProofs.{name} ");
+        assert!(
+            roots.lines().skip(3).any(|line| line.starts_with(&prefix)),
+            "missing {name}"
+        );
+    }
     assert!(
         freeze.contains(&format!("Verified {count} theorems")),
         "{freeze}"
@@ -140,7 +181,32 @@ fn workspace_clippy() {
 
 #[test]
 fn benchmark_covers_frozen_proofs() {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-lang-proofs");
+    check_benchmark(
+        "kayo-lang/lean",
+        "KayoLangProofs.",
+        &[
+            "match_useful_sound",
+            "match_coverage_sound",
+            "ctor_payload_refines_variant",
+            "tuple_matrix_completeness",
+            "u256_checked_bounds",
+            "u256_ne_negative",
+        ],
+    );
+    check_benchmark(
+        "kayo-lang-ir/lean",
+        "CoreIrProofs.",
+        &[
+            "residue_bounds",
+            "euclidean_reconstruction",
+            "u256_add_overflow",
+            "eval_fuel_mono",
+        ],
+    );
+}
+
+fn check_benchmark(path: &str, namespace: &str, required: &[&str]) {
+    let package = package_path(path);
     let report: toml::Table = fs::read_to_string(package.join("BENCHMARK.toml"))
         .expect("read proof measurements")
         .parse()
@@ -173,20 +239,13 @@ fn benchmark_covers_frozen_proofs() {
     );
     let proofs = roots
         .iter()
-        .filter_map(|name| name.strip_prefix("KayoLangProofs."))
+        .filter_map(|name| name.strip_prefix(namespace))
         .collect::<BTreeSet<_>>();
     assert_eq!(
         report["generated_theorems"].as_integer(),
         i64::try_from(roots.len() - proofs.len()).ok()
     );
-    for name in [
-        "match_useful_sound",
-        "match_coverage_sound",
-        "ctor_payload_refines_variant",
-        "tuple_matrix_completeness",
-        "u256_checked_bounds",
-        "u256_ne_negative",
-    ] {
+    for &name in required {
         assert!(proofs.contains(name), "missing frozen theorem {name}");
     }
     let current = &report["current"];
@@ -194,24 +253,26 @@ fn benchmark_covers_frozen_proofs() {
         current["theorems"].as_integer(),
         i64::try_from(proofs.len()).ok()
     );
-    let iterations = report["iteration"].as_array().expect("measurements");
-    assert_eq!(iterations.len(), 4);
-    for (is_current, row) in iterations
-        .iter()
-        .chain([&report["rejected"]])
-        .map(|row| (false, row))
-        .chain(std::iter::once((true, current)))
-    {
+    let measured = current["raw_heartbeats"].as_table().expect("theorem costs");
+    assert_eq!(
+        measured.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        proofs
+    );
+    let mut rows = vec![current];
+    if path == "kayo-lang/lean" {
+        let iterations = report["iteration"].as_array().expect("measurements");
+        assert_eq!(iterations.len(), 4);
+        rows.extend(iterations);
+        rows.push(&report["rejected"]);
+    }
+    for row in rows {
         let costs = row["raw_heartbeats"].as_table().expect("theorem costs");
         assert_eq!(
             row["theorems"].as_integer(),
             i64::try_from(costs.len()).ok()
         );
         let mut total = 0;
-        for (name, cost) in costs {
-            if is_current {
-                assert!(proofs.contains(name.as_str()), "{name}");
-            }
+        for cost in costs.values() {
             total += cost.as_integer().expect("raw heartbeats");
         }
         assert_eq!(row["heartbeats"].as_integer(), Some(total));

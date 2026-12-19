@@ -1,0 +1,58 @@
+import Sm83Spec
+import EvmSpec
+
+open KayoSpec
+namespace KayoLangProofs
+
+section
+open KayoSpec.Sm83Spec
+
+theorem sm83_terminal_unique (hooks : __KayoHooks) (a b c : Sm83Cfg)
+    (ab : Sm83Star hooks a b) (ac : Sm83Star hooks a c)
+    (hb : Terminal (Sm83StepRel hooks) b) (hc : Terminal (Sm83StepRel hooks) c) : b = c := by
+  apply Deterministic.terminal_unique (Sm83_deterministic hooks) ab ac hb hc
+
+theorem sm83_opcode_roundtrip (byte : UInt8) (op : Op)
+    (decoded : __kayo_fn_sm83_op_decode byte = some op) :
+    __kayo_fn_sm83_op_encode op = byte := by
+  have allBytes : ∀ i : Fin 256,
+      (match __kayo_fn_sm83_op_decode (UInt8.ofFin i) with
+       | some v => __kayo_fn_sm83_op_encode v == UInt8.ofFin i
+       | none => true) = true := by decide +kernel
+  have h := allBytes byte.toFin
+  change (match __kayo_fn_sm83_op_decode byte with
+    | some v => __kayo_fn_sm83_op_encode v == byte
+    | none => true) = true at h
+  rw [decoded] at h
+  exact eq_of_beq h
+
+end
+
+section
+open KayoSpec.EvmSpec
+
+theorem evm_terminal_unique (hooks : __KayoHooks) (a b c : MiniEvmCfg)
+    (ab : MiniEvmStar hooks a b) (ac : MiniEvmStar hooks a c)
+    (hb : Terminal (MiniEvmStepRel hooks) b) (hc : Terminal (MiniEvmStepRel hooks) c) : b = c := by
+  apply Deterministic.terminal_unique (MiniEvm_deterministic hooks) ab ac hb hc
+
+theorem evm_schedule_step (hooks : __KayoHooks) (a b : MiniEvmCfg)
+    (step : MiniEvmStepRel hooks a b) :
+    (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
+  obtain ⟨ev, fired⟩ := step
+  cases fired <;> rename_i hit
+  all_goals
+    dsimp only [MiniEvm_rule_exec_push_0, MiniEvm_rule_exec_add_1, MiniEvm_rule_exec_hash_2,
+      Bind.bind, pure] at hit
+    repeat split at hit
+    all_goals cases hit <;> rfl
+
+theorem evm_schedule_preserved (hooks : __KayoHooks) (a b : MiniEvmCfg)
+    (steps : MiniEvmStar hooks a b) :
+    (b.tapes.g_base, b.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash) := by
+  exact steps.preserved (I := fun c =>
+    (c.tapes.g_base, c.tapes.g_hash) = (a.tapes.g_base, a.tapes.g_hash))
+    (fun x y step same => (evm_schedule_step hooks x y step).trans same) rfl
+
+end
+end KayoLangProofs
