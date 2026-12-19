@@ -3,7 +3,7 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::string::{KoreString, LiteralEncoding};
@@ -80,7 +80,6 @@ impl fmt::Display for Identifier {
 }
 
 /// KORE sort expression.
-#[derive(Serialize, Deserialize)]
 pub enum Sort {
     /// Sort variable such as `S`.
     Variable(Identifier),
@@ -562,8 +561,7 @@ impl Sentence {
     }
 }
 
-/// Complete KORE 7.1.337 pattern expression with iterative stack-safe `Drop`, `Clone`, `PartialEq`, and `Hash`.
-#[derive(Serialize, Deserialize)]
+/// Complete KORE 7.1.337 pattern expression with iterative stack-safe `Drop`, `Clone`, `PartialEq`, `Hash`, `Serialize`, and `Deserialize`.
 pub enum Pattern {
     /// Element variable `X:S`.
     ElementVariable {
@@ -1304,6 +1302,540 @@ impl Hash for Pattern {
 impl fmt::Debug for Pattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         crate::printer::print_pattern(self, f)
+    }
+}
+
+#[derive(Serialize)]
+enum FlatSortRef<'a> {
+    Variable(&'a Identifier),
+    Actual { name: &'a Identifier, arity: usize },
+}
+
+#[derive(Deserialize)]
+enum FlatSortOwned {
+    Variable(Identifier),
+    Actual { name: Identifier, arity: usize },
+}
+
+impl Serialize for Sort {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut nodes = Vec::new();
+        let mut work = vec![(self, false)];
+        while let Some((node, visited)) = work.pop() {
+            match node {
+                Self::Variable(id) => nodes.push(FlatSortRef::Variable(id)),
+                Self::Actual { name, args } if args.is_empty() => {
+                    nodes.push(FlatSortRef::Actual { name, arity: 0 });
+                }
+                Self::Actual { name, args } => {
+                    if visited {
+                        nodes.push(FlatSortRef::Actual {
+                            name,
+                            arity: args.len(),
+                        });
+                    } else {
+                        work.push((node, true));
+                        for arg in args.iter().rev() {
+                            work.push((arg, false));
+                        }
+                    }
+                }
+            }
+        }
+        nodes.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Sort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let nodes = Vec::<FlatSortOwned>::deserialize(deserializer)?;
+        let mut stack: Vec<Self> = Vec::new();
+        for node in nodes {
+            match node {
+                FlatSortOwned::Variable(id) => stack.push(Self::Variable(id)),
+                FlatSortOwned::Actual { name, arity } => {
+                    if stack.len() < arity {
+                        return Err(serde::de::Error::custom(
+                            "malformed serialized Sort: stack underflow",
+                        ));
+                    }
+                    let split = stack.len() - arity;
+                    let args: Box<[Self]> = stack.drain(split..).collect();
+                    stack.push(Self::Actual { name, args });
+                }
+            }
+        }
+        if stack.len() != 1 {
+            return Err(serde::de::Error::custom(
+                "malformed serialized Sort: expected single root",
+            ));
+        }
+        Ok(stack.pop().expect("checked stack len == 1"))
+    }
+}
+
+#[derive(Serialize)]
+enum FlatPatternRef<'a> {
+    ElementVariable {
+        name: &'a Identifier,
+        sort: &'a Sort,
+    },
+    SetVariable {
+        name: &'a Identifier,
+        sort: &'a Sort,
+    },
+    StringLiteral(&'a str),
+    Application {
+        symbol: &'a Identifier,
+        sort_args: &'a [Sort],
+        arity: usize,
+    },
+    DomainValue {
+        sort: &'a Sort,
+        value: &'a str,
+    },
+    Top {
+        sort: &'a Sort,
+    },
+    Bottom {
+        sort: &'a Sort,
+    },
+    Not {
+        sort: &'a Sort,
+    },
+    And {
+        sort: &'a Sort,
+        arity: usize,
+    },
+    Or {
+        sort: &'a Sort,
+        arity: usize,
+    },
+    Implies {
+        sort: &'a Sort,
+    },
+    Iff {
+        sort: &'a Sort,
+    },
+    Exists {
+        sort: &'a Sort,
+        variable: &'a Variable,
+    },
+    Forall {
+        sort: &'a Sort,
+        variable: &'a Variable,
+    },
+    Mu {
+        variable: &'a Variable,
+    },
+    Nu {
+        variable: &'a Variable,
+    },
+    Ceil {
+        operand_sort: &'a Sort,
+        result_sort: &'a Sort,
+    },
+    Floor {
+        operand_sort: &'a Sort,
+        result_sort: &'a Sort,
+    },
+    Equals {
+        operand_sort: &'a Sort,
+        result_sort: &'a Sort,
+    },
+    In {
+        operand_sort: &'a Sort,
+        result_sort: &'a Sort,
+    },
+    Next {
+        sort: &'a Sort,
+    },
+    Rewrites {
+        sort: &'a Sort,
+    },
+    LeftAssoc {
+        symbol: &'a Identifier,
+        sort_args: &'a [Sort],
+        arity: usize,
+    },
+    RightAssoc {
+        symbol: &'a Identifier,
+        sort_args: &'a [Sort],
+        arity: usize,
+    },
+}
+
+#[derive(Deserialize)]
+enum FlatPatternOwned {
+    ElementVariable {
+        name: Identifier,
+        sort: Sort,
+    },
+    SetVariable {
+        name: Identifier,
+        sort: Sort,
+    },
+    StringLiteral(String),
+    Application {
+        symbol: Identifier,
+        sort_args: Box<[Sort]>,
+        arity: usize,
+    },
+    DomainValue {
+        sort: Sort,
+        value: String,
+    },
+    Top {
+        sort: Sort,
+    },
+    Bottom {
+        sort: Sort,
+    },
+    Not {
+        sort: Sort,
+    },
+    And {
+        sort: Sort,
+        arity: usize,
+    },
+    Or {
+        sort: Sort,
+        arity: usize,
+    },
+    Implies {
+        sort: Sort,
+    },
+    Iff {
+        sort: Sort,
+    },
+    Exists {
+        sort: Sort,
+        variable: Variable,
+    },
+    Forall {
+        sort: Sort,
+        variable: Variable,
+    },
+    Mu {
+        variable: Variable,
+    },
+    Nu {
+        variable: Variable,
+    },
+    Ceil {
+        operand_sort: Sort,
+        result_sort: Sort,
+    },
+    Floor {
+        operand_sort: Sort,
+        result_sort: Sort,
+    },
+    Equals {
+        operand_sort: Sort,
+        result_sort: Sort,
+    },
+    In {
+        operand_sort: Sort,
+        result_sort: Sort,
+    },
+    Next {
+        sort: Sort,
+    },
+    Rewrites {
+        sort: Sort,
+    },
+    LeftAssoc {
+        symbol: Identifier,
+        sort_args: Box<[Sort]>,
+        arity: usize,
+    },
+    RightAssoc {
+        symbol: Identifier,
+        sort_args: Box<[Sort]>,
+        arity: usize,
+    },
+}
+
+impl Pattern {
+    fn to_flat_ref(&self) -> FlatPatternRef<'_> {
+        match self {
+            Self::ElementVariable { name, sort } => FlatPatternRef::ElementVariable { name, sort },
+            Self::SetVariable { name, sort } => FlatPatternRef::SetVariable { name, sort },
+            Self::StringLiteral(value) => FlatPatternRef::StringLiteral(value),
+            Self::Application {
+                symbol,
+                sort_args,
+                args,
+            } => FlatPatternRef::Application {
+                symbol,
+                sort_args,
+                arity: args.len(),
+            },
+            Self::DomainValue { sort, value } => FlatPatternRef::DomainValue { sort, value },
+            Self::Top { sort } => FlatPatternRef::Top { sort },
+            Self::Bottom { sort } => FlatPatternRef::Bottom { sort },
+            Self::Not { sort, .. } => FlatPatternRef::Not { sort },
+            Self::And { sort, args } => FlatPatternRef::And {
+                sort,
+                arity: args.len(),
+            },
+            Self::Or { sort, args } => FlatPatternRef::Or {
+                sort,
+                arity: args.len(),
+            },
+            Self::Implies { sort, .. } => FlatPatternRef::Implies { sort },
+            Self::Iff { sort, .. } => FlatPatternRef::Iff { sort },
+            Self::Exists { sort, variable, .. } => FlatPatternRef::Exists { sort, variable },
+            Self::Forall { sort, variable, .. } => FlatPatternRef::Forall { sort, variable },
+            Self::Mu { variable, .. } => FlatPatternRef::Mu { variable },
+            Self::Nu { variable, .. } => FlatPatternRef::Nu { variable },
+            Self::Ceil {
+                operand_sort,
+                result_sort,
+                ..
+            } => FlatPatternRef::Ceil {
+                operand_sort,
+                result_sort,
+            },
+            Self::Floor {
+                operand_sort,
+                result_sort,
+                ..
+            } => FlatPatternRef::Floor {
+                operand_sort,
+                result_sort,
+            },
+            Self::Equals {
+                operand_sort,
+                result_sort,
+                ..
+            } => FlatPatternRef::Equals {
+                operand_sort,
+                result_sort,
+            },
+            Self::In {
+                operand_sort,
+                result_sort,
+                ..
+            } => FlatPatternRef::In {
+                operand_sort,
+                result_sort,
+            },
+            Self::Next { sort, .. } => FlatPatternRef::Next { sort },
+            Self::Rewrites { sort, .. } => FlatPatternRef::Rewrites { sort },
+            Self::LeftAssoc {
+                symbol,
+                sort_args,
+                args,
+            } => FlatPatternRef::LeftAssoc {
+                symbol,
+                sort_args,
+                arity: args.len(),
+            },
+            Self::RightAssoc {
+                symbol,
+                sort_args,
+                args,
+            } => FlatPatternRef::RightAssoc {
+                symbol,
+                sort_args,
+                arity: args.len(),
+            },
+        }
+    }
+}
+
+impl Serialize for Pattern {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut nodes = Vec::new();
+        let mut work = vec![(self, false)];
+        let mut children = Vec::new();
+        while let Some((node, visited)) = work.pop() {
+            if visited {
+                nodes.push(node.to_flat_ref());
+            } else {
+                children.clear();
+                node.direct_children(&mut children);
+                if children.is_empty() {
+                    nodes.push(node.to_flat_ref());
+                } else {
+                    work.push((node, true));
+                    for &child in children.iter().rev() {
+                        work.push((child, false));
+                    }
+                }
+            }
+        }
+        nodes.serialize(serializer)
+    }
+}
+
+fn pop_one<E: serde::de::Error>(stack: &mut Vec<Pattern>) -> Result<Box<Pattern>, E> {
+    stack
+        .pop()
+        .map(Box::new)
+        .ok_or_else(|| E::custom("malformed serialized Pattern: stack underflow"))
+}
+
+fn pop_two<E: serde::de::Error>(
+    stack: &mut Vec<Pattern>,
+) -> Result<(Box<Pattern>, Box<Pattern>), E> {
+    let right = pop_one(stack)?;
+    let left = pop_one(stack)?;
+    Ok((left, right))
+}
+
+fn pop_many<E: serde::de::Error>(
+    stack: &mut Vec<Pattern>,
+    arity: usize,
+) -> Result<Box<[Pattern]>, E> {
+    if stack.len() < arity {
+        return Err(E::custom("malformed serialized Pattern: stack underflow"));
+    }
+    let split = stack.len() - arity;
+    Ok(stack.drain(split..).collect())
+}
+
+impl<'de> Deserialize<'de> for Pattern {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive iterative post-order decoder over all 24 KORE Pattern variants"
+    )]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let nodes = Vec::<FlatPatternOwned>::deserialize(deserializer)?;
+        let mut stack: Vec<Self> = Vec::new();
+        for node in nodes {
+            let pat = match node {
+                FlatPatternOwned::ElementVariable { name, sort } => {
+                    Self::ElementVariable { name, sort }
+                }
+                FlatPatternOwned::SetVariable { name, sort } => Self::SetVariable { name, sort },
+                FlatPatternOwned::StringLiteral(value) => Self::StringLiteral(value),
+                FlatPatternOwned::Application {
+                    symbol,
+                    sort_args,
+                    arity,
+                } => Self::Application {
+                    symbol,
+                    sort_args,
+                    args: pop_many(&mut stack, arity)?,
+                },
+                FlatPatternOwned::DomainValue { sort, value } => Self::DomainValue { sort, value },
+                FlatPatternOwned::Top { sort } => Self::Top { sort },
+                FlatPatternOwned::Bottom { sort } => Self::Bottom { sort },
+                FlatPatternOwned::Not { sort } => Self::Not {
+                    sort,
+                    arg: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::And { sort, arity } => Self::And {
+                    sort,
+                    args: pop_many(&mut stack, arity)?,
+                },
+                FlatPatternOwned::Or { sort, arity } => Self::Or {
+                    sort,
+                    args: pop_many(&mut stack, arity)?,
+                },
+                FlatPatternOwned::Implies { sort } => {
+                    let (left, right) = pop_two(&mut stack)?;
+                    Self::Implies { sort, left, right }
+                }
+                FlatPatternOwned::Iff { sort } => {
+                    let (left, right) = pop_two(&mut stack)?;
+                    Self::Iff { sort, left, right }
+                }
+                FlatPatternOwned::Exists { sort, variable } => Self::Exists {
+                    sort,
+                    variable: Box::new(variable),
+                    body: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Forall { sort, variable } => Self::Forall {
+                    sort,
+                    variable: Box::new(variable),
+                    body: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Mu { variable } => Self::Mu {
+                    variable: Box::new(variable),
+                    body: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Nu { variable } => Self::Nu {
+                    variable: Box::new(variable),
+                    body: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Ceil {
+                    operand_sort,
+                    result_sort,
+                } => Self::Ceil {
+                    operand_sort: Box::new(operand_sort),
+                    result_sort,
+                    arg: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Floor {
+                    operand_sort,
+                    result_sort,
+                } => Self::Floor {
+                    operand_sort: Box::new(operand_sort),
+                    result_sort,
+                    arg: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Equals {
+                    operand_sort,
+                    result_sort,
+                } => {
+                    let (left, right) = pop_two(&mut stack)?;
+                    Self::Equals {
+                        operand_sort: Box::new(operand_sort),
+                        result_sort,
+                        left,
+                        right,
+                    }
+                }
+                FlatPatternOwned::In {
+                    operand_sort,
+                    result_sort,
+                } => {
+                    let (left, right) = pop_two(&mut stack)?;
+                    Self::In {
+                        operand_sort: Box::new(operand_sort),
+                        result_sort,
+                        left,
+                        right,
+                    }
+                }
+                FlatPatternOwned::Next { sort } => Self::Next {
+                    sort,
+                    arg: pop_one(&mut stack)?,
+                },
+                FlatPatternOwned::Rewrites { sort } => {
+                    let (left, right) = pop_two(&mut stack)?;
+                    Self::Rewrites { sort, left, right }
+                }
+                FlatPatternOwned::LeftAssoc {
+                    symbol,
+                    sort_args,
+                    arity,
+                } => Self::LeftAssoc {
+                    symbol,
+                    sort_args,
+                    args: pop_many(&mut stack, arity)?,
+                },
+                FlatPatternOwned::RightAssoc {
+                    symbol,
+                    sort_args,
+                    arity,
+                } => Self::RightAssoc {
+                    symbol,
+                    sort_args,
+                    args: pop_many(&mut stack, arity)?,
+                },
+            };
+            stack.push(pat);
+        }
+        if stack.len() != 1 {
+            return Err(serde::de::Error::custom(
+                "malformed serialized Pattern: expected single root",
+            ));
+        }
+        Ok(stack.pop().expect("checked stack len == 1"))
     }
 }
 

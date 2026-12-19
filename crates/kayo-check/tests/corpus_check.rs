@@ -449,10 +449,10 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
     // through `kore-syntax.k` Earley fallback into `KastTerm`!
     let syntax_src =
         fs::read_to_string(native_dir.join("kore-syntax.k")).expect("read kore-syntax.k");
-    let outer = kayo_frontend::parse_outer_file(&syntax_src).expect("parse kore-syntax.k");
-    let grammar = kayo_frontend::Grammar::from_outer_modules(&outer.modules, "KORE-NATIVE-SYNTAX")
+    let outer = kayo_k_frontend::parse_outer_file(&syntax_src).expect("parse kore-syntax.k");
+    let grammar = kayo_k_frontend::Grammar::from_outer_modules(&outer.modules, "KORE-NATIVE-SYNTAX")
         .expect("build KORE-NATIVE-SYNTAX grammar");
-    let lexer = kayo_frontend::Lexer::from_grammar(&grammar).expect("build lexer");
+    let lexer = kayo_k_frontend::Lexer::from_grammar(&grammar).expect("build lexer");
 
     let raw_tab_def = fs::read_to_string(
         native_dir
@@ -536,7 +536,7 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
         "kayo-hooks",
         "kayo-bundle",
         "kayo-k-prelude",
-        "kayo-frontend",
+        "kayo-k-frontend",
         "kayo-symbolic",
         "kayo-dsl",
         "kayo-native-rt",
@@ -664,7 +664,7 @@ fn all_crates_avoid_non_test_cargo_manifest_dir() {
         "kayo-hooks",
         "kayo-bundle",
         "kayo-k-prelude",
-        "kayo-frontend",
+        "kayo-k-frontend",
         "kayo-symbolic",
         "kayo-dsl",
         "kayo-native-rt",
@@ -682,39 +682,23 @@ fn all_crates_avoid_non_test_cargo_manifest_dir() {
         let mut rs_files = Vec::new();
         collect_rust_sources(&src_dir, &mut rs_files);
         for file in rs_files {
+            if file.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+                continue;
+            }
             let content = fs::read_to_string(&file)
                 .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
-            let mut in_cfg_test = false;
-            let mut cfg_test_pending = false;
-            let mut cfg_test_depth: usize = 0;
+            // Track `#[cfg(test)]` modules using a simple Rust-aware brace scan (skipping
+            // line/block comments and raw/quoted string literals so braces inside test fixtures
+            // never prematurely close `mod tests`).
+            let cfg_test_lines = find_cfg_test_lines(&content);
             for (line_idx, line) in content.lines().enumerate() {
                 let trimmed = line.trim();
-                if trimmed == "#[cfg(test)]" {
-                    cfg_test_pending = true;
-                }
-                if !in_cfg_test && !cfg_test_pending && line.contains(needle) && !trimmed.starts_with("//") {
+                if !cfg_test_lines[line_idx] && line.contains(needle) && !trimmed.starts_with("//") {
                     violations.push(format!(
                         "{}:{}: non-test production source must not bake `{needle}`",
                         file.display(),
                         line_idx + 1
                     ));
-                }
-                if cfg_test_pending || in_cfg_test {
-                    for ch in line.chars() {
-                        if ch == '{' {
-                            in_cfg_test = true;
-                            cfg_test_pending = false;
-                            cfg_test_depth += 1;
-                        } else if ch == '}' && in_cfg_test {
-                            cfg_test_depth = cfg_test_depth.saturating_sub(1);
-                            if cfg_test_depth == 0 {
-                                in_cfg_test = false;
-                            }
-                        }
-                    }
-                    if cfg_test_pending && trimmed.ends_with(';') {
-                        cfg_test_pending = false;
-                    }
                 }
             }
         }
@@ -724,6 +708,149 @@ fn all_crates_avoid_non_test_cargo_manifest_dir() {
         "Non-test CARGO_MANIFEST_DIR violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single-pass Rust lexical scanner skipping comments and raw/quoted string literals"
+)]
+fn find_cfg_test_lines(content: &str) -> Vec<bool> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut is_test = vec![false; lines.len()];
+    let mut line_starts = Vec::with_capacity(lines.len());
+    let mut offset = 0usize;
+    for raw in content.split_inclusive('\n') {
+        line_starts.push(offset);
+        offset += raw.len();
+    }
+    let byte_to_line = |pos: usize| -> usize {
+        line_starts
+            .partition_point(|&start| start <= pos)
+            .saturating_sub(1)
+            .min(lines.len().saturating_sub(1))
+    };
+
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    let mut in_cfg_test = false;
+    let mut cfg_test_pending = false;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let line_idx = byte_to_line(i);
+        if in_cfg_test || cfg_test_pending {
+            is_test[line_idx] = true;
+        }
+        // Line comment
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut nest = 1usize;
+            while i + 1 < bytes.len() && nest > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    nest += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    nest -= 1;
+                    i += 2;
+                } else {
+                    if in_cfg_test || cfg_test_pending {
+                        is_test[byte_to_line(i)] = true;
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string literal `r"..."`, `r#"..."#`, etc.
+        if bytes[i] == b'r' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == b'#' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                let hashes = j - (i + 1);
+                j += 1;
+                while j < bytes.len() {
+                    if in_cfg_test || cfg_test_pending {
+                        is_test[byte_to_line(j)] = true;
+                    }
+                    if bytes[j] == b'"' {
+                        let mut k = j + 1;
+                        let mut matched = 0;
+                        while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                            matched += 1;
+                            k += 1;
+                        }
+                        if matched == hashes {
+                            j = k;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        // Normal string literal
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if in_cfg_test || cfg_test_pending {
+                    is_test[byte_to_line(i)] = true;
+                }
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Char literal `'{'` or `'\''`
+        if bytes[i] == b'\'' {
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                i += 4;
+                continue;
+            }
+        }
+        if content[i..].starts_with("#[cfg(test)]") {
+            cfg_test_pending = true;
+            is_test[line_idx] = true;
+            i += "#[cfg(test)]".len();
+            continue;
+        }
+        if cfg_test_pending || in_cfg_test {
+            if bytes[i] == b'{' {
+                in_cfg_test = true;
+                cfg_test_pending = false;
+                depth += 1;
+            } else if bytes[i] == b'}' && in_cfg_test {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    in_cfg_test = false;
+                }
+            } else if cfg_test_pending && bytes[i] == b';' {
+                cfg_test_pending = false;
+            }
+        }
+        i += 1;
+    }
+    is_test
 }
 
 #[test]
@@ -745,7 +872,7 @@ fn all_crates_avoid_hardcoded_home_paths() {
         "kayo-hooks",
         "kayo-bundle",
         "kayo-k-prelude",
-        "kayo-frontend",
+        "kayo-k-frontend",
         "kayo-symbolic",
         "kayo-dsl",
         "kayo-native-rt",

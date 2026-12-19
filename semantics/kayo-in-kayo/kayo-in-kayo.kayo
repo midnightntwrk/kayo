@@ -55,10 +55,15 @@ fn bind_params(
     params: List<Str>,
     args: List<CoreVal>,
 ) -> Option<Map<Str, CoreVal>> {
-    match (params, args) {
-        ([], []) => Option::Some(env),
-        ([p, ps @ ..], [a, as_ @ ..]) => bind_params(Map::insert(env, p, a), ps, as_),
-        _ => Option::None,
+    match params {
+        [] => match args {
+            [] => Option::Some(env),
+            _ => Option::None,
+        },
+        [p, ps @ ..] => match args {
+            [a, as_ @ ..] => bind_params(Map::insert(env, p, a), ps, as_),
+            _ => Option::None,
+        },
     }
 }
 
@@ -95,7 +100,7 @@ fn match_pat(pat: CorePat, val: CoreVal, env: Map<Str, CoreVal>) -> Option<Map<S
     }
 }
 
-fn eval_list(
+partial fn eval_list(
     exprs: List<CoreExpr>,
     env: Map<Str, CoreVal>,
     fns: Map<Str, CoreFn>,
@@ -111,7 +116,7 @@ fn eval_list(
     }
 }
 
-fn eval_match(
+partial fn eval_match(
     scrut: CoreVal,
     arms: List<(CorePat, CoreExpr)>,
     env: Map<Str, CoreVal>,
@@ -127,7 +132,7 @@ fn eval_match(
     }
 }
 
-fn eval_expr(
+partial fn eval_expr(
     expr: CoreExpr,
     env: Map<Str, CoreVal>,
     fns: Map<Str, CoreFn>,

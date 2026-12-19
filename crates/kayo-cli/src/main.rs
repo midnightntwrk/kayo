@@ -50,7 +50,7 @@ use kayo_dsl::lang::{
     LangError, build_spec_component_bytes, compile_project_or_path, elaborate_project_or_path,
     emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
 };
-use kayo_frontend::FrontendError;
+use kayo_k_frontend::FrontendError;
 use kayo_hooks::EntryIndex;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{GuestHookDispatch, GuestPoolConfig, WasmGuestDispatcher};

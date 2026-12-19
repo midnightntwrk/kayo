@@ -26,8 +26,8 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 - **Unified `hillclimb.toml` Conformance, Reference Oracles & Mutation Hill-Climbing (`kayo hillclimb` & `kayo check`)**:
   - `.kayo` and `kayo.toml` projects run directly through `kayo hillclimb <dir> [--next] [--gate] [--html ...] [--serve]` and `kayo check <dir> [--mutations MUTATIONS.toml]`, with pure in-memory mutation patching across multi-file projects (legacy `FLOW.toml` manifests remain supported as fallback).
   - Built-in drivers for WebAssembly (`.wast`), Rust Stable-MIR, Ethereum EVM state tests, and generic JSONL subprocess oracles (`[oracle] kind = "command"` / `--oracle`).
-- **Self-Hosting Prototypes (`semantics/k-in-kayo/` & `semantics/kayo-in-kayo/`)**:
-  - [semantics/k-in-kayo/k-module-to-kore.kayo](../semantics/k-in-kayo/k-module-to-kore.kayo) compiles structured `KModule` ASTs to valid, executable Reference-K KORE verified across all 4 legs.
+- **Self-Hosting & `k-in-kayo` Replacement Track (`semantics/k-in-kayo/` & `semantics/kayo-in-kayo/`)**:
+  - [semantics/k-in-kayo/](../semantics/k-in-kayo/) is the **in-progress replacement for the boxed legacy `kayo-k-frontend` crate**. Today it ships Stage-1 (`k-in-kayo.kayo` + verified `MiniKProofs.lean`) and Stage-2 ([k-module-to-kore.kayo](../semantics/k-in-kayo/k-module-to-kore.kayo)), which compiles structured `KModule` ASTs (preserving rule priorities, `[owise]`, and exact unbounded integer literals) to `kayo_kore::validate_definition`-verified, executable Reference-K 7.1.337 KORE verified across all 4 legs (`CoreEval == Native == Symbolic == Lean`).
   - [semantics/kayo-in-kayo/kayo-in-kayo.kayo](../semantics/kayo-in-kayo/kayo-in-kayo.kayo) self-hosts a core `kayo-lang` evaluator and machine stepper across all 4 legs.
 - **Browser / `wasm32-unknown-unknown` Support**: `kayo-dsl` + `kayo-hooks` + `kayo-symbolic` + `wasmtime 51` (`pulley32` + `custom-virtual-memory`) compiles cleanly for `--target wasm32-unknown-unknown` alongside `browser.rs`.
 
@@ -81,4 +81,5 @@ User proofs have no `KoreLean` imports.
 - **Self-Hosted Canonical Hashing (`hash.kayo`)**: Self-hosted canonical digest parity spec in `semantics/kayo-lang/spec/`.
 - **Remaining Generic Language Workbench Tools** (catalogued in `draft-personal/dsl-rethink/kayo-workbench-product-pitch.html`): caret/SARIF diagnostics polish, `kayo agent-pack`, `kayo package`, `kayo fuzz`, `kayo debug` / Turing-machine visualizer.
 - **Unifying `semantics/kore/` onto `kayo hillclimb`**: Expose `kayo-kore-corpus` checks as a `driver = "kore"` backend inside `kayo hillclimb` while keeping `semantics/kore/` frozen as the Stage-1 oracle.
-- **Refined Newtypes & Full `.k` Surface Parser**: `type NonZeroU64 = { x: U64 | x != 0 }` and raw `.k` surface syntax parsing in `semantics/k-in-kayo/`.
+- **Complete `semantics/k-in-kayo/` to Retire `kayo-k-frontend`**: Extend `semantics/k-in-kayo/` from structured `KModule` lowering through full `.k` outer/inner grammar parsing, subsort/configuration concretization, and differential parity against `kayo-k-frontend` on `semantics/kore/` (compiled to native/Lean for performance), so `crates/kayo-k-frontend` can be deleted once parity is reached.
+- **Refined Newtypes**: `type NonZeroU64 = { x: U64 | x != 0 }`.

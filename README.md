@@ -86,4 +86,4 @@ Then run `Developer: Reload Window` in VS Code. After editing [semantics/kayo-la
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
-Core library crates (`kayo-kore`, `kayo-hooks`, `kayo-bundle`, `kayo-symbolic`, `kayo-dsl`, `kayo-frontend` with default features, `kayo-check` with default features, and `kore-in-lean`) contain only MIT/Apache-2.0 code. Optional K Framework 7.1.337 prelude compatibility files live in the opt-in `kayo-k-prelude` crate under the University of Illinois/NCSA Open Source License; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Core library crates (`kayo-kore`, `kayo-hooks`, `kayo-bundle`, `kayo-symbolic`, `kayo-dsl`, `kayo-k-frontend` with default features, `kayo-check` with default features, and `kore-in-lean`) contain only MIT/Apache-2.0 code. Optional K Framework 7.1.337 prelude compatibility files live in the opt-in `kayo-k-prelude` crate under the University of Illinois/NCSA Open Source License; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

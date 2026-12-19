@@ -2,13 +2,14 @@
 
 use std::hash::{Hash, Hasher};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::ast::{
     Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, Variable,
     VariableKind,
 };
+use crate::lexer::{Lexer, TokenKind};
 use crate::parser::{parse_definition, parse_pattern, parse_sort};
 use crate::string::{quote_str, unquote_lenient_code_points};
 
@@ -301,8 +302,8 @@ pub fn kore_token_sort(token_sort: &str) -> Option<&'static str> {
 }
 
 /// Clean KAST term representation matching `kore-syntax.k` productions with iterative stack-safe
-/// `Clone`, `PartialEq`, `Hash`, and `Drop`.
-#[derive(Debug, Serialize, Deserialize)]
+/// `Clone`, `PartialEq`, `Hash`, `Drop`, `Serialize`, and `Deserialize`.
+#[derive(Debug)]
 pub enum KastTerm {
     /// KAST constructor application (`KApply`).
     Apply {
@@ -517,6 +518,7 @@ pub enum KastBridgeError {
 /// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing or
 /// uses constructs outside `kore-syntax.k`.
 pub fn parse_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
+    ensure_canonical_string_tokens(input)?;
     let def = parse_definition(input)?;
     definition_to_kast(&def).map_err(promote_unrepresentable_to_fallback)
 }
@@ -527,8 +529,32 @@ pub fn parse_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError
 /// # Errors
 /// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing.
 pub fn parse_pattern_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
+    ensure_canonical_string_tokens(input)?;
     let pattern = parse_pattern(input)?;
     pattern_to_kast(&pattern).map_err(promote_unrepresentable_to_fallback)
+}
+
+/// Ensures every string literal token in `input` is already in canonical `quote_str` spelling so
+/// the fast-path KAST bridge never respells string tokens differently from `kore-syntax.k`.
+fn ensure_canonical_string_tokens(input: &str) -> Result<(), KastBridgeError> {
+    if !input.contains('\\') {
+        return Ok(());
+    }
+    let mut lexer = Lexer::new(input);
+    while let Some(tok) = lexer.next_token()? {
+        if tok.kind == TokenKind::String && tok.text.contains('\\') {
+            let decoded = unquote_lenient_code_points(tok.text)?;
+            if quote_str(&decoded) != tok.text {
+                return Err(KastBridgeError::RequiresFallbackParser(
+                    KoreError::Validation(
+                        "non-canonical KORE string escape spelling requires kore-syntax.k fallback"
+                            .to_owned(),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Parses textual KORE into a `KoreSort` [`KastTerm`], returning
@@ -2004,5 +2030,74 @@ fn expect_token<'a>(term: &'a KastTerm, expected_sort: &str) -> Result<&'a str, 
         KastTerm::Apply { label, .. } => Err(KastBridgeError::InvalidKast(format!(
             "expected token of sort `{expected_sort}`, found application `{label}`"
         ))),
+    }
+}
+
+#[derive(Serialize)]
+enum FlatKastRef<'a> {
+    Apply { label: &'a str, arity: usize },
+    Token { value: &'a str, sort: &'a str },
+}
+
+#[derive(Deserialize)]
+enum FlatKastOwned {
+    Apply { label: String, arity: usize },
+    Token { value: String, sort: String },
+}
+
+impl Serialize for KastTerm {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut nodes = Vec::new();
+        let mut work = vec![(self, false)];
+        while let Some((node, visited)) = work.pop() {
+            match node {
+                Self::Token { value, sort } => nodes.push(FlatKastRef::Token { value, sort }),
+                Self::Apply { label, args } if args.is_empty() => {
+                    nodes.push(FlatKastRef::Apply { label, arity: 0 });
+                }
+                Self::Apply { label, args } => {
+                    if visited {
+                        nodes.push(FlatKastRef::Apply {
+                            label,
+                            arity: args.len(),
+                        });
+                    } else {
+                        work.push((node, true));
+                        for arg in args.iter().rev() {
+                            work.push((arg, false));
+                        }
+                    }
+                }
+            }
+        }
+        nodes.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for KastTerm {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let nodes = Vec::<FlatKastOwned>::deserialize(deserializer)?;
+        let mut stack: Vec<Self> = Vec::new();
+        for node in nodes {
+            match node {
+                FlatKastOwned::Token { value, sort } => stack.push(Self::Token { value, sort }),
+                FlatKastOwned::Apply { label, arity } => {
+                    if stack.len() < arity {
+                        return Err(serde::de::Error::custom(
+                            "malformed serialized KastTerm: stack underflow",
+                        ));
+                    }
+                    let split = stack.len() - arity;
+                    let args: Vec<Self> = stack.drain(split..).collect();
+                    stack.push(Self::Apply { label, args });
+                }
+            }
+        }
+        if stack.len() != 1 {
+            return Err(serde::de::Error::custom(
+                "malformed serialized KastTerm: expected single root",
+            ));
+        }
+        Ok(stack.pop().expect("checked stack len == 1"))
     }
 }

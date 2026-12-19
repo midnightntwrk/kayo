@@ -766,6 +766,40 @@ impl GrammarBuilder {
         attributes: Vec<OuterAttribute>,
         span: Span,
     ) -> ProductionId {
+        if !flags.is_only_label()
+            && let Some(&existing_id) = self.productions_by_lhs[lhs.index()].iter().find(|&&pid| {
+                let existing = &self.productions[pid.index()];
+                existing.lhs == lhs && existing.items == items && existing.label == label
+            })
+        {
+            for attr in &attributes {
+                if attr.key == "group"
+                    && let Some(val) = &attr.value
+                {
+                    for raw_tag in val.split(',') {
+                        let tag = raw_tag.trim();
+                        if !tag.is_empty() {
+                            let entry =
+                                self.productions_by_label.entry(tag.to_owned()).or_default();
+                            if !entry.contains(&existing_id) {
+                                entry.push(existing_id);
+                            }
+                        }
+                    }
+                }
+            }
+            let existing = &mut self.productions[existing_id.index()];
+            for attr in attributes {
+                if !existing
+                    .attributes
+                    .iter()
+                    .any(|a| a.key == attr.key && a.value == attr.value)
+                {
+                    existing.attributes.push(attr);
+                }
+            }
+            return existing_id;
+        }
         let id = ProductionId(
             u32::try_from(self.productions.len()).expect("production count fits in u32"),
         );

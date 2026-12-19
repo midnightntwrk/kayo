@@ -9,7 +9,7 @@ use kayo_bundle::NullTelemetrySink;
 use kayo_check::{
     MutationCatalog, parse_kore_via_earley_to_kast, verify_mutation_patch_parity,
 };
-use kayo_frontend::{CompileOptions, CompiledWorkspace, Grammar, Lexer};
+use kayo_k_frontend::{CompileOptions, CompiledWorkspace, Grammar, Lexer};
 use kayo_kore::{KastBridgeError, parse_definition_to_kast, parse_pattern_to_kast};
 
 fn kore_dir() -> PathBuf {
@@ -183,6 +183,59 @@ fn mutation_patch_matches_fresh_compile_digest_parity() {
     assert!(
         incremental_verified >= 5,
         "expected >= 5 incremental rule patches verified against fresh compile, got {incremental_verified}"
+    );
+}
+
+/// Regression for AST-span rule patch extraction: a rule whose `requires` side condition begins
+/// with a string literal (`requires "ok" ==String X`) must NOT be truncated as a top-level
+/// `requires "..."` file import, and its incremental patch must match fresh compile bit-for-bit.
+#[test]
+fn ast_span_patch_preserves_string_literal_requires_side_condition() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let k_path = tmp.path().join("req_str.k");
+    let src = r#"
+module REQ-STR
+  syntax Bool ::= "true" [token] | "false" [token]
+  syntax Bool [hook(BOOL.Bool)]
+  syntax String ::= r"\"[^\"]*\"" [token]
+  syntax String [hook(STRING.String)]
+  syntax Bool ::= String "==String" String [function, hook(STRING.eq)]
+  syntax String ::= check(String) [function, klabel(check)]
+
+  rule [check-ok]: check(X:String) => "yes"
+    requires "ok" ==String X
+  rule [check-other]: check(_:String) => "no" [owise]
+endmodule
+"#;
+    fs::write(&k_path, src).expect("write req_str.k");
+    let opts = CompileOptions {
+        main_file: k_path.clone(),
+        main_module: "REQ-STR".to_owned(),
+        syntax_module: None,
+        include_dirs: vec![tmp.path().to_path_buf()],
+        emit_standard_kore: false,
+    };
+    let base_ws =
+        CompiledWorkspace::compile_from_disk(&opts, &NullTelemetrySink).expect("compile base");
+    let catalog = MutationCatalog::from_toml_str(
+        r#"
+[[mutation]]
+id = "mut-req-str"
+misunderstanding = "changes string-literal requires operand"
+  [[mutation.edit]]
+  file = "req_str.k"
+  rule = "check-ok"
+  find = "\"ok\""
+  replace = "\"nope\""
+"#,
+    )
+    .expect("parse mutation catalog");
+    let spec = catalog.get("mut-req-str").expect("mutation exists");
+    let used_incremental = verify_mutation_patch_parity(&opts, Path::new("req_str.k"), spec, &base_ws)
+        .expect("AST-span patch parity must pass");
+    assert!(
+        used_incremental,
+        "AST-span rule extractor must patch rule with `requires \"...\"` incrementally"
     );
 }
 

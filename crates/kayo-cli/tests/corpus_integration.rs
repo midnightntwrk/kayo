@@ -21,7 +21,7 @@ use kayo_dsl::lang::compile_spec;
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
 
 use kayo_dsl::lang::hillclimb::generate_core_mutants;
-use kayo_frontend::{
+use kayo_k_frontend::{
     CompileOptions, CompiledWorkspace, Grammar, Lexer, OuterSentence, PatchOutcome, RulePatch,
     SourceFile, parse_outer_file,
 };

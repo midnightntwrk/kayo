@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kayo_bundle::NullTelemetrySink;
-use kayo_frontend::{
+use kayo_k_frontend::{
     BubbleKind, CompileOptions, CompiledWorkspace, OuterFile, OuterSentence, RuleBubble,
     SourceFile, load_sources_from_disk, parse_outer_file,
 };
@@ -778,36 +778,40 @@ fn find_rule_span(
     source: &str,
     rule_label: &str,
 ) -> Result<(usize, usize), CheckError> {
-    let spaced_prefix = format!("rule [{rule_label}]:");
-    let compact_prefix = format!("rule[{rule_label}]:");
+    let outer = parse_outer_file(source).map_err(|err| {
+        CheckError::Serialization(format!(
+            "mutation `{mutation_id}` edit #{edit_idx}: failed to parse K source for rule label `[{rule_label}]`: {err}"
+        ))
+    })?;
     let mut matches = Vec::new();
-    let mut current_start: Option<usize> = None;
-    let mut offset = 0_usize;
-
-    for segment in source.split_inclusive('\n') {
-        let trimmed = segment.trim_start();
-        if let Some(start) = current_start
-            && offset > start
-            && is_top_level_k_decl(trimmed)
-        {
-            let end = trim_trailing_non_code_lines(source, start, offset);
-            if rule_span_matches(&source[start..end], &spaced_prefix, &compact_prefix, rule_label) {
-                matches.push((start, end));
+    for module in &outer.modules {
+        for sentence in &module.sentences {
+            if let OuterSentence::Bubble(b) = sentence
+                && matches!(b.kind, BubbleKind::Rule | BubbleKind::Claim)
+            {
+                let label_matches = b.label.as_deref() == Some(rule_label)
+                    || b.attributes
+                        .iter()
+                        .any(|a| a.key == "label" && a.value.as_deref() == Some(rule_label));
+                if label_matches {
+                    let mut start = b.span.start as usize;
+                    let bytes = source.as_bytes();
+                    while start > 0 && matches!(bytes[start - 1], b' ' | b'\t') {
+                        start -= 1;
+                    }
+                    let mut end = (b.span.end as usize).min(source.len());
+                    while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
+                        end += 1;
+                    }
+                    if end < bytes.len() && bytes[end] == b'\r' {
+                        end += 1;
+                    }
+                    if end < bytes.len() && bytes[end] == b'\n' {
+                        end += 1;
+                    }
+                    matches.push((start, end));
+                }
             }
-            current_start = None;
-        }
-        if current_start.is_none()
-            && (trimmed.starts_with("rule ") || trimmed.starts_with("rule["))
-        {
-            current_start = Some(offset);
-        }
-        offset += segment.len();
-    }
-
-    if let Some(start) = current_start {
-        let end = trim_trailing_non_code_lines(source, start, source.len());
-        if rule_span_matches(&source[start..end], &spaced_prefix, &compact_prefix, rule_label) {
-            matches.push((start, end));
         }
     }
 
@@ -820,18 +824,6 @@ fn find_rule_span(
             "mutation `{mutation_id}` edit #{edit_idx}: rule label `[{rule_label}]` matched multiple rules"
         ))),
     }
-}
-
-fn rule_span_matches(
-    span_text: &str,
-    spaced_prefix: &str,
-    compact_prefix: &str,
-    rule_label: &str,
-) -> bool {
-    let trimmed = span_text.trim_start();
-    trimmed.starts_with(spaced_prefix)
-        || trimmed.starts_with(compact_prefix)
-        || has_k_attr_arg(span_text, "label", rule_label)
 }
 
 fn collect_production_spans(source: &str) -> Vec<ProductionSpan> {
@@ -1477,7 +1469,7 @@ fn diff_outer_file_for_rule_bubbles(
             BubbleKind,
             Option<&str>,
             &str,
-            &[kayo_frontend::OuterAttribute],
+            &[kayo_k_frontend::OuterAttribute],
         )> = base_mod
             .sentences
             .iter()

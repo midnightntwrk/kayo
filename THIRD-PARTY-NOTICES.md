@@ -3,7 +3,7 @@
 Kayo itself is dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT` and `LICENSE-APACHE`).
 This repository also contains optional K Framework compatibility prelude files and compiled test fixtures derived from the K Framework.
 
-Core Kayo library crates (`kayo-kore`, `kayo-hooks`, `kayo-bundle`, `kayo-symbolic`, `kayo-dsl`, `kayo-frontend` with default features, `kayo-check` with default features, and `kore-in-lean`) do not include or link the files below.
+Core Kayo library crates (`kayo-kore`, `kayo-hooks`, `kayo-bundle`, `kayo-symbolic`, `kayo-dsl`, `kayo-k-frontend` with default features, `kayo-check` with default features, and `kore-in-lean`) do not include or link the files below.
 
 ## K Framework 7.1.337 Builtin Prelude
 

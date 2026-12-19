@@ -45,10 +45,38 @@ fn stage2_k_in_kayo_emits_valid_executable_kore_and_agrees_across_all_legs() {
     };
 
     // 2. Parse and validate the KORE emitted BY `k-in-kayo` with `kayo_kore`!
+    assert!(
+        emitted_kore.contains(r"\rewrites{SortCfg{}}")
+            && emitted_kore.contains(r#"[priority{}("50")]"#),
+        "rewrite rule must preserve declared priority(50) attribute:\n{emitted_kore}"
+    );
+    assert!(
+        emitted_kore.contains(r#"[owise{}(), priority{}("200")]"#),
+        "owise rule must preserve both owise and priority(200) attributes:\n{emitted_kore}"
+    );
     let def = parse_definition(&emitted_kore)
         .unwrap_or_else(|e| panic!("k-in-kayo emitted invalid KORE: {e}\n{emitted_kore}"));
     validate_definition(&def)
         .unwrap_or_else(|e| panic!("k-in-kayo emitted ill-formed KORE: {e}\n{emitted_kore}"));
+
+    // 2b. Verify arbitrary-precision positive & negative (>16-digit) IntLits are not truncated.
+    let bigint_probe = format!(
+        "{}\n\ntest bigint_and_priority_probe {{\n    (emit_kore_term(KTerm::IntLit(1234567890123456789012345)), emit_kore_term(KTerm::IntLit(-987654321098765432109876)))\n}}\n",
+        src.split("\ntest stage2_k_module_compiles_to_executable_kore").next().expect("module prefix")
+    );
+    let EvalOutcome::Finished(Val::Tuple(pos_val, neg_val)) =
+        eval_spec(&bigint_probe).expect("evaluate >16-digit bigint probe")
+    else {
+        panic!("expected tuple of formatted KORE domain values");
+    };
+    assert_eq!(
+        *pos_val,
+        Val::Str(r#"\dv{SortInt{}}("1234567890123456789012345")"#.to_owned())
+    );
+    assert_eq!(
+        *neg_val,
+        Val::Str(r#"\dv{SortInt{}}("-987654321098765432109876")"#.to_owned())
+    );
 
     // 3. Execute the self-compiled `COUNTER` KORE definition live in `NativeSymbolicEngine`:
     //    `MkCfg(0)` rewrites `0 -> 1 -> 2 -> 3 -> 4 -> 5` and halts at `MkCfg(5)`!

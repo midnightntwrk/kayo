@@ -41,23 +41,27 @@ struct KModule {
     rules: List<KRuleDecl>,
 }
 
-fn nat_to_str_rec(n: Int, depth: Int) -> Str {
-    if depth <= 0 {
-        ""
-    } else if n < 0 {
-        "-" ++ nat_to_str_rec(0 - n, depth - 1)
-    } else if n < 10 {
-        match n {
-            0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4",
-            5 => "5", 6 => "6", 7 => "7", 8 => "8", _ => "9",
-        }
+fn digit_to_str(d: Int) -> Str {
+    match d {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4",
+        5 => "5", 6 => "6", 7 => "7", 8 => "8", _ => "9",
+    }
+}
+
+partial fn pos_nat_to_str(n: Int) -> Str {
+    if n < 10 {
+        digit_to_str(n)
     } else {
-        nat_to_str_rec(n / 10, depth - 1) ++ nat_to_str_rec(n % 10, depth - 1)
+        pos_nat_to_str(n / 10) ++ digit_to_str(n % 10)
     }
 }
 
 fn nat_to_str(n: Int) -> Str {
-    nat_to_str_rec(n, 16)
+    if n < 0 {
+        "-" ++ pos_nat_to_str(0 - n)
+    } else {
+        pos_nat_to_str(n)
+    }
 }
 
 fn join_strs(xs: List<Str>, sep: Str) -> Str {
@@ -123,19 +127,23 @@ fn emit_sym_decl(sym: KSymDecl) -> Str {
         ++ " [" ++ emit_sym_attrs(sym) ++ "]\n"
 }
 
+fn emit_rule_attrs(r: KRuleDecl) -> Str {
+    if r.is_owise {
+        "[owise{}(), priority{}(\"" ++ nat_to_str(r.priority) ++ "\")]"
+    } else {
+        "[priority{}(\"" ++ nat_to_str(r.priority) ++ "\")]"
+    }
+}
+
 fn emit_rule_decl(r: KRuleDecl) -> Str {
     let s = sort_id(r.sort);
     let lhs_k = emit_kore_term(r.lhs);
     let rhs_k = emit_kore_term(r.rhs);
+    let attr = emit_rule_attrs(r);
     if r.is_equation {
         let cond = match r.guard_cond {
             Option::Some(c) => "\\equals{SortBool{}, R}(" ++ emit_kore_term(c) ++ ", \\dv{SortBool{}}(\"true\"))",
             Option::None => "\\top{R}()",
-        };
-        let attr = if r.is_owise {
-            "[owise{}()]"
-        } else {
-            "[priority{}(\"" ++ nat_to_str(r.priority) ++ "\")]"
         };
         "  axiom{R} \\implies{R}(" ++ cond ++ ", \\equals{" ++ s ++ ", R}("
             ++ lhs_k ++ ", " ++ rhs_k ++ ")) " ++ attr ++ "\n"
@@ -145,7 +153,7 @@ fn emit_rule_decl(r: KRuleDecl) -> Str {
                 ++ emit_kore_term(c) ++ ", \\dv{SortBool{}}(\"true\")), " ++ lhs_k ++ ")",
             Option::None => lhs_k,
         };
-        "  axiom{} \\rewrites{" ++ s ++ "}(" ++ body ++ ", " ++ rhs_k ++ ") []\n"
+        "  axiom{} \\rewrites{" ++ s ++ "}(" ++ body ++ ", " ++ rhs_k ++ ") " ++ attr ++ "\n"
     }
 }
 

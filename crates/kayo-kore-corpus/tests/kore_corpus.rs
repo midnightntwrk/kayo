@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use kayo_bundle::NullTelemetrySink;
-use kayo_frontend::{CompileOptions, CompiledWorkspace, load_sources_from_disk, lower_modules_parallel};
+use kayo_k_frontend::{CompileOptions, CompiledWorkspace, load_sources_from_disk, lower_modules_parallel};
 use kayo_kore::validate_definition;
 
 fn report_kore_parity(def: &kayo_kore::Definition, ref_path: &std::path::Path) {

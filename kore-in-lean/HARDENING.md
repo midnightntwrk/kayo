@@ -161,7 +161,7 @@ maximum import depth 54, 72 modules in the isolated Logic closure and
 four executable roots. The transitive axiom audit allowed only `propext`,
 `Classical.choice` and `Quot.sound`. `lake build tools`,
 `lake env lean --run tools/Run.lean` and `python3 tools/cli_test.py` passed.
-`cargo clippy -- -D warnings` passed. `cargo test -p kayo-frontend` passed
+`cargo clippy -- -D warnings` passed. `cargo test -p kayo-k-frontend` passed
 49 tests with one ignored.
 
 The two scorecard commands above took 5.346 s combined including process

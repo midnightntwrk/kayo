@@ -9,12 +9,12 @@ description = "Generic obligation, differential comparison, mutation testing, co
 
 [features]
 default = []
-embedded-k-prelude = ["kayo-frontend/embedded-k-prelude"]
+embedded-k-prelude = ["kayo-k-frontend/embedded-k-prelude"]
 
 [dependencies]
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
-kayo-frontend = { workspace = true }
+kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-symbolic = { workspace = true }
@@ -28,7 +28,7 @@ toml = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
-kayo-frontend = { workspace = true, features = ["embedded-k-prelude"] }
+kayo-k-frontend = { workspace = true, features = ["embedded-k-prelude"] }
 kayo-process = { workspace = true }
 regex-automata = { workspace = true }
 tempfile = { workspace = true }

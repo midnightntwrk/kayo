@@ -776,8 +776,8 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "kayo-bundle",
- "kayo-frontend",
  "kayo-hooks",
+ "kayo-k-frontend",
  "kayo-kore",
  "kayo-process",
  "kayo-symbolic",
@@ -802,8 +802,8 @@ dependencies = [
  "kayo-bundle",
  "kayo-check",
  "kayo-dsl",
- "kayo-frontend",
  "kayo-hooks",
+ "kayo-k-frontend",
  "kayo-kore",
  "kayo-kore-corpus",
  "kayo-process",
@@ -843,7 +843,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "kayo-frontend"
+name = "kayo-hooks"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "thiserror",
+ "wasmi",
+ "wasmtime",
+ "wast",
+ "wit-component",
+ "wit-parser",
+]
+
+[[package]]
+name = "kayo-k-frontend"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -860,21 +875,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kayo-hooks"
-version = "0.1.0"
-dependencies = [
- "num-bigint",
- "num-traits",
- "serde",
- "thiserror",
- "wasmi",
- "wasmtime",
- "wast",
- "wit-component",
- "wit-parser",
-]
-
-[[package]]
 name = "kayo-k-prelude"
 version = "0.1.0"
 
@@ -883,6 +883,7 @@ name = "kayo-kore"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "postcard",
  "serde",
  "thiserror",
 ]
@@ -894,7 +895,7 @@ dependencies = [
  "blake3",
  "kayo-bundle",
  "kayo-check",
- "kayo-frontend",
+ "kayo-k-frontend",
  "kayo-kore",
  "kayo-symbolic",
  "postcard",

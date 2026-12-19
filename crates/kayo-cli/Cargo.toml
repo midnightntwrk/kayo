@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = ["embedded-k-prelude"]
 embedded-k-prelude = [
-  "kayo-frontend/embedded-k-prelude",
+  "kayo-k-frontend/embedded-k-prelude",
   "kayo-check/embedded-k-prelude",
   "kayo-kore-corpus/embedded-k-prelude",
 ]
@@ -26,7 +26,7 @@ clap = { workspace = true }
 kayo-bundle = { workspace = true }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
-kayo-frontend = { workspace = true }
+kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
 kayo-kore = { workspace = true }
 kayo-kore-corpus = { workspace = true, default-features = false }

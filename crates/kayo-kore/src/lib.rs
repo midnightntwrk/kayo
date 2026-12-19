@@ -48,7 +48,10 @@ pub use tools::{
     replace_definition_attributes, replace_kore_attributes, replace_kore_attributes_many,
     try_decode_kore_ident, try_decode_kore_label,
 };
-pub use validate::{validate_definition, validate_pattern, validate_pattern_in_module};
+pub use validate::{
+    validate_definition, validate_pattern, validate_pattern_in_module,
+    validate_sentences_in_module,
+};
 pub use walk::{visit_pattern, visit_pattern_post_order, visit_pattern_sorts, visit_sort};
 
 #[cfg(test)]
@@ -56,12 +59,13 @@ mod tests {
     use std::ops::ControlFlow;
 
     use crate::{
-        ContentDigest, Identifier, KastBridgeError, KastTerm, KoreError, KoreString,
-        LiteralEncoding, Pattern, Sort, Span, definition_to_kast, digest_definition,
-        digest_pattern, digest_pattern_alpha_invariant, kast_bridge, kast_to_definition,
-        kast_to_pattern, parse_definition, parse_definition_to_kast, parse_pattern,
-        parse_pattern_to_kast, parse_sort, pattern_to_kast, quote_as, spelled_as, unquote_as,
-        validate_definition, validate_pattern, visit_pattern, visit_pattern_post_order,
+        Attributes, ContentDigest, Definition, Identifier, KastBridgeError, KastTerm, KoreError,
+        KoreString, LiteralEncoding, Module, Pattern, Sort, Span, definition_to_kast,
+        digest_definition, digest_pattern, digest_pattern_alpha_invariant, kast_bridge,
+        kast_to_definition, kast_to_pattern, parse_definition, parse_definition_to_kast,
+        parse_pattern, parse_pattern_to_kast, parse_sort, pattern_to_kast, quote_as, spelled_as,
+        unquote_as, validate_definition, validate_pattern, visit_pattern,
+        visit_pattern_post_order,
     };
 
     #[test]
@@ -356,6 +360,113 @@ mod tests {
         )
         .expect("diamond parses");
         validate_definition(&diamond).expect("diamond imports should validate");
+    }
+
+    #[test]
+    fn validator_catches_sort_alias_binder_attr_and_fast_path_gaps() {
+        let ill_sorted_app = parse_definition(
+            r"[] module M
+              sort A{} [] sort B{} []
+              symbol f{}(A{}) : A{} []
+              symbol b{}() : B{} []
+              axiom{} f{}(b{}()) []
+            endmodule []",
+        )
+        .expect("parses");
+        assert!(matches!(
+            validate_definition(&ill_sorted_app),
+            Err(KoreError::Validation(msg)) if msg.contains("argument 0 of `f`")
+        ));
+
+        let unbound_alias = parse_definition(
+            r"[] module M
+              sort A{} []
+              alias id{}(A{}) : A{} where id{}(X:A{}) := Y:A{} []
+            endmodule []",
+        )
+        .expect("parses");
+        assert!(matches!(
+            validate_definition(&unbound_alias),
+            Err(KoreError::Validation(msg)) if msg.contains("unbound variable `Y`")
+        ));
+
+        let binder_clash = parse_definition(
+            r"[] module M
+              sort A{} [] sort B{} []
+              axiom{} \exists{A{}}(X:A{}, \equals{B{}, A{}}(X:B{}, X:B{})) []
+            endmodule []",
+        )
+        .expect("parses");
+        assert!(matches!(
+            validate_definition(&binder_clash),
+            Err(KoreError::Validation(msg)) if msg.contains("bound variable `X`")
+        ));
+
+        let ctor_fn_conflict = parse_definition(
+            r"[] module M
+              sort A{} []
+              symbol bad{}() : A{} [constructor{}(), function{}()]
+            endmodule []",
+        )
+        .expect("parses");
+        assert!(matches!(
+            validate_definition(&ctor_fn_conflict),
+            Err(KoreError::Validation(msg)) if msg.contains("both `constructor` and `function`")
+        ));
+
+        let non_app_attr = Definition {
+            attributes: Attributes(vec![Pattern::StringLiteral("bad".to_owned())]),
+            modules: vec![Module {
+                name: Identifier::new("M"),
+                sentences: Vec::new(),
+                attributes: Attributes::default(),
+            }],
+        };
+        assert!(matches!(
+            validate_definition(&non_app_attr),
+            Err(KoreError::Validation(msg)) if msg.contains("symbol application")
+        ));
+
+        // Fast-path KORE parser must match kore-syntax.k: reject \left-assoc{}(\or...) and
+        // non-canonical string escape spellings.
+        assert!(parse_pattern(r"\left-assoc{}(\or{S}(X:S, Y:S))").is_err());
+        assert!(parse_pattern(r"\right-assoc{}(\or{S}(X:S, Y:S))").is_err());
+        assert!(matches!(
+            parse_pattern_to_kast(r#"\dv{SortString{}}("\x41")"#),
+            Err(KastBridgeError::RequiresFallbackParser(_))
+        ));
+    }
+
+    #[test]
+    fn deep_50k_sort_pattern_and_kast_serde_are_stack_safe() {
+        let mut sort = Sort::concrete("Leaf");
+        for _ in 0..50_000 {
+            sort = Sort::actual("Wrap", [sort]);
+        }
+        let sort_bytes = postcard::to_stdvec(&sort).expect("deep sort serializes");
+        let sort_round: Sort = postcard::from_bytes(&sort_bytes).expect("deep sort deserializes");
+        assert_eq!(sort, sort_round);
+
+        let base_sort = Sort::concrete("SortBool");
+        let mut pat = Pattern::Top {
+            sort: base_sort.clone(),
+        };
+        for _ in 0..50_000 {
+            pat = Pattern::Not {
+                sort: base_sort.clone(),
+                arg: Box::new(pat),
+            };
+        }
+        let pat_bytes = postcard::to_stdvec(&pat).expect("deep pattern serializes");
+        let pat_round: Pattern =
+            postcard::from_bytes(&pat_bytes).expect("deep pattern deserializes");
+        assert_eq!(pat, pat_round);
+
+        let kast = pattern_to_kast(&pat).expect("deep pattern bridges");
+        let kast_bytes = postcard::to_stdvec(&kast).expect("deep kast serializes");
+        let kast_round: KastTerm =
+            postcard::from_bytes(&kast_bytes).expect("deep kast deserializes");
+        assert_eq!(kast, kast_round);
     }
 
     #[test]

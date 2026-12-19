@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kayo_bundle::{NullTelemetrySink, TelemetrySink};
-use kayo_frontend::{
-    CombinedLexer, CompileOptions, CompiledWorkspace, Grammar, Lexer, NoSpan,
-    ParseTree, PatchOutcome, ProductionFlags, RulePatch, SourceFile, TreeNodeId, TreeNodeKind,
-    load_sources_from_disk, parse_tokens,
+use kayo_k_frontend::{
+    BubbleKind, CombinedLexer, CompileOptions, CompiledWorkspace, Grammar, Lexer, NoSpan,
+    OuterSentence, ParseTree, PatchOutcome, ProductionFlags, RulePatch, SourceFile, TreeNodeId,
+    TreeNodeKind, load_sources_from_disk, parse_outer_file, parse_tokens,
 };
 use kayo_hooks::{FloatLiteral, MIntValue, SmallInt};
 use kayo_kore::{
@@ -2959,7 +2959,7 @@ impl FlowConfig {
             .find(|w| w.kind == WaiverKind::Mutation && w.mutation.as_deref() == Some(mutation_id))
     }
 
-    /// Builds [`CompileOptions`] suitable for compiling this flow's `[spec]` via `kayo-frontend`.
+    /// Builds [`CompileOptions`] suitable for compiling this flow's `[spec]` via `kayo-k-frontend`.
     #[must_use]
     pub fn compile_options(&self) -> CompileOptions {
         CompileOptions {
@@ -3772,7 +3772,7 @@ struct SyntaxFallbackParser {
 }
 
 impl CompiledFlowSpec {
-    /// Compiles `[spec]` ONCE via `kayo-frontend` and internalizes ONCE into `Arc<NativeTheory>`.
+    /// Compiles `[spec]` ONCE via `kayo-k-frontend` and internalizes ONCE into `Arc<NativeTheory>`.
     ///
     /// # Errors
     /// Returns [`CheckError`] if frontend compilation or native theory internalization fails.
@@ -3997,12 +3997,12 @@ fn compute_fallback_grammar_digest(syntax_module: &str, grammar: &Grammar) -> Co
         hasher.update(&tok.precedence.to_le_bytes());
         hasher.update(&[u8::from(tok.is_token_sort)]);
         match &tok.pattern {
-            kayo_frontend::TokenPattern::Literal(s) => {
+            kayo_k_frontend::TokenPattern::Literal(s) => {
                 hasher.update(&[0]);
                 hasher.update(&(s.len() as u64).to_le_bytes());
                 hasher.update(s.as_bytes());
             }
-            kayo_frontend::TokenPattern::Regex(s) => {
+            kayo_k_frontend::TokenPattern::Regex(s) => {
                 hasher.update(&[1]);
                 hasher.update(&(s.len() as u64).to_le_bytes());
                 hasher.update(s.as_bytes());
@@ -4025,11 +4025,11 @@ fn compute_fallback_grammar_digest(syntax_module: &str, grammar: &Grammar) -> Co
         hasher.update(&(prod.items.len() as u64).to_le_bytes());
         for item in &prod.items {
             match item {
-                kayo_frontend::GrammarItem::Terminal(t) => {
+                kayo_k_frontend::GrammarItem::Terminal(t) => {
                     hasher.update(&[0]);
                     hasher.update(&t.0.to_le_bytes());
                 }
-                kayo_frontend::GrammarItem::NonTerminal(s) => {
+                kayo_k_frontend::GrammarItem::NonTerminal(s) => {
                     let sname = grammar.sort_dag.name(*s);
                     hasher.update(&[1]);
                     hasher.update(&(sname.len() as u64).to_le_bytes());
@@ -4070,7 +4070,7 @@ fn build_syntax_fallback(
 fn parse_tree_to_kast(
     grammar: &Grammar,
     tree: &ParseTree<NoSpan>,
-    tokens: &[kayo_frontend::LexToken],
+    tokens: &[kayo_k_frontend::LexToken],
     source: &str,
     node_id: TreeNodeId,
 ) -> Result<KastTerm, CheckError> {
@@ -5990,143 +5990,115 @@ fn apply_mutation_to_closure(
     })
 }
 
-/// Attempts to map a single-rule text edit onto a [`RulePatch`] in `workspace` so the mutant can
-/// be patched incrementally (~1.5 ms) instead of recompiling all `.k` sources.
+/// Attempts to map a single-rule text edit onto a [`RulePatch`] in `workspace` using outer-AST
+/// spans from [`parse_outer_file`] so the mutant can be patched incrementally (~1.5 ms) instead
+/// of recompiling all `.k` sources, without string-scanning truncation hazards (such as a rule
+/// side condition beginning with `requires "..."`).
 fn try_extract_rule_patch(
     workspace: &CompiledWorkspace,
     original: &str,
     patched: &str,
 ) -> Option<RulePatch> {
-    let orig_bytes = original.as_bytes();
-    let patch_bytes = patched.as_bytes();
-    let min_len = orig_bytes.len().min(patch_bytes.len());
-    let mut prefix = 0_usize;
-    while prefix < min_len && orig_bytes[prefix] == patch_bytes[prefix] {
-        prefix += 1;
-    }
-    if prefix == orig_bytes.len() && prefix == patch_bytes.len() {
+    if original == patched {
         return None;
     }
-    let mut suffix = 0_usize;
-    while suffix < (orig_bytes.len() - prefix)
-        && suffix < (patch_bytes.len() - prefix)
-        && orig_bytes[orig_bytes.len() - 1 - suffix] == patch_bytes[patch_bytes.len() - 1 - suffix]
+    let orig_outer = parse_outer_file(original).ok()?;
+    let patch_outer = parse_outer_file(patched).ok()?;
+
+    if orig_outer.requires.len() != patch_outer.requires.len()
+        || orig_outer
+            .requires
+            .iter()
+            .zip(&patch_outer.requires)
+            .any(|(a, b)| a.path != b.path)
     {
-        suffix += 1;
-    }
-
-    // Locate enclosing `rule [label]: ...` block in both `original` and `patched`.
-    let rule_start = find_enclosing_rule_start(original, prefix)?;
-    if find_enclosing_rule_start(patched, prefix) != Some(rule_start) {
         return None;
     }
-    let orig_rule_end = find_enclosing_rule_end(original, orig_bytes.len() - suffix, rule_start);
-    let patch_rule_end = find_enclosing_rule_end(patched, patch_bytes.len() - suffix, rule_start);
-
-    let orig_rule = original.get(rule_start..orig_rule_end)?;
-    let patch_rule = patched.get(rule_start..patch_rule_end)?;
-
-    // Ensure the edit stayed strictly within a single rule and did not span or delete another
-    // (possibly indented) rule or top-level declaration.
-    if has_nested_top_level_k_decl(orig_rule) || has_nested_top_level_k_decl(patch_rule) {
+    if orig_outer.modules.len() != patch_outer.modules.len() {
         return None;
     }
-    // Never emit a no-op incremental patch when `original != patched`: if the extracted rule text
-    // is unchanged after trimming, the edit occurred outside this rule (for example deleting an
-    // adjacent rule or declaration) and must fall back to full compilation.
-    if orig_rule.trim() == patch_rule.trim() {
-        return None;
-    }
-    let label = extract_rule_label(orig_rule)?;
-    if extract_rule_label(patch_rule) != Some(label) {
-        return None;
-    }
-    let sentence_index = workspace.sentence_index_for_label(label)?;
-    Some(RulePatch {
-        sentence_index,
-        replacement_source: patch_rule.trim().to_owned(),
-    })
-}
 
-fn is_top_level_k_decl_line(trimmed: &str) -> bool {
-    let trimmed = trimmed.trim_end();
-    trimmed.starts_with("rule ")
-        || trimmed.starts_with("rule[")
-        || trimmed.starts_with("claim ")
-        || trimmed.starts_with("claim[")
-        || trimmed.starts_with("context ")
-        || trimmed.starts_with("context[")
-        || trimmed.starts_with("syntax ")
-        || trimmed.starts_with("configuration ")
-        || trimmed.starts_with("imports ")
-        || trimmed.starts_with("module ")
-        || trimmed.starts_with("requires \"")
-        || trimmed == "endmodule"
-        || trimmed.starts_with("endmodule ")
-        || trimmed.starts_with("endmodule//")
-}
-
-fn has_nested_top_level_k_decl(block: &str) -> bool {
-    block
-        .lines()
-        .skip(1)
-        .any(|line| is_top_level_k_decl_line(line.trim_start()))
-}
-
-fn floor_char_boundary_msrv(src: &str, mut idx: usize) -> usize {
-    idx = idx.min(src.len());
-    while idx > 0 && !src.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn ceil_char_boundary_msrv(src: &str, mut idx: usize) -> usize {
-    idx = idx.min(src.len());
-    while idx < src.len() && !src.is_char_boundary(idx) {
-        idx += 1;
-    }
-    idx
-}
-
-fn find_enclosing_rule_start(src: &str, change_pos: usize) -> Option<usize> {
-    let safe_pos = floor_char_boundary_msrv(src, change_pos);
-    let before = &src[..safe_pos];
-    let mut last_rule = None;
-    let mut offset = 0_usize;
-    for line in before.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("rule ") || trimmed.starts_with("rule[") {
-            last_rule = Some(offset + (line.len() - trimmed.len()));
-        } else if is_top_level_k_decl_line(trimmed) {
-            last_rule = None;
+    let mut extracted: Option<RulePatch> = None;
+    for (orig_mod, patch_mod) in orig_outer.modules.iter().zip(&patch_outer.modules) {
+        if orig_mod.name != patch_mod.name || orig_mod.attributes != patch_mod.attributes {
+            return None;
         }
-        offset += line.len();
-    }
-    last_rule
-}
-
-fn find_enclosing_rule_end(src: &str, change_end: usize, rule_start: usize) -> usize {
-    let safe_end = ceil_char_boundary_msrv(src, change_end);
-    let at_line_start = safe_end == 0 || src.as_bytes()[safe_end - 1] == b'\n';
-    let after = &src[safe_end..];
-    let mut offset = safe_end;
-    for line in after.split_inclusive('\n') {
-        let is_line_start = offset > safe_end || at_line_start;
-        if is_line_start && offset > rule_start && is_top_level_k_decl_line(line.trim_start()) {
-            return offset;
+        if orig_mod.imports.len() != patch_mod.imports.len()
+            || orig_mod
+                .imports
+                .iter()
+                .zip(&patch_mod.imports)
+                .any(|(a, b)| a.module != b.module || a.public != b.public)
+        {
+            return None;
         }
-        offset += line.len();
+        if orig_mod.sentences.len() != patch_mod.sentences.len() {
+            return None;
+        }
+
+        for (orig_sent, patch_sent) in orig_mod.sentences.iter().zip(&patch_mod.sentences) {
+            match (orig_sent, patch_sent) {
+                (OuterSentence::Bubble(orig_b), OuterSentence::Bubble(patch_b))
+                    if orig_b.kind == BubbleKind::Rule && patch_b.kind == BubbleKind::Rule =>
+                {
+                    if orig_b.label == patch_b.label
+                        && orig_b.raw_content == patch_b.raw_content
+                        && orig_b.attributes == patch_b.attributes
+                    {
+                        continue;
+                    }
+                    if extracted.is_some() {
+                        return None;
+                    }
+                    let orig_label = orig_b.label.as_deref().or_else(|| {
+                        orig_b
+                            .attributes
+                            .iter()
+                            .find(|a| a.key == "label")
+                            .and_then(|a| a.value.as_deref())
+                    })?;
+                    let patch_label = patch_b.label.as_deref().or_else(|| {
+                        patch_b
+                            .attributes
+                            .iter()
+                            .find(|a| a.key == "label")
+                            .and_then(|a| a.value.as_deref())
+                    })?;
+                    if orig_label != patch_label {
+                        return None;
+                    }
+                    let sentence_index = workspace.sentence_index_for_label(orig_label)?;
+                    let start = patch_b.span.start as usize;
+                    let end = patch_b.span.end as usize;
+                    let replacement_source = patched.get(start..end)?.trim().to_owned();
+                    extracted = Some(RulePatch {
+                        sentence_index,
+                        replacement_source,
+                    });
+                }
+                _ => {
+                    let orig_slice = outer_sentence_slice(original, orig_sent)?;
+                    let patch_slice = outer_sentence_slice(patched, patch_sent)?;
+                    if orig_slice != patch_slice {
+                        return None;
+                    }
+                }
+            }
+        }
     }
-    src.len()
+
+    extracted
 }
 
-fn extract_rule_label(rule_src: &str) -> Option<&str> {
-    let rest = rule_src.trim_start().strip_prefix("rule")?.trim_start();
-    let rest = rest.strip_prefix('[')?;
-    let end = rest.find(']')?;
-    let label = rest[..end].trim();
-    if label.is_empty() { None } else { Some(label) }
+fn outer_sentence_slice<'a>(src: &'a str, sentence: &OuterSentence) -> Option<&'a str> {
+    let span = match sentence {
+        OuterSentence::Syntax(d) => d.span,
+        OuterSentence::Priority(d) => d.span,
+        OuterSentence::Associativity(d) => d.span,
+        OuterSentence::Lexical(d) => d.span,
+        OuterSentence::Bubble(b) => b.span,
+    };
+    src.get(span.start as usize..span.end as usize)
 }
 
 /// Options controlling [`run_flow_mutations`].

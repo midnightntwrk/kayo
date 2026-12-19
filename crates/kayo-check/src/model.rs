@@ -865,7 +865,7 @@ pub enum CheckError {
     Symbolic(#[from] kayo_symbolic::SymbolicError),
     /// Underlying frontend error.
     #[error("frontend error: {0}")]
-    Frontend(#[from] kayo_frontend::FrontendError),
+    Frontend(#[from] kayo_k_frontend::FrontendError),
     /// Cache, index, or checksum verification error.
     #[error("store integrity error: {0}")]
     StoreIntegrity(String),

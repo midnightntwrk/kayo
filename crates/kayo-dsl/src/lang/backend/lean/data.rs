@@ -86,7 +86,10 @@ pub(super) fn emit(
                 {
                     let ps = params(&items[name]);
                     let app = lean_type_app(name, ps);
-                    let tps = lean_type_params(ps);
+                    let mut tps = String::new();
+                    for p in ps {
+                        let _ = write!(tps, " {{{p} : Type}}");
+                    }
                     let _ = writeln!(out, "def __kayo_tag_{name}{tps} : {app} → Nat");
                     for (idx, v) in e.variants.iter().enumerate() {
                         let arity = match &v.kind {

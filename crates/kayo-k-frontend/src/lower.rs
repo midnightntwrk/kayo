@@ -13,7 +13,7 @@ use kayo_bundle::{
 use kayo_hooks::{HookId, lookup_hook};
 use kayo_kore::{
     Attributes, ContentDigest, Definition, Identifier, Module, Pattern, Sentence, Sort, Span,
-    Variable, digest_bytes,
+    Variable, digest_bytes, validate_definition,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -78,7 +78,7 @@ pub fn frontend_thread_pool() -> Result<&'static rayon::ThreadPool, FrontendErro
         rayon::ThreadPoolBuilder::new()
             .num_threads(num_threads)
             .stack_size(FRONTEND_WORKER_STACK_BYTES)
-            .thread_name(|idx| format!("kayo-frontend-{idx}"))
+            .thread_name(|idx| format!("kayo-k-frontend-{idx}"))
             .build()
             .map_err(|err| format!("failed to initialize frontend thread pool: {err}"))
     });
@@ -441,6 +441,7 @@ pub(crate) struct LoweringContext {
     pub(crate) config_tree: Option<ConfigTree>,
     pub(crate) sort_synonyms: FxHashMap<String, String>,
     pub(crate) user_sorts: FxHashSet<String>,
+    pub(crate) referenced_backticks: FxHashSet<String>,
     pub(crate) source_locations: Vec<SourceLocationTable>,
 }
 
@@ -681,6 +682,10 @@ pub fn lower_modules_parallel(
     )
 }
 
+#[expect(
+    clippy::large_stack_frames,
+    reason = "runs on the 64 MiB frontend worker stack and returns LoweredDefinition"
+)]
 fn finalize_lowered_definition(
     main_module: &str,
     decl_build: DeclarationBuild,
@@ -769,6 +774,7 @@ fn finalize_lowered_definition(
         attributes: def_attributes,
         modules,
     };
+    validate_emitted_definition(&definition)?;
 
     let bundle = CompiledBundle::build(
         main_module,
@@ -794,6 +800,13 @@ fn finalize_lowered_definition(
         competitors_by_head,
         sentence_to_rule,
         main_module_index,
+    })
+}
+
+#[inline(never)]
+fn validate_emitted_definition(definition: &Definition) -> Result<(), FrontendError> {
+    validate_definition(definition).map_err(|err| {
+        FrontendError::Lowering(format!("emitted KORE definition failed validation: {err}"))
     })
 }
 
@@ -1447,6 +1460,22 @@ fn validate_unique_explicit_symbols(
             };
             for block in blocks {
                 for prod in &block.productions {
+                    for unsupported in [
+                        "strict",
+                        "seqstrict",
+                        "macro",
+                        "macro-rec",
+                        "alias",
+                        "alias-rec",
+                    ] {
+                        if has_outer_attr(&prod.attributes, unsupported) {
+                            let (_, display) = build_production_signature(decl, prod, sort_synonyms);
+                            return Err(FrontendError::Lowering(format!(
+                                "module `{}`: unsupported K production attribute `{unsupported}` on {display} (kayo-k-frontend fails closed)",
+                                module.name,
+                            )));
+                        }
+                    }
                     let sym_attr = extract_outer_attr(&prod.attributes, "symbol");
                     let klabel_attr = extract_outer_attr(&prod.attributes, "klabel");
                     if let (Some(sym_name), Some(klabel_name)) = (sym_attr, klabel_attr)
@@ -1556,6 +1585,7 @@ struct PreparedAugmentedGrammar {
     user_sort_names: Vec<String>,
     user_sort_set: FxHashSet<String>,
     user_sort_dag: SortDag,
+    referenced_backticks: FxHashSet<String>,
     has_ite: bool,
 }
 
@@ -1582,7 +1612,7 @@ fn prepare_augmented_modules(
         &user_outer_modules,
         &sort_meta,
         has_ite,
-    );
+    )?;
     let config_cells: Vec<String> = config_tree
         .as_ref()
         .map_or_else(|| extract_config_cells(bubbles), |t| t.ordered_cells.clone());
@@ -1629,6 +1659,7 @@ fn prepare_augmented_modules(
         user_sort_names,
         user_sort_set,
         user_sort_dag,
+        referenced_backticks,
         has_ite,
     }))
 }
@@ -1650,6 +1681,7 @@ fn build_declarations_and_grammar(
         user_sort_names,
         user_sort_set,
         user_sort_dag,
+        referenced_backticks,
         has_ite,
     } = *prepared;
 
@@ -1683,6 +1715,7 @@ fn build_declarations_and_grammar(
         config_tree,
         sort_synonyms,
         user_sorts: user_sort_set,
+        referenced_backticks,
         source_locations,
     };
 
@@ -2787,12 +2820,18 @@ fn parse_configuration_tree(
     user_outer_modules: &[OuterModule],
     sort_meta: &BTreeMap<String, SortDeclMeta>,
     has_ite: bool,
-) -> Option<ConfigTree> {
-    let config_bubble = bubbles
+) -> Result<Option<ConfigTree>, FrontendError> {
+    let Some(config_bubble) = bubbles
         .iter()
-        .find(|b| b.bubble.kind == BubbleKind::Configuration)?;
+        .find(|b| b.bubble.kind == BubbleKind::Configuration)
+    else {
+        return Ok(None);
+    };
     let stripped = strip_k_comments(&config_bubble.bubble.body);
-    let top_cells = parse_xml_cell_elements(stripped.trim())?;
+    reject_unsupported_configuration_xml_attrs(stripped.trim())?;
+    let Some(top_cells) = parse_xml_cell_elements(stripped.trim()) else {
+        return Ok(None);
+    };
     let mut inferrer =
         LeafInitSortInferrer::new(base_grammar, user_outer_modules, sort_meta, has_ite);
     let mut user_children: Vec<ConfigCell> = top_cells
@@ -2822,11 +2861,72 @@ fn parse_configuration_tree(
     let mut cells_by_name = FxHashMap::default();
     let mut ordered_cells = Vec::new();
     register_config_cell_meta(&root, &mut cells_by_name, &mut ordered_cells);
-    Some(ConfigTree {
+    Ok(Some(ConfigTree {
         root,
         cells_by_name,
         ordered_cells,
-    })
+    }))
+}
+
+fn reject_unsupported_configuration_xml_attrs(src: &str) -> Result<(), FrontendError> {
+    let bytes = src.as_bytes();
+    let mut i = 0_usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'<' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+            let tag_start = i + 1;
+            let mut tag_end = tag_start;
+            while tag_end < bytes.len() && is_xml_tag_char(bytes[tag_end]) {
+                tag_end += 1;
+            }
+            let tag_name = &src[tag_start..tag_end];
+            let mut close = tag_end;
+            let mut attr_in_str = false;
+            while close < bytes.len() {
+                let b = bytes[close];
+                if attr_in_str {
+                    if b == b'\\' {
+                        close = (close + 2).min(bytes.len());
+                        continue;
+                    }
+                    if b == b'"' {
+                        attr_in_str = false;
+                    }
+                } else if b == b'"' {
+                    attr_in_str = true;
+                } else if b == b'>' {
+                    break;
+                }
+                close += 1;
+            }
+            let attrs = &src[tag_end..close.min(bytes.len())];
+            if attrs.contains("multiplicity") {
+                return Err(FrontendError::Lowering(format!(
+                    "unsupported K configuration cell attribute `multiplicity` on `<{tag_name}>` (kayo-k-frontend fails closed)"
+                )));
+            }
+            i = close.saturating_add(1);
+            continue;
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn extract_config_cells(bubbles: &[BubbleWorkItem]) -> Vec<String> {
@@ -3147,44 +3247,48 @@ fn push_sort_predicates_and_projections(
     }
 }
 
-fn collect_referenced_backtick_labels(bubbles: &[BubbleWorkItem]) -> FxHashSet<String> {
-    let mut labels = FxHashSet::default();
-    for item in bubbles {
-        let text = item.bubble.raw_content.as_bytes();
-        let mut i = 0_usize;
-        let mut in_str = false;
-        while i < text.len() {
-            let b = text[i];
-            if in_str {
-                if b == b'\\' {
-                    i = (i + 2).min(text.len());
-                    continue;
-                }
-                if b == b'"' {
-                    in_str = false;
-                }
-                i += 1;
+pub(crate) fn collect_backtick_labels_in_text(raw: &str, labels: &mut FxHashSet<String>) {
+    let text = raw.as_bytes();
+    let mut i = 0_usize;
+    let mut in_str = false;
+    while i < text.len() {
+        let b = text[i];
+        if in_str {
+            if b == b'\\' {
+                i = (i + 2).min(text.len());
                 continue;
             }
             if b == b'"' {
-                in_str = true;
-                i += 1;
-                continue;
-            }
-            if b == b'`' {
-                let start = i + 1;
-                let mut end = start;
-                while end < text.len() && text[end] != b'`' && text[end] != b'\n' {
-                    end += 1;
-                }
-                if end < text.len() && text[end] == b'`' && end > start {
-                    labels.insert(item.bubble.raw_content[start..end].to_owned());
-                    i = end + 1;
-                    continue;
-                }
+                in_str = false;
             }
             i += 1;
+            continue;
         }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b == b'`' {
+            let start = i + 1;
+            let mut end = start;
+            while end < text.len() && text[end] != b'`' && text[end] != b'\n' {
+                end += 1;
+            }
+            if end < text.len() && text[end] == b'`' && end > start {
+                labels.insert(raw[start..end].to_owned());
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn collect_referenced_backtick_labels(bubbles: &[BubbleWorkItem]) -> FxHashSet<String> {
+    let mut labels = FxHashSet::default();
+    for item in bubbles {
+        collect_backtick_labels_in_text(&item.bubble.raw_content, &mut labels);
     }
     labels
 }
@@ -5338,6 +5442,9 @@ fn build_symbol_sentence_with_vars(
         }
         kore_attrs.push(attr_string("hook", hook));
     }
+    let is_algebraic = has_outer_attr(outer_attrs, "comm")
+        || has_outer_attr(outer_attrs, "assoc")
+        || has_outer_attr(outer_attrs, "idem");
     if is_function {
         kore_attrs.push(attr_unit("function"));
         if is_functional {
@@ -5345,9 +5452,11 @@ fn build_symbol_sentence_with_vars(
             kore_attrs.push(attr_unit("total"));
         }
     } else if !has_outer_attr(outer_attrs, "macro") && !has_outer_attr(outer_attrs, "macro-rec") {
-        kore_attrs.push(attr_unit("constructor"));
         kore_attrs.push(attr_unit("functional"));
-        kore_attrs.push(attr_unit("injective"));
+        if !is_algebraic {
+            kore_attrs.push(attr_unit("constructor"));
+            kore_attrs.push(attr_unit("injective"));
+        }
     }
     for key in [
         "comm",
@@ -5485,9 +5594,23 @@ pub(crate) fn lower_single_bubble(
     });
     let kore_attributes = build_kore_rule_attributes(bubble, label.as_deref());
 
+    if matches!(bubble.kind, BubbleKind::Context | BubbleKind::ContextAlias) {
+        return Err(FrontendError::Lowering(
+            "unsupported K `context` / `context alias` declaration (kayo-k-frontend fails closed)"
+                .to_owned(),
+        ));
+    }
+    for unsupported in ["macro", "macro-rec", "alias", "alias-rec"] {
+        if has_outer_attr(&bubble.attributes, unsupported) {
+            return Err(FrontendError::Lowering(format!(
+                "unsupported K rule attribute `{unsupported}` (kayo-k-frontend does not perform macro/alias expansion)"
+            )));
+        }
+    }
+
     let opaque_kind = match bubble.kind {
         BubbleKind::Configuration => Some(RuleKind::Initializer),
-        BubbleKind::Context | BubbleKind::ContextAlias => Some(RuleKind::Context),
+        BubbleKind::Context | BubbleKind::ContextAlias => unreachable!("rejected above"),
         BubbleKind::Rule | BubbleKind::Claim => None,
     };
     if let Some(kind) = opaque_kind {
@@ -6152,7 +6275,7 @@ fn lower_rhs_expr_with_hash_fun(
         hash_fun_state,
     )?;
     let rhs_enriched = annotate_known_variables(&rewritten, enriched_var_sorts);
-    let mut term = match parse_and_lower_rhs(
+    let mut term = parse_and_lower_rhs(
         &rhs_enriched,
         preferred_sort,
         grammar,
@@ -6161,24 +6284,7 @@ fn lower_rhs_expr_with_hash_fun(
         cache,
         token_buf,
         wildcard_counter,
-    ) {
-        Ok(term) => term,
-        Err(first_err) if enriched_var_sorts.len() > explicit_var_sorts.len() => {
-            let rhs_plain = annotate_known_variables(&rewritten, explicit_var_sorts);
-            parse_and_lower_rhs(
-                &rhs_plain,
-                preferred_sort,
-                grammar,
-                lexer,
-                context,
-                cache,
-                token_buf,
-                wildcard_counter,
-            )
-            .map_err(|_| first_err)?
-        }
-        Err(err) => return Err(err),
-    };
+    )?;
     if !placeholders.is_empty() {
         term.pattern = substitute_pattern_placeholders(&term.pattern, &placeholders);
     }
@@ -6654,7 +6760,7 @@ fn prepare_cell_specs(
     context: &LoweringContext,
 ) -> Result<(Vec<PreparedCellSpec>, Vec<String>), FrontendError> {
     let mut flat_cells: Vec<(String, String)> = Vec::new();
-    flatten_rule_cells(top_cells, config_tree, &mut flat_cells);
+    flatten_rule_cells(top_cells, config_tree, &mut flat_cells)?;
 
     let mut dot_counter = 0_u32;
     let mut wild_counter = 0_u32;
@@ -6747,7 +6853,7 @@ fn lower_cell_rhs_pattern(
         hash_fun_state,
     )?;
     let ann_enriched = annotate_known_variables(&expr_rewritten, enriched_var_sorts);
-    let mut term = match parse_and_lower_term(
+    let mut term = parse_and_lower_term(
         &ann_enriched,
         spec.content_sort_id,
         grammar,
@@ -6757,25 +6863,7 @@ fn lower_cell_rhs_pattern(
         token_buf,
         wildcard_counter,
         None,
-    ) {
-        Ok(t) => t,
-        Err(first_err) if enriched_var_sorts.len() > var_sorts.len() => {
-            let ann_plain = annotate_known_variables(&expr_rewritten, var_sorts);
-            parse_and_lower_term(
-                &ann_plain,
-                spec.content_sort_id,
-                grammar,
-                lexer,
-                context,
-                cache,
-                token_buf,
-                wildcard_counter,
-                None,
-            )
-            .map_err(|_| first_err)?
-        }
-        Err(err) => return Err(err),
-    };
+    )?;
     if !placeholders.is_empty() {
         term.pattern = substitute_pattern_placeholders(&term.pattern, &placeholders);
     }
@@ -6821,14 +6909,22 @@ fn lower_cell_lhs_patterns(
         )?;
         let aligned = wrap_sort_injection(term.pattern, term.sort_id, spec.content_sort_id, grammar);
         let cell_sym = encode_symbol_name(&format!("<{}>", spec.name));
-        lhs_cell_pats.insert(
-            spec.name.clone(),
-            Pattern::Application {
-                symbol: Identifier::new(cell_sym),
-                sort_args: Box::new([]),
-                args: Box::new([aligned]),
-            },
-        );
+        if lhs_cell_pats
+            .insert(
+                spec.name.clone(),
+                Pattern::Application {
+                    symbol: Identifier::new(cell_sym),
+                    sort_args: Box::new([]),
+                    args: Box::new([aligned]),
+                },
+            )
+            .is_some()
+        {
+            return Err(FrontendError::Lowering(format!(
+                "duplicate cell `<{}>` in rule pattern (kayo-k-frontend fails closed)",
+                spec.name
+            )));
+        }
     }
     Ok((lhs_cell_pats, lhs_inferred_vars))
 }
@@ -6946,21 +7042,29 @@ fn flatten_rule_cells(
     cells: &[(String, String)],
     config_tree: &ConfigTree,
     out: &mut Vec<(String, String)>,
-) {
+) -> Result<(), FrontendError> {
     for (name, body) in cells {
         let is_container = config_tree
             .cells_by_name
             .get(name)
             .is_some_and(|m| !m.children.is_empty());
         if is_container {
-            let trimmed = body.trim().trim_start_matches("...").trim_end_matches("...").trim();
+            let trimmed = body
+                .trim()
+                .trim_start_matches("...")
+                .trim_end_matches("...")
+                .trim();
             if let Some(sub) = parse_xml_cell_elements(trimmed) {
-                flatten_rule_cells(&sub, config_tree, out);
+                flatten_rule_cells(&sub, config_tree, out)?;
                 continue;
             }
+            return Err(FrontendError::Lowering(format!(
+                "container cell `<{name}>` must contain explicit child cells, not bare content `{trimmed}` (kayo-k-frontend fails closed)"
+            )));
         }
         out.push((name.clone(), body.clone()));
     }
+    Ok(())
 }
 
 fn concretize_config_pair(
@@ -7314,7 +7418,7 @@ fn lower_optional_condition(
     )?;
     let target = context.bool_sort.unwrap_or(context.rule_root_sort);
     let annotated = annotate_known_variables(&rewritten, enriched_var_sorts);
-    let lowered = match parse_and_lower_term(
+    let lowered = parse_and_lower_term(
         &annotated,
         target,
         grammar,
@@ -7324,25 +7428,7 @@ fn lower_optional_condition(
         token_buf,
         wildcard_counter,
         None,
-    ) {
-        Ok(lowered) => lowered,
-        Err(first_err) if enriched_var_sorts.len() > explicit_var_sorts.len() => {
-            let plain = annotate_known_variables(&rewritten, explicit_var_sorts);
-            parse_and_lower_term(
-                &plain,
-                target,
-                grammar,
-                lexer,
-                context,
-                cache,
-                token_buf,
-                wildcard_counter,
-                None,
-            )
-            .map_err(|_| first_err)?
-        }
-        Err(err) => return Err(err),
-    };
+    )?;
     let pattern = if placeholders.is_empty() {
         lowered.pattern
     } else {
@@ -9157,7 +9243,7 @@ fn parse_tokens_with_fallback(
     start_sort: SortId,
 ) -> Result<ParseTree<NoSpan>, FrontendError> {
     let forest = parse_tokens_to_forest::<NoSpan>(grammar, tokens, source, start_sort)?;
-    disambiguate_forest_exact_sort(grammar, &forest, start_sort)
+    disambiguate_forest_exact_sort(grammar, &forest, start_sort, source)
 }
 
 #[derive(Clone, Copy)]
@@ -9168,6 +9254,7 @@ struct FallbackCandidate {
     pref_rank: i8,
     untyped_var_hops: u16,
     list_single_hops: u16,
+    total_subsort_hops: u16,
     outer_subsort_hops: u16,
     bracket_hops: u16,
     inner_sort: SortId,
@@ -9185,6 +9272,7 @@ fn disambiguate_forest_exact_sort(
     grammar: &Grammar,
     forest: &ParseForest<NoSpan>,
     start_sort: SortId,
+    source: &str,
 ) -> Result<ParseTree<NoSpan>, FrontendError> {
     let count = forest.nodes.len();
     let mut disamb = FallbackDisambiguator {
@@ -9212,6 +9300,14 @@ fn disambiguate_forest_exact_sort(
         candidates.retain(|c| c.untyped_var_hops == min_var_hops);
     }
     if candidates.len() > 1 {
+        let min_subsort_hops = candidates
+            .iter()
+            .map(|c| c.total_subsort_hops)
+            .min()
+            .unwrap_or(0);
+        candidates.retain(|c| c.total_subsort_hops == min_subsort_hops);
+    }
+    if candidates.len() > 1 {
         let first_inner = candidates[0].inner_sort;
         if candidates.iter().all(|c| c.inner_sort == first_inner) {
             let min_hops = candidates
@@ -9220,7 +9316,6 @@ fn disambiguate_forest_exact_sort(
                 .min()
                 .unwrap_or(0);
             candidates.retain(|c| c.outer_subsort_hops == min_hops);
-            candidates.truncate(1);
         }
     }
     match candidates.as_slice() {
@@ -9232,11 +9327,49 @@ fn disambiguate_forest_exact_sort(
             nodes: disamb.tree_nodes,
             root: only.tree_id,
         }),
-        many => Err(FrontendError::Parse(format!(
-            "ambiguous parse for sort `{}`: {} readings survive",
-            grammar.sort_dag.name(start_sort),
-            many.len(),
-        ))),
+        many => {
+            let summaries: Vec<String> = many
+                .iter()
+                .map(|c| {
+                    let mut out = String::new();
+                    format_tree_debug(grammar, &disamb.tree_nodes, c.tree_id, &mut out);
+                    out
+                })
+                .collect();
+            Err(FrontendError::Parse(format!(
+                "ambiguous parse for sort `{}`: {} readings survive for `{source}`:\n  [0] {}\n  [1] {}",
+                grammar.sort_dag.name(start_sort),
+                many.len(),
+                summaries.first().map_or("", String::as_str),
+                summaries.get(1).map_or("", String::as_str),
+            )))
+        }
+    }
+}
+
+fn format_tree_debug(
+    grammar: &Grammar,
+    nodes: &[TreeNode<NoSpan>],
+    id: TreeNodeId,
+    out: &mut String,
+) {
+    match &nodes[id.index()].kind {
+        TreeNodeKind::Token { token_index, .. } => {
+            let _ = write!(out, "tok#{token_index}");
+        }
+        TreeNodeKind::Apply { prod, children, .. } => {
+            let p = &grammar.productions[prod.index()];
+            let lhs = grammar.sort_dag.name(p.lhs);
+            let lbl = p.label.as_deref().unwrap_or("<anon>");
+            let _ = write!(out, "{lhs}:{lbl}(");
+            for (i, &ch) in children.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                format_tree_debug(grammar, nodes, ch, out);
+            }
+            out.push(')');
+        }
     }
 }
 
@@ -9277,6 +9410,7 @@ impl FallbackDisambiguator<'_> {
                         pref_rank: 0,
                         untyped_var_hops: 0,
                         list_single_hops: 0,
+                        total_subsort_hops: 0,
                         outer_subsort_hops: 0,
                         bracket_hops: 0,
                         inner_sort: SortId(0),
@@ -9370,6 +9504,11 @@ impl FallbackDisambiguator<'_> {
         {
             candidates.retain(|c| c.untyped_var_hops == min_hops);
         }
+        if candidates.len() > 1
+            && let Some(min_subsort) = candidates.iter().map(|c| c.total_subsort_hops).min()
+        {
+            candidates.retain(|c| c.total_subsort_hops == min_subsort);
+        }
         if candidates.len() > 1 {
             let mut seen_plain_token = false;
             candidates.retain(|c| {
@@ -9410,6 +9549,10 @@ impl FallbackDisambiguator<'_> {
         candidates
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "computes ambiguity disambiguation ranks across subsort, list, bracket, and token wrappers"
+    )]
     fn push_candidate(
         &mut self,
         sort: SortId,
@@ -9427,6 +9570,24 @@ impl FallbackDisambiguator<'_> {
         let prod_def = &self.grammar.productions[prod.index()];
         let is_subsort = prod_def.flags.is_subsort_injection() && combo.len() == 1;
         let is_list_single = prod_def.flags.is_user_list_single() && combo.len() == 1;
+        let is_list_cons = prod_def.flags.is_user_list_cons()
+            || prod_def
+                .label
+                .as_deref()
+                .is_some_and(|l| l.starts_with(LIST_CONS_LABEL_PREFIX));
+        let is_list_cons_singleton = is_list_cons
+            && !combo.is_empty()
+            && combo.last().is_some_and(|tail| {
+                tail.effective_prod.is_some_and(|p| {
+                    let td = &self.grammar.productions[p.index()];
+                    td.flags.is_user_list_nil()
+                        || td
+                            .label
+                            .as_deref()
+                            .is_some_and(|l| l.starts_with(".List{"))
+                })
+            });
+        let is_singleton_list_wrap = is_list_single || is_list_cons_singleton;
         let is_root_wrap = prod_def.label.as_deref() == Some(RULE_ROOT_LABEL) && combo.len() == 1;
         let is_untyped_var = prod_def.label.as_deref() == Some(UNTYPED_VAR_LABEL);
         let bracket_inner = if prod_def.flags.is_bracket() {
@@ -9463,7 +9624,7 @@ impl FallbackDisambiguator<'_> {
             -2
         } else if prod_def.flags.is_avoid() {
             -1
-        } else if is_subsort || is_root_wrap || is_list_single {
+        } else if is_subsort || is_root_wrap || is_singleton_list_wrap {
             combo[0].pref_rank
         } else if let Some(inner) = bracket_inner {
             inner.pref_rank
@@ -9472,7 +9633,7 @@ impl FallbackDisambiguator<'_> {
         };
         let untyped_var_hops = if is_untyped_var {
             0
-        } else if (is_subsort || is_list_single) && combo[0].pref_rank == -1 {
+        } else if (is_subsort || is_singleton_list_wrap) && combo[0].pref_rank == -1 {
             combo[0].untyped_var_hops.saturating_add(1)
         } else {
             combo
@@ -9480,12 +9641,19 @@ impl FallbackDisambiguator<'_> {
                 .fold(0_u16, |acc, c| acc.saturating_add(c.untyped_var_hops))
         };
 
-        let list_single_hops = if is_list_single {
+        let list_single_hops = if is_singleton_list_wrap {
             combo[0].list_single_hops.saturating_add(1)
         } else {
             combo
                 .iter()
                 .fold(0_u16, |acc, c| acc.saturating_add(c.list_single_hops))
+        };
+        let total_subsort_hops = if is_subsort {
+            combo[0].total_subsort_hops.saturating_add(1)
+        } else {
+            combo
+                .iter()
+                .fold(0_u16, |acc, c| acc.saturating_add(c.total_subsort_hops))
         };
 
         let tree_id = self.alloc_tree(TreeNodeKind::Apply {
@@ -9519,6 +9687,7 @@ impl FallbackDisambiguator<'_> {
             pref_rank,
             untyped_var_hops,
             list_single_hops,
+            total_subsort_hops,
             outer_subsort_hops,
             bracket_hops,
             inner_sort,

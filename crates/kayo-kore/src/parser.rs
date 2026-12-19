@@ -144,16 +144,6 @@ impl<T> SmallArgs<T> {
             Self::Many(v) => v.into_boxed_slice(),
         }
     }
-
-    #[inline]
-    fn into_vec(self) -> Vec<T> {
-        match self {
-            Self::Empty => Vec::new(),
-            Self::One(a) => vec![a],
-            Self::Two(a, b) => vec![a, b],
-            Self::Many(v) => v,
-        }
-    }
 }
 
 struct Parser<'a> {
@@ -226,26 +216,6 @@ impl<'a> Parser<'a> {
                 span: self.lexer.eof_span(),
                 message: "expected symbol identifier, found end of input".to_owned(),
             }),
-        }
-    }
-
-    fn delimited<T>(
-        &mut self,
-        open: TokenKind,
-        close: TokenKind,
-        mut item: impl FnMut(&mut Self) -> Result<T, KoreError>,
-    ) -> Result<Vec<T>, KoreError> {
-        self.expect(open)?;
-        let mut items = Vec::new();
-        if self.consume(close)?.is_some() {
-            return Ok(items);
-        }
-        loop {
-            items.push(item(self)?);
-            if self.consume(TokenKind::Comma)?.is_none() {
-                self.expect(close)?;
-                return Ok(items);
-            }
         }
     }
 
@@ -761,19 +731,6 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LBrace)?;
         self.expect(TokenKind::RBrace)?;
         self.expect(TokenKind::LParen)?;
-        if let Some(or_tok) = self.consume(TokenKind::MlOr)? {
-            let mut sorts = self.delimited(TokenKind::LBrace, TokenKind::RBrace, Self::sort)?;
-            if sorts.len() != 1 {
-                return Err(KoreError::Syntax {
-                    span: or_tok.span,
-                    message: "\\or under associative sugar requires exactly one sort argument"
-                        .to_owned(),
-                });
-            }
-            if let Some(sort) = sorts.pop() {
-                return self.start_variadic(PatternHead::AssocOr(is_left, sort), true);
-            }
-        }
         let symbol = self.expect_symbol_id()?;
         let sort_args =
             self.delimited_boxed(TokenKind::LBrace, TokenKind::RBrace, Self::sort)?;
@@ -855,7 +812,6 @@ enum PatternHead {
     BinaryPredicate(TokenKind, Sort, Sort),
     LeftAssoc(Identifier, Box<[Sort]>),
     RightAssoc(Identifier, Box<[Sort]>),
-    AssocOr(bool, Sort),
 }
 
 impl PatternHead {
@@ -884,7 +840,6 @@ impl PatternHead {
                 sort_args,
                 args: args.into_boxed_slice(),
             }),
-            Self::AssocOr(is_left, sort) => fold_assoc_or(is_left, &sort, args.into_vec(), span),
             other => other.finish_fixed(args, span),
         }
     }
@@ -1000,36 +955,5 @@ fn take_two_args(
             span,
             message: "missing operand in pattern".to_owned(),
         }),
-    }
-}
-
-fn fold_assoc_or(
-    is_left: bool,
-    sort: &Sort,
-    args: Vec<Pattern>,
-    span: Span,
-) -> Result<Pattern, KoreError> {
-    let make_or = |left: Pattern, right: Pattern| Pattern::Or {
-        sort: sort.clone(),
-        args: Box::new([left, right]),
-    };
-    if is_left {
-        let mut iter = args.into_iter();
-        let Some(first) = iter.next() else {
-            return Err(KoreError::Syntax {
-                span,
-                message: "associative \\or requires at least one operand".to_owned(),
-            });
-        };
-        Ok(iter.fold(first, make_or))
-    } else {
-        let mut iter = args.into_iter().rev();
-        let Some(last) = iter.next() else {
-            return Err(KoreError::Syntax {
-                span,
-                message: "associative \\or requires at least one operand".to_owned(),
-            });
-        };
-        Ok(iter.fold(last, |right, left| make_or(left, right)))
     }
 }

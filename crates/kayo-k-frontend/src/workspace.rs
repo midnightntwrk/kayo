@@ -8,7 +8,9 @@ use kayo_bundle::{
     BundleManifest, ColdProvenanceTable, CompiledBundle, HotBundlePayload, SentenceProvenance,
     StageTimer, TelemetrySink,
 };
-use kayo_kore::{ContentDigest, Definition, Sentence, digest_definition};
+use kayo_kore::{
+    ContentDigest, Definition, Sentence, digest_definition, validate_sentences_in_module,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::digest_index::DefinitionDigestIndex;
@@ -16,9 +18,9 @@ use crate::grammar::Grammar;
 use crate::lexer::{LexToken, Lexer};
 use crate::lower::{
     LoweredDefinition, LoweredSentence, LoweringContext, RuleGlobalFlags, RuleKind,
-    RuleLoweringRecord, SourceFile, contains_identifier_outside_strings,
-    emit_sentence_for_record_lookup, load_sources_from_disk, lower_modules_parallel,
-    lower_single_bubble,
+    RuleLoweringRecord, SourceFile, collect_backtick_labels_in_text,
+    contains_identifier_outside_strings, emit_sentence_for_record_lookup, load_sources_from_disk,
+    lower_modules_parallel, lower_single_bubble,
 };
 use crate::outer::{BubbleKind, OuterModule, OuterSentence, RuleBubble, parse_outer_file};
 use crate::sort_dag::SortDag;
@@ -26,7 +28,7 @@ use crate::{
     CompileOptions, FrontendError, FrontendWorkspace, PatchFallbackReason, PatchOutcome, RulePatch,
 };
 
-const PATCHED_PAYLOAD_CHECKSUM_DOMAIN: &[u8] = b"kayo-frontend:v1:patched-payload-checksum";
+const PATCHED_PAYLOAD_CHECKSUM_DOMAIN: &[u8] = b"kayo-k-frontend:v1:patched-payload-checksum";
 
 type CompetitorIndex = FxHashMap<String, Vec<usize>>;
 type OwiseIndex = FxHashMap<String, Vec<u32>>;
@@ -258,8 +260,31 @@ impl CompiledWorkspace {
         let (next_sentence_overrides, reemitted_count) = self.reemit_touched_sentences(
             &lowered_batch.next_overrides,
             &next_competitors,
-            touched_rule_indices,
+            touched_rule_indices.clone(),
         )?;
+
+        if let Some(main_mod) = self
+            .base_bundle
+            .payload
+            .definition
+            .modules
+            .get(self.main_module_index)
+        {
+            let reemitted_sentences: Vec<&Sentence> = touched_rule_indices
+                .iter()
+                .filter_map(|idx| next_sentence_overrides.get(idx).map(|ls| &ls.sentence))
+                .collect();
+            validate_sentences_in_module(
+                &self.base_bundle.payload.definition,
+                main_mod.name.as_str(),
+                &reemitted_sentences,
+            )
+            .map_err(|err| {
+                FrontendError::Lowering(format!(
+                    "patched KORE sentence failed validation: {err}"
+                ))
+            })?;
+        }
 
         let next_digest = self.compute_patched_definition_digest(&next_sentence_overrides)?;
         let mut next_manifest = (*self.manifest).clone();
@@ -646,6 +671,25 @@ impl CompiledWorkspace {
                 ));
             }
 
+            if (repl_bubble.requires.is_some() || repl_bubble.ensures.is_some())
+                && self.lowering_context.bool_sort.is_none()
+            {
+                return Ok(PatchValidation::Fallback(
+                    PatchFallbackReason::DeclarationChanged,
+                ));
+            }
+
+            let mut patch_backticks = FxHashSet::default();
+            collect_backtick_labels_in_text(&repl_bubble.raw_content, &mut patch_backticks);
+            if patch_backticks
+                .iter()
+                .any(|lbl| !self.lowering_context.referenced_backticks.contains(lbl))
+            {
+                return Ok(PatchValidation::Fallback(
+                    PatchFallbackReason::DeclarationChanged,
+                ));
+            }
+
             ready.push(ValidatedPatch {
                 rule_idx,
                 bubble: repl_bubble,
@@ -1009,7 +1053,6 @@ mod tests {
                            | "g" "(" Int ")" [function, klabel(g)]
 
               rule [ordinary]: f(X:Int) => X
-              rule [macro-rule]: m(X:Int) => X [macro]
               rule [simp-rule]: g(X:Int) => X [simplification]
               rule [total-rule]: f(0) => 1 [total]
             endmodule
@@ -1189,21 +1232,6 @@ mod tests {
     fn fallback_macro_initializer_fun_and_context_changes() {
         let ws = compile_soundness_workspace();
         let ordinary_idx = ws.sentence_index_for_label("ordinary").expect("ordinary idx");
-        let macro_idx = ws.sentence_index_for_label("macro-rule").expect("macro idx");
-
-        let (orig_macro_outcome, _) = ws
-            .patch_rules_to_workspace(
-                &[RulePatch {
-                    sentence_index: macro_idx,
-                    replacement_source: "rule [macro-rule]: m(X:Int) => 1".to_owned(),
-                }],
-                &NullTelemetrySink,
-            )
-            .expect("editing macro triggers fallback");
-        assert_eq!(
-            orig_macro_outcome,
-            PatchOutcome::FallbackRequired(PatchFallbackReason::MacroOrInitializerChanged)
-        );
 
         for macro_like in [
             "rule [ordinary]: f(X:Int) => X [macro-rec]",
@@ -1226,6 +1254,113 @@ mod tests {
             );
             assert!(next.is_none());
         }
+    }
+
+    #[test]
+    fn fail_closed_rejects_unsupported_k_features_and_ambiguity() {
+        let compile_one = |body: &str| {
+            let src = SourceFile::new("fail_closed.k", body);
+            let options = CompileOptions {
+                main_file: PathBuf::from("fail_closed.k"),
+                main_module: "FC".to_owned(),
+                syntax_module: None,
+                include_dirs: Vec::new(),
+                emit_standard_kore: false,
+            };
+            CompiledWorkspace::compile_from_sources(&[src], &options, &NullTelemetrySink)
+        };
+
+        for (label, src) in [
+            (
+                "strict production",
+                "module FC syntax Exp ::= \"f\" \"(\" Exp \")\" [strict] endmodule",
+            ),
+            (
+                "seqstrict production",
+                "module FC syntax Exp ::= \"f\" \"(\" Exp \",\" Exp \")\" [seqstrict] endmodule",
+            ),
+            (
+                "macro production",
+                "module FC syntax Exp ::= \"m\" \"(\" Exp \")\" [macro] endmodule",
+            ),
+            (
+                "alias production",
+                "module FC syntax Exp ::= \"a\" \"(\" Exp \")\" [alias] endmodule",
+            ),
+            (
+                "macro rule",
+                "module FC syntax Exp ::= \"m\" \"(\" Exp \")\" | \"z\" rule m(X:Exp) => X [macro] endmodule",
+            ),
+            (
+                "context bubble",
+                "module FC syntax Exp ::= \"f\" \"(\" Exp \")\" | \"HOLE\" context f(HOLE) endmodule",
+            ),
+            (
+                "multiplicity cell",
+                "module FC syntax Exp ::= \"z\" configuration <threads> <thread multiplicity=\"*\"> z </thread> </threads> endmodule",
+            ),
+            (
+                "duplicate cell in rule",
+                "module FC syntax Exp ::= \"z\" | \"w\" configuration <k> z </k> rule <k> z </k> <k> z => w </k> endmodule",
+            ),
+            (
+                "container cell with bare var",
+                "module FC syntax Exp ::= \"z\" configuration <top> <k> z </k> <s2> z </s2> </top> rule <top> X => X </top> endmodule",
+            ),
+            (
+                "ambiguous parse",
+                "module FC syntax Exp ::= \"z\" | Exp \"+\" Exp [klabel(add)] rule z + z + z => z endmodule",
+            ),
+        ] {
+            let err = compile_one(src)
+                .expect_err(&format!("{label} must be rejected fail-closed"));
+            assert!(
+                !err.to_string().is_empty(),
+                "{label} error must carry a diagnostic"
+            );
+        }
+
+        // Baseline-grammar patch fallback: introducing `requires` on a workspace without Bool
+        // or introducing a new backtick klabel triggers DeclarationChanged fallback.
+        let base = compile_one(
+            r#"
+            module FC
+              syntax Exp ::= "a" [klabel(a)] | "b" [klabel(b)] | "f" "(" Exp ")" [function, klabel(f)]
+              rule [r1]: f(a) => b
+            endmodule
+            "#,
+        )
+        .expect("minimal module without Bool compiles");
+        let r1_idx = base.sentence_index_for_label("r1").expect("r1 idx");
+        let (req_outcome, req_next) = base
+            .patch_rules_to_workspace(
+                &[RulePatch {
+                    sentence_index: r1_idx,
+                    replacement_source: "rule [r1]: f(a) => b requires true".to_owned(),
+                }],
+                &NullTelemetrySink,
+            )
+            .expect("requires fallback returns Ok");
+        assert_eq!(
+            req_outcome,
+            PatchOutcome::FallbackRequired(PatchFallbackReason::DeclarationChanged)
+        );
+        assert!(req_next.is_none());
+
+        let (bt_outcome, bt_next) = base
+            .patch_rules_to_workspace(
+                &[RulePatch {
+                    sentence_index: r1_idx,
+                    replacement_source: "rule [r1]: `f`(a) => b".to_owned(),
+                }],
+                &NullTelemetrySink,
+            )
+            .expect("new backtick label fallback returns Ok");
+        assert_eq!(
+            bt_outcome,
+            PatchOutcome::FallbackRequired(PatchFallbackReason::DeclarationChanged)
+        );
+        assert!(bt_next.is_none());
     }
 
     #[test]

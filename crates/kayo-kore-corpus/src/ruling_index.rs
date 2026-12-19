@@ -24,7 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kayo_bundle::NullTelemetrySink;
-use kayo_frontend::{CompileOptions, CompiledWorkspace};
+use kayo_k_frontend::{CompileOptions, CompiledWorkspace};
 use kayo_kore::{ContentDigest, Definition, Pattern};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

@@ -1,8 +1,9 @@
 // Stage 1 Bootstrap Proof-of-Concept: `k-in-kayo` (Mini-K parser, highlighter, KORE emitter,
 // and rewrite engine written in finalized `kayo-lang` itself).
 //
-// Executed natively by `kayo` via `semantics/kayo-lang/kayo-lang.k` compiled to KORE,
-// demonstrating the Stage 0 -> Stage 1 bridge before full KORE lowering is oracled against `k-rust`.
+// Executed directly by `kayo` via the self-hosted `semantics/kayo-lang/spec/` specification
+// and `kayo-dsl` backends, demonstrating the Stage-1 Mini-K proof-of-concept on the roadmap
+// to replace the boxed legacy `kayo-k-frontend` crate.
 
 tokens CommonLex {
     #[skip]  Ws    = "[ \t\r\n]+",
