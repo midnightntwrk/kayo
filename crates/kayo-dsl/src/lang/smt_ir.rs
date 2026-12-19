@@ -12,6 +12,7 @@ use super::core_ir::{CoreMachine, CoreProgram, FnEffects, IntWidth, OverlapSumma
 use std::collections::BTreeMap;
 
 mod emit;
+pub(crate) use emit::{Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::core_ir::BuiltinOp as B;
 use IntWidth as W;
 use SmtExpr as E;

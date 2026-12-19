@@ -180,6 +180,10 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
                 out.laws_unknown += 1;
                 "unknown"
             }
+            LawProofStatus::ToolError => {
+                out.laws_refuted += 1;
+                "tool-error"
+            }
         };
         out.laws.push(ProofLawRow {
             case_id: case_id.to_owned(),
