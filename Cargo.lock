@@ -760,6 +760,7 @@ name = "kayo-bundle"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "kayo-cas-core",
  "kayo-hooks",
  "kayo-kore",
  "postcard",
@@ -771,11 +772,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kayo-cas-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kayo-kore",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "kayo-check"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "kayo-bundle",
+ "kayo-cas-core",
  "kayo-hooks",
  "kayo-k-frontend",
  "kayo-kore",
@@ -825,6 +837,7 @@ dependencies = [
  "annotate-snippets",
  "blake3",
  "kayo-bundle",
+ "kayo-cas-core",
  "kayo-hooks",
  "kayo-kore",
  "kayo-native-rt",

@@ -458,7 +458,7 @@ impl Assertions {
             crate::lang::cache::CacheKey::from_parts(
                 DOMAIN,
                 SCHEMA,
-                crate::lang::cache::ToolchainId::detect_external_tools(),
+                crate::lang::cache::detect_external_tools(),
                 &parts,
             )
         });

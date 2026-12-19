@@ -1145,7 +1145,7 @@ pub(super) fn run_external_driver_audit(
             detail: format!("{} has no mutations", mut_path.display()),
         })?;
         let base_table = base_core.digest_table();
-        let toolchain = crate::lang::cache::ToolchainId::detect_external_tools();
+        let toolchain = crate::lang::cache::detect_external_tools();
         let mrep = crate::lang::flow::run_kayo_flow_mutations_cached(
             &manifest,
             &loaded,

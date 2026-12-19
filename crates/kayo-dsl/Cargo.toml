@@ -16,6 +16,7 @@ kayo-native-rt.workspace = true
 annotate-snippets = { workspace = true }
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
+kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-process = { workspace = true }

@@ -14,6 +14,7 @@ embedded-k-prelude = ["kayo-k-frontend/embedded-k-prelude"]
 [dependencies]
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
+kayo-cas-core = { workspace = true }
 kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }

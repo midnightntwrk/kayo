@@ -13,6 +13,7 @@ repository = "https://github.com/midnightntwrk/kayo"
 annotate-snippets = "0.12.18"
 kayo-process = { path = "crates/kayo-process" }
 kayo-kore = { path = "crates/kayo-kore" }
+kayo-cas-core = { path = "crates/kayo-cas-core" }
 kayo-hooks = { path = "crates/kayo-hooks" }
 kayo-bundle = { path = "crates/kayo-bundle" }
 kayo-k-prelude = { path = "crates/kayo-k-prelude" }

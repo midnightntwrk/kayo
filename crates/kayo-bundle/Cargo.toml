@@ -9,6 +9,7 @@ description = "Compiled KORE bundle serialization, provenance tables, build fing
 
 [dependencies]
 blake3 = { workspace = true }
+kayo-cas-core = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 postcard = { workspace = true }

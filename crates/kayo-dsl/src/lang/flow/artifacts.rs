@@ -44,7 +44,7 @@ impl<'a> Outcomes<'a> {
         };
         let toolchain = self
             .identity
-            .get_or_init(ToolchainId::detect_external_tools);
+            .get_or_init(crate::lang::cache::detect_external_tools);
         let mut parts: Vec<&[u8]> = Vec::with_capacity(inputs.len() + 1);
         parts.push(leg.as_str().as_bytes());
         parts.extend_from_slice(inputs);

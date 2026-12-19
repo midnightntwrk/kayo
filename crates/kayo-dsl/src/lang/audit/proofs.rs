@@ -9,7 +9,7 @@ use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
-use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
+use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey};
 use crate::lang::prove::{
     LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
     prove_core_laws_with_z3_cached, z3_available,
@@ -35,7 +35,7 @@ pub(super) fn collect_core_proofs(
     );
     if summary.z3_available {
         let prove_res = if let Some(c) = cache {
-            let tc = ToolchainId::detect_external_tools();
+            let tc = crate::lang::cache::detect_external_tools();
             prove_core_laws_with_z3_cached(core, c, &tc)
         } else {
             prove_core_laws_with_z3(core)
@@ -160,7 +160,7 @@ fn run_obligations_cached(
     let Some(c) = cache else {
         return crate::lang::backend::lean::obligations::run(core, rep);
     };
-    let tc = ToolchainId::detect_external_tools();
+    let tc = crate::lang::cache::detect_external_tools();
     let key = CacheKey::from_parts(DOMAIN, SCHEMA, tc, &[core.semantic_digest.as_bytes()]);
     if let Ok(Some(digest)) = c.get_ref(DOMAIN, &key)
         && let Ok(Some(blob)) = c.get_blob(&digest)

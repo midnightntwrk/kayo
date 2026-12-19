@@ -4,12 +4,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub use kayo_cas_core::{
+    ArtifactKind, BLOB_DIGEST_DOMAIN, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CasCacheKey,
+    compute_blob_digest, compute_blob_digest_with_refs,
+};
 use kayo_kore::ContentDigest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,19 +22,12 @@ use serde::{Deserialize, Serialize};
 use crate::lockfile::Lockfile;
 use crate::model::{ArtifactStore, CaseId, CheckError, EvaluatorId, RunArtifact};
 
-/// Default envelope schema version for [`CasStore::put_blob`] and [`CasStore::put_typed`].
-pub const CAS_BLOB_SCHEMA_VERSION: u16 = 1;
-
-/// Current binary schema version for verified ref-table and GC-root entries.
-pub const CAS_REF_SCHEMA_VERSION: u16 = 1;
-
 /// Machine-readable schema identifier for [`GcReport`].
 pub const GC_REPORT_SCHEMA: &str = "kayo-cas-gc";
 
 /// Machine-readable schema version for [`GcReport`].
 pub const GC_REPORT_SCHEMA_VERSION: u32 = 1;
 
-const BLOB_DIGEST_DOMAIN: &[u8] = b"kayo-cas-blob-v2\0";
 const RUN_ARTIFACT_KEY_DOMAIN: &[u8] = b"kayo-cas-run-artifact-key-v1\0";
 const LOCK_FILE_NAME: &str = "cas.lock";
 const BLOBS_DIR_NAME: &str = "blobs";
@@ -39,231 +37,13 @@ const GC_ROOTS_DIR_NAME: &str = "gcroots";
 const LEASES_DIR_NAME: &str = "leases";
 const ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
-static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-static CURRENT_EXE_DIGEST: OnceLock<String> = OnceLock::new();
-
-/// Raw artifact kinds stored inside the unified content-addressed store.
+/// Returns the deterministic compile-time `BLAKE3` workspace build fingerprint.
 ///
-/// Domain tags are strictly append-only; existing tags (`1..=4`) are never renumbered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ArtifactKind {
-    /// Reference to a compiled bundle manifest and digest (tag `1`).
-    CompiledBundleRef,
-    /// Raw execution artifact from an evaluator on a case (tag `2`).
-    RunArtifact,
-    /// Dense rule-hit coverage snapshot (tag `3`).
-    CoverageSnapshot,
-    /// Cached projected value for an evaluator and case (tag `4`).
-    ProjectionValue,
-    /// Content-addressed execution outcome record (tag `5`).
-    OutcomeRecord,
-    /// Dependency set for selective invalidation (tag `6`).
-    DepSet,
-    /// Per-case coverage witness (tag `7`).
-    CaseCoverage,
-    /// Cached external oracle outcome (tag `8`).
-    OracleOutcome,
-    /// Prepared corpus or test vector (tag `9`).
-    PreparedVector,
-    /// Witness proving a mutant kill (tag `10`).
-    MutantKillWitness,
-    /// Z3 counterexample / refutation witness (tag `11`).
-    Z3Refutation,
-    /// Z3 proof / unsat certificate (tag `12`).
-    Z3Proof,
-    /// Lean proof verification receipt (tag `13`).
-    LeanReceipt,
-    /// Cached compiler/IR transformation result (tag `14`).
-    TransformResult,
-    /// Serialized LALR(1) grammar parse table (tag `15`).
-    LalrTable,
-    /// Elaborated core IR artifact (tag `16`).
-    ElaboratedCore,
-}
-
-impl ArtifactKind {
-    /// Every [`ArtifactKind`] variant in canonical tag order.
-    pub const ALL: [Self; 16] = [
-        Self::CompiledBundleRef,
-        Self::RunArtifact,
-        Self::CoverageSnapshot,
-        Self::ProjectionValue,
-        Self::OutcomeRecord,
-        Self::DepSet,
-        Self::CaseCoverage,
-        Self::OracleOutcome,
-        Self::PreparedVector,
-        Self::MutantKillWitness,
-        Self::Z3Refutation,
-        Self::Z3Proof,
-        Self::LeanReceipt,
-        Self::TransformResult,
-        Self::LalrTable,
-        Self::ElaboratedCore,
-    ];
-
-    /// Returns the stable, append-only domain separation byte for this artifact kind.
-    #[must_use]
-    #[deny(clippy::wildcard_enum_match_arm)]
-    pub const fn domain_tag(self) -> u8 {
-        match self {
-            Self::CompiledBundleRef => 1,
-            Self::RunArtifact => 2,
-            Self::CoverageSnapshot => 3,
-            Self::ProjectionValue => 4,
-            Self::OutcomeRecord => 5,
-            Self::DepSet => 6,
-            Self::CaseCoverage => 7,
-            Self::OracleOutcome => 8,
-            Self::PreparedVector => 9,
-            Self::MutantKillWitness => 10,
-            Self::Z3Refutation => 11,
-            Self::Z3Proof => 12,
-            Self::LeanReceipt => 13,
-            Self::TransformResult => 14,
-            Self::LalrTable => 15,
-            Self::ElaboratedCore => 16,
-        }
-    }
-
-    /// Resolves an [`ArtifactKind`] from its append-only domain tag.
-    #[must_use]
-    pub const fn from_domain_tag(tag: u8) -> Option<Self> {
-        match tag {
-            1 => Some(Self::CompiledBundleRef),
-            2 => Some(Self::RunArtifact),
-            3 => Some(Self::CoverageSnapshot),
-            4 => Some(Self::ProjectionValue),
-            5 => Some(Self::OutcomeRecord),
-            6 => Some(Self::DepSet),
-            7 => Some(Self::CaseCoverage),
-            8 => Some(Self::OracleOutcome),
-            9 => Some(Self::PreparedVector),
-            10 => Some(Self::MutantKillWitness),
-            11 => Some(Self::Z3Refutation),
-            12 => Some(Self::Z3Proof),
-            13 => Some(Self::LeanReceipt),
-            14 => Some(Self::TransformResult),
-            15 => Some(Self::LalrTable),
-            16 => Some(Self::ElaboratedCore),
-            _ => None,
-        }
-    }
-}
-
-const _: () = {
-    let mut seen = [false; 256];
-    let mut i = 0;
-    while i < ArtifactKind::ALL.len() {
-        let tag = ArtifactKind::ALL[i].domain_tag();
-        assert!(tag != 0, "ArtifactKind domain tags must be non-zero");
-        assert!(
-            !seen[tag as usize],
-            "ArtifactKind domain tags must be unique"
-        );
-        seen[tag as usize] = true;
-        i += 1;
-    }
-};
-
-/// Returns the cached hex-encoded `BLAKE3` digest of the currently executing binary.
-///
-/// Used to fold engine binary identity into execution cache keys so binary rebuilds
-/// automatically invalidate stale entries.
+/// Folded into execution cache keys so any source, dependency, or toolchain change
+/// automatically invalidates stale entries without hashing `/proc/self/exe` at runtime.
 #[must_use]
-pub fn current_exe_digest() -> &'static str {
-    CURRENT_EXE_DIGEST.get_or_init(|| {
-        let fallback = || {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            format!("unreadable-exe-pid-{}-{now}", std::process::id())
-        };
-        let Ok(path) = std::env::current_exe() else {
-            return fallback();
-        };
-        let Ok(mut file) = File::open(path) else {
-            return fallback();
-        };
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = vec![0_u8; 64 * 1024];
-        loop {
-            match file.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    hasher.update(&buf[..n]);
-                }
-                Err(_) => return fallback(),
-            }
-        }
-        hasher.finalize().to_hex().to_string()
-    })
-}
-
-/// Unified domain-separated `BLAKE3` cache key builder shared across `kayo-check`,
-/// `kayo-cli`, and `kayo-kore-corpus`.
-///
-/// Requires an explicit domain tag, schema version, eager engine/binary identity, and
-/// length-prefixed canonical content parts so stale or cross-domain collisions are impossible.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CasCacheKey {
-    digest: ContentDigest,
-}
-
-impl CasCacheKey {
-    /// Constructs a canonical cache key from `(domain, schema, engine_id, parts)`.
-    #[must_use]
-    pub fn new(domain: &[u8], schema: u16, engine_id: &str, parts: &[&[u8]]) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(domain);
-        hasher.update(&schema.to_le_bytes());
-        let engine_len = u64::try_from(engine_id.len()).unwrap_or(u64::MAX);
-        hasher.update(&engine_len.to_le_bytes());
-        hasher.update(engine_id.as_bytes());
-        for part in parts {
-            let len = u64::try_from(part.len()).unwrap_or(u64::MAX);
-            hasher.update(&len.to_le_bytes());
-            hasher.update(part);
-        }
-        Self {
-            digest: ContentDigest::from_bytes(*hasher.finalize().as_bytes()),
-        }
-    }
-
-    /// Returns the underlying 32-byte `BLAKE3` [`ContentDigest`].
-    #[must_use]
-    pub const fn digest(&self) -> ContentDigest {
-        self.digest
-    }
-}
-
-/// Computes the domain-separated `BLAKE3` content digest for an artifact kind, schema,
-/// outgoing blob references, and payload.
-#[must_use]
-pub fn compute_blob_digest_with_refs(
-    kind: ArtifactKind,
-    schema: u16,
-    refs: &[ContentDigest],
-    payload: &[u8],
-) -> ContentDigest {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(BLOB_DIGEST_DOMAIN);
-    hasher.update(&[kind.domain_tag()]);
-    hasher.update(&schema.to_le_bytes());
-    let ref_count = u64::try_from(refs.len()).unwrap_or(u64::MAX);
-    hasher.update(&ref_count.to_le_bytes());
-    for target in refs {
-        hasher.update(target.as_bytes());
-    }
-    hasher.update(payload);
-    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
-}
-
-/// Computes the domain-separated `BLAKE3` content digest for an artifact kind and payload
-/// using the default schema version and no outgoing references.
-#[must_use]
-pub fn compute_blob_digest(kind: ArtifactKind, payload: &[u8]) -> ContentDigest {
-    compute_blob_digest_with_refs(kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)
+pub const fn current_exe_digest() -> &'static str {
+    kayo_cas_core::workspace_build_fingerprint()
 }
 
 /// Parses a 64-character hexadecimal string into a [`ContentDigest`].
@@ -298,42 +78,12 @@ fn decode_hex_nibble(byte: u8) -> Result<u8, CheckError> {
     }
 }
 
-/// Atomically writes `bytes` to `dest` using a PID + monotonic sequence temporary file and rename.
+/// Atomically writes `bytes` to `dest` via [`kayo_cas_core::atomic_replace`].
 ///
 /// # Errors
 /// Returns [`CheckError`] on parent directory creation, file write, or rename failure.
 pub fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), CheckError> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let pid = std::process::id();
-    let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base_name = dest
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("artifact");
-    let tmp_path = dest.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
-    if let Err(err) = file
-        .write_all(bytes)
-        .and_then(|()| file.flush())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CheckError::Io(err));
-    }
-    drop(file);
-
-    if let Err(err) = fs::rename(&tmp_path, dest) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CheckError::Io(err));
-    }
-    Ok(())
+    kayo_cas_core::atomic_replace(dest, bytes).map_err(CheckError::Io)
 }
 
 #[derive(Debug)]

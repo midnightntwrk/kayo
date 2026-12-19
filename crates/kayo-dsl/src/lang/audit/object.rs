@@ -1,6 +1,6 @@
 //! Object-language comparisons on independently elaborated corpus programs.
 use super::{CaseAuditEntry, LegCell, LegCellStatus};
-use crate::lang::cache::{ArtifactCache, ToolchainId};
+use crate::lang::cache::ArtifactCache;
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, eval_kore_timeout, evaluate_core_leg, judge_leg,
 };
@@ -177,7 +177,7 @@ impl Driver<'_> {
             let proof = match &core {
                 Ok(c) => {
                     let rep = if let Some(cache) = self.outcomes.cache {
-                        let tc = ToolchainId::detect_external_tools();
+                        let tc = crate::lang::cache::detect_external_tools();
                         prove_core_laws_with_z3_cached(c, cache, &tc)?
                     } else {
                         prove_core_laws_with_z3(c)?

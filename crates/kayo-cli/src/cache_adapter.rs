@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kayo_check::{ArtifactKind, CasStore, CheckError};
+use kayo_check::{CasStore, CheckError};
 use kayo_dsl::lang::cache::{
     ArtifactCache, CacheArtifactKind, CacheBlob, CacheError, CacheKey, CacheLeaseGuard,
 };
@@ -66,9 +66,8 @@ impl ArtifactCache for CasArtifactCache {
         refs: &[ContentDigest],
         payload: &[u8],
     ) -> Result<ContentDigest, CacheError> {
-        let cas_kind = to_cas_kind(kind)?;
         self.store
-            .put_blob_with_refs(cas_kind, schema, refs, payload)
+            .put_blob_with_refs(kind, schema, refs, payload)
             .map_err(map_check_error)
     }
 
@@ -80,9 +79,8 @@ impl ArtifactCache for CasArtifactCache {
         else {
             return Ok(None);
         };
-        let kind = from_cas_kind(stored.kind)?;
         Ok(Some(CacheBlob {
-            kind,
+            kind: stored.kind,
             schema: stored.schema,
             refs: stored.refs,
             payload: stored.payload,
@@ -114,21 +112,6 @@ impl ArtifactCache for CasArtifactCache {
         let lease = self.store.acquire_lease(owner).map_err(map_check_error)?;
         Ok(CacheLeaseGuard::wrap(lease))
     }
-}
-
-fn to_cas_kind(kind: CacheArtifactKind) -> Result<ArtifactKind, CacheError> {
-    ArtifactKind::from_domain_tag(kind.domain_tag()).ok_or_else(|| {
-        CacheError::Integrity(format!(
-            "unmapped CacheArtifactKind tag {}",
-            kind.domain_tag()
-        ))
-    })
-}
-
-fn from_cas_kind(kind: ArtifactKind) -> Result<CacheArtifactKind, CacheError> {
-    CacheArtifactKind::from_domain_tag(kind.domain_tag()).ok_or_else(|| {
-        CacheError::Integrity(format!("unmapped ArtifactKind tag {}", kind.domain_tag()))
-    })
 }
 
 fn map_check_error(err: CheckError) -> CacheError {
