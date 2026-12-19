@@ -293,34 +293,41 @@ impl Drop for SemaphorePermit {
     }
 }
 
-/// Best-effort termination of an entire Unix process group (`-pgid`) in 100% safe Rust.
-#[expect(
-    clippy::disallowed_types,
-    reason = "kayo-process terminates isolated process groups via OS kill"
-)]
+/// Best-effort termination of an entire Unix process group (`-pgid`) in 100% safe Rust
+/// via direct `killpg` syscalls (zero subprocess spawning).
 pub fn kill_process_group(pgid: u32) {
     #[cfg(unix)]
     {
-        if pgid == 0 {
+        let Ok(raw) = i32::try_from(pgid) else {
             return;
-        }
-        let target = format!("-{pgid}");
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &target])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &target])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        };
+        let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+            return;
+        };
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     {
         let _ = pgid;
+    }
+}
+
+#[cfg(unix)]
+fn leader_exited_nowait(pgid: u32) -> std::io::Result<bool> {
+    let Ok(raw) = i32::try_from(pgid) else {
+        return Ok(false);
+    };
+    let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+        return Ok(false);
+    };
+    let opts = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::NOHANG
+        | rustix::process::WaitIdOptions::NOWAIT;
+    match rustix::process::waitid(rustix::process::WaitId::Pid(pid), opts) {
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => Ok(false),
+        Err(err) => Err(std::io::Error::from_raw_os_error(err.raw_os_error())),
     }
 }
 
@@ -424,18 +431,10 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
 
     let deadline = Instant::now() + spec.timeout;
     let mut status_out: Option<ExitStatus> = None;
-    while let Some(c) = guard.child_mut() {
-        match c.try_wait() {
-            Ok(Some(st)) => {
-                status_out = Some(st);
-                guard.disarm();
-                break;
-            }
-            Ok(None) if Instant::now() >= deadline => {
-                guard.kill_and_reap();
-                break;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+    while guard.child_mut().is_some() {
+        #[cfg(unix)]
+        let exited = match leader_exited_nowait(guard.pgid) {
+            Ok(done) => done,
             Err(err) => {
                 guard.kill_and_reap();
                 if let Some(t) = stdin_thread {
@@ -448,7 +447,61 @@ pub fn run(spec: &ProcessSpec) -> Result<ProcessOutput, ProcessError> {
                     detail: err.to_string(),
                 });
             }
+        };
+        #[cfg(unix)]
+        if exited {
+            // Leader is still an unreaped zombie pinning `guard.pgid`; terminate any
+            // lingering grandchildren in the group before reaping the leader.
+            kill_process_group(guard.pgid);
+            let wait_res = guard.child_mut().map(Child::wait).transpose();
+            guard.disarm();
+            match wait_res {
+                Ok(Some(st)) => {
+                    status_out = Some(st);
+                    break;
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    if let Some(t) = stdin_thread {
+                        let _ = t.join();
+                    }
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(ProcessError::Io {
+                        program,
+                        detail: err.to_string(),
+                    });
+                }
+            }
         }
+        #[cfg(not(unix))]
+        if let Some(c) = guard.child_mut() {
+            match c.try_wait() {
+                Ok(Some(st)) => {
+                    status_out = Some(st);
+                    guard.disarm();
+                    break;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    guard.kill_and_reap();
+                    if let Some(t) = stdin_thread {
+                        let _ = t.join();
+                    }
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(ProcessError::Io {
+                        program,
+                        detail: err.to_string(),
+                    });
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            guard.kill_and_reap();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 
     if let Some(t) = stdin_thread {
