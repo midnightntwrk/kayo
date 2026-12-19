@@ -9,7 +9,7 @@ def main (args : List String) : IO UInt32 := do
     let d := run {}
     let elapsed := (← IO.monoNanosNow) - start
     if args.contains "--json" then
-      IO.println ((Lean.toJson d).setObjVal! "elapsedNs" (Lean.toJson elapsed)).compress
+      IO.println (d.toJsonLine elapsed)
     else
       IO.println s!"{d} {elapsed.toFloat / 1000000} ms"
     unless d.result matches .passed _ do ok := false

@@ -17,10 +17,10 @@ private def runExamples (cfg : Config) (json : Bool) : IO UInt32 := do
     let elapsed := (← IO.monoNanosNow) - start
     ok := ok && matchesExpected ex cfg d.result
     if json then
-      reports := reports.push ((Lean.toJson d).setObjVal! "elapsedNs" (Lean.toJson elapsed))
+      reports := reports.push (d.toJsonLine elapsed)
     else
       IO.println s!"{d} {elapsed.toFloat / 1000000} ms"
-  if json then IO.println (Lean.Json.arr reports).compress
+  if json then IO.println (Diagnostic.toJsonArray reports)
   return if ok then 0 else 1
 
 def main (args : List String) : IO UInt32 := do

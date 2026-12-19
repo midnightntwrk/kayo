@@ -1,5 +1,4 @@
 import KayoPlausible.Testable
-import Lean.Data.Json
 
 namespace KayoPlausible
 
@@ -18,15 +17,44 @@ instance : ToString Diagnostic where
     | .gaveUp n => s!"GAVE UP {d.name} ({n} discards)"
     | .falsified w k seed => s!"FALSIFIED {d.name} [{w}] ({k} shrinks, seed {seed})"
 
-open Lean in
-instance : ToJson Diagnostic where
-  toJson d :=
-    let fields := match d.result with
-      | .passed n => [("status", toJson "passed"), ("tests", toJson n)]
-      | .gaveUp n => [("status", toJson "gaveUp"), ("discards", toJson n)]
-      | .falsified w k seed =>
-        [("status", toJson "falsified"), ("witness", toJson w),
-         ("shrinkSteps", toJson k), ("seed", toJson (toString seed))]
-    Json.mkObj (("name", toJson d.name) :: fields)
+private def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+private def escapeJsonChar (c : Char) : String :=
+  match c with
+  | '"' => "\\\""
+  | '\\' => "\\\\"
+  | '\n' => "\\n"
+  | '\r' => "\\r"
+  | '\t' => "\\t"
+  | _ =>
+    let n := c.toNat
+    if n == 0x08 then "\\b"
+    else if n == 0x0c then "\\f"
+    else if n < 0x20 then
+      let hi := hexDigit ((n / 16) % 16)
+      let lo := hexDigit (n % 16)
+      String.ofList ['\\', 'u', '0', '0', hi, lo]
+    else String.singleton c
+
+def jsonString (s : String) : String :=
+  let escaped := s.toList.foldl (fun acc c => acc ++ escapeJsonChar c) ""
+  "\"" ++ escaped ++ "\""
+
+def Diagnostic.toJsonLine (d : Diagnostic) (elapsedNs : Nat) : String :=
+  let head := "\"name\":" ++ jsonString d.name
+  let body := match d.result with
+    | .passed n =>
+      "\"status\":\"passed\",\"tests\":" ++ toString n
+    | .gaveUp n =>
+      "\"status\":\"gaveUp\",\"discards\":" ++ toString n
+    | .falsified w k seed =>
+      "\"status\":\"falsified\",\"witness\":" ++ jsonString w ++
+      ",\"shrinkSteps\":" ++ toString k ++
+      ",\"seed\":" ++ jsonString (toString seed)
+  "{" ++ head ++ "," ++ body ++ ",\"elapsedNs\":" ++ toString elapsedNs ++ "}"
+
+def Diagnostic.toJsonArray (items : Array String) : String :=
+  "[" ++ String.intercalate "," items.toList ++ "]"
 
 end KayoPlausible
