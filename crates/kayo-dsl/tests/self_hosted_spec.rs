@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "proves LR(1) unambiguity and T08 lossless CST + canonical AST roundtrip across all declared files"
+    reason = "proves LR(1) unambiguity and lossless CST + canonical AST roundtrip across all declared files"
 )]
 fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files() {
     let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
@@ -122,7 +122,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
     );
     assert!(failed.is_empty(), "failed to parse {} corpus files", failed.len());
 
-    // T08 Bidirectional Roundtrip Laws on all corpus + spec files:
+    // Bidirectional Roundtrip Laws on all corpus + spec files:
     // 1. Lossless CST: `unparse_cst(parse_cst(src)) == src` byte-for-byte
     // 2. Canonical AST: `parse_cst(unparse(ast)).ast == ast`
     let g = &core.grammars[0];
@@ -181,7 +181,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
         }
     }
     eprintln!(
-        "T08 Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
+        "Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
         files.len(),
         files.len()
     );
@@ -190,7 +190,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
     }
     assert!(
         rt_failures.is_empty(),
-        "{} T08 roundtrip failures out of {} files",
+        "{} roundtrip failures out of {} files",
         rt_failures.len(),
         files.len()
     );

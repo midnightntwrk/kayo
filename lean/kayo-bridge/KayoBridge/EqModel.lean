@@ -90,7 +90,7 @@ def apply (M : KoreModel) (f : String) (xs : List Pat) : Pat :=
   | "LblWL" => ctor "LblLCons" xs
   | "LblQC'U8'wrapping-5f-add" => wrap xs
   | "LblMCfg" | "LblMHalt" | "LblMErr" | "LblStepOk" | "LblStepStuck" | "LblAbr"
-  | "LblRefused" | "LblFCons" | "LblFNil" | "LblLCons" | "LblLNil" | "LblVList"
+  | "LblPropNone" | "LblRefused" | "LblFCons" | "LblFNil" | "LblLCons" | "LblLNil" | "LblVList"
   | "LblVCtor" | "LblVCtorS" | "LblVSome" | "LblVNone" | "LblVUnit" | "LblVInt"
   | "LblVBool" | "LblHNil" | "LblTyW" => ctor f xs
   | _ => M.op f xs

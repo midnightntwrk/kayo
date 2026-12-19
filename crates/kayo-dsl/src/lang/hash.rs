@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Verbatim, span-free canonical surface encoder (`CA-10`) powering the `kayo fmt` preservation
+//! Verbatim, span-free canonical surface encoder powering the `kayo fmt` preservation
 //! oracle and content-addressed surface digests.
 //!
 //! Every [`CanonEncode`] implementation explicitly destructures every field and denies wildcard

@@ -144,7 +144,7 @@ expect = "ok:struct(Tapes{acc: int(20), ops: list([ctor(Op::Legacy)])})"
 [[program]]
 id = "16-extern-hook-and-law"
 file = "corpus/16-extern-hook-and-law.kayo"
-expected_laws = { "doubled_hash_even" = "unknown" }
+expected_laws = { "doubled_hash_even" = "unknown", "Crypto::deterministic" = "unknown" }
 expect = "ok:bool(true)"
 
 [[program]]
@@ -901,6 +901,16 @@ expect = "ok:tuple(some(int(3)), tuple(map({int(2) => int(4)}), tuple(bool(true)
 id = "157-ordered-options-bytes-utf8"
 file = "corpus/157-ordered-options-bytes-utf8.kayo"
 expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(bytes([1, 255]), str(\"é\\n語🌊\")))"
+
+[[program]]
+id = "choice"
+file = "corpus/choice.kayo"
+expect = "refused:unconstrained"
+
+[[program]]
+id = "choice-condition"
+file = "corpus/choice-condition.kayo"
+expect = "refused:unconstrained"
 
 [[program]]
 id = "158-refuse-negative-measure"

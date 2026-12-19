@@ -66,7 +66,7 @@ theorem duration (root : String) (n t : Nat) :
       (fun _ _ _ _ => trivial) trivial) t
 
 /-- Generic bounded run-trace replay used to certify every adjacent pair of a trace in `O(1)`
-proof-term size without per-step `Fin.cases` expansion (`CA-09`).
+proof-term size without per-step `Fin.cases` expansion.
 `stepOut c = some (some (nxt, ev))` encodes a rule step, `some none` encodes no rule enabled
 (`.propNone`), and `none` stops replay. -/
 def replayTrace {Cfg Ev StepRec : Type}

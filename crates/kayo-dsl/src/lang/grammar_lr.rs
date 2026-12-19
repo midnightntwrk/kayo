@@ -1417,15 +1417,14 @@ pub fn lex_grammar_source(grammar: &CoreGrammar, src: &str) -> Vec<String> {
             out.push(src[start..i].to_owned());
             continue;
         }
-        // Identifier or keyword (check special `bits!` / `#[` literals too!)
+        // A declared literal can extend an identifier with punctuation.
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            // Allow `bits!` if `"bits!"` is a declared grammar literal
-            if i < bytes.len() && bytes[i] == b'!' && seen.contains(&src[start..=i]) {
-                i += 1;
+            if let Some(lit) = sym_lits.iter().find(|lit| src[start..].starts_with(lit.as_str())) {
+                i = i.max(start + lit.len());
             }
             out.push(src[start..i].to_owned());
             continue;

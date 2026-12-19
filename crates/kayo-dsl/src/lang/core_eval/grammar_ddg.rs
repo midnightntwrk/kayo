@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! Tier B World-1 scanner-backed `LR(1)` driver (`T09`) and Tier C memoized data-dependent
-//! parser & bidirectional unparser over `Str` and `Bytes` (`T10`).
+//! Tier B World-1 scanner-backed `LR(1)` driver and Tier C memoized data-dependent
+//! parser & bidirectional unparser over `Str` and `Bytes`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use crate::lang::grammar_lr::{
 };
 
 // =============================================================================
-// Tier B: World-1 Scanner Machine + Static LR(1) Driver (T09)
+// Tier B: World-1 Scanner Machine + Static LR(1) Driver
 // =============================================================================
 
 /// Execute a pure World-1 scanner `machine` (`tapes { src: Str, ..., tokens: List<Tok> }`
@@ -172,7 +172,7 @@ pub(super) fn parse_val_tokens_lr(g: &CoreGrammar, toks: &[Val], w: &World<'_>) 
 }
 
 // =============================================================================
-// Tier C: Memoized Data-Dependent Grammars over `Str` and `Bytes` (T10)
+// Tier C: Memoized Data-Dependent Grammars over `Str` and `Bytes`
 // =============================================================================
 
 #[derive(Clone, Copy)]

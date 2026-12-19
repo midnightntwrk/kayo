@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! Per-case dynamic + negative dependency sets (`CA-27`), witness-backed content-addressed
-//! evaluation caching (`CA-28`), and Spec-EMI dead-branch verification (`CA-30`).
+//! Per-case dynamic + negative dependency sets, witness-backed content-addressed
+//! evaluation caching, and Spec-EMI dead-branch verification.
 //!
 //! A [`CaseDepSet`] records the exact set of declarations whose semantics can influence a test
 //! case's evaluation:
@@ -36,7 +36,7 @@ use crate::lang::hash::{CanonEncode as _, CanonSink};
 /// Named ref-table namespace storing [`CaseOutcomeWitness`] pointers.
 pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
 
-/// Named ref-table namespace storing [`MutantKillWitness`] pointers (`CA-29`).
+/// Named ref-table namespace storing [`MutantKillWitness`] pointers.
 pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
 
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
@@ -54,7 +54,7 @@ const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
 const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
 const DOMAIN_MUTANT_KILL_KEY: &[u8] = b"kayo-dsl:v1:mutant-kill-key\0";
 
-/// Exact dynamic + negative dependency witness for a single evaluated test case (`CA-27`).
+/// Exact dynamic + negative dependency witness for a single evaluated test case.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseDepSet {
     /// Canonical digest of the executed World-2 `test` block (`None` when program has no tests).
@@ -259,7 +259,7 @@ impl CaseDepSet {
     }
 
     /// Returns `true` iff any World-1 declaration recorded in this [`CaseDepSet`] changed between
-    /// baseline and `mutant_program` / `mutant_table` (`CA-34`: conic mutation filter).
+    /// baseline and `mutant_program` / `mutant_table` (conic mutation filter).
     ///
     /// When this returns `false`, the case is strictly outside the mutant's reverse dependency
     /// cone and cannot distinguish `mutant_program` from baseline.
@@ -292,7 +292,7 @@ impl CaseDepSet {
     }
 }
 
-/// Result of conic mutation filtering (`CA-34`) over a set of baseline cases with [`CaseDepSet`]s.
+/// Result of conic mutation filtering over a set of baseline cases with [`CaseDepSet`]s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConicFilterResult {
     /// Case IDs whose [`CaseDepSet`] intersects the mutant's changed declarations (must run).
@@ -302,7 +302,7 @@ pub struct ConicFilterResult {
 }
 
 /// Partition `ordered_case_ids` into in-cone and out-of-cone candidates for `mutant_program`
-/// (`CA-34`). Any case without a recorded [`CaseDepSet`] is conservatively placed in `in_cone`.
+///. Any case without a recorded [`CaseDepSet`] is conservatively placed in `in_cone`.
 #[must_use]
 pub fn filter_cases_in_cone(
     ordered_case_ids: &[String],
@@ -326,8 +326,7 @@ pub fn filter_cases_in_cone(
     }
 }
 
-/// Persisted witness proving a mutant was killed by a specific case under two same-path outcomes
-/// (`CA-29`).
+/// Persisted witness proving a mutant was killed by a specific case under two same-path outcomes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MutantKillWitness {
     /// Human-readable mutant identifier (informational; lookup key uses content digests).
@@ -373,7 +372,7 @@ impl MutantKillWitness {
         )
     }
 
-    /// Persists this kill witness to `cache` under an RAII GC lease (`CA-29`).
+    /// Persists this kill witness to `cache` under an RAII GC lease.
     ///
     /// # Errors
     /// Returns [`CacheError`] if serialization or storage fails, or if `baseline_outcome ==
@@ -446,8 +445,7 @@ impl MutantKillWitness {
     }
 }
 
-/// Persisted evaluation outcome witness linked to its [`CaseDepSet`] blob via CAS `refs`
-/// (`CA-28`).
+/// Persisted evaluation outcome witness linked to its [`CaseDepSet`] blob via CAS `refs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseOutcomeWitness {
     /// Deterministic formatted summary of the [`EvalOutcome`].
@@ -717,7 +715,7 @@ test run_positive {
             format_outcome_summary(&eval_program(&appended))
         );
 
-        // 3. Spec-EMI (`CA-30`): mutate statically-referenced dead-branch callee `cold`!
+        // 3. Spec-EMI: mutate statically-referenced dead-branch callee `cold`!
         let mut_cold_src = EMI_BASE_SPEC.replace("x + 100", "x * 777 + 123");
         let mut_cold = elaborate_spec(&mut_cold_src).expect("mut cold");
         assert_ne!(base.semantic_digest, mut_cold.semantic_digest);

@@ -664,12 +664,14 @@ pub struct ProofLeanRow {
     pub case_id: String,
     /// Lean theorem identifier for the checked obligation.
     pub theorem_name: String,
+    /// Constructor restrictions for conditional mapping theorems.
+    #[serde(default)]
+    pub domain: Vec<String>,
     /// Obligation kind.
     pub kind: String,
-    /// Verification status (`proved` when live Lean 4 checked the case, `emitted-zero-sorry` in
-    /// `--fast` mode without live Lean, or `unverified` if `sorry`/`axiom` appeared).
+    /// Generated, compiled, or kernel-audited proof status.
     pub status: String,
-    /// `true` iff Lean source contained zero `sorry`, `axiom`, and `native_decide`.
+    /// True only after verifying the generated module and its axioms.
     pub zero_sorry: bool,
 }
 
@@ -812,7 +814,7 @@ pub struct CaseAuditEntry {
     pub source: String,
 }
 
-/// Summary of native content-addressing transform & witness invariants (`CA-26` / `CA-36`).
+/// Summary of native content-addressing transform & witness invariants.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformAuditSummary {
     /// Total World-1 declarations hashed into `CoreDigestTable`.
@@ -884,10 +886,10 @@ pub struct AuditReport {
     pub proofs: ProofAuditSummary,
     /// All corpus cases with per-case determinations, kills, rule hits, sign-offs, and diffs.
     pub cases: Vec<CaseAuditEntry>,
-    /// Case IDs present in `REVIEW.toml` that no longer exist in the active corpus (`CA-31`).
+    /// Case IDs present in `REVIEW.toml` that no longer exist in the active corpus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orphan_review_ids: Vec<String>,
-    /// Native content-addressing transform and witness invariant summary (`CA-36`).
+    /// Native content-addressing transform and witness invariant summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transforms: Option<TransformAuditSummary>,
 }

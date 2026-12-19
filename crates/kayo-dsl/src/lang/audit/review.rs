@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::LangError;
 use crate::lang::hash::canon_surface_source;
 
-/// Current `REVIEW.toml` schema version (`CA-31`: raw + semantic + outcome binding).
+/// Current `REVIEW.toml` schema version (raw + semantic + outcome binding).
 pub const REVIEW_SCHEMA_VERSION: u32 = 2;
 
 static ATOMIC_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -40,10 +40,10 @@ pub enum ReviewDecision {
 pub struct ReviewEntry {
     /// Full lowercase hex BLAKE3 hash of the case file bytes when signed off.
     pub blake3: String,
-    /// Optional canonical surface BLAKE3 hash (`CA-10`) when the case is parseable `.kayo`.
+    /// Optional canonical surface BLAKE3 hash when the case is parseable `.kayo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic_blake3: Option<String>,
-    /// Optional BLAKE3 hash of the observed canonical outcome (`CA-31`, fixes T10).
+    /// Optional BLAKE3 hash of the observed canonical outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_blake3: Option<String>,
     /// Recorded review decision (`approved` or `waived`).
@@ -76,7 +76,7 @@ pub struct ReviewLedger {
 
 impl ReviewLedger {
     /// Returns all case IDs recorded in this ledger that are absent from `active_case_ids`
-    /// (`CA-31`: orphaned `REVIEW.toml` entries).
+    /// (orphaned `REVIEW.toml` entries).
     #[must_use]
     pub fn orphan_ids(&self, active_case_ids: &BTreeSet<String>) -> Vec<String> {
         self.cases
@@ -142,7 +142,7 @@ pub struct CaseReviewInfo {
     /// Unified diff text against `approved_commit`, when `Changed` or `StaleWaiver`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
-    /// `true` when the recorded `outcome_blake3` no longer matches the observed outcome (`CA-31`).
+    /// `true` when the recorded `outcome_blake3` no longer matches the observed outcome.
     #[serde(default)]
     pub outcome_drifted: bool,
 }
@@ -171,7 +171,7 @@ fn io_err(context: impl Into<String>, detail: impl Into<String>) -> LangError {
 
 /// Load `REVIEW.toml` if present, or return an empty default ledger.
 ///
-/// Supports both `schema = 1` (legacy) and `schema = 2` (`CA-31`) while rejecting unknown schema
+/// Supports both `schema = 1` (legacy) and `schema = 2` while rejecting unknown schema
 /// versions or unknown TOML fields.
 ///
 /// # Errors
@@ -196,8 +196,7 @@ pub fn load_review_ledger(path: &Path) -> Result<ReviewLedger, LangError> {
     Ok(ledger)
 }
 
-/// Persist `REVIEW.toml` atomically (write temp file + rename) in deterministic TOML order
-/// (`CA-31`).
+/// Persist `REVIEW.toml` atomically (write temp file + rename) in deterministic TOML order.
 ///
 /// # Errors
 /// Returns [`LangError::Io`] if serialization or atomic persistence fails.
@@ -247,7 +246,7 @@ pub fn reconcile_case(
 }
 
 /// Reconcile a single corpus case against the loaded [`ReviewLedger`], verifying BOTH raw content
-/// hash and optional observed outcome hash (`CA-31`, fixes T10).
+/// hash and optional observed outcome hash.
 #[must_use]
 pub fn reconcile_case_with_outcome(
     id: &str,
@@ -364,7 +363,7 @@ pub fn approve_entries(
 }
 
 /// Sign off one or more case IDs binding raw bytes, canonical surface hash (when `.kayo`), and
-/// observed canonical outcome hash (`CA-31`).
+/// observed canonical outcome hash.
 pub fn approve_entries_with_outcomes(
     ledger: &mut ReviewLedger,
     cases: &[(String, PathBuf, String)],
@@ -861,7 +860,7 @@ mod tests {
         assert_eq!(ok.status, CaseReviewStatus::Approved);
         assert!(!ok.outcome_drifted);
 
-        // Same bytes + DIFFERENT outcome (Trap T10) => Changed + outcome_drifted!
+        // Same bytes + DIFFERENT outcome => Changed + outcome_drifted!
         let drifted = reconcile_case_with_outcome(
             "c1",
             Path::new("c1.kayo"),
@@ -876,7 +875,7 @@ mod tests {
 
     #[test]
     fn review_v2_detects_orphans_saves_atomically_and_reads_v1_ledgers() {
-        let dir = std::env::temp_dir().join(format!("kayo-ca31-review-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kayo-review-ledger-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let path = dir.join("REVIEW.toml");

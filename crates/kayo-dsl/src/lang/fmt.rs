@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Deterministic, self-checking source formatter for `kayo-lang` (`CA-17`).
+//! Deterministic, self-checking source formatter for `kayo-lang`.
 //!
 //! Formats `.kayo` files via the Rust surface AST ([`crate::lang::ast`]) paired with the lossless
 //! trivia side-table ([`crate::lang::trivia`]), then verifies four native invariants before

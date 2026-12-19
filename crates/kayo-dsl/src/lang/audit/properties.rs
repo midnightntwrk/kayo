@@ -5,7 +5,7 @@ use super::{
     AuditSettings, AxisScore, GapItem, GapSeverity, ProofAuditSummary, review::ReviewLedger,
 };
 use crate::lang::{
-    backend::lean::audit,
+    backend::lean::{LeanBackend, audit, obligations},
     cache::{ArtifactCache, MemoryCache},
     core_ir::{CoreMachine, CoreProgram},
     prove,
@@ -13,6 +13,7 @@ use crate::lang::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     path::Path,
     sync::LazyLock,
 };
@@ -87,7 +88,10 @@ impl AuditSettings {
         self.fail_on_bounds_warnings || self.bounds == BoundsRequirement::Strict
     }
     pub(super) fn needs_proofs(&self) -> bool {
-        self.strict_bounds()
+        self.lean_proofs == LeanProofsRequirement::Verified
+            || self.strict_bounds()
+            || self.grammar_class != super::GrammarClassRequirement::Any
+            || !self.grammar_class_overrides.is_empty()
             || self.laws == LawsRequirement::AllProved
             || self.determinism == DeterminismRequirement::Strict
             || self
@@ -101,6 +105,14 @@ impl AuditSettings {
 pub(super) struct Assertions {
     rows: Vec<SpecProperty>,
     machines: BTreeSet<String>,
+    codecs: BTreeSet<String>,
+    grammars: BTreeSet<String>,
+    packages: Vec<(
+        String,
+        String,
+        Result<crate::lang::backend::BackendOutput, String>,
+    )>,
+    statements: BTreeMap<String, String>,
 }
 
 impl Assertions {
@@ -112,6 +124,31 @@ impl Assertions {
         proofs: &ProofAuditSummary,
         sources: &[(String, String)],
     ) {
+        if s.lean_proofs == LeanProofsRequirement::Verified
+            || (s.laws == LawsRequirement::AllProved && proofs.laws_unknown > 0)
+        {
+            let generated = LeanBackend::emit_modular(
+                core,
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../lean/kayo-prelude")
+                    .as_path(),
+            )
+            .map_err(|err| err.to_string());
+            self.packages
+                .push((id.to_owned(), core.semantic_digest.clone(), generated));
+            for law in &core.laws {
+                if s.laws == LawsRequirement::AllProved
+                    && proofs.laws.iter().any(|row| {
+                        row.case_id == id && row.law_name == law.name && row.status == "unknown"
+                    })
+                {
+                    self.statements.insert(
+                        format!("{id}::{}", law.name),
+                        obligations::statement(core, law),
+                    );
+                }
+            }
+        }
         if s.totality == TotalityRequirement::TotalFns {
             let failures = core
                 .fns
@@ -126,8 +163,10 @@ impl Assertions {
             let failures = core
                 .hooks
                 .iter()
-                .filter(|h| !allowed.contains(&h.name))
-                .map(|h| format!("unexpected external effect {}", h.name))
+                .map(|h| &h.name)
+                .chain(core.machines.iter().flat_map(|m| &m.hooks))
+                .filter(|h| !allowed.contains(h))
+                .map(|h| format!("unexpected external effect {h}"))
                 .collect();
             self.rows
                 .push(SpecProperty::new("allowed_effects", allowed, id, failures));
@@ -144,6 +183,12 @@ impl Assertions {
                     )
                 })
                 .collect();
+            failures.extend(
+                core.smt
+                    .unsupported_bounds
+                    .iter()
+                    .map(|location| format!("unsupported arithmetic bounds at {location}")),
+            );
             if !core.smt.bounds.is_empty() && !proofs.checked_specs.contains(id) {
                 failures.push("Z3 bounds report unavailable".into());
             }
@@ -155,7 +200,7 @@ impl Assertions {
             ));
         }
         if s.laws == LawsRequirement::AllProved
-            && !core.laws.is_empty()
+            && !core.smt.laws.is_empty()
             && !proofs.checked_specs.contains(id)
         {
             self.rows.push(SpecProperty::new(
@@ -165,6 +210,11 @@ impl Assertions {
                 vec!["Z3 law report unavailable".into()],
             ));
         }
+        self.grammars
+            .extend(core.grammars.iter().map(|g| g.name.clone()));
+        self.codecs
+            .extend(core.mappings.iter().map(|g| g.name.clone()));
+        self.codecs.extend(self.grammars.iter().cloned());
         codec::inspect(&mut self.rows, id, core, s, sources);
         self.machine_assertions(id, core, s, proofs);
     }
@@ -253,6 +303,9 @@ impl Assertions {
             .filter(|n| !m.tapes.iter().any(|t| t.name == **n))
             .map(|n| format!("unknown secret tape {n}"))
             .collect();
+        if secrets.is_empty() {
+            failures.push("empty secret_tapes".into());
+        }
         if failures.is_empty() {
             failures = prove::noninterference(core, m, secrets);
         }
@@ -270,6 +323,31 @@ impl Assertions {
         dir: Option<&Path>,
         cache: Option<&dyn ArtifactCache>,
     ) -> Vec<SpecProperty> {
+        let mut validate = |key: &str, name: &str, known: &BTreeSet<String>| {
+            if !known.contains(name) {
+                self.rows.push(SpecProperty::new(
+                    key,
+                    "override",
+                    name,
+                    vec![format!("unknown override target {name}")],
+                ));
+            }
+        };
+        for n in s.determinism_overrides.keys() {
+            validate("determinism", n, &self.machines);
+        }
+        for n in s.progress_overrides.keys() {
+            validate("progress", n, &self.machines);
+        }
+        for n in s.step_complexity_overrides.keys() {
+            validate("step_complexity", n, &self.machines);
+        }
+        for n in s.codec_policy_overrides.keys() {
+            validate("codec_policy", n, &self.codecs);
+        }
+        for n in s.grammar_class_overrides.keys() {
+            validate("grammar_class", n, &self.grammars);
+        }
         if s.noninterference == NoninterferenceRequirement::Strict {
             for name in s
                 .secret_tapes
@@ -294,13 +372,17 @@ impl Assertions {
         }
         let verified = s.lean_proofs == LeanProofsRequirement::Verified;
         let all = s.laws == LawsRequirement::AllProved;
-        let mut roots = BTreeSet::new();
+        let mut roots = BTreeMap::new();
         if verified || (all && proofs.laws_unknown > 0 && dir.is_some()) {
-            let result = verify(dir, cache);
+            let result = self.verify(dir, cache);
+            for theorem in &mut proofs.lean_theorems {
+                theorem.zero_sorry = result.is_ok();
+                theorem.status = if result.is_ok() { "proved" } else { "unverified" }.into();
+            }
             if let Some(pkg) = &mut proofs.lean_proof_package {
                 pkg.audit_passed = Some(result.is_ok());
                 pkg.freeze_check_passed = Some(result.is_ok());
-                pkg.frozen_theorems = result.as_ref().ok().map(BTreeSet::len);
+                pkg.frozen_theorems = result.as_ref().ok().map(|(count, _)| *count);
             }
             let mut row = SpecProperty::new(
                 "lean_proofs",
@@ -308,10 +390,10 @@ impl Assertions {
                 "spec",
                 result.as_ref().err().cloned().into_iter().collect(),
             );
-            if let Ok(names) = result {
+            if let Ok((count, names)) = result {
                 roots = names;
                 row.evidence
-                    .push(format!("{} verified frozen theorem(s)", roots.len()));
+                    .push(format!("{count} verified frozen theorem(s)"));
             }
             if verified {
                 self.rows.push(row);
@@ -322,44 +404,90 @@ impl Assertions {
         }
         self.rows
     }
-}
-
-fn verify(
-    dir: Option<&Path>,
-    cache: Option<&dyn ArtifactCache>,
-) -> Result<BTreeSet<String>, String> {
-    static LOCAL: LazyLock<MemoryCache> = LazyLock::new(MemoryCache::new);
-    let dir = dir.ok_or("missing Lean proof package (lean/)")?;
-    let freeze = dir.join("freeze.txt");
-    let text = std::fs::read_to_string(&freeze).map_err(|e| format!("{} {e}", freeze.display()))?;
-    audit::run(
-        dir,
-        audit::Mode::Check(&freeze),
-        Some(cache.unwrap_or(&*LOCAL)),
-    )
-    .map_err(|e| e.to_string())?;
-    if std::fs::read_to_string(&freeze).as_ref().ok() != Some(&text) {
-        return Err("freeze changed during audit".into());
+    fn verify(
+        &self,
+        dir: Option<&Path>,
+        cache: Option<&dyn ArtifactCache>,
+    ) -> Result<(usize, BTreeMap<String, String>), String> {
+        static LOCAL: LazyLock<MemoryCache> = LazyLock::new(MemoryCache::new);
+        let dir = dir.ok_or("missing Lean proof package (lean/)")?;
+        let freeze = dir.join("freeze.txt");
+        let text =
+            std::fs::read_to_string(&freeze).map_err(|e| format!("{} {e}", freeze.display()))?;
+        let [(_, digest, package)] = self.packages.as_slice() else {
+            return Err("expected one sealed specification per Lean package".into());
+        };
+        let generated = package.as_ref().map_err(Clone::clone)?;
+        let check_sources = || {
+            for file in &generated.files {
+                if Path::new(&file.path)
+                    .extension()
+                    .is_some_and(|ext| ext == "lean")
+                    && file.path != "lakefile.lean"
+                    && std::fs::read_to_string(dir.join(&file.path)).as_ref().ok()
+                        != Some(&file.contents)
+                {
+                    return Err(format!("missing or stale generated module {}", file.path));
+                }
+            }
+            Ok(())
+        };
+        check_sources()?;
+        let names: Vec<_> = text
+            .lines()
+            .skip(3)
+            .filter_map(|l| l.split_once(' ').map(|(name, _)| name))
+            .collect();
+        let mut binding =
+            format!("-- sealed spec {digest}\nopen KayoSpec\nnamespace KayoAuditStatements\n");
+        let mut discharged = BTreeMap::new();
+        for (id, stmt) in &self.statements {
+            let Some((_, law)) = id.rsplit_once("::") else {
+                continue;
+            };
+            let target = format!("law_{law}");
+            let Some(root) = names.iter().copied().find(|root| {
+                root.rsplit('.').next() == Some(&target)
+                    && root
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '\''))
+            }) else {
+                continue;
+            };
+            let prop = stmt.split_whitespace().nth(1).ok_or("invalid statement")?;
+            let _ = writeln!(
+                binding,
+                "{stmt}\nrun_cmd Lean.Elab.Command.liftCoreM <| checkFrozenLaw `{root} `KayoAuditStatements.{prop}"
+            );
+            discharged.insert(id.clone(), root.to_owned());
+        }
+        binding.push_str("end KayoAuditStatements\n");
+        audit::run_bound(
+            dir,
+            audit::Mode::Check(&freeze),
+            Some(cache.unwrap_or(&*LOCAL)),
+            &binding,
+        )
+        .map_err(|e| e.to_string())?;
+        check_sources()?;
+        if std::fs::read_to_string(&freeze).as_ref().ok() != Some(&text) {
+            return Err("freeze changed during audit".into());
+        }
+        Ok((names.len(), discharged))
     }
-    Ok(text
-        .lines()
-        .skip(3)
-        .filter_map(|l| l.split_once(' ').map(|(name, _)| name.to_owned()))
-        .collect())
 }
 
 fn laws(
     s: &AuditSettings,
     proofs: &mut ProofAuditSummary,
     ledger: &ReviewLedger,
-    roots: &BTreeSet<String>,
+    roots: &BTreeMap<String, String>,
 ) -> SpecProperty {
     let mut row = SpecProperty::new("laws", s.laws, "spec", vec![]);
     for law in &mut proofs.laws {
         let id = format!("{}::{}", law.case_id, law.law_name);
         if law.status == "unknown" && s.laws == LawsRequirement::AllProved {
-            let name = format!("law_{}", law.law_name);
-            if let Some(root) = roots.iter().find(|r| r.rsplit('.').next() == Some(&name)) {
+            if let Some(root) = roots.get(&id) {
                 law.discharge = Some(format!("verified by {root}"));
                 row.evidence.push(format!("{id} verified by {root}"));
                 continue;

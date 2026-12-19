@@ -77,7 +77,14 @@ impl<'a> EmitCtx<'a> {
     #[expect(clippy::too_many_lines, reason = "exhaustive core expression dispatch")]
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
         match expr {
-            Expr::Unconstrained(_) => "return Err(\"unconstrained\")".into(),
+            Expr::Unconstrained(ty) => {
+                let result = ty
+                    .repr()
+                    .as_ref()
+                    .or(expected)
+                    .map_or_else(|| "_".to_owned(), rust_type);
+                format!(r#"Err::<{result}, &'static str>("unconstrained")?"#)
+            }
             Expr::Int(n, _) => rust_int_lit(*n, expected.or(expr.ty().repr().as_ref())),
             Expr::BigInt(n, _) => wide_literal(n, expected.or(expr.ty().repr().as_ref())),
             Expr::Bool(b, _) => b.to_string(),

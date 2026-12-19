@@ -1612,6 +1612,8 @@ fn literal_key(rest: &str) -> Option<(String, String, &str)> {
     Some((ns.to_owned(), op.to_owned(), rest))
 }
 
+pub(crate) const CONSTRUCTOR_FALLBACK: &str = "QMiss(ns, op, as) => VCtor(ns, op, as) @owise";
+
 fn qual_calls(p: &mut P) {
     let mut raw = P(String::new());
     qual_call_eqs(&mut raw);

@@ -270,6 +270,11 @@ file = "corpus/167-generic-ctor-and-struct-literals.core"
 expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
 
 [[program]]
+id = "choice"
+file = "corpus/choice.core"
+expect = "refused:unconstrained"
+
+[[program]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.core"
 expect = "refused:decreases-negative"

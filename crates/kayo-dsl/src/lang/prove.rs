@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
-//! Live Z3 SMT verification for `kayo-lang` specifications (`kayo dsl prove`), hardened (`CA-08`)
+//! Live Z3 SMT verification for `kayo-lang` specifications (`kayo dsl prove`), hardened
 //! with deterministic `rlimit` + `smt.random_seed`, `ToolError` separation, vacuity checks,
-//! `core_eval` counterexample replay, and opt-in `ArtifactCache` persistence (`CA-32`).
+//! `core_eval` counterexample replay, and opt-in `ArtifactCache` persistence.
 //!
 //! Discharges three classes of proof obligations against live `z3 -in -smt2`:
 //! 1. **Pure equational `law`s** (`forall x: T, ... . P(x)`): proves universal validity (`unsat`
@@ -32,10 +32,10 @@ use super::core_ir::{CoreProgram, CoreTy, DeclNamespace, Expr, IntWidth, LawBody
 use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
 use super::span::LangError;
 
-/// Named ref-table namespace for cached Z3 law verdicts (`CA-32`).
+/// Named ref-table namespace for cached Z3 law verdicts.
 pub const Z3_VERDICT_REF_NAMESPACE: &str = "z3-law-verdict";
 
-/// Blob schema version for cached Z3 law verdicts (`CA-32`).
+/// Blob schema version for cached Z3 law verdicts.
 pub const Z3_VERDICT_SCHEMA: u16 = 1;
 
 const DOMAIN_Z3_LAW_KEY: &[u8] = b"kayo-dsl:v1:z3-law-key\0";
@@ -52,7 +52,7 @@ pub enum LawProofStatus {
     Refuted,
     /// Z3 returned `unknown` or the law uses constructs outside the SMT fragment.
     Unknown,
-    /// Z3 process failed, crashed, or emitted a solver error on stderr/stdout (`CA-08`).
+    /// Z3 process failed, crashed, or emitted a solver error on stderr/stdout.
     ToolError,
 }
 
@@ -118,10 +118,10 @@ pub struct ProveReport {
     pub refuted: usize,
     /// Number of laws outside the SMT fragment or `unknown`.
     pub unknown: usize,
-    /// Number of laws where Z3 returned a solver/process tool error (`CA-08`).
+    /// Number of laws where Z3 returned a solver/process tool error.
     #[serde(default)]
     pub tool_errors: usize,
-    /// Number of law verdicts served directly from `ArtifactCache` (`CA-32`).
+    /// Number of law verdicts served directly from `ArtifactCache`.
     #[serde(default)]
     pub cache_hits: usize,
     /// Per-law results.
@@ -138,6 +138,23 @@ pub struct ProveReport {
 }
 
 impl ProveReport {
+    fn record_bound(&mut self, location: &str, op: String, result: Z3Outcome) {
+        let counterexample = match result {
+            Z3Outcome::Unsat => {
+                self.bounds_safe += 1;
+                return;
+            }
+            Z3Outcome::Sat(model) => model,
+            Z3Outcome::Unknown(msg) => format!("unknown ({msg})"),
+            Z3Outcome::ToolError(msg) => format!("tool error ({msg})"),
+        };
+        self.bounds_warnings.push(BoundsWarning {
+            location: location.to_owned(),
+            op,
+            counterexample,
+        });
+    }
+
     /// Returns `true` when zero laws were refuted and zero tool errors occurred.
     #[must_use]
     pub const fn is_clean(&self) -> bool {
@@ -209,8 +226,7 @@ impl ProveReport {
     }
 }
 
-/// Returns the first trimmed line of `z3 --version`, cached for the lifetime of the process
-/// (`CA-08`).
+/// Returns the first trimmed line of `z3 --version`, cached for the lifetime of the process.
 #[must_use]
 pub fn z3_version() -> Option<String> {
     Z3_VERSION_CACHE
@@ -247,7 +263,7 @@ pub fn prove_core_laws_with_z3(core: &CoreProgram) -> Result<ProveReport, LangEr
 }
 
 /// Discharge every `law`, overlap, and bounds obligation in `core` using live `z3`, reusing
-/// cached `Proved` / `Refuted` law verdicts from `cache` (`CA-32`).
+/// cached `Proved` / `Refuted` law verdicts from `cache`.
 ///
 /// Never caches `Unknown` or `ToolError` verdicts. Cache keys bind `toolchain` (with `z3_version`
 /// folded in), `Z3_ENC_VERSION`, `Z3_DEFAULT_RLIMIT`, the law's Merkle-SCC transitive digest,
@@ -361,15 +377,7 @@ fn prove_core_laws_impl(
 
     for (location, query) in &core.smt.bounds {
         for (op, smt) in query.bounds() {
-            match run_z3(&smt)? {
-                Z3Outcome::Unsat => report.bounds_safe += 1,
-                Z3Outcome::Sat(counterexample) => report.bounds_warnings.push(BoundsWarning {
-                    location: location.clone(),
-                    op,
-                    counterexample,
-                }),
-                Z3Outcome::Unknown(_) | Z3Outcome::ToolError(_) => {}
-            }
+            report.record_bound(location, op, run_z3(&smt)?);
         }
     }
     Ok(report)
@@ -512,7 +520,7 @@ fn discharge(core: &CoreProgram, law: &Law) -> Result<LawProofEntry, LangError> 
 }
 
 /// Attempts to replay a Z3 counterexample model for a scalar `ForallVal` law directly inside
-/// `core_eval` (`CA-08`).
+/// `core_eval`.
 fn replay_counterexample_in_core_eval(
     core: &CoreProgram,
     law_name: &str,
@@ -799,6 +807,23 @@ mod tests {
     use crate::lang::cache::{MemoryCache, ToolchainId};
     use crate::lang::elaborate_spec;
 
+    #[test]
+    fn inconclusive_bounds_produce_warnings() {
+        use super::Z3Outcome;
+        let core = elaborate_spec("test t { true }").expect("fixture");
+        let mut report = prove_core_laws_with_z3(&core).expect("empty plan");
+        for (result, reason) in [
+            (Z3Outcome::Unknown("resource limit".into()), "unknown"),
+            (Z3Outcome::ToolError("solver failed".into()), "tool error"),
+        ] {
+            report.record_bound("fn f", "U8::Add".into(), result);
+            let warning = report.bounds_warnings.last().expect("warning");
+            assert!(warning.counterexample.starts_with(reason));
+        }
+        assert_eq!(report.bounds_warnings.len(), 2);
+        assert_eq!(report.bounds_safe, 0);
+    }
+
     fn law_status(src: &str) -> LawProofStatus {
         let core = elaborate_spec(src).expect("elaborate law fixture");
         let report = prove_core_laws_with_z3(&core).expect("run z3");
@@ -899,7 +924,7 @@ mod tests {
         if !z3_available() {
             return;
         }
-        // 1. Vacuous implication law must NOT be reported Proved (`CA-08`).
+        // 1. Vacuous implication law must NOT be reported Proved.
         let vacuous = elaborate_spec(
             "law impossible: forall x: Int . (x > 5 && x < 3) ==> (1 == 2);",
         )
@@ -913,7 +938,7 @@ mod tests {
                 .is_some_and(|d| d.contains("vacuous"))
         );
 
-        // 2. Counterexample replays in core_eval (`CA-08`) + Z3 CAS (`CA-32`).
+        // 2. Counterexample replays in core_eval + Z3 CAS.
         let core = elaborate_spec(
             r"
             law good_add: forall x: Int . x + 0 == x;

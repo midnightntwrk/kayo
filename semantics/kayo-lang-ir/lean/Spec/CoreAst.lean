@@ -391,6 +391,7 @@ inductive MaybeExpr where
   | Absent : MaybeExpr
   | Present : CoreExpr → MaybeExpr
 inductive Node where
+  | Unconstrained : Node
   | Unit : Node
   | Num : Signed → Node
   | True : Node
@@ -443,6 +444,7 @@ def __kayo_canon_MaybeExpr (x : MaybeExpr) : String :=
 termination_by structural x
 def __kayo_canon_Node (x : Node) : String :=
   match x with
+  | .Unconstrained => "ctor(Node::Unconstrained" ++ String.intercalate ", " [] ++ ")"
   | .Unit => "ctor(Node::Unit" ++ String.intercalate ", " [] ++ ")"
   | .Num a0 => "ctor(Node::Num(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .True => "ctor(Node::True" ++ String.intercalate ", " [] ++ ")"
@@ -522,6 +524,7 @@ def __kayo_eq_MaybeExpr (x y : MaybeExpr) : Bool :=
 termination_by structural x
 def __kayo_eq_Node (x y : Node) : Bool :=
   match x, y with
+  | .Unconstrained, .Unconstrained => true
   | .Unit, .Unit => true
   | .Num a0, .Num b0 => (a0 == b0)
   | .True, .True => true

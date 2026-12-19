@@ -1365,6 +1365,7 @@ fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
 
 fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match expr {
+        KExpr::Unconstrained(_) => EvalFlow::Refused("unconstrained"),
         KExpr::Unit => EvalFlow::Ok(KVal::Unit),
         KExpr::IntLit(n) => EvalFlow::Ok(decimal_value(n, KWidth::Int)),
         KExpr::FixedLit(t, n) => wrap_res_flow(checked_int(width_from_type(t), n)),

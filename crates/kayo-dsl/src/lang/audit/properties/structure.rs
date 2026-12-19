@@ -3,11 +3,58 @@ use super::{
     StepComplexityRequirement,
 };
 use crate::lang::{
-    analyze::{build_call_graph, tarjan_scc},
-    core_ir::{Expr, GrammarItem, LawBody, RuleDecl, WhereClause, for_each_child, state_pat_name},
+    analyze::tarjan_scc,
+    core_ir::{
+        BinaryMode, BuiltinOp as B, Expr, GrammarItem, LawBody, RuleDecl, WhereClause,
+        for_each_child, state_pat_name,
+    },
 };
 
-#[derive(Default)]
+fn constant_cost(op: B) -> bool {
+    matches!(
+        op,
+        B::MapEmpty
+            | B::SetEmpty
+            | B::ListLen
+            | B::BytesEmpty
+            | B::BytesFromU8
+            | B::BytesLen
+            | B::BytesGet
+            | B::BytesGetOr
+            | B::BytesFromU256Be
+            | B::U256ToHex
+            | B::SpanOf
+            | B::IntWrappingAdd(_)
+            | B::IntWrappingSub(_)
+            | B::IntWrappingMul(_)
+            | B::IntCheckedAdd(_)
+            | B::IntCheckedSub(_)
+            | B::IntCheckedMul(_)
+            | B::IntCheckedDiv(_)
+            | B::IntCheckedRem(_)
+            | B::IntTruncDiv(_)
+            | B::IntTruncRem(_)
+            | B::IntSaturatingAdd(_)
+            | B::IntSaturatingSub(_)
+            | B::IntSaturatingMul(_)
+            | B::IntCast(_, _)
+    )
+}
+
+fn dependency(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Call { callee, .. } => Some(format!("fn {callee}")),
+        Expr::Const(name, _) => Some(format!("const {name}")),
+        _ => None,
+    }
+}
+
+fn dependencies(e: &Expr, out: &mut BTreeSet<String>) {
+    out.extend(dependency(e));
+    for_each_child(e, &mut |child| dependencies(child, out));
+}
+
+#[derive(Default, Clone)]
 struct Issues {
     choices: BTreeSet<String>,
     unbounded: BTreeSet<String>,
@@ -25,18 +72,28 @@ impl Issues {
             Expr::Quantifier { .. } => {
                 self.unbounded.insert("collection quantifier".into());
             }
-            Expr::QualCall { ns, op, .. }
-                if matches!(
-                    (ns.as_str(), op.as_str()),
-                    ("Map" | "Pool", "map_step")
-                        | ("Map", "reduce_by_key" | "retain")
-                        | ("List", "filter_map" | "fold")
-                ) =>
-            {
+            Expr::QualCall {
+                ns,
+                op,
+                builtin,
+                owner: None,
+                ..
+            } if !builtin.is_some_and(constant_cost) => {
                 self.unbounded.insert(format!("{ns}::{op}"));
             }
-            Expr::Call { callee, .. } | Expr::Const(callee, _) => {
-                if let Some(other) = known.get(callee) {
+            Expr::ListCons { .. }
+            | Expr::Binary {
+                mode: BinaryMode::Concat,
+                ..
+            } => {
+                self.unbounded.insert("sequence concatenation".into());
+            }
+            Expr::MachineRun { .. } | Expr::MethodCall { .. } => {
+                self.unbounded
+                    .insert("unclassified machine operation".into());
+            }
+            Expr::Call { .. } | Expr::Const(..) => {
+                if let Some(other) = dependency(expr).and_then(|key| known.get(&key)) {
                     self.choices.extend(other.choices.iter().cloned());
                     self.unbounded.extend(other.unbounded.iter().cloned());
                 }
@@ -60,34 +117,45 @@ impl Analysis {
             return Self::default();
         }
         let mut known = BTreeMap::new();
-        let fns: BTreeMap<_, _> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-        let graph = build_call_graph(core, &fns.keys().copied().collect());
+        let mut declarations = BTreeMap::new();
+        for f in &core.fns {
+            declarations.insert(
+                format!("fn {}", f.name),
+                f.requires
+                    .iter()
+                    .chain(&f.decreases)
+                    .chain([&f.body])
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for c in &core.consts {
+            declarations.insert(format!("const {}", c.name), vec![&c.value]);
+        }
+        let graph = declarations
+            .iter()
+            .map(|(name, body)| {
+                let mut deps = BTreeSet::new();
+                for e in body {
+                    dependencies(e, &mut deps);
+                }
+                deps.retain(|key| declarations.contains_key(key));
+                (name.clone(), deps)
+            })
+            .collect::<BTreeMap<_, _>>();
         let nodes = graph.keys().cloned().collect::<Vec<_>>();
         for group in tarjan_scc(&nodes, &graph) {
             let mut issues = Issues::default();
             for name in &group {
-                let f = fns[name.as_str()];
                 if group.len() > 1 || graph[name].contains(name) {
-                    issues.unbounded.insert(format!("recursive fn {name}"));
+                    issues.unbounded.insert(format!("recursive {name}"));
                 }
-                for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
+                for e in &declarations[name] {
                     issues.scan(e, &known);
                 }
             }
             for name in group {
-                known.insert(
-                    name,
-                    Issues {
-                        choices: issues.choices.clone(),
-                        unbounded: issues.unbounded.clone(),
-                    },
-                );
+                known.insert(name, issues.clone());
             }
-        }
-        for c in &core.consts {
-            let mut issues = Issues::default();
-            issues.scan(&c.value, &known);
-            known.insert(c.name.clone(), issues);
         }
         Self(known)
     }
@@ -95,12 +163,12 @@ impl Analysis {
     pub fn global_choices(&self, core: &CoreProgram) -> Vec<String> {
         let mut failures = BTreeSet::new();
         for c in &core.consts {
-            if !self.0[&c.name].choices.is_empty() {
+            if !self.0[&format!("const {}", c.name)].choices.is_empty() {
                 failures.insert(format!("unconstrained choice in const {}", c.name));
             }
         }
         for f in &core.fns {
-            if !self.0[&f.name].choices.is_empty() {
+            if !self.0[&format!("fn {}", f.name)].choices.is_empty() {
                 failures.insert(format!("unconstrained choice in fn {}", f.name));
             }
         }

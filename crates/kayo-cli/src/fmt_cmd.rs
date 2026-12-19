@@ -1,4 +1,4 @@
-//! `kayo fmt` command: deterministic, self-checking formatter for `.kayo` files (`CA-17`).
+//! `kayo fmt` command: deterministic, self-checking formatter for `.kayo` files.
 
 use std::fmt::Write as _;
 use std::fs;

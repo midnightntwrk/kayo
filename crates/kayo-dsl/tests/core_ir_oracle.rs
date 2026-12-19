@@ -52,6 +52,11 @@ fn oracles() -> (CoreProgram, CoreProgram) {
 #[test]
 fn seeded_core_parity() {
     let (ir, surface) = oracles();
+    compare(
+        &ir,
+        &surface,
+        "fn f(unconstrained: Int) -> Bool { unconstrained < 2 } test t { f(1) }",
+    );
     let mut count = 0;
     for (i, expr) in seeded::expressions().enumerate() {
         let src = format!("{}test p{i} {{ {expr} }}\n", seeded::PRELUDE);
@@ -84,6 +89,18 @@ fn pinned_dumps_are_live() {
             root.join("examples").join(file)
         };
         let src = fs::read_to_string(path).expect("fixture source");
+        if case
+            .expect
+            .as_deref()
+            .is_some_and(|s| s.starts_with("refused:"))
+        {
+            assert_eq!(
+                hosted(&surface, "check_kayo_source", &src),
+                EvalOutcome::Finished(Val::Ok(Box::new(Val::Str("ok".into())))),
+                "{}",
+                case.id
+            );
+        }
         let dump = compare(&ir, &surface, &src);
         assert_eq!(
             dump,

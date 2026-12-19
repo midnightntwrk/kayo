@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Exhaustive, alpha-invariant canonical Core-IR hashing and per-declaration Merkle-SCC digest
-//! tables (`CA-25`).
+//! tables.
 //!
 //! Every encoder explicitly destructures every field and denies wildcard enum match arms
 //! (`#[deny(clippy::wildcard_enum_match_arm)]`). Local variable binder identities (`VarId::id`)
@@ -23,7 +23,7 @@ use crate::lang::core_ir::{
 };
 use crate::lang::hash::{CanonEncode as _, CanonSink};
 
-/// Schema version of canonical Core-IR framing (`CA-25`).
+/// Schema version of canonical Core-IR framing.
 pub const CANON_CORE_VERSION: u32 = 1;
 
 const DOMAIN_DECL_INTERFACE: &[u8] = b"kayo-dsl:v1:core-decl-interface\0";

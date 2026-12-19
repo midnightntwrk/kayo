@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! One-shot in-memory semantic bisection over sealed [`CoreProgram`]s (`CA-35`).
+//! One-shot in-memory semantic bisection over sealed [`CoreProgram`]s.
 //!
 //! Partitions changed World-1 declarations between a passing `good` [`CoreProgram`] and a
 //! failing `bad` [`CoreProgram`] into atomic swap groups (SCCs ∪ interface-change closures),
@@ -259,7 +259,7 @@ fn splice_vec<T: Clone>(
 }
 
 /// Runs 1-shot in-memory semantic bisection between `good` (passing) and `bad` (failing) under
-/// `is_failing` (`CA-35`).
+/// `is_failing`.
 pub fn bisect_core_regression(
     good: &CoreProgram,
     bad: &CoreProgram,

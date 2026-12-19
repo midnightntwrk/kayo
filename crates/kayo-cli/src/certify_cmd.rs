@@ -1,7 +1,7 @@
 //! Generate a trace bridge and check its proofs with the pinned Lake project.
 
 use crate::{CliError, compile_project_or_path};
-use kayo_dsl::lang::backend::lean::certify;
+use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
 use std::{path::PathBuf, process::Command, time::Instant};
 
 /// Options for certifying the first test run of a machine.
@@ -21,12 +21,29 @@ pub struct CertifyArgs {
     /// Build, then check declarations, dependencies and source tokens.
     #[arg(long)]
     audit: bool,
+    /// Require general autonomous equation evidence.
+    #[arg(long)]
+    require_equations: bool,
 }
 
 pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
     let start = Instant::now();
     let core = compile_project_or_path(&args.file)?.core;
     let bundle = certify(&core, &args.machine, None)?;
+    let scope = match bundle.evidence {
+        CertificateEvidence::TraceOnly => "concrete replay only",
+        CertificateEvidence::GeneralEquations => {
+            "autonomous equations, input edges assume the Lean handler"
+        }
+        CertificateEvidence::EffectComposition => {
+            "conditional component simulations, handler equations unchecked"
+        }
+    };
+    println!("Evidence {:?} ({scope})", bundle.evidence);
+    if args.require_equations && bundle.evidence != CertificateEvidence::GeneralEquations {
+        eprintln!("General autonomous equation certificate required");
+        return Ok(false);
+    }
     let changed = bundle.write(&args.out)?;
     println!(
         "{} — steps = {}, checked constructor profiles = {}, changed files = {changed} in {}",

@@ -61,6 +61,7 @@ pub enum CoreExpr {
 }
 
 pub enum Node {
+    Unconstrained,
     Unit,
     Num(Signed),
     True,

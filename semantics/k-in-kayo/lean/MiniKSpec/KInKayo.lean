@@ -83,7 +83,7 @@ def lex (symbols : List (List Char)) (src : String) : List String :=
       else if c.isDigit then emit (1 + (rest.takeWhile (fun d => d.isDigit || d == '_')).length)
       else if c.isAlpha || c == '_' then
         let n := 1 + (rest.takeWhile (fun d => d.isAlphanum || d == '_')).length
-        emit (if cs[n]? == some '!' && symbols.contains (cs.take (n+1)) then n+1 else n)
+        emit (max n (((symbols.find? (·.isPrefixOf cs)).map List.length).getD 0))
       else emit (((symbols.find? (·.isPrefixOf cs)).map List.length).getD 1)
   loop src.length src.toList []
 inductive Value where

@@ -669,7 +669,7 @@ fn write_if_changed(full: &Path, bytes: &[u8]) -> Result<bool, LangError> {
     Ok(true)
 }
 
-/// Write backend output files to `dir`, preserving mtimes for unchanged files (`CA-03`).
+/// Write backend output files to `dir`, preserving mtimes for unchanged files.
 ///
 /// Returns the number of files actually written.
 fn write_backend_files(dir: &Path, out: &BackendOutput) -> Result<usize, LangError> {

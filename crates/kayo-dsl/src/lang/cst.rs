@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Lossless Concrete Syntax Trees (`Cst<T>`), automatic `Span` provenance, and precedence-aware
-//! bidirectional `*_unparse` for any [`CoreGrammar`] (`T08`).
+//! bidirectional `*_unparse` for any [`CoreGrammar`].
 //!
 //! Powered by the same Van Wyk Context-Aware `LR(1)` engine in [`crate::lang::grammar_lr`],
 //! providing two ironclad roundtrip guarantees with ZERO `span: Span` pollution on user ASTs:

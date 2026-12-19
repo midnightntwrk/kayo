@@ -40,6 +40,9 @@ pub(super) fn inspect(
             }
         }
         let count = sources.len();
+        if count == 0 {
+            failures.push("no positive source cases for grammar roundtrip".into());
+        }
         let mut row = SpecProperty::new("codec_policy", p, &format!("{id}::{}", g.name), failures);
         row.evidence.push(format!(
             "AST and lossless CST roundtrips on {count} positive source file(s)"

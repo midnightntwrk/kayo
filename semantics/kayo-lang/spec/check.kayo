@@ -1944,6 +1944,7 @@ fn check_expr_static(e: KExpr, env: CheckEnv, in_world1: Bool, in_rule: Bool, ha
                 Result::Ok(())
             }
         },
+        KExpr::Unconstrained(t) => visible_types([t], env),
         KExpr::FixedLit(t, n) => if literal_fits(n, t) {
             Result::Ok(())
         } else {
@@ -2399,7 +2400,7 @@ fn infer_simple_expr_type(e: KExpr, env: CheckEnv, var_tys: Map<Str, KType>, cur
         },
         KExpr::Unit => Option::Some(KType::Unit),
         KExpr::BoolTrue | KExpr::BoolFalse | KExpr::IsPat(_, _) => Option::Some(KType::Bool),
-        KExpr::FixedLit(t, _) => Option::Some(t),
+        KExpr::Unconstrained(t) | KExpr::FixedLit(t, _) => Option::Some(t),
         KExpr::IntLit(n) => Option::Some(KType::LiteralRange(n, n)),
         KExpr::HexLit(h) => infer_simple_expr_type(KExpr::IntLit(hex_integer(h)), env, var_tys, cur_tapes),
         KExpr::Neg(KExpr::IntLit(n)) => Option::Some(KType::LiteralRange(-n, -n)),

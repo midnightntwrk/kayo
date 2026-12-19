@@ -162,7 +162,14 @@ impl<'a> LeanEmitCtx<'a> {
     )]
     fn emit_typed(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> Term {
         Term::Action(match expr {
-            Expr::Unconstrained(_) => "KayoLift.kRefuse \"unconstrained\"".into(),
+            Expr::Unconstrained(ty) => {
+                let result = ty
+                    .repr()
+                    .as_ref()
+                    .or(expected)
+                    .map_or_else(|| "_".to_owned(), lean_type);
+                format!(r#"(KayoLift.kRefuse (α := {result}) "unconstrained")"#)
+            }
             Expr::Unit(_) => return Term::Value("()".into()),
             Expr::Int(n, _) => return Term::Value(lean_int_lit(*n, expected)),
             Expr::BigInt(u, _) => {
@@ -972,14 +979,19 @@ impl<'a> LeanEmitCtx<'a> {
             enum_name.to_owned()
         };
         let mut lets = Vec::new();
-        let mut args = Vec::new();
-        for (fname, _) in &ordered {
-            let expr = fields.iter().find(|(k, _)| k == fname).map(|(_, e)| e);
-            if let Some(e) = expr {
-                let fv = self.operand(&mut lets, "cf", e, e.ty().repr().as_ref());
-                args.push(fv);
-            }
-        }
+        let values: BTreeMap<_, _> = fields
+            .iter()
+            .map(|(name, e)| {
+                (
+                    name,
+                    self.operand(&mut lets, "cf", e, e.ty().repr().as_ref()),
+                )
+            })
+            .collect();
+        let args: Vec<_> = ordered
+            .iter()
+            .map(|(name, _)| values[name].as_str())
+            .collect();
         let app = if args.is_empty() {
             format!("{owner}.{variant}")
         } else {

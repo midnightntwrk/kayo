@@ -550,6 +550,29 @@ fn emit_readonly_proofs(out: &mut String, m: &CoreMachine, rules: &[String]) {
         }
     };
     let (before, after, current) = (project("a"), project("b"), project("c"));
+    for (index, rule) in m
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.has_input_parens || r.input.is_some())
+    {
+        let rn = rule_fn_name(rule, index);
+        let mut params = String::new();
+        let mut args = String::new();
+        for (i, (_, ty)) in rule.input.iter().chain(&rule.extra_inputs).enumerate() {
+            let _ = write!(params, " (arg{i} : {})", lean_type(ty));
+            let _ = write!(args, " arg{i}");
+        }
+        let _ = writeln!(
+            out,
+            r"
+theorem {n}_{rn}_readonly_input (hooks : __KayoHooks) (a b : {n}Cfg){params} (ev)
+    (hit : {n}_rule_{rn} hooks a{args} = .ok (b, ev)) : {after} = {before} := by
+  dsimp only [{n}_rule_{rn}, Bind.bind, pure] at hit
+  repeat' split at hit
+  all_goals cases hit <;> rfl"
+        );
+    }
     let _ = writeln!(
         out,
         r"

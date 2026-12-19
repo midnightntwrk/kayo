@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 struct Clause<'a> {
     priority: Option<u32>,
+    reduction: bool,
     args: &'a [Pattern],
     rhs: &'a Pattern,
 }
@@ -41,8 +42,7 @@ fn can_refuse(p: &Pattern) -> bool {
     }
 }
 
-// The term model folds right. Place callees after callers and retain just the
-// clauses reachable for typed arguments (including checked update failures).
+// The term model includes every clause. Only the rewrite tactic uses the typed reachability hints.
 fn groups<'a>(def: &'a Definition, roots: &[String]) -> Option<Vec<Group<'a>>> {
     let mut table = BTreeMap::<_, Vec<_>>::new();
     for s in def.modules.iter().flat_map(|m| &m.sentences) {
@@ -71,6 +71,7 @@ fn groups<'a>(def: &'a Definition, roots: &[String]) -> Option<Vec<Group<'a>>> {
             .and_then(|n| n.parse().ok());
         table.entry(name).or_default().push(Clause {
             priority,
+            reduction: false,
             args,
             rhs: right,
         });
@@ -83,24 +84,27 @@ fn groups<'a>(def: &'a Definition, roots: &[String]) -> Option<Vec<Group<'a>>> {
     while let Some((name, inputs)) = pending.pop() {
         let mut clauses = table.remove(name)?;
         let mut total = false;
-        clauses.retain(|e| {
-            if let Some(i) = e.args.iter().position(|p| head(p) == "LblAbr") {
-                return inputs.get(i).is_some_and(can_refuse)
-                    && head(e.rhs) == "LblAbr"
-                    && application(&e.args[i]).is_some_and(|(_, xs)| head(&xs[0]) == "LblRefused");
-            }
-            if name.starts_with("LblWr'")
-                || name.starts_with("LblSIf'")
-                || name.starts_with("LblIf'")
-            {
-                return head(&e.args[0]) == "LblVBool";
-            }
-            if e.priority.is_none() {
-                return !total;
-            }
-            total = e.args.iter().all(irrefutable);
-            true
-        });
+        for e in &mut clauses {
+            e.reduction = (|| {
+                if let Some(i) = e.args.iter().position(|p| head(p) == "LblAbr") {
+                    return inputs.get(i).is_some_and(can_refuse)
+                        && head(e.rhs) == "LblAbr"
+                        && application(&e.args[i])
+                            .is_some_and(|(_, xs)| head(&xs[0]) == "LblRefused");
+                }
+                if name.starts_with("LblWr'")
+                    || name.starts_with("LblSIf'")
+                    || name.starts_with("LblIf'")
+                {
+                    return head(&e.args[0]) == "LblVBool";
+                }
+                if e.priority.is_none() {
+                    return !total;
+                }
+                total = e.args.iter().all(irrefutable);
+                true
+            })();
+        }
         if clauses.is_empty() {
             return None;
         }
@@ -247,6 +251,7 @@ impl Terms {
             "LblVSome" => format!("(optSome {})", at(0)),
             "LblStepStuck" => "stepStuck".into(),
             "LblStepOk" => format!("(stepOk {} {} {})", at(0), at(1), at(2)),
+            "LblPropNone" => "(ctor \"LblPropNone\" [])".into(),
             "LblRefused" => format!("(ctor \"LblRefused\" [{}])", at(0)),
             "LblAbr" => format!("(abort {})", at(0)),
             "LblTyW" => format!("(ctor \"LblTyW\" [{}])", at(0)),
@@ -292,8 +297,11 @@ fn emit_clause(out: &mut String, group: &Group<'_>, i: usize, j: usize) -> Optio
         "\ntheorem reduce{i}_{j} {{M : KoreModel}} (sound : EqSound M equations) ({binds} : Pat)"
     );
     let mut misses = Vec::new();
+    let clash =
+        |prev: &Clause<'_>| head(&clause.args[0]) == "LblVBool" && head(&prev.args[0]) == "LblAbr";
     for (k, prev) in group.clauses.iter().enumerate() {
         if prev.priority.unwrap_or(200) < clause.priority.unwrap_or(200)
+            && !clash(prev)
             && !group.head.starts_with("LblIf'")
         {
             let prior = terms.list(prev.args, &Render::Prior)?;
@@ -320,7 +328,9 @@ fn emit_clause(out: &mut String, group: &Group<'_>, i: usize, j: usize) -> Optio
             cases(group.clauses.len())
         );
         for k in 0..group.clauses.len() {
-            if group.head.starts_with("LblIf'") && k < j {
+            if clash(&group.clauses[k]) {
+                out.push_str("  · intro η h; exact abort_bool_clash (List.cons.inj h).1\n");
+            } else if group.head.starts_with("LblIf'") && k < j {
                 out.push_str("  · intro η h; exact bool_clash (List.cons.inj h).1\n");
             } else if misses.contains(&k) {
                 let _ = writeln!(out, "  · exact miss{k}");
@@ -333,6 +343,7 @@ fn emit_clause(out: &mut String, group: &Group<'_>, i: usize, j: usize) -> Optio
 }
 
 fn emit_model(out: &mut String, groups: &[Group<'_>], machine: &str) -> Option<()> {
+    out.push_str("theorem abort_bool_clash {p : Pat} {b : Bool} : abort p ≠ valBool b := by simp [abort, valBool, ctor_inj]\n");
     let mut names = vec![format!("mstep \"LblMStep'{machine}\"")];
     for (i, g) in groups.iter().enumerate() {
         let mut clauses = Vec::new();
@@ -399,7 +410,9 @@ fn emit_model(out: &mut String, groups: &[Group<'_>], machine: &str) -> Option<(
     out.push_str("  · exact pickstep_sound ev (ev.model []) rfl\n\n");
     for (i, g) in groups.iter().enumerate() {
         for j in 0..g.clauses.len() {
-            emit_clause(out, g, i, j)?;
+            if g.clauses[j].reduction {
+                emit_clause(out, g, i, j)?;
+            }
         }
     }
     Some(())
@@ -425,6 +438,7 @@ fn rule_proof(out: &mut String, m: &CoreMachine, i: usize, r: &RuleDecl, groups:
     let mut has_if = false;
     let mut primary = Vec::new();
     let mut conditional = Vec::new();
+    let mut intermediate = Vec::new();
     for (n, g) in groups
         .iter()
         .enumerate()
@@ -435,9 +449,20 @@ fn rule_proof(out: &mut String, m: &CoreMachine, i: usize, r: &RuleDecl, groups:
         }
         has_if |= g.head.starts_with("LblIf'");
         for (j, c) in g.clauses.iter().enumerate() {
+            if !c.reduction {
+                continue;
+            }
             let lemma = format!("reduce{n}_{j} sound");
-            if c.priority == g.clauses[0].priority || g.head.starts_with("LblIf'") {
+            if c.priority == g.clauses[0].priority
+                || g.head.starts_with("LblIf'")
+                || head(&c.args[0]) == "LblVBool"
+            {
                 primary.push(lemma);
+            } else if matches!(
+                g.head.split_once('\'').map(|(prefix, _)| prefix),
+                Some("LblSS" | "LblWe" | "LblWl")
+            ) {
+                intermediate.push(lemma);
             } else {
                 conditional.push(lemma);
             }
@@ -465,22 +490,29 @@ fn rule_proof(out: &mut String, m: &CoreMachine, i: usize, r: &RuleDecl, groups:
     try simp only [{widths}Nat.reducePow, Nat.reduceMod]
     repeat' (split <;> try contradiction)
     all_goals try simp_all only [Nat.zero_add, Nat.add_zero]
-    all_goals try omega
-    all_goals
-      simp (disch := omega) only [*, Nat.zero_add, Nat.add_zero, number_int, equal_int, equal_ctor,
+    all_goals try omega"
+    );
+    let simplify = format!("    all_goals
+      try simp (disch := omega) only [*, Nat.zero_add, Nat.add_zero, number_int, equal_int, equal_ctor,
         valCtor_eq, true_and, false_and, String.reduceEq, decide_true,
         decide_false, ite_true, ite_false, {lemmas},
         fields, Layout.output, convert, toKore, Function.comp_apply, encodeList, encodeOption,
         add, sub, mul, width_int, limit, co_val, co_lit, co_overflow, co_underflow, ← abort_eq, wrap_add, kayoWrapAddU8,
         UInt8.toNat_add, {widths}Nat.reduceMod, Nat.reducePow,
         UInt16.toNat_ofNat', UInt32.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt, beq_iff_eq]
-    all_goals
-      first
-      | rfl"
-    );
+");
+    out.push_str(&simplify);
+    let miss = "(intro η; simp [fieldNil, fieldCons, valCtor, valCtorS, valList, listCons, listNil, valBool_inj, ctor_inj, Pat.dv.injEq, strDV_inj, abort, valInt, valUnit, optSome, optNone] <;> (try split) <;> simp [valBool, ctor_inj])";
+    for lemma in intermediate {
+        let _ = writeln!(
+            out,
+            "    all_goals try (rw [{lemma}] <;> first | {miss} | skip)"
+        );
+        out.push_str(&simplify);
+    }
+    out.push_str("    all_goals\n      first\n      | rfl\n");
     for lemma in conditional {
-        let _=writeln!(out,"      | (rw [{lemma}] <;> solve | rfl | simp [fieldNil, fieldCons, valCtor, valCtorS,
-          valList, listCons, listNil, valBool_inj, ctor_inj, Pat.dv.injEq, strDV_inj, abort, valInt])");
+        let _ = writeln!(out, "      | (rw [{lemma}] <;> solve | rfl | {miss})");
     }
 }
 
@@ -492,7 +524,54 @@ fn tree(ids: &[usize], leaf: &impl Fn(usize) -> String, join: &str) -> String {
     format!("({join} {} {})", tree(l, leaf, join), tree(r, leaf, join))
 }
 
-pub(super) fn certificate(m: &CoreMachine, def: &Definition) -> Option<String> {
+fn check_coverage(def: &Definition, name: &str, groups: &[Group<'_>]) -> Option<String> {
+    use crate::lang::backend::symbolic::prelude::{CONSTRUCTOR_FALLBACK, SORTS, prelude_unit};
+    let mut runtime = std::collections::BTreeSet::new();
+    let mut expected = groups
+        .iter()
+        .map(|group| (group.head.as_str(), group.clauses.len()))
+        .collect::<BTreeMap<_, _>>();
+    let step = format!("LblMStep'{name}");
+    expected.insert(&step, 3);
+    expected.insert("LblPickStep", 3);
+    for sentence in def.modules.iter().flat_map(|module| &module.sentences) {
+        if let Sentence::Axiom { pattern, .. } = sentence
+            && let Some(head) = super::equation_head(pattern)
+        {
+            if let Some(count) = expected.get_mut(head) {
+                *count = count.checked_sub(1)?;
+            } else {
+                runtime.insert(head.strip_prefix("Lbl")?.to_owned());
+            }
+        }
+    }
+    if expected.values().any(|count| *count != 0) {
+        return None;
+    }
+    let mut prelude = prelude_unit().ok()?;
+    prelude.equation(CONSTRUCTOR_FALLBACK).ok()?;
+    let body = prelude.render_reachable(&runtime);
+    let reference = format!("[]\nmodule KAYO-RUNTIME\n{SORTS}{body}endmodule []\n");
+    let parsed = kayo_kore::parse_definition(&reference).ok()?;
+    let support = |sentence: &Sentence| {
+        matches!(sentence, Sentence::Axiom { pattern, .. }
+        if super::equation_head(pattern).is_some_and(|h| !expected.contains_key(h)))
+    };
+    let emitted = def
+        .modules
+        .iter()
+        .flat_map(|m| &m.sentences)
+        .filter(|s| support(s));
+    let fixed = parsed
+        .modules
+        .iter()
+        .flat_map(|m| &m.sentences)
+        .filter(|s| support(s));
+    emitted.eq(fixed).then_some(reference)
+}
+
+pub(super) fn certificate(m: &CoreMachine, def: &Definition) -> Option<(String, String)> {
+    use sha2::{Digest, Sha256};
     let name = &m.name;
     let ids = m
         .rules
@@ -508,6 +587,8 @@ pub(super) fn certificate(m: &CoreMachine, def: &Definition) -> Option<String> {
         .map(|i| format!("LblR'{name}'{i}"))
         .collect::<Vec<_>>();
     let groups = groups(def, &roots)?;
+    let runtime = check_coverage(def, name, &groups)?;
+    let digest = lean_str_lit(&format!("{:x}", Sha256::digest(runtime.as_bytes())));
     let picker = tree(
         &ids,
         &|i| {
@@ -526,7 +607,7 @@ set_option maxHeartbeats 8000000
 set_option maxRecDepth 16384
 set_option linter.unusedSimpArgs false
 open KayoSpec KayoBridge KoreLean KoreModel
-namespace Bridge.{name}.EqCert\n\n"
+namespace Bridge.{name}.EqCert\n\ndef runtimeDigest : String := {digest}\n\n"
     );
     emit_model(&mut out, &groups, name)?;
     emit_dispatch(&mut out, name, &picker, groups.len());
@@ -586,7 +667,7 @@ theorem withInputs : VerifiedSimulation transition toKore combined := by
 end Bridge.{name}.EqCert
 "
     );
-    Some(out)
+    Some((out, runtime))
 }
 
 fn emit_dispatch(out: &mut String, name: &str, picker: &str, count: usize) {
