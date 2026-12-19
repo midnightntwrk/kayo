@@ -44,6 +44,7 @@ use std::time::Instant;
 
 /// `[spec]` section of a `.kayo` `FLOW.toml` manifest.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowSpecSection {
     /// Entry `.kayo` file or `kayo.toml` manifest relative to `FLOW.toml`.
     pub entry: PathBuf,
@@ -74,6 +75,7 @@ fn default_legs() -> Vec<String> {
 
 /// `[oracle]` section of a `.kayo` `FLOW.toml` manifest.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowOracleSection {
     /// Reference oracle kind: `"none"`, `"expected"`, `"wasmtime"`, `"rustc"`, or `"command"`.
     #[serde(default = "default_oracle_kind")]
@@ -99,6 +101,7 @@ fn default_oracle_kind() -> String {
 
 /// Single `[[program]]` vector entry in `FLOW.toml`.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KayoFlowProgramEntry {
     /// Stable vector identifier.
     pub id: String,
@@ -126,6 +129,49 @@ pub struct KayoFlowProgramEntry {
     pub waive: Option<String>,
 }
 
+/// `[budget]` execution limits in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowBudgetSection {
+    /// Per-case timeout in milliseconds.
+    #[serde(default)]
+    pub time_ms: Option<u64>,
+    /// Maximum execution depth / fuel limit.
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Relative work multiplier for differential oracles.
+    #[serde(default)]
+    pub work_factor: Option<u64>,
+}
+
+/// `[[end]]` terminal outcome classifier entry in a `.kayo` `hillclimb.toml` manifest.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct KayoFlowEndSection {
+    /// Outcome class name (e.g. `"finished"` or `"refused"`).
+    pub class: String,
+    /// Predicate function name on the spec's outcome value.
+    pub function: String,
+    /// Optional reason-extractor function name for refused outcomes.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Known top-level keys accepted in a `.kayo` `hillclimb.toml` / `FLOW.toml` manifest.
+const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
+    "spec",
+    "oracle",
+    "budget",
+    "end",
+    "projection",
+    "program",
+    "audit",
+    "hillclimb",
+    "group",
+    "obligation",
+    "property",
+];
+
 /// Parsed `.kayo`-backed `FLOW.toml` manifest.
 #[derive(Debug, Clone, Deserialize)]
 pub struct KayoFlowManifest {
@@ -134,6 +180,12 @@ pub struct KayoFlowManifest {
     /// Reference oracle configuration.
     #[serde(default)]
     pub oracle: KayoFlowOracleSection,
+    /// Optional execution budget configuration.
+    #[serde(default)]
+    pub budget: Option<KayoFlowBudgetSection>,
+    /// Optional terminal outcome classifier declarations.
+    #[serde(default)]
+    pub end: Vec<KayoFlowEndSection>,
     /// Ordered corpus vector programs.
     #[serde(default)]
     pub program: Vec<KayoFlowProgramEntry>,
@@ -143,18 +195,43 @@ pub struct KayoFlowManifest {
 }
 
 impl KayoFlowManifest {
-    /// Load and parse a `.kayo` `FLOW.toml` manifest from disk.
+    /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
+    /// and unknown fields in every manifest section (`CA-12`).
     ///
     /// # Errors
     ///
-    /// Returns [`LangError`] on I/O or TOML parse error.
+    /// Returns [`LangError`] on I/O, unknown key, or TOML parse error.
     pub fn load(path: &Path) -> Result<Self, LangError> {
         let raw = fs::read_to_string(path).map_err(|e| LangError::Io {
             context: path.display().to_string(),
             detail: e.to_string(),
         })?;
-        toml::from_str(&raw).map_err(|e| LangError::Io {
-            context: path.display().to_string(),
+        Self::parse_str(&raw, &path.display().to_string())
+    }
+
+    /// Parse and validate a `.kayo` `FLOW.toml` manifest from a TOML string (`CA-12`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] on unknown top-level keys or TOML parse error.
+    pub fn parse_str(raw: &str, context: &str) -> Result<Self, LangError> {
+        let table: toml::Table = toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
+            detail: format!("FLOW.toml parse error: {e}"),
+        })?;
+        for key in table.keys() {
+            if !KNOWN_FLOW_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+                return Err(LangError::Io {
+                    context: context.to_owned(),
+                    detail: format!(
+                        "FLOW.toml unknown top-level key `{key}` (expected one of: {})",
+                        KNOWN_FLOW_TOP_LEVEL_KEYS.join(", ")
+                    ),
+                });
+            }
+        }
+        toml::from_str(raw).map_err(|e| LangError::Io {
+            context: context.to_owned(),
             detail: format!("FLOW.toml parse error: {e}"),
         })
     }
@@ -1450,12 +1527,14 @@ pub fn invoke_external_jsonl_oracle(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationsCatalogToml {
     #[serde(default)]
     mutation: Vec<MutationEntryToml>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationEntryToml {
     id: String,
     #[serde(default)]
@@ -1467,6 +1546,7 @@ struct MutationEntryToml {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutationEditToml {
     file: String,
     find: String,
@@ -1475,9 +1555,12 @@ struct MutationEditToml {
 
 /// Load a `MUTATIONS.toml` catalog and build in-memory source overrides against `spec_root`.
 ///
+/// Fails loudly (`CA-13`) on empty catalogs, duplicate mutation IDs, empty edit lists, no-op
+/// edits (`find == replace`), missing `find` patterns, or ambiguous non-unique `find` matches.
+///
 /// # Errors
 ///
-/// Returns [`LangError`] on I/O, TOML parse, or missing `find` pattern errors.
+/// Returns [`LangError`] on I/O, TOML parse, or invalid/ambiguous `find` pattern errors.
 pub fn load_mutations_toml(
     mut_path: &Path,
     spec_root: &Path,
@@ -1490,10 +1573,38 @@ pub fn load_mutations_toml(
         context: mut_path.display().to_string(),
         detail: format!("MUTATIONS.toml parse error: {e}"),
     })?;
+    if catalog.mutation.is_empty() {
+        return Err(LangError::Backend {
+            backend: "mutations",
+            detail: format!("{} defines zero mutations", mut_path.display()),
+        });
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(catalog.mutation.len());
     for entry in catalog.mutation {
+        if !seen_ids.insert(entry.id.clone()) {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("duplicate mutation id `{}` in {}", entry.id, mut_path.display()),
+            });
+        }
+        if entry.edit.is_empty() {
+            return Err(LangError::Backend {
+                backend: "mutations",
+                detail: format!("mutation `{}` has zero edits", entry.id),
+            });
+        }
         let mut by_file: BTreeMap<String, String> = BTreeMap::new();
         for ed in &entry.edit {
+            if ed.find.is_empty() || ed.find == ed.replace {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` has empty or no-op edit in `{}`",
+                        entry.id, ed.file
+                    ),
+                });
+            }
             let abs = spec_root.join(&ed.file);
             let cur = if let Some(existing) = by_file.get(&ed.file) {
                 existing.clone()
@@ -1503,11 +1614,21 @@ pub fn load_mutations_toml(
                     detail: format!("mutation `{}`: {e}", entry.id),
                 })?
             };
-            if !cur.contains(&ed.find) {
+            let match_count = cur.matches(&ed.find).count();
+            if match_count == 0 {
                 return Err(LangError::Backend {
                     backend: "mutations",
                     detail: format!(
                         "mutation `{}` find pattern not found in `{}`",
+                        entry.id, ed.file
+                    ),
+                });
+            }
+            if match_count > 1 {
+                return Err(LangError::Backend {
+                    backend: "mutations",
+                    detail: format!(
+                        "mutation `{}` find pattern matched {match_count} times in `{}` (must be unique)",
                         entry.id, ed.file
                     ),
                 });
@@ -1755,5 +1876,114 @@ mod tests {
             !ext_rep.holds,
             "external driver vector must still honor explicit manifest expect pin"
         );
+    }
+
+    #[test]
+    fn manifest_rejects_unknown_fields_and_accepts_repo_manifests() {
+        let unknown_top = r#"
+[spec]
+entry = "spec/main.kayo"
+[bogus_section]
+foo = 1
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_top, "unknown-top.toml").is_err(),
+            "unknown top-level manifest table must be rejected"
+        );
+
+        let unknown_spec = r#"
+[spec]
+entry = "spec/main.kayo"
+bogus_key = true
+"#;
+        assert!(
+            super::KayoFlowManifest::parse_str(unknown_spec, "unknown-spec.toml").is_err(),
+            "unknown field inside [spec] must be rejected"
+        );
+
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for rel in [
+            "semantics/kayo-lang/hillclimb.toml",
+            "semantics/kayo-lang-ir/hillclimb.toml",
+        ] {
+            let path = root.join(rel);
+            super::KayoFlowManifest::load(&path)
+                .unwrap_or_else(|e| panic!("expected {} to load cleanly: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn load_mutations_toml_rejects_empty_ambiguous_noop_and_duplicate_entries() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let kayo_muts = super::load_mutations_toml(
+            &root.join("semantics/kayo-lang/MUTATIONS.toml"),
+            &root.join("semantics/kayo-lang/spec"),
+        )
+        .expect("kayo-lang MUTATIONS.toml must load cleanly");
+        assert!(!kayo_muts.is_empty());
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kayo-ca13-mut-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        std::fs::write(tmp_dir.join("a.kayo"), "fn f() -> Int { 1 + 1 }\n").expect("write");
+
+        // Ambiguous find (`1` appears twice) must fail loudly.
+        let ambig = tmp_dir.join("ambig.toml");
+        std::fs::write(
+            &ambig,
+            r#"
+[[mutation]]
+id = "ambig"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1"
+replace = "2"
+"#,
+        )
+        .expect("write ambig");
+        assert!(super::load_mutations_toml(&ambig, &tmp_dir).is_err());
+
+        // No-op find == replace must fail loudly.
+        let noop = tmp_dir.join("noop.toml");
+        std::fs::write(
+            &noop,
+            r#"
+[[mutation]]
+id = "noop"
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 1"
+"#,
+        )
+        .expect("write noop");
+        assert!(super::load_mutations_toml(&noop, &tmp_dir).is_err());
+
+        // Empty catalog must fail loudly.
+        let empty = tmp_dir.join("empty.toml");
+        std::fs::write(&empty, "").expect("write empty");
+        assert!(super::load_mutations_toml(&empty, &tmp_dir).is_err());
+
+        // Unknown field in MUTATIONS.toml must fail loudly.
+        let unknown = tmp_dir.join("unknown.toml");
+        std::fs::write(
+            &unknown,
+            r#"
+[[mutation]]
+id = "bad"
+extra_typo = true
+[[mutation.edit]]
+file = "a.kayo"
+find = "1 + 1"
+replace = "1 + 2"
+"#,
+        )
+        .expect("write unknown");
+        assert!(super::load_mutations_toml(&unknown, &tmp_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

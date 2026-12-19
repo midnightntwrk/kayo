@@ -40,6 +40,7 @@ use spec_flow::{rel_display, run_external_driver_audit, run_kayo_corpus_audit};
 
 /// Optional `[audit]` settings read directly from `FLOW.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuditSettings {
     /// Optional human-friendly flow title shown in reports.
     #[serde(default)]
@@ -89,6 +90,7 @@ pub enum PropertyRelation {
 
 /// User-declared cross-case metamorphic `[[property]]` in `FLOW.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlowPropertySpec {
     /// Unique property name.
     pub name: String,
@@ -156,6 +158,7 @@ pub struct FlowAuditMetadata {
 
 /// Optional case-grouping rule declared via `[[group]]` in `FLOW.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CaseGroupRule {
     /// Short machine key.
     pub key: String,
@@ -175,6 +178,7 @@ pub struct CaseGroupRule {
 /// Single declared `[[obligation]]` in `FLOW.toml` (a production, rule, refusal code, or feature
 /// the corpus is expected to reach).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ObligationSpec {
     /// Unique obligation identifier (e.g. `"refusal:linear-field-borrow"`).
     pub id: String,

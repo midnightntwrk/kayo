@@ -848,8 +848,8 @@ test smoke {
         // 3. Mutating `clamp_int` body rotates ONLY `reverse_cone({(Value, "clamp_int")})`
         //    with zero interface changes and zero unrelated transitive churn!
         let mutated_src = eval_base_src.replacen(
-            "pub fn clamp_int(n: Int, lo: Int, hi: Int) -> Int { if n < lo { lo } else if n > hi { hi } else { n } }",
-            "pub fn clamp_int(n: Int, lo: Int, hi: Int) -> Int { if n <= lo { lo } else if n >= hi { hi } else { n } }",
+            "if n < lo {",
+            "if n <= lo {",
             1,
         );
         assert_ne!(mutated_src, eval_base_src, "clamp_int mutation must apply");

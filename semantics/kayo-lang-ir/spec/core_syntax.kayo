@@ -2,12 +2,12 @@ import core_ast::{CoreProgram};
 
 tokens CoreLex {
     #[skip] Ws = "[ \\t\\r\\n]+",
-    Quoted : Str = "\"(?:[^\"\\\\]|\\\\.)*\"",
-    Nat : Int = "[0-9]+",
-    Name : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+    Quoted: Str = "\"(?:[^\"\\\\]|\\\\.)*\"",
+    Nat: Int = "[0-9]+",
+    Name: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
 }
 
-grammar CoreDump : CoreLex <-> CoreProgram {
+grammar CoreDump: CoreLex <-> CoreProgram {
     CoreProgram {
         "core1" ss:DataDecl* cs:CoreConst* fs:CoreFn* ts:CoreTest* <-> CoreProgram::Program(ss, cs, fs, ts);
     }
