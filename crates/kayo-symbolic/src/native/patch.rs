@@ -142,6 +142,7 @@ pub fn patch_native_theory(
         equation_index,
         rewrite_index,
         definition_digest,
+        unsupported_axioms: Arc::clone(&base.unsupported_axioms),
     };
 
     let mut edited_symbols: Vec<SymbolId> = acc.edited_symbols.into_iter().collect();

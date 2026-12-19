@@ -369,14 +369,24 @@ pub(crate) enum HookEval {
     /// Hook evaluated soundly to `term` conditioned on `guard` (e.g. `\ceil` of dropped partial
     /// function subterms).
     ResultWithGuard(Term, Predicate),
+    /// Hook evaluated soundly to domain undefinedness (`\bottom{sort}()`).
+    Bottom(SortId),
     /// Arguments were symbolic or unsupported; preserve the original application term.
     Symbolic,
     /// Concrete arguments exceeded a host capacity limit (for example `LIST.make` count or
-    /// `INT.pow`/`BYTES.padLeft` size bound); execution must halt immediately.
+    /// `INT.pow`/`BYTES.padLeft`/`JSON` nesting depth bound); execution must halt immediately.
     HostRefused(String),
     /// Allocation would exceed `ExecutionBudget::max_memory_bytes` or failed to reserve memory.
     MemoryLimit(String),
 }
+
+/// Typed hook evaluation result distinguishing concrete values, domain bottom, symbolic residuals,
+/// and host refusals.
+#[expect(
+    dead_code,
+    reason = "typed alias exported for internal hook result callers"
+)]
+pub(crate) type HookResult = HookEval;
 
 pub(crate) fn charge_hook_memory(
     bytes: u64,
@@ -1572,10 +1582,24 @@ fn eval_reflection_hook(
         }
         ("KEQUAL.ite", [cond, then_branch, else_branch]) => match cond.kind() {
             TermKind::Bool(true) if !contains_held_invalid_domain_value(else_branch, table) => {
-                HookEval::Result(then_branch.clone())
+                if else_branch.is_ceil_free() {
+                    HookEval::Result(then_branch.clone())
+                } else {
+                    HookEval::ResultWithGuard(
+                        then_branch.clone(),
+                        Predicate::ceil(else_branch.clone()),
+                    )
+                }
             }
             TermKind::Bool(false) if !contains_held_invalid_domain_value(then_branch, table) => {
-                HookEval::Result(else_branch.clone())
+                if then_branch.is_ceil_free() {
+                    HookEval::Result(else_branch.clone())
+                } else {
+                    HookEval::ResultWithGuard(
+                        else_branch.clone(),
+                        Predicate::ceil(then_branch.clone()),
+                    )
+                }
             }
             _ => HookEval::Symbolic,
         },
@@ -1780,7 +1804,7 @@ fn eval_list_hook(
                         "LIST.make count {n} exceeds host limit {MAX_LIST_MAKE_LEN}"
                     ));
                 };
-                if len == 0 && !elem.is_ceil_free() {
+                if len != 1 && !elem.is_ceil_free() {
                     return HookEval::Symbolic;
                 }
                 let mut items = match try_alloc_vec::<Term>(len, polls, "LIST.make") {
@@ -1858,7 +1882,7 @@ fn eval_list_hook(
                 if start > d.len() || d.len() - start < len {
                     return HookEval::Result(Term::bottom(result_sort));
                 }
-                if (len == 0 && !val.is_ceil_free()) || !all_defined_terms(&d[start..start + len]) {
+                if (len != 1 && !val.is_ceil_free()) || !all_defined_terms(&d[start..start + len]) {
                     return HookEval::Symbolic;
                 }
                 let mut next = match try_alloc_vec::<Term>(d.len(), polls, "LIST.fill") {
@@ -2615,7 +2639,14 @@ fn eval_mint_hook(name: &str, result_sort: SortId, args: &[Term], table: &Symbol
             if let Some(mv) = parse_mint_term(m) {
                 HookEval::Result(Term::int_literal(result_sort, mv.width()))
             } else if let Some(w) = table.mint_bitwidth(m.sort()) {
-                HookEval::Result(Term::int_literal(result_sort, w))
+                if m.is_ceil_free() {
+                    HookEval::Result(Term::int_literal(result_sort, w))
+                } else {
+                    HookEval::ResultWithGuard(
+                        Term::int_literal(result_sort, w),
+                        Predicate::ceil(m.clone()),
+                    )
+                }
             } else {
                 HookEval::Symbolic
             }
@@ -3229,6 +3260,7 @@ mod tests {
                 assert_eq!(res, Term::builtin_set(sort_set, []));
             }
             HookEval::Symbolic
+            | HookEval::Bottom(_)
             | HookEval::ResultWithGuard(_, _)
             | HookEval::HostRefused(_)
             | HookEval::MemoryLimit(_) => {
@@ -3254,6 +3286,7 @@ mod tests {
                 }
             }
             HookEval::Symbolic
+            | HookEval::Bottom(_)
             | HookEval::ResultWithGuard(_, _)
             | HookEval::HostRefused(_)
             | HookEval::MemoryLimit(_) => {
@@ -4067,6 +4100,7 @@ mod tests {
             HookEval::HostRefused(m) => panic!("{ctx}: unexpected HostRefused({m})"),
             HookEval::MemoryLimit(m) => panic!("{ctx}: unexpected MemoryLimit({m})"),
             HookEval::ResultWithGuard(..) => panic!("{ctx}: unexpected ResultWithGuard"),
+            HookEval::Bottom(s) => panic!("{ctx}: unexpected Bottom({s:?})"),
         };
 
         let expect_int = |ev: HookEval, expected: i64, ctx: &str| match ev {

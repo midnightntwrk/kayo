@@ -144,6 +144,20 @@ fn is_non_canonical_domain_sort(table: &SymbolTable, sort: crate::native::symbol
         .is_some_and(|s| matches!(s.name(), "SortFloat" | "SortMInt"))
 }
 
+fn is_inj_apart_constructor(term: &Term, table: &SymbolTable) -> bool {
+    let TermKind::Application { symbol, .. } = term.kind() else {
+        return false;
+    };
+    !symbol.is_function()
+        && !symbol.is_hooked()
+        && !symbol.is_overloaded()
+        && symbol.name() != "inj"
+        && (symbol.is_constructor()
+            || table
+                .sort(symbol.result_sort())
+                .is_some_and(|s| s.name() != "SortK"))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "exhaustive pairwise apartness dispatch over all TermKind variants"
@@ -182,6 +196,10 @@ fn check_terms_apart_opt_table(
         {
             return Apartness::Apart;
         }
+        // KORE-in-K ruling `kk:t764-array-sort` (under default `array-value-identity = "rest"`):
+        // two `SortArray` constructor applications `arr(store, len, default)` are apart if their
+        // lengths differ or if some index maps to apart elements (using `default` past `store.len()`);
+        // otherwise their identity is held open (`Unknown`).
         if sa == sb
             && aa.len() == 3
             && ab.len() == 3
@@ -260,8 +278,9 @@ fn check_terms_apart_opt_table(
                     return Apartness::Apart;
                 }
             } else if let Some(t) = table
-                && !t.is_subsort(*fa, *fb)
-                && !t.is_subsort(*fb, *fa)
+                && (!t.have_common_subsort(*fa, *fb)
+                    || (is_inj_apart_constructor(ca, t) && !t.is_subsort(*fa, *fb))
+                    || (is_inj_apart_constructor(cb, t) && !t.is_subsort(*fb, *fa)))
             {
                 return Apartness::Apart;
             }
@@ -364,8 +383,9 @@ fn check_terms_apart_opt_table(
             } else if fa == fb {
                 check_terms_apart_opt_table(ca, cb, table, reading_policy)
             } else if let Some(t) = table
-                && !t.is_subsort(*fa, *fb)
-                && !t.is_subsort(*fb, *fa)
+                && (!t.have_common_subsort(*fa, *fb)
+                    || (is_inj_apart_constructor(ca, t) && !t.is_subsort(*fa, *fb))
+                    || (is_inj_apart_constructor(cb, t) && !t.is_subsort(*fb, *fa)))
             {
                 Apartness::Apart
             } else {
@@ -414,8 +434,14 @@ fn check_terms_apart_opt_table(
                 Apartness::Unknown
             } else if ea.len() != eb.len() {
                 Apartness::Apart
-            } else {
+            } else if left.is_sorted_collection() && right.is_sorted_collection() {
                 check_slices_apart(ea, eb, table, reading_policy)
+            } else {
+                let mut left_sorted: Vec<Term> = ea.to_vec();
+                let mut right_sorted: Vec<Term> = eb.to_vec();
+                left_sorted.sort_by(crate::native::term::cmp_term);
+                right_sorted.sort_by(crate::native::term::cmp_term);
+                check_slices_apart(&left_sorted, &right_sorted, table, reading_policy)
             }
         }
         (
@@ -433,7 +459,28 @@ fn check_terms_apart_opt_table(
             } else if ea.len() != eb.len() {
                 Apartness::Apart
             } else {
-                Apartness::Unknown
+                let mut ma: Vec<&(Term, Term)> = ea.iter().collect();
+                let mut mb: Vec<&(Term, Term)> = eb.iter().collect();
+                ma.sort_by(|(ka, _), (kb, _)| crate::native::term::cmp_term(ka, kb));
+                mb.sort_by(|(ka, _), (kb, _)| crate::native::term::cmp_term(ka, kb));
+                let mut all_equal = true;
+                for ((ka, va), (kb, vb)) in ma.iter().zip(mb.iter()) {
+                    match check_terms_apart_opt_table(ka, kb, table, reading_policy) {
+                        Apartness::Apart => return Apartness::Apart,
+                        Apartness::Equal => {}
+                        Apartness::Unknown => all_equal = false,
+                    }
+                    match check_terms_apart_opt_table(va, vb, table, reading_policy) {
+                        Apartness::Apart => return Apartness::Apart,
+                        Apartness::Equal => {}
+                        Apartness::Unknown => all_equal = false,
+                    }
+                }
+                if all_equal {
+                    Apartness::Equal
+                } else {
+                    Apartness::Unknown
+                }
             }
         }
         _ => Apartness::Unknown,

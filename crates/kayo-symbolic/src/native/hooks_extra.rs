@@ -186,6 +186,7 @@ pub(crate) fn eval_kreflection_hook(
 struct JsonScanner<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth_exceeded: bool,
 }
 
 impl<'a> JsonScanner<'a> {
@@ -193,6 +194,7 @@ impl<'a> JsonScanner<'a> {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
+            depth_exceeded: false,
         }
     }
 
@@ -221,6 +223,7 @@ impl<'a> JsonScanner<'a> {
 
     fn parse_value(&mut self, depth: usize) -> Option<()> {
         if depth > 256 {
+            self.depth_exceeded = true;
             return None;
         }
         self.skip_ws();
@@ -445,13 +448,30 @@ pub(crate) fn eval_json_hook(
     match (name, args) {
         ("JSON.isValid", [a]) => match a.kind() {
             TermKind::String(s) => {
-                HookEval::Result(Term::bool_literal(result_sort, is_valid_rfc8259_json(s)))
+                let mut scanner = JsonScanner::new(s);
+                let ok = scanner.parse_root().is_some();
+                if scanner.depth_exceeded {
+                    return HookEval::HostRefused(
+                        "JSON nesting depth exceeds host limit 256".to_owned(),
+                    );
+                }
+                HookEval::Result(Term::bool_literal(result_sort, ok))
             }
             _ => HookEval::Symbolic,
         },
         ("JSON.string2json" | "JSON.parse", [a]) => match a.kind() {
-            TermKind::String(s) if !is_valid_rfc8259_json(s) => {
-                HookEval::Result(Term::bottom(result_sort))
+            TermKind::String(s) => {
+                let mut scanner = JsonScanner::new(s);
+                let ok = scanner.parse_root().is_some();
+                if scanner.depth_exceeded {
+                    HookEval::HostRefused(
+                        "JSON nesting depth exceeds host limit 256".to_owned(),
+                    )
+                } else if !ok {
+                    HookEval::Bottom(result_sort)
+                } else {
+                    HookEval::Symbolic
+                }
             }
             _ => HookEval::Symbolic,
         },

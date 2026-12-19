@@ -88,7 +88,7 @@ c5162-acprobe-comm-ctor-set-two-items-size-no-value	finals	mismatch: actual-none
 c5172-lawprobe-unit-lhs-function-eq-priority-value	finals	mismatch: different-final-term
 c5173-lawprobe-comm-attr-rewrite-lhs-step	finals	mismatch: different-final-term
 c5174-lawprobe-comm-written-rewrite-lhs-step	finals	stop=PollLimit
-c5176-lawprobe-comm-attr-rewrite-lhs-under-wrapper-step	finals	mismatch: different-final-term
+c5176-lawprobe-comm-attr-rewrite-lhs-under-wrapper-step	finals	mismatch: residual-predicate-or-ceil
 c5177-lawprobe-comm-ctor-rewrite-lhs-under-wrapper-step	finals	mismatch: different-final-term
 c5180-lawprobe2-comm-ctor-rewrite-lhs-step	finals	mismatch: different-final-term
 c5181-lawprobe3-comm-ctor-nested-rewrite-lhs-under-wrapper-step	finals	mismatch: different-final-term
@@ -188,10 +188,6 @@ c653-setvar-lhs-symbol-guard	finals	mismatch: different-final-term
 c66-c1-map-key-undecided	finals	mismatch: residual-predicate-or-ceil
 c6600-survctl-kdinjstep-empty-frame-conditioned	finals	mismatch: residual-predicate-or-ceil
 c680-sortvar-rule-instance	finals	mismatch: actual-nonempty-expected-empty
-c6900-t493probe-anywhere-equation-second	finals	mismatch: different-final-term
-c6901-t493probe-anywhere-equation-first	finals	mismatch: different-final-term
-c6902-acread2-t493-premise-equation-first	finals	mismatch: different-final-term
-c6903-acread2-t493-premise-equation-second	finals	mismatch: different-final-term
 c6904-eqprio-cc-priority-withdrawn	finals	mismatch: residual-predicate-or-ceil
 c6909-eqprio2-cc-duplicate-same-order	finals	mismatch: residual-predicate-or-ceil
 c6914-eqwit-rhs-exists-not-witness	finals	mismatch: residual-predicate-or-ceil
@@ -229,14 +225,12 @@ c7302-readord-nojunk-flat	finals	mismatch: residual-predicate-or-ceil
 c7303-readord-nojunk-nested	finals	mismatch: residual-predicate-or-ceil
 c7331-readord3-dv-claim-second-equation	finals	mismatch: different-final-term
 c7332-readord3-rewrite-claim-no-rule	finals	mismatch: actual-empty-expected-nonempty
-c7504-collwrite-t356-fill-held-copies	finals	mismatch: different-final-term
-c7506-collwrite2-t806-lookup-default-copies	finals	mismatch: injection-diff
-c7600-endkind-und-setvar-hooked-sort	finals	mismatch: residual-predicate-or-ceil
-c7601-endkind-und-setvar-injective-pair	finals	mismatch: actual-nonempty-expected-empty
+c7600-endkind-und-setvar-hooked-sort	finals	stop=StepLimit
+c7601-endkind-und-setvar-injective-pair	finals	stop=StepLimit
 c7602-endkind-und-held-dv-no-successor	finals	mismatch: actual-nonempty-expected-empty
 c7606-endkind-ref-t481-claim-only	finals	internalize-err: invalid symbolic request: recursive KORE alias expansion exceeded depth limit
 c7607-endkind-unwr-source-held-dv	finals	mismatch: residual-predicate-or-ceil
-c7608-eqend-setvar-int-to-bool	finals	mismatch: residual-predicate-or-ceil
+c7608-eqend-setvar-int-to-bool	finals	stop=StepLimit
 c7677-eqend-union-blocks-later	finals	mismatch: different-final-term
 c7680-endkind3-t409-conditioned-final-empty	finals	mismatch: actual-nonempty-expected-empty
 c7682-endkind3-eq-binding-premise	finals	mismatch: different-final-term
@@ -270,7 +264,6 @@ c7860-keeps5-nojunk-rewrite-subsort-generator	finals	mismatch: residual-predicat
 c790-resid-dropped-by-list-size	finals	mismatch: residual-predicate-or-ceil
 c7938-endkind5-shadowed-argument	finals	internalize-err: invalid symbolic request: conjunction pattern with predicate cannot be internalized as a standalone term
 c7939-endkind5-empty-list-other-sort	finals	mismatch: different-final-term
-c794-resid-dropped-by-ite	finals	mismatch: residual-predicate-or-ceil
 c798-kd790-t790-id-renamed	finals	mismatch: different-final-term
 c80-h1-unhooked-sortint	finals	mismatch: different-final-term
 c8007-ctlland-t13-link-cut-dropped-taken	finals	stop=PollLimit
@@ -309,10 +302,8 @@ c8402-r9ovl-diagonal	finals	mismatch: residual-predicate-or-ceil
 c8403-r9ovl-alias-binary	finals	mismatch: injection-diff
 c8404-r9ovl-alias-flat	finals	mismatch: injection-diff
 c8511-burneq-witness-shared	finals	mismatch: different-final-term
-c8515-burneq-anywhere-extra	finals	mismatch: different-final-term
 c8521-burneq-singleton	finals	mismatch: actual-nonempty-expected-empty
 c86-kplain-one-way-unstated	finals	mismatch: residual-predicate-or-ceil
-c8663-burn-coll-other-empty-image	finals	mismatch: injection-diff
 c8665-burn-coll-name-other-sort	finals	mismatch: different-final-term
 c8666-burn-coll-membership-loop	finals	mismatch: actual-nonempty-expected-empty
 c8760-host-ite-empty-image	finals	mismatch: actual-nonempty-expected-empty
@@ -321,10 +312,6 @@ c8806-normread-coll-05-a	finals	mismatch: actual-nonempty-expected-empty
 c8807-normread-coll-05-b	finals	mismatch: actual-nonempty-expected-empty
 c8816-normread-r10eq-03-a	finals	mismatch: actual-nonempty-expected-empty
 c8817-normread-r10eq-03-b	finals	mismatch: actual-nonempty-expected-empty
-c8820-normread-r10eq-05-a	finals	mismatch: different-final-term
-c8821-normread-r10eq-05-b	finals	mismatch: different-final-term
-c8830-normread2-priority	refused	expected-refused-but-ran
-c8841-normread2-unranked	finals	mismatch: different-final-term
 c8950-unit-generated-ground	finals	mismatch: residual-predicate-or-ceil
 c8960-naming5-shared-sort-name	finals	mismatch: actual-nonempty-expected-empty
 c8961-naming5-equality-reversed	finals	stop=StepLimit
@@ -348,9 +335,6 @@ c9133-normread3-sort-arg	finals	mismatch: actual-nonempty-expected-empty
 c9136-normread3-set-last	finals	mismatch: different-final-term
 c9137-normread3-set-first	finals	mismatch: different-final-term
 c9138-normread3-set-unit	finals	mismatch: different-final-term
-c9139-normread3-mint	finals	mismatch: different-final-term
-c9140-normread3-mint-reprint	finals	mismatch: different-final-term
-c9141-normread3-float	finals	mismatch: different-final-term
 c9200-r13sound-set-image	finals	mismatch: different-final-term
 c9201-r13sound-set-singleton	finals	mismatch: different-final-term
 c9202-r13sound-growing-ensures	finals	stop=StepLimit

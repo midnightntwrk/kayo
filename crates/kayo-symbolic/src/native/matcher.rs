@@ -340,8 +340,13 @@ impl<'a> MatchState<'a> {
                 return false;
             }
             self.has_symbolic_guard = true;
+            let instantiated = if self.substitution.is_empty() {
+                pat.clone()
+            } else {
+                apply_substitution(pat, &self.substitution, self.symbol_table)
+            };
             self.side_conditions
-                .push(Predicate::equals(subj.clone(), pat.clone()));
+                .push(Predicate::equals(subj.clone(), instantiated));
             return true;
         }
 
@@ -649,7 +654,7 @@ impl<'a> MatchState<'a> {
             return true;
         }
         if (!sc.is_ground() || !sc.is_constructor_like())
-            && self.symbol_table.is_strict_subsort(pf, sf)
+            && self.symbol_table.have_common_subsort(pf, sf)
         {
             self.has_symbolic_guard = true;
             self.side_conditions
@@ -687,7 +692,7 @@ impl<'a> MatchState<'a> {
             return true;
         }
         if (!sc.is_ground() || !sc.is_constructor_like())
-            && self.symbol_table.is_strict_subsort(pf, sf)
+            && self.symbol_table.have_common_subsort(pf, sf)
         {
             self.has_symbolic_guard = true;
             self.side_conditions
@@ -1138,7 +1143,7 @@ impl<'a> MatchState<'a> {
                 return true;
             }
         }
-        if self.allow_branching && !unmatched.is_empty() && se.len() <= 8 {
+        if !unmatched.is_empty() && (unmatched.len() == 1 || se.len() <= 8) {
             let remaining_indices: Vec<usize> = used
                 .iter()
                 .enumerate()
@@ -1146,8 +1151,25 @@ impl<'a> MatchState<'a> {
                 .collect();
             if remaining_indices.len() >= unmatched.len() {
                 let mut assignments: Vec<Vec<usize>> = Vec::new();
-                let mut current = Vec::with_capacity(unmatched.len());
-                enumerate_k_permutations(&remaining_indices, unmatched.len(), &mut current, &mut assignments, 64);
+                if unmatched.len() == 1 {
+                    let cap = if self.allow_branching {
+                        remaining_indices.len().min(64)
+                    } else {
+                        remaining_indices.len()
+                    };
+                    for &idx in remaining_indices.iter().take(cap) {
+                        assignments.push(vec![idx]);
+                    }
+                } else {
+                    let mut current = Vec::with_capacity(unmatched.len());
+                    enumerate_k_permutations(
+                        &remaining_indices,
+                        unmatched.len(),
+                        &mut current,
+                        &mut assignments,
+                        64,
+                    );
+                }
                 if !assignments.is_empty() {
                     let first = assignments.remove(0);
                     for choice in assignments {
@@ -1273,7 +1295,7 @@ impl<'a> MatchState<'a> {
                 return true;
             }
         }
-        if self.allow_branching && !unmatched.is_empty() && se.len() <= 8 {
+        if !unmatched.is_empty() && (unmatched.len() == 1 || se.len() <= 8) {
             let remaining_indices: Vec<usize> = used
                 .iter()
                 .enumerate()
@@ -1281,8 +1303,25 @@ impl<'a> MatchState<'a> {
                 .collect();
             if remaining_indices.len() >= unmatched.len() {
                 let mut assignments: Vec<Vec<usize>> = Vec::new();
-                let mut current = Vec::with_capacity(unmatched.len());
-                enumerate_k_permutations(&remaining_indices, unmatched.len(), &mut current, &mut assignments, 64);
+                if unmatched.len() == 1 {
+                    let cap = if self.allow_branching {
+                        remaining_indices.len().min(64)
+                    } else {
+                        remaining_indices.len()
+                    };
+                    for &idx in remaining_indices.iter().take(cap) {
+                        assignments.push(vec![idx]);
+                    }
+                } else {
+                    let mut current = Vec::with_capacity(unmatched.len());
+                    enumerate_k_permutations(
+                        &remaining_indices,
+                        unmatched.len(),
+                        &mut current,
+                        &mut assignments,
+                        64,
+                    );
+                }
                 if !assignments.is_empty() {
                     let first = assignments.remove(0);
                     for choice in assignments {
@@ -1350,7 +1389,8 @@ impl<'a> MatchState<'a> {
             {
                 return true;
             }
-            if existing.is_ground()
+            if !is_set
+                && existing.is_ground()
                 && subj.is_ground()
                 && existing.is_constructor_like()
                 && subj.is_constructor_like()
@@ -1377,9 +1417,30 @@ impl<'a> MatchState<'a> {
     ) -> bool {
         let (pat, psym, pargs) = pat_app;
         let (subj, ssym, sargs) = subj_app;
+        if let Some((coll_sort, kind)) = self.shared_collection_app_kind(psym, ssym) {
+            return self.match_symbolic_collection_apps(pat, subj, coll_sort, kind);
+        }
         if psym == ssym {
             if pargs.len() != sargs.len() {
                 return false;
+            }
+            if !is_root
+                && !psym.is_constructor()
+                && !psym.is_injective()
+                && !pargs
+                    .iter()
+                    .zip(sargs.iter())
+                    .all(|(p, s)| matches!(p.kind(), TermKind::Variable { .. }) || p == s)
+            {
+                self.has_symbolic_guard = true;
+                let instantiated = if self.substitution.is_empty() {
+                    pat.clone()
+                } else {
+                    apply_substitution(pat, &self.substitution, self.symbol_table)
+                };
+                self.side_conditions
+                    .push(Predicate::equals(subj.clone(), instantiated));
+                return true;
             }
             for (p, s) in pargs.iter().zip(sargs.iter()).rev() {
                 self.work.push((p, SubjRef::Borrowed(s), false));
@@ -1423,9 +1484,30 @@ impl<'a> MatchState<'a> {
     ) -> bool {
         let (pat, psym, pargs) = pat_app;
         let (subj, ssym, sargs) = subj_app;
+        if let Some((coll_sort, kind)) = self.shared_collection_app_kind(psym, ssym) {
+            return self.match_symbolic_collection_apps(pat, subj, coll_sort, kind);
+        }
         if psym == ssym {
             if pargs.len() != sargs.len() {
                 return false;
+            }
+            if !is_root
+                && !psym.is_constructor()
+                && !psym.is_injective()
+                && !pargs
+                    .iter()
+                    .zip(sargs.iter())
+                    .all(|(p, s)| matches!(p.kind(), TermKind::Variable { .. }) || p == s)
+            {
+                self.has_symbolic_guard = true;
+                let instantiated = if self.substitution.is_empty() {
+                    pat.clone()
+                } else {
+                    apply_substitution(pat, &self.substitution, self.symbol_table)
+                };
+                self.side_conditions
+                    .push(Predicate::equals(subj.clone(), instantiated));
+                return true;
             }
             for (p, s) in pargs.iter().zip(sargs.iter()).rev() {
                 self.work.push((p, SubjRef::Owned(s.clone()), false));
@@ -1459,6 +1541,280 @@ impl<'a> MatchState<'a> {
         }
 
         false
+    }
+
+    fn shared_collection_app_kind(
+        &self,
+        psym: &Symbol,
+        ssym: &Symbol,
+    ) -> Option<(SortId, SymbolicCollKind)> {
+        let p_role = self.symbol_table.collection_role(psym.id())?;
+        let s_role = self.symbol_table.collection_role(ssym.id())?;
+        let (ps, pk) = collection_role_sort_and_kind(p_role);
+        let (ss, sk) = collection_role_sort_and_kind(s_role);
+        (ps == ss && pk == sk).then_some((ps, pk))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "A/AC/unit collection matching across symbolic-frame List, Set, and Map applications"
+    )]
+    fn match_symbolic_collection_apps(
+        &mut self,
+        pat: &'a Term,
+        subj: &Term,
+        coll_sort: SortId,
+        kind: SymbolicCollKind,
+    ) -> bool {
+        match kind {
+            SymbolicCollKind::List => {
+                let mut pat_atoms: Vec<ListPatAtom<'a>> = Vec::new();
+                flatten_list_pat_atoms(pat, coll_sort, self.symbol_table, &mut pat_atoms);
+                let mut subj_atoms: Vec<ListSubjAtom> = Vec::new();
+                flatten_list_subj_atoms(subj, coll_sort, self.symbol_table, &mut subj_atoms);
+
+                let mut p_start = 0_usize;
+                let mut p_end = pat_atoms.len();
+                let mut s_start = 0_usize;
+                let mut s_end = subj_atoms.len();
+
+                while p_start < p_end && s_start < s_end {
+                    match (&pat_atoms[p_start], &subj_atoms[s_start]) {
+                        (ListPatAtom::Elem(pe), ListSubjAtom::Elem(se)) => {
+                            self.work.push((pe, SubjRef::Owned(se.clone()), false));
+                            p_start += 1;
+                            s_start += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                while p_end > p_start && s_end > s_start {
+                    match (&pat_atoms[p_end - 1], &subj_atoms[s_end - 1]) {
+                        (ListPatAtom::Elem(pe), ListSubjAtom::Elem(se)) => {
+                            self.work.push((pe, SubjRef::Owned(se.clone()), false));
+                            p_end -= 1;
+                            s_end -= 1;
+                        }
+                        _ => break,
+                    }
+                }
+
+                let rem_p = &pat_atoms[p_start..p_end];
+                let rem_s = &subj_atoms[s_start..s_end];
+                if rem_p.is_empty() && rem_s.is_empty() {
+                    return true;
+                }
+                if rem_p.len() == 1
+                    && let ListPatAtom::Frame(pf) = rem_p[0]
+                {
+                    let rebuilt = rebuild_list_from_atoms(
+                        coll_sort,
+                        rem_s,
+                        self.symbol_table,
+                    );
+                    self.work.push((pf, SubjRef::Owned(rebuilt), false));
+                    return true;
+                }
+                if rem_p.is_empty() && rem_s.iter().all(|a| matches!(a, ListSubjAtom::Elem(_))) {
+                    return false;
+                }
+                self.has_symbolic_guard = true;
+                let instantiated = if self.substitution.is_empty() {
+                    pat.clone()
+                } else {
+                    apply_substitution(pat, &self.substitution, self.symbol_table)
+                };
+                self.side_conditions
+                    .push(Predicate::equals(subj.clone(), instantiated));
+                true
+            }
+            SymbolicCollKind::Set => {
+                let mut pat_elems: Vec<&'a Term> = Vec::new();
+                let mut pat_frames: Vec<&'a Term> = Vec::new();
+                flatten_set_pat_atoms(
+                    pat,
+                    coll_sort,
+                    self.symbol_table,
+                    &mut pat_elems,
+                    &mut pat_frames,
+                );
+                let mut subj_elems: Vec<Term> = Vec::new();
+                let mut subj_frames: Vec<Term> = Vec::new();
+                flatten_set_subj_atoms(
+                    subj,
+                    coll_sort,
+                    self.symbol_table,
+                    &mut subj_elems,
+                    &mut subj_frames,
+                );
+
+                if pat_frames.len() <= 1 && pat_elems.len() == 1 && !subj_elems.is_empty() {
+                    let pe = pat_elems[0];
+                    let rest_pat = pat_frames.first().copied();
+                    // Try matching `pe` against each concrete subject element (AC!).
+                    // When `subj_frames` is non-empty and branching is allowed, also add a
+                    // symbolic-guard branch for the case where `pe` matches inside `subj_frames`.
+                    if self.allow_branching && !subj_frames.is_empty() {
+                        let mut sym_fork = self.fork_without_queue();
+                        sym_fork.has_symbolic_guard = true;
+                        let instantiated = if sym_fork.substitution.is_empty() {
+                            pat.clone()
+                        } else {
+                            apply_substitution(pat, &sym_fork.substitution, sym_fork.symbol_table)
+                        };
+                        sym_fork
+                            .side_conditions
+                            .push(Predicate::equals(subj.clone(), instantiated));
+                        self.pending_branches.push(sym_fork);
+                    }
+                    for choice_idx in 1..subj_elems.len() {
+                        let mut forked = self.fork_without_queue();
+                        if let Some(rest) = rest_pat {
+                            let rem = rebuild_set_from_atoms(
+                                coll_sort,
+                                &subj_elems,
+                                Some(choice_idx),
+                                &subj_frames,
+                                self.symbol_table,
+                            );
+                            forked.work.push((rest, SubjRef::Owned(rem), false));
+                        } else if subj_elems.len() != 1 || !subj_frames.is_empty() {
+                            continue;
+                        }
+                        forked
+                            .work
+                            .push((pe, SubjRef::Owned(subj_elems[choice_idx].clone()), false));
+                        self.pending_branches.push(forked);
+                    }
+                    if let Some(rest) = rest_pat {
+                        let rem = rebuild_set_from_atoms(
+                            coll_sort,
+                            &subj_elems,
+                            Some(0),
+                            &subj_frames,
+                            self.symbol_table,
+                        );
+                        self.work.push((rest, SubjRef::Owned(rem), false));
+                    } else if subj_elems.len() != 1 || !subj_frames.is_empty() {
+                        self.has_symbolic_guard = true;
+                        let instantiated = if self.substitution.is_empty() {
+                            pat.clone()
+                        } else {
+                            apply_substitution(pat, &self.substitution, self.symbol_table)
+                        };
+                        self.side_conditions
+                            .push(Predicate::equals(subj.clone(), instantiated));
+                        return true;
+                    }
+                    self.work
+                        .push((pe, SubjRef::Owned(subj_elems[0].clone()), false));
+                    return true;
+                }
+                self.has_symbolic_guard = true;
+                let instantiated = if self.substitution.is_empty() {
+                    pat.clone()
+                } else {
+                    apply_substitution(pat, &self.substitution, self.symbol_table)
+                };
+                self.side_conditions
+                    .push(Predicate::equals(subj.clone(), instantiated));
+                true
+            }
+            SymbolicCollKind::Map => {
+                let mut pat_entries: Vec<(&'a Term, &'a Term)> = Vec::new();
+                let mut pat_frames: Vec<&'a Term> = Vec::new();
+                flatten_map_pat_atoms(
+                    pat,
+                    coll_sort,
+                    self.symbol_table,
+                    &mut pat_entries,
+                    &mut pat_frames,
+                );
+                let mut subj_entries: Vec<(Term, Term)> = Vec::new();
+                let mut subj_frames: Vec<Term> = Vec::new();
+                flatten_map_subj_atoms(
+                    subj,
+                    coll_sort,
+                    self.symbol_table,
+                    &mut subj_entries,
+                    &mut subj_frames,
+                );
+
+                if pat_frames.len() <= 1 && pat_entries.len() == 1 && !subj_entries.is_empty() {
+                    let (pk, pv) = pat_entries[0];
+                    let rest_pat = pat_frames.first().copied();
+                    if self.allow_branching && !subj_frames.is_empty() {
+                        let mut sym_fork = self.fork_without_queue();
+                        sym_fork.has_symbolic_guard = true;
+                        let instantiated = if sym_fork.substitution.is_empty() {
+                            pat.clone()
+                        } else {
+                            apply_substitution(pat, &sym_fork.substitution, sym_fork.symbol_table)
+                        };
+                        sym_fork
+                            .side_conditions
+                            .push(Predicate::equals(subj.clone(), instantiated));
+                        self.pending_branches.push(sym_fork);
+                    }
+                    for choice_idx in 1..subj_entries.len() {
+                        let mut forked = self.fork_without_queue();
+                        if let Some(rest) = rest_pat {
+                            let rem = rebuild_map_from_atoms(
+                                coll_sort,
+                                &subj_entries,
+                                Some(choice_idx),
+                                &subj_frames,
+                                self.symbol_table,
+                            );
+                            forked.work.push((rest, SubjRef::Owned(rem), false));
+                        } else if subj_entries.len() != 1 || !subj_frames.is_empty() {
+                            continue;
+                        }
+                        forked
+                            .work
+                            .push((pv, SubjRef::Owned(subj_entries[choice_idx].1.clone()), false));
+                        forked
+                            .work
+                            .push((pk, SubjRef::Owned(subj_entries[choice_idx].0.clone()), false));
+                        self.pending_branches.push(forked);
+                    }
+                    if let Some(rest) = rest_pat {
+                        let rem = rebuild_map_from_atoms(
+                            coll_sort,
+                            &subj_entries,
+                            Some(0),
+                            &subj_frames,
+                            self.symbol_table,
+                        );
+                        self.work.push((rest, SubjRef::Owned(rem), false));
+                    } else if subj_entries.len() != 1 || !subj_frames.is_empty() {
+                        self.has_symbolic_guard = true;
+                        let instantiated = if self.substitution.is_empty() {
+                            pat.clone()
+                        } else {
+                            apply_substitution(pat, &self.substitution, self.symbol_table)
+                        };
+                        self.side_conditions
+                            .push(Predicate::equals(subj.clone(), instantiated));
+                        return true;
+                    }
+                    self.work
+                        .push((pv, SubjRef::Owned(subj_entries[0].1.clone()), false));
+                    self.work
+                        .push((pk, SubjRef::Owned(subj_entries[0].0.clone()), false));
+                    return true;
+                }
+                self.has_symbolic_guard = true;
+                let instantiated = if self.substitution.is_empty() {
+                    pat.clone()
+                } else {
+                    apply_substitution(pat, &self.substitution, self.symbol_table)
+                };
+                self.side_conditions
+                    .push(Predicate::equals(subj.clone(), instantiated));
+                true
+            }
+        }
     }
 
     fn match_overloaded_injection_app(
@@ -1722,38 +2078,386 @@ fn match_term_inner(
             },
         ) = (pattern.kind(), subject.kind())
         && (psym != ssym || pargs.len() != sargs.len())
+        && symbol_table.collection_role(psym.id()).is_none()
+        && symbol_table.collection_role(ssym.id()).is_none()
     {
         return (MatchOutcome::NoMatch, 0, false);
     }
 
-    let mut state = MatchState::new(check_overloaded, symbol_table, max_remaining_bytes);
-    if !state.step(pattern, SubjRef::Borrowed(subject), true) {
-        return (MatchOutcome::NoMatch, state.alloc_bytes, state.memory_exceeded);
+    let mut initial_state = MatchState::new(check_overloaded, symbol_table, max_remaining_bytes);
+    if !initial_state.step(pattern, SubjRef::Borrowed(subject), true) {
+        return (
+            MatchOutcome::NoMatch,
+            initial_state.alloc_bytes,
+            initial_state.memory_exceeded,
+        );
     }
-    while let Some((pat, subj, is_root)) = state.work.pop() {
-        if pat.is_ground() && pat.ptr_eq(subj.as_term()) {
-            continue;
+    let mut active = vec![initial_state];
+    let mut total_alloc = 0_u64;
+    let mut any_mem_exceeded = false;
+    while let Some(mut state) = active.pop() {
+        let mut ok = true;
+        while let Some((pat, subj, is_root)) = state.work.pop() {
+            if pat.is_ground() && pat.ptr_eq(subj.as_term()) {
+                continue;
+            }
+            if !state.step(pat, subj, is_root) {
+                ok = false;
+                break;
+            }
+            if !state.pending_branches.is_empty() {
+                for branch in state.pending_branches.drain(..).rev() {
+                    active.push(branch);
+                }
+            }
         }
-        if !state.step(pat, subj, is_root) {
-            return (MatchOutcome::NoMatch, state.alloc_bytes, state.memory_exceeded);
+        total_alloc = total_alloc.saturating_add(state.alloc_bytes);
+        any_mem_exceeded |= state.memory_exceeded;
+        if any_mem_exceeded {
+            return (MatchOutcome::NoMatch, total_alloc, true);
+        }
+        if ok {
+            let combined = conjoin_predicates(state.side_conditions);
+            let outcome = if state.has_symbolic_guard {
+                MatchOutcome::SymbolicBranch {
+                    substitution: state.substitution,
+                    guard: combined,
+                }
+            } else {
+                MatchOutcome::Matched {
+                    substitution: state.substitution,
+                    side_condition: combined,
+                }
+            };
+            return (outcome, total_alloc, false);
         }
     }
+    (MatchOutcome::NoMatch, total_alloc, any_mem_exceeded)
+}
 
-    let alloc_bytes = state.alloc_bytes;
-    let memory_exceeded = state.memory_exceeded;
-    let combined = conjoin_predicates(state.side_conditions);
-    let outcome = if state.has_symbolic_guard {
-        MatchOutcome::SymbolicBranch {
-            substitution: state.substitution,
-            guard: combined,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SymbolicCollKind {
+    List,
+    Set,
+    Map,
+}
+
+enum ListPatAtom<'a> {
+    Elem(&'a Term),
+    Frame(&'a Term),
+}
+
+enum ListSubjAtom {
+    Elem(Term),
+    Frame(Term),
+}
+
+const fn collection_role_sort_and_kind(role: CollectionRole) -> (SortId, SymbolicCollKind) {
+    match role {
+        CollectionRole::ListUnit(s)
+        | CollectionRole::ListElement(s)
+        | CollectionRole::ListConcat(s) => (s, SymbolicCollKind::List),
+        CollectionRole::SetUnit(s)
+        | CollectionRole::SetElement(s)
+        | CollectionRole::SetConcat(s) => (s, SymbolicCollKind::Set),
+        CollectionRole::MapUnit(s)
+        | CollectionRole::MapElement(s)
+        | CollectionRole::MapConcat(s) => (s, SymbolicCollKind::Map),
+    }
+}
+
+fn flatten_list_pat_atoms<'a>(
+    term: &'a Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    out: &mut Vec<ListPatAtom<'a>>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::ListUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::ListElement(s)) if s == coll_sort && args.len() == 1 => {
+                out.push(ListPatAtom::Elem(&args[0]));
+            }
+            Some(CollectionRole::ListConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_list_pat_atoms(&args[0], coll_sort, table, out);
+                flatten_list_pat_atoms(&args[1], coll_sort, table, out);
+            }
+            _ => out.push(ListPatAtom::Frame(term)),
+        },
+        TermKind::BuiltinList { sort, items } if *sort == coll_sort => {
+            for item in items {
+                out.push(ListPatAtom::Elem(item));
+            }
         }
-    } else {
-        MatchOutcome::Matched {
-            substitution: state.substitution,
-            side_condition: combined,
+        _ => out.push(ListPatAtom::Frame(term)),
+    }
+}
+
+fn flatten_list_subj_atoms(
+    term: &Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    out: &mut Vec<ListSubjAtom>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::ListUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::ListElement(s)) if s == coll_sort && args.len() == 1 => {
+                out.push(ListSubjAtom::Elem(args[0].clone()));
+            }
+            Some(CollectionRole::ListConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_list_subj_atoms(&args[0], coll_sort, table, out);
+                flatten_list_subj_atoms(&args[1], coll_sort, table, out);
+            }
+            _ => out.push(ListSubjAtom::Frame(term.clone())),
+        },
+        TermKind::BuiltinList { sort, items } if *sort == coll_sort => {
+            for item in items {
+                out.push(ListSubjAtom::Elem(item.clone()));
+            }
         }
+        _ => out.push(ListSubjAtom::Frame(term.clone())),
+    }
+}
+
+fn rebuild_list_from_atoms(
+    coll_sort: SortId,
+    atoms: &[ListSubjAtom],
+    table: &SymbolTable,
+) -> Term {
+    if atoms.is_empty() {
+        return Term::builtin_list(coll_sort, Vec::new());
+    }
+    if atoms.iter().all(|a| matches!(a, ListSubjAtom::Elem(_))) {
+        let items: Vec<Term> = atoms
+            .iter()
+            .filter_map(|a| match a {
+                ListSubjAtom::Elem(e) => Some(e.clone()),
+                ListSubjAtom::Frame(_) => None,
+            })
+            .collect();
+        return Term::builtin_list(coll_sort, items);
+    }
+    let syms = table.collection_symbols(coll_sort);
+    let concat_sym = syms.and_then(|cs| table.symbol_by_name(cs.concat.as_ref()));
+    let elem_sym = syms.and_then(|cs| table.symbol_by_name(cs.element.as_ref()));
+    let mut parts: Vec<Term> = Vec::with_capacity(atoms.len());
+    for atom in atoms {
+        match atom {
+            ListSubjAtom::Frame(f) => parts.push(f.clone()),
+            ListSubjAtom::Elem(e) => {
+                if let Some(es) = elem_sym {
+                    parts.push(Term::application(es.clone(), vec![e.clone()]));
+                } else {
+                    parts.push(Term::builtin_list(coll_sort, vec![e.clone()]));
+                }
+            }
+        }
+    }
+    let Some(csym) = concat_sym else {
+        return parts.into_iter().next().unwrap_or_else(|| Term::builtin_list(coll_sort, Vec::new()));
     };
-    (outcome, alloc_bytes, memory_exceeded)
+    let mut iter = parts.into_iter();
+    let Some(first) = iter.next() else {
+        return Term::builtin_list(coll_sort, Vec::new());
+    };
+    iter.fold(first, |acc, next| {
+        Term::application(csym.clone(), vec![acc, next])
+    })
+}
+
+fn flatten_set_pat_atoms<'a>(
+    term: &'a Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    elems: &mut Vec<&'a Term>,
+    frames: &mut Vec<&'a Term>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::SetUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::SetElement(s)) if s == coll_sort && args.len() == 1 => {
+                elems.push(&args[0]);
+            }
+            Some(CollectionRole::SetConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_set_pat_atoms(&args[0], coll_sort, table, elems, frames);
+                flatten_set_pat_atoms(&args[1], coll_sort, table, elems, frames);
+            }
+            _ => frames.push(term),
+        },
+        TermKind::BuiltinSet { sort, elements } if *sort == coll_sort => {
+            for e in elements {
+                elems.push(e);
+            }
+        }
+        _ => frames.push(term),
+    }
+}
+
+fn flatten_set_subj_atoms(
+    term: &Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    elems: &mut Vec<Term>,
+    frames: &mut Vec<Term>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::SetUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::SetElement(s)) if s == coll_sort && args.len() == 1 => {
+                elems.push(args[0].clone());
+            }
+            Some(CollectionRole::SetConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_set_subj_atoms(&args[0], coll_sort, table, elems, frames);
+                flatten_set_subj_atoms(&args[1], coll_sort, table, elems, frames);
+            }
+            _ => frames.push(term.clone()),
+        },
+        TermKind::BuiltinSet { sort, elements } if *sort == coll_sort => {
+            elems.extend(elements.iter().cloned());
+        }
+        _ => frames.push(term.clone()),
+    }
+}
+
+fn rebuild_set_from_atoms(
+    coll_sort: SortId,
+    elems: &[Term],
+    skip_elem: Option<usize>,
+    frames: &[Term],
+    table: &SymbolTable,
+) -> Term {
+    let rem_elems: Vec<Term> = elems
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != skip_elem)
+        .map(|(_, e)| e.clone())
+        .collect();
+    if frames.is_empty() {
+        return Term::builtin_set(coll_sort, rem_elems);
+    }
+    let syms = table.collection_symbols(coll_sort);
+    let concat_sym = syms.and_then(|cs| table.symbol_by_name(cs.concat.as_ref()));
+    let elem_sym = syms.and_then(|cs| table.symbol_by_name(cs.element.as_ref()));
+    let mut parts: Vec<Term> = Vec::with_capacity(rem_elems.len() + frames.len());
+    for e in rem_elems {
+        if let Some(es) = elem_sym {
+            parts.push(Term::application(es.clone(), vec![e]));
+        } else {
+            parts.push(Term::builtin_set(coll_sort, vec![e]));
+        }
+    }
+    parts.extend(frames.iter().cloned());
+    let Some(csym) = concat_sym else {
+        return parts
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Term::builtin_set(coll_sort, Vec::new()));
+    };
+    let mut iter = parts.into_iter();
+    let Some(first) = iter.next() else {
+        return Term::builtin_set(coll_sort, Vec::new());
+    };
+    iter.fold(first, |acc, next| {
+        Term::application(csym.clone(), vec![acc, next])
+    })
+}
+
+fn flatten_map_pat_atoms<'a>(
+    term: &'a Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    entries: &mut Vec<(&'a Term, &'a Term)>,
+    frames: &mut Vec<&'a Term>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::MapUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::MapElement(s)) if s == coll_sort && args.len() == 2 => {
+                entries.push((&args[0], &args[1]));
+            }
+            Some(CollectionRole::MapConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_map_pat_atoms(&args[0], coll_sort, table, entries, frames);
+                flatten_map_pat_atoms(&args[1], coll_sort, table, entries, frames);
+            }
+            _ => frames.push(term),
+        },
+        TermKind::BuiltinMap { sort, entries: es } if *sort == coll_sort => {
+            for (k, v) in es {
+                entries.push((k, v));
+            }
+        }
+        _ => frames.push(term),
+    }
+}
+
+fn flatten_map_subj_atoms(
+    term: &Term,
+    coll_sort: SortId,
+    table: &SymbolTable,
+    entries: &mut Vec<(Term, Term)>,
+    frames: &mut Vec<Term>,
+) {
+    match term.kind() {
+        TermKind::Application { symbol, args } => match table.collection_role(symbol.id()) {
+            Some(CollectionRole::MapUnit(s)) if s == coll_sort && args.is_empty() => {}
+            Some(CollectionRole::MapElement(s)) if s == coll_sort && args.len() == 2 => {
+                entries.push((args[0].clone(), args[1].clone()));
+            }
+            Some(CollectionRole::MapConcat(s)) if s == coll_sort && args.len() == 2 => {
+                flatten_map_subj_atoms(&args[0], coll_sort, table, entries, frames);
+                flatten_map_subj_atoms(&args[1], coll_sort, table, entries, frames);
+            }
+            _ => frames.push(term.clone()),
+        },
+        TermKind::BuiltinMap { sort, entries: es } if *sort == coll_sort => {
+            entries.extend(es.iter().cloned());
+        }
+        _ => frames.push(term.clone()),
+    }
+}
+
+fn rebuild_map_from_atoms(
+    coll_sort: SortId,
+    entries: &[(Term, Term)],
+    skip_entry: Option<usize>,
+    frames: &[Term],
+    table: &SymbolTable,
+) -> Term {
+    let rem_entries: Vec<(Term, Term)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != skip_entry)
+        .map(|(_, e)| e.clone())
+        .collect();
+    if frames.is_empty() {
+        return Term::builtin_map(coll_sort, rem_entries);
+    }
+    let syms = table.collection_symbols(coll_sort);
+    let concat_sym = syms.and_then(|cs| table.symbol_by_name(cs.concat.as_ref()));
+    let elem_sym = syms.and_then(|cs| table.symbol_by_name(cs.element.as_ref()));
+    let mut parts: Vec<Term> = Vec::with_capacity(rem_entries.len() + frames.len());
+    for (k, v) in rem_entries {
+        if let Some(es) = elem_sym {
+            parts.push(Term::application(es.clone(), vec![k, v]));
+        } else {
+            parts.push(Term::builtin_map(coll_sort, vec![(k, v)]));
+        }
+    }
+    parts.extend(frames.iter().cloned());
+    let Some(csym) = concat_sym else {
+        return parts
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Term::builtin_map(coll_sort, Vec::new()));
+    };
+    let mut iter = parts.into_iter();
+    let Some(first) = iter.next() else {
+        return Term::builtin_map(coll_sort, Vec::new());
+    };
+    iter.fold(first, |acc, next| {
+        Term::application(csym.clone(), vec![acc, next])
+    })
 }
 
 fn enumerate_k_permutations(

@@ -707,6 +707,7 @@ pub struct SymbolTable {
     symbols: Vec<Symbol>,
     symbols_by_name: FxHashMap<Arc<str>, Symbol>,
     instantiated_symbols: FxHashMap<(Arc<str>, Box<[SortId]>), Symbol>,
+    functional_instances: FxHashSet<(Arc<str>, Box<[SortId]>)>,
     collections: FxHashMap<SortId, CollectionSymbols>,
     collection_explicit_attrs: FxHashMap<SortId, u8>,
     collection_roles: FxHashMap<SymbolId, CollectionRole>,
@@ -715,6 +716,7 @@ pub struct SymbolTable {
     nat_sorts: FxHashMap<SortId, u32>,
     direct_subsorts: FxHashMap<SortId, Vec<SortId>>,
     subsorts: FxHashSet<(SortId, SortId)>,
+    subsort_members: FxHashMap<SortId, FxHashSet<SortId>>,
     apart_symbol_pairs: FxHashSet<(SymbolId, SymbolId)>,
     variable_names: FxHashMap<u32, Arc<str>>,
     symbol_keywords: FxHashMap<SymbolId, Arc<str>>,
@@ -734,6 +736,7 @@ impl SymbolTable {
             symbols: Vec::new(),
             symbols_by_name: FxHashMap::default(),
             instantiated_symbols: FxHashMap::default(),
+            functional_instances: FxHashSet::default(),
             collections: FxHashMap::default(),
             collection_explicit_attrs: FxHashMap::default(),
             collection_roles: FxHashMap::default(),
@@ -742,6 +745,7 @@ impl SymbolTable {
             nat_sorts: FxHashMap::default(),
             direct_subsorts: FxHashMap::default(),
             subsorts: FxHashSet::default(),
+            subsort_members: FxHashMap::default(),
             apart_symbol_pairs: FxHashSet::default(),
             variable_names: FxHashMap::default(),
             symbol_keywords: FxHashMap::default(),
@@ -1069,6 +1073,20 @@ impl SymbolTable {
         self.instantiated_symbols.get(&key)
     }
 
+    /// Records that a specific concrete sort instantiation `name{sort_args...}` has an explicit
+    /// functional axiom (`\exists V. V = f{S...}(X...)`).
+    pub fn register_functional_instance(&mut self, name: &str, sort_args: &[SortId]) {
+        if sort_args.is_empty() {
+            return;
+        }
+        let name_arc: Arc<str> = self
+            .symbols_by_name
+            .get(name)
+            .map_or_else(|| Arc::from(name), Symbol::name_arc);
+        self.functional_instances
+            .insert((name_arc, Box::<[SortId]>::from(sort_args)));
+    }
+
     /// Instantiates a declared polymorphic [`Symbol`] with concrete `sort_args`, substituting its
     /// declared sort parameters into `arg_sorts` and `result_sort` and caching the result.
     ///
@@ -1096,6 +1114,10 @@ impl SymbolTable {
         let new_result = self.substitute_sort(template.result_sort(), &subst)?;
         let id =
             SymbolId::new(u32::try_from(self.symbols.len()).expect("symbol table fits in u32"));
+        let mut flags = template.flags();
+        if self.functional_instances.contains(&key) {
+            flags |= SymbolFlags::FUNCTIONAL | SymbolFlags::TOTAL | SymbolFlags::CEIL_FREE;
+        }
         let symbol = Symbol::build(SymbolSpec {
             epoch: self.epoch,
             id,
@@ -1103,12 +1125,44 @@ impl SymbolTable {
             sort_args: sort_args.into(),
             arg_sorts: new_args.into_boxed_slice(),
             result_sort: new_result,
-            flags: template.flags(),
+            flags,
             hook: template.hook(),
             external_hook: template.0.external_hook.clone(),
         });
         self.symbols.push(symbol.clone());
         self.instantiated_symbols.insert(key, symbol.clone());
+        if let Some(&role) = self.collection_roles.get(&template.id()) {
+            let mapped_role = match role {
+                CollectionRole::ListUnit(_) => CollectionRole::ListUnit(new_result),
+                CollectionRole::ListElement(_) => CollectionRole::ListElement(new_result),
+                CollectionRole::ListConcat(_) => CollectionRole::ListConcat(new_result),
+                CollectionRole::SetUnit(_) => CollectionRole::SetUnit(new_result),
+                CollectionRole::SetElement(_) => CollectionRole::SetElement(new_result),
+                CollectionRole::SetConcat(_) => CollectionRole::SetConcat(new_result),
+                CollectionRole::MapUnit(_) => CollectionRole::MapUnit(new_result),
+                CollectionRole::MapElement(_) => CollectionRole::MapElement(new_result),
+                CollectionRole::MapConcat(_) => CollectionRole::MapConcat(new_result),
+            };
+            self.collection_roles.insert(id, mapped_role);
+        }
+        if let Some(kw) = self.symbol_keywords.get(&template.id()).cloned() {
+            self.symbol_keywords.insert(id, kw);
+        }
+        let template_id = template.id();
+        let extra_apart: Vec<(SymbolId, SymbolId)> = self
+            .apart_symbol_pairs
+            .iter()
+            .filter_map(|&(a, b)| {
+                if a == template_id {
+                    Some(if id < b { (id, b) } else { (b, id) })
+                } else if b == template_id {
+                    Some(if id < a { (id, a) } else { (a, id) })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.apart_symbol_pairs.extend(extra_apart);
         Some(symbol)
     }
 
@@ -1341,8 +1395,10 @@ impl SymbolTable {
         self.apart_symbol_pairs.contains(&pair)
     }
 
-    /// Computes the transitive closure of all registered direct subsort edges.
+    /// Computes the transitive closure of all registered direct subsort edges and downward subsort
+    /// membership sets for lattice common-lower-bound queries.
     pub fn finalize_subsorts(&mut self) {
+        self.subsort_members.clear();
         let keys: Vec<SortId> = self.direct_subsorts.keys().copied().collect();
         let mut stack = Vec::new();
         let mut seen = FxHashSet::default();
@@ -1358,6 +1414,7 @@ impl SymbolTable {
                 }
                 if start != sup {
                     self.subsorts.insert((start, sup));
+                    self.subsort_members.entry(sup).or_default().insert(start);
                 }
                 if let Some(next_supers) = self.direct_subsorts.get(&sup) {
                     stack.extend(next_supers.iter().copied());
@@ -1376,6 +1433,24 @@ impl SymbolTable {
     #[must_use]
     pub fn is_strict_subsort(&self, sub: SortId, sup: SortId) -> bool {
         sub != sup && self.subsorts.contains(&(sub, sup))
+    }
+
+    /// Returns `true` when `a` and `b` share any common lower bound in the subsort lattice
+    /// (including `a == b`, `a < b`, `b < a`, or some `c` with `c < a` and `c < b`).
+    #[must_use]
+    pub fn have_common_subsort(&self, a: SortId, b: SortId) -> bool {
+        if a == b || self.is_subsort(a, b) || self.is_subsort(b, a) {
+            return true;
+        }
+        let (Some(sa), Some(sb)) = (self.subsort_members.get(&a), self.subsort_members.get(&b))
+        else {
+            return false;
+        };
+        if sa.len() <= sb.len() {
+            sa.iter().any(|c| sb.contains(c))
+        } else {
+            sb.iter().any(|c| sa.contains(c))
+        }
     }
 
     /// Associates a human-readable KORE variable name with a numeric variable identifier.

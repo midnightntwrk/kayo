@@ -460,6 +460,9 @@ fn validate_single_sentence<'a>(
         | Sentence::Claim {
             sort_vars, pattern, ..
         } => {
+            if matches!(pattern.as_ref(), Pattern::StringLiteral(_)) {
+                return Ok(());
+            }
             let bound = BoundSortVars::from_slice(sort_vars);
             let _ = validate_pattern_in_scope(pattern, scope, &bound, mod_name, None, sort_stack)?;
         }
@@ -662,16 +665,9 @@ fn validate_pattern_in_scope<'a>(
                             "module `{mod_name}`: string literal is only valid inside KORE attributes"
                         )));
                     }
-                    Pattern::DomainValue { sort, .. } => {
-                        if matches!(sort, Sort::Variable(_)) {
-                            return Err(KoreError::Validation(format!(
-                                "module `{mod_name}`: domain value sort `{sort}` must be a concrete sort"
-                            )));
-                        }
-                        validate_sort_in_scope(sort, scope, bound_sort_vars, mod_name, sort_stack)?;
-                        inferred.push(sort.clone());
-                    }
-                    Pattern::Top { sort } | Pattern::Bottom { sort } => {
+                    Pattern::DomainValue { sort, .. }
+                    | Pattern::Top { sort }
+                    | Pattern::Bottom { sort } => {
                         validate_sort_in_scope(sort, scope, bound_sort_vars, mod_name, sort_stack)?;
                         inferred.push(sort.clone());
                     }
@@ -1062,13 +1058,9 @@ fn finish_pattern_sort(
             let s1 = instantiate_sort(&sig.arg_sorts[1], sig.sort_vars, sort_args);
             let sr = instantiate_sort(sig.result_sort, sig.sort_vars, sort_args);
             if arg_sorts_inferred.len() == 1 {
-                if arg_sorts_inferred[0] != sr {
-                    return Err(KoreError::Validation(format!(
-                        "module `{mod_name}`: associative operand of `{symbol}` has sort `{}`, expected `{sr}`",
-                        arg_sorts_inferred[0]
-                    )));
-                }
-                return Ok(sr);
+                // KORE-in-K `kk:t691-assoc-chain` (1)(e): a 1-operand assoc chain stands for its
+                // sole operand at that operand's own sort without applying `symbol`.
+                return Ok(arg_sorts_inferred[0].clone());
             }
             if is_left {
                 if arg_sorts_inferred[0] != s0 {

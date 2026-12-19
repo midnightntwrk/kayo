@@ -1330,19 +1330,40 @@ fn resolve_variable_name<'a>(
     id: u32,
     is_set: bool,
 ) -> Cow<'a, str> {
-    if let Some(name) = extra_var_names
-        .and_then(|m| m.get(&id).map(String::as_str))
-        .or_else(|| table.variable_name(id))
-    {
-        if is_set && !name.starts_with('@') {
+    if let Some(name) = extra_var_names.and_then(|m| m.get(&id).map(String::as_str)) {
+        return if is_set && !name.starts_with('@') {
             Cow::Owned(format!("@{name}"))
         } else {
             Cow::Borrowed(name)
+        };
+    }
+    let name_taken_by_other = |candidate: &str| -> bool {
+        extra_var_names.is_some_and(|m| {
+            m.iter()
+                .any(|(&other_id, other_name)| other_id != id && other_name == candidate)
+        })
+    };
+    if let Some(name) = table.variable_name(id) {
+        let base = if is_set && !name.starts_with('@') {
+            Cow::Owned(format!("@{name}"))
+        } else {
+            Cow::Borrowed(name)
+        };
+        if !name_taken_by_other(base.as_ref()) {
+            return base;
         }
-    } else if is_set {
-        Cow::Owned(format!("@V{id}"))
+        return Cow::Owned(format!("{base}'Fresh{id}"));
+    }
+    let fallback = if is_set {
+        format!("@V{id}")
     } else {
-        Cow::Owned(format!("V{id}"))
+        format!("V{id}")
+    };
+    if name_taken_by_other(&fallback) {
+        let prefix = if is_set { "@Vfresh" } else { "Vfresh" };
+        Cow::Owned(format!("{prefix}{id}"))
+    } else {
+        Cow::Owned(fallback)
     }
 }
 

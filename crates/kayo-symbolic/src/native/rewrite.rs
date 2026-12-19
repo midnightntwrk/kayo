@@ -1,6 +1,7 @@
 //! Strictly-symbolic rewriter and single-BFS multi-target state search over a compiled
 //! [`NativeTheory`].
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,15 @@ use crate::request::{
     RunOutcome, SearchMode, StopReason, SymbolicError, TheoryKind,
 };
 
+/// An axiom skipped during native theory internalization because its shape is not supported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedAxiom {
+    /// Zero-based axiom index across the compiled modules.
+    pub axiom_index: usize,
+    /// Human-readable reason explaining why the axiom could not be compiled.
+    pub reason: String,
+}
+
 /// Immutable compiled native symbolic theory holding interned symbols, flat rules, and
 /// pre-indexed equation and rewrite tables.
 #[derive(Clone, Debug)]
@@ -45,6 +55,8 @@ pub struct NativeTheory {
     pub rewrite_index: RuleIndex,
     /// Canonical content digest identifying this definition.
     pub definition_digest: ContentDigest,
+    /// Axioms that could not be compiled into executable rules or recognized structural axioms.
+    pub unsupported_axioms: Arc<[UnsupportedAxiom]>,
 }
 
 impl NativeTheory {
@@ -55,6 +67,17 @@ impl NativeTheory {
         symbol_table: Arc<SymbolTable>,
         rules: Vec<CompiledRule>,
         definition_digest: ContentDigest,
+    ) -> Self {
+        Self::with_unsupported_axioms(symbol_table, rules, definition_digest, Vec::new())
+    }
+
+    /// Builds a [`NativeTheory`] while recording explicit [`UnsupportedAxiom`] diagnostics.
+    #[must_use]
+    pub fn with_unsupported_axioms(
+        symbol_table: Arc<SymbolTable>,
+        rules: Vec<CompiledRule>,
+        definition_digest: ContentDigest,
+        unsupported_axioms: Vec<UnsupportedAxiom>,
     ) -> Self {
         let mut equation_rules = Vec::new();
         let mut rewrite_rules = Vec::new();
@@ -73,7 +96,14 @@ impl NativeTheory {
             equation_index,
             rewrite_index,
             definition_digest,
+            unsupported_axioms: unsupported_axioms.into(),
         }
+    }
+
+    /// Returns any axioms that were not supported during theory internalization.
+    #[must_use]
+    pub fn unsupported_axioms(&self) -> &[UnsupportedAxiom] {
+        &self.unsupported_axioms
     }
 
     /// Returns a [`Simplifier`] borrowing this theory's symbols, rules, and equation index.
@@ -236,7 +266,7 @@ enum RuleStepOutcome {
     Unconditional(PatternState),
     SymbolicBranch {
         next_state: PatternState,
-        guard: Predicate,
+        lower_priority_guard: Predicate,
         remainder_guard: Predicate,
     },
 }
@@ -249,6 +279,7 @@ struct BfsState<'a> {
     polls: PollTracker,
     collector: CoverageCollector,
     steps: u64,
+    next_fresh_var_id: u32,
     results: Vec<PatternState>,
     matched_targets: Vec<TargetMatch>,
     queue: VecDeque<PatternState>,
@@ -320,6 +351,8 @@ impl RewriteEngine {
         let mut polls = PollTracker::new(budget);
         let mut collector = CoverageCollector::new(coverage);
         let mut steps = 0_u64;
+        let mut next_fresh_var_id =
+            initial_fresh_var_id(&self.theory.symbol_table, &initial, &[]);
 
         let mut current = match self.simplify_state_shared(&initial, &mut polls, &mut collector) {
             Ok(simplified) => simplified,
@@ -361,7 +394,13 @@ impl RewriteEngine {
                 break;
             }
 
-            match self.step_state(&current, policy, &mut polls, &mut collector) {
+            match self.step_state(
+                &current,
+                policy,
+                &mut next_fresh_var_id,
+                &mut polls,
+                &mut collector,
+            ) {
                 Err(SimplifyHalt::Stop(reason)) => {
                     stop_reason = reason;
                     break;
@@ -427,6 +466,8 @@ impl RewriteEngine {
             return self.execute_single_path(initial, policy, budget, coverage);
         }
 
+        let next_fresh_var_id =
+            initial_fresh_var_id(&self.theory.symbol_table, &initial, state_matches);
         let mut bfs = BfsState {
             mode,
             state_matches,
@@ -435,6 +476,7 @@ impl RewriteEngine {
             polls: PollTracker::new(budget),
             collector: CoverageCollector::new(coverage),
             steps: 0,
+            next_fresh_var_id,
             results: Vec::new(),
             matched_targets: Vec::new(),
             queue: VecDeque::new(),
@@ -516,7 +558,13 @@ impl RewriteEngine {
             return Err(SimplifyHalt::Stop(StopReason::StepLimit));
         }
 
-        match self.step_state(&state, bfs.policy, &mut bfs.polls, &mut bfs.collector)? {
+        match self.step_state(
+            &state,
+            bfs.policy,
+            &mut bfs.next_fresh_var_id,
+            &mut bfs.polls,
+            &mut bfs.collector,
+        )? {
             StepResult::OpenReading => {
                 if bfs.mode == SearchMode::FinalStates && bfs.state_matches.is_empty() {
                     bfs.results.push(state);
@@ -601,7 +649,7 @@ impl RewriteEngine {
         };
         let simplified_term = simplifier.simplify_plain_children(&state.term, &mut ctx)?;
         let raw_pred = ctx.knowledge.path_condition().clone();
-        let simplified_pred = simplifier.simplify_predicate_in_context(&raw_pred, &mut ctx)?;
+        let simplified_pred = simplifier.simplify_path_condition(&raw_pred, &mut ctx)?;
         Ok(PatternState::new(
             simplified_term,
             simplified_pred,
@@ -617,6 +665,7 @@ impl RewriteEngine {
         &self,
         state: &PatternState,
         policy: ReadingPolicy,
+        next_fresh_var_id: &mut u32,
         polls: &mut PollTracker,
         collector: &mut CoverageCollector,
     ) -> Result<StepResult, SimplifyHalt> {
@@ -694,6 +743,7 @@ impl RewriteEngine {
                             state,
                             &remaining_predicate,
                             policy,
+                            next_fresh_var_id,
                             &mut ctx,
                         )
                     } else {
@@ -702,6 +752,7 @@ impl RewriteEngine {
                             state,
                             &remaining_predicate,
                             policy,
+                            next_fresh_var_id,
                             &mut ctx,
                         ))
                     };
@@ -721,11 +772,11 @@ impl RewriteEngine {
                                     }
                                     RuleStepOutcome::SymbolicBranch {
                                         next_state,
-                                        guard,
+                                        lower_priority_guard,
                                         remainder_guard,
                                     } => {
                                         collected_successors.push(next_state);
-                                        group_guards.push(guard);
+                                        group_guards.push(lower_priority_guard);
                                         group_rem_guards.push(remainder_guard);
                                     }
                                 }
@@ -740,16 +791,13 @@ impl RewriteEngine {
                         }
                     }
                 }
-                if stopped.is_some() || open_abort || (group_unconditional && group_guards.is_empty())
-                {
+                if stopped.is_some() || open_abort || group_unconditional {
                     break;
                 }
                 if !group_guards.is_empty() {
                     let mut negated = Vec::with_capacity(group_guards.len() + 1);
                     negated.push(remaining_predicate.clone());
-                    for guard in group_guards {
-                        negated.push(Predicate::not(guard));
-                    }
+                    negated.extend(group_guards);
                     remaining_predicate = conjoin_predicates(negated);
                     let mut rem_conj = Vec::with_capacity(group_rem_guards.len() + 1);
                     rem_conj.push(final_rem_predicate.clone());
@@ -796,6 +844,7 @@ impl RewriteEngine {
                             state,
                             &remaining_predicate,
                             policy,
+                            next_fresh_var_id,
                             &mut ctx,
                         );
                         ctx.coverage.exit_rule(rule_scope, ctx.polls.polls());
@@ -814,11 +863,11 @@ impl RewriteEngine {
                                         }
                                         RuleStepOutcome::SymbolicBranch {
                                             next_state,
-                                            guard,
+                                            lower_priority_guard,
                                             remainder_guard,
                                         } => {
                                             collected_successors.push(next_state);
-                                            group_guards.push(guard);
+                                            group_guards.push(lower_priority_guard);
                                             group_rem_guards.push(remainder_guard);
                                         }
                                     }
@@ -831,15 +880,13 @@ impl RewriteEngine {
                         }
                     }
 
-                    if group_unconditional && group_guards.is_empty() {
+                    if group_unconditional {
                         return ControlFlow::Break(());
                     }
                     if !group_guards.is_empty() {
                         let mut negated = Vec::with_capacity(group_guards.len() + 1);
                         negated.push(remaining_predicate.clone());
-                        for guard in group_guards {
-                            negated.push(Predicate::not(guard));
-                        }
+                        negated.extend(group_guards);
                         remaining_predicate = conjoin_predicates(negated);
                         let mut rem_conj = Vec::with_capacity(group_rem_guards.len() + 1);
                         rem_conj.push(final_rem_predicate.clone());
@@ -949,16 +996,20 @@ impl RewriteEngine {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "rewrite rule application across multi-branch matching outcomes"
+        reason = "rewrite rule application across multi-branch matching outcomes with per-application variable freshening"
     )]
     fn try_rewrite_rule(
         &self,
-        rule: &CompiledRule,
+        raw_rule: &CompiledRule,
         state: &PatternState,
         remaining_predicate: &Predicate,
         policy: ReadingPolicy,
+        next_fresh_var_id: &mut u32,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<Vec<RuleStepOutcome>, SimplifyHalt> {
+        let (rule_cow, fresh_rule_vars) =
+            freshen_rule_for_application(raw_rule, next_fresh_var_id);
+        let rule = rule_cow.as_ref();
         let simplifier = self.simplifier();
         let matches =
             match_term_all_tracked(&rule.lhs, &state.term, &self.theory.symbol_table, ctx.polls)?;
@@ -1011,10 +1062,11 @@ impl RewriteEngine {
                                 &substitution,
                                 &guard,
                             );
-                            let remainder_guard = Predicate::not(guard.clone());
+                            let remainder_guard =
+                                negate_guard_quantifying_unbound(&guard, &fresh_rule_vars);
                             results.push(RuleStepOutcome::SymbolicBranch {
                                 next_state,
-                                guard,
+                                lower_priority_guard: remainder_guard.clone(),
                                 remainder_guard,
                             });
                         }
@@ -1058,7 +1110,7 @@ impl RewriteEngine {
                             }
                             ctx.coverage.record_hit(rule.id);
                             ctx.coverage.record_rewrite_fire(rule.id);
-                            let (branch_guard, remainder_guard) =
+                            let (branch_guard, lower_priority_guard, remainder_guard) =
                                 if rule.requires.is_true() && rhs_closed_in_lhs_vars(rule) {
                                     let lhs_vars = collect_lhs_elem_vars(&rule.lhs);
                                     let meet = Predicate::meet(
@@ -1067,10 +1119,14 @@ impl RewriteEngine {
                                         state.term.clone(),
                                     );
                                     let cut = Predicate::not_exists_term(lhs_vars, rule.lhs.clone());
-                                    (meet, cut)
+                                    let lower = Predicate::not(meet.clone());
+                                    (meet, lower, cut)
                                 } else {
-                                    let rem = Predicate::not(combined_guard.clone());
-                                    (combined_guard, rem)
+                                    let rem = negate_guard_quantifying_unbound(
+                                        &combined_guard,
+                                        &fresh_rule_vars,
+                                    );
+                                    (combined_guard, rem.clone(), rem)
                                 };
                             let next_state = self.instantiate_successor(
                                 rule,
@@ -1081,7 +1137,7 @@ impl RewriteEngine {
                             );
                             results.push(RuleStepOutcome::SymbolicBranch {
                                 next_state,
-                                guard: branch_guard,
+                                lower_priority_guard,
                                 remainder_guard,
                             });
                         }
@@ -1094,12 +1150,15 @@ impl RewriteEngine {
 
     fn try_cross_head_rewrite_rule(
         &self,
-        rule: &CompiledRule,
+        raw_rule: &CompiledRule,
         state: &PatternState,
         remaining_predicate: &Predicate,
         policy: ReadingPolicy,
+        next_fresh_var_id: &mut u32,
         ctx: &mut SimplifyContext<'_>,
     ) -> Vec<RuleStepOutcome> {
+        let (rule_cow, _) = freshen_rule_for_application(raw_rule, next_fresh_var_id);
+        let rule = rule_cow.as_ref();
         if !rule.requires.is_true()
             || !rhs_closed_in_lhs_vars(rule)
             || rule.lhs.is_ground()
@@ -1137,7 +1196,7 @@ impl RewriteEngine {
         );
         vec![RuleStepOutcome::SymbolicBranch {
             next_state,
-            guard: meet,
+            lower_priority_guard: Predicate::not(meet),
             remainder_guard: cut,
         }]
     }
@@ -1379,6 +1438,322 @@ fn first_arg(term: &Term) -> Option<&Term> {
         TermKind::Application { args, .. } => args.first(),
         _ => None,
     }
+}
+
+fn initial_fresh_var_id(
+    table: &SymbolTable,
+    initial: &PatternState,
+    state_matches: &[Term],
+) -> u32 {
+    let mut next = table.next_variable_id();
+    let mut bump_term = |term: &Term| {
+        let _ = term.visit_terms(&mut |sub| {
+            match sub.kind() {
+                TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. } => {
+                    next = next.max(id.saturating_add(1));
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+    };
+    bump_term(&initial.term);
+    for target in state_matches {
+        bump_term(target);
+    }
+    let _ = initial.predicate.visit_terms(&mut |sub| {
+        match sub.kind() {
+            TermKind::Variable { id, .. } | TermKind::As { var_id: id, .. } => {
+                next = next.max(id.saturating_add(1));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    next
+}
+
+fn collect_rule_var_ids(
+    term: &Term,
+    seen: &mut FxHashSet<u32>,
+    ordered: &mut Vec<(u32, crate::native::symbol::SortId, bool)>,
+) {
+    let _ = term.visit_terms(&mut |sub| {
+        match sub.kind() {
+            TermKind::Variable { id, sort, is_set } if seen.insert(*id) => {
+                ordered.push((*id, *sort, *is_set));
+            }
+            TermKind::As { var_id, sort, .. } if seen.insert(*var_id) => {
+                ordered.push((*var_id, *sort, false));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+}
+
+fn collect_pred_var_ids(
+    pred: &Predicate,
+    seen: &mut FxHashSet<u32>,
+    ordered: &mut Vec<(u32, crate::native::symbol::SortId, bool)>,
+) {
+    let _ = pred.visit_terms(&mut |sub| {
+        match sub.kind() {
+            TermKind::Variable { id, sort, is_set } if seen.insert(*id) => {
+                ordered.push((*id, *sort, *is_set));
+            }
+            TermKind::As { var_id, sort, .. } if seen.insert(*var_id) => {
+                ordered.push((*var_id, *sort, false));
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+}
+
+fn rename_term_vars(term: &Term, map: &FxHashMap<u32, u32>) -> Term {
+    if term.is_ground() {
+        return term.clone();
+    }
+    match term.kind() {
+        TermKind::Variable { id, sort, is_set } => {
+            let new_id = map.get(id).copied().unwrap_or(*id);
+            if *is_set {
+                Term::set_variable(new_id, *sort)
+            } else {
+                Term::element_variable(new_id, *sort)
+            }
+        }
+        TermKind::As {
+            var_id,
+            sort,
+            pattern,
+        } => {
+            let new_id = map.get(var_id).copied().unwrap_or(*var_id);
+            Term::as_pattern(new_id, *sort, rename_term_vars(pattern, map))
+        }
+        TermKind::Application { symbol, args } => {
+            let renamed: Vec<Term> = args.iter().map(|a| rename_term_vars(a, map)).collect();
+            Term::application(symbol.clone(), renamed)
+        }
+        TermKind::Injection { from, to, child } => {
+            Term::injection(*from, *to, rename_term_vars(child, map))
+        }
+        TermKind::BuiltinList { sort, items } => {
+            let renamed: Vec<Term> = items.iter().map(|a| rename_term_vars(a, map)).collect();
+            Term::builtin_list(*sort, renamed)
+        }
+        TermKind::BuiltinSet { sort, elements } => {
+            let renamed: Vec<Term> = elements.iter().map(|a| rename_term_vars(a, map)).collect();
+            Term::builtin_set(*sort, renamed)
+        }
+        TermKind::BuiltinMap { sort, entries } => {
+            let renamed: Vec<(Term, Term)> = entries
+                .iter()
+                .map(|(k, v)| (rename_term_vars(k, map), rename_term_vars(v, map)))
+                .collect();
+            Term::builtin_map(*sort, renamed)
+        }
+        _ => term.clone(),
+    }
+}
+
+fn rename_pred_vars(pred: &Predicate, map: &FxHashMap<u32, u32>) -> Predicate {
+    use crate::native::predicate::PredicateKind;
+    match pred.kind() {
+        PredicateKind::True => Predicate::truth(),
+        PredicateKind::False => Predicate::falsity(),
+        PredicateKind::Equals(l, r) => {
+            Predicate::equals(rename_term_vars(l, map), rename_term_vars(r, map))
+        }
+        PredicateKind::Ceil(t) => Predicate::ceil(rename_term_vars(t, map)),
+        PredicateKind::In(l, r) => {
+            Predicate::new(PredicateKind::In(
+                rename_term_vars(l, map),
+                rename_term_vars(r, map),
+            ))
+        }
+        PredicateKind::Not(inner) => Predicate::not(rename_pred_vars(inner, map)),
+        PredicateKind::NotTerm(t) => Predicate::not_term(rename_term_vars(t, map)),
+        PredicateKind::NotExistsTerm(p) => {
+            let vars: Vec<_> = p
+                .vars
+                .iter()
+                .map(|&(id, s)| (map.get(&id).copied().unwrap_or(id), s))
+                .collect();
+            Predicate::not_exists_term(vars, rename_term_vars(&p.term, map))
+        }
+        PredicateKind::Meet(p) => {
+            let vars: Vec<_> = p
+                .lhs_vars
+                .iter()
+                .map(|&(id, s)| (map.get(&id).copied().unwrap_or(id), s))
+                .collect();
+            Predicate::meet(
+                vars,
+                rename_term_vars(&p.lhs, map),
+                rename_term_vars(&p.subject, map),
+            )
+        }
+        PredicateKind::And(items) => {
+            conjoin_predicates(items.iter().map(|i| rename_pred_vars(i, map)).collect())
+        }
+        PredicateKind::Or(items) => {
+            Predicate::or(items.iter().map(|i| rename_pred_vars(i, map)).collect::<Vec<_>>())
+        }
+        PredicateKind::Implies(a, b) => {
+            Predicate::implies(rename_pred_vars(a, map), rename_pred_vars(b, map))
+        }
+        PredicateKind::Exists { var_id, sort, body } => {
+            let new_id = map.get(var_id).copied().unwrap_or(*var_id);
+            Predicate::exists(new_id, *sort, rename_pred_vars(body, map))
+        }
+    }
+}
+
+fn freshen_rule_for_application<'a>(
+    rule: &'a CompiledRule,
+    next_fresh_var_id: &mut u32,
+) -> (Cow<'a, CompiledRule>, Vec<(u32, crate::native::symbol::SortId)>) {
+    if rule.lhs.is_ground()
+        && rule.rhs.is_ground()
+        && rule.requires.is_true()
+        && rule.ensures.is_true()
+    {
+        return (Cow::Borrowed(rule), Vec::new());
+    }
+    let mut seen = FxHashSet::default();
+    let mut vars = Vec::new();
+    collect_rule_var_ids(&rule.lhs, &mut seen, &mut vars);
+    collect_rule_var_ids(&rule.rhs, &mut seen, &mut vars);
+    if !rule.requires.is_true() {
+        collect_pred_var_ids(&rule.requires, &mut seen, &mut vars);
+    }
+    if !rule.ensures.is_true() {
+        collect_pred_var_ids(&rule.ensures, &mut seen, &mut vars);
+    }
+    if vars.is_empty() {
+        return (Cow::Borrowed(rule), Vec::new());
+    }
+    let mut map = FxHashMap::default();
+    let mut fresh_elem_vars = Vec::with_capacity(vars.len());
+    for (old_id, sort, is_set) in vars {
+        let fresh_id = *next_fresh_var_id;
+        *next_fresh_var_id = next_fresh_var_id.saturating_add(1);
+        map.insert(old_id, fresh_id);
+        if !is_set {
+            fresh_elem_vars.push((fresh_id, sort));
+        }
+    }
+    let mut renamed = rule.clone();
+    renamed.lhs = rename_term_vars(&rule.lhs, &map);
+    renamed.rhs = rename_term_vars(&rule.rhs, &map);
+    if !rule.requires.is_true() {
+        renamed.requires = rename_pred_vars(&rule.requires, &map);
+    }
+    if !rule.ensures.is_true() {
+        renamed.ensures = rename_pred_vars(&rule.ensures, &map);
+    }
+    (Cow::Owned(renamed), fresh_elem_vars)
+}
+
+fn collect_free_term_elem_vars(
+    term: &Term,
+    bound: &FxHashSet<u32>,
+    out: &mut FxHashSet<u32>,
+) {
+    let _ = term.visit_terms(&mut |sub| {
+        if let TermKind::Variable {
+            id,
+            is_set: false,
+            ..
+        } = sub.kind()
+            && !bound.contains(id)
+        {
+            out.insert(*id);
+        }
+        ControlFlow::Continue(())
+    });
+}
+
+fn collect_free_pred_elem_vars(
+    pred: &Predicate,
+    bound: &mut FxHashSet<u32>,
+    out: &mut FxHashSet<u32>,
+) {
+    use crate::native::predicate::PredicateKind;
+    match pred.kind() {
+        PredicateKind::True | PredicateKind::False => {}
+        PredicateKind::Equals(l, r) | PredicateKind::In(l, r) => {
+            collect_free_term_elem_vars(l, bound, out);
+            collect_free_term_elem_vars(r, bound, out);
+        }
+        PredicateKind::Ceil(t) | PredicateKind::NotTerm(t) => {
+            collect_free_term_elem_vars(t, bound, out);
+        }
+        PredicateKind::Not(inner) => collect_free_pred_elem_vars(inner, bound, out),
+        PredicateKind::NotExistsTerm(p) => {
+            let mut newly_bound = Vec::new();
+            for &(v, _) in &p.vars {
+                if bound.insert(v) {
+                    newly_bound.push(v);
+                }
+            }
+            collect_free_term_elem_vars(&p.term, bound, out);
+            for v in newly_bound {
+                bound.remove(&v);
+            }
+        }
+        PredicateKind::Meet(p) => {
+            // `lhs_vars` are existentially bound over `p.lhs`, while `p.subject` is outside the binder.
+            collect_free_term_elem_vars(&p.subject, bound, out);
+            let mut newly_bound = Vec::new();
+            for &(v, _) in &p.lhs_vars {
+                if bound.insert(v) {
+                    newly_bound.push(v);
+                }
+            }
+            collect_free_term_elem_vars(&p.lhs, bound, out);
+            for v in newly_bound {
+                bound.remove(&v);
+            }
+        }
+        PredicateKind::And(items) | PredicateKind::Or(items) => {
+            for item in items {
+                collect_free_pred_elem_vars(item, bound, out);
+            }
+        }
+        PredicateKind::Implies(a, b) => {
+            collect_free_pred_elem_vars(a, bound, out);
+            collect_free_pred_elem_vars(b, bound, out);
+        }
+        PredicateKind::Exists { var_id, body, .. } => {
+            let inserted = bound.insert(*var_id);
+            collect_free_pred_elem_vars(body, bound, out);
+            if inserted {
+                bound.remove(var_id);
+            }
+        }
+    }
+}
+
+fn negate_guard_quantifying_unbound(
+    guard: &Predicate,
+    fresh_rule_vars: &[(u32, crate::native::symbol::SortId)],
+) -> Predicate {
+    if fresh_rule_vars.is_empty() {
+        return Predicate::not(guard.clone());
+    }
+    let mut bound = FxHashSet::default();
+    let mut guard_vars = FxHashSet::default();
+    collect_free_pred_elem_vars(guard, &mut bound, &mut guard_vars);
+    let mut inner = guard.clone();
+    for &(var_id, sort) in fresh_rule_vars.iter().rev() {
+        if guard_vars.contains(&var_id) {
+            inner = Predicate::exists(var_id, sort, inner);
+        }
+    }
+    Predicate::not(inner)
 }
 
 #[expect(

@@ -94,6 +94,8 @@ pub struct SubprocessSmtConfig {
     pub solver: SmtSolverBinary,
     /// Deterministic solver resource limit (`rlimit`); `0` leaves the limit unset.
     pub rlimit: u32,
+    /// Optional per-query wall-clock timeout in milliseconds (`(set-option :timeout <ms>)`).
+    pub timeout_ms: Option<u64>,
     /// Additional solver command-line arguments appended after default solver flags.
     pub extra_args: Vec<String>,
     /// Optional SMT-LIB2 logic emitted via `(set-logic <logic>)` on session startup (for example `ALL`).
@@ -107,6 +109,7 @@ impl SubprocessSmtConfig {
         Self {
             solver,
             rlimit: 0,
+            timeout_ms: None,
             extra_args: Vec::new(),
             default_logic: None,
         }
@@ -163,6 +166,13 @@ impl SubprocessSmtConfig {
     #[must_use]
     pub fn with_rlimit(mut self, rlimit: u32) -> Self {
         self.rlimit = rlimit;
+        self
+    }
+
+    /// Sets the optional per-query timeout in milliseconds.
+    #[must_use]
+    pub fn with_timeout_ms(mut self, timeout_ms: Option<u64>) -> Self {
+        self.timeout_ms = timeout_ms;
         self
     }
 
@@ -700,6 +710,10 @@ impl SmtEncoderState {
         results.pop().unwrap_or_else(|| "true".to_owned())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "iterative predicate encoder handles each PredicateKind variant in one dispatch"
+    )]
     fn step_predicate_enter<'a>(
         &mut self,
         node: &'a Predicate,
@@ -733,14 +747,44 @@ impl SmtEncoderState {
                 results.push(format!("({fun_name} {term_expr})"));
             }
             PredicateKind::NotExistsTerm(payload) => {
+                let mut binders = Vec::with_capacity(payload.vars.len());
+                for &(var_id, sort_id) in &payload.vars {
+                    let var_sort = self.resolve_sort(sort_id, decls);
+                    self.bind_var(var_id);
+                    binders.push((var_id, var_sort));
+                }
                 let (term_expr, term_sort) = self.translate_term(&payload.term, decls);
+                for &(var_id, _) in payload.vars.iter().rev() {
+                    self.unbind_var(var_id);
+                }
                 let base_name = format!("__kayo_not_exists_term_{}", term_sort.name_string());
                 let fun_name = self.declare_fun(&base_name, &[term_sort], SmtSort::Bool, decls);
-                results.push(format!("({fun_name} {term_expr})"));
+                let call = format!("({fun_name} {term_expr})");
+                if binders.is_empty() {
+                    results.push(call);
+                } else {
+                    let mut binder_list = String::new();
+                    for (idx, (vid, vsort)) in binders.iter().enumerate() {
+                        if idx > 0 {
+                            binder_list.push(' ');
+                        }
+                        let _ = write!(binder_list, "(v_{vid} {})", vsort.name_string());
+                    }
+                    results.push(format!("(forall ({binder_list}) {call})"));
+                }
             }
             PredicateKind::Meet(payload) => {
-                let (lhs_expr, lhs_sort) = self.translate_term(&payload.lhs, decls);
                 let (subj_expr, subj_sort) = self.translate_term(&payload.subject, decls);
+                let mut binders = Vec::with_capacity(payload.lhs_vars.len());
+                for &(var_id, sort_id) in &payload.lhs_vars {
+                    let var_sort = self.resolve_sort(sort_id, decls);
+                    self.bind_var(var_id);
+                    binders.push((var_id, var_sort));
+                }
+                let (lhs_expr, lhs_sort) = self.translate_term(&payload.lhs, decls);
+                for &(var_id, _) in payload.lhs_vars.iter().rev() {
+                    self.unbind_var(var_id);
+                }
                 let base_name = format!(
                     "__kayo_meet_{}_{}",
                     lhs_sort.name_string(),
@@ -752,7 +796,19 @@ impl SmtEncoderState {
                     SmtSort::Bool,
                     decls,
                 );
-                results.push(format!("({fun_name} {lhs_expr} {subj_expr})"));
+                let call = format!("({fun_name} {lhs_expr} {subj_expr})");
+                if binders.is_empty() {
+                    results.push(call);
+                } else {
+                    let mut binder_list = String::new();
+                    for (idx, (vid, vsort)) in binders.iter().enumerate() {
+                        if idx > 0 {
+                            binder_list.push(' ');
+                        }
+                        let _ = write!(binder_list, "(v_{vid} {})", vsort.name_string());
+                    }
+                    results.push(format!("(exists ({binder_list}) {call})"));
+                }
             }
             PredicateKind::And(items) => {
                 push_nary_predicate("and", "true", items, stack, results);
@@ -783,6 +839,21 @@ impl SmtEncoderState {
         right: &Term,
         decls: &mut Vec<String>,
     ) -> String {
+        match (
+            matches!(left.kind(), TermKind::Bottom { .. }),
+            matches!(right.kind(), TermKind::Bottom { .. }),
+        ) {
+            (true, true) => return "true".to_owned(),
+            (true, false) => {
+                let c = self.encode_ceil_predicate(right, decls);
+                return format!("(not {c})");
+            }
+            (false, true) => {
+                let c = self.encode_ceil_predicate(left, decls);
+                return format!("(not {c})");
+            }
+            (false, false) => {}
+        }
         let (left_expr, left_sort) = self.translate_term(left, decls);
         let (right_expr, right_sort) = self.translate_term(right, decls);
         if left_sort == right_sort {
@@ -798,13 +869,77 @@ impl SmtEncoderState {
     }
 
     fn encode_ceil_predicate(&mut self, term: &Term, decls: &mut Vec<String>) -> String {
+        if matches!(term.kind(), TermKind::Bottom { .. }) {
+            return "false".to_owned();
+        }
         if term.is_ceil_free() {
             return "true".to_owned();
         }
+        let mut guards = Vec::new();
+        self.collect_partial_div_guards(term, decls, &mut guards);
         let (term_expr, term_sort) = self.translate_term(term, decls);
         let base_name = format!("__kayo_ceil_{}", term_sort.name_string());
         let fun_name = self.declare_fun(&base_name, &[term_sort], SmtSort::Bool, decls);
-        format!("({fun_name} {term_expr})")
+        let ceil_call = format!("({fun_name} {term_expr})");
+        if guards.is_empty() {
+            ceil_call
+        } else {
+            let mut out = String::from("(and");
+            for g in guards {
+                out.push(' ');
+                out.push_str(&g);
+            }
+            out.push(' ');
+            out.push_str(&ceil_call);
+            out.push(')');
+            out
+        }
+    }
+
+    fn collect_partial_div_guards(
+        &mut self,
+        term: &Term,
+        decls: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) {
+        let mut work = vec![term];
+        while let Some(node) = work.pop() {
+            match node.kind() {
+                TermKind::Application { symbol, args } => {
+                    if let Some(hook_id) = symbol.hook()
+                        && let Some(desc) = descriptor(hook_id)
+                        && matches!(
+                            desc.canonical_name,
+                            "INT.ediv" | "INT.emod" | "INT.tdiv" | "INT.tmod"
+                        )
+                        && args.len() == 2
+                    {
+                        let (div_expr, div_sort) = self.translate_term(&args[1], decls);
+                        if div_sort == SmtSort::Int {
+                            out.push(format!("(not (= {div_expr} 0))"));
+                        }
+                    }
+                    for arg in args.iter().rev() {
+                        work.push(arg);
+                    }
+                }
+                TermKind::Injection { child, .. } | TermKind::As { pattern: child, .. } => {
+                    work.push(child);
+                }
+                TermKind::BuiltinList { items, .. } | TermKind::BuiltinSet { elements: items, .. } => {
+                    for item in items.iter().rev() {
+                        work.push(item);
+                    }
+                }
+                TermKind::BuiltinMap { entries, .. } => {
+                    for (k, v) in entries.iter().rev() {
+                        work.push(v);
+                        work.push(k);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn encode_in_predicate(
@@ -1015,6 +1150,12 @@ impl SmtEncoderState {
         decls: &mut Vec<String>,
     ) -> (String, SmtSort) {
         let smt_sort = self.resolve_sort(sort, decls);
+        if value.chars().any(|ch| u32::from(ch) > 0x2FFFF) {
+            let digest = short_blake3_hex(b"kayo-smt-wide-str", value.as_bytes());
+            let base_name = format!("__kayo_wide_str_{digest}");
+            let name = self.declare_const(&base_name, smt_sort, decls);
+            return (name, smt_sort);
+        }
         let lit = format_string_smt2(value);
         if smt_sort == SmtSort::String {
             return (lit, SmtSort::String);
@@ -1075,9 +1216,35 @@ impl SmtEncoderState {
     ) -> String {
         if let Some(hook_id) = symbol.hook()
             && let Some(desc) = descriptor(hook_id)
-            && let Some(builtin) = try_encode_builtin_hook(desc.canonical_name, args, result_sort)
         {
-            return builtin;
+            match (desc.canonical_name, args) {
+                ("INT.ediv", [(a, SmtSort::Int), (b, SmtSort::Int)])
+                    if result_sort == SmtSort::Int =>
+                {
+                    let undef = self.declare_fun(
+                        "__kayo_partial_ediv",
+                        &[SmtSort::Int, SmtSort::Int],
+                        SmtSort::Int,
+                        decls,
+                    );
+                    return format!("(ite (= {b} 0) ({undef} {a} {b}) (div {a} {b}))");
+                }
+                ("INT.emod", [(a, SmtSort::Int), (b, SmtSort::Int)])
+                    if result_sort == SmtSort::Int =>
+                {
+                    let undef = self.declare_fun(
+                        "__kayo_partial_emod",
+                        &[SmtSort::Int, SmtSort::Int],
+                        SmtSort::Int,
+                        decls,
+                    );
+                    return format!("(ite (= {b} 0) ({undef} {a} {b}) (mod {a} {b}))");
+                }
+                _ => {}
+            }
+            if let Some(builtin) = try_encode_builtin_hook(desc.canonical_name, args, result_sort) {
+                return builtin;
+            }
         }
 
         let base_name = format_symbol_fun_name(symbol);
@@ -1431,6 +1598,12 @@ impl SubprocessSmtSession {
         let effective_rlimit = rlimit_override.unwrap_or(config.rlimit);
         if effective_rlimit > 0 && config.solver.is_z3() {
             session.write_line(&format!("(set-option :rlimit {effective_rlimit})"))?;
+        }
+        if let Some(timeout_ms) = config.timeout_ms
+            && timeout_ms > 0
+            && config.solver.is_z3()
+        {
+            session.write_line(&format!("(set-option :timeout {timeout_ms})"))?;
         }
         session.flush_stdin()?;
         Ok(session)

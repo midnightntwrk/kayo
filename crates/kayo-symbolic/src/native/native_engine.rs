@@ -19,13 +19,13 @@ use crate::config::{RuntimeConfig, TelemetryVerbosity};
 use crate::engine::{SymbolicEngine, filter_trace_for_coverage};
 use crate::external_hooks::ExternalHookRegistry;
 use crate::native::externalize::{
-    AstKoreSink, externalize_state_with_vars, externalize_term,
+    AstKoreSink, externalize_state_with_vars, state_to_kore_pattern_with_vars,
 };
 use crate::native::index::{CompiledRule, RuleId, RulePriority};
 use crate::native::matcher::conjoin_predicates;
 use crate::native::predicate::{PatternState, Predicate};
 use crate::native::prune::BucketTaggedNormalFormCache;
-use crate::native::rewrite::{NativeTheory, RewriteEngine};
+use crate::native::rewrite::{NativeTheory, RewriteEngine, UnsupportedAxiom};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::native::smt::{DEFAULT_SMT_CACHE_CAPACITY, ValidityDecider};
 #[cfg(target_arch = "wasm32")]
@@ -61,7 +61,7 @@ const STRUCTURAL_AXIOM_ATTRS: &[&str] = &[
 
 #[derive(Default)]
 struct VarAllocator {
-    ids: FxHashMap<(String, bool), u32>,
+    ids: FxHashMap<(String, SortId, bool), u32>,
     next_id: u32,
 }
 
@@ -73,8 +73,8 @@ impl VarAllocator {
         }
     }
 
-    fn intern(&mut self, name: &str, is_set: bool) -> u32 {
-        let key = (name.to_owned(), is_set);
+    fn intern(&mut self, name: &str, sort: SortId, is_set: bool) -> u32 {
+        let key = (name.to_owned(), sort, is_set);
         if let Some(&id) = self.ids.get(&key) {
             return id;
         }
@@ -85,14 +85,14 @@ impl VarAllocator {
     }
 
     fn register_names(&self, table: &mut SymbolTable) {
-        for ((name, _), &id) in &self.ids {
+        for ((name, _, _), &id) in &self.ids {
             table.register_variable_name(id, name.as_str());
         }
     }
 
     fn into_name_map(self) -> FxHashMap<u32, String> {
         let mut out = FxHashMap::default();
-        for ((name, _), id) in self.ids {
+        for ((name, _, _), id) in self.ids {
             out.insert(id, name);
         }
         out
@@ -306,6 +306,33 @@ fn subst_kore_pattern(
             variable,
             body,
         } => {
+            let needs_alpha = !var_map.is_empty()
+                && var_map
+                    .values()
+                    .any(|rep| pattern_mentions_var(rep, variable.name.as_str(), false));
+            if needs_alpha {
+                let fresh = format!("__kayo_cap_{}_{}", variable.name.as_str(), bound.len());
+                let fresh_id = Identifier::new(fresh.as_str());
+                let mut inner_map = var_map.clone();
+                inner_map.insert(
+                    (variable.name.as_str(), false),
+                    Pattern::ElementVariable {
+                        name: fresh_id.clone(),
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    },
+                );
+                let mut next_bound = bound.clone();
+                next_bound.insert((fresh, false));
+                return Pattern::Forall {
+                    sort: subst_kore_sort(sort, sort_map),
+                    variable: Box::new(Variable {
+                        kind: variable.kind,
+                        name: fresh_id,
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    }),
+                    body: Box::new(subst_kore_pattern(body, sort_map, &inner_map, &next_bound)),
+                };
+            }
             let mut next_bound = bound.clone();
             next_bound.insert((variable.name.as_str().to_owned(), false));
             Pattern::Forall {
@@ -319,6 +346,37 @@ fn subst_kore_pattern(
             }
         }
         Pattern::Mu { variable, body } => {
+            let needs_alpha = !var_map.is_empty()
+                && var_map
+                    .values()
+                    .any(|rep| pattern_mentions_var(rep, variable.name.as_str(), true));
+            if needs_alpha {
+                let raw = variable
+                    .name
+                    .as_str()
+                    .strip_prefix('@')
+                    .unwrap_or(variable.name.as_str());
+                let fresh = format!("@__kayo_cap_{raw}_{}", bound.len());
+                let fresh_id = Identifier::new(fresh.as_str());
+                let mut inner_map = var_map.clone();
+                inner_map.insert(
+                    (variable.name.as_str(), true),
+                    Pattern::SetVariable {
+                        name: fresh_id.clone(),
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    },
+                );
+                let mut next_bound = bound.clone();
+                next_bound.insert((fresh, true));
+                return Pattern::Mu {
+                    variable: Box::new(Variable {
+                        kind: variable.kind,
+                        name: fresh_id,
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    }),
+                    body: Box::new(subst_kore_pattern(body, sort_map, &inner_map, &next_bound)),
+                };
+            }
             let mut next_bound = bound.clone();
             next_bound.insert((variable.name.as_str().to_owned(), true));
             Pattern::Mu {
@@ -331,6 +389,37 @@ fn subst_kore_pattern(
             }
         }
         Pattern::Nu { variable, body } => {
+            let needs_alpha = !var_map.is_empty()
+                && var_map
+                    .values()
+                    .any(|rep| pattern_mentions_var(rep, variable.name.as_str(), true));
+            if needs_alpha {
+                let raw = variable
+                    .name
+                    .as_str()
+                    .strip_prefix('@')
+                    .unwrap_or(variable.name.as_str());
+                let fresh = format!("@__kayo_cap_{raw}_{}", bound.len());
+                let fresh_id = Identifier::new(fresh.as_str());
+                let mut inner_map = var_map.clone();
+                inner_map.insert(
+                    (variable.name.as_str(), true),
+                    Pattern::SetVariable {
+                        name: fresh_id.clone(),
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    },
+                );
+                let mut next_bound = bound.clone();
+                next_bound.insert((fresh, true));
+                return Pattern::Nu {
+                    variable: Box::new(Variable {
+                        kind: variable.kind,
+                        name: fresh_id,
+                        sort: subst_kore_sort(&variable.sort, sort_map),
+                    }),
+                    body: Box::new(subst_kore_pattern(body, sort_map, &inner_map, &next_bound)),
+                };
+            }
             let mut next_bound = bound.clone();
             next_bound.insert((variable.name.as_str().to_owned(), true));
             Pattern::Nu {
@@ -1020,14 +1109,21 @@ fn internalize_kore_definition_with_aliases(
         &valid_unit_symbols,
         &mut table,
     )?;
+    register_explicit_functional_instances(&ordered_modules, &mut table)?;
     preinstantiate_polymorphic_nat_symbols(&ordered_modules, &mut table);
     preinstantiate_concrete_symbol_apps(&ordered_modules, &mut table);
     register_explicit_apartness_axioms(&ordered_modules, &mut table);
-    let compiled_rules = compile_module_axioms(&ordered_modules, &aliases, &mut table)?;
+    let (compiled_rules, unsupported_axioms) =
+        compile_module_axioms(&ordered_modules, &aliases, &mut table)?;
 
     let definition_digest = digest_definition(def);
     Ok((
-        NativeTheory::new(Arc::new(table), compiled_rules, definition_digest),
+        NativeTheory::with_unsupported_axioms(
+            Arc::new(table),
+            compiled_rules,
+            definition_digest,
+            unsupported_axioms,
+        ),
         aliases,
     ))
 }
@@ -1259,6 +1355,56 @@ fn collect_explicit_functional_symbols(modules: &[&Module]) -> FxHashSet<String>
         }
     }
     functional
+}
+
+fn register_explicit_functional_instances(
+    modules: &[&Module],
+    table: &mut SymbolTable,
+) -> Result<(), SymbolicError> {
+    for module in modules {
+        for sentence in &module.sentences {
+            let Sentence::Axiom {
+                pattern,
+                attributes,
+                ..
+            } = sentence
+            else {
+                continue;
+            };
+            if attributes.find_by_symbol("simplification").is_some() {
+                continue;
+            }
+            let Pattern::Exists { variable, body, .. } = pattern.as_ref() else {
+                continue;
+            };
+            let Pattern::Equals { left, right, .. } = body.as_ref() else {
+                continue;
+            };
+            let candidate = match (left.as_ref(), right.as_ref()) {
+                (Pattern::ElementVariable { name, .. }, other) if name == &variable.name => other,
+                (other, Pattern::ElementVariable { name, .. }) if name == &variable.name => other,
+                _ => continue,
+            };
+            if let Pattern::Application {
+                symbol,
+                sort_args,
+                args,
+            } = candidate
+                && !sort_args.is_empty()
+                && sort_args
+                    .iter()
+                    .all(|s| !matches!(s, kayo_kore::Sort::Variable(_)))
+                && all_distinct_element_vars(args, Some(variable.name.as_str()))
+            {
+                let mut sort_ids = Vec::with_capacity(sort_args.len());
+                for sa in sort_args {
+                    sort_ids.push(intern_kore_sort_mut(sa, table)?);
+                }
+                table.register_functional_instance(symbol.as_str(), &sort_ids);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn all_distinct_element_vars(args: &[Pattern], forbidden: Option<&str>) -> bool {
@@ -1506,7 +1652,7 @@ fn compile_module_axioms(
     modules: &[&Module],
     aliases: &AliasTable,
     table: &mut SymbolTable,
-) -> Result<Vec<CompiledRule>, SymbolicError> {
+) -> Result<(Vec<CompiledRule>, Vec<UnsupportedAxiom>), SymbolicError> {
     let mut compiled_rules = Vec::new();
     let mut next_rule_id = 0_u32;
 
@@ -1560,10 +1706,12 @@ fn compile_module_axioms(
             else {
                 continue;
             };
-            if is_structural_axiom(attributes) || is_builtin_injection_collapse_axiom(pattern) {
+            if find_structural_axiom_attr(attributes).is_some()
+                || is_builtin_injection_collapse_axiom(pattern)
+            {
                 continue;
             }
-            let (prio, _) = effective_rule_priority(attributes);
+            let (prio, _, _) = effective_rule_priority(attributes)?;
             if prio.raw() > crate::native::index::OWISE_PRIORITY
                 && let Pattern::Implies { right, .. } = pattern.as_ref()
                 && let Some((lhs_pat, _, _)) = extract_equation_body(right)
@@ -1628,6 +1776,8 @@ fn compile_module_axioms(
         }
     }
 
+    let mut unsupported_axioms: Vec<UnsupportedAxiom> = Vec::new();
+    let mut axiom_index = 0_usize;
     for module in modules {
         for sentence in &module.sentences {
             let Sentence::Axiom {
@@ -1638,7 +1788,21 @@ fn compile_module_axioms(
             else {
                 continue;
             };
-            if is_structural_axiom(attributes) || is_builtin_injection_collapse_axiom(pattern) {
+            let current_axiom_idx = axiom_index;
+            axiom_index = axiom_index.saturating_add(1);
+            if is_builtin_injection_collapse_axiom(pattern) {
+                continue;
+            }
+            if let Some(structural_attr) = find_structural_axiom_attr(attributes) {
+                if structural_axiom_body_valid(structural_attr, pattern) {
+                    continue;
+                }
+                unsupported_axioms.push(UnsupportedAxiom {
+                    axiom_index: current_axiom_idx,
+                    reason: format!(
+                        "axiom carrying structural attribute `{structural_attr}` has non-structural body"
+                    ),
+                });
                 continue;
             }
             for sv in sort_vars {
@@ -1646,7 +1810,7 @@ fn compile_module_axioms(
             }
             let expanded = expand_aliases(pattern, aliases, 0)?;
             let mut vars = VarAllocator::default();
-            if let Some(rule) = try_compile_axiom(
+            match try_compile_axiom(
                 &expanded,
                 attributes,
                 next_rule_id,
@@ -1654,33 +1818,48 @@ fn compile_module_axioms(
                 table,
                 &mut vars,
             )? {
-                vars.register_names(table);
-                if rule.theory == TheoryKind::Rewrite
-                    && rule.requires.is_true()
-                    && rule.ensures.is_true()
-                    && rule.lhs.is_ground()
-                    && let crate::native::term::TermKind::Variable {
-                        sort: rhs_sort,
-                        is_set: false,
-                        ..
-                    } = rule.rhs.kind()
-                    && let Some(ctors) = nullary_nojunk_sorts.get(rhs_sort)
-                {
-                    for ctor in ctors {
-                        let inst = CompiledRule::new(
-                            RuleId::new(next_rule_id),
-                            TheoryKind::Rewrite,
-                            rule.lhs.clone(),
-                            Term::application(ctor.clone(), Vec::new()),
-                        )
-                        .with_otherwise(rule.is_otherwise)
-                        .with_priority(rule.priority);
-                        compiled_rules.push(inst);
+                CompiledAxiom::Structural => {}
+                CompiledAxiom::Unsupported(reason) => {
+                    unsupported_axioms.push(UnsupportedAxiom {
+                        axiom_index: current_axiom_idx,
+                        reason,
+                    });
+                }
+                CompiledAxiom::Rule(rule, warning) => {
+                    if let Some(reason) = warning {
+                        unsupported_axioms.push(UnsupportedAxiom {
+                            axiom_index: current_axiom_idx,
+                            reason,
+                        });
+                    }
+                    vars.register_names(table);
+                    if rule.theory == TheoryKind::Rewrite
+                        && rule.requires.is_true()
+                        && rule.ensures.is_true()
+                        && rule.lhs.is_ground()
+                        && let crate::native::term::TermKind::Variable {
+                            sort: rhs_sort,
+                            is_set: false,
+                            ..
+                        } = rule.rhs.kind()
+                        && let Some(ctors) = nullary_nojunk_sorts.get(rhs_sort)
+                    {
+                        for ctor in ctors {
+                            let inst = CompiledRule::new(
+                                RuleId::new(next_rule_id),
+                                TheoryKind::Rewrite,
+                                rule.lhs.clone(),
+                                Term::application(ctor.clone(), Vec::new()),
+                            )
+                            .with_otherwise(rule.is_otherwise)
+                            .with_priority(rule.priority);
+                            compiled_rules.push(inst);
+                            next_rule_id = next_rule_id.saturating_add(1);
+                        }
+                    } else {
+                        compiled_rules.push(rule);
                         next_rule_id = next_rule_id.saturating_add(1);
                     }
-                } else {
-                    compiled_rules.push(rule);
-                    next_rule_id = next_rule_id.saturating_add(1);
                 }
             }
         }
@@ -1738,7 +1917,7 @@ fn compile_module_axioms(
             next_rule_id = next_rule_id.saturating_add(1);
         }
     }
-    Ok(compiled_rules)
+    Ok((compiled_rules, unsupported_axioms))
 }
 
 fn is_builtin_injection_collapse_axiom(pattern: &Pattern) -> bool {
@@ -1781,11 +1960,16 @@ pub struct NativeSymbolicEngine {
 fn build_smt_decider(
     theory: &NativeTheory,
     config: &RuntimeConfig,
-) -> Option<Arc<Mutex<ValidityDecider>>> {
-    let SmtMode::Z3 { rlimit, .. } = config.smt_mode else {
-        return None;
+) -> Result<Option<Arc<Mutex<ValidityDecider>>>, SymbolicError> {
+    let SmtMode::Z3 { rlimit, timeout_ms } = config.smt_mode else {
+        return Ok(None);
     };
-    let smt_cfg = SubprocessSmtConfig::discover_z3()?.with_rlimit(rlimit);
+    let Some(smt_cfg) = SubprocessSmtConfig::discover_z3() else {
+        return Err(SymbolicError::Engine(
+            "SmtMode::Z3 requested but no `z3` executable was found".to_owned(),
+        ));
+    };
+    let smt_cfg = smt_cfg.with_rlimit(rlimit).with_timeout_ms(timeout_ms);
     let factory = SubprocessSmtFactory::new(smt_cfg)
         .with_symbol_table(Arc::clone(&theory.symbol_table));
     let decider = ValidityDecider::with_rlimit(
@@ -1794,15 +1978,20 @@ fn build_smt_decider(
         Arc::new(factory),
         DEFAULT_SMT_CACHE_CAPACITY,
     );
-    Some(Arc::new(Mutex::new(decider)))
+    Ok(Some(Arc::new(Mutex::new(decider))))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn build_smt_decider(
     _theory: &NativeTheory,
-    _config: &RuntimeConfig,
-) -> Option<Arc<Mutex<ValidityDecider>>> {
-    None
+    config: &RuntimeConfig,
+) -> Result<Option<Arc<Mutex<ValidityDecider>>>, SymbolicError> {
+    if matches!(config.smt_mode, crate::config::SmtMode::Z3 { .. }) {
+        return Err(SymbolicError::Engine(
+            "SmtMode::Z3 is unavailable on wasm32 targets".to_owned(),
+        ));
+    }
+    Ok(None)
 }
 
 impl NativeSymbolicEngine {
@@ -1810,7 +1999,7 @@ impl NativeSymbolicEngine {
     /// [`BucketTaggedNormalFormCache`].
     #[must_use]
     pub fn new(theory: Arc<NativeTheory>, config: Arc<RuntimeConfig>) -> Self {
-        let smt_decider = build_smt_decider(&theory, &config);
+        let smt_decider = build_smt_decider(&theory, &config).ok().flatten();
         Self {
             theory,
             config,
@@ -1824,16 +2013,23 @@ impl NativeSymbolicEngine {
     /// Internalizes `def` starting at `main_module` and constructs a [`NativeSymbolicEngine`].
     ///
     /// # Errors
-    /// Returns [`SymbolicError`] if definition internalization fails.
+    /// Returns [`SymbolicError`] if definition internalization fails or if `SmtMode::Z3` was
+    /// requested without an installed `z3` executable.
     pub fn from_kore_definition(
         def: &Definition,
         main_module: &str,
         config: Arc<RuntimeConfig>,
     ) -> Result<Self, SymbolicError> {
         let (theory, aliases) = internalize_kore_definition_with_aliases(def, main_module)?;
-        let mut engine = Self::new(Arc::new(theory), config);
-        engine.aliases = Arc::new(aliases);
-        Ok(engine)
+        let smt_decider = build_smt_decider(&theory, &config)?;
+        Ok(Self {
+            theory: Arc::new(theory),
+            config,
+            normal_form_cache: Arc::new(Mutex::new(BucketTaggedNormalFormCache::new())),
+            smt_decider,
+            external_hooks: None,
+            aliases: Arc::new(aliases),
+        })
     }
 
     /// Creates a native engine sharing an existing [`BucketTaggedNormalFormCache`].
@@ -1843,7 +2039,7 @@ impl NativeSymbolicEngine {
         config: Arc<RuntimeConfig>,
         normal_form_cache: Arc<Mutex<BucketTaggedNormalFormCache>>,
     ) -> Self {
-        let smt_decider = build_smt_decider(&theory, &config);
+        let smt_decider = build_smt_decider(&theory, &config).ok().flatten();
         Self {
             theory,
             config,
@@ -1889,7 +2085,7 @@ impl NativeSymbolicEngine {
         touched_buckets: &[ConsultedBucket],
     ) -> Self {
         let _ = self.invalidate_normal_form_buckets(touched_buckets);
-        let smt_decider = build_smt_decider(&patched, &self.config);
+        let smt_decider = build_smt_decider(&patched, &self.config).ok().flatten();
         Self {
             theory: patched,
             config: Arc::clone(&self.config),
@@ -1967,7 +2163,12 @@ impl NativeSymbolicEngine {
             && let Some((cached_nf, cached_buckets)) =
                 self.cache_lookup(&initial_state.term, request.reading_policy)
         {
-            let state_pat = externalize_term_ast(&cached_nf, &self.theory.symbol_table)?;
+            let state_pat = state_to_kore_pattern_with_vars(
+                &PatternState::from_term(cached_nf),
+                &self.theory.symbol_table,
+                extra_var_names,
+            )
+            .map_err(|err| SymbolicError::Engine(err.to_string()))?;
             let raw_trace = request.coverage.map(|cov| EvalTrace {
                 hit_rules: Vec::new(),
                 consulted_buckets: cached_buckets,
@@ -2140,14 +2341,6 @@ impl SymbolicEngine for NativeSymbolicEngine {
         self.emit_telemetry(telemetry, started, &outcome);
         Ok(outcome)
     }
-}
-
-fn externalize_term_ast(term: &Term, table: &SymbolTable) -> Result<Pattern, SymbolicError> {
-    let mut sink = AstKoreSink::new();
-    externalize_term(term, table, &mut sink)
-        .map_err(|err| SymbolicError::Engine(err.to_string()))?;
-    sink.finish()
-        .map_err(|err| SymbolicError::Engine(err.to_string()))
 }
 
 fn externalize_state_ast(
@@ -2399,35 +2592,104 @@ fn parse_symbol_flags(attributes: &Attributes) -> SymbolFlags {
     flags
 }
 
-fn is_structural_axiom(attributes: &Attributes) -> bool {
-    STRUCTURAL_AXIOM_ATTRS
-        .iter()
-        .any(|attr| attributes.find_by_symbol(attr).is_some())
+enum CompiledAxiom {
+    Rule(CompiledRule, Option<String>),
+    Structural,
+    Unsupported(String),
 }
 
-fn effective_rule_priority(attributes: &Attributes) -> (RulePriority, bool) {
+fn find_structural_axiom_attr(attributes: &Attributes) -> Option<&'static str> {
+    STRUCTURAL_AXIOM_ATTRS
+        .iter()
+        .copied()
+        .find(|attr| attributes.find_by_symbol(attr).is_some())
+}
+
+fn structural_axiom_body_valid(attr: &str, mut pattern: &Pattern) -> bool {
+    while let Pattern::Forall { body, .. } = pattern {
+        pattern = body.as_ref();
+    }
+    match attr {
+        "subsort" => match pattern {
+            Pattern::Exists { body, .. } => matches!(
+                body.as_ref(),
+                Pattern::Equals { left, .. }
+                    if matches!(left.as_ref(), Pattern::Application { symbol, .. } if symbol.as_str() == "inj")
+            ),
+            Pattern::Equals { left, .. } => {
+                matches!(left.as_ref(), Pattern::Application { symbol, .. } if symbol.as_str() == "inj")
+            }
+            Pattern::Implies { right, .. } => matches!(
+                right.as_ref(),
+                Pattern::Equals { .. } | Pattern::Exists { .. } | Pattern::In { .. }
+            ),
+            _ => false,
+        },
+        "functional" | "total" => matches!(
+            pattern,
+            Pattern::Exists { .. }
+                | Pattern::Implies { .. }
+                | Pattern::Ceil { .. }
+                | Pattern::Equals { .. }
+        ),
+        "constructor" | "no-confusion" | "no-junk" => !matches!(pattern, Pattern::Rewrites { .. }),
+        "assoc" | "comm" | "idem" | "unit" | "element" | "concat" | "overload"
+        | "symbol-overload" => matches!(
+            pattern,
+            Pattern::Equals { .. }
+                | Pattern::Implies { .. }
+                | Pattern::Exists { .. }
+                | Pattern::Ceil { .. }
+                | Pattern::Top { .. }
+        ),
+        _ => !matches!(pattern, Pattern::Rewrites { .. }),
+    }
+}
+
+fn effective_rule_priority(
+    attributes: &Attributes,
+) -> Result<(RulePriority, bool, Option<String>), SymbolicError> {
     let is_otherwise = attributes.find_by_symbol("owise").is_some();
     let mut best: Option<u32> = if is_otherwise {
         Some(RulePriority::OWISE.raw())
     } else {
         None
     };
+    let mut warning: Option<String> = None;
     for attr in attributes {
         let Pattern::Application { symbol, args, .. } = attr else {
             continue;
         };
-        if symbol.as_str() == "priority"
-            && let [Pattern::StringLiteral(raw)] = args.as_ref()
-            && let Ok(signed) = raw.trim().parse::<i64>()
-            && let Ok(val) = u32::try_from(signed)
-        {
-            best = Some(best.map_or(val, |cur| cur.min(val)));
+        if symbol.as_str() == "priority" {
+            let [Pattern::StringLiteral(raw)] = args.as_ref() else {
+                return Err(SymbolicError::InvalidRequest(
+                    "malformed `priority` attribute: expected a single string literal argument"
+                        .to_owned(),
+                ));
+            };
+            let trimmed = raw.trim();
+            if let Some(val) = trimmed
+                .parse::<i64>()
+                .ok()
+                .and_then(|v| u32::try_from(v).ok())
+            {
+                best = Some(best.map_or(val, |cur| cur.min(val)));
+            } else {
+                // KORE-in-K ruling `kk:t409-priority-not-numeral`: a string literal priority that
+                // is not an unsigned decimal numeral (e.g. `"-1"` or `""`) is an unstated priority.
+                // Record it in `unsupported_axioms` rather than aborting load so standalone rules
+                // still execute per `t409`.
+                warning = Some(format!(
+                    "non-numeral `priority` attribute `{raw}` (unstated priority)"
+                ));
+            }
         }
     }
-    (
+    Ok((
         best.map_or(RulePriority::DEFAULT, RulePriority::new),
         is_otherwise,
-    )
+        warning,
+    ))
 }
 
 fn extract_axiom_label(attributes: &Attributes) -> Option<Arc<str>> {
@@ -2456,8 +2718,8 @@ fn try_compile_axiom(
     high_prio_eq_heads: &FxHashSet<String>,
     table: &mut SymbolTable,
     vars: &mut VarAllocator,
-) -> Result<Option<CompiledRule>, SymbolicError> {
-    let (priority, is_otherwise) = effective_rule_priority(attributes);
+) -> Result<CompiledAxiom, SymbolicError> {
+    let (priority, is_otherwise, prio_warning) = effective_rule_priority(attributes)?;
     let label = extract_axiom_label(attributes);
 
     let mut pattern = pattern;
@@ -2468,14 +2730,18 @@ fn try_compile_axiom(
     match pattern {
         Pattern::Rewrites { left, right, .. } => {
             let Some((raw_lhs_pat, req_pats)) = split_term_and_predicates(left) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "rewrite rule LHS has no extractable term".to_owned(),
+                ));
             };
             let mut lifted_preds: Vec<Pattern> = Vec::new();
             let mut top_counter = 0usize;
             let norm_lhs = normalize_lhs_pattern(raw_lhs_pat, &mut lifted_preds, &mut top_counter);
             let unwrapped_right = unwrap_exists(right);
             let Some((rhs_pat, ens_pats)) = split_term_and_predicates(unwrapped_right) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "rewrite rule RHS has no extractable term".to_owned(),
+                ));
             };
             let lhs = internalize_term_mut(&norm_lhs, table, vars)?;
             let rhs = internalize_term_mut(rhs_pat, table, vars)?;
@@ -2485,35 +2751,44 @@ fn try_compile_axiom(
             }
             let requires = internalize_predicate_conjunction_mut(&all_reqs, table, vars)?;
             let ensures = internalize_predicate_conjunction_mut(&ens_pats, table, vars)?;
-            Ok(Some(
+            Ok(CompiledAxiom::Rule(
                 CompiledRule::new(RuleId::new(rule_id), TheoryKind::Rewrite, lhs, rhs)
                     .with_otherwise(is_otherwise)
                     .with_priority(priority)
                     .with_requires(requires)
                     .with_ensures(ensures)
                     .with_label(label),
+                prio_warning,
             ))
         }
         Pattern::Implies { left, right, .. } => {
             let Some((lhs_pat, rhs_pat, extra_ens)) = extract_equation_body(right) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "implication axiom RHS is not a supported equation shape".to_owned(),
+                ));
             };
             let theory = classify_equation_theory(attributes, lhs_pat);
             if theory == TheoryKind::Ceil {
-                return Ok(None);
+                return Ok(CompiledAxiom::Structural);
             }
             let Some((lhs_term_pat, lhs_preds)) = split_term_and_predicates(lhs_pat) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "equation LHS has no extractable term".to_owned(),
+                ));
             };
             if pattern_contains_top(lhs_term_pat) {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "equation LHS contains `\\top` in term position".to_owned(),
+                ));
             }
             let (rhs_term_opt, mut rhs_preds) =
                 if let Some((t, preds)) = split_term_and_predicates(rhs_pat) {
                     (Some(t), preds)
                 } else {
                     let Some(only_preds) = split_pure_predicates(rhs_pat) else {
-                        return Ok(None);
+                        return Ok(CompiledAxiom::Unsupported(
+                            "equation RHS is neither a term nor a pure predicate".to_owned(),
+                        ));
                     };
                     (None, only_preds)
                 };
@@ -2549,16 +2824,20 @@ fn try_compile_axiom(
             } else {
                 let Ok(ensures) = internalize_predicate_conjunction_mut(&rhs_preds, table, vars)
                 else {
-                    return Ok(None);
+                    return Ok(CompiledAxiom::Unsupported(
+                        "equation predicate-only RHS could not be internalized".to_owned(),
+                    ));
                 };
                 if predicate_is_provably_false(&ensures, table) {
                     (Term::bottom(lhs.sort()), Predicate::truth(), false)
                 } else {
-                    return Ok(None);
+                    return Ok(CompiledAxiom::Unsupported(
+                        "equation predicate-only RHS is not provably false".to_owned(),
+                    ));
                 }
             };
 
-            Ok(Some(
+            Ok(CompiledAxiom::Rule(
                 CompiledRule::new(RuleId::new(rule_id), theory, lhs, rhs)
                     .with_otherwise(is_otherwise)
                     .with_priority(priority)
@@ -2566,6 +2845,7 @@ fn try_compile_axiom(
                     .with_ensures(ensures)
                     .with_self_equation(is_self_eq)
                     .with_label(label),
+                prio_warning,
             ))
         }
         Pattern::Equals { left, right, .. } => {
@@ -2576,7 +2856,10 @@ fn try_compile_axiom(
             let right_sub_left = right_vars.is_subset(&left_vars);
             let left_sub_right = left_vars.is_subset(&right_vars);
             if !right_sub_left && !left_sub_right {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "unoriented equality axiom has incomparable free variables on left and right"
+                        .to_owned(),
+                ));
             }
             let left_is_ctor_only = matches!(
                 left.as_ref(),
@@ -2596,8 +2879,16 @@ fn try_compile_axiom(
                 (Pattern::ElementVariable { .. }, Pattern::Application { .. }) => {
                     (right.as_ref(), left.as_ref())
                 }
-                (Pattern::ElementVariable { .. }, _) => return Ok(None),
-                (_, Pattern::ElementVariable { .. }) if !right_sub_left => return Ok(None),
+                (Pattern::ElementVariable { .. }, _) => {
+                    return Ok(CompiledAxiom::Unsupported(
+                        "equality axiom with bare variable LHS and non-application RHS".to_owned(),
+                    ));
+                }
+                (_, Pattern::ElementVariable { .. }) if !right_sub_left => {
+                    return Ok(CompiledAxiom::Unsupported(
+                        "equality axiom RHS variable is not bound by LHS".to_owned(),
+                    ));
+                }
                 _ if !right_sub_left && left_sub_right => (right.as_ref(), left.as_ref()),
                 _ if left_is_ctor_only && right_is_fn && left_sub_right => {
                     (right.as_ref(), left.as_ref())
@@ -2606,16 +2897,22 @@ fn try_compile_axiom(
             };
             let theory = classify_equation_theory(attributes, orient_left);
             if theory == TheoryKind::Ceil {
-                return Ok(None);
+                return Ok(CompiledAxiom::Structural);
             }
             let Some((lhs_term_pat, lhs_preds)) = split_term_and_predicates(orient_left) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "oriented equality LHS has no extractable term".to_owned(),
+                ));
             };
             if pattern_contains_top(lhs_term_pat) {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "oriented equality LHS contains `\\top` in term position".to_owned(),
+                ));
             }
             let Some((rhs_term_pat, rhs_preds)) = split_term_and_predicates(orient_right) else {
-                return Ok(None);
+                return Ok(CompiledAxiom::Unsupported(
+                    "oriented equality RHS has no extractable term".to_owned(),
+                ));
             };
             let lhs = internalize_term_mut(lhs_term_pat, table, vars)?;
             let rhs = internalize_term_mut(rhs_term_pat, table, vars)?;
@@ -2623,7 +2920,7 @@ fn try_compile_axiom(
             let ensures = internalize_predicate_conjunction_mut(&rhs_preds, table, vars)?;
             let is_self_eq = (lhs == rhs || lhs_term_pat == rhs_term_pat) && ensures.is_true();
 
-            Ok(Some(
+            Ok(CompiledAxiom::Rule(
                 CompiledRule::new(RuleId::new(rule_id), theory, lhs, rhs)
                     .with_otherwise(is_otherwise)
                     .with_priority(priority)
@@ -2631,9 +2928,13 @@ fn try_compile_axiom(
                     .with_ensures(ensures)
                     .with_self_equation(is_self_eq)
                     .with_label(label),
+                prio_warning,
             ))
         }
-        _ => Ok(None),
+        _ => Ok(CompiledAxiom::Unsupported(
+            "top-level axiom pattern is not a rewrite, conditional equation, or equality"
+                .to_owned(),
+        )),
     }
 }
 
@@ -2732,8 +3033,8 @@ fn compile_equation_lhs_and_antecedent<'a>(
         {
             let inner = internalize_term_mut(bound_pat, table, vars)?;
             if referenced_elsewhere.contains(name.as_str()) {
-                let var_id = vars.intern(name.as_str(), false);
                 let sort_id = intern_kore_sort_mut(sort, table)?;
+                let var_id = vars.intern(name.as_str(), sort_id, false);
                 built_args.push(Term::as_pattern(var_id, sort_id, inner));
             } else {
                 built_args.push(inner);
@@ -3315,12 +3616,12 @@ fn descend_term_pattern<'a>(
     match pat {
         Pattern::ElementVariable { name, sort } => {
             let sort_id = resolve_kore_sort(sort, table)?;
-            let var_id = vars.intern(name.as_str(), false);
+            let var_id = vars.intern(name.as_str(), sort_id, false);
             Ok(TermDescend::Leaf(Term::element_variable(var_id, sort_id)))
         }
         Pattern::SetVariable { name, sort } => {
             let sort_id = resolve_kore_sort(sort, table)?;
-            let var_id = vars.intern(name.as_str(), true);
+            let var_id = vars.intern(name.as_str(), sort_id, true);
             Ok(TermDescend::Leaf(Term::set_variable(var_id, sort_id)))
         }
         Pattern::DomainValue { sort, value } => {
@@ -3418,7 +3719,7 @@ fn descend_term_pattern<'a>(
                 let mut frames = Vec::with_capacity(alias_vars.len());
                 for (name, sort) in alias_vars {
                     let sort_id = resolve_kore_sort(sort, table)?;
-                    let var_id = vars.intern(name, false);
+                    let var_id = vars.intern(name, sort_id, false);
                     frames.push(TermBuildFrame::As {
                         var_id,
                         sort: sort_id,
@@ -3429,11 +3730,11 @@ fn descend_term_pattern<'a>(
             if non_vars.is_empty() && alias_vars.len() >= 2 {
                 let (base_name, base_sort) = alias_vars[0];
                 let base_sort_id = resolve_kore_sort(base_sort, table)?;
-                let base_var_id = vars.intern(base_name, false);
+                let base_var_id = vars.intern(base_name, base_sort_id, false);
                 let mut term = Term::element_variable(base_var_id, base_sort_id);
                 for (name, sort) in &alias_vars[1..] {
                     let sort_id = resolve_kore_sort(sort, table)?;
-                    let var_id = vars.intern(name, false);
+                    let var_id = vars.intern(name, sort_id, false);
                     term = Term::as_pattern(var_id, sort_id, term);
                 }
                 return Ok(TermDescend::Leaf(term));
@@ -4008,7 +4309,7 @@ fn descend_predicate_pattern<'a>(
         }
         Pattern::Exists { variable, body, .. } => {
             let sort = resolve_kore_sort(&variable.sort, table)?;
-            let var_id = vars.intern(variable.name.as_str(), false);
+            let var_id = vars.intern(variable.name.as_str(), sort, false);
             Ok(PredDescend::Push(
                 PredBuildFrame::Exists { var_id, sort },
                 body,
@@ -4016,7 +4317,7 @@ fn descend_predicate_pattern<'a>(
         }
         Pattern::Forall { variable, body, .. } => {
             let sort = resolve_kore_sort(&variable.sort, table)?;
-            let var_id = vars.intern(variable.name.as_str(), false);
+            let var_id = vars.intern(variable.name.as_str(), sort, false);
             let inner = internalize_predicate_with_vars(body, table, vars)?;
             Ok(PredDescend::Leaf(Predicate::not(Predicate::exists(
                 var_id,

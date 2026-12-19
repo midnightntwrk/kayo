@@ -1078,6 +1078,28 @@ enum HeadReduction {
     Irreducible(Term),
 }
 
+enum TheoryApplyOutcome {
+    Fired {
+        term: Term,
+        rule_scope: Option<RuleProfileScope>,
+    },
+    BlockedByUnknown,
+    NoMatch,
+}
+
+fn collect_predicate_conjuncts_flat(pred: &Predicate, out: &mut Vec<Predicate>) {
+    let mut stack = vec![pred];
+    while let Some(cur) = stack.pop() {
+        if let PredicateKind::And(items) = cur.kind() {
+            for item in items.iter().rev() {
+                stack.push(item);
+            }
+        } else if !cur.is_true() {
+            out.push(cur.clone());
+        }
+    }
+}
+
 enum DescendAction {
     PushAndDescend { frame: SimplifyFrame, child: Term },
     TailCall(Term),
@@ -1194,7 +1216,7 @@ impl<'a> Simplifier<'a> {
             match self.simplify_plain_children(&state.term, &mut ctx) {
                 Ok(term) => {
                     let raw_pred = ctx.knowledge.path_condition().clone();
-                    match self.simplify_predicate_in_context(&raw_pred, &mut ctx) {
+                    match self.simplify_path_condition(&raw_pred, &mut ctx) {
                         Ok(pred) => (term, pred, StopReason::Finished),
                         Err(SimplifyHalt::Stop(reason)) => (term, raw_pred, reason),
                         Err(SimplifyHalt::Error(err)) => return Err(*err),
@@ -1385,10 +1407,12 @@ impl<'a> Simplifier<'a> {
                                             symbol.result_sort(),
                                         )));
                                     }
-                                    if !contains_held_invalid_domain_value(
-                                        else_b,
-                                        self.symbol_table,
-                                    ) {
+                                    if else_b.is_ceil_free()
+                                        && !contains_held_invalid_domain_value(
+                                            else_b,
+                                            self.symbol_table,
+                                        )
+                                    {
                                         return Ok(DescendAction::TailCall(then_b.clone()));
                                     }
                                 }
@@ -1400,10 +1424,12 @@ impl<'a> Simplifier<'a> {
                                             symbol.result_sort(),
                                         )));
                                     }
-                                    if !contains_held_invalid_domain_value(
-                                        then_b,
-                                        self.symbol_table,
-                                    ) {
+                                    if then_b.is_ceil_free()
+                                        && !contains_held_invalid_domain_value(
+                                            then_b,
+                                            self.symbol_table,
+                                        )
+                                    {
                                         return Ok(DescendAction::TailCall(else_b.clone()));
                                     }
                                 }
@@ -1660,14 +1686,62 @@ impl<'a> Simplifier<'a> {
         }
     }
 
+    /// Simplifies a state's path condition without assuming any conjunct against itself.
+    ///
+    /// Each conjunct `c_i` is simplified under a fresh knowledge context built strictly from the
+    /// *other* conjuncts, preventing self-entailment from deleting path constraints while still
+    /// detecting cross-conjunct contradictions and redundant implied facts.
+    ///
+    /// # Errors
+    /// Returns [`SimplifyHalt`] if simplifying terms inside the path condition exhausts the
+    /// execution budget or encounters a fatal hook error.
+    pub fn simplify_path_condition(
+        &self,
+        raw_pred: &Predicate,
+        ctx: &mut SimplifyContext<'_>,
+    ) -> Result<Predicate, SimplifyHalt> {
+        if raw_pred.is_true() || raw_pred.is_false() {
+            return Ok(raw_pred.clone());
+        }
+        let mut conjuncts = Vec::new();
+        collect_predicate_conjuncts_flat(raw_pred, &mut conjuncts);
+        let mut simplified_parts: Vec<Predicate> = Vec::with_capacity(conjuncts.len());
+        for idx in 0..conjuncts.len() {
+            let mut others = Vec::with_capacity(conjuncts.len().saturating_sub(1));
+            others.extend(simplified_parts.iter().cloned());
+            others.extend(conjuncts[idx + 1..].iter().cloned());
+            let mut other_knowledge = LazyKnowledge::new(conjoin_predicates(others));
+            let mut sub_ctx = SimplifyContext {
+                knowledge: &mut other_knowledge,
+                policy: ctx.policy,
+                polls: ctx.polls,
+                coverage: ctx.coverage,
+                side_depth: ctx.side_depth,
+            };
+            let simp = self.simplify_predicate_in_context(&conjuncts[idx], &mut sub_ctx)?;
+            if simp.is_false() {
+                return Ok(Predicate::falsity());
+            }
+            if !simp.is_true() {
+                simplified_parts.push(simp);
+            }
+        }
+        Ok(conjoin_predicates(simplified_parts))
+    }
+
     fn has_simplification_bucket(&self, symbol: &Symbol, args: &[Term]) -> bool {
-        let Some(bucket) = self
-            .equation_index
-            .bucket(TheoryKind::Simplification, Some(symbol.id()))
-        else {
-            return false;
-        };
-        !(bucket.all_require_non_ctor_arg0 && args.first().is_some_and(Term::is_constructor_like))
+        for theory in [TheoryKind::Anywhere, TheoryKind::Simplification] {
+            if self.equation_index.bucket(theory, None).is_some() {
+                return true;
+            }
+            if let Some(bucket) = self.equation_index.bucket(theory, Some(symbol.id()))
+                && !(bucket.all_require_non_ctor_arg0
+                    && args.first().is_some_and(Term::is_constructor_like))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn term_needs_simplification(&self, term: &Term) -> bool {
@@ -2061,6 +2135,13 @@ impl<'a> Simplifier<'a> {
                         rule_scope: None,
                     });
                 }
+                HookEval::Bottom(sort) => {
+                    return Ok(HeadReduction::Reduced {
+                        term: Term::bottom(sort),
+                        sym_scope,
+                        rule_scope: None,
+                    });
+                }
                 HookEval::ResultWithGuard(reduced, guard) => {
                     let simplified_guard = if ctx.side_depth < MAX_SIDE_CONDITION_DEPTH {
                         let mut nested = SimplifyContext {
@@ -2116,21 +2197,32 @@ impl<'a> Simplifier<'a> {
             }
         }
 
-        for theory in [TheoryKind::Function, TheoryKind::Simplification] {
+        let mut any_blocked_by_unknown = false;
+        for theory in [
+            TheoryKind::Function,
+            TheoryKind::Anywhere,
+            TheoryKind::Simplification,
+        ] {
             if self.equation_index.bucket(theory, Some(symbol.id())).is_none()
                 && self.equation_index.bucket(theory, None).is_none()
             {
                 continue;
             }
             match self.try_apply_theory_equations(theory, app_term, symbol, args.first(), ctx) {
-                Ok(Some((reduced, rule_scope))) => {
+                Ok(TheoryApplyOutcome::Fired {
+                    term: reduced,
+                    rule_scope,
+                }) => {
                     return Ok(HeadReduction::Reduced {
                         term: reduced,
                         sym_scope,
                         rule_scope,
                     });
                 }
-                Ok(None) => {}
+                Ok(TheoryApplyOutcome::BlockedByUnknown) => {
+                    any_blocked_by_unknown = true;
+                }
+                Ok(TheoryApplyOutcome::NoMatch) => {}
                 Err(halt) => {
                     ctx.coverage.exit_symbol(sym_scope, ctx.polls.polls());
                     return Err(halt);
@@ -2139,7 +2231,12 @@ impl<'a> Simplifier<'a> {
         }
 
         ctx.coverage.exit_symbol(sym_scope, ctx.polls.polls());
-        Ok(HeadReduction::Irreducible(app_term.with_evaluated()))
+        let normal = if any_blocked_by_unknown {
+            app_term.clone()
+        } else {
+            app_term.with_evaluated()
+        };
+        Ok(HeadReduction::Irreducible(normal))
     }
 
     #[expect(
@@ -2153,9 +2250,10 @@ impl<'a> Simplifier<'a> {
         symbol: &Symbol,
         arg0: Option<&Term>,
         ctx: &mut SimplifyContext<'_>,
-    ) -> Result<Option<(Term, Option<RuleProfileScope>)>, SimplifyHalt> {
+    ) -> Result<TheoryApplyOutcome, SimplifyHalt> {
         let mut fired: Option<(Term, Option<RuleProfileScope>)> = None;
         let mut stopped: Option<SimplifyHalt> = None;
+        let mut any_unknown_guard = false;
 
         let _ = self.equation_index.for_each_candidate_group(
             theory,
@@ -2269,11 +2367,14 @@ impl<'a> Simplifier<'a> {
                     }
                 }
                 if blocked_by_symbolic {
-                    if ctx.policy.fail_on_open_reading {
-                        ctx.polls.record_stop_reason(StopReason::OpenReading);
-                        stopped = Some(SimplifyHalt::Stop(StopReason::OpenReading));
+                    any_unknown_guard = true;
+                    if theory != TheoryKind::Simplification {
+                        if ctx.policy.fail_on_open_reading {
+                            ctx.polls.record_stop_reason(StopReason::OpenReading);
+                            stopped = Some(SimplifyHalt::Stop(StopReason::OpenReading));
+                        }
+                        return ControlFlow::Break(());
                     }
-                    return ControlFlow::Break(());
                 }
                 ControlFlow::Continue(())
             },
@@ -2282,7 +2383,13 @@ impl<'a> Simplifier<'a> {
         if let Some(reason) = stopped {
             return Err(reason);
         }
-        Ok(fired)
+        if let Some((term, rule_scope)) = fired {
+            Ok(TheoryApplyOutcome::Fired { term, rule_scope })
+        } else if any_unknown_guard {
+            Ok(TheoryApplyOutcome::BlockedByUnknown)
+        } else {
+            Ok(TheoryApplyOutcome::NoMatch)
+        }
     }
 
     /// Evaluates a rule's matching `side_condition` and `requires` guard under `ctx`.
@@ -2406,16 +2513,26 @@ impl<'a> Simplifier<'a> {
         orig_pred: &Predicate,
         ctx: &mut SimplifyContext<'_>,
     ) -> Result<Predicate, SimplifyHalt> {
-        if matches!(sl.kind(), TermKind::Bottom { .. })
-            || matches!(sr.kind(), TermKind::Bottom { .. })
-        {
-            return if matches!(sl.kind(), TermKind::Bottom { .. })
-                && matches!(sr.kind(), TermKind::Bottom { .. })
-            {
-                Ok(Predicate::truth())
-            } else {
-                Ok(Predicate::falsity())
-            };
+        match (
+            matches!(sl.kind(), TermKind::Bottom { .. }),
+            matches!(sr.kind(), TermKind::Bottom { .. }),
+        ) {
+            (true, true) => return Ok(Predicate::truth()),
+            (true, false) => {
+                return if sr.is_ceil_free() {
+                    Ok(Predicate::falsity())
+                } else {
+                    Ok(Predicate::not(Predicate::ceil(sr.clone())))
+                };
+            }
+            (false, true) => {
+                return if sl.is_ceil_free() {
+                    Ok(Predicate::falsity())
+                } else {
+                    Ok(Predicate::not(Predicate::ceil(sl.clone())))
+                };
+            }
+            (false, false) => {}
         }
         if sl.ptr_eq(sr) || sl == sr {
             return Ok(Predicate::truth());
@@ -2490,8 +2607,7 @@ impl<'a> Simplifier<'a> {
                     let eq = Predicate::equals(ca.clone(), cb.clone());
                     return self.simplify_predicate_terms(&eq, ctx);
                 }
-                if !self.symbol_table.is_subsort(*fa, *fb)
-                    && !self.symbol_table.is_subsort(*fb, *fa)
+                if !self.symbol_table.have_common_subsort(*fa, *fb)
                 {
                     return Ok(Predicate::falsity());
                 }

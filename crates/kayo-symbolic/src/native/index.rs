@@ -213,12 +213,15 @@ impl CompiledRule {
     }
 }
 
-/// Extracts the head [`SymbolId`] of `term` when it is an application.
+/// Extracts the head [`SymbolId`] of `term` when it is an application (unwrapping `#as` aliases).
 #[must_use]
-pub fn extract_head_symbol(term: &Term) -> Option<SymbolId> {
-    match term.kind() {
-        TermKind::Application { symbol, .. } => Some(symbol.id()),
-        _ => None,
+pub fn extract_head_symbol(mut term: &Term) -> Option<SymbolId> {
+    loop {
+        match term.kind() {
+            TermKind::Application { symbol, .. } => return Some(symbol.id()),
+            TermKind::As { pattern, .. } => term = pattern,
+            _ => return None,
+        }
     }
 }
 
@@ -642,56 +645,73 @@ impl RuleIndex {
         let mut consulted_any = false;
 
         if let Some(head_id) = head {
-            if let Some(bucket) = partition
+            let head_bucket = partition
                 .by_head
                 .get(head_id.index())
-                .and_then(Option::as_ref)
-            {
+                .and_then(Option::as_ref);
+            let head_groups = head_bucket.map_or(&[][..], RuleBucket::priority_groups);
+            let skip_non_ctor = head_bucket.is_some_and(|b| {
+                b.all_require_non_ctor_arg0 && arg0.is_some_and(Term::is_constructor_like)
+            });
+            let wild_groups = partition
+                .wildcard_bucket
+                .as_ref()
+                .map_or(&[][..], RuleBucket::priority_groups);
+
+            if !head_groups.is_empty() || !wild_groups.is_empty() {
                 consulted_any = true;
-                let skip_non_ctor = bucket.all_require_non_ctor_arg0
-                    && arg0.is_some_and(Term::is_constructor_like);
-                for group in bucket.priority_groups() {
-                    let consulted = ConsultedBucket::new(
-                        theory,
-                        head_id.raw(),
-                        u64::from(group.priority.raw()),
-                    );
-                    let candidates = if skip_non_ctor {
-                        &[]
-                    } else {
-                        group.candidates_for_key(&key)
+                let mut hi = 0_usize;
+                let mut wi = 0_usize;
+                while hi < head_groups.len() || wi < wild_groups.len() {
+                    let take_head = match (head_groups.get(hi), wild_groups.get(wi)) {
+                        (Some(hg), Some(wg)) => hg.priority <= wg.priority,
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                        (None, None) => break,
                     };
-                    if visit(
-                        consulted,
-                        CandidateGroup {
-                            priority: group.priority,
-                            rules: candidates,
-                        },
-                    )
-                    .is_break()
-                    {
-                        return ControlFlow::Break(());
-                    }
-                }
-            }
-            if let Some(wildcard) = &partition.wildcard_bucket {
-                consulted_any = true;
-                for group in wildcard.priority_groups() {
-                    let consulted = ConsultedBucket::new(
-                        theory,
-                        WILDCARD_HEAD_SYMBOL_INDEX,
-                        u64::from(group.priority.raw()),
-                    );
-                    if visit(
-                        consulted,
-                        CandidateGroup {
-                            priority: group.priority,
-                            rules: &group.rules,
-                        },
-                    )
-                    .is_break()
-                    {
-                        return ControlFlow::Break(());
+                    if take_head {
+                        let group = &head_groups[hi];
+                        hi += 1;
+                        let consulted = ConsultedBucket::new(
+                            theory,
+                            head_id.raw(),
+                            u64::from(group.priority.raw()),
+                        );
+                        let candidates = if skip_non_ctor {
+                            &[]
+                        } else {
+                            group.candidates_for_key(&key)
+                        };
+                        if visit(
+                            consulted,
+                            CandidateGroup {
+                                priority: group.priority,
+                                rules: candidates,
+                            },
+                        )
+                        .is_break()
+                        {
+                            return ControlFlow::Break(());
+                        }
+                    } else {
+                        let group = &wild_groups[wi];
+                        wi += 1;
+                        let consulted = ConsultedBucket::new(
+                            theory,
+                            WILDCARD_HEAD_SYMBOL_INDEX,
+                            u64::from(group.priority.raw()),
+                        );
+                        if visit(
+                            consulted,
+                            CandidateGroup {
+                                priority: group.priority,
+                                rules: &group.rules,
+                            },
+                        )
+                        .is_break()
+                        {
+                            return ControlFlow::Break(());
+                        }
                     }
                 }
             }
