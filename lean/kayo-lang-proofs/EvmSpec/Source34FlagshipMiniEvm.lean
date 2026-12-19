@@ -11,6 +11,35 @@ set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 
 namespace KayoSpec.EvmSpec
+inductive EvmEvent where
+  | Op : (cost : UInt64) → EvmEvent
+def __kayo_canon_EvmEvent (x : EvmEvent) : String :=
+  match x with
+  | .Op a0 => "ctor_struct(EvmEvent::Op{" ++ String.intercalate ", " [("cost: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon EvmEvent := ⟨__kayo_canon_EvmEvent⟩
+instance : Repr EvmEvent where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_EvmEvent (x y : EvmEvent) : Bool :=
+  match x, y with
+  | .Op a0, .Op b0 => (a0 == b0)
+instance : BEq EvmEvent := ⟨__kayo_eq_EvmEvent⟩
+inductive EvmOp where
+  | Push : UInt64 → EvmOp
+  | Add : EvmOp
+  | Hash : EvmOp
+def __kayo_canon_EvmOp (x : EvmOp) : String :=
+  match x with
+  | .Push a0 => "ctor(EvmOp::Push(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Add => "ctor(EvmOp::Add" ++ String.intercalate ", " [] ++ ")"
+  | .Hash => "ctor(EvmOp::Hash" ++ String.intercalate ", " [] ++ ")"
+instance : KayoCanon EvmOp := ⟨__kayo_canon_EvmOp⟩
+instance : Repr EvmOp where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_EvmOp (x y : EvmOp) : Bool :=
+  match x, y with
+  | .Push a0, .Push b0 => (a0 == b0)
+  | .Add, .Add => true
+  | .Hash, .Hash => true
+  | _, _ => false
+instance : BEq EvmOp := ⟨__kayo_eq_EvmOp⟩
 structure MiniEvmTapes where
   stack : (List UInt64)
   gas : UInt64

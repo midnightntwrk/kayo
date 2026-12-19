@@ -5,6 +5,174 @@ public import Spec.Helpers
 public import Spec.EvalBase
 meta import Lean.Elab.Command
 
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+set_option maxHeartbeats 8000000
+
+namespace KayoSpec
+inductive EvalFlow where
+  | Ok : KVal → EvalFlow
+  | PropNone : EvalFlow
+  | PropErr : KVal → EvalFlow
+  | Refused : String → EvalFlow
+def __kayo_canon_EvalFlow (x : EvalFlow) : String :=
+  match x with
+  | .Ok a0 => "ctor(EvalFlow::Ok(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .PropNone => "ctor(EvalFlow::PropNone" ++ String.intercalate ", " [] ++ ")"
+  | .PropErr a0 => "ctor(EvalFlow::PropErr(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Refused a0 => "ctor(EvalFlow::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon EvalFlow := ⟨__kayo_canon_EvalFlow⟩
+instance : Repr EvalFlow where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_EvalFlow (x y : EvalFlow) : Bool :=
+  match x, y with
+  | .Ok a0, .Ok b0 => (a0 == b0)
+  | .PropNone, .PropNone => true
+  | .PropErr a0, .PropErr b0 => (a0 == b0)
+  | .Refused a0, .Refused b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq EvalFlow := ⟨__kayo_eq_EvalFlow⟩
+structure HookEntry where
+  hook_ns : String
+  op_name : String
+  args : (List KVal)
+  res : KVal
+def __kayo_canon_HookEntry (x : HookEntry) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(HookEntry{" ++ String.intercalate ", " [("args: " ++ (KayoCanon.kCanon a2)), ("hook_ns: " ++ (KayoCanon.kCanon a0)), ("op_name: " ++ (KayoCanon.kCanon a1)), ("res: " ++ (KayoCanon.kCanon a3))] ++ "})"
+instance : KayoCanon HookEntry := ⟨__kayo_canon_HookEntry⟩
+instance : Repr HookEntry where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_HookEntry (x y : HookEntry) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3, .mk b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
+instance : BEq HookEntry := ⟨__kayo_eq_HookEntry⟩
+structure SealedFn where
+  name : String
+  params : (List KParam)
+  ret_ty : KType
+  req : (Option KExpr)
+  decreases : (Option KExpr)
+  body : KBlock
+def __kayo_canon_SealedFn (x : SealedFn) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(SealedFn{" ++ String.intercalate ", " [("body: " ++ (KayoCanon.kCanon a5)), ("decreases: " ++ (KayoCanon.kCanon a4)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a1)), ("req: " ++ (KayoCanon.kCanon a3)), ("ret_ty: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon SealedFn := ⟨__kayo_canon_SealedFn⟩
+instance : Repr SealedFn where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_SealedFn (x y : SealedFn) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5, .mk b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
+instance : BEq SealedFn := ⟨__kayo_eq_SealedFn⟩
+structure SealedRule where
+  name : String
+  has_params : Bool
+  params : (List KParam)
+  ret_ty : (Option KType)
+  trans : (Option (KStatePat × KStateExpr))
+  diffs : (List KTapeDiff)
+  wh : (Option KBlock)
+def __kayo_canon_SealedRule (x : SealedRule) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(SealedRule{" ++ String.intercalate ", " [("diffs: " ++ (KayoCanon.kCanon a5)), ("has_params: " ++ (KayoCanon.kCanon a1)), ("name: " ++ (KayoCanon.kCanon a0)), ("params: " ++ (KayoCanon.kCanon a2)), ("ret_ty: " ++ (KayoCanon.kCanon a3)), ("trans: " ++ (KayoCanon.kCanon a4)), ("wh: " ++ (KayoCanon.kCanon a6))] ++ "})"
+instance : KayoCanon SealedRule := ⟨__kayo_canon_SealedRule⟩
+instance : Repr SealedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_SealedRule (x y : SealedRule) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5 a6, .mk b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
+instance : BEq SealedRule := ⟨__kayo_eq_SealedRule⟩
+structure SealedMachine where
+  name : String
+  tps : (KayoMap String KType)
+  ro_tps : (KayoSet String)
+  sts : (List KVariantDecl)
+  terminals : (KayoSet String)
+  rls : (List SealedRule)
+def __kayo_canon_SealedMachine (x : SealedMachine) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(SealedMachine{" ++ String.intercalate ", " [("name: " ++ (KayoCanon.kCanon a0)), ("rls: " ++ (KayoCanon.kCanon a5)), ("ro_tps: " ++ (KayoCanon.kCanon a2)), ("sts: " ++ (KayoCanon.kCanon a3)), ("terminals: " ++ (KayoCanon.kCanon a4)), ("tps: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon SealedMachine := ⟨__kayo_canon_SealedMachine⟩
+instance : Repr SealedMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_SealedMachine (x y : SealedMachine) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5, .mk b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
+instance : BEq SealedMachine := ⟨__kayo_eq_SealedMachine⟩
+structure SealedMapping where
+  src_w : KWidth
+  arms : (List KMappingArm)
+def __kayo_canon_SealedMapping (x : SealedMapping) : String :=
+  match x with
+  | .mk a0 a1 => "struct(SealedMapping{" ++ String.intercalate ", " [("arms: " ++ (KayoCanon.kCanon a1)), ("src_w: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon SealedMapping := ⟨__kayo_canon_SealedMapping⟩
+instance : Repr SealedMapping where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_SealedMapping (x y : SealedMapping) : Bool :=
+  match x, y with
+  | .mk a0 a1, .mk b0 b1 => (a0 == b0) && (a1 == b1)
+instance : BEq SealedMapping := ⟨__kayo_eq_SealedMapping⟩
+structure EvalWorld where
+  consts : (KayoMap String KVal)
+  fns : (KayoMap String SealedFn)
+  queries : (KayoMap String ((List KParam) × (KType × KBlock)))
+  laws : (KayoMap String KLawBody)
+  mappings : (KayoMap String SealedMapping)
+  grammars : (KayoMap String ObjGrammar)
+  machines : (KayoMap String SealedMachine)
+  struct_fields : (KayoMap String (KayoMap String KType))
+  tapes_groups : (KayoMap String (List KTapeDecl))
+  tokens_groups : (KayoMap String (List ObjTokSpec))
+  hook_binds : (List HookEntry)
+  prev_measures : (KayoMap String Int)
+  in_rule_mode : Bool
+def __kayo_canon_EvalWorld (x : EvalWorld) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 => "struct(EvalWorld{" ++ String.intercalate ", " [("consts: " ++ (KayoCanon.kCanon a0)), ("fns: " ++ (KayoCanon.kCanon a1)), ("grammars: " ++ (KayoCanon.kCanon a5)), ("hook_binds: " ++ (KayoCanon.kCanon a10)), ("in_rule_mode: " ++ (KayoCanon.kCanon a12)), ("laws: " ++ (KayoCanon.kCanon a3)), ("machines: " ++ (KayoCanon.kCanon a6)), ("mappings: " ++ (KayoCanon.kCanon a4)), ("prev_measures: " ++ (KayoCanon.kCanon a11)), ("queries: " ++ (KayoCanon.kCanon a2)), ("struct_fields: " ++ (KayoCanon.kCanon a7)), ("tapes_groups: " ++ (KayoCanon.kCanon a8)), ("tokens_groups: " ++ (KayoCanon.kCanon a9))] ++ "})"
+instance : KayoCanon EvalWorld := ⟨__kayo_canon_EvalWorld⟩
+instance : Repr EvalWorld where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_EvalWorld (x y : EvalWorld) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12)
+instance : BEq EvalWorld := ⟨__kayo_eq_EvalWorld⟩
+inductive RuleFireResult where
+  | Fired : KVal → KVal → RuleFireResult
+  | NotEnabled : RuleFireResult
+  | Refused : String → RuleFireResult
+def __kayo_canon_RuleFireResult (x : RuleFireResult) : String :=
+  match x with
+  | .Fired a0 a1 => "ctor(RuleFireResult::Fired(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .NotEnabled => "ctor(RuleFireResult::NotEnabled" ++ String.intercalate ", " [] ++ ")"
+  | .Refused a0 => "ctor(RuleFireResult::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon RuleFireResult := ⟨__kayo_canon_RuleFireResult⟩
+instance : Repr RuleFireResult where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_RuleFireResult (x y : RuleFireResult) : Bool :=
+  match x, y with
+  | .Fired a0 a1, .Fired b0 b1 => (a0 == b0) && (a1 == b1)
+  | .NotEnabled, .NotEnabled => true
+  | .Refused a0, .Refused b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq RuleFireResult := ⟨__kayo_eq_RuleFireResult⟩
+inductive WhereOutcome where
+  | Matched : (KayoMap String KVal) → KVal → KVal → WhereOutcome
+  | Rollback : WhereOutcome
+  | Refused : String → WhereOutcome
+def __kayo_canon_WhereOutcome (x : WhereOutcome) : String :=
+  match x with
+  | .Matched a0 a1 a2 => "ctor(WhereOutcome::Matched(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Rollback => "ctor(WhereOutcome::Rollback" ++ String.intercalate ", " [] ++ ")"
+  | .Refused a0 => "ctor(WhereOutcome::Refused(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon WhereOutcome := ⟨__kayo_canon_WhereOutcome⟩
+instance : Repr WhereOutcome where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_WhereOutcome (x y : WhereOutcome) : Bool :=
+  match x, y with
+  | .Matched a0 a1 a2, .Matched b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
+  | .Rollback, .Rollback => true
+  | .Refused a0, .Refused b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq WhereOutcome := ⟨__kayo_eq_WhereOutcome⟩
+
+end KayoSpec
+end
+
 public section
 set_option autoImplicit false
 set_option linter.unusedVariables false

@@ -11,6 +11,35 @@ set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 
 namespace KayoSpec.Sm83Spec
+inductive CpuEvent where
+  | Tick : (cycles : UInt64) → CpuEvent
+def __kayo_canon_CpuEvent (x : CpuEvent) : String :=
+  match x with
+  | .Tick a0 => "ctor_struct(CpuEvent::Tick{" ++ String.intercalate ", " [("cycles: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CpuEvent := ⟨__kayo_canon_CpuEvent⟩
+instance : Repr CpuEvent where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_CpuEvent (x y : CpuEvent) : Bool :=
+  match x, y with
+  | .Tick a0, .Tick b0 => (a0 == b0)
+instance : BEq CpuEvent := ⟨__kayo_eq_CpuEvent⟩
+inductive Op where
+  | Nop : Op
+  | Ld : (dst : UInt8) → (src : UInt8) → Op
+  | Add : (src : UInt8) → Op
+def __kayo_canon_Op (x : Op) : String :=
+  match x with
+  | .Nop => "ctor(Op::Nop" ++ String.intercalate ", " [] ++ ")"
+  | .Ld a0 a1 => "ctor_struct(Op::Ld{" ++ String.intercalate ", " [("dst: " ++ (KayoCanon.kCanon a0)), ("src: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .Add a0 => "ctor_struct(Op::Add{" ++ String.intercalate ", " [("src: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon Op := ⟨__kayo_canon_Op⟩
+instance : Repr Op where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_Op (x y : Op) : Bool :=
+  match x, y with
+  | .Nop, .Nop => true
+  | .Ld a0 a1, .Ld b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Add a0, .Add b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq Op := ⟨__kayo_eq_Op⟩
 def __kayo_fn_read_reg (r : UInt8) (a : UInt8) (b : UInt8) : UInt8 :=
   (if (r == 0) then a else b)
 def __kayo_fn_sm83_op_decode (raw : UInt8) : (Option Op) :=

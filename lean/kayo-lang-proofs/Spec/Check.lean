@@ -4,6 +4,185 @@ public import Spec.Ast
 public import Spec.Helpers
 meta import Lean.Elab.Command
 
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+set_option maxHeartbeats 8000000
+
+namespace KayoSpec
+structure CheckedRule where
+  has_params : Bool
+  from_state : (Option String)
+  to_states : (List String)
+  is_guarded : Bool
+  ret_ty : (Option KType)
+  param_tys : (List KType)
+def __kayo_canon_CheckedRule (x : CheckedRule) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 => "struct(CheckedRule{" ++ String.intercalate ", " [("from_state: " ++ (KayoCanon.kCanon a1)), ("has_params: " ++ (KayoCanon.kCanon a0)), ("is_guarded: " ++ (KayoCanon.kCanon a3)), ("param_tys: " ++ (KayoCanon.kCanon a5)), ("ret_ty: " ++ (KayoCanon.kCanon a4)), ("to_states: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon CheckedRule := ⟨__kayo_canon_CheckedRule⟩
+instance : Repr CheckedRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_CheckedRule (x y : CheckedRule) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5, .mk b0 b1 b2 b3 b4 b5 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5)
+instance : BEq CheckedRule := ⟨__kayo_eq_CheckedRule⟩
+structure CheckedMachine where
+  tps : (KayoMap String (Bool × KType))
+  sts : (List String)
+  terminals : (KayoSet String)
+  rules : (KayoMap String CheckedRule)
+  rule_decls : (List KRuleDecl)
+  has_emits : Bool
+  hooks : (KayoSet String)
+def __kayo_canon_CheckedMachine (x : CheckedMachine) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 => "struct(CheckedMachine{" ++ String.intercalate ", " [("has_emits: " ++ (KayoCanon.kCanon a5)), ("hooks: " ++ (KayoCanon.kCanon a6)), ("rule_decls: " ++ (KayoCanon.kCanon a4)), ("rules: " ++ (KayoCanon.kCanon a3)), ("sts: " ++ (KayoCanon.kCanon a1)), ("terminals: " ++ (KayoCanon.kCanon a2)), ("tps: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon CheckedMachine := ⟨__kayo_canon_CheckedMachine⟩
+instance : Repr CheckedMachine where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_CheckedMachine (x y : CheckedMachine) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5 a6, .mk b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
+instance : BEq CheckedMachine := ⟨__kayo_eq_CheckedMachine⟩
+structure CheckEnv where
+  pending : (KayoMap String Bool)
+  recovering : Bool
+  private_items : (KayoMap String Bool)
+  type_params : (KayoMap String (List String))
+  resource_floor : (Option String)
+  struct_kinds : (KayoMap String String)
+  struct_fields : (KayoMap String (List KFieldDecl))
+  enums : (KayoMap String (List String))
+  variants : (KayoMap String (List KVariantDecl))
+  local_types : (KayoMap String KType)
+  tapes_groups : (KayoMap String (List KTapeDecl))
+  tokens_groups : (KayoSet String)
+  tokens_group_names : (KayoMap String (List String))
+  hooks : (KayoSet String)
+  effect_ops : (KayoMap String (List (String × UInt64)))
+  queries : (KayoSet String)
+  fns_ret : (KayoMap String KType)
+  fn_args : (KayoMap String (List KType))
+  generic_fns : (KayoMap String ((List String) × (List KType)))
+  declared_machines : (KayoSet String)
+  machine_items : (KayoMap String (List KMachineItem))
+  machines : (KayoMap String CheckedMachine)
+def __kayo_canon_CheckEnv (x : CheckEnv) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 => "struct(CheckEnv{" ++ String.intercalate ", " [("declared_machines: " ++ (KayoCanon.kCanon a19)), ("effect_ops: " ++ (KayoCanon.kCanon a14)), ("enums: " ++ (KayoCanon.kCanon a7)), ("fn_args: " ++ (KayoCanon.kCanon a17)), ("fns_ret: " ++ (KayoCanon.kCanon a16)), ("generic_fns: " ++ (KayoCanon.kCanon a18)), ("hooks: " ++ (KayoCanon.kCanon a13)), ("local_types: " ++ (KayoCanon.kCanon a9)), ("machine_items: " ++ (KayoCanon.kCanon a20)), ("machines: " ++ (KayoCanon.kCanon a21)), ("pending: " ++ (KayoCanon.kCanon a0)), ("private_items: " ++ (KayoCanon.kCanon a2)), ("queries: " ++ (KayoCanon.kCanon a15)), ("recovering: " ++ (KayoCanon.kCanon a1)), ("resource_floor: " ++ (KayoCanon.kCanon a4)), ("struct_fields: " ++ (KayoCanon.kCanon a6)), ("struct_kinds: " ++ (KayoCanon.kCanon a5)), ("tapes_groups: " ++ (KayoCanon.kCanon a10)), ("tokens_group_names: " ++ (KayoCanon.kCanon a12)), ("tokens_groups: " ++ (KayoCanon.kCanon a11)), ("type_params: " ++ (KayoCanon.kCanon a3)), ("variants: " ++ (KayoCanon.kCanon a8))] ++ "})"
+instance : KayoCanon CheckEnv := ⟨__kayo_canon_CheckEnv⟩
+instance : Repr CheckEnv where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_CheckEnv (x y : CheckEnv) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21, .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6) && (a7 == b7) && (a8 == b8) && (a9 == b9) && (a10 == b10) && (a11 == b11) && (a12 == b12) && (a13 == b13) && (a14 == b14) && (a15 == b15) && (a16 == b16) && (a17 == b17) && (a18 == b18) && (a19 == b19) && (a20 == b20) && (a21 == b21)
+instance : BEq CheckEnv := ⟨__kayo_eq_CheckEnv⟩
+inductive MPat where
+  | Wild : MPat
+  | Ctor : String → (List MPat) → MPat
+  | Rec : String → (List (String × MPat)) → MPat
+mutual
+def __kayo_canon_MPat (x : MPat) : String :=
+  match x with
+  | .Wild => "ctor(MPat::Wild" ++ String.intercalate ", " [] ++ ")"
+  | .Ctor a0 a1 => "ctor(MPat::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_MPat_nested0 a1) ++ "])" )] ++ "))"
+  | .Rec a0 a1 => "ctor(MPat::Rec(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_MPat_nested1 a1) ++ "])" )] ++ "))"
+termination_by structural x
+def __kayo_canon_MPat_nested0 (x : (List MPat)) : List String :=
+  match x with
+  | [] => []
+  | a :: xs => (__kayo_canon_MPat a) :: __kayo_canon_MPat_nested0 xs
+termination_by structural x
+def __kayo_canon_MPat_nested1 (x : (List (String × MPat))) : List String :=
+  match x with
+  | [] => []
+  | a :: xs => (__kayo_canon_MPat_nested2 a) :: __kayo_canon_MPat_nested1 xs
+termination_by structural x
+def __kayo_canon_MPat_nested2 (x : (String × MPat)) : String :=
+  match x with
+  | (a,c) => "tuple(" ++ (KayoCanon.kCanon a) ++ ", " ++ (__kayo_canon_MPat c) ++ ")"
+termination_by structural x
+end
+instance : KayoCanon MPat := ⟨__kayo_canon_MPat⟩
+instance : Repr MPat where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_MPat (x y : MPat) : Bool :=
+  match x, y with
+  | .Wild, .Wild => true
+  | .Ctor a0 a1, .Ctor b0 b1 => (a0 == b0) && (__kayo_eq_MPat_nested0 a1 b1)
+  | .Rec a0 a1, .Rec b0 b1 => (a0 == b0) && (__kayo_eq_MPat_nested1 a1 b1)
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_MPat_nested0 (x y : (List MPat)) : Bool :=
+  match x, y with
+  | [], [] => true
+  | a :: xs, b :: ys => (__kayo_eq_MPat a b) && __kayo_eq_MPat_nested0 xs ys
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_MPat_nested1 (x y : (List (String × MPat))) : Bool :=
+  match x, y with
+  | [], [] => true
+  | a :: xs, b :: ys => (__kayo_eq_MPat_nested2 a b) && __kayo_eq_MPat_nested1 xs ys
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_MPat_nested2 (x y : (String × MPat)) : Bool :=
+  match x, y with
+  | (a,c), (b,d) => (a == b) && (__kayo_eq_MPat c d)
+termination_by structural x
+end
+instance : BEq MPat := ⟨__kayo_eq_MPat⟩
+inductive SubValShape where
+  | Plain : SubValShape
+  | Sub : String → (List String) → SubValShape
+  | OptSub : String → (List String) → SubValShape
+  | Tuple : (List SubValShape) → SubValShape
+  | OptTuple : (List SubValShape) → SubValShape
+  | MapOf : String → SubValShape
+  | PoolOf : String → SubValShape
+mutual
+def __kayo_canon_SubValShape (x : SubValShape) : String :=
+  match x with
+  | .Plain => "ctor(SubValShape::Plain" ++ String.intercalate ", " [] ++ ")"
+  | .Sub a0 a1 => "ctor(SubValShape::Sub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .OptSub a0 a1 => "ctor(SubValShape::OptSub(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Tuple a0 => "ctor(SubValShape::Tuple(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_SubValShape_nested0 a0) ++ "])" )] ++ "))"
+  | .OptTuple a0 => "ctor(SubValShape::OptTuple(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_SubValShape_nested0 a0) ++ "])" )] ++ "))"
+  | .MapOf a0 => "ctor(SubValShape::MapOf(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .PoolOf a0 => "ctor(SubValShape::PoolOf(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+termination_by structural x
+def __kayo_canon_SubValShape_nested0 (x : (List SubValShape)) : List String :=
+  match x with
+  | [] => []
+  | a :: xs => (__kayo_canon_SubValShape a) :: __kayo_canon_SubValShape_nested0 xs
+termination_by structural x
+end
+instance : KayoCanon SubValShape := ⟨__kayo_canon_SubValShape⟩
+instance : Repr SubValShape where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_SubValShape (x y : SubValShape) : Bool :=
+  match x, y with
+  | .Plain, .Plain => true
+  | .Sub a0 a1, .Sub b0 b1 => (a0 == b0) && (a1 == b1)
+  | .OptSub a0 a1, .OptSub b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Tuple a0, .Tuple b0 => (__kayo_eq_SubValShape_nested0 a0 b0)
+  | .OptTuple a0, .OptTuple b0 => (__kayo_eq_SubValShape_nested0 a0 b0)
+  | .MapOf a0, .MapOf b0 => (a0 == b0)
+  | .PoolOf a0, .PoolOf b0 => (a0 == b0)
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_SubValShape_nested0 (x y : (List SubValShape)) : Bool :=
+  match x, y with
+  | [], [] => true
+  | a :: xs, b :: ys => (__kayo_eq_SubValShape a b) && __kayo_eq_SubValShape_nested0 xs ys
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq SubValShape := ⟨__kayo_eq_SubValShape⟩
+
+end KayoSpec
+end
+
 public section
 set_option autoImplicit false
 set_option linter.unusedVariables false

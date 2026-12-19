@@ -4,6 +4,60 @@ public import Spec.Ast
 public import Spec.Helpers
 meta import Lean.Elab.Command
 
+@[expose] public section
+set_option autoImplicit false
+set_option linter.unusedVariables false
+set_option linter.constructorNameAsVariable false
+set_option match.ignoreUnusedAlts true
+set_option maxRecDepth 16384
+set_option maxHeartbeats 8000000
+
+namespace KayoSpec
+structure ObjGrammarRule where
+  lvl : Int
+  assoc : String
+  syms : (List KGrammarSym)
+  rhs : KGrammarRhs
+def __kayo_canon_ObjGrammarRule (x : ObjGrammarRule) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 => "struct(ObjGrammarRule{" ++ String.intercalate ", " [("assoc: " ++ (KayoCanon.kCanon a1)), ("lvl: " ++ (KayoCanon.kCanon a0)), ("rhs: " ++ (KayoCanon.kCanon a3)), ("syms: " ++ (KayoCanon.kCanon a2))] ++ "})"
+instance : KayoCanon ObjGrammarRule := ⟨__kayo_canon_ObjGrammarRule⟩
+instance : Repr ObjGrammarRule where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_ObjGrammarRule (x y : ObjGrammarRule) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3, .mk b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
+instance : BEq ObjGrammarRule := ⟨__kayo_eq_ObjGrammarRule⟩
+structure ObjTokSpec where
+  name : String
+  ty : (Option KType)
+  pat : String
+  scope : String
+  is_skip : Bool
+def __kayo_canon_ObjTokSpec (x : ObjTokSpec) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 => "struct(ObjTokSpec{" ++ String.intercalate ", " [("is_skip: " ++ (KayoCanon.kCanon a4)), ("name: " ++ (KayoCanon.kCanon a0)), ("pat: " ++ (KayoCanon.kCanon a2)), ("scope: " ++ (KayoCanon.kCanon a3)), ("ty: " ++ (KayoCanon.kCanon a1))] ++ "})"
+instance : KayoCanon ObjTokSpec := ⟨__kayo_canon_ObjTokSpec⟩
+instance : Repr ObjTokSpec where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_ObjTokSpec (x y : ObjTokSpec) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3 a4, .mk b0 b1 b2 b3 b4 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4)
+instance : BEq ObjTokSpec := ⟨__kayo_eq_ObjTokSpec⟩
+structure ObjGrammar where
+  toks : (List ObjTokSpec)
+  rls : (List ObjGrammarRule)
+def __kayo_canon_ObjGrammar (x : ObjGrammar) : String :=
+  match x with
+  | .mk a0 a1 => "struct(ObjGrammar{" ++ String.intercalate ", " [("rls: " ++ (KayoCanon.kCanon a1)), ("toks: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon ObjGrammar := ⟨__kayo_canon_ObjGrammar⟩
+instance : Repr ObjGrammar where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_ObjGrammar (x y : ObjGrammar) : Bool :=
+  match x, y with
+  | .mk a0 a1, .mk b0 b1 => (a0 == b0) && (a1 == b1)
+instance : BEq ObjGrammar := ⟨__kayo_eq_ObjGrammar⟩
+
+end KayoSpec
+end
+
 public section
 set_option autoImplicit false
 set_option linter.unusedVariables false

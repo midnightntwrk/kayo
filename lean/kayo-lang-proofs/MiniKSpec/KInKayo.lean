@@ -11,6 +11,21 @@ set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 
 namespace KayoSpec.MiniKSpec
+inductive KEvent where
+  | Compiled : (kore : String) → KEvent
+  | Rewrote : (term : KAst) → KEvent
+def __kayo_canon_KEvent (x : KEvent) : String :=
+  match x with
+  | .Compiled a0 => "ctor_struct(KEvent::Compiled{" ++ String.intercalate ", " [("kore: " ++ (KayoCanon.kCanon a0))] ++ "})"
+  | .Rewrote a0 => "ctor_struct(KEvent::Rewrote{" ++ String.intercalate ", " [("term: " ++ (KayoCanon.kCanon a0))] ++ "})"
+instance : KayoCanon KEvent := ⟨__kayo_canon_KEvent⟩
+instance : Repr KEvent where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KEvent (x y : KEvent) : Bool :=
+  match x, y with
+  | .Compiled a0, .Compiled b0 => (a0 == b0)
+  | .Rewrote a0, .Rewrote b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KEvent := ⟨__kayo_eq_KEvent⟩
 def __kayo_tok_match_MiniK (pat tok : String) : Bool :=
   let cs := tok.toList
   if cs.isEmpty then false
