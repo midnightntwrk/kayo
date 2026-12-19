@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn external_semantics_dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("semantics")
+    std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR")
+        .map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../semantics"),
+            PathBuf::from,
+        )
         .join(name)
 }
 

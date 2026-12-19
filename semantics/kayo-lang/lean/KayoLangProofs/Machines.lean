@@ -124,14 +124,14 @@ theorem writes_preserve (name : String) (tys : KayoMap String KType) (w : EvalWo
       cases ret
       cases d with
       | Read k p =>
-        simp only [__kayo_body_apply_rule_writes, run_bind, run_request, run_pure, ok_bind] at hv
+        simp only [__kayo_body_apply_rule_writes, run_bind, run_request] at hv
         obtain ⟨out, call, ret⟩ := bind_ok hv
         split at ret <;> try contradiction
         rw [run_pure] at ret
         cases ret
         exact ih before n safe call
       | Write k p rhs =>
-        simp only [__kayo_body_apply_rule_writes, run_bind, run_request, run_pure, ok_bind] at hv
+        simp only [__kayo_body_apply_rule_writes, run_bind, run_request] at hv
         obtain ⟨flow, _, cont⟩ := bind_ok hv
         cases flow <;> try (cases cont)
         simp only [run_bind, run_request, run_pure, ok_bind] at cont

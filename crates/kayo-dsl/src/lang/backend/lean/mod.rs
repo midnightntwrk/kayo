@@ -15,19 +15,19 @@ mod expr;
 mod functions;
 mod grammar;
 mod machine;
+mod mapping;
 mod prelude;
 mod project;
 pub use project::TOOLCHAIN;
 
-use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad, lean_int_lit};
+use crate::lang::backend::lean::expr::{LeanEmitCtx, LeanMonad};
 use crate::lang::backend::lean::grammar::emit_lean_grammar;
 use crate::lang::backend::lean::machine::emit_lean_machine;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{CoreConst, CoreMachine, CoreProgram};
 use crate::lang::core_ir::{
-    EnumDecl, FnDecl, LawBody, LawDecl, MappingDecl, Pat, QueryDecl, StructDecl, TypeExpr,
-    VariantDecl, VariantKind,
+    EnumDecl, FnDecl, LawBody, LawDecl, QueryDecl, StructDecl, TypeExpr, VariantDecl, VariantKind,
 };
 use crate::lang::span::LangError;
 use functions::{TypeCtx, emit_lean_fns_topo};
@@ -134,13 +134,13 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     }
     emit_lean_hooks(&mut project.shared, core);
     emit_lean_consts(&mut project.shared, core, types);
-    for m in &core.mappings {
-        emit_lean_mapping_roundtrip(project.source(Ns::Mapping, &m.name), m);
-    }
     for g in &core.grammars {
         emit_lean_grammar(project.source(Ns::Grammar, &g.name), g);
     }
     emit_lean_fns_topo(project, core, types);
+    for m in &core.mappings {
+        mapping::emit(project.source(Ns::Mapping, &m.name), types, m);
+    }
     for m in topo_sort_machines(&core.machines) {
         emit_lean_machine(
             project.source(Ns::Machine, &m.name),
@@ -678,63 +678,6 @@ fn visit_const_topo<'a>(
         }
         out.push(c);
     }
-}
-
-fn emit_lean_mapping_roundtrip(out: &mut String, m: &MappingDecl) {
-    let all_unit_exact = m.arms.iter().all(|a| {
-        matches!(
-            (&a.lhs, &a.rhs),
-            (Pat::Int(_), Pat::Ctor { args, .. }) if args.is_empty()
-        )
-    });
-    if !all_unit_exact {
-        return;
-    }
-    let src = lean_type(&m.src_ty);
-    let dst = lean_type(&m.dst_ty);
-    let _ = writeln!(out, "def {}_decode (raw : {src}) : Option {dst} :=", m.name);
-    out.push_str("  match raw with\n");
-    for arm in &m.arms {
-        if let (
-            Pat::Int(n),
-            Pat::Ctor {
-                enum_name, variant, ..
-            },
-        ) = (&arm.lhs, &arm.rhs)
-        {
-            let _ = writeln!(
-                out,
-                "  | {} => Option.some {enum_name}.{variant}",
-                lean_int_lit(*n, Some(&m.src_ty))
-            );
-        }
-    }
-    out.push_str("  | _ => Option.none\n\n");
-
-    let _ = writeln!(out, "def {}_encode (val : {dst}) : {src} :=", m.name);
-    out.push_str("  match val with\n");
-    for arm in &m.arms {
-        if let (
-            Pat::Int(n),
-            Pat::Ctor {
-                enum_name, variant, ..
-            },
-        ) = (&arm.lhs, &arm.rhs)
-        {
-            let _ = writeln!(
-                out,
-                "  | {enum_name}.{variant} => {}",
-                lean_int_lit(*n, Some(&m.src_ty))
-            );
-        }
-    }
-    out.push('\n');
-
-    let _ = writeln!(
-        out,
-        "theorem {}_roundtrip (x : {dst}) : {}_decode ({}_encode x) = Option.some x := by\n  cases x <;> rfl\n",
-        m.name, m.name, m.name
-    );
 }
 
 fn emit_lean_query(out: &mut String, core: &CoreProgram, types: &TypeCtx, q: &QueryDecl) {

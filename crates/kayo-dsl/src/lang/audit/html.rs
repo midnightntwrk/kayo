@@ -1574,7 +1574,7 @@ fn render_lean_proofs_table(out: &mut String, report: &AuditReport) {
         .collect();
     let _ = writeln!(
         out,
-        "  <h2>Lean 4 Theorems (Codec Roundtrips &amp; Step Soundness) — {} / {} proved (0 sorry)</h2>",
+        "  <h2>Lean 4 Theorems (Mappings &amp; Machines) — {} / {} proved (0 sorry)</h2>",
         ok.len(),
         report.proofs.lean_theorems.len()
     );

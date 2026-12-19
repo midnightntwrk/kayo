@@ -551,3 +551,201 @@ fn per_root_freeze_isolates_unrelated_theorems() {
         "editing hidden_a must NOT invalidate unrelated thm_b's closure hash"
     );
 }
+
+#[test]
+fn mapping_properties() {
+    let core = elaborate_spec(
+        r"
+enum Mode { Low, High }
+enum Flag { Off, On }
+enum Instr { Halt, Copy(U8, U8), Load { dst: U8 } }
+mapping command : U8 <-> Mode { 5 <-> Mode::Low, 9 <-> Mode::High }
+mapping wide : U64 <-> Mode { 5 <-> Mode::Low, 300 <-> Mode::High }
+mapping flag : Bool <-> Flag { false <-> Flag::Off, true <-> Flag::On }
+mapping switch_mode : Mode <-> Flag { Mode::Low <-> Flag::On, Mode::High <-> Flag::Off }
+mapping instruction : U8 <-> Instr {
+  0 <-> Instr::Halt,
+  bits![1:2, src:2, dst:4] <-> Instr::Copy(dst, src),
+  bits![2:2, reg:6] <-> Instr::Load { dst: reg },
+}
+test go { instruction_decode(instruction_encode(Instr::Copy(12, 3))) }
+",
+    )
+    .expect("mappings");
+    let p = Project::new("mappings");
+    p.emit(&core);
+    p.build();
+    p.audit();
+    p.parity(&core);
+    p.probe(
+        r"
+#check command_encode_decode_canonical
+#check command_decode_encode_roundtrip
+#check wide_encode_decode_canonical
+#check wide_decode_encode_roundtrip
+#check flag_encode_decode_canonical
+#check flag_decode_encode_roundtrip
+#check switch_mode_encode_decode_canonical
+#check switch_mode_decode_encode_roundtrip
+example (b : UInt8) (i : Instr) (h : __kayo_fn_instruction_decode b = some i) :
+    __kayo_fn_instruction_encode i = b := instruction_encode_decode_canonical b i h
+example (d s : UInt8) (hd : d.toNat < 16) (hs : s.toNat < 4) :
+    __kayo_fn_instruction_decode (__kayo_fn_instruction_encode (.Copy d s)) = some (.Copy d s) :=
+  instruction_decode_encode_roundtrip _ ⟨hd, hs⟩
+example : ¬ instruction_well_formed (.Load 64) := by simp [instruction_well_formed]
+",
+    );
+}
+
+#[test]
+fn readonly_and_refinement() {
+    let core = elaborate_spec(
+        r"
+machine Base {
+    tapes { readonly limit: U8, done: Bool }
+    rule finish { done: false => true, }
+}
+machine Fast refines Base {
+    override rule finish { done: false => true, }
+}
+machine Pair {
+    tapes { readonly delta: U8, readonly cap: U8, count: U8 }
+    rule tick { count: n => n + delta, } where { requires n < cap; }
+}
+test go { Fast::run({ limit: 1, done: false }).last.tapes.done }
+",
+    )
+    .expect("machines");
+    let p = Project::new("refinement");
+    p.emit(&core);
+    p.build();
+    p.audit();
+    p.parity(&core);
+    p.probe(r"
+def related (a : FastCfg) (b : BaseCfg) := a.tapes.limit = b.tapes.limit ∧ a.tapes.done = b.tapes.done
+
+theorem sim (hooks : __KayoHooks) : Fast_refines_Base hooks related := by
+  constructor
+  rintro a a' b ⟨ev, step⟩ ⟨limit, done⟩
+  cases step with
+  | rule_finish_0 hit =>
+    dsimp only [Fast_rule_finish_0, Bind.bind, pure] at hit
+    split at hit <;> cases hit
+    refine ⟨⟨⟨b.tapes.limit, true⟩, ()⟩, .step ⟨none, .rule_finish_0 ?_⟩ .refl, limit, rfl⟩
+    simp_all [Base_rule_finish_0, Bind.bind, pure]
+
+example (hooks : __KayoHooks) (a a' : FastCfg) (b : BaseCfg)
+    (path : FastStar hooks a a') (r : related a b) :
+    ∃ b', BaseStar hooks b b' ∧ related a' b' := (sim hooks).star path r
+
+example (hooks : __KayoHooks) (I : BaseCfg → Prop) (inv : BasePreserved hooks I) :
+    FastPreserved hooks (fun a => ∃ b, related a b ∧ I b) := (sim hooks).preserves inv
+
+example (hooks : __KayoHooks) (a b : BaseCfg) (path : BaseStar hooks a b) :
+    b.tapes.limit = a.tapes.limit := Base_readonly_star hooks a b path
+example (hooks : __KayoHooks) (a b : PairCfg) (path : PairStar hooks a b) :
+    (b.tapes.delta, b.tapes.cap) = (a.tapes.delta, a.tapes.cap) :=
+  Pair_readonly_star hooks a b path
+");
+}
+
+#[test]
+fn earlier_mapping_arms_reserve_encodings() {
+    let p = Project::new("reserved");
+    let core = corpus("09-mapping-bits-codec.kayo");
+    p.emit(&core);
+    p.build();
+    p.parity(&core);
+    p.probe(
+        r"
+example : __kayo_fn_sm83_op_encode (.Ld 6 6) = 118 := by rfl
+example : __kayo_fn_sm83_op_decode 118 = some .Halt := rfl
+example : ¬ sm83_op_well_formed (.Ld 6 6) := by
+  change ¬ (_ ∧ _ ∧ (118 : UInt8) ∉ [118])
+  simp
+example : __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode (.Ld 1 3)) = some (.Ld 1 3) := by
+  apply sm83_op_decode_encode_roundtrip
+  change (1 : UInt8).toNat < 8 ∧ (3 : UInt8).toNat < 8 ∧ (75 : UInt8) ∉ [118]
+  decide +kernel
+",
+    );
+}
+
+#[test]
+fn direct_operands_keep_refusal_order() {
+    let core = elaborate_spec(
+        r"
+struct Boxed { value: U8 }
+enum Answer { Pair(U8, Bool) }
+fn pack(x: Boxed) -> Answer { Answer::Pair(x.value & 3, !(x.value == 0)) }
+fn first(n: Int) -> Int { n / 0 }
+fn second(n: Int) -> Int { assert(n == 0); n }
+test go {
+    let a = pack(new Boxed { value: 5 });
+    let b = false && (second(1) == 2);
+    (a, (b, (first(1), second(2))))
+}
+",
+    )
+    .expect("operands");
+    let p = Project::new("direct");
+    p.emit(&core);
+    let src = fs::read_to_string(p.0.join("Spec/Main.lean")).expect("generated source");
+    let pack = src
+        .split_once("def __kayo_fn_pack ")
+        .expect("pack")
+        .1
+        .lines()
+        .nth(1)
+        .expect("body");
+    assert!(!pack.contains('←'), "{pack}");
+    p.build();
+    assert_eq!(p.parity(&core), "refused:div-by-zero");
+    p.probe("example : __kayo_fn_pack ⟨5⟩ = .Pair 1 true := rfl");
+}
+
+#[test]
+fn audit_lists_generated_properties() {
+    use kayo_dsl::lang::{
+        audit::{AuditOptions, LegsSource, run_audit},
+        compare::CompareLeg,
+    };
+    let opts = AuditOptions {
+        legs: vec![CompareLeg::CoreEval],
+        legs_source: LegsSource::Cli,
+        run_mutations: false,
+        ..AuditOptions::default()
+    };
+    for (file, names) in [
+        (
+            "09-mapping-bits-codec.kayo",
+            &[
+                "sm83_op_encode_decode_canonical",
+                "sm83_op_decode_encode_roundtrip",
+            ][..],
+        ),
+        (
+            "11-tapes-atomic-swap.kayo",
+            &[
+                "Swapper_readonly_step",
+                "Swapper_readonly_star",
+                "Swapper_step_complete",
+                "Swapper_deterministic",
+                "Swapper_step_deterministic",
+            ][..],
+        ),
+    ] {
+        let report =
+            run_audit(&root().join("semantics/kayo-lang/corpus").join(file), &opts).expect("audit");
+        for name in names {
+            assert!(
+                report
+                    .proofs
+                    .lean_theorems
+                    .iter()
+                    .any(|row| row.theorem_name == *name && row.zero_sorry),
+                "{name}"
+            );
+        }
+    }
+}

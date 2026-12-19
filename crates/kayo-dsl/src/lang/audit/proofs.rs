@@ -119,7 +119,6 @@ pub(super) fn collect_lean_and_grammar_proofs(
         out.grammars.push(analyze_grammar(case_id, g, eff_req));
     }
 
-    // 2. Extract emitted Lean 4 `*_roundtrip` and `*_step_sound` zero-`sorry` theorems
     if core.mappings.is_empty() && core.machines.is_empty() {
         return;
     }
@@ -145,11 +144,17 @@ pub(super) fn collect_lean_and_grammar_proofs(
             if let Some(rest) = trimmed.strip_prefix("theorem ")
                 && let Some(name) = rest.split_whitespace().next()
             {
-                let kind = if name.ends_with("_roundtrip") {
-                    "codec-roundtrip"
-                } else if name.ends_with("_step_sound") {
-                    "step-soundness"
-                } else {
+                let Some((_, kind)) = [
+                    ("_encode_decode_canonical", "codec-canonical"),
+                    ("_roundtrip", "codec-roundtrip"),
+                    ("_readonly_step", "readonly-step"),
+                    ("_readonly_star", "readonly-star"),
+                    ("_step_sound", "step-soundness"),
+                    ("_step_complete", "step-completeness"),
+                    ("_deterministic", "determinism"),
+                ]
+                .into_iter()
+                .find(|(suffix, _)| name.ends_with(suffix)) else {
                     continue;
                 };
                 out.lean_theorems.push(ProofLeanRow {

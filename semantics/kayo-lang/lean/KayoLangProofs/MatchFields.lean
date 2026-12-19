@@ -118,7 +118,9 @@ theorem field_origin {es : List (String × KPat)} {ms x p}
     simp only [keys, List.map_cons, List.nodup_cons] at nd
     rcases List.mem_cons.mp mem with e | h
     · cases e
-      exact ⟨m, a, by simp [keys, __kayo_fn_field_pat_or_wild, Bind.bind, pure, KayoRes.bind]⟩
+      refine ⟨m, a, ?_⟩
+      change (if x == x then KayoRes.ok m else __kayo_fn_field_pat_or_wild ((keys es).zip ms) x) = _
+      simp
     have ne : n ≠ x := by
       intro e
       subst n

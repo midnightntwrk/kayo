@@ -602,14 +602,14 @@ pub struct ProofBoundsRow {
     pub counterexample: String,
 }
 
-/// Single Lean 4 zero-`sorry` theorem row extracted from `LeanLayer` (`roundtrip` / `step_sound`).
+/// Mapping or machine theorem extracted from the Lean backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofLeanRow {
     /// Case ID or spec name.
     pub case_id: String,
     /// Lean theorem identifier for the checked obligation.
     pub theorem_name: String,
-    /// Obligation kind (`codec-roundtrip` or `step-soundness`).
+    /// Obligation kind.
     pub kind: String,
     /// Verification status (`proved` when live Lean 4 checked the case, `emitted-zero-sorry` in
     /// `--fast` mode without live Lean, or `unverified` if `sorry`/`axiom` appeared).
@@ -673,7 +673,7 @@ pub struct ProofAuditSummary {
     pub overlaps_unknown: usize,
     /// Per-overlap-pair details.
     pub overlaps: Vec<ProofOverlapRow>,
-    /// Lean 4 zero-`sorry` `mapping <->` roundtrip and `machine` `step_sound` theorems.
+    /// Automatically emitted mapping and machine theorems.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lean_theorems: Vec<ProofLeanRow>,
     /// Grammar class & unambiguity checks (`LL(1)`, `LR(1)`, bounded ambiguity witness).

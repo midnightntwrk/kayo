@@ -192,7 +192,8 @@ theorem any_unguarded_iff (rs : Matrix) :
   | nil => simp [__kayo_fn_any_unguarded, pure]
   | cons row rs ih =>
     obtain ⟨ps, g⟩ := row
-    cases g <;> simp [__kayo_fn_any_unguarded, Bind.bind, KayoRes.bind, pure, KayoLift.kLift, ih]
+    change (if !g then KayoRes.ok true else __kayo_fn_any_unguarded rs) = .ok true ↔ _
+    cases g <;> simp [ih]
 
 theorem default_rows_mem (ok : __kayo_fn_default_rows rs = .ok ds) (ps : List MPat) (g : Bool) :
     (ps, g) ∈ ds ↔ (MPat.Wild :: ps, g) ∈ rs := by
@@ -342,7 +343,8 @@ theorem listed_mem (want : List String) (h : __kayo_fn_all_listed want hs = .ok 
     | cons x xs ih =>
       by_cases eq : x = c
       · simp [eq]
-      simp [__kayo_fn_list_contains_str, pure, Bind.bind, KayoRes.bind, KayoLift.kLift, eq] at ok
+      change (if x == c then KayoRes.ok true else __kayo_fn_list_contains_str xs c) = .ok true at ok
+      simp [eq] at ok
       exact List.mem_cons_of_mem _ (ih ok)
   induction want with
   | nil => contradiction
@@ -506,12 +508,13 @@ theorem specialize_rows_sound (layout : Layout rs c names args.length)
     | Ctor tag pats =>
       have empty := positional tag pats rfl
       subst names
+      change (if tag == c then KayoRes.ok (some pats) else .ok none) = .ok (some xs) at ha
       by_cases e : tag = c
       · subst tag
-        simp [__kayo_fn_head_args, Bind.bind, pure, KayoRes.bind] at ha
+        simp at ha
         subst xs
         exact .ctor width hit
-      · simp [__kayo_fn_head_args, Bind.bind, pure, KayoRes.bind, e] at ha
+      · simp [e] at ha
     | Rec key fs =>
       cases comp : __kayo_fn_rec_compatible key c with
       | false => simp [__kayo_fn_head_args, Bind.bind, pure, KayoRes.bind, comp] at ha
@@ -620,8 +623,9 @@ theorem match_coverage_sound {arms : List KMatchArm} {out : List UInt64} {v : Va
     (ok : __kayo_fn_match_coverage arms env = .ok (true, out)) :
     ∃ rows p, Normalizes arms rows ∧ ([p], false) ∈ rows ∧ Matches [p] [v] := by
   have loop : __kayo_fn_match_coverage_loop arms 0 [] [] env = .ok (true, out) := by
-    unfold __kayo_fn_match_coverage at ok
-    simp only [KayoBody.run, Bind.bind, KayoBody.bind, pure, KayoBody.constVal] at ok
+    change (KayoBody.lift (__kayo_fn_match_coverage_loop arms 0 [] [] env) :
+      KayoBody Unit Unit Empty _).run (fun _ => .timeout) = .ok (true, out) at ok
+    simp only [KayoBody.run] at ok
     cases r : __kayo_fn_match_coverage_loop arms 0 [] [] env with
     | ok pair => rw [r] at ok; exact ok
     | _ => rw [r] at ok; contradiction

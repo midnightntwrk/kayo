@@ -524,6 +524,59 @@ end
             "cases h with"
         }
     );
+    emit_readonly_proofs(out, m, &rules);
+}
+
+fn emit_readonly_proofs(out: &mut String, m: &CoreMachine, rules: &[String]) {
+    let n = &m.name;
+    let tapes = m
+        .tapes
+        .iter()
+        .filter(|t| t.readonly)
+        .map(|t| lean_ident(&t.name))
+        .collect::<Vec<_>>();
+    if tapes.is_empty() {
+        return;
+    }
+    let project = |c: &str| {
+        let fields = tapes
+            .iter()
+            .map(|t| format!("{c}.tapes.{t}"))
+            .collect::<Vec<_>>();
+        if fields.len() == 1 {
+            fields[0].clone()
+        } else {
+            format!("({})", fields.join(", "))
+        }
+    };
+    let (before, after, current) = (project("a"), project("b"), project("c"));
+    let _ = writeln!(
+        out,
+        r"
+theorem {n}_readonly_step (hooks : __KayoHooks) (a b : {n}Cfg) (h : {n}StepRel hooks a b) :
+    {after} = {before} := by
+  obtain ⟨_, fired⟩ := h
+  cases fired"
+    );
+    for (i, rn) in rules.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            r"  case rule_{rn}{} hit =>
+    dsimp only [{n}_rule_{rn}, Bind.bind, pure] at hit
+    repeat' split at hit
+    all_goals cases hit <;> rfl",
+            " _".repeat(i)
+        );
+    }
+    let _ = writeln!(
+        out,
+        r"
+theorem {n}_readonly_star (hooks : __KayoHooks) (a b : {n}Cfg) (h : {n}Star hooks a b) :
+    {after} = {before} := by
+  exact h.preserved (I := fun c => {current} = {before})
+    (fun x y step same => ({n}_readonly_step hooks x y step).trans same) rfl
+"
+    );
 }
 
 fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
@@ -592,6 +645,10 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
     if let Some(base_name) = &m.refines
         && let Some(base_m) = core.machines.iter().find(|bm| bm.name == *base_name)
     {
+        let _ = writeln!(
+            out,
+            "abbrev {mn}_refines_{base_name} (hooks : __KayoHooks) (Rel : {mn}Cfg → {base_name}Cfg → Prop) :=\n  KayoRefinement ({mn}StepRel hooks) ({base_name}StepRel hooks) Rel\n"
+        );
         let tape_proj: Vec<String> = base_m
             .tapes
             .iter()

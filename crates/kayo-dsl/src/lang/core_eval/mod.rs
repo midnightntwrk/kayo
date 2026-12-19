@@ -25,6 +25,10 @@ use std::sync::Arc;
 use stdlib::coerce_type;
 pub(crate) use stdlib::mask_width;
 
+pub(crate) fn matches_byte(pat: &crate::lang::core_ir::Pat, byte: u8) -> bool {
+    pattern::match_pat(pat, &Val::Int(IntWidth::U8, byte.into()), &Env::new()).is_some()
+}
+
 pub(crate) fn ordered_entries(m: &BTreeMap<Val, Val>) -> Vec<(&Val, &Val)> {
     m.iter().collect()
 }
