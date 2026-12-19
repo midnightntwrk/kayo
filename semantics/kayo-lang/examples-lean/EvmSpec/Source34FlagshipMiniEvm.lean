@@ -1,6 +1,5 @@
 module
 public import EvmSpec.Types
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -201,4 +200,3 @@ def __kayo_test_main : String :=
 
 
 end KayoSpec.EvmSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

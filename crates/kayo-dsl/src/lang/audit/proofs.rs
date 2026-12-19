@@ -265,8 +265,6 @@ pub(super) fn fold_prove_report(case_id: &str, rep: &ProveReport, out: &mut Proo
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ProofBenchmark {
-    frozen_theorems: Option<usize>,
-    axioms: Vec<String>,
     current: Option<ProofMeasurement>,
     iteration: Vec<ProofMeasurement>,
 }
@@ -275,8 +273,6 @@ struct ProofBenchmark {
 struct ProofMeasurement {
     theorems: Option<usize>,
     warm_ms: Option<u64>,
-    audit_passed: Option<bool>,
-    freeze_check_passed: Option<bool>,
 }
 
 pub(super) fn package_dir(target: &Path, configured: Option<&Path>) -> Option<std::path::PathBuf> {
@@ -292,7 +288,7 @@ pub(super) fn package_dir(target: &Path, configured: Option<&Path>) -> Option<st
             .into_iter()
             .map(|name| base.join(name))
             .find(|dir| {
-                ["BENCHMARK.toml", "lakefile.lean", "lakefile.toml"]
+                ["lakefile.lean", "lakefile.toml"]
                     .iter()
                     .any(|f| dir.join(f).is_file())
             })?
@@ -305,6 +301,7 @@ pub(super) fn proof_package(
     configured: Option<&Path>,
 ) -> Option<super::LeanProofPackageAudit> {
     let dir = package_dir(target, configured)?;
+    // BENCHMARK.toml is strictly informational timing metadata, never verification evidence.
     let mut benchmark: ProofBenchmark = std::fs::read_to_string(dir.join("BENCHMARK.toml"))
         .ok()
         .and_then(|text| toml::from_str(&text).ok())
@@ -313,17 +310,13 @@ pub(super) fn proof_package(
         .current
         .or_else(|| benchmark.iteration.pop())
         .unwrap_or_default();
-    let frozen = std::fs::read_to_string(dir.join("freeze.txt"))
-        .ok()
-        .filter(|s| s.starts_with("kayo-freeze/v3\n") || s.starts_with("kayo-freeze/v2\n"))
-        .map(|s| s.lines().skip(3).filter(|l| !l.is_empty()).count());
     Some(super::LeanProofPackageAudit {
         path: configured.unwrap_or(&dir).display().to_string(),
         theorems: latest.theorems,
-        frozen_theorems: frozen.or(benchmark.frozen_theorems),
-        freeze_check_passed: latest.freeze_check_passed,
-        audit_passed: latest.audit_passed,
-        axioms: benchmark.axioms,
+        verified_theorems: None,
+        audit_passed: None,
+        sandboxed: None,
+        axioms: Vec::new(),
         warm_ms: latest.warm_ms,
     })
 }

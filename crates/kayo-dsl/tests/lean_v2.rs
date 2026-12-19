@@ -310,7 +310,7 @@ example : Guarded_step_fn __KayoHooks.empty ⟨⟨10, true⟩, ()⟩ = .propNone
 }
 
 #[test]
-fn private_edits_and_freeze() {
+fn private_edits_comparator_and_adversarial_audit_bypasses() {
     let p = Project::new("incremental");
     let helper = p.0.join("helper.kayo");
     let main = p.0.join("main.kayo");
@@ -320,24 +320,74 @@ fn private_edits_and_freeze() {
     )
     .expect("main");
     let write = |n| {
-        fs::write(&helper,format!("fn hidden(n: Int) -> Int {{ n + {n} }} pub fn visible(n: Int) -> Int {{ hidden(n) }}")).expect("helper");
-        p.emit(&compile_project_or_path(&main).expect("compile").core)
+        fs::write(
+            &helper,
+            format!(
+                "fn hidden(n: Int) -> Int {{ n + {n} }} pub fn visible(n: Int) -> Int {{ hidden(n) }}"
+            ),
+        )
+        .expect("helper");
+        let changed = p.emit(&compile_project_or_path(&main).expect("compile").core);
+        // Ensure Proof is a @[default_target] so `lake check` audits it.
+        let lf = p.0.join("lakefile.lean");
+        let lake = fs::read_to_string(&lf).expect("read lakefile");
+        if !lake.contains("lean_lib Proof") {
+            fs::write(
+                &lf,
+                format!("{lake}\n@[default_target] lean_lib Proof\nlean_lib Challenge\n"),
+            )
+            .expect("write lakefile");
+        }
+        changed
     };
     write(1);
     let proof = p.0.join("Proof.lean");
     let theorem = |binder: &str, statement: &str, body: &str| {
-        fs::write(&proof,format!("module\npublic import Spec\nopen KayoSpec\npublic theorem stable ({binder} : Int) : __kayo_fn_entry {binder} = {statement} := by {body}\n")).expect("proof");
+        fs::write(
+            &proof,
+            format!(
+                "module\npublic import Spec\nopen KayoSpec\npublic theorem stable ({binder} : Int) : __kayo_fn_entry {binder} = {statement} := by {body}\n"
+            ),
+        )
+        .expect("proof");
     };
     theorem("n", "__kayo_fn_visible n", "rfl");
-    success(&p.command("freeze-record", &["--out", "freeze.txt"]));
-    let check = || p.command("freeze-check", &["--freeze", "freeze.txt"]);
+    let audit_ok = success(&p.command("audit", &[]));
+    assert!(audit_ok.contains("lake check accepted"), "{audit_ok}");
+
+    let challenge = p.0.join("Challenge.lean");
+    fs::write(
+        &challenge,
+        "import Spec\nopen KayoSpec\ntheorem stable (n : Int) : __kayo_fn_entry n = __kayo_fn_visible n := sorry\n",
+    )
+    .expect("challenge");
+    let cfg = p.0.join("comparator.json");
+    fs::write(
+        &cfg,
+        r#"{
+  "challenge_module": "Challenge",
+  "solution_module": "Proof",
+  "theorem_names": ["stable"],
+  "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+}"#,
+    )
+    .expect("comparator config");
+    let cmp_ok = success(&p.command("compare", &["--config", "comparator.json"]));
+    assert!(cmp_ok.contains("lake comparator accepted"), "{cmp_ok}");
+
+    // Alpha-renamed binder and refactored proof still pass `lake comparator`.
     theorem("k", "__kayo_fn_visible k", "exact rfl");
-    success(&check());
+    success(&p.command("compare", &["--config", "comparator.json"]));
+
+    // Statement drift is rejected by `lake comparator`.
     theorem("k", "__kayo_fn_entry k", "rfl");
-    let drift = check();
-    assert!(!drift.status.success() && log(&drift).contains("statement or definition drift"));
+    let drift = p.command("compare", &["--config", "comparator.json"]);
+    assert!(!drift.status.success(), "statement drift must fail: {}", log(&drift));
     theorem("k", "__kayo_fn_visible k", "rfl");
-    success(&check());
+    success(&p.command("compare", &["--config", "comparator.json"]));
+    fs::remove_file(&challenge).expect("remove challenge before build");
+
+    // Private edit in helper only re-emits Spec/Helper.lean.
     let stamp = || {
         fs::metadata(p.0.join("Spec/Main.lean"))
             .expect("metadata")
@@ -345,24 +395,50 @@ fn private_edits_and_freeze() {
             .expect("mtime")
     };
     let before = stamp();
-    assert_eq!(write(2), 1);
+    assert_eq!(write(2), 2); // Spec/Helper.lean + lakefile.lean (Spec/Main.lean unchanged)
     assert_eq!(stamp(), before);
-    let changed = check();
-    let s = log(&changed);
-    eprintln!("{s}");
-    assert!(!changed.status.success() && s.contains("definition drift"));
-    assert!(
-        s.contains("Built Spec.Helper") && s.matches("Built ").count() == 1,
-        "{s}"
-    );
-    assert!(success(&p.command("build", &["--heartbeats"])).contains("heartbeats "));
-    for invalid in [
-        "axiom bogus : False",
-        "partial def loop (n : Nat) : Nat := loop n",
-    ] {
-        fs::write(&proof, format!("import Spec\n{invalid}\n")).expect("negative audit");
+    let build_out = success(&p.command("build", &["--heartbeats"]));
+    assert!(build_out.contains("Spec.Helper"), "{build_out}");
+}
+
+#[test]
+fn adversarial_audit_bypasses_all_fail_closed() {
+    let p = Project::new("adversarial-bypasses");
+    let main = p.0.join("main.kayo");
+    fs::write(&main, "fn id(n: Int) -> Int { n } test t { id(1) }").expect("main");
+    p.emit(&compile_project_or_path(&main).expect("compile").core);
+    let lf = p.0.join("lakefile.lean");
+    let lake = fs::read_to_string(&lf).expect("read lakefile");
+    fs::write(&lf, format!("{lake}\n@[default_target] lean_lib Proof\n")).expect("write lakefile");
+    let proof = p.0.join("Proof.lean");
+
+    // Four adversarial negative bypass routes that formerly defeated `Audit.lean`:
+    let bypass_cases = [
+        (
+            "debug.skipKernelTC",
+            "import Spec\nset_option debug.skipKernelTC true in\ntheorem fake_false : False := by exact (unsafeCast () : False)\n",
+        ),
+        (
+            "forged custom axiom",
+            "import Spec\naxiom bogus : False\ntheorem fake : False := bogus\n",
+        ),
+        (
+            "macro_rules hiding sorry",
+            "import Spec\nmacro \"trust_me\" : tactic => `(tactic| exact sorryAx _ false)\ntheorem hidden_hole : False := by trust_me\n",
+        ),
+        (
+            "non-total partial def (opaque in kernel)",
+            "import Spec\npartial def loop (n : Nat) : Nat := loop n\n",
+        ),
+    ];
+    for (label, body) in bypass_cases {
+        fs::write(&proof, body).expect("write adversarial Proof.lean");
         let rejected = p.command("audit", &[]);
-        assert!(!rejected.status.success() && log(&rejected).contains("forbidden token"));
+        assert!(
+            !rejected.status.success(),
+            "adversarial bypass `{label}` MUST be rejected by `kayo lean audit`, got:\n{}",
+            log(&rejected)
+        );
     }
 }
 

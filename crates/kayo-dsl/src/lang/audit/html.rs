@@ -1567,16 +1567,21 @@ fn render_proofs_panel(out: &mut String, report: &AuditReport) {
             .map_or_else(|| "—".to_owned(), |n| format!("{n} ms"));
         let _ = writeln!(
             out,
-            "<h2>Proof package</h2><p><code>{}</code></p><p class=\"muted\">Recorded measurements from BENCHMARK.toml and freeze.txt</p><table class=\"data-tbl\"><tbody>",
+            "<h2>Proof package</h2><p><code>{}</code></p><p class=\"muted\">Live kernel verification via <code>lake check</code> / <code>lake comparator</code> (timings from <code>BENCHMARK.toml</code> are informational only)</p><table class=\"data-tbl\"><tbody>",
             esc(&pkg.path)
         );
+        let sandbox_str = match pkg.sandboxed {
+            Some(true) => "yes (bwrap)",
+            Some(false) => "no (KAYO_LEAN_NO_SANDBOX)",
+            None => "—",
+        };
         for (label, value) in [
-            ("Theorems", count(pkg.theorems)),
-            ("Frozen theorems", count(pkg.frozen_theorems)),
-            ("Freeze check", status(pkg.freeze_check_passed).to_owned()),
-            ("Axiom audit", status(pkg.audit_passed).to_owned()),
+            ("Verified theorems", count(pkg.verified_theorems)),
+            ("Kernel audit", status(pkg.audit_passed).to_owned()),
+            ("Sandboxed", sandbox_str.to_owned()),
             ("Reported axioms", pkg.axioms.join(", ")),
-            ("Warm build", warm),
+            ("Benchmark theorems (informational)", count(pkg.theorems)),
+            ("Warm build (informational)", warm),
         ] {
             let _ = write!(out, "<tr><th>{label}</th><td>{}</td></tr>", esc(&value));
         }

@@ -14,7 +14,6 @@ emit() {
             continue
         fi
         sed -e "s/^public import Spec\\./public import $root./" \
-            -e 's/"axiom{}/"\\x61xiom{}/g' \
             -e "s/^namespace KayoSpec$/namespace KayoSpec.$root/" \
             -e "s/^end KayoSpec$/end KayoSpec.$root/" "$file" > "$dir/staged"
         cmp -s "$dir/staged" "$dest" || cp "$dir/staged" "$dest"

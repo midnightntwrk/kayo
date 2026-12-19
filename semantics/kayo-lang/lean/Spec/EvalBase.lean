@@ -2,7 +2,6 @@ module
 public import Spec.Types
 public import Spec.Ast
 public import Spec.Helpers
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -517,4 +516,3 @@ def __kayo_fn_sort_obj_rules (raw : (List ((List KGrammarSym) × KGrammarRhs))) 
   ((do let __k_lv_3 ← (do let __k_m_0 ← (pure tok_groups); let __k_k_1 ← (pure g_src); let __k_d_2 ← (pure ([] : List ObjTokSpec)); pure (KayoMap.getOr __k_m_0 __k_k_1 __k_d_2)); (let init_toks := __k_lv_3; (do let __k_lv_5 ← (do let __k_arg_4 ← (pure (KayoMap.empty : KayoMap String (Int × String))); KayoBody.lift (__kayo_fn_extract_obj_grammar_items ds tok_groups init_toks ([] : List ((List KGrammarSym) × KGrammarRhs)) __k_arg_4)); (let __k_p1_7 := (__k_lv_5).1; let __k_p2_8 := (__k_lv_5).2; (let toks := __k_p1_7; (let __k_p1_9 := (__k_p2_8).1; let __k_p2_10 := (__k_p2_8).2; (let raw_rls := __k_p1_9; (let pmap := __k_p2_10; (do let __k_lv_6 ← (KayoLift.kLift (__kayo_fn_sort_obj_rules raw_rls pmap ([] : List ObjGrammarRule))); (let sorted := __k_lv_6; (pure ({ toks := toks, rls := sorted } : ObjGrammar)))))))))))) : KayoBody Unit Unit Empty ObjGrammar).run (fun _ => .timeout)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

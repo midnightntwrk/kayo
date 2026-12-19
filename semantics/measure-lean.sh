@@ -31,7 +31,6 @@ profile() {
 report() {
     local namespace=$1 file
     "$kayo" lean audit . >&2
-    "$kayo" lean freeze-check . --freeze freeze.txt >&2
     awk '/^theorem / {n++} END {print "proof_loc = " NR; print "theorems = " n}' "$namespace"/*.lean
     for file in "$namespace"/*.lean; do profile "$file" "$namespace"; done > .lake/counts
     awk '{sum += $3} END {print "heartbeats = " sum}' .lake/counts

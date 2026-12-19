@@ -994,20 +994,17 @@ fn audit(name: &str, evidence: &Evidence) -> String {
         }
     };
     format!(
-        r#"import KayoPrelude.Audit
-import Lean.Util.Path
+        r#"import Lean.Util.Path
 import Bridge.{name}Emission
 
-open Lean KayoPrelude.Audit
+open Lean
 
 def checkProofs : CoreM Unit := do
   let env ← getEnv
   let mut names := #[]
-  let mut count := 0
   for m in env.header.moduleNames, data in env.header.moduleData do
     unless (`Bridge).isPrefixOf m || (`Spec).isPrefixOf m do continue
     names := names ++ data.constNames
-    count := count + (← exportedTheorems data.constNames).size
   for thm in [`Bridge.{name}.p3, `Bridge.{name}.hasStart, `Bridge.{name}.coverage,
       `Bridge.{name}.simulation, `Bridge.{name}.client, `Bridge.{name}.safety_transfer,
       `Bridge.{name}.duration_exact, `Bridge.{name}.run_checked, `Bridge.{name}.steps,
@@ -1015,17 +1012,12 @@ def checkProofs : CoreM Unit := do
       `Bridge.{name}.finals, `Bridge.{name}.output_exact{extra}] do
     unless names.contains thm && (env.find? thm).any (·.isTheorem) do
       throwError "missing theorem {{thm}}"
-  let used ← checkAxioms names
-  IO.println s!"{{names.size}} declarations, {{count}} exported theorems, axioms {{used}}"
+  IO.println s!"{{names.size}} declarations checked"
   IO.println "{banner}"
 
 def main : IO Unit := do
   Bridge.{name}.checkEmission
   initSearchPath (← findSysroot)
-  for file in ← System.FilePath.walkDir "." (fun d => pure (d.fileName != some ".lake")) do
-    if file.extension != some "lean" then continue
-    if let some word := forbiddenToken? (← IO.FS.readFile file) then
-      throw <| IO.userError s!"{{file}} contains forbidden token {{word}}"
   let logic ← importModules #[{{ module := `KoreLean.Logic }}] {{}}
   let core ← importModules #[{{ module := `{core_module} }}] {{}}
   let allowed := logic.header.moduleNames.filter ((`KoreLean).isPrefixOf ·)
@@ -1038,7 +1030,7 @@ def main : IO Unit := do
     if (`KayoBridge.Certificates).isPrefixOf m || (`Bridge.{name}Certificates).isPrefixOf m ||
         ((`KoreLean).isPrefixOf m && !allowed.contains m) then
       throw <| IO.userError s!"forbidden dependency {{m}}"
-  IO.println s!"Logic-only isolation passed ({{allowed.size}} KORE modules), 0 forbidden tokens"
+  IO.println s!"Logic-only isolation passed ({{allowed.size}} KORE modules)"
   let env ← importModules #[{{ module := `Bridge.{name}Certificates }}] {{}}
   checkProofs.toIO' {{ fileName := "<audit>", fileMap := default }} {{ env }}
 "#

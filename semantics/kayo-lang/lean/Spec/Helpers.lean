@@ -1,7 +1,6 @@
 module
 public import Spec.Types
 public import Spec.Ast
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -636,4 +635,3 @@ def __kayo_fn_hook_bind_list_vec (xs : KHookBindList) : (List KHookBind) :=
 termination_by structural xs
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

@@ -1,7 +1,6 @@
 module
 public import Spec.Types
 public import Spec.CoreAst
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -440,4 +439,3 @@ def __kayo_fn_render (v : CoreVal) : Outcome String := __kayo_fn_render_fuel def
   ((do let __k_lv_0 ← (pure program); (match __k_lv_0 with | CoreProgram.Program __k_cv_20 __k_cv_21 __k_cv_22 __k_cv_23 => (let cs := __k_cv_21; (let fs := __k_cv_22; (let ts := __k_cv_23; (do let __k_lv_15 : (KayoMap String CoreFn) ← (do let __k_fl_1 ← (pure fs); let __k_fi_2 ← (pure (KayoMap.empty : KayoMap String CoreFn)); __k_fl_1.foldlM (fun m f => (do let __k_lv_3 ← (pure f); (match __k_lv_3 with | CoreFn.Fn __k_cv_7 __k_cv_8 __k_cv_9 __k_cv_10 __k_cv_11 __k_cv_12 __k_cv_13 __k_cv_14 => (let n := __k_cv_7; (do let __k_m_4 ← (pure m); let __k_k_5 ← (pure n); let __k_v_6 ← (pure f); pure (KayoMap.insert __k_m_4 __k_k_5 __k_v_6)))))) __k_fi_2); (let fns := __k_lv_15; (do let __k_lv_17 ← (do let __k_sf_16 ← (pure (KayoMap.empty : KayoMap String CoreVal)); pure ({ constants := __k_sf_16, functions := fns } : World)); (let w := __k_lv_17; (do let __k_scrut_18 ← (KayoBody.lift (__kayo_fn_execute cs ts w)); (match __k_scrut_18 with | (Except.ok v) | (Except.error (Exit.Return v)) => (do let __k_arg_19 ← (KayoBody.lift (__kayo_fn_render v)); pure (Except.ok __k_arg_19)) | (Except.error (Exit.Fault code)) => (pure (Except.error code))))))))))))) : KayoBody Unit Unit Empty (Except String String)).run (fun _ => .timeout)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

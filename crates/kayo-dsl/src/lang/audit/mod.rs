@@ -684,22 +684,22 @@ pub struct ProofLeanRow {
     pub zero_sorry: bool,
 }
 
-/// Recorded evidence from a sibling Lean proof package.
+/// Evidence and informational benchmark timings for a sibling Lean proof package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeanProofPackageAudit {
     /// Package directory.
     pub path: String,
-    /// Handwritten theorems in the latest measurement.
+    /// Handwritten theorems recorded in informational `BENCHMARK.toml` (not verification evidence).
     pub theorems: Option<usize>,
-    /// Frozen theorem roots.
-    pub frozen_theorems: Option<usize>,
-    /// Last recorded freeze check.
-    pub freeze_check_passed: Option<bool>,
-    /// Last recorded axiom audit.
+    /// Exported package theorems verified live by `lake check` / `leanexport`.
+    pub verified_theorems: Option<usize>,
+    /// Whether live `lake check` / `lake comparator` passed.
     pub audit_passed: Option<bool>,
-    /// Reported axiom dependencies.
+    /// Whether `lake check` executed inside its `bwrap` sandbox.
+    pub sandboxed: Option<bool>,
+    /// Live axiom dependencies reported by `lake check`.
     pub axioms: Vec<String>,
-    /// Last measured warm build duration.
+    /// Informational warm build duration from `BENCHMARK.toml` (not verification evidence).
     pub warm_ms: Option<u64>,
 }
 

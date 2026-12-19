@@ -1,6 +1,5 @@
 module
 public import KayoPrelude
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -66,4 +65,3 @@ def __KayoHooks.empty : __KayoHooks := {}
 
 
 end KayoSpec.Sm83Spec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

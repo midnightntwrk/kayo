@@ -1,11 +1,10 @@
-//! Pinned Lean builds and proof auditing.
+//! Pinned Lean 4.37 builds, `lake check` kernel audits, and `lake comparator` verification.
 
-use crate::{CliError, cache_adapter::CasArtifactCache};
+use crate::CliError;
 use kayo_dsl::lang::backend::lean::audit::{self, Mode};
 use kayo_dsl::lang::backend::lean::{
     LeanBackend, MetaConfig, MetaKind, emit_meta, is_counterexample_module,
 };
-use kayo_dsl::lang::cache::ArtifactCache;
 use kayo_dsl::lang::elaborate_project_or_path;
 use std::{
     path::{Path, PathBuf},
@@ -44,7 +43,7 @@ pub struct MetaArgs {
     /// Check the generated module with Lean.
     #[arg(long)]
     build: bool,
-    /// Build and check transitive axioms.
+    /// Build and audit via `lake check --json` and `leanexport`.
     #[arg(long)]
     audit: bool,
 }
@@ -77,14 +76,24 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     } else {
         ""
     };
-    let path = args
-        .out
-        .join(format!("{}Meta{:?}{suffix}.lean", args.machine, args.kind));
+    let mod_name = format!("{}Meta{:?}{suffix}", args.machine, args.kind);
+    let path = args.out.join(format!("{mod_name}.lean"));
     std::fs::write(&path, proof)?;
+    let lakefile_path = args.out.join("lakefile.lean");
+    if let Ok(mut lakefile) = std::fs::read_to_string(&lakefile_path) {
+        let decl = format!("@[default_target] lean_lib {mod_name}");
+        if !lakefile.contains(&decl) {
+            lakefile.push('\n');
+            lakefile.push_str(&decl);
+            lakefile.push('\n');
+            std::fs::write(&lakefile_path, lakefile)?;
+        }
+    }
     println!("Wrote {}", path.display());
     let build_ok = if args.audit {
         run(&LeanCommand::Audit {
             dir: args.out.clone(),
+            paranoid: false,
         })?
     } else if args.build {
         run(&LeanCommand::Build {
@@ -124,33 +133,29 @@ pub enum LeanCommand {
     Build {
         /// Lake project directory.
         dir: PathBuf,
-        /// Report Lean heartbeats for generated modules.
+        /// Report Lean profiler output for generated modules.
         #[arg(long)]
         heartbeats: bool,
     },
-    /// Check every project declaration and scan sources for forbidden tokens.
+    /// Verify kernel proofs, axioms, and totality policy via `lake check --json` and `leanexport`.
     #[command(long_flag = "audit-axioms")]
     Audit {
         /// Lake project directory.
         dir: PathBuf,
+        /// Also run all bundled external kernels (`leanchecker-paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`).
+        #[arg(long)]
+        paranoid: bool,
     },
-    /// Record theorem statements and their definition dependencies.
-    #[command(long_flag = "freeze-record")]
-    FreezeRecord {
+    /// Verify theorem statement preservation via `lake comparator --config <json> --json`.
+    Compare {
         /// Lake project directory.
         dir: PathBuf,
-        /// Fingerprint file to write.
+        /// Path to a `comparator.json` manifest.
         #[arg(long)]
-        out: PathBuf,
-    },
-    /// Verify theorem statements and their definition dependencies.
-    #[command(long_flag = "freeze-check")]
-    FreezeCheck {
-        /// Lake project directory.
-        dir: PathBuf,
-        /// Previously recorded fingerprint file.
+        config: PathBuf,
+        /// Also run all bundled external kernels.
         #[arg(long)]
-        freeze: PathBuf,
+        paranoid: bool,
     },
 }
 
@@ -177,22 +182,25 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             return Ok(true);
         }
         LeanCommand::Build { dir, .. }
-        | LeanCommand::Audit { dir }
-        | LeanCommand::FreezeRecord { dir, .. }
-        | LeanCommand::FreezeCheck { dir, .. } => dir,
+        | LeanCommand::Audit { dir, .. }
+        | LeanCommand::Compare { dir, .. } => dir,
     };
     let mode = match cmd {
         LeanCommand::Build { heartbeats, .. } => Mode::Build(*heartbeats),
-        LeanCommand::FreezeRecord { out, .. } => Mode::Record(out),
-        LeanCommand::FreezeCheck { freeze, .. } => Mode::Check(freeze),
-        _ => Mode::Audit,
+        LeanCommand::Audit { paranoid, .. } => Mode::Audit {
+            paranoid: *paranoid,
+        },
+        LeanCommand::Compare {
+            config, paranoid, ..
+        } => Mode::Compare {
+            config,
+            paranoid: *paranoid,
+        },
+        _ => unreachable!(),
     };
-    let cache = matches!(mode, Mode::Check(_))
-        .then(|| CasArtifactCache::open(dir.join(".lake/kayo-cas")).ok())
-        .flatten();
     let start = Instant::now();
-    let result = audit::run(dir, mode, cache.as_ref().map(|c| c as &dyn ArtifactCache));
-    println!("Lake build took {:.3}s", start.elapsed().as_secs_f64());
+    let result = audit::run(dir, mode);
+    println!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
     match result {
         Ok(log) => {
             println!("{log}");

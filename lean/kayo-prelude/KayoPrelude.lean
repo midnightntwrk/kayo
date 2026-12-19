@@ -5,4 +5,3 @@ public import KayoPrelude.Canon
 public import KayoPrelude.Arithmetic
 public import KayoPrelude.Collections
 public import KayoPrelude.Machine
-public import KayoPrelude.Audit

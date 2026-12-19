@@ -1,6 +1,5 @@
 module
 public import MiniKSpec.Types
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -177,7 +176,7 @@ def __kayo_fn_MiniK_parse_str (src : String) : Option KAst :=
 def __kayo_fn_int_digit (n : Int) : String :=
   (match n with | 0 => "0" | 1 => "1" | 2 => "2" | 3 => "3" | 4 => "4" | 5 => "5" | 6 => "6" | 7 => "7" | 8 => "8" | 9 => "9" | _ => "?")
 def __kayo_fn_emit_kore_term (t : KAst) : String :=
-  Id.run ((match t with | (KAst.Lit n) => (do let __k_a_1 ← (do let __k_b_0 ← (pure (__kayo_fn_int_digit n)); pure (KayoConcat.kConcat "\\dv{SortInt{}}(\"" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 "\")")) | (KAst.Var x) => (pure (KayoConcat.kConcat x ":SortInt{}")) | (KAst.Add a b) => (do let __k_a_6 ← (do let __k_a_4 ← (do let __k_a_3 ← (do let __k_b_2 ← (pure (__kayo_fn_emit_kore_term a)); pure (KayoConcat.kConcat "Lbl'_Plus_'{}(" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ", ")); let __k_b_5 ← (pure (__kayo_fn_emit_kore_term b)); pure (KayoConcat.kConcat __k_a_4 __k_b_5)); pure (KayoConcat.kConcat __k_a_6 ")")) | (KAst.Rule l r) => (do let __k_a_11 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (pure (__kayo_fn_emit_kore_term l)); pure (KayoConcat.kConcat "\x61xiom{} \\rewrites{SortInt{}}(" __k_b_7)); pure (KayoConcat.kConcat __k_a_8 ", ")); let __k_b_10 ← (pure (__kayo_fn_emit_kore_term r)); pure (KayoConcat.kConcat __k_a_9 __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")"))) : Id String)
+  Id.run ((match t with | (KAst.Lit n) => (do let __k_a_1 ← (do let __k_b_0 ← (pure (__kayo_fn_int_digit n)); pure (KayoConcat.kConcat "\\dv{SortInt{}}(\"" __k_b_0)); pure (KayoConcat.kConcat __k_a_1 "\")")) | (KAst.Var x) => (pure (KayoConcat.kConcat x ":SortInt{}")) | (KAst.Add a b) => (do let __k_a_6 ← (do let __k_a_4 ← (do let __k_a_3 ← (do let __k_b_2 ← (pure (__kayo_fn_emit_kore_term a)); pure (KayoConcat.kConcat "Lbl'_Plus_'{}(" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 ", ")); let __k_b_5 ← (pure (__kayo_fn_emit_kore_term b)); pure (KayoConcat.kConcat __k_a_4 __k_b_5)); pure (KayoConcat.kConcat __k_a_6 ")")) | (KAst.Rule l r) => (do let __k_a_11 ← (do let __k_a_9 ← (do let __k_a_8 ← (do let __k_b_7 ← (pure (__kayo_fn_emit_kore_term l)); pure (KayoConcat.kConcat "axiom{} \\rewrites{SortInt{}}(" __k_b_7)); pure (KayoConcat.kConcat __k_a_8 ", ")); let __k_b_10 ← (pure (__kayo_fn_emit_kore_term r)); pure (KayoConcat.kConcat __k_a_9 __k_b_10)); pure (KayoConcat.kConcat __k_a_11 ")"))) : Id String)
 termination_by structural t
 def __kayo_fn_match_and_subst (pat : KAst) (subj : KAst) (rhs : KAst) : (Option KAst) :=
   (match (pat, subj) with | ((KAst.Add (KAst.Var x) (KAst.Lit 0)), (KAst.Add a (KAst.Lit 0))) => (match rhs with | (KAst.Var y) => (if (x == y) then (Option.some a) else Option.none) | _ => Option.none) | _ => Option.none)
@@ -297,4 +296,3 @@ def __kayo_test_main : String :=
 
 
 end KayoSpec.MiniKSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

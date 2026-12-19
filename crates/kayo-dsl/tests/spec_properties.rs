@@ -3,10 +3,7 @@ use kayo_dsl::lang::{
     audit::{
         AuditOptions, AuditReport, LegsSource, html::render_audit_html, render_next_text, run_audit,
     },
-    backend::lean::{
-        LeanBackend,
-        audit::{self, Mode},
-    },
+    backend::lean::LeanBackend,
     compare::CompareLeg,
 };
 use std::{fs, path::Path, process::Command};
@@ -388,15 +385,12 @@ fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
     .expect("lakefile");
     let module = lean.join("Proofs.lean");
     let theorem = "import Spec\nopen KayoSpec\ntheorem law_identity_list : KayoSpec.law_identity_list := by\n  intro xs\n  simp [__kayo_law_identity_list, Bind.bind, Pure.pure, Outcome.bind]\n";
-    let freeze = lean.join("freeze.txt");
     let unrelated = "import Spec\nnamespace Unrelated\ntheorem law_identity_list : True := trivial\nend Unrelated\n";
     fs::write(&module, unrelated).expect("unrelated");
-    audit::run(&lean, Mode::Record(&freeze), None).expect("record unrelated");
     let negative = check();
     fail(&negative, "laws", "identity_list unknown");
-    fail(&negative, "lean_proofs", "does not prove");
+    fail(&negative, "lean_proofs", "lake comparator");
     fs::write(&module, theorem).expect("theorem");
-    audit::run(&lean, Mode::Record(&freeze), None).expect("record");
     let ok = check();
     pass(&ok);
     assert!(render_audit_html(&ok, false).contains("0 sorry (kernel audit passed)"));
@@ -419,10 +413,10 @@ fn live_frozen_lean_package_discharges_unknown_only_while_verified() {
     )
     .expect("tamper");
     let invalid = check();
-    fail(&invalid, "lean_proofs", "forbidden token");
+    fail(&invalid, "lean_proofs", "lake check");
     fail(&invalid, "laws", "identity_list unknown");
     fs::write(&module, unrelated).expect("drift");
-    fail(&check(), "lean_proofs", "drift");
+    fail(&check(), "lean_proofs", "lake comparator");
 }
 
 #[test]

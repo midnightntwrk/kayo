@@ -1,7 +1,6 @@
 module
 public import Spec.Types
 public import Spec.CoreAst
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -859,4 +858,3 @@ def __kayo_fn_CoreDump_parse_str (src : String) : Option CoreProgram :=
   __kayo_fn_CoreDump_parse (__kayo_fn_CoreDump_lex src)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

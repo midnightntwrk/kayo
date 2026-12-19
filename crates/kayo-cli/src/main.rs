@@ -877,7 +877,7 @@ pub enum Command {
     Core(CoreCommand),
     /// Generate and optionally check a concrete machine trace bridge.
     Certify(certify_cmd::CertifyArgs),
-    /// Emit, build, audit and freeze Lean proof projects.
+    /// Emit, build, audit and compare Lean proof projects.
     #[command(subcommand)]
     Lean(lean_cmd::LeanCommand),
     /// Hillclimb a `hillclimb.toml` (or `FLOW.toml`) specification: parity, coverage, mutations, proofs, `--next`, `--gate`, and HTML report.

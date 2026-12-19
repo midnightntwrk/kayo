@@ -11,5 +11,6 @@ require «kore-in-lean» from "../../kore-in-lean"
 lean_lib KayoBridge where
   globs := #[.one `KayoBridge, .submodules `KayoBridge]
 
+@[default_target]
 lean_lib KayoBridgeExamples where
   globs := #[.submodules `examples]

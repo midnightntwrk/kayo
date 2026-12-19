@@ -2,7 +2,6 @@ module
 public import Spec.Types
 public import Spec.Ast
 public import Spec.Helpers
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -1451,4 +1450,3 @@ def __kayo_fn_check_module_imports_from (todo : (List (String × KProgram))) (mo
   (KayoBody.finish ((do let __k_lv_3 ← (do let __k_tr_0 ← (do let __k_arg_2 ← (do let __k_arg_1 ← (pure (__kayo_fn_program_items prog)); KayoLift.kLift (__kayo_fn_strip_pub __k_arg_1)); KayoLift.kLift (__kayo_fn_check_callable_names __k_arg_2)); KayoBody.err __k_tr_0); (do let __k_arg_4 ← (pure (__kayo_fn_empty_check_env )); KayoBody.lift (__kayo_fn_check_in_scope prog __k_arg_4))) : KayoBody Unit Unit String (Except String KProgram)) Except.error : KayoBody Unit Unit Empty (Except String KProgram)).run (fun _ => .timeout)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

@@ -1,6 +1,5 @@
 module
 public import KayoPrelude
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -80,4 +79,3 @@ def __kayo_hook_evmcrypto_keccak (hooks : __KayoHooks) (a0 : UInt64) : KayoRes U
 
 
 end KayoSpec.EvmSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

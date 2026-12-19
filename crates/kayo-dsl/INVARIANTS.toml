@@ -119,5 +119,5 @@ title = "Explicit CBV mode, general KORE-Lean simulation, and zero KoreLean leak
 normative = """
 `kore-lean` must expose an explicit kernel-proved `--eval-mode=cbv` option so `SymbolicLayer` requires zero head-count padding (`GroundPad`).
 `KayoBridge` core simulation modules (`RuleSim`, `EffectSim`) must stay strictly within the 72-module `KoreLean.Logic` closure.
-User proof packages (`lean/*-proofs/`) must never import `KoreLean`, must contain zero forbidden Lean tokens (`sorry`, `admit`, `native_decide`, `unsafe`, `implemented_by`, standalone `axiom`, accidental `partial def`), must use only `{propext, Classical.choice, Quot.sound}`, and must maintain compact SHA-256 `freeze.txt` (< 32 KB) with sub-second warm proof rebuilds.
+User proof packages (`lean/*-proofs/`) must never import `KoreLean`, must pass Lean 4.37 `lake check --json` (and `lake comparator --json` for statement preservation) with only `{propext, Classical.choice, Quot.sound}`, and must pass the streaming `leanexport` policy pass (zero user-defined `opaque`, `partial`, `unsafe`, or `implemented_by`).
 """

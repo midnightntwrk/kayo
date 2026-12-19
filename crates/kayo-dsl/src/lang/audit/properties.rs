@@ -6,16 +6,14 @@ use super::{
 };
 use crate::lang::{
     backend::lean::{LeanBackend, audit, obligations},
-    cache::{ArtifactCache, MemoryCache},
+    cache::ArtifactCache,
     core_ir::{CoreMachine, CoreProgram},
     prove,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
     path::Path,
-    sync::LazyLock,
 };
 
 macro_rules! policy {
@@ -383,8 +381,15 @@ impl Assertions {
             }
             if let Some(pkg) = &mut proofs.lean_proof_package {
                 pkg.audit_passed = Some(result.is_ok());
-                pkg.freeze_check_passed = Some(result.is_ok());
-                pkg.frozen_theorems = result.as_ref().ok().map(|(count, _)| *count);
+                if let Ok((ref summary, _)) = result {
+                    pkg.verified_theorems = Some(summary.theorems);
+                    pkg.sandboxed = Some(summary.sandboxed);
+                    pkg.axioms.clone_from(&summary.axioms);
+                } else {
+                    pkg.verified_theorems = None;
+                    pkg.sandboxed = None;
+                    pkg.axioms.clear();
+                }
             }
             let mut row = SpecProperty::new(
                 "lean_proofs",
@@ -392,10 +397,12 @@ impl Assertions {
                 "spec",
                 result.as_ref().err().cloned().into_iter().collect(),
             );
-            if let Ok((count, names)) = result {
+            if let Ok((summary, names)) = result {
                 roots = names;
-                row.evidence
-                    .push(format!("{count} verified frozen theorem(s)"));
+                row.evidence.push(format!(
+                    "{} verified theorem(s) (lake check, sandboxed={})",
+                    summary.theorems, summary.sandboxed
+                ));
             }
             if verified {
                 self.rows.push(row);
@@ -409,14 +416,10 @@ impl Assertions {
     fn verify(
         &self,
         dir: Option<&Path>,
-        cache: Option<&dyn ArtifactCache>,
-    ) -> Result<(usize, BTreeMap<String, String>), String> {
-        static LOCAL: LazyLock<MemoryCache> = LazyLock::new(MemoryCache::new);
+        _cache: Option<&dyn ArtifactCache>,
+    ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
         let dir = dir.ok_or("missing Lean proof package (lean/)")?;
-        let freeze = dir.join("freeze.txt");
-        let text =
-            std::fs::read_to_string(&freeze).map_err(|e| format!("{} {e}", freeze.display()))?;
-        let [(_, digest, package)] = self.packages.as_slice() else {
+        let [(_, _digest, package)] = self.packages.as_slice() else {
             return Err("expected one sealed specification per Lean package".into());
         };
         let generated = package.as_ref().map_err(Clone::clone)?;
@@ -435,47 +438,41 @@ impl Assertions {
             Ok(())
         };
         check_sources()?;
-        let names: Vec<_> = text
-            .lines()
-            .skip(3)
-            .filter_map(|l| l.split_once(' ').map(|(name, _)| name))
-            .collect();
-        let mut binding =
-            format!("-- sealed spec {digest}\nopen KayoSpec\nnamespace KayoAuditStatements\n");
+
+        let summary = audit::run_with_policy(
+            dir,
+            audit::Mode::Audit { paranoid: false },
+            audit::AuditPolicy::default(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let mut target_leaves = BTreeSet::new();
+        for id in self.statements.keys() {
+            if let Some((_, law)) = id.rsplit_once("::") {
+                target_leaves.insert(format!("law_{law}"));
+            }
+        }
+        let discovered = audit::discover_law_theorems(dir, &target_leaves)
+            .map_err(|e| e.to_string())?;
+        let mut obligations_to_check = Vec::new();
         let mut discharged = BTreeMap::new();
-        for (id, stmt) in &self.statements {
+        for id in self.statements.keys() {
             let Some((_, law)) = id.rsplit_once("::") else {
                 continue;
             };
             let target = format!("law_{law}");
-            let Some(root) = names.iter().copied().find(|root| {
-                root.rsplit('.').next() == Some(&target)
-                    && root
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '\''))
-            }) else {
+            let Some(root) = discovered.get(&target) else {
                 continue;
             };
-            let prop = stmt.split_whitespace().nth(1).ok_or("invalid statement")?;
-            let _ = writeln!(
-                binding,
-                "{stmt}\nrun_cmd Lean.Elab.Command.liftCoreM <| checkFrozenLaw `{root} `KayoAuditStatements.{prop}"
-            );
-            discharged.insert(id.clone(), root.to_owned());
+            obligations_to_check.push((root.clone(), target));
+            discharged.insert(id.clone(), root.clone());
         }
-        binding.push_str("end KayoAuditStatements\n");
-        audit::run_bound(
-            dir,
-            audit::Mode::Check(&freeze),
-            Some(cache.unwrap_or(&*LOCAL)),
-            &binding,
-        )
-        .map_err(|e| e.to_string())?;
+        if !obligations_to_check.is_empty() {
+            audit::verify_law_statements(dir, &obligations_to_check, false)
+                .map_err(|e| e.to_string())?;
+        }
         check_sources()?;
-        if std::fs::read_to_string(&freeze).as_ref().ok() != Some(&text) {
-            return Err("freeze changed during audit".into());
-        }
-        Ok((names.len(), discharged))
+        Ok((summary, discharged))
     }
 }
 

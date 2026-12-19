@@ -1,6 +1,5 @@
 module
 public import Spec.Types
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -1705,4 +1704,3 @@ set_option maxHeartbeats 8000000
 namespace KayoSpec
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

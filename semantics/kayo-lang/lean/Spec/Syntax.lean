@@ -1,7 +1,6 @@
 module
 public import Spec.Types
 public import Spec.Ast
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -2062,4 +2061,3 @@ def __kayo_fn_KayoLang_parse_str (src : String) : Option KProgram :=
   __kayo_fn_KayoLang_parse (__kayo_fn_KayoLang_lex src)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"

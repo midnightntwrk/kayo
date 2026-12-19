@@ -1,8 +1,9 @@
 //! Generate a trace bridge and check its proofs with the pinned Lake project.
 
 use crate::CliError;
-use kayo_dsl::lang::elaborate_project_or_path;
+use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
+use kayo_dsl::lang::elaborate_project_or_path;
 use std::{path::PathBuf, process::Command, time::Instant};
 
 /// Options for certifying the first test run of a machine.
@@ -74,14 +75,28 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
             return Ok(false);
         }
     }
-    if args.audit
-        && !Command::new("lake")
+    if args.audit {
+        if !Command::new("lake")
             .current_dir(&args.out)
             .args(["env", "lean", "--run", "tools/AuditBridge.lean"])
             .status()?
             .success()
-    {
-        return Ok(false);
+        {
+            return Ok(false);
+        }
+        match audit::run_with_policy(
+            &args.out,
+            Mode::Audit { paranoid: false },
+            AuditPolicy {
+                allow_kore_lean: true,
+            },
+        ) {
+            Ok(summary) => println!("{}", summary.summary_line),
+            Err(err) => {
+                eprintln!("{err}");
+                return Ok(false);
+            }
+        }
     }
     println!("Wall time {:.3}s", start.elapsed().as_secs_f64());
     Ok(true)

@@ -99,16 +99,15 @@ impl Project {
 }
 
 fn module(imports: &str, type_body: &str, body: &str, expose: bool) -> String {
-    let hb = r#"run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}""#;
     if expose || type_body.is_empty() {
         let attr = if expose { "@[expose] " } else { "" };
         format!(
-            "module\n{imports}meta import Lean.Elab.Command\n\n{attr}public section\n{}\nnamespace KayoSpec\n{type_body}{body}\nend KayoSpec\n{hb}\n",
+            "module\n{imports}\n{attr}public section\n{}\nnamespace KayoSpec\n{type_body}{body}\nend KayoSpec\n",
             prelude::OPTIONS,
         )
     } else {
         format!(
-            "module\n{imports}meta import Lean.Elab.Command\n\n@[expose] public section\n{}\nnamespace KayoSpec\n{type_body}\nend KayoSpec\nend\n\npublic section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n{hb}\n",
+            "module\n{imports}\n@[expose] public section\n{}\nnamespace KayoSpec\n{type_body}\nend KayoSpec\nend\n\npublic section\n{}\nnamespace KayoSpec\n{body}\nend KayoSpec\n",
             prelude::OPTIONS,
             prelude::OPTIONS,
         )
@@ -157,7 +156,7 @@ require «kayo-prelude» from {dep}
   roots := match get_config? sources with
     | some s => (s.splitOn ",").toArray.map String.toName
     | none => #[`Spec]
-  leanOptions := if (get_config? heartbeats).isSome then #[⟨`Elab.async, false⟩] else #[]
+  leanOptions := if (get_config? heartbeats).isSome then #[⟨`profiler, true⟩, ⟨`Elab.async, false⟩] else #[]
 "#
             ),
         );

@@ -919,12 +919,18 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
         pkg.warm_ms.and_then(|v| i64::try_from(v).ok()),
         current["warm_ms"].as_integer()
     );
-    assert_eq!(
-        pkg.frozen_theorems.and_then(|v| i64::try_from(v).ok()),
-        benchmark["frozen_theorems"].as_integer()
-    );
-    assert_eq!(pkg.freeze_check_passed, Some(true));
+    // Live `lake check` runs when `laws_unknown > 0` and populates audit_passed/axioms directly
+    // from the kernel verifier (never from BENCHMARK.toml).
     assert_eq!(pkg.audit_passed, Some(true));
+    assert!(pkg.verified_theorems.is_some_and(|n| n > 0));
+    assert_eq!(
+        pkg.axioms,
+        vec![
+            "Classical.choice".to_owned(),
+            "Quot.sound".to_owned(),
+            "propext".to_owned()
+        ]
+    );
     assert!(
         report
             .coverage

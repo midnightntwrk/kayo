@@ -3,7 +3,6 @@ public import Spec.Types
 public import Spec.Ast
 public import Spec.Helpers
 public import Spec.EvalBase
-meta import Lean.Elab.Command
 
 @[expose] public section
 set_option autoImplicit false
@@ -848,4 +847,3 @@ def __kayo_fn_eval_hook_binds_list (bs : (List KHookBind)) (w : EvalWorld) (acc 
   (KayoBody.finish ((match prog with | (KProgram.Program items tests) => (do let __k_lv_2 ← (do let __k_tr_0 ← (do let __k_arg_1 ← (pure (__kayo_fn_empty_eval_world )); KayoBody.lift (__kayo_fn_build_eval_world items __k_arg_1)); KayoBody.err __k_tr_0); (let w0 := __k_lv_2; (do let __k_lv_4 ← (do let __k_tr_3 ← (KayoBody.lift (__kayo_fn_eval_consts items w0)); KayoBody.err __k_tr_3); (let w1 := __k_lv_4; (match tests with | [] => (pure (Except.ok KVal.Unit)) | ((KTestDecl.Test _ opt_wh body) :: _) => (do let __k_lv_7 ← (match opt_wh with | (Option.some bl) => (do let __k_tr_5 ← (do let __k_arg_6 ← (pure (__kayo_fn_hook_bind_list_vec bl)); KayoBody.lift (__kayo_fn_eval_hook_binds_list __k_arg_6 w1 ([] : List HookEntry))); KayoBody.err __k_tr_5) | Option.none => (pure ([] : List HookEntry))); (let hbinds := __k_lv_7; (let w2 := ({ w1 with hook_binds := hbinds } : EvalWorld); (do let __k_scrut_10 ← (do let __k_arg_9 ← (pure (KayoMap.empty : KayoMap String KVal)); KayoBody.lift (__kayo_fn_eval_block body w2 __k_arg_9)); (match __k_scrut_10 with | (EvalFlow.Ok v) => (pure (Except.ok v)) | (EvalFlow.PropNone ) => (pure (Except.ok KVal.NoneVal)) | (EvalFlow.PropErr e) => (pure (Except.ok (KVal.ErrVal e))) | (EvalFlow.Refused c) => (pure (Except.error c))))))))))))) : KayoBody Unit Unit String (Except String KVal)) Except.error : KayoBody Unit Unit Empty (Except String KVal)).run (fun _ => .timeout)
 
 end KayoSpec
-run_cmd if (← IO.getEnv "KAYO_HEARTBEATS").isSome then IO.println s!"heartbeats {(← IO.getNumHeartbeats) / 1000}"
