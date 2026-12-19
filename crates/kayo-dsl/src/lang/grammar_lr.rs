@@ -8,7 +8,7 @@
 //! 2. Linear-time `O(n)` table-driven parsing in `core_eval` (`G_parse`, `G_parse_str`, `G_lex`).
 //! 3. Table-driven parser codegen in `NativeLayer`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1189,23 +1189,47 @@ struct Lr0Item {
     dot: usize,
 }
 
-fn lr0_closure(seed: BTreeSet<Lr0Item>, prods_by_lhs: &[Vec<usize>], prods: &[CfgProd]) -> BTreeSet<Lr0Item> {
-    let mut items = seed;
-    let mut queue: VecDeque<Lr0Item> = items.iter().copied().collect();
-    while let Some(it) = queue.pop_front() {
-        if let Some(&CfgSym::NonTerm(nt)) = prods[it.prod_idx].rhs.get(it.dot) {
+fn lr0_closure_vec(
+    kernel: &[Lr0Item],
+    prods_by_lhs: &[Vec<usize>],
+    prods: &[CfgProd],
+    expanded_nt: &mut [bool],
+) -> Vec<Lr0Item> {
+    expanded_nt.fill(false);
+    let mut items = Vec::with_capacity(kernel.len() + 16);
+    items.extend_from_slice(kernel);
+    let mut idx = 0;
+    while idx < items.len() {
+        let it = items[idx];
+        idx += 1;
+        if let Some(&CfgSym::NonTerm(nt)) = prods[it.prod_idx].rhs.get(it.dot)
+            && !expanded_nt[nt]
+        {
+            expanded_nt[nt] = true;
             for &q in &prods_by_lhs[nt] {
-                let cand = Lr0Item {
+                items.push(Lr0Item {
                     prod_idx: q,
                     dot: 0,
-                };
-                if items.insert(cand) {
-                    queue.push_back(cand);
-                }
+                });
             }
         }
     }
+    items.sort_unstable();
+    items.dedup();
     items
+}
+
+#[inline]
+fn bitset_or(dst: &mut [u64], src: &[u64]) -> bool {
+    let mut changed = false;
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        let next = *d | s;
+        if next != *d {
+            *d = next;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Build the complete `LALR(1)` automaton, action/goto table, conflict list, and `LL(1)` check
@@ -1226,40 +1250,40 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         prods_by_lhs[p.lhs].push(pidx);
     }
 
-    // 1. Build LR(0) state collection & transitions
-    let s0 = lr0_closure(
-        BTreeSet::from([Lr0Item {
-            prod_idx: 0,
-            dot: 0,
-        }]),
-        &prods_by_lhs,
-        &cfg.prods,
-    );
-    let mut states: Vec<BTreeSet<Lr0Item>> = vec![s0.clone()];
-    let mut state_map: BTreeMap<BTreeSet<Lr0Item>, usize> = BTreeMap::new();
-    state_map.insert(s0, 0);
+    // 1. Build LR(0) state collection & transitions (keyed by sorted kernel items)
+    let mut expanded_nt = vec![false; cfg.nonterms.len()];
+    let k0 = vec![Lr0Item {
+        prod_idx: 0,
+        dot: 0,
+    }];
+    let s0 = lr0_closure_vec(&k0, &prods_by_lhs, &cfg.prods, &mut expanded_nt);
+    let mut states: Vec<Vec<Lr0Item>> = vec![s0];
+    let mut state_map: HashMap<Vec<Lr0Item>, usize> = HashMap::new();
+    state_map.insert(k0, 0);
     let mut transitions: Vec<BTreeMap<CfgSym, usize>> = vec![BTreeMap::new()];
     let mut queue = VecDeque::from([0usize]);
 
     let mut state_limit_exceeded = false;
     while let Some(sid) = queue.pop_front() {
-        let mut by_sym: BTreeMap<CfgSym, BTreeSet<Lr0Item>> = BTreeMap::new();
+        let mut by_sym: BTreeMap<CfgSym, Vec<Lr0Item>> = BTreeMap::new();
         for &it in &states[sid] {
             if let Some(&sym) = cfg.prods[it.prod_idx].rhs.get(it.dot) {
-                by_sym.entry(sym).or_default().insert(Lr0Item {
+                by_sym.entry(sym).or_default().push(Lr0Item {
                     prod_idx: it.prod_idx,
                     dot: it.dot + 1,
                 });
             }
         }
         let mut trans = BTreeMap::new();
-        for (sym, seed) in by_sym {
-            let closed = lr0_closure(seed, &prods_by_lhs, &cfg.prods);
-            let target = if let Some(&existing) = state_map.get(&closed) {
+        for (sym, mut kernel) in by_sym {
+            kernel.sort_unstable();
+            kernel.dedup();
+            let target = if let Some(&existing) = state_map.get(&kernel) {
                 existing
             } else if states.len() < MAX_STATES {
                 let next_id = states.len();
-                state_map.insert(closed.clone(), next_id);
+                let closed = lr0_closure_vec(&kernel, &prods_by_lhs, &cfg.prods, &mut expanded_nt);
+                state_map.insert(kernel, next_id);
                 states.push(closed);
                 transitions.push(BTreeMap::new());
                 queue.push_back(next_id);
@@ -1276,75 +1300,128 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         }
     }
 
-    // 2. Exact LALR(1) lookahead propagation across LR(0) states until fixed point
-    let mut lookaheads: Vec<BTreeMap<Lr0Item, BTreeSet<usize>>> =
-        vec![BTreeMap::new(); states.len()];
-    lookaheads[0]
-        .entry(Lr0Item {
-            prod_idx: 0,
-            dot: 0,
-        })
-        .or_default()
-        .insert(0); // `$` EOF
+    // 2. Exact LALR(1) lookahead propagation across LR(0) states using compact terminal bitsets
+    let num_terms = cfg.terms.len();
+    let words = num_terms.div_ceil(64).max(1);
 
-    loop {
-        let mut changed = false;
-        for sid in 0..states.len() {
-            // In-state closure propagation
-            let mut local_queue: VecDeque<Lr0Item> =
-                lookaheads[sid].keys().copied().collect();
-            while let Some(it) = local_queue.pop_front() {
-                let p = &cfg.prods[it.prod_idx];
-                if let Some(&CfgSym::NonTerm(nt)) = p.rhs.get(it.dot) {
-                    let suffix = &p.rhs[it.dot + 1..];
-                    let (suf_null, mut suf_first) =
-                        first_of_seq(suffix, &cfg.nullable, &cfg.first);
-                    if suf_null && let Some(item_las) = lookaheads[sid].get(&it) {
-                        suf_first.extend(item_las.iter().copied());
+    // Precompute flat item indices & FIRST(beta) bitset for every (prod_idx, dot)
+    let mut item_base: Vec<usize> = Vec::with_capacity(cfg.prods.len());
+    let mut total_items = 0usize;
+    for p in &cfg.prods {
+        item_base.push(total_items);
+        total_items += p.rhs.len() + 1;
+    }
+    let mut suffix_nullable: Vec<bool> = vec![false; total_items];
+    let mut suffix_first_bits: Vec<u64> = vec![0u64; total_items * words];
+    for (pidx, p) in cfg.prods.iter().enumerate() {
+        let base = item_base[pidx];
+        for dot in 0..p.rhs.len() {
+            if matches!(p.rhs[dot], CfgSym::NonTerm(_)) {
+                let (suf_null, suf_first) =
+                    first_of_seq(&p.rhs[dot + 1..], &cfg.nullable, &cfg.first);
+                let gidx = base + dot;
+                suffix_nullable[gidx] = suf_null;
+                let dst = &mut suffix_first_bits[gidx * words..(gidx + 1) * words];
+                for t in suf_first {
+                    dst[t / 64] |= 1u64 << (t % 64);
+                }
+            }
+        }
+    }
+
+    let mut lookaheads: Vec<Vec<u64>> = states
+        .iter()
+        .map(|st| vec![0u64; st.len() * words])
+        .collect();
+    if let Ok(idx0) = states[0].binary_search(&Lr0Item {
+        prod_idx: 0,
+        dot: 0,
+    }) {
+        lookaheads[0][idx0 * words] |= 1u64; // `$` EOF (term 0)
+    }
+
+    let mut in_worklist = vec![false; states.len()];
+    let mut worklist = VecDeque::with_capacity(states.len());
+    in_worklist[0] = true;
+    worklist.push_back(0usize);
+
+    let mut local_in_queue: Vec<bool> = Vec::new();
+    let mut local_queue: VecDeque<usize> = VecDeque::new();
+    let mut scratch = vec![0u64; words];
+
+    while let Some(sid) = worklist.pop_front() {
+        in_worklist[sid] = false;
+        let n_items = states[sid].len();
+        local_in_queue.clear();
+        local_in_queue.resize(n_items, false);
+        local_queue.clear();
+        for i in 0..n_items {
+            let slice = &lookaheads[sid][i * words..(i + 1) * words];
+            if slice.iter().any(|&w| w != 0) {
+                local_in_queue[i] = true;
+                local_queue.push_back(i);
+            }
+        }
+
+        // In-state closure propagation
+        while let Some(li) = local_queue.pop_front() {
+            local_in_queue[li] = false;
+            let it = states[sid][li];
+            let p = &cfg.prods[it.prod_idx];
+            if let Some(&CfgSym::NonTerm(nt)) = p.rhs.get(it.dot) {
+                let gidx = item_base[it.prod_idx] + it.dot;
+                let suf_slice = &suffix_first_bits[gidx * words..(gidx + 1) * words];
+                scratch.copy_from_slice(suf_slice);
+                if suffix_nullable[gidx] {
+                    let cur = &lookaheads[sid][li * words..(li + 1) * words];
+                    for (d, &s) in scratch.iter_mut().zip(cur.iter()) {
+                        *d |= s;
                     }
-                    if suf_first.is_empty() {
-                        continue;
-                    }
-                    for &q in &prods_by_lhs[nt] {
-                        let target = Lr0Item {
-                            prod_idx: q,
-                            dot: 0,
-                        };
-                        let entry = lookaheads[sid].entry(target).or_default();
-                        let before = entry.len();
-                        entry.extend(suf_first.iter().copied());
-                        if entry.len() > before {
-                            changed = true;
-                            local_queue.push_back(target);
+                }
+                if scratch.iter().all(|&w| w == 0) {
+                    continue;
+                }
+                for &q in &prods_by_lhs[nt] {
+                    let target = Lr0Item {
+                        prod_idx: q,
+                        dot: 0,
+                    };
+                    if let Ok(tli) = states[sid].binary_search(&target) {
+                        let dst = &mut lookaheads[sid][tli * words..(tli + 1) * words];
+                        if bitset_or(dst, &scratch) && !local_in_queue[tli] {
+                            local_in_queue[tli] = true;
+                            local_queue.push_back(tli);
                         }
                     }
                 }
             }
+        }
 
-            // Cross-state goto/shift propagation
-            let items_snapshot: Vec<(Lr0Item, Vec<usize>)> = lookaheads[sid]
-                .iter()
-                .map(|(&it, las)| (it, las.iter().copied().collect()))
-                .collect();
-            for (it, las) in items_snapshot {
-                if let Some(&sym) = cfg.prods[it.prod_idx].rhs.get(it.dot)
-                    && let Some(&next_sid) = transitions[sid].get(&sym)
-                {
-                    let next_it = Lr0Item {
-                        prod_idx: it.prod_idx,
-                        dot: it.dot + 1,
-                    };
-                    let entry = lookaheads[next_sid].entry(next_it).or_default();
-                    let before = entry.len();
-                    entry.extend(las);
-                    if entry.len() > before {
-                        changed = true;
-                    }
+        // Cross-state goto/shift propagation
+        for li in 0..n_items {
+            let it = states[sid][li];
+            let Some(&sym) = cfg.prods[it.prod_idx].rhs.get(it.dot) else {
+                continue;
+            };
+            let Some(&next_sid) = transitions[sid].get(&sym) else {
+                continue;
+            };
+            let src = &lookaheads[sid][li * words..(li + 1) * words];
+            if src.iter().all(|&w| w == 0) {
+                continue;
+            }
+            scratch.copy_from_slice(src);
+            let next_it = Lr0Item {
+                prod_idx: it.prod_idx,
+                dot: it.dot + 1,
+            };
+            if let Ok(nli) = states[next_sid].binary_search(&next_it) {
+                let dst = &mut lookaheads[next_sid][nli * words..(nli + 1) * words];
+                if bitset_or(dst, &scratch) && !in_worklist[next_sid] {
+                    in_worklist[next_sid] = true;
+                    worklist.push_back(next_sid);
                 }
             }
-        }
-        if !changed {
-            break;
         }
     }
 
@@ -1370,10 +1447,17 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
 
         // Collect reductions per lookahead terminal
         let mut reduces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (&it, las) in &lookaheads[sid] {
+        for (li, &it) in states[sid].iter().enumerate() {
             if it.dot == cfg.prods[it.prod_idx].rhs.len() {
-                for &la in las {
-                    reduces.entry(la).or_default().push(it.prod_idx);
+                let bits = &lookaheads[sid][li * words..(li + 1) * words];
+                for (wi, &word_val) in bits.iter().enumerate() {
+                    let mut w = word_val;
+                    while w != 0 {
+                        let tz = w.trailing_zeros() as usize;
+                        let la = wi * 64 + tz;
+                        reduces.entry(la).or_default().push(it.prod_idx);
+                        w &= w - 1;
+                    }
                 }
             }
         }
@@ -1538,7 +1622,7 @@ fn check_state_lexical_determinism(
 }
 
 fn compute_state_shift_precedence(
-    state: &BTreeSet<Lr0Item>,
+    state: &[Lr0Item],
     term_idx: usize,
     prods: &[CfgProd],
 ) -> Option<(usize, Assoc)> {

@@ -1448,6 +1448,66 @@ pub enum Expr {
     },
 }
 
+impl Pat {
+    /// Return the source [`Span`] of this pattern.
+    #[must_use]
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Wild(s)
+            | Self::Int(_, s)
+            | Self::BigInt(_, s)
+            | Self::Float(_, s)
+            | Self::Bool(_, s)
+            | Self::Str(_, s)
+            | Self::Var(_, s)
+            | Self::At(_, _, s)
+            | Self::Or(_, _, s)
+            | Self::Some(_, s)
+            | Self::None(s)
+            | Self::Ok(_, s)
+            | Self::Err(_, s)
+            | Self::Neg(_, s)
+            | Self::TupleList(_, s)
+            | Self::Tuple(_, _, _, s)
+            | Self::Ctor { span: s, .. }
+            | Self::CtorStruct { span: s, .. }
+            | Self::Struct { span: s, .. }
+            | Self::Bits(_, s)
+            | Self::ListEmpty(s)
+            | Self::ListSingle(_, s)
+            | Self::ListCons { span: s, .. } => *s,
+        }
+    }
+
+    pub(crate) const fn span_mut(&mut self) -> &mut Span {
+        match self {
+            Self::Wild(s)
+            | Self::Int(_, s)
+            | Self::BigInt(_, s)
+            | Self::Float(_, s)
+            | Self::Bool(_, s)
+            | Self::Str(_, s)
+            | Self::Var(_, s)
+            | Self::At(_, _, s)
+            | Self::Or(_, _, s)
+            | Self::Some(_, s)
+            | Self::None(s)
+            | Self::Ok(_, s)
+            | Self::Err(_, s)
+            | Self::Neg(_, s)
+            | Self::TupleList(_, s)
+            | Self::Tuple(_, _, _, s)
+            | Self::Ctor { span: s, .. }
+            | Self::CtorStruct { span: s, .. }
+            | Self::Struct { span: s, .. }
+            | Self::Bits(_, s)
+            | Self::ListEmpty(s)
+            | Self::ListSingle(_, s)
+            | Self::ListCons { span: s, .. } => s,
+        }
+    }
+}
+
 impl Expr {
     /// Return the source [`Span`] of this expression.
     #[must_use]
@@ -1494,5 +1554,468 @@ impl Expr {
             | Self::Lambda { span: s, .. }
             | Self::HandleEffect { span: s, .. } => *s,
         }
+    }
+
+    pub(crate) const fn span_mut(&mut self) -> &mut Span {
+        match self {
+            Self::Unit(s)
+            | Self::Unconstrained(_, s)
+            | Self::Int(_, s)
+            | Self::BigInt(_, s)
+            | Self::Float(_, s)
+            | Self::Bool(_, s)
+            | Self::Str(_, s)
+            | Self::Var(_, s)
+            | Self::Pipe { span: s, .. }
+            | Self::TupleList(_, s)
+            | Self::Tuple(_, _, _, s)
+            | Self::Forall { span: s, .. }
+            | Self::Exists { span: s, .. }
+            | Self::Some(_, s)
+            | Self::None(s)
+            | Self::Ok(_, s)
+            | Self::Err(_, s)
+            | Self::MachineInit { span: s, .. }
+            | Self::MachineRun { span: s, .. }
+            | Self::ListFold { span: s, .. }
+            | Self::QualCall { span: s, .. }
+            | Self::CtorStruct { span: s, .. }
+            | Self::StructLit { span: s, .. }
+            | Self::List(_, s)
+            | Self::ListCons { span: s, .. }
+            | Self::Call { span: s, .. }
+            | Self::MethodCall { span: s, .. }
+            | Self::Field { span: s, .. }
+            | Self::Try(_, s)
+            | Self::Assert { span: s, .. }
+            | Self::Let { span: s, .. }
+            | Self::If { span: s, .. }
+            | Self::Match { span: s, .. }
+            | Self::TemporalMatch { span: s, .. }
+            | Self::Unary { span: s, .. }
+            | Self::Binary { span: s, .. }
+            | Self::IsPat { span: s, .. }
+            | Self::Discard(_, s)
+            | Self::Lambda { span: s, .. }
+            | Self::HandleEffect { span: s, .. } => s,
+        }
+    }
+}
+
+struct NodeIdStamper {
+    next: u32,
+    only_missing: bool,
+}
+
+impl NodeIdStamper {
+    const fn alloc(&mut self) -> u32 {
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        id
+    }
+
+    const fn stamp(&mut self, span: &mut Span) {
+        if !self.only_missing || span.node_id() == 0 {
+            let id = self.alloc();
+            span.set_node_id(id);
+        }
+    }
+
+    fn pat(&mut self, pat: &mut Pat) {
+        self.stamp(pat.span_mut());
+        match pat {
+            Pat::Wild(_)
+            | Pat::Int(..)
+            | Pat::BigInt(..)
+            | Pat::Float(..)
+            | Pat::Bool(..)
+            | Pat::Str(..)
+            | Pat::Var(..)
+            | Pat::None(_)
+            | Pat::Bits(..)
+            | Pat::ListEmpty(_) => {}
+            Pat::At(_, inner, _)
+            | Pat::Some(inner, _)
+            | Pat::Ok(inner, _)
+            | Pat::Err(inner, _)
+            | Pat::Neg(inner, _)
+            | Pat::ListSingle(inner, _) => self.pat(inner),
+            Pat::Or(a, b, _) | Pat::Tuple(a, b, _, _) | Pat::ListCons { head: a, tail: b, .. } => {
+                self.pat(a);
+                self.pat(b);
+            }
+            Pat::TupleList(ps, _) | Pat::Ctor { args: ps, .. } => {
+                for p in ps {
+                    self.pat(p);
+                }
+            }
+            Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+                for f in fields {
+                    if let FieldPat::Named(_, p) = f {
+                        self.pat(p);
+                    }
+                }
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive AST expression traversal for stamping stable NodeIds"
+    )]
+    fn expr(&mut self, expr: &mut Expr) {
+        self.stamp(expr.span_mut());
+        match expr {
+            Expr::Unit(_)
+            | Expr::Unconstrained(..)
+            | Expr::Int(..)
+            | Expr::BigInt(..)
+            | Expr::Float(..)
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Var(..)
+            | Expr::None(_) => {}
+            Expr::Some(e, _)
+            | Expr::Ok(e, _)
+            | Expr::Err(e, _)
+            | Expr::Try(e, _)
+            | Expr::Discard(e, _)
+            | Expr::Field { base: e, .. }
+            | Expr::Unary { expr: e, .. }
+            | Expr::Forall { pred: e, .. }
+            | Expr::Exists { pred: e, .. } => self.expr(e),
+            Expr::Pipe { lhs: a, rhs: b, .. }
+            | Expr::Tuple(a, b, _, _)
+            | Expr::ListCons { head: a, tail: b, .. }
+            | Expr::Binary { lhs: a, rhs: b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::TupleList(es, _) | Expr::List(es, _) | Expr::Call { args: es, .. } => {
+                for e in es {
+                    self.expr(e);
+                }
+            }
+            Expr::QualCall { args, .. } => {
+                if let Some(es) = args {
+                    for e in es {
+                        self.expr(e);
+                    }
+                }
+            }
+            Expr::MethodCall { base, args, .. } => {
+                self.expr(base);
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::CtorStruct { fields, .. } => {
+                for (_, e) in fields {
+                    self.expr(e);
+                }
+            }
+            Expr::StructLit { base, fields, .. } => {
+                if let Some(b) = base {
+                    self.expr(b);
+                }
+                for (_, e) in fields {
+                    self.expr(e);
+                }
+            }
+            Expr::MachineInit {
+                fields, hook_binds, ..
+            } => {
+                for (_, e) in fields {
+                    self.expr(e);
+                }
+                for hb in hook_binds {
+                    self.hook_bind(hb);
+                }
+            }
+            Expr::MachineRun {
+                fields,
+                handle_arms,
+                hook_binds,
+                ..
+            } => {
+                for (_, e) in fields {
+                    self.expr(e);
+                }
+                for arm in handle_arms {
+                    self.state_pat(&mut arm.state_pat);
+                    self.expr(&mut arm.arg);
+                }
+                for hb in hook_binds {
+                    self.hook_bind(hb);
+                }
+            }
+            Expr::ListFold {
+                list, init, body, ..
+            } => {
+                self.expr(list);
+                self.expr(init);
+                self.expr(body);
+            }
+            Expr::Assert { cond, rest, .. } => {
+                self.expr(cond);
+                if let Some(r) = rest {
+                    self.expr(r);
+                }
+            }
+            Expr::Let {
+                pat, value, body, ..
+            } => {
+                self.pat(pat);
+                self.expr(value);
+                self.expr(body);
+            }
+            Expr::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.expr(cond);
+                self.expr(then_br);
+                self.expr(else_br);
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for (p, e) in arms {
+                    self.pat(p);
+                    self.expr(e);
+                }
+            }
+            Expr::TemporalMatch {
+                trace,
+                clauses,
+                then_br,
+                else_br,
+                ..
+            } => {
+                self.expr(trace);
+                for c in clauses {
+                    match c {
+                        QueryClause::Requires(e, _) | QueryClause::RequiresForall { pred: e, .. } => {
+                            self.expr(e);
+                        }
+                        QueryClause::Let(p, e, _) => {
+                            self.pat(p);
+                            self.expr(e);
+                        }
+                    }
+                }
+                self.expr(then_br);
+                self.expr(else_br);
+            }
+            Expr::IsPat { expr, pat, .. } => {
+                self.expr(expr);
+                self.pat(pat);
+            }
+            Expr::Lambda { params, body, .. } => {
+                for p in params {
+                    self.pat(p);
+                }
+                self.expr(body);
+            }
+            Expr::HandleEffect { expr, handlers, .. } => {
+                self.expr(expr);
+                for (_, h) in handlers {
+                    self.expr(h);
+                }
+            }
+        }
+    }
+
+    fn hook_bind(&mut self, hb: &mut HookBind) {
+        for a in &mut hb.args {
+            self.expr(a);
+        }
+        self.expr(&mut hb.result);
+    }
+
+    fn state_pat(&mut self, sp: &mut StatePat) {
+        match sp {
+            StatePat::Unit(_) => {}
+            StatePat::Tuple(_, ps) => {
+                for p in ps {
+                    self.pat(p);
+                }
+            }
+            StatePat::Struct(_, fs) => {
+                for f in fs {
+                    if let FieldPat::Named(_, p) = f {
+                        self.pat(p);
+                    }
+                }
+            }
+        }
+    }
+
+    fn state_expr(&mut self, se: &mut StateExpr) {
+        match se {
+            StateExpr::Unit(_) => {}
+            StateExpr::Tuple(_, es) => {
+                for e in es {
+                    self.expr(e);
+                }
+            }
+            StateExpr::Struct(_, fs) => {
+                for (_, e) in fs {
+                    self.expr(e);
+                }
+            }
+            StateExpr::If {
+                cond,
+                then_st,
+                else_st,
+            } => {
+                self.expr(cond);
+                self.state_expr(then_st);
+                self.state_expr(else_st);
+            }
+            StateExpr::Match { scrutinee, arms } => {
+                self.expr(scrutinee);
+                for (p, st) in arms {
+                    self.pat(p);
+                    self.state_expr(st);
+                }
+            }
+        }
+    }
+
+    fn law(&mut self, law: &mut LawDecl) {
+        match &mut law.body {
+            LawBody::Expr(e)
+            | LawBody::ForallVal { body: e, .. }
+            | LawBody::Steps { body: e, .. }
+            | LawBody::Runs { body: e, .. } => self.expr(e),
+        }
+    }
+
+    fn grammar_item(&mut self, item: &mut GrammarItem) {
+        match item {
+            GrammarItem::ByteRead {
+                len_expr: Some(e), ..
+            } => self.expr(e),
+            GrammarItem::TypedNonTerm { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn grammar_item_decl(&mut self, item: &mut GrammarItemDecl) {
+        match item {
+            GrammarItemDecl::Rule { items, guard, .. } => {
+                for gi in items {
+                    self.grammar_item(gi);
+                }
+                if let Some(g) = guard {
+                    self.expr(g);
+                }
+            }
+            GrammarItemDecl::NonTermBlock { items, .. } => {
+                for sub in items {
+                    self.grammar_item_decl(sub);
+                }
+            }
+            GrammarItemDecl::InlineToken(_)
+            | GrammarItemDecl::Precedence { .. }
+            | GrammarItemDecl::Format { .. } => {}
+        }
+    }
+}
+
+/// Stamps unique monotonic [`Span::node_id`] values onto every [`Expr`] and [`Pat`] in `program`.
+pub(crate) fn assign_node_ids(program: &mut Program) {
+    stamp_program_node_ids(program, 1, false);
+}
+
+/// Stamps unique [`Span::node_id`] values ONLY onto synthesized [`Expr`] and [`Pat`] nodes whose
+/// `node_id` is `0`, preserving existing IDs so cloned nodes match external slices (e.g. grammars).
+pub(crate) fn assign_missing_node_ids(program: &mut Program, start_id: u32) {
+    stamp_program_node_ids(program, start_id, true);
+}
+
+fn stamp_program_node_ids(program: &mut Program, start_id: u32, only_missing: bool) {
+    let mut s = NodeIdStamper {
+        next: start_id,
+        only_missing,
+    };
+    for item in &mut program.items {
+        match item {
+            TopItem::Const { value, .. } => s.expr(value),
+            TopItem::Fn(f) => {
+                if let Some(req) = &mut f.requires {
+                    s.expr(req);
+                }
+                if let Some(dec) = &mut f.decreases {
+                    s.expr(dec);
+                }
+                s.expr(&mut f.body);
+            }
+            TopItem::Effect(h) => {
+                for l in &mut h.laws {
+                    s.law(l);
+                }
+            }
+            TopItem::Law(l) => s.law(l),
+            TopItem::Mapping(m) => {
+                for arm in &mut m.arms {
+                    s.pat(&mut arm.lhs);
+                    s.pat(&mut arm.rhs);
+                }
+            }
+            TopItem::Grammar(g) => {
+                for gi in &mut g.items {
+                    s.grammar_item_decl(gi);
+                }
+            }
+            TopItem::Machine(m) => {
+                for mi in &mut m.items {
+                    if let MachineItem::Rule(r) = mi {
+                        if let Some(st) = &mut r.state_trans {
+                            s.state_pat(&mut st.from);
+                            s.state_expr(&mut st.to);
+                        }
+                        for d in &mut r.diffs {
+                            s.pat(&mut d.pat);
+                            if let Some(after) = &mut d.after {
+                                s.expr(after);
+                            }
+                        }
+                        for wc in &mut r.where_clauses {
+                            match wc {
+                                WhereClause::Requires(e, _) | WhereClause::Emit(e, _) => s.expr(e),
+                                WhereClause::Let(p, e, _) => {
+                                    s.pat(p);
+                                    s.expr(e);
+                                }
+                            }
+                        }
+                        if let Some(re) = &mut r.ret_expr {
+                            s.expr(re);
+                        }
+                    }
+                }
+            }
+            TopItem::Query(q) => s.expr(&mut q.body),
+            TopItem::Import { .. }
+            | TopItem::Struct(_)
+            | TopItem::Enum(_)
+            | TopItem::TapesGroup { .. }
+            | TopItem::TokensGroup { .. } => {}
+        }
+    }
+    for t in &mut program.tests {
+        for hb in &mut t.hook_binds {
+            s.hook_bind(hb);
+        }
+        s.expr(&mut t.body);
     }
 }

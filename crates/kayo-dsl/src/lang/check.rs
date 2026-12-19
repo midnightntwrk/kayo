@@ -74,12 +74,19 @@ fn collect_prepass(program: &Program) -> PrePass {
 ///
 /// Returns [`LangError::Refusal`] with the exact canonical refusal code on any static
 /// violation.
+pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
+    check_and_elaborate_with_options(program, true)
+}
+
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
     reason = "top-level single-pass elaborator dispatch"
 )]
-pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
+pub(crate) fn check_and_elaborate_with_options(
+    program: &Program,
+    build_smt_plan: bool,
+) -> Result<CoreProgram, LangError> {
     let desugared = super::desugar::desugar_program(program)?;
     let program = &desugared;
     let pre = collect_prepass(program);
@@ -115,11 +122,18 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     let mut token_groups: BTreeMap<String, Vec<CoreTokenSpec>> = BTreeMap::new();
     let mut decl_modules = program.decl_modules.clone();
 
+    let need_stage_clones = !pre.machine_names.is_empty() || !pre.mapping_names.is_empty();
+    let mut deferred_fns: Vec<&FnDecl> = Vec::new();
+
     for item in &program.items {
         let mut fresh_counter = 0;
         match item {
             TopItem::Import { .. } => {}
-            TopItem::Struct(s) => structs.push(s.clone()),
+            TopItem::Struct(s) => {
+                if need_stage_clones {
+                    structs.push(s.clone());
+                }
+            }
             TopItem::Enum(e) => {
                 let mut seen = BTreeSet::new();
                 for variant in &e.variants {
@@ -131,30 +145,38 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
                         ));
                     }
                 }
-                enums.push(e.clone());
+                if need_stage_clones {
+                    enums.push(e.clone());
+                }
             }
             TopItem::Effect(h) => {
                 h.laws.iter().try_for_each(check_law_resources)?;
-                effect_map.insert(h.name.clone(), h.clone());
-                hooks.push(h.clone());
+                if need_stage_clones {
+                    effect_map.insert(h.name.clone(), h.clone());
+                    hooks.push(h.clone());
+                }
             }
             TopItem::Const { value, span, .. } => {
                 check_world1_expr(value, &pre.world2_names, &pre.decl_hooks, None, *span)?;
                 check_fn_linearity(&[], value, struct_linearity, decls)?;
             }
             TopItem::Fn(f) => {
-                check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
-                if let Some(req) = &f.requires {
-                    check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+                if need_stage_clones {
+                    check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+                    if let Some(req) = &f.requires {
+                        check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+                    }
+                    super::compose::check_body_linearity(
+                        &f.params,
+                        f.decreases.iter().chain(&f.requires),
+                        &f.body,
+                        struct_linearity,
+                        decls,
+                    )?;
+                    fns.push(f.as_ref().clone());
+                } else {
+                    deferred_fns.push(f.as_ref());
                 }
-                super::compose::check_body_linearity(
-                    &f.params,
-                    f.decreases.iter().chain(&f.requires),
-                    &f.body,
-                    struct_linearity,
-                    decls,
-                )?;
-                fns.push(f.as_ref().clone());
             }
             TopItem::TapesGroup { name, decls, .. } => {
                 tape_groups.insert(name.clone(), expand_tape_decls(decls, &tape_groups)?);
@@ -229,28 +251,94 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             TopItem::Law(l) => {
                 validate_law(l, &machine_map)?;
                 check_law_resources(l)?;
-                laws.push(l.clone());
+                if need_stage_clones {
+                    laws.push(l.clone());
+                }
             }
             TopItem::Query(q) => {
                 check_fn_linearity(&q.params, &q.body, struct_linearity, decls)?;
-                let mut q_clean = q.clone();
-                let rewritten = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
-                q_clean.body = rewritten;
-                queries.push(q_clean);
+                if need_stage_clones {
+                    let mut q_clean = q.clone();
+                    let rewritten = rewrite_submachine_inits(&q.body, &machine_map, typed.types());
+                    q_clean.body = rewritten;
+                    queries.push(q_clean);
+                }
             }
         }
     }
 
-    let signatures = super::usefulness::stage_sigs(&enums, &machines);
+    if !deferred_fns.is_empty() {
+        let check_one = |f: &FnDecl| -> Result<(), LangError> {
+            check_world1_expr(&f.body, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+            if let Some(req) = &f.requires {
+                check_world1_expr(req, &pre.world2_names, &pre.decl_hooks, None, f.span)?;
+            }
+            super::compose::check_body_linearity(
+                &f.params,
+                f.decreases.iter().chain(&f.requires),
+                &f.body,
+                struct_linearity,
+                decls,
+            )
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if deferred_fns.len() >= 64 {
+            let chunk_len = deferred_fns.len().div_ceil(4);
+            let results: Vec<Result<(), LangError>> = std::thread::scope(|s| {
+                #[expect(
+                    clippy::needless_collect,
+                    reason = "must spawn all worker threads before joining"
+                )]
+                let handles: Vec<_> = deferred_fns
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        let check_one = &check_one;
+                        s.spawn(move || {
+                            for f in chunk {
+                                check_one(f)?;
+                            }
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("fn check worker panicked"))
+                    .collect()
+            });
+            for res in results {
+                res?;
+            }
+        } else {
+            for f in &deferred_fns {
+                check_one(f)?;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        for f in &deferred_fns {
+            check_one(f)?;
+        }
+    }
+
+    let signatures = if need_stage_clones {
+        super::usefulness::stage_sigs(&enums, &machines)
+    } else {
+        pre.enum_variants
+            .iter()
+            .map(|(name, vs)| (name.clone(), vs.iter().cloned().collect()))
+            .collect()
+    };
     typed.check_coverage(&signatures)?;
 
-    let mut tests = Vec::with_capacity(program.tests.len());
+    let mut tests = Vec::new();
     for t in &program.tests {
         check_fn_linearity(&[], &t.body, struct_linearity, decls)?;
-        let mut t_clean = t.clone();
-        let rewritten = rewrite_submachine_inits(&t.body, &machine_map, typed.types());
-        t_clean.body = rewritten;
-        tests.push(t_clean);
+        if need_stage_clones {
+            let mut t_clean = t.clone();
+            let rewritten = rewrite_submachine_inits(&t.body, &machine_map, typed.types());
+            t_clean.body = rewritten;
+            tests.push(t_clean);
+        }
     }
 
     if let Some(error) = unresolved {
@@ -276,47 +364,103 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
             .collect()
     };
 
-    let mut items: Vec<_> = program
-        .items
-        .iter()
-        .filter(|i| {
-            matches!(
-                i,
-                TopItem::Const { .. }
-                    | TopItem::Grammar(_)
-                    | TopItem::TokensGroup { .. }
-                    | TopItem::TapesGroup { .. }
-            )
+    let grammars_have_exprs = grammars.iter().any(|g| {
+        g.nonterms.iter().any(|nt| {
+            nt.rules.iter().any(|r| {
+                r.guard.is_some()
+                    || r.items.iter().any(|it| {
+                        matches!(
+                            it,
+                            crate::lang::ast::GrammarItem::ByteRead {
+                                len_expr: Some(_),
+                                ..
+                            }
+                        ) || matches!(
+                            it,
+                            crate::lang::ast::GrammarItem::TypedNonTerm { args, .. }
+                                if !args.is_empty()
+                        )
+                    })
+            })
         })
-        .cloned()
-        .collect();
-    items.extend(structs.into_iter().map(TopItem::Struct));
-    items.extend(enums.into_iter().map(TopItem::Enum));
-    items.extend(hooks.into_iter().map(TopItem::Effect));
-    items.extend(fns.into_iter().map(|f| TopItem::Fn(Box::new(f))));
-    items.extend(machines.into_iter().map(CoreMachine::into_item));
-    items.extend(laws.into_iter().map(TopItem::Law));
-    items.extend(queries.into_iter().map(TopItem::Query));
-    let stage = Program {
-        items,
-        tests,
-        modules: Vec::new(),
-        decl_modules,
-        pub_decls: program.pub_decls.clone(),
+    });
+    let can_reuse_first_typecheck = machines.is_empty()
+        && synthesized_machines.is_empty()
+        && synthesized_pools.is_empty()
+        && synthesized_handlers.is_empty()
+        && mappings.is_empty()
+        && !grammars_have_exprs;
+
+    let draft = if can_reuse_first_typecheck {
+        super::lower::lower_to_core(
+            &typed,
+            &signatures,
+            &grammars,
+            &mappings,
+            tape_groups,
+            modules,
+        )?
+    } else {
+        if !need_stage_clones {
+            // Tier C grammar with expressions but no machines/mappings: populate stage items lazily.
+            for item in &program.items {
+                match item {
+                    TopItem::Struct(s) => structs.push(s.clone()),
+                    TopItem::Enum(e) => enums.push(e.clone()),
+                    TopItem::Effect(h) => hooks.push(h.clone()),
+                    TopItem::Fn(f) => fns.push(f.as_ref().clone()),
+                    TopItem::Law(l) => laws.push(l.clone()),
+                    TopItem::Query(q) => queries.push(q.clone()),
+                    _ => {}
+                }
+            }
+            tests.extend(program.tests.iter().cloned());
+        }
+        let mut items: Vec<_> = program
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    TopItem::Const { .. }
+                        | TopItem::Grammar(_)
+                        | TopItem::TokensGroup { .. }
+                        | TopItem::TapesGroup { .. }
+                )
+            })
+            .cloned()
+            .collect();
+        items.extend(structs.into_iter().map(TopItem::Struct));
+        items.extend(enums.into_iter().map(TopItem::Enum));
+        items.extend(hooks.into_iter().map(TopItem::Effect));
+        items.extend(fns.into_iter().map(|f| TopItem::Fn(Box::new(f))));
+        items.extend(machines.into_iter().map(CoreMachine::into_item));
+        items.extend(laws.into_iter().map(TopItem::Law));
+        items.extend(queries.into_iter().map(TopItem::Query));
+        let mut stage = Program {
+            items,
+            tests,
+            modules: Vec::new(),
+            decl_modules,
+            pub_decls: program.pub_decls.clone(),
+        };
+        // Start fresh synthesized NodeIds well above existing parsed IDs so `stage` and `grammars`
+        // share disjoint NodeId spaces inside `check_with_grammars`.
+        crate::lang::ast::assign_missing_node_ids(&mut stage, 0x4000_0000);
+        let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
+        if let Some(e) = error {
+            return Err(e);
+        }
+        super::lower::lower_to_core(
+            &checked,
+            &signatures,
+            &grammars,
+            &mappings,
+            tape_groups,
+            modules,
+        )?
     };
-    let (checked, error) = super::typecheck::check_with_grammars(&stage, &grammars)?;
-    if let Some(e) = error {
-        return Err(e);
-    }
-    let draft = super::lower::lower_to_core(
-        &checked,
-        &signatures,
-        &grammars,
-        &mappings,
-        tape_groups,
-        modules,
-    )?;
-    CoreProgram::seal(draft)
+    CoreProgram::seal_with_options(draft, build_smt_plan)
 }
 
 pub(crate) fn expand_tape_decls(

@@ -8,8 +8,46 @@
 //! with their sort inferred from the argument position they occupy. Integer, string, and boolean
 //! literals render as domain values of the sort expected at their position.
 
-use std::collections::{BTreeMap, BTreeSet};
+use kayo_kore::string::unquote_strict;
+use kayo_kore::{Attributes, Identifier, Pattern, Sentence, Sort, quote_str};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::BitXor as _;
+
+#[derive(Default)]
+struct FastStrHasher(u64);
+
+impl Hasher for FastStrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            h = h.rotate_left(5).bitxor(word).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u64::from(u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+            h = h.rotate_left(5).bitxor(word).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            h = h.rotate_left(5).bitxor(u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastStrHasher>>;
 
 /// KORE sort used by the DSL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +73,28 @@ impl KSort {
             Self::Str => "SortString{}",
             Self::Cfg => "SortMCfg{}",
         }
+    }
+
+    fn kore_sort(self) -> Sort {
+        use std::sync::OnceLock;
+        static SORTS: OnceLock<[Sort; 5]> = OnceLock::new();
+        let sorts = SORTS.get_or_init(|| {
+            [
+                Sort::concrete("SortVal"),
+                Sort::concrete("SortInt"),
+                Sort::concrete("SortBool"),
+                Sort::concrete("SortString"),
+                Sort::concrete("SortMCfg"),
+            ]
+        });
+        let idx = match self {
+            Self::Val => 0,
+            Self::Int => 1,
+            Self::Bool => 2,
+            Self::Str => 3,
+            Self::Cfg => 4,
+        };
+        sorts[idx].clone()
     }
 
     fn parse(tok: &str) -> Option<Self> {
@@ -77,14 +137,17 @@ pub struct SymSig {
     pub result: KSort,
     /// Kind.
     pub kind: SymKind,
+    /// Pre-interned KORE symbol identifier (`Lbl<name>`).
+    pub(crate) lbl_ident: Identifier,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Term {
+pub(crate) enum Term {
     App(String, Vec<Term>),
     Var(String),
     Int(String),
     Str(String),
+    RawStr(String),
     Bool(bool),
 }
 
@@ -99,20 +162,34 @@ impl Term {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EqnAttr {
+    Owise,
+    Priority(u32),
+}
+
 struct Eqn {
     head: String,
-    refs: BTreeSet<String>,
-    text: String,
+    sort: KSort,
+    lhs: Term,
+    rhs: Term,
+    guard: Option<Term>,
+    attr: EqnAttr,
+}
+
+struct Rewrite {
+    lhs: Term,
+    rhs: Term,
+    prio: u32,
 }
 
 /// DSL compilation unit accumulating declarations and equations.
 #[derive(Default)]
 pub struct Unit {
-    syms: BTreeMap<String, SymSig>,
+    syms: FastMap<String, SymSig>,
     order: Vec<String>,
     eqs: Vec<Eqn>,
-    rewrites: Vec<String>,
-    rewrite_refs: BTreeSet<String>,
+    rewrites: Vec<Rewrite>,
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -243,7 +320,6 @@ impl Unit {
             order: Vec::new(),
             eqs: Vec::new(),
             rewrites: Vec::new(),
-            rewrite_refs: BTreeSet::new(),
         }
     }
 
@@ -263,6 +339,7 @@ impl Unit {
             params: params.to_vec(),
             result,
             kind,
+            lbl_ident: Identifier::new(format!("Lbl{name}")),
         };
         if let Some(prev) = self.syms.get(name) {
             if prev.params == sig.params && prev.result == sig.result && prev.kind == sig.kind {
@@ -355,6 +432,25 @@ impl Unit {
         Ok(())
     }
 
+    /// Add a pre-constructed equation directly (skipping textual parsing and eager KORE printing).
+    pub(crate) fn push_eq_direct(
+        &mut self,
+        head: String,
+        sort: KSort,
+        lhs: Term,
+        rhs: Term,
+        attr: EqnAttr,
+    ) {
+        self.eqs.push(Eqn {
+            head,
+            sort,
+            lhs,
+            rhs,
+            guard: None,
+            attr,
+        });
+    }
+
     /// Add one `\rewrites` axiom `LHS ~> RHS` between `SortMCfg` terms.
     ///
     /// # Errors
@@ -365,14 +461,10 @@ impl Unit {
         let lhs = lx.term()?;
         lx.expect("~>")?;
         let rhs = lx.term()?;
-        let mut vars = BTreeMap::new();
-        let l = self.render(&lhs, KSort::Cfg, &mut vars)?;
-        let r = self.render(&rhs, KSort::Cfg, &mut vars)?;
-        lhs.heads(&mut self.rewrite_refs);
-        rhs.heads(&mut self.rewrite_refs);
-        self.rewrites.push(format!(
-            "  axiom{{}} \\rewrites{{SortMCfg{{}}}}({l}, {r}) [priority{{}}(\"{prio}\")]"
-        ));
+        let mut vars = FastMap::default();
+        self.check_term(&lhs, KSort::Cfg, &mut vars)?;
+        self.check_term(&rhs, KSort::Cfg, &mut vars)?;
+        self.rewrites.push(Rewrite { lhs, rhs, prio });
         Ok(())
     }
 
@@ -399,18 +491,14 @@ impl Unit {
             return Err(format!("equation head `{head}` is a constructor"));
         }
         let sort = sig.result;
-        let mut vars = BTreeMap::new();
-        let l = self.render(&lhs, sort, &mut vars)?;
-        let r = self.render(&rhs, sort, &mut vars)?;
-        let g = match &guard {
-            Some(gt) => format!(
-                "\\equals{{SortBool{{}}, R}}({}, \\dv{{SortBool{{}}}}(\"true\"))",
-                self.render(gt, KSort::Bool, &mut vars)?
-            ),
-            None => "\\top{R}()".to_owned(),
-        };
-        let attr_s = if attr == "owise" {
-            "owise{}()".to_owned()
+        let mut vars = FastMap::default();
+        self.check_term(&lhs, sort, &mut vars)?;
+        self.check_term(&rhs, sort, &mut vars)?;
+        if let Some(gt) = &guard {
+            self.check_term(gt, KSort::Bool, &mut vars)?;
+        }
+        let parsed_attr = if attr == "owise" {
+            EqnAttr::Owise
         } else {
             let p: u32 = attr
                 .parse()
@@ -418,30 +506,24 @@ impl Unit {
             if p >= 200 {
                 return Err(format!("priority {p} must stay below 200"));
             }
-            format!("priority{{}}(\"{p}\")")
+            EqnAttr::Priority(p)
         };
-        let mut refs = BTreeSet::new();
-        lhs.heads(&mut refs);
-        rhs.heads(&mut refs);
-        if let Some(gt) = &guard {
-            gt.heads(&mut refs);
-        }
         Ok(Eqn {
             head: head.clone(),
-            refs,
-            text: format!(
-                "  axiom{{R}} \\implies{{R}}({g}, \\equals{{{}, R}}({l}, {r})) [{attr_s}]",
-                sort.kore()
-            ),
+            sort,
+            lhs,
+            rhs,
+            guard,
+            attr: parsed_attr,
         })
     }
 
-    fn render(
+    fn check_term<'a>(
         &self,
-        t: &Term,
+        t: &'a Term,
         expected: KSort,
-        vars: &mut BTreeMap<String, KSort>,
-    ) -> Result<String, String> {
+        vars: &mut FastMap<&'a str, KSort>,
+    ) -> Result<(), String> {
         match t {
             Term::App(name, args) => {
                 let sig = self
@@ -461,44 +543,85 @@ impl Unit {
                         args.len()
                     ));
                 }
-                let mut out = format!("Lbl{name}{{}}(");
-                for (i, (a, s)) in args.iter().zip(&sig.params).enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&self.render(a, *s, vars)?);
+                for (a, s) in args.iter().zip(&sig.params) {
+                    self.check_term(a, *s, vars)?;
                 }
-                out.push(')');
-                Ok(out)
+                Ok(())
             }
             Term::Var(v) => {
-                if let Some(prev) = vars.get(v)
-                    && *prev != expected
+                if let Some(&prev) = vars.get(v.as_str())
+                    && prev != expected
                 {
                     return Err(format!(
                         "variable `{v}` used at sorts {prev:?} and {expected:?}"
                     ));
                 }
-                vars.insert(v.clone(), expected);
-                Ok(format!("Var{v}:{}", expected.kore()))
+                vars.insert(v.as_str(), expected);
+                Ok(())
             }
             Term::Int(n) => {
                 if expected != KSort::Int {
                     return Err(format!("integer literal {n} at sort {expected:?}"));
                 }
-                Ok(format!("\\dv{{SortInt{{}}}}(\"{n}\")"))
+                Ok(())
             }
-            Term::Str(s) => {
+            Term::Str(_) | Term::RawStr(_) => {
                 if expected != KSort::Str {
                     return Err(format!("string literal at sort {expected:?}"));
                 }
-                Ok(format!("\\dv{{SortString{{}}}}(\"{s}\")"))
+                Ok(())
             }
-            Term::Bool(b) => {
+            Term::Bool(_) => {
                 if expected != KSort::Bool {
                     return Err(format!("boolean literal at sort {expected:?}"));
                 }
-                Ok(format!("\\dv{{SortBool{{}}}}(\"{b}\")"))
+                Ok(())
+            }
+        }
+    }
+
+    fn write_term(&self, t: &Term, expected: KSort, out: &mut String) {
+        match t {
+            Term::App(name, args) => {
+                let sig = &self.syms[name];
+                out.push_str("Lbl");
+                out.push_str(name);
+                out.push_str("{}(");
+                for (i, (a, s)) in args.iter().zip(&sig.params).enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.write_term(a, *s, out);
+                }
+                out.push(')');
+            }
+            Term::Var(v) => {
+                out.push_str("Var");
+                out.push_str(v);
+                out.push(':');
+                out.push_str(expected.kore());
+            }
+            Term::Int(n) => {
+                out.push_str("\\dv{SortInt{}}(\"");
+                out.push_str(n);
+                out.push_str("\")");
+            }
+            Term::Str(s) => {
+                out.push_str("\\dv{SortString{}}(\"");
+                out.push_str(s);
+                out.push_str("\")");
+            }
+            Term::RawStr(s) => {
+                out.push_str("\\dv{SortString{}}(");
+                out.push_str(&quote_str(s));
+                out.push(')');
+            }
+            Term::Bool(b) => {
+                out.push_str(if *b {
+                    "\\dv{SortBool{}}(\"true\")"
+                } else {
+                    "\\dv{SortBool{}}(\"false\")"
+                });
             }
         }
     }
@@ -514,9 +637,16 @@ impl Unit {
     #[must_use]
     pub fn mentioned(&self) -> BTreeSet<String> {
         let mut out: BTreeSet<String> = self.order.iter().cloned().collect();
-        out.extend(self.rewrite_refs.iter().cloned());
+        for r in &self.rewrites {
+            r.lhs.heads(&mut out);
+            r.rhs.heads(&mut out);
+        }
         for e in &self.eqs {
-            out.extend(e.refs.iter().cloned());
+            e.lhs.heads(&mut out);
+            e.rhs.heads(&mut out);
+            if let Some(gt) = &e.guard {
+                gt.heads(&mut out);
+            }
         }
         out
     }
@@ -530,9 +660,16 @@ impl Unit {
         }
         let mut seen = roots;
         let mut work: Vec<String> = seen.iter().cloned().collect();
+        let mut refs = BTreeSet::new();
         while let Some(s) = work.pop() {
             for e in by_head.get(s.as_str()).into_iter().flatten() {
-                for r in &e.refs {
+                refs.clear();
+                e.lhs.heads(&mut refs);
+                e.rhs.heads(&mut refs);
+                if let Some(gt) = &e.guard {
+                    gt.heads(&mut refs);
+                }
+                for r in &refs {
                     if seen.insert(r.clone()) {
                         work.push(r.clone());
                     }
@@ -577,8 +714,28 @@ impl Unit {
             };
         }
         for e in self.eqs.iter().filter(|e| kept(&e.head)) {
-            out.push_str(&e.text);
-            out.push('\n');
+            out.push_str("  axiom{R} \\implies{R}(");
+            if let Some(gt) = &e.guard {
+                out.push_str("\\equals{SortBool{}, R}(");
+                self.write_term(gt, KSort::Bool, &mut out);
+                out.push_str(", \\dv{SortBool{}}(\"true\"))");
+            } else {
+                out.push_str("\\top{R}()");
+            }
+            out.push_str(", \\equals{");
+            out.push_str(e.sort.kore());
+            out.push_str(", R}(");
+            self.write_term(&e.lhs, e.sort, &mut out);
+            out.push_str(", ");
+            self.write_term(&e.rhs, e.sort, &mut out);
+            out.push_str(")) [");
+            match e.attr {
+                EqnAttr::Owise => out.push_str("owise{}()"),
+                EqnAttr::Priority(p) => {
+                    let _ = write!(out, "priority{{}}(\"{p}\")");
+                }
+            }
+            out.push_str("]\n");
         }
         out
     }
@@ -588,9 +745,262 @@ impl Unit {
     pub fn render_rewrites(&self) -> String {
         let mut out = String::new();
         for r in &self.rewrites {
-            out.push_str(r);
-            out.push('\n');
+            out.push_str("  axiom{} \\rewrites{SortMCfg{}}(");
+            self.write_term(&r.lhs, KSort::Cfg, &mut out);
+            out.push_str(", ");
+            self.write_term(&r.rhs, KSort::Cfg, &mut out);
+            let _ = writeln!(out, ") [priority{{}}(\"{}\")]", r.prio);
         }
         out
+    }
+
+    /// Build typed KORE [`Sentence`] AST nodes directly in-process (zero KORE text parsing).
+    ///
+    /// # Errors
+    /// Returns an error if a string literal fails KORE unquoting or a symbol is missing.
+    ///
+    /// # Panics
+    /// Panics if a scoped worker thread panics while converting equations.
+    pub fn to_kore_sentences(
+        &self,
+        keep: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<Sentence>, String> {
+        let kept = |n: &str| keep.is_none_or(|k| k.contains(n));
+        let mut out = Vec::with_capacity(self.order.len() + self.eqs.len());
+        for name in self.order.iter().filter(|n| kept(n)) {
+            let sig = &self.syms[name];
+            let symbol = sig.lbl_ident.clone();
+            let arg_sorts: Box<[Sort]> = sig.params.iter().map(|s| s.kore_sort()).collect();
+            let result_sort = sig.result.kore_sort();
+            match &sig.kind {
+                SymKind::Ctor => out.push(Sentence::SymbolDecl {
+                    symbol,
+                    sort_vars: Box::new([]),
+                    arg_sorts,
+                    result_sort,
+                    attributes: Attributes(vec![
+                        attr_flag("constructor"),
+                        attr_flag("functional"),
+                        attr_flag("injective"),
+                    ]),
+                }),
+                SymKind::Func { total } => {
+                    let mut attrs = vec![attr_flag("function")];
+                    if *total {
+                        attrs.push(attr_flag("total"));
+                    }
+                    out.push(Sentence::SymbolDecl {
+                        symbol,
+                        sort_vars: Box::new([]),
+                        arg_sorts,
+                        result_sort,
+                        attributes: Attributes(attrs),
+                    });
+                }
+                SymKind::Hook { hook, total } => {
+                    let mut attrs = vec![attr_flag("function")];
+                    if *total {
+                        attrs.push(attr_flag("total"));
+                    }
+                    attrs.push(attr_string("hook", hook));
+                    out.push(Sentence::HookedSymbolDecl {
+                        symbol,
+                        sort_vars: Box::new([]),
+                        arg_sorts,
+                        result_sort,
+                        attributes: Attributes(attrs),
+                    });
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if keep.is_none() && self.eqs.len() >= 4096 {
+            let chunks = 4usize;
+            let chunk_len = self.eqs.len().div_ceil(chunks);
+            let parts: Vec<Result<Vec<Sentence>, String>> = std::thread::scope(|s| {
+                #[expect(
+                    clippy::needless_collect,
+                    reason = "must spawn all worker threads before joining"
+                )]
+                let handles: Vec<_> = self
+                    .eqs
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        s.spawn(move || {
+                            let sort_r = Sort::variable("R");
+                            let mut var_cache: FastMap<&str, Identifier> = FastMap::default();
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for e in chunk {
+                                local.push(self.eqn_to_sentence(e, &sort_r, &mut var_cache)?);
+                            }
+                            Ok(local)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("kdsl worker panicked"))
+                    .collect()
+            });
+            for part in parts {
+                out.extend(part?);
+            }
+            return Ok(out);
+        }
+        let sort_r = Sort::variable("R");
+        let mut var_cache: FastMap<&str, Identifier> = FastMap::default();
+        for e in self.eqs.iter().filter(|e| kept(&e.head)) {
+            out.push(self.eqn_to_sentence(e, &sort_r, &mut var_cache)?);
+        }
+        Ok(out)
+    }
+
+    fn eqn_to_sentence<'a>(
+        &self,
+        e: &'a Eqn,
+        sort_r: &Sort,
+        var_cache: &mut FastMap<&'a str, Identifier>,
+    ) -> Result<Sentence, String> {
+        static SORT_VAR_R: std::sync::OnceLock<Identifier> = std::sync::OnceLock::new();
+        let lhs = self.term_to_pattern(&e.lhs, e.sort, var_cache)?;
+        let rhs = self.term_to_pattern(&e.rhs, e.sort, var_cache)?;
+        let guard = match &e.guard {
+            Some(gt) => Pattern::Equals {
+                operand_sort: Box::new(KSort::Bool.kore_sort()),
+                result_sort: sort_r.clone(),
+                left: Box::new(self.term_to_pattern(gt, KSort::Bool, var_cache)?),
+                right: Box::new(Pattern::DomainValue {
+                    sort: KSort::Bool.kore_sort(),
+                    value: "true".to_owned(),
+                }),
+            },
+            None => Pattern::Top {
+                sort: sort_r.clone(),
+            },
+        };
+        let eq_pat = Pattern::Equals {
+            operand_sort: Box::new(e.sort.kore_sort()),
+            result_sort: sort_r.clone(),
+            left: Box::new(lhs),
+            right: Box::new(rhs),
+        };
+        let attr = match e.attr {
+            EqnAttr::Owise => {
+                static OWISE: std::sync::OnceLock<Pattern> = std::sync::OnceLock::new();
+                OWISE.get_or_init(|| attr_flag("owise")).clone()
+            }
+            EqnAttr::Priority(20) => {
+                static PRIO20: std::sync::OnceLock<Pattern> = std::sync::OnceLock::new();
+                PRIO20.get_or_init(|| attr_string("priority", "20")).clone()
+            }
+            EqnAttr::Priority(p) => attr_string("priority", &p.to_string()),
+        };
+        let r_ident = SORT_VAR_R.get_or_init(|| Identifier::new("R")).clone();
+        Ok(Sentence::Axiom {
+            sort_vars: Box::new([r_ident]),
+            pattern: Box::new(Pattern::Implies {
+                sort: sort_r.clone(),
+                left: Box::new(guard),
+                right: Box::new(eq_pat),
+            }),
+            attributes: Attributes(vec![attr]),
+        })
+    }
+
+    /// Build typed KORE `\rewrites` [`Sentence`] AST nodes directly in-process.
+    ///
+    /// # Errors
+    /// Returns an error if a term cannot be converted.
+    pub fn to_kore_rewrites(&self) -> Result<Vec<Sentence>, String> {
+        let mut out = Vec::with_capacity(self.rewrites.len());
+        let mut var_cache: FastMap<&str, Identifier> = FastMap::default();
+        for r in &self.rewrites {
+            let lhs = self.term_to_pattern(&r.lhs, KSort::Cfg, &mut var_cache)?;
+            let rhs = self.term_to_pattern(&r.rhs, KSort::Cfg, &mut var_cache)?;
+            out.push(Sentence::Axiom {
+                sort_vars: Box::new([]),
+                pattern: Box::new(Pattern::Rewrites {
+                    sort: KSort::Cfg.kore_sort(),
+                    left: Box::new(lhs),
+                    right: Box::new(rhs),
+                }),
+                attributes: Attributes(vec![attr_string("priority", &r.prio.to_string())]),
+            });
+        }
+        Ok(out)
+    }
+
+    fn term_to_pattern<'a>(
+        &self,
+        t: &'a Term,
+        expected: KSort,
+        var_cache: &mut FastMap<&'a str, Identifier>,
+    ) -> Result<Pattern, String> {
+        match t {
+            Term::App(name, args) => {
+                let sig = self
+                    .syms
+                    .get(name)
+                    .ok_or_else(|| format!("undeclared symbol `{name}`"))?;
+                let mut pat_args = Vec::with_capacity(args.len());
+                for (a, s) in args.iter().zip(&sig.params) {
+                    pat_args.push(self.term_to_pattern(a, *s, var_cache)?);
+                }
+                Ok(Pattern::Application {
+                    symbol: sig.lbl_ident.clone(),
+                    sort_args: Box::new([]),
+                    args: pat_args.into_boxed_slice(),
+                })
+            }
+            Term::Var(v) => {
+                let name = if let Some(cached) = var_cache.get(v.as_str()) {
+                    cached.clone()
+                } else {
+                    let id = Identifier::new(format!("Var{v}"));
+                    var_cache.insert(v.as_str(), id.clone());
+                    id
+                };
+                Ok(Pattern::ElementVariable {
+                    name,
+                    sort: expected.kore_sort(),
+                })
+            }
+            Term::Int(n) => Ok(Pattern::DomainValue {
+                sort: KSort::Int.kore_sort(),
+                value: n.clone(),
+            }),
+            Term::Str(s) => {
+                let decoded = unquote_strict(&format!("\"{s}\""), 0)
+                    .map_err(|err| format!("invalid KORE string literal `{s}`: {err}"))?;
+                Ok(Pattern::DomainValue {
+                    sort: KSort::Str.kore_sort(),
+                    value: decoded,
+                })
+            }
+            Term::RawStr(s) => Ok(Pattern::DomainValue {
+                sort: KSort::Str.kore_sort(),
+                value: s.clone(),
+            }),
+            Term::Bool(b) => Ok(Pattern::DomainValue {
+                sort: KSort::Bool.kore_sort(),
+                value: if *b { "true" } else { "false" }.to_owned(),
+            }),
+        }
+    }
+}
+
+pub(crate) fn attr_flag(name: &str) -> Pattern {
+    Pattern::Application {
+        symbol: Identifier::new(name),
+        sort_args: Box::new([]),
+        args: Box::new([]),
+    }
+}
+
+pub(crate) fn attr_string(name: &str, value: &str) -> Pattern {
+    Pattern::Application {
+        symbol: Identifier::new(name),
+        sort_args: Box::new([]),
+        args: Box::new([Pattern::StringLiteral(value.to_owned())]),
     }
 }

@@ -36,6 +36,33 @@ pub trait Backend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError>;
 }
 
+/// Runs lightweight dry-run backend refusal checks (Lean, Native, Tooling) without materializing
+/// full emitted Lean/Rust source text.
+///
+/// # Errors
+/// Returns [`LangError::Backend`] if any sibling backend would refuse `core` (for example Tier
+/// B/C grammars unsupported by Native/Lean, or invalid const evaluation for Lean).
+pub fn dry_check_backends(core: &CoreProgram) -> Result<(), LangError> {
+    if !core.consts.is_empty() {
+        crate::lang::core_eval::check_constants(core).map_err(|detail| LangError::Backend {
+            backend: "lean",
+            detail,
+        })?;
+    }
+    for g in &core.grammars {
+        if g.scanner_machine().is_some() || g.is_data_dependent() {
+            return Err(LangError::Backend {
+                backend: "native",
+                detail: format!(
+                    "grammar `{}` requires Tier B/C runtime support unsupported by NativeBackend",
+                    g.name
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 use std::collections::BTreeSet;
 
 fn rule_arg_prefix(

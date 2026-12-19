@@ -11,7 +11,7 @@ use super::ast::{
 };
 use super::core_ir::IntWidth as W;
 use super::resolve::{self, Declarations};
-use super::typed_ir::{Ty, TypeTable, TypedProgram, id};
+use super::typed_ir::{Ty, TypeTable, TypedProgram, expr_id, pat_id};
 use super::{LangError, Span};
 use std::collections::BTreeMap;
 
@@ -401,7 +401,7 @@ pub(super) fn check_with_grammars<'a>(
         })
         .collect();
     let resources = super::compose::data_linearities(&structs, &decls);
-    let mut cx = TypeChecker {
+    let make_checker = || TypeChecker {
         resources: &resources,
         d: &decls,
         u: Unifier::default(),
@@ -417,19 +417,133 @@ pub(super) fn check_with_grammars<'a>(
         in_rule: false,
         uncertain: false,
     };
-    for item in &program.items {
-        cx.item(item)?;
-    }
-    for nt in grammars.iter().flat_map(|g| &g.nonterms) {
-        let scope = cx.params(&nt.params);
-        for rule in &nt.rules {
-            cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let (table, unresolved, matches) = if program.items.len() >= 64 {
+        let chunk_len = program.items.len().div_ceil(4);
+        let (parts, tail_res) = std::thread::scope(|s| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "must spawn all worker threads before joining"
+            )]
+            let handles: Vec<_> = program
+                .items
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    let make = &make_checker;
+                    s.spawn(move || {
+                        let mut cx = make();
+                        for item in chunk {
+                            cx.item(item)?;
+                        }
+                        finish_typechecker(cx)
+                    })
+                })
+                .collect();
+            let tail_res = {
+                let mut cx = make_checker();
+                let mut res = Ok(());
+                for nt in grammars.iter().flat_map(|g| &g.nonterms) {
+                    let scope = cx.params(&nt.params);
+                    for rule in &nt.rules {
+                        if let Err(e) =
+                            cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())
+                        {
+                            res = Err(e);
+                            break;
+                        }
+                    }
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                if res.is_ok() {
+                    for test in &program.tests {
+                        if let Err(e) = cx.hooks(&test.hook_binds, &Scope::new())
+                            .and_then(|()| cx.expr(&test.body, &Scope::new(), None).map(|_| ()))
+                        {
+                            res = Err(e);
+                            break;
+                        }
+                    }
+                }
+                res.and_then(|()| finish_typechecker(cx))
+            };
+            let parts: Vec<_> = handles
+                .into_iter()
+                .map(|h| h.join().expect("typecheck worker panicked"))
+                .collect();
+            (parts, tail_res)
+        });
+        let mut table = TypeTable::default();
+        let mut unresolved = None;
+        let mut matches = Vec::new();
+        for part in parts.into_iter().chain(std::iter::once(tail_res)) {
+            let (t, u_err, m) = part?;
+            table.expressions.extend(t.expressions);
+            table.callbacks.extend(t.callbacks);
+            table.patterns.extend(t.patterns);
+            table.bindings.extend(t.bindings);
+            if unresolved.is_none() {
+                unresolved = u_err;
+            }
+            matches.extend(m);
         }
-    }
-    for test in &program.tests {
-        cx.hooks(&test.hook_binds, &Scope::new())?;
-        cx.expr(&test.body, &Scope::new(), None)?;
-    }
+        (table, unresolved, matches)
+    } else {
+        let mut cx = make_checker();
+        for item in &program.items {
+            cx.item(item)?;
+        }
+        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
+            let scope = cx.params(&nt.params);
+            for rule in &nt.rules {
+                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
+            }
+        }
+        for test in &program.tests {
+            cx.hooks(&test.hook_binds, &Scope::new())?;
+            cx.expr(&test.body, &Scope::new(), None)?;
+        }
+        finish_typechecker(cx)?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (table, unresolved, matches) = {
+        let mut cx = make_checker();
+        for item in &program.items {
+            cx.item(item)?;
+        }
+        for nt in grammars.iter().flat_map(|g| &g.nonterms) {
+            let scope = cx.params(&nt.params);
+            for rule in &nt.rules {
+                cx.grammar_rule(&rule.items, rule.guard.as_ref(), scope.clone())?;
+            }
+        }
+        for test in &program.tests {
+            cx.hooks(&test.hook_binds, &Scope::new())?;
+            cx.expr(&test.body, &Scope::new(), None)?;
+        }
+        finish_typechecker(cx)?
+    };
+
+    decls.types = table;
+    Ok((
+        TypedProgram {
+            program,
+            names,
+            resources,
+            decls,
+            matches,
+        },
+        unresolved,
+    ))
+}
+
+type MatchList<'a> = Vec<(Span, &'a Expr, Vec<&'a Pat>)>;
+
+fn finish_typechecker<'a>(
+    cx: TypeChecker<'a, '_>,
+) -> Checked<(TypeTable, Option<LangError>, MatchList<'a>)> {
     let TypeChecker {
         mut table,
         numeric_exprs,
@@ -491,18 +605,7 @@ pub(super) fn check_with_grammars<'a>(
         u.normalize(t);
     }
     resolve_numeric_types(&mut u, numeric_patterns, numeric_exprs)?;
-
-    decls.types = table;
-    Ok((
-        TypedProgram {
-            program,
-            names,
-            resources,
-            decls,
-            matches,
-        },
-        unresolved,
-    ))
+    Ok((table, unresolved, matches))
 }
 
 fn resolve_numeric_types(
@@ -1220,7 +1323,7 @@ impl<'a> TypeChecker<'a, '_> {
         let mut bindings = Scope::new();
         self.pat(p, t, &mut bindings)?;
         for (n, t) in bindings {
-            self.table.bindings.insert((id(p), n.clone()), t.clone());
+            self.table.bindings.insert((pat_id(p), n.clone()), t.clone());
             scope.insert(n, t);
         }
         Ok(())
@@ -1267,7 +1370,7 @@ impl<'a> TypeChecker<'a, '_> {
     fn pat(&mut self, p: &Pat, t: Ty, out: &mut Scope) -> Checked<()> {
         let t = self.u.resolve(t);
         let code = "invalid-ctor-pattern";
-        self.table.patterns.insert(id(p), t.clone());
+        self.table.patterns.insert(pat_id(p), t.clone());
         if (t == Ty::Discarded || matches!(t, Ty::Var(i) if !self.u.numbers.contains(&i)))
             && !matches!(p, Pat::Wild(_) | Pat::Var(..) | Pat::At(..) | Pat::Or(..))
         {
@@ -1736,7 +1839,7 @@ impl<'a> TypeChecker<'a, '_> {
         if let Some(want) = expected {
             t = self.u.unify(t, want, e.span(), "type-mismatch")?;
         }
-        self.table.expressions.insert(id(e), t.clone());
+        self.table.expressions.insert(expr_id(e), t.clone());
         Ok(t)
     }
     #[expect(
@@ -1872,7 +1975,7 @@ impl<'a> TypeChecker<'a, '_> {
                 for (name, ty) in [acc_var, elem_var].into_iter().zip(params) {
                     inner.insert(name.clone(), self.u.resolve(ty.clone()));
                 }
-                self.table.callbacks.insert(id(e), callback.clone());
+                self.table.callbacks.insert(expr_id(e), callback.clone());
                 // A polymorphic numeric seed can acquire a concrete width from
                 // the callback, even if arithmetic first defaulted it to Int.
                 let step = self.expr(body, &inner, Some(*result.clone()))?;

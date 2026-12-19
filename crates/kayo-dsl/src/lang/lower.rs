@@ -1301,6 +1301,47 @@ impl<'a> Lower<'a> {
             })
             .collect();
         let mut token_dfas = BTreeMap::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        if g.tokens.len() >= 12 {
+            let chunk_len = g.tokens.len().div_ceil(4);
+            let parts: Vec<Vec<(String, crate::lang::grammar_lr::TokenDfa)>> =
+                std::thread::scope(|s| {
+                    #[expect(
+                        clippy::needless_collect,
+                        reason = "must spawn all worker threads before joining"
+                    )]
+                    let handles: Vec<_> = g
+                        .tokens
+                        .chunks(chunk_len)
+                        .map(|chunk| {
+                            s.spawn(move || {
+                                chunk
+                                    .iter()
+                                    .filter_map(|tok| {
+                                        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern)
+                                            .ok()
+                                            .map(|dfa| (tok.name.clone(), dfa))
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("token dfa worker panicked"))
+                        .collect()
+                });
+            for part in parts {
+                token_dfas.extend(part);
+            }
+        } else {
+            for tok in &g.tokens {
+                if let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) {
+                    token_dfas.insert(tok.name.clone(), dfa);
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
         for tok in &g.tokens {
             if let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) {
                 token_dfas.insert(tok.name.clone(), dfa);
@@ -1321,9 +1362,7 @@ impl<'a> Lower<'a> {
             format: g.format.clone(),
             runtime_cache: crate::lang::cst_runtime::CoreGrammarCache::default(),
         };
-        cg.lr_table = Some(std::sync::Arc::new(
-            crate::lang::grammar_lr::build_lalr1_table(&cg),
-        ));
+        cg.lr_table = Some(crate::lang::grammar_lr::cached_lalr1_table(&cg));
         cg
     }
 }
@@ -1394,7 +1433,105 @@ pub(super) fn lower_to_core(
     };
     let mapping_names: BTreeSet<&str> = mappings.iter().map(|m| m.name.as_str()).collect();
     let new = || Lower::new(checked, enums, grammars, mappings);
-    for i in &checked.program.items {
+    let lower_grammars = || -> Result<Vec<CoreGrammar>, LangError> {
+        let mut out = Vec::with_capacity(grammars.len());
+        for g in grammars {
+            let mut l = new();
+            out.push(l.grammar(g));
+            if let Some(e) = l.error {
+                return Err(e);
+            }
+        }
+        Ok(out)
+    };
+    let lower_fn_decl = |f: &a::FnDecl| -> Result<FnDecl, LangError> {
+        let mut l = new();
+        let mut s = Scope::new();
+        let origin = if let Some(base) = f.name.strip_suffix("_encode")
+            && mapping_names.contains(base)
+        {
+            FnOrigin::Mapping {
+                mapping: base.to_owned(),
+                dir: MappingDir::Encode,
+            }
+        } else if let Some(base) = f.name.strip_suffix("_decode")
+            && mapping_names.contains(base)
+        {
+            FnOrigin::Mapping {
+                mapping: base.to_owned(),
+                dir: MappingDir::Decode,
+            }
+        } else if f.name.contains("__") {
+            FnOrigin::Synthesized
+        } else {
+            FnOrigin::Source
+        };
+        let decl = FnDecl {
+            name: f.name.clone(),
+            origin,
+            is_partial: f.is_partial,
+            type_params: f.type_params.clone(),
+            params: l.params(&f.params, &mut s),
+            ret_ty: f.ret_ty.clone(),
+            decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
+            requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
+            body: l.expr(&f.body, &s),
+        };
+        if let Some(e) = l.error {
+            return Err(e);
+        }
+        Ok(decl)
+    };
+    let lower_fns = || -> Result<Vec<FnDecl>, LangError> {
+        let fn_refs: Vec<&a::FnDecl> = checked
+            .program
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                I::Fn(f) => Some(f.as_ref()),
+                _ => None,
+            })
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        if fn_refs.len() >= 64 {
+            let chunk_len = fn_refs.len().div_ceil(3);
+            let parts: Vec<Result<Vec<FnDecl>, LangError>> = std::thread::scope(|s| {
+                #[expect(
+                    clippy::needless_collect,
+                    reason = "must spawn all worker threads before joining"
+                )]
+                let handles: Vec<_> = fn_refs
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        let lower_fn = &lower_fn_decl;
+                        s.spawn(move || {
+                            let mut out = Vec::with_capacity(chunk.len());
+                            for f in chunk {
+                                out.push(lower_fn(f)?);
+                            }
+                            Ok(out)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("fn lower worker panicked"))
+                    .collect()
+            });
+            let mut out = Vec::with_capacity(fn_refs.len());
+            for part in parts {
+                out.extend(part?);
+            }
+            return Ok(out);
+        }
+        let mut out = Vec::with_capacity(fn_refs.len());
+        for f in fn_refs {
+            out.push(lower_fn_decl(f)?);
+        }
+        Ok(out)
+    };
+    let lower_rest = |core: &mut CoreProgramData| -> Result<(), LangError> {
+        for i in &checked.program.items {
         let mut l = new();
         let mut s = Scope::new();
         match i {
@@ -1416,38 +1553,6 @@ pub(super) fn lower_to_core(
                 ty: ty.clone(),
                 value: l.expr(value, &s),
             }),
-            I::Fn(f) => {
-                let origin = if let Some(base) = f.name.strip_suffix("_encode")
-                    && mapping_names.contains(base)
-                {
-                    FnOrigin::Mapping {
-                        mapping: base.to_owned(),
-                        dir: MappingDir::Encode,
-                    }
-                } else if let Some(base) = f.name.strip_suffix("_decode")
-                    && mapping_names.contains(base)
-                {
-                    FnOrigin::Mapping {
-                        mapping: base.to_owned(),
-                        dir: MappingDir::Decode,
-                    }
-                } else if f.name.contains("__") {
-                    FnOrigin::Synthesized
-                } else {
-                    FnOrigin::Source
-                };
-                core.fns.push(FnDecl {
-                    name: f.name.clone(),
-                    origin,
-                    is_partial: f.is_partial,
-                    type_params: f.type_params.clone(),
-                    params: l.params(&f.params, &mut s),
-                    ret_ty: f.ret_ty.clone(),
-                    decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
-                    requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
-                    body: l.expr(&f.body, &s),
-                });
-            }
             I::Query(q) => core.queries.push(QueryDecl {
                 name: q.name.clone(),
                 params: l.params(&q.params, &mut s),
@@ -1510,40 +1615,59 @@ pub(super) fn lower_to_core(
             return Err(e);
         }
     }
-    for t in &checked.program.tests {
-        let mut l = new();
-        let s = Scope::new();
-        core.tests.push(TestDecl {
-            name: t.name.clone(),
-            hook_binds: l.hooks(&t.hook_binds, &s),
-            body: l.expr(&t.body, &s),
-        });
-        if let Some(e) = l.error {
-            return Err(e);
+        for t in &checked.program.tests {
+            let mut l = new();
+            let s = Scope::new();
+            core.tests.push(TestDecl {
+                name: t.name.clone(),
+                hook_binds: l.hooks(&t.hook_binds, &s),
+                body: l.expr(&t.body, &s),
+            });
+            if let Some(e) = l.error {
+                return Err(e);
+            }
         }
-    }
-    for g in grammars {
-        let mut l = new();
-        core.grammars.push(l.grammar(g));
-        if let Some(e) = l.error {
-            return Err(e);
+        for m in mappings {
+            let mut l = new();
+            core.mappings.push(MappingDecl {
+                name: m.name.clone(),
+                src_ty: m.src_ty.clone(),
+                dst_ty: m.dst_ty.clone(),
+                arms: m
+                    .arms
+                    .iter()
+                    .map(|a| MappingArm {
+                        lhs: l.pat(&a.lhs, &mut Scope::new()),
+                        rhs: l.pat(&a.rhs, &mut Scope::new()),
+                    })
+                    .collect(),
+            });
         }
-    }
-    for m in mappings {
-        let mut l = new();
-        core.mappings.push(MappingDecl {
-            name: m.name.clone(),
-            src_ty: m.src_ty.clone(),
-            dst_ty: m.dst_ty.clone(),
-            arms: m
-                .arms
-                .iter()
-                .map(|a| MappingArm {
-                    lhs: l.pat(&a.lhs, &mut Scope::new()),
-                    rhs: l.pat(&a.rhs, &mut Scope::new()),
-                })
-                .collect(),
+        Ok(())
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if !grammars.is_empty() && checked.program.items.len() >= 32 {
+        let (rest_res, fns_res, gram_res) = std::thread::scope(|s| {
+            let gram_handle = s.spawn(lower_grammars);
+            let fns_handle = s.spawn(lower_fns);
+            let rest_res = lower_rest(&mut core);
+            let fns_res = fns_handle.join().expect("fn lower worker panicked");
+            let gram_res = gram_handle.join().expect("grammar lower worker panicked");
+            (rest_res, fns_res, gram_res)
         });
+        rest_res?;
+        core.fns = fns_res?;
+        core.grammars = gram_res?;
+    } else {
+        lower_rest(&mut core)?;
+        core.fns = lower_fns()?;
+        core.grammars = lower_grammars()?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        lower_rest(&mut core)?;
+        core.fns = lower_fns()?;
+        core.grammars = lower_grammars()?;
     }
     Ok(core)
 }

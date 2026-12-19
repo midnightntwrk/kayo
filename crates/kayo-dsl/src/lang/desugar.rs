@@ -17,22 +17,69 @@ use crate::lang::span::{LangError, Span};
 ///
 /// # Errors
 /// Returns [`LangError::Parse`] if a pipe RHS is not a valid callable target.
+///
+/// # Panics
+/// Panics if a scoped worker thread panics while desugaring items.
 pub fn desugar_program(program: &Program) -> Result<Program, LangError> {
-    let mut items = Vec::with_capacity(program.items.len());
-    for item in &program.items {
-        items.push(desugar_top_item(item)?);
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let items = if program.items.len() >= 64 {
+        let chunk_len = program.items.len().div_ceil(4);
+        let parts: Vec<Result<Vec<TopItem>, LangError>> = std::thread::scope(|s| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "must spawn all worker threads before joining"
+            )]
+            let handles: Vec<_> = program
+                .items
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for item in chunk {
+                            out.push(desugar_top_item(item)?);
+                        }
+                        Ok(out)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("desugar worker panicked"))
+                .collect()
+        });
+        let mut items = Vec::with_capacity(program.items.len());
+        for part in parts {
+            items.extend(part?);
+        }
+        items
+    } else {
+        let mut items = Vec::with_capacity(program.items.len());
+        for item in &program.items {
+            items.push(desugar_top_item(item)?);
+        }
+        items
+    };
+    #[cfg(target_arch = "wasm32")]
+    let items = {
+        let mut items = Vec::with_capacity(program.items.len());
+        for item in &program.items {
+            items.push(desugar_top_item(item)?);
+        }
+        items
+    };
     let mut tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
         tests.push(desugar_test(t)?);
     }
-    Ok(Program {
+    let mut out = Program {
         items,
         tests,
         modules: program.modules.clone(),
         decl_modules: program.decl_modules.clone(),
         pub_decls: program.pub_decls.clone(),
-    })
+    };
+    crate::lang::ast::assign_node_ids(&mut out);
+    Ok(out)
 }
 
 fn desugar_top_item(item: &TopItem) -> Result<TopItem, LangError> {

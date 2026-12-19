@@ -94,6 +94,10 @@ impl CoreDigestTable {
 }
 
 /// Computes the complete per-declaration Merkle-SCC [`CoreDigestTable`] for `program`.
+///
+/// # Panics
+///
+/// Panics if a scoped digest worker thread panics.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -172,6 +176,61 @@ pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
         local_digests.insert(key.clone(), (iface, sem));
         direct_deps.insert(key, deps);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if program.fns.len() >= 64 {
+        type FnDigestEntry = (DeclKey, ContentDigest, ContentDigest, BTreeSet<DeclKey>);
+        let chunks = 4usize;
+        let chunk_len = program.fns.len().div_ceil(chunks);
+        let parts: Vec<Vec<FnDigestEntry>> = std::thread::scope(|s| {
+                #[expect(
+                    clippy::needless_collect,
+                    reason = "must spawn all worker threads before joining"
+                )]
+                let handles: Vec<_> = program
+                    .fns
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        let known = &known_keys;
+                        s.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|f| {
+                                    let key = (DeclNamespace::Value, f.name.clone());
+                                    let iface = hash_interface(|sink| encode_fn_interface(sink, f));
+                                    let sem = hash_semantic(|sink| encode_fn_semantic(sink, f));
+                                    let mut deps = BTreeSet::new();
+                                    collect_fn_deps(f, known, &mut deps);
+                                    deps.remove(&key);
+                                    (key, iface, sem, deps)
+                                })
+                                .collect()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("core_hash worker panicked"))
+                    .collect()
+            });
+        for part in parts {
+            for (key, iface, sem, deps) in part {
+                local_digests.insert(key.clone(), (iface, sem));
+                direct_deps.insert(key, deps);
+            }
+        }
+    } else {
+        for f in &program.fns {
+            let key = (DeclNamespace::Value, f.name.clone());
+            let iface = hash_interface(|sink| encode_fn_interface(sink, f));
+            let sem = hash_semantic(|sink| encode_fn_semantic(sink, f));
+            let mut deps = BTreeSet::new();
+            collect_fn_deps(f, &known_keys, &mut deps);
+            deps.remove(&key);
+            local_digests.insert(key.clone(), (iface, sem));
+            direct_deps.insert(key, deps);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
     for f in &program.fns {
         let key = (DeclNamespace::Value, f.name.clone());
         let iface = hash_interface(|sink| encode_fn_interface(sink, f));

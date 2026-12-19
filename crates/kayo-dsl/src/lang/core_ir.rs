@@ -716,11 +716,21 @@ pub struct CoreProgramData {
 /// Fields are private and readable via [`std::ops::Deref`]. The only ways to construct or modify a
 /// [`CoreProgram`] are [`CoreProgram::seal`] and [`CoreProgram::try_reseal`], both of which
 /// enforce [`verify_core`](super::lower::verify_core) and recompute derived analyses & digests.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct CoreProgram {
     data: CoreProgramData,
+    #[serde(skip)]
+    digests: Option<std::sync::Arc<super::core_hash::CoreDigestTable>>,
 }
+
+impl PartialEq for CoreProgram {
+    fn eq(&self, other: &Self) -> bool {
+        self.data == other.data
+    }
+}
+
+impl Eq for CoreProgram {}
 
 impl std::ops::Deref for CoreProgram {
     type Target = CoreProgramData;
@@ -733,13 +743,52 @@ impl std::ops::Deref for CoreProgram {
 impl CoreProgram {
     /// Verify all Core-IR invariants, sort & evaluate top-level constants, compute World-1 digest,
     /// run effect/recursion analyses, and lower the SMT plan before sealing.
-    pub(crate) fn seal(mut data: CoreProgramData) -> Result<Self, super::LangError> {
+    pub(crate) fn seal(data: CoreProgramData) -> Result<Self, super::LangError> {
+        Self::seal_with_options(data, true)
+    }
+
+    /// Same as [`CoreProgram::seal`], optionally skipping Z3 law/bounds SMT plan lowering when
+    /// `build_smt_plan` is `false` (still computing exact World-1 digest, static analyses,
+    /// overlaps, and constant evaluation).
+    pub(crate) fn seal_with_options(
+        mut data: CoreProgramData,
+        build_smt_plan: bool,
+    ) -> Result<Self, super::LangError> {
         super::lower::order_and_check_const_cycles(&mut data)?;
-        super::lower::verify_core(&data)?;
-        super::analyze::world2_order(&data)?;
-        let mut sealed = Self { data };
-        sealed.data.semantic_digest = sealed.compute_world1_digest();
-        super::analyze::analyze_core_program(&mut sealed.data);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (verify_res, table, (fn_effects, fn_recursion)) = std::thread::scope(|s| {
+            let hash_handle =
+                s.spawn(|| std::sync::Arc::new(super::core_hash::compute_digest_table(&data)));
+            let analyze_handle = s.spawn(|| super::analyze::compute_effects_and_recursion(&data));
+            let verify_res = (|| -> Result<(), super::LangError> {
+                super::lower::verify_core(&data)?;
+                super::analyze::world2_order(&data)?;
+                Ok(())
+            })();
+            let table = hash_handle.join().expect("digest table worker panicked");
+            let analysis = analyze_handle.join().expect("analysis worker panicked");
+            (verify_res, table, analysis)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let (verify_res, table, (fn_effects, fn_recursion)) = {
+            let verify_res = (|| -> Result<(), super::LangError> {
+                super::lower::verify_core(&data)?;
+                super::analyze::world2_order(&data)?;
+                Ok(())
+            })();
+            let table = std::sync::Arc::new(super::core_hash::compute_digest_table(&data));
+            let analysis = super::analyze::compute_effects_and_recursion(&data);
+            (verify_res, table, analysis)
+        };
+        verify_res?;
+        data.semantic_digest = table.world1_digest.to_string();
+        data.fn_effects = fn_effects;
+        data.fn_recursion = fn_recursion;
+        super::analyze::compute_module_digests_with_table(&mut data, &table);
+        let mut sealed = Self {
+            data,
+            digests: Some(table),
+        };
         let divergent: Vec<&str> = sealed
             .data
             .fns
@@ -763,7 +812,11 @@ impl CoreProgram {
                 ),
             ));
         }
-        (sealed.data.smt, sealed.data.overlaps) = super::smt_ir::Plan::lower(&sealed);
+        (sealed.data.smt, sealed.data.overlaps) = if build_smt_plan {
+            super::smt_ir::Plan::lower(&sealed)
+        } else {
+            super::smt_ir::Plan::lower_overlaps_only(&sealed)
+        };
         super::lower::eval_and_seal_consts(&sealed)?;
         Ok(sealed)
     }
@@ -792,7 +845,10 @@ impl CoreProgram {
         let mut draft = self.data.clone();
         draft.tests = tests;
         super::lower::verify_core(&draft)?;
-        Ok(Self { data: draft })
+        Ok(Self {
+            data: draft,
+            digests: self.digests.clone(),
+        })
     }
 
     /// Consume this [`CoreProgram`] and return its owned [`CoreProgramData`] payload.
@@ -801,17 +857,29 @@ impl CoreProgram {
         self.data
     }
 
-    /// Compute the per-declaration Merkle-SCC digest table for this sealed [`CoreProgram`].
+    /// Return the per-declaration Merkle-SCC digest table computed once during [`CoreProgram::seal`].
     #[must_use]
     pub fn digest_table(&self) -> super::core_hash::CoreDigestTable {
-        super::core_hash::compute_digest_table(self)
+        self.digests.as_ref().map_or_else(
+            || super::core_hash::compute_digest_table(self),
+            |cached| (**cached).clone(),
+        )
+    }
+
+    /// Borrow the cached per-declaration Merkle-SCC digest table computed during [`CoreProgram::seal`].
+    #[must_use]
+    pub fn digest_table_cached(&self) -> Option<&super::core_hash::CoreDigestTable> {
+        self.digests.as_deref()
     }
 
     /// Compute the deterministic, alpha-invariant, order-independent World-1 BLAKE3 semantic
     /// digest (cache-isolated from World-2 `queries` and `tests`!).
     #[must_use]
     pub fn compute_world1_digest(&self) -> String {
-        self.digest_table().world1_digest.to_string()
+        self.digests.as_ref().map_or_else(
+            || super::core_hash::compute_digest_table(self).world1_digest.to_string(),
+            |cached| cached.world1_digest.to_string(),
+        )
     }
 }
 

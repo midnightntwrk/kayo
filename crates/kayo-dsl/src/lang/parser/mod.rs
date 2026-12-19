@@ -229,13 +229,15 @@ impl Parser {
                 items.push(item);
             }
         }
-        Ok(Program {
+        let mut prog = Program {
             items,
             tests,
             modules: Vec::new(),
             decl_modules: super::DeclModules::default(),
             pub_decls,
-        })
+        };
+        crate::lang::ast::assign_node_ids(&mut prog);
+        Ok(prog)
     }
 
     fn parse_top_item(&mut self) -> Result<TopItem, LangError> {

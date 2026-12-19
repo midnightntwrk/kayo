@@ -823,10 +823,10 @@ pub(super) fn check_expr_lin(
             body,
             span,
         } => {
-            use crate::lang::typed_ir::{Ty, id};
+            use crate::lang::typed_ir::Ty;
             check_expr_lin(list, env, lctx)?;
             check_expr_lin(init, env, lctx)?;
-            let Some(Ty::Fn(args, _)) = decls.types.callbacks.get(&id(expr)) else {
+            let Some(Ty::Fn(args, _)) = decls.types.callback(expr) else {
                 return Err(LangError::refusal(
                     "type-mismatch",
                     *span,

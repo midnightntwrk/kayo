@@ -10,15 +10,35 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Populate `fn_effects`, `fn_recursion`, and per-module BLAKE3 digests on `core`.
 pub fn analyze_core_program(core: &mut CoreProgramData) {
+    let table = crate::lang::core_hash::compute_digest_table(core);
+    analyze_core_program_with_table(core, &table);
+}
+
+pub(crate) fn compute_effects_and_recursion(
+    core: &CoreProgramData,
+) -> (
+    BTreeMap<String, FnEffects>,
+    BTreeMap<String, RecursionClass>,
+) {
     let hook_names: BTreeSet<&str> = core.hooks.iter().map(|h| h.name.as_str()).collect();
     let fn_names: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
     let fn_map: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     let enum_names: BTreeSet<&str> = core.enums.iter().map(|e| e.name.as_str()).collect();
 
     let call_graph = build_call_graph(core, &fn_names);
-    core.fn_effects = compute_fn_effects(core, &hook_names, &call_graph);
-    core.fn_recursion = classify_fn_recursion(core, &fn_map, &enum_names, &call_graph);
-    compute_module_digests(core);
+    let fn_effects = compute_fn_effects(core, &hook_names, &call_graph);
+    let fn_recursion = classify_fn_recursion(core, &fn_map, &enum_names, &call_graph);
+    (fn_effects, fn_recursion)
+}
+
+pub(crate) fn analyze_core_program_with_table(
+    core: &mut CoreProgramData,
+    table: &crate::lang::core_hash::CoreDigestTable,
+) {
+    let (fn_effects, fn_recursion) = compute_effects_and_recursion(core);
+    core.fn_effects = fn_effects;
+    core.fn_recursion = fn_recursion;
+    compute_module_digests_with_table(core, table);
 }
 
 pub(crate) fn world2_order(core: &CoreProgramData) -> Result<Vec<String>, super::LangError> {
@@ -813,8 +833,10 @@ pub(crate) fn tarjan_scc(
     st.sccs
 }
 
-fn compute_module_digests(core: &mut CoreProgramData) {
-    let table = crate::lang::core_hash::compute_digest_table(core);
+pub(crate) fn compute_module_digests_with_table(
+    core: &mut CoreProgramData,
+    table: &crate::lang::core_hash::CoreDigestTable,
+) {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     for m in &mut core.modules {
         let owns = |ns: Ns, name: &str| {

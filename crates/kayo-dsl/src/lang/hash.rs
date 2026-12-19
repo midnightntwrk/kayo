@@ -17,7 +17,6 @@ use crate::lang::ast::{
     TapeDecl, TapeDiff, TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl,
     VariantKind, WhereClause,
 };
-use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
 use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 
@@ -35,6 +34,8 @@ const CANON_EXPR_DOMAIN: &[u8] = b"kayo-dsl:v1:canon-expr\0";
 #[derive(Debug)]
 pub struct CanonSink {
     hasher: blake3::Hasher,
+    buf: [u8; 2048],
+    pos: usize,
 }
 
 impl CanonSink {
@@ -47,56 +48,88 @@ impl CanonSink {
     /// Creates a new [`CanonSink`] seeded with `domain` and an explicit schema `version`.
     #[must_use]
     pub fn with_version(domain: &[u8], version: u32) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(domain);
-        hasher.update(&version.to_le_bytes());
-        Self { hasher }
+        let mut sink = Self {
+            hasher: blake3::Hasher::new(),
+            buf: [0u8; 2048],
+            pos: 0,
+        };
+        sink.write_raw(domain);
+        sink.write_raw(&version.to_le_bytes());
+        sink
+    }
+
+    #[inline]
+    fn write_raw(&mut self, bytes: &[u8]) {
+        let len = bytes.len();
+        if self.pos + len <= self.buf.len() {
+            self.buf[self.pos..self.pos + len].copy_from_slice(bytes);
+            self.pos += len;
+            return;
+        }
+        if self.pos > 0 {
+            self.hasher.update(&self.buf[..self.pos]);
+            self.pos = 0;
+        }
+        if len >= self.buf.len() {
+            self.hasher.update(bytes);
+        } else {
+            self.buf[..len].copy_from_slice(bytes);
+            self.pos = len;
+        }
     }
 
     /// Writes raw length-prefixed bytes.
     pub fn write_bytes(&mut self, bytes: &[u8]) {
-        update_len_prefixed(&mut self.hasher, bytes);
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.write_raw(&len.to_le_bytes());
+        self.write_raw(bytes);
     }
 
     /// Writes a fixed 32-byte [`ContentDigest`].
     pub fn write_digest(&mut self, digest: &ContentDigest) {
-        self.hasher.update(digest.as_bytes());
+        self.write_raw(digest.as_bytes());
     }
 
     /// Writes a 1-byte variant/structure tag.
     pub fn write_tag(&mut self, tag: u8) {
-        self.hasher.update(&[tag]);
+        self.write_raw(&[tag]);
     }
 
     /// Writes a boolean as `0` or `1`.
     pub fn write_bool(&mut self, value: bool) {
-        self.hasher.update(&[u8::from(value)]);
+        self.write_raw(&[u8::from(value)]);
     }
 
     /// Writes a little-endian `u32`.
     pub fn write_u32(&mut self, value: u32) {
-        self.hasher.update(&value.to_le_bytes());
+        self.write_raw(&value.to_le_bytes());
     }
 
     /// Writes a `usize` framed as little-endian `u64`.
     pub fn write_usize(&mut self, value: usize) {
         let wide = u64::try_from(value).unwrap_or(u64::MAX);
-        self.hasher.update(&wide.to_le_bytes());
+        self.write_raw(&wide.to_le_bytes());
     }
 
     /// Writes a little-endian `i128`.
     pub fn write_i128(&mut self, value: i128) {
-        self.hasher.update(&value.to_le_bytes());
+        self.write_raw(&value.to_le_bytes());
     }
 
     /// Writes a length-prefixed UTF-8 string.
     pub fn write_str(&mut self, text: &str) {
-        update_len_prefixed(&mut self.hasher, text.as_bytes());
+        self.write_bytes(text.as_bytes());
     }
 
     /// Writes a tagged optional length-prefixed UTF-8 string.
     pub fn write_opt_str(&mut self, text: Option<&str>) {
-        update_opt_len_prefixed(&mut self.hasher, text);
+        match text {
+            Some(s) => {
+                self.write_tag(1);
+                self.write_bytes(s.as_bytes());
+            }
+            None => self.write_tag(0),
+        }
     }
 
     /// Writes a tagged optional [`CanonEncode`] value.
@@ -120,7 +153,10 @@ impl CanonSink {
 
     /// Finalizes the streaming `BLAKE3` digest.
     #[must_use]
-    pub fn finish(self) -> ContentDigest {
+    pub fn finish(mut self) -> ContentDigest {
+        if self.pos > 0 {
+            self.hasher.update(&self.buf[..self.pos]);
+        }
         ContentDigest::from_bytes(*self.hasher.finalize().as_bytes())
     }
 }

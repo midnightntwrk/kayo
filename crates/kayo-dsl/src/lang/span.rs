@@ -6,7 +6,10 @@ use serde::Serialize;
 use thiserror::Error;
 
 /// Byte-range + 1-based line/column location in a `.kayo` source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+///
+/// Carries an internal `node_id` used for stable AST node identity across cloning and
+/// elaboration; equality and serialization compare only `(start, end, line, col)`.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Span {
     /// Start byte offset (inclusive).
     pub start: usize,
@@ -16,7 +19,21 @@ pub struct Span {
     pub line: u32,
     /// One-based start column number.
     pub col: u32,
+    /// Internal stable AST node identifier (ignored by equality and serialization).
+    #[serde(skip)]
+    pub(crate) node_id: u32,
 }
+
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && self.line == other.line
+            && self.col == other.col
+    }
+}
+
+impl Eq for Span {}
 
 impl Span {
     /// Construct a new source span.
@@ -27,7 +44,19 @@ impl Span {
             end,
             line,
             col,
+            node_id: 0,
         }
+    }
+
+    /// Return the internal stable AST node identifier attached to this span.
+    #[must_use]
+    pub const fn node_id(self) -> u32 {
+        self.node_id
+    }
+
+    /// Stamp a stable AST node identifier onto this span.
+    pub(crate) const fn set_node_id(&mut self, id: u32) {
+        self.node_id = id;
     }
 
     /// Merge two spans covering from `self.start` through `other.end`.
@@ -38,6 +67,7 @@ impl Span {
             end: other.end,
             line: self.line,
             col: self.col,
+            node_id: 0,
         }
     }
 

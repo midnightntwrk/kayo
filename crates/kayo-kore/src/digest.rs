@@ -2,10 +2,55 @@
 
 use std::fmt;
 
-use blake3::Hasher;
+use blake3::Hasher as Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
 use crate::ast::{Attributes, Definition, Identifier, Module, Pattern, Sentence, Sort, VariableKind};
+
+struct Hasher {
+    inner: Blake3Hasher,
+    buf: [u8; 4096],
+    pos: usize,
+}
+
+impl Hasher {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inner: Blake3Hasher::new(),
+            buf: [0u8; 4096],
+            pos: 0,
+        }
+    }
+
+    #[inline]
+    fn update(&mut self, bytes: &[u8]) {
+        let len = bytes.len();
+        if self.pos + len <= self.buf.len() {
+            self.buf[self.pos..self.pos + len].copy_from_slice(bytes);
+            self.pos += len;
+            return;
+        }
+        if self.pos > 0 {
+            self.inner.update(&self.buf[..self.pos]);
+            self.pos = 0;
+        }
+        if len >= self.buf.len() {
+            self.inner.update(bytes);
+        } else {
+            self.buf[..len].copy_from_slice(bytes);
+            self.pos = len;
+        }
+    }
+
+    #[inline]
+    fn finalize(mut self) -> blake3::Hash {
+        if self.pos > 0 {
+            self.inner.update(&self.buf[..self.pos]);
+        }
+        self.inner.finalize()
+    }
+}
 
 /// Fixed-width 256-bit content digest used across bundles, caches, and oracles.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
@@ -57,7 +102,7 @@ pub fn digest_definition(definition: &Definition) -> ContentDigest {
     for module in &definition.modules {
         hash_module(&mut hasher, module, &mut pat_stack);
     }
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 /// Streams a single [`Module`] directly into a domain-separated BLAKE3 hasher.
@@ -66,7 +111,7 @@ pub fn digest_module(module: &Module) -> ContentDigest {
     let mut hasher = new_domain_hasher(b"kayo-kore:v1:module");
     let mut pat_stack = Vec::new();
     hash_module(&mut hasher, module, &mut pat_stack);
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 /// Streams a single [`Sentence`] directly into a domain-separated BLAKE3 hasher.
@@ -75,7 +120,7 @@ pub fn digest_sentence(sentence: &Sentence) -> ContentDigest {
     let mut hasher = new_domain_hasher(b"kayo-kore:v1:sentence");
     let mut pat_stack = Vec::new();
     hash_sentence(&mut hasher, sentence, &mut pat_stack);
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 /// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher (exact structure and variable names).
@@ -84,7 +129,7 @@ pub fn digest_pattern(pattern: &Pattern) -> ContentDigest {
     let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern");
     let mut pat_stack = Vec::new();
     hash_pattern_exact(&mut hasher, pattern, &mut pat_stack);
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 /// Streams a [`Pattern`] iteratively into a domain-separated BLAKE3 hasher, canonically indexing
@@ -93,7 +138,7 @@ pub fn digest_pattern(pattern: &Pattern) -> ContentDigest {
 pub fn digest_pattern_alpha_invariant(pattern: &Pattern) -> ContentDigest {
     let mut hasher = new_domain_hasher(b"kayo-kore:v1:pattern-alpha");
     hash_pattern_alpha(&mut hasher, pattern);
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 /// Streams a [`Sort`] iteratively into a domain-separated BLAKE3 hasher.
@@ -101,7 +146,7 @@ pub fn digest_pattern_alpha_invariant(pattern: &Pattern) -> ContentDigest {
 pub fn digest_sort(sort: &Sort) -> ContentDigest {
     let mut hasher = new_domain_hasher(b"kayo-kore:v1:sort");
     hash_sort(&mut hasher, sort);
-    finalize(&hasher)
+    finalize(hasher)
 }
 
 fn new_domain_hasher(domain: &[u8]) -> Hasher {
@@ -111,7 +156,7 @@ fn new_domain_hasher(domain: &[u8]) -> Hasher {
     hasher
 }
 
-fn finalize(hasher: &Hasher) -> ContentDigest {
+fn finalize(hasher: Hasher) -> ContentDigest {
     ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 

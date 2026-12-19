@@ -131,8 +131,16 @@ pub fn load_and_elaborate_with_overrides(
     entry: &Path,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<(Program, CoreProgram), LangError> {
+    load_and_elaborate_with_options(entry, overrides, true)
+}
+
+fn load_and_elaborate_with_options(
+    entry: &Path,
+    overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    build_smt_plan: bool,
+) -> Result<(Program, CoreProgram), LangError> {
     let (program, loaded_sources) = load_program_and_sources(entry, overrides)?;
-    let core = check_and_elaborate(&program)
+    let core = check::check_and_elaborate_with_options(&program, build_smt_plan)
         .map_err(|err| attach_matching_source(err, &loaded_sources))?;
     Ok((program, core))
 }
@@ -196,6 +204,10 @@ pub fn load_program_with_overrides(
     Ok(program)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "loads root module, parallelizes direct sibling parsing, and merges import DAG"
+)]
 fn load_program_and_sources(
     entry: &Path,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -214,6 +226,56 @@ fn load_program_and_sources(
     loaded_sources.push((entry_display.clone(), src.clone()));
     let root_canon = std::fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
     visiting.insert(root_canon.clone());
+    let mut preparsed: std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)> =
+        std::collections::HashMap::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut to_preparse: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        let mut seen_pre = BTreeSet::new();
+        for item in &root.items {
+            if let TopItem::Import { module, .. } = item {
+                let mod_path = base_dir.join(format!("{module}.kayo"));
+                let canon = std::fs::canonicalize(&mod_path).unwrap_or_else(|_| mod_path.clone());
+                if canon != root_canon && seen_pre.insert(canon.clone()) && (mod_path.is_file() || overrides.contains_key(&mod_path) || overrides.contains_key(&canon)) {
+                    to_preparse.push((canon, mod_path));
+                }
+            }
+        }
+        if to_preparse.len() >= 2 {
+            type PreparsedItem = (std::path::PathBuf, String, Result<Program, LangError>);
+            let chunk_len = to_preparse.len().div_ceil(4);
+            let parsed_chunks: Vec<Vec<PreparsedItem>> = std::thread::scope(|s| {
+                    #[expect(
+                        clippy::needless_collect,
+                        reason = "must spawn all worker threads before joining"
+                    )]
+                    let handles: Vec<_> = to_preparse
+                        .chunks(chunk_len)
+                        .map(|chunk| {
+                            s.spawn(move || {
+                                chunk
+                                    .iter()
+                                    .filter_map(|(canon, mod_path)| {
+                                        let src = read_kayo_with_overrides(mod_path, overrides).ok()?;
+                                        let res = parse_program(&src);
+                                        Some((canon.clone(), src, res))
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("import parse worker panicked"))
+                        .collect()
+                });
+            for chunk in parsed_chunks {
+                for (canon, src, res) in chunk {
+                    preparsed.insert(canon, (src, res));
+                }
+            }
+        }
+    }
     let root_imports = collect_imports(
         &root,
         &entry_display,
@@ -227,6 +289,7 @@ fn load_program_and_sources(
         &mut pub_decls,
         &mut loaded_sources,
         overrides,
+        &mut preparsed,
     )?;
     visiting.remove(&root_canon);
     visited.insert(root_canon);
@@ -301,6 +364,7 @@ fn collect_imports(
     pub_decls: &mut BTreeSet<DeclKey>,
     loaded_sources: &mut Vec<(String, String)>,
     overrides: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    preparsed: &mut std::collections::HashMap<std::path::PathBuf, (String, Result<Program, LangError>)>,
 ) -> Result<Vec<String>, LangError> {
     let mut direct_imports = Vec::new();
     for item in &program.items {
@@ -325,10 +389,16 @@ fn collect_imports(
             }
             if !visited.contains(&canon) {
                 visiting.insert(canon.clone());
-                let src = read_kayo_with_overrides(&mod_path, overrides)?;
                 let mod_display = mod_path.display().to_string();
-                let sub = parse_program(&src)
-                    .map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
+                let (src, sub) = if let Some((src, parsed)) = preparsed.remove(&canon) {
+                    let sub = parsed.map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
+                    (src, sub)
+                } else {
+                    let src = read_kayo_with_overrides(&mod_path, overrides)?;
+                    let sub = parse_program(&src)
+                        .map_err(|e| e.with_source(mod_display.clone(), src.clone()))?;
+                    (src, sub)
+                };
                 loaded_sources.push((mod_display.clone(), src.clone()));
                 let sub_dir = mod_path.parent().unwrap_or(base_dir);
                 let sub_imports = collect_imports(
@@ -344,6 +414,7 @@ fn collect_imports(
                     pub_decls,
                     loaded_sources,
                     overrides,
+                    preparsed,
                 )?;
                 visiting.remove(&canon);
                 visited.insert(canon);
@@ -482,6 +553,28 @@ pub fn elaborate_project_or_path(input: &Path) -> Result<CoreProgram, LangError>
         input.to_path_buf()
     };
     let (_, core) = load_and_elaborate_with_overrides(&entry, &std::collections::BTreeMap::new())?;
+    Ok(core)
+}
+
+/// Elaborate a `.kayo` file, `kayo.toml`, or project directory for `dsl check`, skipping unused
+/// Z3 law/bounds SMT-plan lowering while preserving all static checks, overlaps, constants, and
+/// World-1 digests.
+///
+/// # Errors
+///
+/// Returns [`LangError`] on I/O, parse, or static validation failure.
+pub fn elaborate_project_or_path_for_check(input: &Path) -> Result<CoreProgram, LangError> {
+    let entry = if (input.is_dir() && input.join("kayo.toml").is_file())
+        || input.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        project::KayoManifest::load(input)?.entry_path()
+    } else if input.is_dir() {
+        input.join("main.kayo")
+    } else {
+        input.to_path_buf()
+    };
+    let (_, core) =
+        load_and_elaborate_with_options(&entry, &std::collections::BTreeMap::new(), false)?;
     Ok(core)
 }
 

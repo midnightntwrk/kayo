@@ -6,7 +6,34 @@ use super::core_ir::{FloatWidth, IntWidth};
 use super::resolve::{Declarations, NameTable};
 use super::usefulness::{EnumSigs, analyze_typed_pats};
 use super::{LangError, Span};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+pub(crate) struct NodeIdHasher(u64);
+
+impl Hasher for NodeIdHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = h.rotate_left(5).wrapping_add(u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub(crate) type NodeMap<V> = HashMap<NodeId, V, BuildHasherDefault<NodeIdHasher>>;
 
 /// A tuple has exactly one entry per source element, including nested tuples.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,35 +188,47 @@ impl Ty {
     }
 }
 
-/// Node identity is scoped to the borrowed program. Spans can coincide across modules
-/// and for distinct nodes produced by the parser.
+/// Stable dense AST node identifier surviving clones and reordering across elaboration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub u32);
+
+/// Node types indexed by stable [`NodeId`] stamped onto every AST expression and pattern.
 #[derive(Default)]
 pub struct TypeTable {
-    pub(crate) callbacks: BTreeMap<usize, Ty>,
-    pub(crate) expressions: BTreeMap<usize, Ty>,
-    pub(crate) patterns: BTreeMap<usize, Ty>,
-    pub(crate) bindings: BTreeMap<(usize, String), Ty>,
+    pub(crate) callbacks: NodeMap<Ty>,
+    pub(crate) expressions: NodeMap<Ty>,
+    pub(crate) patterns: NodeMap<Ty>,
+    pub(crate) bindings: HashMap<(NodeId, String), Ty>,
 }
 
-pub(crate) fn id<T>(node: &T) -> usize {
-    std::ptr::from_ref(node).addr()
+pub(crate) const fn expr_id(node: &Expr) -> NodeId {
+    NodeId(node.span().node_id())
+}
+
+pub(crate) const fn pat_id(node: &Pat) -> NodeId {
+    NodeId(node.span().node_id())
 }
 
 impl TypeTable {
     /// Type at a source expression.
     #[must_use]
     pub fn expr(&self, e: &Expr) -> Option<&Ty> {
-        self.expressions.get(&id(e))
+        self.expressions.get(&expr_id(e))
     }
     /// Type at a source pattern.
     #[must_use]
     pub fn pat(&self, p: &Pat) -> Option<&Ty> {
-        self.patterns.get(&id(p))
+        self.patterns.get(&pat_id(p))
     }
     /// Type of a name introduced by a pattern.
     #[must_use]
     pub fn binding(&self, p: &Pat, n: &str) -> Option<&Ty> {
-        self.bindings.get(&(id(p), n.into()))
+        self.bindings.get(&(pat_id(p), n.into()))
+    }
+    /// Callback function type recorded at a `ListFold` expression.
+    #[must_use]
+    pub(crate) fn callback(&self, e: &Expr) -> Option<&Ty> {
+        self.callbacks.get(&expr_id(e))
     }
     pub(crate) fn surface(&self, e: &Expr) -> Option<TypeExpr> {
         self.expr(e).map(Ty::surface)
@@ -213,8 +252,49 @@ impl TypedProgram<'_> {
         &self.decls.types
     }
     pub(crate) fn check_coverage(&self, enums: &EnumSigs) -> Result<(), LangError> {
+        let types = self.types();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.matches.len() >= 32 {
+            let chunk_len = self.matches.len().div_ceil(4);
+            let results: Vec<Result<(), LangError>> = std::thread::scope(|s| {
+                #[expect(
+                    clippy::needless_collect,
+                    reason = "must spawn all worker threads before joining"
+                )]
+                let handles: Vec<_> = self
+                    .matches
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        s.spawn(move || {
+                            for (span, subject, pats) in chunk {
+                                let cov = analyze_typed_pats(pats, enums, types.expr(subject));
+                                if !cov.exhaustive {
+                                    return Err(LangError::refusal(
+                                        "non-exhaustive-match",
+                                        *span,
+                                        format!(
+                                            "non-exhaustive `match`: pattern `{}` is not covered",
+                                            cov.witness.unwrap_or_else(|| "_".to_owned())
+                                        ),
+                                    ));
+                                }
+                            }
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("coverage worker panicked"))
+                    .collect()
+            });
+            for res in results {
+                res?;
+            }
+            return Ok(());
+        }
         for (span, subject, pats) in &self.matches {
-            let cov = analyze_typed_pats(pats, enums, self.types().expr(subject));
+            let cov = analyze_typed_pats(pats, enums, types.expr(subject));
             if !cov.exhaustive {
                 return Err(LangError::refusal(
                     "non-exhaustive-match",

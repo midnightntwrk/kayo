@@ -21,7 +21,7 @@ pub use lower::KoreProfile;
 use crate::lang::backend::{Backend, BackendOutput, EmittedFile};
 use crate::lang::core_ir::CoreProgram;
 use crate::lang::span::LangError;
-use kayo_kore::{parse_definition, validate_definition};
+use kayo_kore::{Attributes, Definition, Identifier, Module, Sentence, validate_definition};
 use lower::Lowerer;
 use serde_json::json;
 use std::sync::OnceLock;
@@ -53,37 +53,157 @@ impl Backend for SymbolicBackend {
     }
 }
 
-/// Emit, parse and validate the KORE definition for `profile`.
+/// Build, validate, and digest the typed KORE [`Definition`] in-process, running validation and
+/// BLAKE3 digesting concurrently on native targets.
 ///
 /// # Errors
 ///
-/// Returns [`LangError::Backend`] when lowering fails or the emitted text is not valid KORE.
-pub fn emit_validated_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, LangError> {
-    let kore = emit_kore(core, profile).map_err(|detail| LangError::Backend {
+/// Returns [`LangError::Backend`] when lowering or KORE structural validation fails.
+///
+/// # Panics
+///
+/// Panics if the scoped digest worker thread panics.
+pub fn emit_validated_kore_definition_with_digest(
+    core: &CoreProgram,
+    profile: KoreProfile,
+) -> Result<(Definition, kayo_kore::ContentDigest), LangError> {
+    let def = emit_kore_definition(core, profile).map_err(|detail| LangError::Backend {
         backend: "symbolic",
         detail,
     })?;
-    let parsed = parse_definition(&kore).map_err(|err| LangError::Backend {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (val_res, digest) = std::thread::scope(|s| {
+        let dig_handle = s.spawn(|| kayo_kore::digest_definition(&def));
+        let val_res = validate_definition(&def);
+        let digest = dig_handle.join().expect("kore digest worker panicked");
+        (val_res, digest)
+    });
+    #[cfg(target_arch = "wasm32")]
+    let (val_res, digest) = (validate_definition(&def), kayo_kore::digest_definition(&def));
+    val_res.map_err(|err| LangError::Backend {
         backend: "symbolic",
-        detail: format!("emitted KORE failed to parse: {err}"),
+        detail: format!("emitted KORE failed validation: {err}"),
     })?;
-    validate_definition(&parsed).map_err(|err| LangError::Backend {
+    Ok((def, digest))
+}
+
+/// Build and validate the typed KORE [`Definition`] in-process without printing or re-parsing
+/// KORE text.
+///
+/// # Errors
+///
+/// Returns [`LangError::Backend`] when lowering or KORE structural validation fails.
+pub fn emit_validated_kore_definition(
+    core: &CoreProgram,
+    profile: KoreProfile,
+) -> Result<Definition, LangError> {
+    let def = emit_kore_definition(core, profile).map_err(|detail| LangError::Backend {
+        backend: "symbolic",
+        detail,
+    })?;
+    validate_definition(&def).map_err(|err| LangError::Backend {
+        backend: "symbolic",
+        detail: format!("emitted KORE failed validation: {err}"),
+    })?;
+    Ok(def)
+}
+
+/// Emit and validate the KORE definition text for `profile` (validating the in-process AST
+/// without re-parsing text).
+///
+/// # Errors
+///
+/// Returns [`LangError::Backend`] when lowering fails or the emitted definition is not valid KORE.
+pub fn emit_validated_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, LangError> {
+    let (def, kore) =
+        emit_kore_both(core, profile, true).map_err(|detail| LangError::Backend {
+            backend: "symbolic",
+            detail,
+        })?;
+    validate_definition(&def).map_err(|err| LangError::Backend {
         backend: "symbolic",
         detail: format!("emitted KORE failed validation: {err}"),
     })?;
     Ok(kore)
 }
 
-fn prelude() -> Result<&'static (kdsl::Unit, String), String> {
-    static PRELUDE: OnceLock<Result<(kdsl::Unit, String), String>> = OnceLock::new();
+struct CachedPrelude {
+    unit: kdsl::Unit,
+    body_text: OnceLock<String>,
+    body_sentences: OnceLock<Result<Vec<Sentence>, String>>,
+}
+
+impl CachedPrelude {
+    fn text(&self) -> &str {
+        self.body_text
+            .get_or_init(|| self.unit.render_module_body())
+    }
+
+    fn sentences(&self) -> Result<&[Sentence], String> {
+        self.body_sentences
+            .get_or_init(|| self.unit.to_kore_sentences(None))
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+}
+
+fn prelude() -> Result<&'static CachedPrelude, String> {
+    static PRELUDE: OnceLock<Result<CachedPrelude, String>> = OnceLock::new();
     PRELUDE
         .get_or_init(|| {
-            let u = prelude::prelude_unit()?;
-            let body = u.render_module_body();
-            Ok((u, body))
+            let unit = prelude::prelude_unit()?;
+            Ok(CachedPrelude {
+                unit,
+                body_text: OnceLock::new(),
+                body_sentences: OnceLock::new(),
+            })
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+fn prelude_sort_sentences() -> Vec<Sentence> {
+    vec![
+        Sentence::SortDecl {
+            name: Identifier::new("SortVal"),
+            sort_vars: Box::new([]),
+            attributes: Attributes::new(),
+        },
+        Sentence::HookedSortDecl {
+            name: Identifier::new("SortInt"),
+            sort_vars: Box::new([]),
+            attributes: Attributes(vec![
+                kdsl::attr_string("hook", "INT.Int"),
+                kdsl::attr_flag("hasDomainValues"),
+            ]),
+        },
+        Sentence::HookedSortDecl {
+            name: Identifier::new("SortBool"),
+            sort_vars: Box::new([]),
+            attributes: Attributes(vec![
+                kdsl::attr_string("hook", "BOOL.Bool"),
+                kdsl::attr_flag("hasDomainValues"),
+            ]),
+        },
+        Sentence::HookedSortDecl {
+            name: Identifier::new("SortString"),
+            sort_vars: Box::new([]),
+            attributes: Attributes(vec![
+                kdsl::attr_string("hook", "STRING.String"),
+                kdsl::attr_flag("hasDomainValues"),
+            ]),
+        },
+    ]
+}
+
+/// Build the typed KORE [`Definition`] in-process for `profile` (unvalidated).
+///
+/// # Errors
+///
+/// Returns a description of the first internal lowering error.
+pub fn emit_kore_definition(core: &CoreProgram, profile: KoreProfile) -> Result<Definition, String> {
+    let (def, _) = emit_kore_both(core, profile, false)?;
+    Ok(def)
 }
 
 /// Emit the KORE definition text for `profile` (unvalidated).
@@ -100,8 +220,8 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
             ));
         }
     }
-    let (pu, prelude_body) = prelude()?;
-    let mut lw = Lowerer::new(core, pu, profile);
+    let pre = prelude()?;
+    let mut lw = Lowerer::new(core, &pre.unit, profile);
     lw.declare_decls();
     lw.lower_machines();
     lw.lower_consts();
@@ -121,10 +241,10 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     let prelude_text = if profile == KoreProfile::StrictExpression {
         let mut roots = lw.u.mentioned();
         roots.extend(mu.mentioned());
-        shaken = pu.render_reachable(&pu.reach(roots));
+        shaken = pre.unit.render_reachable(&pre.unit.reach(roots));
         &shaken
     } else {
-        prelude_body
+        pre.text()
     };
     if let Some(e) = lw.error() {
         return Err(format!("symbolic lowering failed: {e}"));
@@ -142,6 +262,149 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     out.push_str(&mu.render_rewrites());
     out.push_str("endmodule []\n");
     Ok(out)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single lowering pass building both typed KORE Definition and optional text"
+)]
+fn emit_kore_both(
+    core: &CoreProgram,
+    profile: KoreProfile,
+    render_text: bool,
+) -> Result<(Definition, String), String> {
+    for g in &core.grammars {
+        if g.scanner_machine().is_some() || g.is_data_dependent() {
+            return Err(format!(
+                "grammar `{}` requires Tier B/C runtime support unsupported by SymbolicBackend",
+                g.name
+            ));
+        }
+    }
+    let pre = prelude()?;
+    let lower_program = || -> Result<(Lowerer<'_>, kdsl::Unit), String> {
+        let mut lw = Lowerer::new(core, &pre.unit, profile);
+        lw.declare_decls();
+        lw.lower_machines();
+        lw.lower_consts();
+        for f in &core.fns {
+            lw.lower_fn(f);
+        }
+        for q in &core.queries {
+            lw.lower_query(q);
+        }
+        for l in &core.laws {
+            lw.lower_law(l);
+        }
+        lw.lower_tests();
+        lw.lower_qmiss();
+        let mu = lw.machine_unit();
+        if let Some(e) = lw.error() {
+            return Err(format!("symbolic lowering failed: {e}"));
+        }
+        Ok((lw, mu))
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let (lw, mu, pre_sentences_opt) = if profile == KoreProfile::StrictExpression {
+        let (lw, mu) = lower_program()?;
+        (lw, mu, None)
+    } else {
+        std::thread::scope(|s| {
+            let pre_handle = s.spawn(|| pre.sentences());
+            let lower_res = lower_program();
+            let pre_res = pre_handle.join().expect("prelude sentences worker panicked");
+            match (lower_res, pre_res) {
+                (Ok((lw, mu)), Ok(ps)) => Ok((lw, mu, Some(ps))),
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        })?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (lw, mu, pre_sentences_opt) = {
+        let (lw, mu) = lower_program()?;
+        let ps = if profile != KoreProfile::StrictExpression {
+            Some(pre.sentences()?)
+        } else {
+            None
+        };
+        (lw, mu, ps)
+    };
+
+    let keep = if profile == KoreProfile::StrictExpression {
+        let mut roots = lw.u.mentioned();
+        roots.extend(mu.mentioned());
+        Some(pre.unit.reach(roots))
+    } else {
+        None
+    };
+
+    let mut spec_sentences = prelude_sort_sentences();
+    if let Some(ref k) = keep {
+        spec_sentences.extend(pre.unit.to_kore_sentences(Some(k))?);
+    } else if let Some(ps) = pre_sentences_opt {
+        spec_sentences.extend(ps.iter().cloned());
+    } else {
+        spec_sentences.extend(pre.sentences()?.iter().cloned());
+    }
+    spec_sentences.extend(lw.u.to_kore_sentences(None)?);
+
+    let mut machine_sentences = vec![
+        Sentence::Import {
+            module: Identifier::new("KAYO-SPEC"),
+            attributes: Attributes::new(),
+        },
+        Sentence::SortDecl {
+            name: Identifier::new("SortMCfg"),
+            sort_vars: Box::new([]),
+            attributes: Attributes::new(),
+        },
+    ];
+    machine_sentences.extend(mu.to_kore_sentences(None)?);
+    machine_sentences.extend(mu.to_kore_rewrites()?);
+
+    let def = Definition {
+        attributes: Attributes::new(),
+        modules: vec![
+            Module {
+                name: Identifier::new("KAYO-SPEC"),
+                sentences: spec_sentences,
+                attributes: Attributes(vec![kdsl::attr_flag("main")]),
+            },
+            Module {
+                name: Identifier::new("KAYO-MACHINE"),
+                sentences: machine_sentences,
+                attributes: Attributes::new(),
+            },
+        ],
+    };
+
+    let text = if render_text {
+        let shaken;
+        let prelude_text: &str = if let Some(ref k) = keep {
+            shaken = pre.unit.render_reachable(k);
+            shaken.as_str()
+        } else {
+            pre.text()
+        };
+        let program_body = lw.u.render_module_body();
+        let mut out = String::with_capacity(prelude_text.len() + program_body.len() + 4096);
+        out.push_str("[]\n\nmodule KAYO-SPEC\n");
+        out.push_str(prelude::SORTS);
+        out.push_str(prelude_text);
+        out.push_str(&program_body);
+        out.push_str(
+            "endmodule [main{}()]\n\nmodule KAYO-MACHINE\n  import KAYO-SPEC []\n  sort SortMCfg{} []\n",
+        );
+        out.push_str(&mu.render_module_body());
+        out.push_str(&mu.render_rewrites());
+        out.push_str("endmodule []\n");
+        out
+    } else {
+        String::new()
+    };
+
+    Ok((def, text))
 }
 
 fn format_type_expr(ty: &crate::lang::core_ir::TypeExpr) -> String {

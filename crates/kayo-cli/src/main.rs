@@ -47,8 +47,9 @@ use kayo_dsl::lang::hillclimb::{
 use kayo_dsl::lang::project::load_project;
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
-    LangError, build_spec_component_bytes, compile_project_or_path, elaborate_project_or_path,
-    emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
+    LangError, build_spec_component_bytes, elaborate_project_or_path,
+    elaborate_project_or_path_for_check, emit_editor_bundles_for_path, emit_spec_path_to_dir,
+    emit_wit_for_path, render_lang_error,
 };
 use kayo_k_frontend::FrontendError;
 use kayo_hooks::EntryIndex;
@@ -291,6 +292,10 @@ pub enum DslAction {
     Check {
         /// Path to the `.kayo` specification file.
         file: PathBuf,
+        /// Run frontend elaboration and overlap checks only (skips KORE and sibling backend checks,
+        /// omitting `kore_digest` and `sentence_count`).
+        #[arg(long, alias = "frontend-only")]
+        fast: bool,
     },
     /// Enumerate pre-guard IR mutations from a `.kayo` specification file.
     Mutations {
@@ -911,12 +916,14 @@ struct DslCheckReport {
     file: PathBuf,
     module: String,
     world1_digest: String,
-    kore_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kore_digest: Option<String>,
     type_count: usize,
     function_count: usize,
     machine_count: usize,
     rule_count: usize,
-    sentence_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sentence_count: Option<usize>,
     clean: bool,
     unresolved_overlaps: Vec<String>,
     proven_disjoint_count: usize,
@@ -1217,7 +1224,7 @@ fn load_bundle_from_kore_file(
 
 fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError> {
     match &args.action {
-        DslAction::Check { file } => run_dsl_check(file, json_output),
+        DslAction::Check { file, fast } => run_dsl_check(file, *fast, json_output),
         DslAction::Mutations { file } => run_dsl_mutations(file, json_output),
         DslAction::Emit {
             file,
@@ -1298,40 +1305,41 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
     }
 }
 
-fn run_dsl_check(file: &Path, json_output: bool) -> Result<(bool, String), CliError> {
+fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, String), CliError> {
     let start = Instant::now();
-    let compiled = compile_project_or_path(file)?;
+    let core = elaborate_project_or_path_for_check(file)?;
 
-    let kore_file = compiled
-        .symbolic
-        .files
-        .iter()
-        .find(|f| f.path == "definition.kore")
-        .ok_or_else(|| {
-            CliError::InvalidArgument("SymbolicBackend did not emit definition.kore".to_owned())
-        })?;
-    let definition = parse_definition(&kore_file.contents)?;
-    validate_definition(&definition)?;
+    let (module, kore_digest, sentence_count) = if fast {
+        ("KAYO-SPEC".to_owned(), None, None)
+    } else {
+        kayo_dsl::lang::backend::dry_check_backends(&core)?;
+        let (definition, kore_digest) =
+            kayo_dsl::lang::backend::symbolic::emit_validated_kore_definition_with_digest(
+                &core,
+                kayo_dsl::lang::backend::symbolic::KoreProfile::Default,
+            )?;
+        let module = resolve_kore_main_module(&definition, None)?;
+        let kore_digest = kore_digest.to_string();
+        let sentence_count: usize = definition.modules.iter().map(|m| m.sentences.len()).sum();
+        (module, Some(kore_digest), Some(sentence_count))
+    };
 
-    let module = resolve_kore_main_module(&definition, None)?;
-    let kore_digest = digest_definition(&definition).to_string();
-    let sentence_count: usize = definition.modules.iter().map(|m| m.sentences.len()).sum();
-    let rule_count: usize = compiled.core.machines.iter().map(|m| m.rules.len()).sum();
-    let clean = compiled.core.overlaps.unresolved.is_empty();
+    let rule_count: usize = core.machines.iter().map(|m| m.rules.len()).sum();
+    let clean = core.overlaps.unresolved.is_empty();
 
     let report = DslCheckReport {
         file: file.to_path_buf(),
         module,
-        world1_digest: compiled.core.semantic_digest.clone(),
+        world1_digest: core.semantic_digest.clone(),
         kore_digest,
-        type_count: compiled.core.structs.len() + compiled.core.enums.len(),
-        function_count: compiled.core.fns.len(),
-        machine_count: compiled.core.machines.len(),
+        type_count: core.structs.len() + core.enums.len(),
+        function_count: core.fns.len(),
+        machine_count: core.machines.len(),
         rule_count,
         sentence_count,
         clean,
-        unresolved_overlaps: compiled.core.overlaps.unresolved.clone(),
-        proven_disjoint_count: compiled.core.overlaps.proven_disjoint,
+        unresolved_overlaps: core.overlaps.unresolved.clone(),
+        proven_disjoint_count: core.overlaps.proven_disjoint,
         total_micros: duration_micros_u64(start.elapsed()),
     };
 
@@ -1349,16 +1357,22 @@ fn run_dsl_check(file: &Path, json_output: bool) -> Result<(bool, String), CliEr
         report.file.display(),
         report.module
     );
-    let _ = writeln!(
-        out,
-        "  counts: {} types, {} fns, {} machines, {} rules ({} KORE sentences)",
-        report.type_count,
-        report.function_count,
-        report.machine_count,
-        report.rule_count,
-        report.sentence_count
-    );
-    let _ = writeln!(out, "  kore_digest: {}", report.kore_digest);
+    if let Some(sc) = report.sentence_count {
+        let _ = writeln!(
+            out,
+            "  counts: {} types, {} fns, {} machines, {} rules ({sc} KORE sentences)",
+            report.type_count, report.function_count, report.machine_count, report.rule_count,
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "  counts: {} types, {} fns, {} machines, {} rules (fast/frontend-only)",
+            report.type_count, report.function_count, report.machine_count, report.rule_count,
+        );
+    }
+    if let Some(kd) = &report.kore_digest {
+        let _ = writeln!(out, "  kore_digest: {kd}");
+    }
     let _ = writeln!(out, "  world1_digest: {}", report.world1_digest);
     let _ = writeln!(
         out,
@@ -3959,7 +3973,10 @@ endmodule []
         assert!(parsed.json);
         match parsed.command {
             Command::Dsl(args) => match args.action {
-                DslAction::Check { file } => assert_eq!(file, PathBuf::from("sample.kayo")),
+                DslAction::Check { file, fast } => {
+                    assert_eq!(file, PathBuf::from("sample.kayo"));
+                    assert!(!fast);
+                }
                 other => {
                     panic!("expected DslAction::Check, got {other:?}")
                 }
@@ -3975,6 +3992,7 @@ endmodule []
             &DslArgs {
                 action: DslAction::Check {
                     file: clean_file.clone(),
+                    fast: false,
                 },
             },
             true,
@@ -3998,7 +4016,10 @@ endmodule []
 
         let (text_clean, clean_text) = run_dsl(
             &DslArgs {
-                action: DslAction::Check { file: clean_file },
+                action: DslAction::Check {
+                    file: clean_file,
+                    fast: false,
+                },
             },
             false,
         )
@@ -4013,6 +4034,7 @@ endmodule []
             &DslArgs {
                 action: DslAction::Check {
                     file: overlap_file.clone(),
+                    fast: false,
                 },
             },
             true,
@@ -4029,13 +4051,48 @@ endmodule []
 
         let (ov_text_clean, ov_text) = run_dsl(
             &DslArgs {
-                action: DslAction::Check { file: overlap_file },
+                action: DslAction::Check {
+                    file: overlap_file,
+                    fast: false,
+                },
             },
             false,
         )
         .expect("dsl check overlap text succeeds");
         assert!(!ov_text_clean);
         assert!(ov_text.contains("overlap:"));
+    }
+
+    #[test]
+    fn dsl_check_fast_omits_kore_digest_and_sentences() {
+        let parsed = Cli::try_parse_from(["kayo", "dsl", "check", "--fast", "sample.kayo"])
+            .expect("parse --fast");
+        match parsed.command {
+            Command::Dsl(args) => match args.action {
+                DslAction::Check { fast, .. } => assert!(fast),
+                other => panic!("expected Check, got {other:?}"),
+            },
+            other => panic!("expected Dsl, got {other:?}"),
+        }
+        let dir = tempdir().expect("create tempdir");
+        let clean_file = dir.path().join("clean.kayo");
+        fs::write(&clean_file, SAMPLE_KAYO_CLEAN).expect("write clean.kayo");
+        let (fast_clean, fast_json) = run_dsl(
+            &DslArgs {
+                action: DslAction::Check {
+                    file: clean_file,
+                    fast: true,
+                },
+            },
+            true,
+        )
+        .expect("dsl check --fast succeeds");
+        assert!(fast_clean);
+        let fast_report: serde_json::Value =
+            serde_json::from_str(&fast_json).expect("parse fast JSON");
+        assert_eq!(fast_report["clean"], true);
+        assert!(fast_report.get("kore_digest").is_none());
+        assert!(fast_report.get("sentence_count").is_none());
     }
 
     #[test]

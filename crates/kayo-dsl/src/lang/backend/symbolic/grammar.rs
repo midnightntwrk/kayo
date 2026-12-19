@@ -11,7 +11,7 @@
 //! Every branch selects its continuation through a constructor-headed helper over an already
 //! evaluated boolean or option, so no equation depends on refuting a false guard.
 
-use super::kdsl::KSort;
+use super::kdsl::{EqnAttr, KSort, Term};
 use super::lower::{Cx, Lowerer, esc, lit_str, wl};
 use super::prelude::{MAX256, rf};
 use crate::lang::core_ir::{GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
@@ -563,11 +563,7 @@ impl Lowerer<'_> {
                 .filter(|(i, _)| *i > 0)
                 .filter_map(|(i, _)| {
                     let (head, tail) = token.split_at(i);
-                    Some((
-                        table.cfg.lit_to_term.get(head)?,
-                        lit_str(head),
-                        lit_str(tail),
-                    ))
+                    Some((table.cfg.lit_to_term.get(head)?, head, tail))
                 })
                 .collect();
             if prefixes.is_empty() {
@@ -577,10 +573,70 @@ impl Lowerer<'_> {
                 if let Some((_, head, tail)) =
                     prefixes.iter().find(|(tid, ..)| acts.contains_key(*tid))
                 {
-                    self.eq(&format!(
-                        "{look}(VNone(), LCons(VInt(w, {state}), st), vs, LCons(VStr({full}), ts)) => {lr}(LCons(VInt(w, {state}), st), vs, LCons(VStr({head}), LCons(VStr({tail}), ts))) @20",
-                        full = lit_str(token)
-                    ));
+                    let state_s = state.to_string();
+                    let lhs = Term::App(
+                        look.to_owned(),
+                        vec![
+                            Term::App("VNone".to_owned(), vec![]),
+                            Term::App(
+                                "LCons".to_owned(),
+                                vec![
+                                    Term::App(
+                                        "VInt".to_owned(),
+                                        vec![Term::Var("w".to_owned()), Term::Int(state_s.clone())],
+                                    ),
+                                    Term::Var("st".to_owned()),
+                                ],
+                            ),
+                            Term::Var("vs".to_owned()),
+                            Term::App(
+                                "LCons".to_owned(),
+                                vec![
+                                    Term::App("VStr".to_owned(), vec![Term::RawStr(token.to_owned())]),
+                                    Term::Var("ts".to_owned()),
+                                ],
+                            ),
+                        ],
+                    );
+                    let rhs = Term::App(
+                        lr.to_owned(),
+                        vec![
+                            Term::App(
+                                "LCons".to_owned(),
+                                vec![
+                                    Term::App(
+                                        "VInt".to_owned(),
+                                        vec![Term::Var("w".to_owned()), Term::Int(state_s)],
+                                    ),
+                                    Term::Var("st".to_owned()),
+                                ],
+                            ),
+                            Term::Var("vs".to_owned()),
+                            Term::App(
+                                "LCons".to_owned(),
+                                vec![
+                                    Term::App("VStr".to_owned(), vec![Term::RawStr((*head).to_owned())]),
+                                    Term::App(
+                                        "LCons".to_owned(),
+                                        vec![
+                                            Term::App(
+                                                "VStr".to_owned(),
+                                                vec![Term::RawStr((*tail).to_owned())],
+                                            ),
+                                            Term::Var("ts".to_owned()),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    );
+                    self.u.push_eq_direct(
+                        look.to_owned(),
+                        KSort::Val,
+                        lhs,
+                        rhs,
+                        EqnAttr::Priority(20),
+                    );
                 }
             }
         }
@@ -631,10 +687,22 @@ impl Lowerer<'_> {
             let cls = &classes[state % classes.len()];
             for (lit, &tid) in &table.cfg.lit_to_term {
                 if acts.contains_key(&tid) {
-                    self.eq(&format!(
-                        "{cls}({state}, {l}) => VTuple(VInt(6, {tid}), VStr({l})) @20",
-                        l = lit_str(lit)
-                    ));
+                    let lhs = Term::App(
+                        cls.clone(),
+                        vec![Term::Int(state.to_string()), Term::RawStr(lit.clone())],
+                    );
+                    let rhs = Term::App(
+                        "VTuple".to_owned(),
+                        vec![
+                            Term::App(
+                                "VInt".to_owned(),
+                                vec![Term::Int("6".to_owned()), Term::Int(tid.to_string())],
+                            ),
+                            Term::App("VStr".to_owned(), vec![Term::RawStr(lit.clone())]),
+                        ],
+                    );
+                    self.u
+                        .push_eq_direct(cls.clone(), KSort::Val, lhs, rhs, EqnAttr::Priority(20));
                 }
             }
             let active: Vec<(usize, usize)> = specs
@@ -682,6 +750,7 @@ impl Lowerer<'_> {
     /// Table-driven `parse_tokens_lr` over `cached_lalr1_table`.
     #[expect(
         clippy::too_many_lines,
+        clippy::large_stack_frames,
         reason = "one equation family per LR table component"
     )]
     fn lr_parser(&mut self, g: &CoreGrammar) -> String {
@@ -744,20 +813,101 @@ impl Lowerer<'_> {
 
         for (state, acts) in table.actions.iter().enumerate() {
             let act = &actions[state % count];
+            let state_s = state.to_string();
             for (&tid, a) in acts {
-                let lhs = format!("{act}({state}, {tid}, v, st, vs, ts)");
-                match a {
-                    LrAction::Shift(ns) => {
-                        self.eq(&format!(
-                            "{act}({state}, {tid}, v, st, vs, LCons(x, ts)) => {lr}(LCons(VInt(6, {ns}), st), LCons(v, vs), ts) @20"
-                        ));
-                    }
-                    LrAction::Reduce(p) => {
-                        self.eq(&format!("{lhs} => LRR'{ge}'{p}(st, vs, ts) @20"));
-                    }
-                    LrAction::Accept => self.eq(&format!("{lhs} => LRAcc(vs) @20")),
-                    LrAction::NonAssocError => self.eq(&format!("{lhs} => VNone() @20")),
-                }
+                let tid_s = tid.to_string();
+                let (lhs, rhs) = match a {
+                    LrAction::Shift(ns) => (
+                        Term::App(
+                            act.clone(),
+                            vec![
+                                Term::Int(state_s.clone()),
+                                Term::Int(tid_s),
+                                Term::Var("v".to_owned()),
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
+                                Term::App(
+                                    "LCons".to_owned(),
+                                    vec![Term::Var("x".to_owned()), Term::Var("ts".to_owned())],
+                                ),
+                            ],
+                        ),
+                        Term::App(
+                            lr.clone(),
+                            vec![
+                                Term::App(
+                                    "LCons".to_owned(),
+                                    vec![
+                                        Term::App(
+                                            "VInt".to_owned(),
+                                            vec![
+                                                Term::Int("6".to_owned()),
+                                                Term::Int(ns.to_string()),
+                                            ],
+                                        ),
+                                        Term::Var("st".to_owned()),
+                                    ],
+                                ),
+                                Term::App(
+                                    "LCons".to_owned(),
+                                    vec![Term::Var("v".to_owned()), Term::Var("vs".to_owned())],
+                                ),
+                                Term::Var("ts".to_owned()),
+                            ],
+                        ),
+                    ),
+                    LrAction::Reduce(p) => (
+                        Term::App(
+                            act.clone(),
+                            vec![
+                                Term::Int(state_s.clone()),
+                                Term::Int(tid_s),
+                                Term::Var("v".to_owned()),
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
+                                Term::Var("ts".to_owned()),
+                            ],
+                        ),
+                        Term::App(
+                            format!("LRR'{ge}'{p}"),
+                            vec![
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
+                                Term::Var("ts".to_owned()),
+                            ],
+                        ),
+                    ),
+                    LrAction::Accept => (
+                        Term::App(
+                            act.clone(),
+                            vec![
+                                Term::Int(state_s.clone()),
+                                Term::Int(tid_s),
+                                Term::Var("v".to_owned()),
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
+                                Term::Var("ts".to_owned()),
+                            ],
+                        ),
+                        Term::App("LRAcc".to_owned(), vec![Term::Var("vs".to_owned())]),
+                    ),
+                    LrAction::NonAssocError => (
+                        Term::App(
+                            act.clone(),
+                            vec![
+                                Term::Int(state_s.clone()),
+                                Term::Int(tid_s),
+                                Term::Var("v".to_owned()),
+                                Term::Var("st".to_owned()),
+                                Term::Var("vs".to_owned()),
+                                Term::Var("ts".to_owned()),
+                            ],
+                        ),
+                        Term::App("VNone".to_owned(), vec![]),
+                    ),
+                };
+                self.u
+                    .push_eq_direct(act.clone(), KSort::Val, lhs, rhs, EqnAttr::Priority(20));
             }
         }
         for act in actions {
@@ -765,10 +915,21 @@ impl Lowerer<'_> {
         }
 
         for (state, gs) in table.gotos.iter().enumerate() {
+            let state_s = state.to_string();
             for (&nt, &ns) in gs {
-                self.eq(&format!(
-                    "{goto}({state}, {nt}) => VSome(VInt(6, {ns})) @20"
-                ));
+                let lhs = Term::App(
+                    goto.clone(),
+                    vec![Term::Int(state_s.clone()), Term::Int(nt.to_string())],
+                );
+                let rhs = Term::App(
+                    "VSome".to_owned(),
+                    vec![Term::App(
+                        "VInt".to_owned(),
+                        vec![Term::Int("6".to_owned()), Term::Int(ns.to_string())],
+                    )],
+                );
+                self.u
+                    .push_eq_direct(goto.clone(), KSort::Val, lhs, rhs, EqnAttr::Priority(20));
             }
         }
         self.eq(&format!("{goto}(s, nt) => VNone() @owise"));

@@ -1227,6 +1227,50 @@ impl Plan {
         }
     }
 
+    /// Lightweight overlap-only analysis skipping Z3 law/bounds lowering (used by `dsl check`).
+    #[must_use]
+    pub fn lower_overlaps_only(core: &CoreProgram) -> (Self, OverlapSummary) {
+        let plan = Self {
+            digest: core.semantic_digest.clone(),
+            ..Self::default()
+        };
+        let mut overlaps = OverlapSummary::default();
+        for m in &core.machines {
+            for (i, r) in m.rules.iter().enumerate() {
+                if r.input.is_some() || r.has_input_parens {
+                    continue;
+                }
+                for s in &m.rules[i + 1..] {
+                    if s.input.is_some() || s.has_input_parens {
+                        continue;
+                    }
+                    if super::core_ir::rules_provably_disjoint(r, s) {
+                        overlaps.proven_disjoint += 1;
+                        continue;
+                    }
+                    let mut c = Lower::new(core);
+                    c.observations = Some(Observations {
+                        effects: &core.fn_effects,
+                    });
+                    let result = (|| {
+                        let pre = c.tapes(m)?;
+                        c.guards(m, r, &pre)?;
+                        c.guards(m, s, &pre)?;
+                        Some(())
+                    })();
+                    if result.is_some() && c.query.contradictory() {
+                        overlaps.proven_disjoint += 1;
+                        continue;
+                    }
+                    overlaps
+                        .unresolved
+                        .push(format!("{}: {} <-> {}", m.name, r.name, s.name));
+                }
+            }
+        }
+        (plan, overlaps)
+    }
+
     pub fn lower(core: &CoreProgram) -> (Self, OverlapSummary) {
         let machines = &core.machines;
         let mut overlaps = OverlapSummary::default();

@@ -1,6 +1,43 @@
 //! Short-circuiting structural and sort validator for KORE definitions and patterns.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FastStrHasher(u64);
+
+impl Hasher for FastStrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            h = h.rotate_left(5).bitxor(word).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u64::from(u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+            h = h.rotate_left(5).bitxor(word).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            h = h.rotate_left(5).bitxor(u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+}
+
+use std::ops::BitXor as _;
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastStrHasher>>;
 
 use crate::ast::{
     Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, VariableKind,
@@ -24,8 +61,8 @@ struct SymbolSig<'a> {
 
 #[derive(Clone, Default)]
 struct ModuleScope<'a> {
-    sorts: HashMap<&'a str, SortSig<'a>>,
-    symbols: HashMap<&'a str, SymbolSig<'a>>,
+    sorts: FastMap<&'a str, SortSig<'a>>,
+    symbols: FastMap<&'a str, SymbolSig<'a>>,
 }
 
 /// Validates a complete KORE [`Definition`], short-circuiting on the first violation.
@@ -382,6 +419,38 @@ fn validate_module_sentences<'a>(
     sort_stack: &mut Vec<&'a Sort>,
 ) -> Result<(), KoreError> {
     let mod_name = module.name.as_str();
+    #[cfg(not(target_arch = "wasm32"))]
+    if module.sentences.len() >= 4096 {
+        let chunks = 4usize;
+        let chunk_len = module.sentences.len().div_ceil(chunks);
+        let results: Vec<Result<(), KoreError>> = std::thread::scope(|s| {
+            #[expect(
+                clippy::needless_collect,
+                reason = "must spawn all worker threads before joining"
+            )]
+            let handles: Vec<_> = module
+                .sentences
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut local_stack = Vec::new();
+                        for sentence in chunk {
+                            validate_single_sentence(sentence, scope, mod_name, &mut local_stack)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("validate worker panicked"))
+                .collect()
+        });
+        for res in results {
+            res?;
+        }
+        return Ok(());
+    }
     for sentence in &module.sentences {
         validate_single_sentence(sentence, scope, mod_name, sort_stack)?;
     }

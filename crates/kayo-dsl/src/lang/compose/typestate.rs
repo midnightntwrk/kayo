@@ -324,6 +324,10 @@ fn expr_uses_submachine_constructs(e: &Expr) -> bool {
     }
 }
 
+#[expect(
+    clippy::large_stack_frames,
+    reason = "typestate rule lowering constructs full RuleDecl AST"
+)]
 fn check_and_lower_rule(
     _m_name: &str,
     rule: &RuleDecl,
