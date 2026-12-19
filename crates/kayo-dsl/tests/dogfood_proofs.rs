@@ -115,6 +115,15 @@ fn dogfood_proofs() {
         freeze.contains(&format!("Verified {count} theorems")),
         "{freeze}"
     );
+    let replay = lean(&["freeze-check", ".", "--freeze", "freeze.txt"]);
+    assert!(
+        replay.contains("Verified cached Lean freeze receipt"),
+        "{replay}"
+    );
+    assert!(
+        replay.contains(&format!("Verified {count} theorems")),
+        "{replay}"
+    );
 }
 
 #[test]

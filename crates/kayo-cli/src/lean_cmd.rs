@@ -32,9 +32,9 @@ fn compute_lean_receipt_inputs(
     dir: &Path,
     freeze_path: &Path,
     modules: &[String],
-) -> Result<(ContentDigest, LeanFreezeReceipt), CliError> {
-    let freeze_bytes = fs::read(freeze_path)?;
-    let freeze_sha = ContentDigest::from_bytes(*blake3::hash(&freeze_bytes).as_bytes());
+) -> Result<(ContentDigest, LeanFreezeReceipt, usize), CliError> {
+    let freeze = fs::read_to_string(freeze_path)?;
+    let freeze_sha = ContentDigest::from_bytes(*blake3::hash(freeze.as_bytes()).as_bytes());
     let audit_script_sha = ContentDigest::from_bytes(*blake3::hash(include_bytes!("Audit.lean")).as_bytes());
     let toolchain_bytes = fs::read(dir.join("lean-toolchain")).unwrap_or_default();
     let lakefile_bytes = fs::read(dir.join("lakefile.lean")).unwrap_or_default();
@@ -68,6 +68,7 @@ fn compute_lean_receipt_inputs(
             audit_script_sha,
             verified_ok: true,
         },
+        freeze.lines().skip(3).count(),
     ))
 }
 
@@ -353,7 +354,7 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             CasArtifactCache::open(&cas_dir),
             compute_lean_receipt_inputs(dir, freeze, &modules),
         ) {
-            (Ok(cache), Ok((payload_digest, expected_receipt))) => {
+            (Ok(cache), Ok((payload_digest, expected_receipt, theorem_count))) => {
                 let tc = ToolchainId::detect_external_tools();
                 if try_lean_receipt_hit(&cache, &tc, payload_digest, &expected_receipt) {
                     println!(
@@ -361,6 +362,7 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
                         modules.len(),
                         &payload_digest.to_string()[..12]
                     );
+                    println!("Verified {theorem_count} theorems against {}", freeze.display());
                     return Ok(true);
                 }
                 Some((cache, tc, payload_digest, expected_receipt))
@@ -417,7 +419,7 @@ mod tests {
         fs::write(&freeze, "kayo-freeze/v3\nthm|abc|def\n").expect("freeze");
 
         let modules = vec!["Spec.Ast".to_owned()];
-        let (digest1, receipt1) =
+        let (digest1, receipt1, _) =
             compute_lean_receipt_inputs(dir.path(), &freeze, &modules).expect("inputs");
         let cache = MemoryCache::new();
         let tc1 = ToolchainId::dev().with_lean_version("Lean 4.37.0");
@@ -432,7 +434,7 @@ mod tests {
 
         // 1-byte edit to any Lean module must miss.
         fs::write(dir.path().join("Spec/Ast.lean"), "def x := 2\n").expect("edit ast");
-        let (digest2, receipt2) =
+        let (digest2, receipt2, _) =
             compute_lean_receipt_inputs(dir.path(), &freeze, &modules).expect("inputs2");
         assert_ne!(digest1, digest2);
         assert!(!try_lean_receipt_hit(&cache, &tc1, digest2, &receipt2));
