@@ -13,6 +13,7 @@ pub struct TypeCtx {
     pub(super) lazy: std::collections::BTreeSet<String>,
     /// Types of declared constants.
     pub consts: BTreeMap<String, TypeExpr>,
+    data_params: BTreeMap<String, Vec<String>>,
     /// Struct field maps: `struct_name -> field_name -> TypeExpr`.
     pub structs: BTreeMap<String, BTreeMap<String, TypeExpr>>,
     /// Enum variant tuple payload types: `(enum_name, variant) -> Vec<TypeExpr>`.
@@ -52,6 +53,14 @@ impl TypeCtx {
                 .map(|c| c.name.clone())
                 .collect(),
             consts: BTreeMap::new(),
+            data_params: core
+                .structs
+                .iter()
+                .map(|s| (&s.name, &s.type_params))
+                .chain(core.enums.iter().map(|e| (&e.name, &e.type_params)))
+                .filter(|(_, ps)| !ps.is_empty())
+                .map(|(n, ps)| (n.clone(), ps.clone()))
+                .collect(),
             structs: BTreeMap::new(),
             enum_tuples: BTreeMap::new(),
             enum_structs: BTreeMap::new(),
@@ -221,6 +230,29 @@ impl TypeCtx {
         (operand(lhs, lt.clone(), &rt), operand(rhs, rt, &lt))
     }
 
+    pub(crate) fn member_type(&self, owner: Option<&TypeExpr>, declared: &TypeExpr) -> TypeExpr {
+        let mut ty = declared.clone();
+        if let Some(TypeExpr::Named(name, args)) = owner
+            && let Some(params) = self.data_params.get(name)
+        {
+            crate::lang::resolve::substitute(&mut ty, params, args);
+        }
+        ty
+    }
+
+    pub(crate) fn struct_field_type(
+        &self,
+        name: Option<&str>,
+        owner: Option<&TypeExpr>,
+        field: &str,
+    ) -> Option<TypeExpr> {
+        let name = name.or(match owner {
+            Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
+            _ => None,
+        })?;
+        Some(self.member_type(owner, self.structs.get(name)?.get(field)?))
+    }
+
     /// Record local variable bindings introduced by matching `pat` against type `ty`.
     pub fn bind_pat_types(&self, pat: &Pat, ty: &TypeExpr, out: &mut BTreeMap<String, TypeExpr>) {
         match pat {
@@ -275,7 +307,7 @@ impl TypeCtx {
             } => {
                 if let Some(ts) = self.enum_tuples.get(&(enum_name.clone(), variant.clone())) {
                     for (p, t) in args.iter().zip(ts) {
-                        self.bind_pat_types(p, t, out);
+                        self.bind_pat_types(p, &self.member_type(Some(ty), t), out);
                     }
                 }
             }
@@ -286,7 +318,7 @@ impl TypeCtx {
                 ..
             } => {
                 if let Some(fm) = self.enum_structs.get(&(enum_name.clone(), variant.clone())) {
-                    self.bind_field_pats(fields, fm, out);
+                    self.bind_field_pats(fields, ty, fm, out);
                 }
             }
             Pat::Struct { name, fields, .. } => {
@@ -296,7 +328,7 @@ impl TypeCtx {
                 });
                 if let Some(sn) = sname {
                     if let Some(fm) = self.structs.get(sn) {
-                        self.bind_field_pats(fields, fm, out);
+                        self.bind_field_pats(fields, ty, fm, out);
                     } else if let Some(mn) = sn.strip_suffix("Tapes")
                         && let Some(m) = self.machines.get(mn)
                     {
@@ -305,7 +337,7 @@ impl TypeCtx {
                             .iter()
                             .map(|t| (t.name.clone(), t.ty.clone()))
                             .collect();
-                        self.bind_field_pats(fields, &fm, out);
+                        self.bind_field_pats(fields, ty, &fm, out);
                     }
                 }
             }
@@ -323,6 +355,7 @@ impl TypeCtx {
     fn bind_field_pats(
         &self,
         fields: &[FieldPat],
+        owner: &TypeExpr,
         fm: &BTreeMap<String, TypeExpr>,
         out: &mut BTreeMap<String, TypeExpr>,
     ) {
@@ -331,12 +364,12 @@ impl TypeCtx {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
                     if let Some(ft) = fm.get(&f.name_hint) {
-                        out.insert(f.name_hint.clone(), ft.clone());
+                        out.insert(f.name_hint.clone(), self.member_type(Some(owner), ft));
                     }
                 }
                 FieldPat::Named(f, p) => {
                     if let Some(ft) = fm.get(f) {
-                        self.bind_pat_types(p, ft, out);
+                        self.bind_pat_types(p, &self.member_type(Some(owner), ft), out);
                     }
                 }
             }

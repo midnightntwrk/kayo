@@ -263,6 +263,11 @@ file = "corpus/166-let-scope.core"
 expect = "ok:int(3)"
 
 [[program]]
+id = "167-generic-ctor-and-struct-literals"
+file = "corpus/167-generic-ctor-and-struct-literals.core"
+expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
+
+[[program]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.core"
 expect = "refused:decreases-negative"

@@ -950,6 +950,11 @@ file = "corpus/166-let-scope.kayo"
 expect = "ok:int(3)"
 
 [[program]]
+id = "167-generic-ctor-and-struct-literals"
+file = "corpus/167-generic-ctor-and-struct-literals.kayo"
+expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
+
+[[program]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }

@@ -1,0 +1,35 @@
+struct Key<T> {
+    field: T,
+}
+
+struct Pair<A, B> {
+    left: A,
+    right: B,
+}
+
+enum Wrap<T> {
+    Pair(T, Bool),
+    Record { value: T },
+}
+
+fn matches_two(w: Wrap<U8>) -> Bool {
+    match w {
+        Wrap::Record { value: 2 } => true,
+        Wrap::Pair(2, true) => true,
+        _ => false,
+    }
+}
+
+test values {
+    let a: Key<U8> = new Key { field: 2 };
+    let b: Wrap<U8> = Wrap::Pair(2, true);
+    let c: Wrap<U8> = Wrap::Record { value: 2 };
+    let updated = new Key { ..a, field: 3 };
+    let pair: Pair<U8, U16> = new Pair { left: 255, right: 256 };
+    let nested: Key<Wrap<U8>> = new Key { field: Wrap::Record { value: 2 } };
+    let sum = match updated {
+        Key { field: 3 } => a.field + 1,
+        _ => 0,
+    };
+    (sum, matches_two(b), matches_two(c), pair.left, pair.right, matches_two(nested.field))
+}

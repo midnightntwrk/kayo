@@ -593,15 +593,13 @@ impl<'a> EmitCtx<'a> {
         base: Option<&Expr>,
         fields: &[(String, Expr)],
     ) -> String {
-        let ftypes = self.types.structs.get(name).cloned();
         let mut parts = Vec::new();
         for (fname, fexpr) in fields {
-            let fty = ftypes.as_ref().and_then(|m| m.get(fname));
-            let val = self.emit_expr(fexpr, fty);
+            let val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
             parts.push(format!("{}: {val}", rust_ident(fname)));
         }
         if let Some(b) = base {
-            let b_expr = self.emit_expr(b, Some(&TypeExpr::Named(name.to_owned(), Vec::new())));
+            let b_expr = self.emit_expr(b, b.ty().repr().as_ref());
             parts.push(format!("..({b_expr})"));
         }
         format!("{name} {{ {} }}", parts.join(", "))
@@ -621,7 +619,7 @@ impl<'a> EmitCtx<'a> {
         let mut parts = Vec::new();
         for (fname, fexpr) in fields {
             let fty = ftypes.as_ref().and_then(|m| m.get(fname));
-            let mut val = self.emit_expr(fexpr, fty);
+            let mut val = self.emit_expr(fexpr, fexpr.ty().repr().as_ref());
             if let Some(t) = fty
                 && self.types.is_boxed_field(enum_name, t)
             {
@@ -1051,7 +1049,7 @@ impl<'a> EmitCtx<'a> {
             .enumerate()
             .map(|(i, a)| {
                 let fty = ptys.as_ref().and_then(|ts| ts.get(i));
-                let mut v = self.emit_expr(a, fty);
+                let mut v = self.emit_expr(a, a.ty().repr().as_ref());
                 if let Some(t) = fty
                     && self.types.is_boxed_field(ns, t)
                 {
@@ -1547,7 +1545,9 @@ impl<'a> EmitCtx<'a> {
                 args,
                 ..
             } => {
-                self.emit_ctor_pat_check(out, val_var, enum_name, variant, args, bound, fail_stmt);
+                self.emit_ctor_pat_check(
+                    out, val_var, enum_name, variant, args, ty, bound, fail_stmt,
+                );
             }
             Pat::CtorStruct {
                 enum_name,
@@ -1556,7 +1556,7 @@ impl<'a> EmitCtx<'a> {
                 ..
             } => {
                 self.emit_ctor_struct_pat_check(
-                    out, val_var, enum_name, variant, fields, bound, fail_stmt,
+                    out, val_var, enum_name, variant, fields, ty, bound, fail_stmt,
                 );
             }
             Pat::Struct { name, fields, .. } => {
@@ -1756,6 +1756,7 @@ impl<'a> EmitCtx<'a> {
         enum_name: &str,
         variant: &str,
         args: &[Pat],
+        ty: Option<&TypeExpr>,
         bound: &mut BTreeSet<String>,
         fail_stmt: &str,
     ) {
@@ -1791,7 +1792,8 @@ impl<'a> EmitCtx<'a> {
             } else {
                 format!("(*{nm})")
             };
-            self.emit_pat_check(out, &expr_s, sub_p, sub_ty, bound, fail_stmt);
+            let sub_ty = sub_ty.map(|t| self.types.member_type(ty, t));
+            self.emit_pat_check(out, &expr_s, sub_p, sub_ty.as_ref(), bound, fail_stmt);
         }
     }
 
@@ -1803,6 +1805,7 @@ impl<'a> EmitCtx<'a> {
         enum_name: &str,
         variant: &str,
         fields: &[FieldPat],
+        ty: Option<&TypeExpr>,
         bound: &mut BTreeSet<String>,
         fail_stmt: &str,
     ) {
@@ -1852,7 +1855,8 @@ impl<'a> EmitCtx<'a> {
             } else {
                 format!("(*{fv})")
             };
-            self.emit_pat_check(out, &expr_s, &sub_p, fty, bound, fail_stmt);
+            let fty = fty.map(|t| self.types.member_type(ty, t));
+            self.emit_pat_check(out, &expr_s, &sub_p, fty.as_ref(), bound, fail_stmt);
         }
     }
 
@@ -1867,32 +1871,27 @@ impl<'a> EmitCtx<'a> {
         bound: &mut BTreeSet<String>,
         fail_stmt: &str,
     ) {
-        let sname = name.or(match ty {
-            Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
-            _ => None,
-        });
-        let ftypes = sname.and_then(|sn| self.types.structs.get(sn)).cloned();
         for fp in fields {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
-                    let fty = ftypes.as_ref().and_then(|m| m.get(&f.name_hint));
+                    let fty = self.types.struct_field_type(name, ty, &f.name_hint);
                     self.emit_pat_check(
                         out,
                         &format!("({val_var}).{}", rust_ident(f)),
                         &Pat::Bind(f.clone()),
-                        fty,
+                        fty.as_ref(),
                         bound,
                         fail_stmt,
                     );
                 }
                 FieldPat::Named(f, p) => {
-                    let fty = ftypes.as_ref().and_then(|m| m.get(f));
+                    let fty = self.types.struct_field_type(name, ty, f);
                     self.emit_pat_check(
                         out,
                         &format!("({val_var}).{}", rust_ident(f)),
                         p,
-                        fty,
+                        fty.as_ref(),
                         bound,
                         fail_stmt,
                     );

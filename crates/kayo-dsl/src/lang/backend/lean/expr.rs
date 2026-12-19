@@ -916,7 +916,6 @@ impl<'a> LeanEmitCtx<'a> {
         base: Option<&Expr>,
         fields: &[(String, Expr)],
     ) -> String {
-        let ftypes = self.types.structs.get(name).cloned();
         let tparams: Vec<String> = self
             .core
             .structs
@@ -932,17 +931,14 @@ impl<'a> LeanEmitCtx<'a> {
         let mut lets = Vec::new();
         let base_var = base.map(|b| {
             let bv = self.fresh("sb");
-            let eb = self.emit_expr(b, Some(&TypeExpr::Named(name.to_owned(), Vec::new())));
+            let eb = self.emit_expr(b, b.ty().repr().as_ref());
             lets.push(format!("let {bv} ← {eb}"));
             bv
         });
         let mut assigns = Vec::with_capacity(fields.len());
         for (k, e) in fields {
-            let fty = ftypes.as_ref().and_then(|m| m.get(k)).filter(
-                |ty| !matches!(ty, TypeExpr::Named(n, _) if tparams.iter().any(|tp| tp == n)),
-            );
             let fv = self.fresh("sf");
-            let ef = self.emit_expr(e, fty);
+            let ef = self.emit_expr(e, e.ty().repr().as_ref());
             lets.push(format!("let {fv} ← {ef}"));
             assigns.push(format!("{} := {fv}", lean_ident(k)));
         }
@@ -971,11 +967,11 @@ impl<'a> LeanEmitCtx<'a> {
         };
         let mut lets = Vec::new();
         let mut args = Vec::new();
-        for (fname, fty) in &ordered {
+        for (fname, _) in &ordered {
             let expr = fields.iter().find(|(k, _)| k == fname).map(|(_, e)| e);
             if let Some(e) = expr {
                 let fv = self.fresh("cf");
-                let ef = self.emit_expr(e, Some(fty));
+                let ef = self.emit_expr(e, e.ty().repr().as_ref());
                 lets.push(format!("let {fv} ← {ef}"));
                 args.push(fv);
             }
@@ -1683,11 +1679,6 @@ impl<'a> LeanEmitCtx<'a> {
                 format!("(do {}; KayoLift.kLift ({lookup}))", lets.join("; "))
             };
         }
-        let ptys = self
-            .types
-            .enum_tuples
-            .get(&(ns.to_owned(), op.to_owned()))
-            .cloned();
         let owner = if self.types.machines.contains_key(ns) {
             format!("{ns}State")
         } else {
@@ -1695,9 +1686,9 @@ impl<'a> LeanEmitCtx<'a> {
         };
         let mut lets = Vec::new();
         let mut vars = Vec::new();
-        for (i, a) in as_.iter().enumerate() {
+        for a in as_ {
             let av = self.fresh("ca");
-            let ea = self.emit_expr(a, ptys.as_ref().and_then(|ts| ts.get(i)));
+            let ea = self.emit_expr(a, a.ty().repr().as_ref());
             lets.push(format!("let {av} ← {ea}"));
             vars.push(av);
         }
@@ -2340,14 +2331,15 @@ impl<'a> LeanEmitCtx<'a> {
                 variant,
                 args,
                 ..
-            } => self.emit_ctor_pat_cps(val_var, enum_name, variant, args, bound, ok_k, fail_k),
+            } => self.emit_ctor_pat_cps(val_var, enum_name, variant, args, ty, bound, ok_k, fail_k),
             Pat::CtorStruct {
                 enum_name,
                 variant,
                 fields,
                 ..
-            } => self
-                .emit_ctor_struct_pat_cps(val_var, enum_name, variant, fields, bound, ok_k, fail_k),
+            } => self.emit_ctor_struct_pat_cps(
+                val_var, enum_name, variant, fields, ty, bound, ok_k, fail_k,
+            ),
             Pat::Struct { name, fields, .. } => {
                 self.emit_struct_pat_cps(val_var, name.as_deref(), fields, ty, bound, ok_k, fail_k)
             }
@@ -2433,6 +2425,7 @@ impl<'a> LeanEmitCtx<'a> {
         enum_name: &str,
         variant: &str,
         args: &[Pat],
+        ty: Option<&TypeExpr>,
         bound: &mut BTreeSet<String>,
         ok_k: &str,
         fail_k: &str,
@@ -2465,9 +2458,12 @@ impl<'a> LeanEmitCtx<'a> {
         }
         let mut acc = ok_k.to_owned();
         for (i, (sub_p, v)) in args.iter().zip(&vars).enumerate().rev() {
-            let sub_ty = arg_tys.as_ref().and_then(|ts| ts.get(i));
+            let sub_ty = arg_tys
+                .as_ref()
+                .and_then(|ts| ts.get(i))
+                .map(|t| self.types.member_type(ty, t));
             let mut stage_b = bound_stages[i].clone();
-            acc = self.emit_pat_cps(v, sub_p, sub_ty, &mut stage_b, &acc, fail_k);
+            acc = self.emit_pat_cps(v, sub_p, sub_ty.as_ref(), &mut stage_b, &acc, fail_k);
         }
         *bound = cur_b;
         format!(
@@ -2486,6 +2482,7 @@ impl<'a> LeanEmitCtx<'a> {
         enum_name: &str,
         variant: &str,
         fields: &[FieldPat],
+        ty: Option<&TypeExpr>,
         bound: &mut BTreeSet<String>,
         ok_k: &str,
         fail_k: &str,
@@ -2507,7 +2504,7 @@ impl<'a> LeanEmitCtx<'a> {
                         acc = self.emit_pat_cps(
                             &vars[pos],
                             &sub,
-                            Some(&ordered[pos].1),
+                            Some(&self.types.member_type(ty, &ordered[pos].1)),
                             bound,
                             &acc,
                             fail_k,
@@ -2519,7 +2516,7 @@ impl<'a> LeanEmitCtx<'a> {
                         acc = self.emit_pat_cps(
                             &vars[pos],
                             p,
-                            Some(&ordered[pos].1),
+                            Some(&self.types.member_type(ty, &ordered[pos].1)),
                             bound,
                             &acc,
                             fail_k,
@@ -2553,25 +2550,20 @@ impl<'a> LeanEmitCtx<'a> {
         ok_k: &str,
         fail_k: &str,
     ) -> String {
-        let sname = name.or(match ty {
-            Some(TypeExpr::Named(n, _)) => Some(n.as_str()),
-            _ => None,
-        });
-        let ftypes = sname.and_then(|sn| self.types.structs.get(sn)).cloned();
         let mut acc = ok_k.to_owned();
         for fp in fields.iter().rev() {
             match fp {
                 FieldPat::Rest => {}
                 FieldPat::Shorthand(f) => {
-                    let fty = ftypes.as_ref().and_then(|m| m.get(&f.name_hint));
+                    let fty = self.types.struct_field_type(name, ty, &f.name_hint);
                     let sub = Pat::Bind(f.clone());
                     let fv = format!("({val_var}).{}", lean_ident(f));
-                    acc = self.emit_pat_cps(&fv, &sub, fty, bound, &acc, fail_k);
+                    acc = self.emit_pat_cps(&fv, &sub, fty.as_ref(), bound, &acc, fail_k);
                 }
                 FieldPat::Named(f, p) => {
-                    let fty = ftypes.as_ref().and_then(|m| m.get(f));
+                    let fty = self.types.struct_field_type(name, ty, f);
                     let fv = format!("({val_var}).{}", lean_ident(f));
-                    acc = self.emit_pat_cps(&fv, p, fty, bound, &acc, fail_k);
+                    acc = self.emit_pat_cps(&fv, p, fty.as_ref(), bound, &acc, fail_k);
                 }
             }
         }

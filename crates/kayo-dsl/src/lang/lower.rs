@@ -1283,22 +1283,22 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
             ));
         }
         for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-            verify_expr(e)?;
+            verify_expr(e, &f.type_params)?;
         }
     }
     for c in &core.consts {
-        verify_expr(&c.value)?;
+        verify_expr(&c.value, &[])?;
     }
     for q in &core.queries {
-        verify_expr(&q.body)?;
+        verify_expr(&q.body, &[])?;
     }
     for t in &core.tests {
         for h in &t.hook_binds {
             for e in h.args.iter().chain([&h.result]) {
-                verify_expr(e)?;
+                verify_expr(e, &[])?;
             }
         }
-        verify_expr(&t.body)?;
+        verify_expr(&t.body, &[])?;
     }
     for l in core
         .laws
@@ -1309,7 +1309,7 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
             LawBody::Expr(e)
             | LawBody::Steps { body: e, .. }
             | LawBody::Runs { body: e, .. }
-            | LawBody::ForallVal { body: e, .. } => verify_expr(e)?,
+            | LawBody::ForallVal { body: e, .. } => verify_expr(e, &[])?,
         }
     }
     for m in &core.machines {
@@ -1317,7 +1317,7 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
             for c in &r.where_clauses {
                 match c {
                     WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => {
-                        verify_expr(e)?;
+                        verify_expr(e, &[])?;
                     }
                 }
             }
@@ -1327,26 +1327,30 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
                 .filter_map(|d| d.after.as_ref())
                 .chain(&r.ret_expr)
             {
-                verify_expr(e)?;
+                verify_expr(e, &[])?;
             }
             if let Some(st) = &r.state_trans {
                 if !matches!(st.to.ty(),T::MachineState(n) if n==&m.name) {
                     return Err(invalid("transition belongs to another machine"));
                 }
-                verify_expr(&st.to)?;
+                verify_expr(&st.to, &[])?;
             }
         }
     }
     for g in &core.grammars {
-        for r in &g.rules {
+        for r in g
+            .rules
+            .iter()
+            .chain(g.nonterms.iter().flat_map(|nt| &nt.rules))
+        {
             for item in &r.items {
                 match item {
                     GrammarItem::ByteRead {
                         len_expr: Some(e), ..
-                    } => verify_expr(e)?,
+                    } => verify_expr(e, &[])?,
                     GrammarItem::TypedNonTerm { args, .. } => {
                         for e in args {
-                            verify_expr(e)?;
+                            verify_expr(e, &[])?;
                         }
                     }
                     GrammarItem::ByteRead { len_expr: None, .. }
@@ -1357,7 +1361,7 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
                 }
             }
             if let Some(e) = &r.guard {
-                verify_expr(e)?;
+                verify_expr(e, &[])?;
             }
         }
     }
@@ -1368,7 +1372,36 @@ fn invalid(detail: &str) -> LangError {
     LangError::refusal("invalid-core", Span::default(), detail)
 }
 
-fn verify_expr(e: &Expr) -> Result<(), LangError> {
+fn verify_type(ty: &T, params: &[String]) -> Result<(), LangError> {
+    match ty {
+        T::TypeParam(p) if !params.contains(p) => {
+            Err(invalid(&format!("unbound type parameter {p}")))
+        }
+        T::List(t) | T::Option(t) | T::Set(t) => verify_type(t, params),
+        T::Pair(a, b) | T::Map(a, b) | T::Result(a, b) => {
+            verify_type(a, params)?;
+            verify_type(b, params)
+        }
+        T::Struct(_, args) | T::Enum(_, args) => {
+            args.iter().try_for_each(|t| verify_type(t, params))
+        }
+        T::Unit
+        | T::Bool
+        | T::Str
+        | T::Bytes
+        | T::Int(_)
+        | T::MachineState(_)
+        | T::Trace(_)
+        | T::Step(_)
+        | T::Tapes(_)
+        | T::TypeParam(_)
+        | T::Unknown => Ok(()),
+    }
+}
+
+fn verify_expr(e: &Expr, params: &[String]) -> Result<(), LangError> {
+    // CorePat carries no types. Its scrutinee and the uses of its binders carry them.
+    verify_type(e.ty(), params)?;
     match e {
         Expr::Int(_, t) | Expr::BigInt(_, t) if !matches!(t, T::Int(_) | T::Unknown) => {
             return Err(invalid("non-integer literal type"));
@@ -1417,8 +1450,34 @@ fn verify_expr(e: &Expr) -> Result<(), LangError> {
     let mut result = Ok(());
     super::core_ir::for_each_child(e, &mut |child| {
         if result.is_ok() {
-            result = verify_expr(child);
+            result = verify_expr(child, params);
         }
     });
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn type_parameters_are_local_to_each_declaration() {
+        let mut core =
+            crate::lang::elaborate_spec("fn id<T>(x: T) -> T { x } test t { let x = 1; x }")
+                .expect("valid generic function");
+        let Expr::Let { value, .. } = &mut core.tests[0].body else {
+            panic!("expected let")
+        };
+        **value = Expr::None(T::Option(Box::new(T::Struct(
+            "Key".into(),
+            vec![T::TypeParam("T".into())],
+        ))));
+        assert!(matches!(
+            verify_core(&core),
+            Err(LangError::Refusal {
+                code: "invalid-core",
+                ..
+            })
+        ));
+    }
 }

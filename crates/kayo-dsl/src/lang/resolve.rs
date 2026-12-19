@@ -96,7 +96,7 @@ pub(crate) fn unknown_type() -> TypeExpr {
     TypeExpr::Named(String::new(), vec![])
 }
 
-fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
+pub(super) fn substitute(t: &mut TypeExpr, params: &[String], args: &[TypeExpr]) {
     match t {
         TypeExpr::Named(n, ts) => {
             if ts.is_empty()
