@@ -6,7 +6,8 @@ use kayo_dsl::lang::{
     backend::lean::LeanBackend,
     compare::CompareLeg,
 };
-use std::{fs, path::Path, process::Command};
+use kayo_process::ProcessSpec;
+use std::{fs, path::Path};
 use tempfile::tempdir;
 
 fn run(dir: &Path, source: &str, settings: &str, input: &str) -> AuditReport {
@@ -315,10 +316,7 @@ fn relational_timing_tape_and_event_checks() {
             .0;
         fs::write(&path, js).expect("write JS");
         assert!(
-            Command::new("node")
-                .arg("--check")
-                .arg(path)
-                .status()
+            kayo_process::run(&ProcessSpec::new("node").arg("--check").arg(path))
                 .expect("node")
                 .success()
         );

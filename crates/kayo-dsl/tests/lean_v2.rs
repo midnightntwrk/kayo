@@ -8,11 +8,10 @@ use kayo_dsl::lang::{
     core_ir::CoreProgram,
     elaborate_spec,
 };
+use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
     sync::OnceLock,
     time::Instant,
 };
@@ -36,17 +35,13 @@ impl Drop for Project {
     }
 }
 
-fn log(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
+fn log(o: &ProcessOutput) -> String {
+    format!("{}{}", o.stdout_lossy(), o.stderr_lossy())
 }
-fn success(o: &Output) -> String {
+fn success(o: &ProcessOutput) -> String {
     let s = log(o);
     assert!(
-        o.status.success() && !s.contains("warning:") && !s.contains("error:"),
+        o.success() && !s.contains("warning:") && !s.contains("error:"),
         "{s}"
     );
     s
@@ -55,13 +50,15 @@ fn success(o: &Output) -> String {
 fn cli() -> &'static Path {
     static CLI: OnceLock<PathBuf> = OnceLock::new();
     CLI.get_or_init(|| {
-        let build = Command::new(env!("CARGO"))
-            .current_dir(root())
-            .args(["build", "-p", "kayo-cli", "--message-format=json"])
-            .output()
-            .expect("build CLI");
-        assert!(build.status.success(), "{}", log(&build));
-        String::from_utf8_lossy(&build.stdout)
+        let build = kayo_process::run(
+            &ProcessSpec::new(env!("CARGO"))
+                .current_dir(root())
+                .args(["build", "-p", "kayo-cli", "--message-format=json"]),
+        )
+        .expect("build CLI");
+        assert!(build.success(), "{}", log(&build));
+        build
+            .stdout_lossy()
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .find_map(|v| {
@@ -85,10 +82,7 @@ impl Project {
     }
     fn build(&self) -> String {
         let start = Instant::now();
-        let out = Command::new("lake")
-            .current_dir(&self.0)
-            .arg("build")
-            .output()
+        let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(&self.0).arg("build"))
             .expect("lake build");
         eprintln!(
             "{} build {:?}\n{}",
@@ -99,28 +93,23 @@ impl Project {
         success(&out)
     }
     fn probe(&self, src: &str) -> String {
-        let mut child = Command::new("lake")
-            .current_dir(&self.0)
-            .args(["env", "lean", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("Lean");
-        writeln!(
-            child.stdin.take().expect("pipe"),
-            "import Spec\nopen KayoSpec\n{src}"
+        let out = kayo_process::run(
+            &ProcessSpec::new("lake")
+                .current_dir(&self.0)
+                .args(["env", "lean", "--stdin"])
+                .stdin_bytes(format!("import Spec\nopen KayoSpec\n{src}\n").into_bytes()),
         )
-        .expect("write probe");
-        success(&child.wait_with_output().expect("Lean result"))
+        .expect("Lean result");
+        success(&out)
     }
-    fn command(&self, op: &str, args: &[&str]) -> Output {
-        Command::new(cli())
-            .current_dir(&self.0)
-            .args(["lean", op, "."])
-            .args(args)
-            .output()
-            .expect("kayo lean")
+    fn command(&self, op: &str, args: &[&str]) -> ProcessOutput {
+        kayo_process::run(
+            &ProcessSpec::new(cli())
+                .current_dir(&self.0)
+                .args(["lean", op, "."])
+                .args(args),
+        )
+        .expect("kayo lean")
     }
     fn audit(&self) {
         let s = success(&self.command("audit", &[]));
@@ -453,11 +442,12 @@ fn measured_and_fuel_recursion() {
     let bad = corpus("29-refuse-decreases-violation.kayo");
     let batch = emit_batch_lean_spec(&bad, &bad.tests.iter().collect::<Vec<_>>()).expect("batch");
     fs::write(p.0.join("Batch.lean"), batch).expect("batch file");
-    let result = Command::new("lean")
-        .current_dir(&p.0)
-        .args(["--run", "Batch.lean"])
-        .output()
-        .expect("batch run");
+    let result = kayo_process::run(
+        &ProcessSpec::new("lean")
+            .current_dir(&p.0)
+            .args(["--run", "Batch.lean"]),
+    )
+    .expect("batch run");
     assert!(success(&result).contains("refused:decreases-not-decreasing"));
 }
 

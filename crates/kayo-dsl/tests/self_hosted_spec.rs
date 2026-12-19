@@ -358,8 +358,6 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
 }
 
 fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Path) -> BTreeMap<String, String> {
-    use std::process::Command;
-
     let tmp_dir = std::env::temp_dir().join(format!(
         "kayo-self-hosted-native-bootstrap-{}",
         std::process::id()
@@ -386,12 +384,12 @@ fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Pa
         .arg(&lib_path)
         .arg("-o")
         .arg(&rlib_path)
-        .output()
+        .run()
         .expect("run rustc on self-hosted lib.rs");
     assert!(
-        rustc_lib.status.success(),
+        rustc_lib.success(),
         "rustc failed on self-hosted NativeBackend lib.rs:\n{}",
-        String::from_utf8_lossy(&rustc_lib.stderr)
+        rustc_lib.stderr_lossy()
     );
 
     let driver_src = r#"
@@ -426,17 +424,17 @@ fn main() {
         .arg(format!("kayo_spec={}", rlib_path.display()))
         .arg("-o")
         .arg(&driver_bin)
-        .output()
+        .run()
         .expect("run rustc on bootstrap driver");
     assert!(
-        rustc_drv.status.success(),
+        rustc_drv.success(),
         "rustc failed on bootstrap driver:\n{}",
-        String::from_utf8_lossy(&rustc_drv.stderr)
+        rustc_drv.stderr_lossy()
     );
 
-    let run = Command::new(&driver_bin)
+    let run = kayo_process::ProcessSpec::new(&driver_bin)
         .arg(corpus_dir)
-        .output()
+        .run()
         .expect("execute native self-hosted driver");
     let _ = fs::remove_dir_all(&tmp_dir);
     assert!(

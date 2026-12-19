@@ -2760,8 +2760,8 @@ id = "t100-unit-common-lower-two-law-only-dropped"
 misunderstanding = '''The law through a common lower sort D is read at a one-law shape too: at c : A, U -> R or c : U, A -> R with e of sort U, U related to neither A nor R, D below A and R, the one well-sorted form, c(inj{D, A}(K:D), e()) = inj{D, R}(K:D) or its left twin, is taken as a sentence of the theory, so c(inj{D, A}(V), e()) is valued inj{D, R}(V). Against kk:t100-ctor-unit [ruling.kore] (2) (ii) as amended (a8's ruling on the extent of common-subsort (ii), RULINGFIX round 2, RF2-07): the law through D is a sentence at the two-law shape only, where both forms are well sorted; the one-law shape is the image through D of (ii)'s first example (native/controls/c1343-t100-unit-shape-one-law-sorted), which the entry holds open. In the model D = {k}, A = {i(k)}, U = {e}, R = {j(k), t}, inj{D, A} = i, inj{D, R} = j, c(i(k), e) = t, every written sentence of the killer's text holds and c(inj{D, A}(k), e()) is t, apart from j(k) (r16/pre-rulingfix2, RF2-07). The edit drops lowUnitHolds's A1 ==K A2 (rule [t100-unit-common-lower-value], kore-eval.k). controls/c9725-unit-common-lower-one-law-open kills it: check(c(inj{D, A}(k), e()), inj{D, R}(k)) at c : A, U -> R, whose owed default end is the conditioned split, found where the two arguments are one element and other where two; the mutant answers {found}, false in the model above. [premise: errata]'''
   [[mutation.edit]]
   file = "kore-eval.k"
-  find = '''    => A1 ==K A2 andBool notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy) andThenBool'''
-  replace = '''    => notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy) andThenBool'''
+  find = '''    => (A1 ==K A2 andBool notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy)) andThenBool'''
+  replace = '''    => (notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy)) andThenBool'''
 
 [[mutation]]
 id = "t100-erratum-vars-by-name"
@@ -12483,8 +12483,8 @@ expect = "survive"
 misunderstanding = '''CONVLAW (kore.k section 4, commOther): SOUND-WEAKER-THEORY (a8's ruling at KILLERS E3 and E4 LANDED), expect survive; the brief asked for a killed row, and none can be credited (below). The pattern c(P1, P2) is matched against the term c(T1, T2) in the written order only where c's comm law is settled, as if the law kk:t406-ctor-algebraic-attribute [ruling.kore] (5) adds, c(K1, K2) = c(K2, K1), did not make c(T1, T2) and c(T2, T1) one set in every model. The edit makes commOther's rule false, which is kore.k before CONVLAW: the mutant reads one sentence fewer (t406's law at the match) and nothing else. Why the class holds: at a law cell the matcher never decides apart (c is no one-way symbol, so a failing argument under it is apartBelow's undecided), so the written order's verdict where the other order matches is undecided, and the step, the premise reader and lawVariants turn it into a split on the left side, a fork or a ticket, each a for-all claim that stays true of the whole text (Mod(T) included in Mod(T\S)); the mutant is main's matcher at these heads (48854c5), so every reader of its undecided verdict there is one kore.k already ran. Why no credited killer exists: commEquated holds only at a constructor-like head carrying comm{}() (or a member of its overload family), and kayo kore boundary judges every such text Unjudged (LawOnConstructor), where a ticket is accepted and the mutant's conditioned list denotes the end in every model. The gate still counts these witnesses (measured, kayo check FLOW.toml --mutations --full), each form-only and not credited (kayo item 25 (c)): controls/c10915-rule-left-comm-head, c10608-law-general-plain-leaf-injectivity and c10609-law-general-injective-leaf (end {fin}; the mutant answers fin under \exists of the start meeting the rule's left side, and the start beside its negation, which denotes {fin} in every model by the law). [premise: conventions]'''
   [[mutation.edit]]
   file = "kore-match.k"
-  find = '''    requires notBool commMatched(M) andBool A =/=K B andThenBool commEquated(Fa, F)'''
-  replace = '''    requires false andBool notBool commMatched(M) andBool A =/=K B andThenBool commEquated(Fa, F)'''
+  find = '''    requires (notBool commMatched(M) andBool A =/=K B) andThenBool commEquated(Fa, F)'''
+  replace = '''    requires false andBool (notBool commMatched(M) andBool A =/=K B) andThenBool commEquated(Fa, F)'''
 
 [[mutation]]
 id = "comm-match-family-law-unread"
@@ -12500,7 +12500,7 @@ id = "comm-match-law-unread"
 misunderstanding = '''CONVLAW (kore.k section 4, commOther's guard, rules [comm-head-law] and [comm-family-law]): the other argument order is tried at every same-head match of two arguments, as if every binary head carried a comm law, against kk:t406-ctor-algebraic-attribute [ruling.kore] (5): the convention adds c(K1, K2) = c(K2, K1) only at a declaration c : S, S -> S carrying comm{}() (or, by k-rust-a8's PRE-OVLLAW ruling, at a member linked to one by an overload axiom), and elsewhere c(T1, T2) and c(T2, T1) need not be one set. The edit drops commEquated from commOther's guard. Killer (measured, kayo check FLOW.toml --mutations --full on the gate binary): controls/c10917-rule-left-plain-head-written-order (Inside; p a constructor without comm{}(), rule top(p(X, a)) => fin, start top(p(a, b)), default end {top(p(a, b))} under t396's constructors-unless-equated): the mutant matches through the other order and answers {fin}, false under the default reading. The mutant's answers also differ by value at c3502-assocstr-chain-start-lhs and c3505-alias-chain-start-rule (both Inside), and by a residual at c8520, c8711, c10402 and c10607. [premise: conventions]'''
   [[mutation.edit]]
   file = "kore-match.k"
-  find = '''    requires notBool commMatched(M) andBool A =/=K B andThenBool commEquated(Fa, F)'''
+  find = '''    requires (notBool commMatched(M) andBool A =/=K B) andThenBool commEquated(Fa, F)'''
   replace = '''    requires notBool commMatched(M) andBool A =/=K B'''
 
 [[mutation]]

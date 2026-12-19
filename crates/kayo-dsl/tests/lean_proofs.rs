@@ -8,10 +8,10 @@ use kayo_dsl::lang::backend::lean::LeanBackend;
 use kayo_dsl::lang::compare::lean_toolchain_available;
 use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::project::load_project;
+use kayo_process::ProcessSpec;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn external_semantics_dir(name: &str) -> PathBuf {
     std::env::var_os("KAYO_EXTERNAL_SEMANTICS_DIR")
@@ -122,17 +122,18 @@ fn check_lean_proof_module(
     let proof_path = tmp.join("Proofs.lean");
     fs::write(&proof_path, &full_lean).expect("write Proofs.lean");
 
-    let output = Command::new("lean")
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"))
-        .arg(&proof_path)
-        .output()
-        .expect("invoke live lean");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = kayo_process::run(
+        &ProcessSpec::new("lean")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"))
+            .arg(&proof_path),
+    )
+    .expect("invoke live lean");
+    let stdout = output.stdout_lossy();
+    let stderr = output.stderr_lossy();
     let _ = fs::remove_dir_all(&tmp);
 
     assert!(
-        output.status.success(),
+        output.success(),
         "Lean 4 proof checking failed for `{spec_name}`:\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     );
     assert!(

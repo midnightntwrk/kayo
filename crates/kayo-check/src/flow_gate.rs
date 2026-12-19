@@ -7721,7 +7721,7 @@ same_kind = true
 
         let make_ctx = |mutant_answer, mutant_k_empty, mutant_stop, ruling, boundary, waiver| {
             MutantKillContext {
-                case_id: "controls/c5431/kore-k.toml",
+                case_id: "controls/case-poll-limit/kore-k.toml",
                 baseline_answer: Some(&unfinished_dotk),
                 baseline_kind: AnswerKind::Stuck,
                 baseline_stop: StopReason::PollLimit,
@@ -7825,7 +7825,7 @@ same_kind = true
         // Inside-boundary inconclusive baseline with expectation waiver admitting the ticket -> Inconclusive.
         let waiver = Waiver {
             kind: WaiverKind::Expectation,
-            program: Some("controls/c5431/kore-k.toml".to_owned()),
+            program: Some("controls/case-poll-limit/kore-k.toml".to_owned()),
             mutation: None,
             reaches: Some(Ruling {
                 ends: vec![RulingEnd {
@@ -8157,31 +8157,31 @@ endmodule []
             }
         };
 
-        // 1. c1005-style Float NaN: "NaN" holds against "NaNp53x11" in baseline judging!
-        let c1005_expected_nan = parse_ruling_pattern(
+        // 1. Float NaN normalization: "NaN" holds against "NaNp53x11" in baseline judging!
+        let expected_nan = parse_ruling_pattern(
             r#"done(`SetItem`(`kore'App`(#token("Lblc","KoreId"),`.List{"kore'Sorts"}`(.KList),`kore'Patterns`(`kore'App`(#token("Lblf2i","KoreId"),`.List{"kore'Sorts"}`(.KList),`kore'Patterns`(`kore'Dv`(`kore'Sort'App`(#token("SortF","KoreId"),`.List{"kore'Sorts"}`(.KList)),#token("\"NaN\"","KoreString")),`.List{"kore'Patterns"}`(.KList))),`.List{"kore'Patterns"}`(.KList)))))"#,
         )
-        .expect("parse c1005 NaN expectation");
-        let c1005_actual_canonical = parse_ground_answer(
+        .expect("parse float NaN expectation");
+        let actual_canonical = parse_ground_answer(
             r#"done(`SetItem`(`kore'App`(#token("Lblc","KoreId"),`.List{"kore'Sorts"}`(.KList),`kore'Patterns`(`kore'App`(#token("Lblf2i","KoreId"),`.List{"kore'Sorts"}`(.KList),`kore'Patterns`(`kore'Dv`(`kore'Sort'App`(#token("SortF","KoreId"),`.List{"kore'Sorts"}`(.KList)),#token("\"NaNp53x11\"","KoreString")),`.List{"kore'Patterns"}`(.KList))),`.List{"kore'Patterns"}`(.KList)))))"#,
         )
-        .expect("parse c1005 NaNp53x11 actual");
-        let c1005_ruling = Ruling {
+        .expect("parse float NaNp53x11 actual");
+        let nan_ruling = Ruling {
             ends: vec![RulingEnd {
-                cells: BTreeMap::from([("answer".to_owned(), c1005_expected_nan)]),
+                cells: BTreeMap::from([("answer".to_owned(), expected_nan)]),
                 requires: None,
             }],
         };
-        let c1005_judgment = judge_answer_against_ruling_with_hooks(
-            Some(&c1005_actual_canonical),
+        let nan_judgment = judge_answer_against_ruling_with_hooks(
+            Some(&actual_canonical),
             true,
             StopReason::Finished,
-            Some(&c1005_ruling),
+            Some(&nan_ruling),
             Some(BoundaryStatus::Inside),
             None,
             &hooks,
         );
-        assert_eq!(c1005_judgment.determination, Determination::Holds);
+        assert_eq!(nan_judgment.determination, Determination::Holds);
 
         // 2. Float equalities and inequalities.
         assert!(compare_answer_terms_with_hooks(
@@ -8348,7 +8348,7 @@ endmodule []
         let mut_one = dv_answer("SortF", "1.0p53x11");
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "c1005",
+                case_id: "case-float-nan",
                 baseline_answer: Some(&base_nan),
                 baseline_kind: AnswerKind::Finals,
                 baseline_stop: StopReason::Finished,
@@ -8369,7 +8369,7 @@ endmodule []
         );
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "c1005",
+                case_id: "case-float-nan",
                 baseline_answer: Some(&base_nan),
                 baseline_kind: AnswerKind::Finals,
                 baseline_stop: StopReason::Finished,
@@ -8416,13 +8416,13 @@ endmodule []
         .expect("unwritable");
         let ticket = parse_ground_answer(r#"unsupported(#token("\"SPEC-LIST\"","String"))"#)
             .expect("ticket");
-        let owed = BTreeSet::from(["controls/c7000/kore-k.toml".to_owned()]);
+        let owed = BTreeSet::from(["controls/case-owed-unwritable/kore-k.toml".to_owned()]);
         let ruled = BTreeMap::new();
 
         // Any unwaived non-ticket baseline on an owed program kills a regression to a ticket.
         assert_eq!(
             classify_mutant_kill(
-                "controls/c7000/kore-k.toml",
+                "controls/case-owed-unwritable/kore-k.toml",
                 Some(&unwritable),
                 AnswerKind::Unwritable,
                 true,
@@ -8609,7 +8609,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         let owed = BTreeSet::from(["controls/c-owed/kore-k.toml".to_owned()]);
         let ruled = BTreeMap::from([
             (
-                "controls/c9600/kore-k.toml".to_owned(),
+                "controls/case-ruled-ticket/kore-k.toml".to_owned(),
                 RuledWhy::TicketValue,
             ),
             ("controls/c-p3/kore-k.toml".to_owned(), RuledWhy::P3),
@@ -8619,7 +8619,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // 1. Ruled (ticket-value) control: baseline = ticket_a, mutant = ticket_a (same ticket) -> Survived!
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c9600/kore-k.toml",
+                case_id: "controls/case-ruled-ticket/kore-k.toml",
                 baseline_answer: Some(&ticket_a),
                 baseline_kind: AnswerKind::Ticket,
                 baseline_stop: StopReason::Finished,
@@ -8642,7 +8642,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // Also via legacy `classify_mutant_kill` (where boundary = None).
         assert_eq!(
             classify_mutant_kill(
-                "controls/c9600/kore-k.toml",
+                "controls/case-ruled-ticket/kore-k.toml",
                 Some(&ticket_a),
                 AnswerKind::Ticket,
                 true,
@@ -8659,7 +8659,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // 2. Ruled (ticket-value) control: baseline = ticket_a, mutant = ticket_b -> Survived!
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c9600/kore-k.toml",
+                case_id: "controls/case-ruled-ticket/kore-k.toml",
                 baseline_answer: Some(&ticket_a),
                 baseline_kind: AnswerKind::Ticket,
                 baseline_stop: StopReason::Finished,
@@ -8682,7 +8682,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // 3. Ruled (ticket-value) control: baseline = ticket_a, mutant = wrong Finals refuted by argued end -> Killed!
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c9600/kore-k.toml",
+                case_id: "controls/case-ruled-ticket/kore-k.toml",
                 baseline_answer: Some(&ticket_a),
                 baseline_kind: AnswerKind::Ticket,
                 baseline_stop: StopReason::Finished,
@@ -8705,7 +8705,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // 4. Ruled (ticket-value) control: baseline = ticket_a, mutant = Finals matching argued end -> Survived!
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c9600/kore-k.toml",
+                case_id: "controls/case-ruled-ticket/kore-k.toml",
                 baseline_answer: Some(&ticket_a),
                 baseline_kind: AnswerKind::Ticket,
                 baseline_stop: StopReason::Finished,
@@ -8728,7 +8728,7 @@ misunderstanding = "dropping indented rule r2-one via empty replace"
         // 5. Equivalent mutant (baseline == mutant) is NEVER a kill for any answer kind across
         //    ruled (TicketValue, P3), owed, and normal controls.
         for case_id in [
-            "controls/c9600/kore-k.toml",
+            "controls/case-ruled-ticket/kore-k.toml",
             "controls/c-p3/kore-k.toml",
             "controls/c-owed/kore-k.toml",
             "controls/c-normal/kore-k.toml",
@@ -8865,17 +8865,17 @@ endmodule []
             cached: false,
         };
         let outcomes = vec![
-            make_outcome("c7786", &spelling_a),
-            make_outcome("c9761", &spelling_b),
+            make_outcome("case-spelling-a", &spelling_a),
+            make_outcome("case-spelling-b", &spelling_b),
         ];
         let mut hooks_map: FxHashMap<&str, SortHookMap> = FxHashMap::default();
-        hooks_map.insert("c7786", hooks.clone());
-        hooks_map.insert("c9761", hooks);
+        hooks_map.insert("case-spelling-a", hooks.clone());
+        hooks_map.insert("case-spelling-b", hooks);
 
         let default_findings = evaluate_same_theory_pairs(
             &[SameTheoryPair {
-                left: "c7786".to_owned(),
-                right: "c9761".to_owned(),
+                left: "case-spelling-a".to_owned(),
+                right: "case-spelling-b".to_owned(),
                 relation: "respell".to_owned(),
                 same_kind: false,
                 same_spelling: false,
@@ -8887,8 +8887,8 @@ endmodule []
 
         let strict_findings = evaluate_same_theory_pairs(
             &[SameTheoryPair {
-                left: "c7786".to_owned(),
-                right: "c9761".to_owned(),
+                left: "case-spelling-a".to_owned(),
+                right: "case-spelling-b".to_owned(),
                 relation: "respell".to_owned(),
                 same_kind: false,
                 same_spelling: true,
@@ -8907,18 +8907,18 @@ entry = "kore.k"
 main_module = "M"
 
 [[same_theory]]
-program = "c7786"
-same_theory_as = "c9761"
+program = "case-spelling-a"
+same_theory_as = "case-spelling-b"
 relation = "respell"
 
 [[same_theory]]
-program = "c7786"
-same_theory_as = "c9761"
+program = "case-spelling-a"
+same_theory_as = "case-spelling-b"
 relation = "respell"
 same_spelling = true
 
 [[same_theory]]
-programs = ["c7786", "c9761"]
+programs = ["case-spelling-a", "case-spelling-b"]
 same_spelling = true
 same_kind = true
 "#,
@@ -8964,26 +8964,26 @@ endmodule
 "#,
         )
         .expect("write kdv spec");
-        fs::create_dir_all(kore_dv_root.join("cases/c7786")).expect("mkdir c7786");
-        fs::create_dir_all(kore_dv_root.join("cases/c9761")).expect("mkdir c9761");
+        fs::create_dir_all(kore_dv_root.join("cases/case-spelling-a")).expect("mkdir spelling-a");
+        fs::create_dir_all(kore_dv_root.join("cases/case-spelling-b")).expect("mkdir spelling-b");
         // No [expect] ruling on either case (and baseline answers canonical on both), so the ONLY
         // way to kill a value-preserving respelling mutant is via `[[same_theory]]` determinacy!
         fs::write(
-            kore_dv_root.join("cases/c7786/kore-k.toml"),
+            kore_dv_root.join("cases/case-spelling-a/kore-k.toml"),
             r#"
 [inputs]
 PGM = "p1"
 "#,
         )
-        .expect("write c7786");
+        .expect("write spelling-a");
         fs::write(
-            kore_dv_root.join("cases/c9761/kore-k.toml"),
+            kore_dv_root.join("cases/case-spelling-b/kore-k.toml"),
             r#"
 [inputs]
 PGM = "p2"
 "#,
         )
-        .expect("write c9761");
+        .expect("write spelling-b");
 
         let make_flow = |same_spelling: bool| {
             let flow_toml = format!(
@@ -8997,8 +8997,8 @@ syntax_module = "KDV-SYNTAX"
 cases = "cases/*/kore-k.toml"
 
 [[same_theory]]
-program = "cases/c7786/kore-k.toml"
-same_theory_as = "cases/c9761/kore-k.toml"
+program = "cases/case-spelling-a/kore-k.toml"
+same_theory_as = "cases/case-spelling-b/kore-k.toml"
 relation = "respell"
 same_spelling = {same_spelling}
 "#
@@ -9190,8 +9190,8 @@ misunderstanding = "spells overflow float as written instead of canonically"
         .expect("nm_c");
 
         let owed = BTreeSet::from([
-            "controls/c10150/kore-k.toml".to_owned(),
-            "controls/c3941/kore-k.toml".to_owned(),
+            "controls/case-owed-undet/kore-k.toml".to_owned(),
+            "controls/case-owed-bound/kore-k.toml".to_owned(),
             "controls/c-multi/kore-k.toml".to_owned(),
         ]);
         let ruled = BTreeMap::from([("controls/c-p3/kore-k.toml".to_owned(), RuledWhy::P3)]);
@@ -9265,7 +9265,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         // 25(a): Inside, owed non-finals (`undetermined`) control rejects a mutant ticket.
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c10150/kore-k.toml",
+                case_id: "controls/case-owed-undet/kore-k.toml",
                 baseline_answer: Some(&undetermined),
                 baseline_kind: AnswerKind::Undetermined,
                 baseline_stop: StopReason::Finished,
@@ -9289,7 +9289,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         // or wall-clock timeout or sub-ruled-bound cap stays Inconclusive.
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c3941/kore-k.toml",
+                case_id: "controls/case-owed-bound/kore-k.toml",
                 baseline_answer: Some(&finals_a),
                 baseline_kind: AnswerKind::Finals,
                 baseline_stop: StopReason::Finished,
@@ -9310,7 +9310,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         );
         assert_eq!(
             classify_mutant_kill_with_context(&MutantKillContext {
-                case_id: "controls/c3941/kore-k.toml",
+                case_id: "controls/case-owed-bound/kore-k.toml",
                 baseline_answer: Some(&finals_a),
                 baseline_kind: AnswerKind::Finals,
                 baseline_stop: StopReason::Finished,
@@ -9427,7 +9427,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
                 .expect("ticket"),
             // Empty set finals
             parse_ground_answer(r"done(`.Set`(.KList))").expect("empty finals"),
-            // Multi-element conditioned finals (precision waiver shape like c10608/c10609)
+            // Multi-element conditioned finals (precision waiver shape)
             parse_ground_answer(
                 r#"done(`_Set_`(`SetItem`(`kore'And`(`kore'Sort'App`(#token("SortS","KoreId"),`.List{"kore'Sorts"}`(.KList)),`kore'App`(#token("Lblfin","KoreId"),`.List{"kore'Sorts"}`(.KList),`.List{"kore'Patterns"}`(.KList)),`kore'Not`(`kore'Sort'App`(#token("SortS","KoreId"),`.List{"kore'Sorts"}`(.KList)),`kore'Ceil`(`kore'Sort'App`(#token("SortS","KoreId"),`.List{"kore'Sorts"}`(.KList)),`kore'Sort'App`(#token("SortS","KoreId"),`.List{"kore'Sorts"}`(.KList)),`kore'App`(#token("Lblg","KoreId"),`.List{"kore'Sorts"}`(.KList),`.List{"kore'Patterns"}`(.KList)))))),`SetItem`(`kore'Dv`(`kore'Sort'App`(#token("SortStr","KoreId"),`.List{"kore'Sorts"}`(.KList)),#token("\"a\\nb\\\"c\\\\d\"","KoreString")))))"#,
             )
@@ -9557,8 +9557,8 @@ misunderstanding = "spells overflow float as written instead of canonically"
             cases: vec![
                 make_case("cases/sample-cell-map/kore-k.toml"),
                 make_case("controls/c36-cell-key-twice/kore-k.toml"),
-                make_case("controls/c100-alpha/kore-k.toml"),
-                make_case("controls/c101-alpha/kore-k.toml"),
+                make_case("controls/case-100-alpha/kore-k.toml"),
+                make_case("controls/case-101-alpha/kore-k.toml"),
             ],
             waivers: Vec::new(),
             same_theory: Vec::new(),

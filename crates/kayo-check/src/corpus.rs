@@ -921,9 +921,9 @@ endmodule []
         let controls = dir.path().join("controls");
 
         for (name, program, expect) in [
-            ("c010-zeta", r#"\dv{SortInt{}}("10")"#, Some("done(10)")),
-            ("c002-beta", r#"\dv{SortInt{}}("2")"#, None),
-            ("c001-alpha", r#"\dv{SortInt{}}("1")"#, Some("done(1)")),
+            ("case-10-zeta", r#"\dv{SortInt{}}("10")"#, Some("done(10)")),
+            ("case-02-beta", r#"\dv{SortInt{}}("2")"#, None),
+            ("case-01-alpha", r#"\dv{SortInt{}}("1")"#, Some("done(1)")),
         ] {
             let case_dir = controls.join(name);
             fs::create_dir_all(&case_dir).expect("create case dir");
@@ -942,7 +942,7 @@ endmodule []
         let cases = discover_corpus_cases(dir.path(), &rule).expect("discover cases");
 
         let ids: Vec<&str> = cases.iter().map(|c| c.id.0.as_str()).collect();
-        assert_eq!(ids, vec!["c001-alpha", "c002-beta", "c010-zeta"]);
+        assert_eq!(ids, vec!["case-01-alpha", "case-02-beta", "case-10-zeta"]);
         assert_eq!(cases[0].expectation.as_deref(), Some("done(1)"));
         assert_eq!(cases[1].expectation, None);
         assert_eq!(cases[2].expectation.as_deref(), Some("done(10)"));

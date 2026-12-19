@@ -125,13 +125,15 @@ impl Assertions {
         if s.lean_proofs == LeanProofsRequirement::Verified
             || (s.laws == LawsRequirement::AllProved && proofs.laws_unknown > 0)
         {
-            let generated = LeanBackend::emit_modular(
-                core,
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../lean/kayo-prelude")
-                    .as_path(),
+            let generated = kayo_process::find_repo_resource(
+                Some("KAYO_PRELUDE_DIR"),
+                "lean/kayo-prelude",
             )
-            .map_err(|err| err.to_string());
+            .ok_or_else(|| {
+                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)"
+                    .to_owned()
+            })
+            .and_then(|prelude| LeanBackend::emit_modular(core, &prelude).map_err(|e| e.to_string()));
             self.packages
                 .push((id.to_owned(), core.semantic_digest.clone(), generated));
             for law in &core.laws {

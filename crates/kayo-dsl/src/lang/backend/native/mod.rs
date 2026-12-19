@@ -27,13 +27,21 @@ use std::fmt::Write as _;
 /// `NativeLayer` zero-interpreter Rust/WASM backend.
 pub struct NativeBackend;
 
+fn resolve_native_rt_path() -> String {
+    kayo_process::find_repo_resource(Some("KAYO_NATIVE_RT_DIR"), "crates/kayo-native-rt")
+        .map_or_else(
+            || "kayo-native-rt".to_owned(),
+            |p| p.to_string_lossy().into_owned(),
+        )
+}
+
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
         // The no_std library relies on its final host for allocation and
         // panic handling. Only the standalone component wrapper is a cdylib.
+        let rt_path = resolve_native_rt_path();
         let cargo_toml = format!(
-            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\n",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../kayo-native-rt"),
+            "[package]\nname = \"kayo-spec-native\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[workspace]\n\n[dependencies]\nkayo-native-rt = {{ path = {rt_path:?} }}\n",
         );
         let lib_rs = emit_lib_rs(core);
         let manifest = emit_native_manifest_json(core)?;
@@ -103,9 +111,9 @@ pub fn emit_component_crate(core: &CoreProgram, package_name: Option<&str>) -> B
         .unwrap_or(&raw_spec)
         .to_owned();
 
+    let rt_path = resolve_native_rt_path();
     let cargo_toml = format!(
-        "[package]\nname = \"kayo-component-{pkg_slug}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nkayo-native-rt = {{ path = {:?} }}\nwit-bindgen = \"0.57.1\"\n\n[profile.release]\nopt-level = \"z\"\nlto = true\npanic = \"abort\"\n",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../kayo-native-rt")
+        "[package]\nname = \"kayo-component-{pkg_slug}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nkayo-native-rt = {{ path = {rt_path:?} }}\nwit-bindgen = \"0.57.1\"\n\n[profile.release]\nopt-level = \"z\"\nlto = true\npanic = \"abort\"\n",
     );
 
     let mut lib_rs = String::new();

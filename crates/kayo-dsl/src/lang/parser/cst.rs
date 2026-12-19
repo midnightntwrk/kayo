@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Resilient lossless Green/Red CST builder for `kayo-lang` (`Wave 0`).
+//! Resilient lossless Green/Red CST builder for `kayo-lang`.
 //!
 //! Single-lexes `.kayo` source via [`crate::lang::token::lex_lossless`], attaches trivia using the
 //! exact Roslyn / Biome ownership rule ([`attach_trivia_roslyn`]), structures every top-level

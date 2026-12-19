@@ -1592,7 +1592,7 @@ fn apply_commute_symmetric_predicates(
     def: &Definition,
     seed: u64,
 ) -> Option<(Definition, String)> {
-    let protected = collect_protected_t12_equation_conclusions(def);
+    let protected = collect_protected_equation_conclusions(def);
     let mut rng = SplitMix64::new(seed ^ 0xE01A_C0DE_0000_0004);
     let mut transformed = def.clone();
     let mut commuted =
@@ -1739,7 +1739,7 @@ fn priorities_may_order(a: &EquationPriority, b: &EquationPriority) -> bool {
 /// either its head function has another `t12` equation axiom whose priority orders against it,
 /// or its right-hand side is an application of a function symbol that has another `t12` equation
 /// axiom whose priority would order against the flipped sentence.
-fn collect_protected_t12_equation_conclusions(def: &Definition) -> HashSet<(usize, usize)> {
+fn collect_protected_equation_conclusions(def: &Definition) -> HashSet<(usize, usize)> {
     let function_symbols = collect_function_symbols(def);
     if function_symbols.is_empty() {
         return HashSet::new();
@@ -2003,7 +2003,7 @@ impl FormBeforeIdemContext {
     }
 }
 
-fn is_t35_set_concat_idem(ctx: &FormBeforeIdemContext, pattern: &Pattern) -> bool {
+fn is_set_concat_idempotency_erratum(ctx: &FormBeforeIdemContext, pattern: &Pattern) -> bool {
     let Pattern::Equals { left, right, .. } = pattern else {
         return false;
     };
@@ -2083,7 +2083,7 @@ fn is_erratum_sentence(ctx: &FormBeforeIdemContext, sentence: &Sentence) -> bool
             )
         }
         // t35 unconditional SET.concat / idem idempotency erratum.
-        p if is_t35_set_concat_idem(ctx, p) => true,
+        p if is_set_concat_idempotency_erratum(ctx, p) => true,
         // Cell-collection injection no-junk erratum.
         p if is_cell_collection_injection_no_junk(ctx, p) => true,
         _ => false,
@@ -4564,7 +4564,7 @@ mod tests {
     }
 
     #[test]
-    fn commute_preserves_t12_equation_conclusions_with_ordering_siblings() {
+    fn commute_preserves_equation_conclusions_with_ordering_siblings() {
         let source = r#"
         []
         module T12-ORDERED
@@ -4648,7 +4648,7 @@ mod tests {
     }
 
     #[test]
-    fn commute_returns_none_when_only_protected_t12_conclusions_exist() {
+    fn commute_returns_none_when_only_protected_conclusions_exist() {
         let source = r#"
         []
         module ONLY-ORDERED
@@ -5435,7 +5435,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_operand_and_alpha_copy_preserve_t12_and_t02_outer_forms() {
+    fn duplicate_operand_and_alpha_copy_preserve_outer_equation_and_assoc_forms() {
         // t12 equation shapes (\implies(req, \and(\equals(lhs, rhs), ens)) & bare \equals) and
         // t02 rewrite shapes (\rewrites(lhs, rhs), \implies(req, \rewrites), \rewrites(\and, \and))
         // keep their outer written forms while still permitting inner operand transforms.

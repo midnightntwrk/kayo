@@ -209,21 +209,21 @@ def mintCompoundIsolation : IO Unit := do
   expect "mintCompoundIsolation" ((← answer "mintCompoundIsolation" body root start rs) ==
     .finals [.app ⟨"Lblc",[]⟩ [.dv (.app "SortInt" []) "8"]])
 
-def guard307 : String := r#"\equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true"))"#
-def mirrored307 : String := r#"\equals{SortB{}, SortS{}} (\dv{SortB{}}("true"), \top{SortB{}}())"#
-def left307 : String := "\\and{SortS{}} (Lblgo{}(X:SortN{}), " ++ guard307 ++ ")"
+def topEqTrueGuard : String := r#"\equals{SortB{}, SortS{}} (\top{SortB{}}(), \dv{SortB{}}("true"))"#
+def trueEqTopGuard : String := r#"\equals{SortB{}, SortS{}} (\dv{SortB{}}("true"), \top{SortB{}}())"#
+def guardedGoLhs : String := "\\and{SortS{}} (Lblgo{}(X:SortN{}), " ++ topEqTrueGuard ++ ")"
 
 def requiresCommuted : IO Unit := do
   let rs ← readings []
   let (text,root,start) ← control "c1721-kddefgaps-t307-top-at-bool"
   let go := "Lblgo{}(X:SortN{})"
-  let neutral := "\\and{SortS{}}(" ++ guard307 ++ ", \\top{SortS{}}())"
-  for (label,left) in [("requiresCommuted",left307),
-      ("requiresCommuted reversed","\\and{SortS{}} (" ++ guard307 ++ ", " ++ go ++ ")"),
+  let neutral := "\\and{SortS{}}(" ++ topEqTrueGuard ++ ", \\top{SortS{}}())"
+  for (label,left) in [("requiresCommuted",guardedGoLhs),
+      ("requiresCommuted reversed","\\and{SortS{}} (" ++ topEqTrueGuard ++ ", " ++ go ++ ")"),
       ("requiresCommuted neutral","\\and{SortS{}} (" ++ go ++ ", " ++ neutral ++ ")"),
       ("requiresCommuted neutral reversed","\\and{SortS{}} (" ++ neutral ++ ", " ++ go ++ ")"),
-      ("requiresCommuted both orders","\\and{SortS{}} (" ++ mirrored307 ++ ", " ++ go ++ ")")] do
-    let body ← if left == left307 then pure text else mutate text left307 left
+      ("requiresCommuted both orders","\\and{SortS{}} (" ++ trueEqTopGuard ++ ", " ++ go ++ ")")] do
+    let body ← if left == guardedGoLhs then pure text else mutate text guardedGoLhs left
     let x ← elaborated body root start rs
     expect (label ++ " rule") (x.signature.rules.map (·.existentialTest) == [true,false])
     expect label ((← answer label body root start rs) == .finals [b])
@@ -240,7 +240,7 @@ def requiresUnselected : IO Unit := do
   let point := End.openPoints ⟨"kk:t307-req-predicate-at-bool",[]⟩
   expect "requiresUnselected" ((← answer "requiresUnselected" text root start rs) == point)
   expect "requiresUnselected strict" ((← answer "requiresUnselected strict" text root start []) == point)
-  let plain ← mutate text left307 "Lblgo{}(X:SortN{})"
+  let plain ← mutate text guardedGoLhs "Lblgo{}(X:SortN{})"
   expect "requiresUnselected no bearing rule"
     ((← answer "requiresUnselected no bearing rule" plain root start rs) matches .finals _)
 

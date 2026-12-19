@@ -2,3 +2,7 @@ stack-size-threshold = 16384
 too-large-for-stack = 512
 enum-variant-size-threshold = 128
 large-error-threshold = 128
+
+disallowed-types = [
+    { path = "std::process::Command", reason = "Use kayo_process::ProcessSpec / kayo_process::run or StreamingChild for process-group isolation, deadlines, and drained pipes" },
+]

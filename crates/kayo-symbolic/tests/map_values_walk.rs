@@ -4,7 +4,7 @@
 //! absent or empty in an attribute map/cell) evaluates to an empty `BuiltinList` and fires the
 //! walking function's `.List` rule; that single-entry and equal-value maps evaluate to a concrete
 //! `BuiltinList` whose elements match `ListItem(V) L`; and that maps with 2+ distinct values stay
-//! symbolic per `kk:t451-collection-member-order`.
+//! symbolic under collection member-order nondeterminism.
 
 use std::sync::Arc;
 

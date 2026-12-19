@@ -29,6 +29,8 @@ zstd = { workspace = true }
 
 [dev-dependencies]
 kayo-frontend = { workspace = true, features = ["embedded-k-prelude"] }
+kayo-process = { workspace = true }
+regex-automata = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

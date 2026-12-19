@@ -526,7 +526,7 @@ impl RewriteEngine {
             StepResult::Irreducible => {
                 if bfs.mode != SearchMode::AllStates {
                     let final_state =
-                        self.apply_w1_complement_guards(state, &bfs.visited, bfs.policy);
+                        self.apply_non_rewritability_guards(state, &bfs.visited, bfs.policy);
                     let matched = self.evaluate_state_targets(
                         &final_state,
                         bfs.state_matches,
@@ -611,7 +611,7 @@ impl RewriteEngine {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "rewrite state stepping coordinates rule priority tiers, symbolic splitting, W1/W2 guards, and cross-head candidates"
+        reason = "rewrite state stepping coordinates rule priority tiers, symbolic splitting, non-rewritability/meet guards, and cross-head candidates"
     )]
     fn step_state(
         &self,
@@ -896,7 +896,7 @@ impl RewriteEngine {
         }
     }
 
-    fn apply_w1_complement_guards(
+    fn apply_non_rewritability_guards(
         &self,
         state: PatternState,
         visited: &FxHashSet<PatternState>,

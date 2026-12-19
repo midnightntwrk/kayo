@@ -339,12 +339,12 @@ fn run_negative_rustc(
         ])
         .arg(&rlib_path)
         .arg(&lib_path)
-        .output()
+        .run()
         .map_err(|e| format!("rustc lib invoke: {e}"))?;
-    if !build_lib.status.success() {
+    if !build_lib.success() {
         return Err(format!(
             "valid lib failed to compile: {}",
-            String::from_utf8_lossy(&build_lib.stderr).trim()
+            build_lib.stderr_lossy().trim()
         ));
     }
     let neg_src = format!(
@@ -357,10 +357,10 @@ fn run_negative_rustc(
         .arg("--extern")
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&neg_path)
-        .output()
+        .run()
         .map_err(|e| format!("rustc neg invoke: {e}"))?;
     // MUST fail to compile!
-    Ok(!build_neg.status.success())
+    Ok(!build_neg.success())
 }
 
 /// Enumerate and execute pre-elaboration semantic AST mutations across valid specs

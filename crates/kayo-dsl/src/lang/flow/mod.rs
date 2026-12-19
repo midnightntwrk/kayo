@@ -41,7 +41,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -1625,17 +1624,14 @@ pub fn invoke_external_jsonl_oracle(
         backend: "oracle",
         detail: "empty oracle command".to_owned(),
     })?;
-    let mut child = Command::new(program)
-        .args(cmd_args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| LangError::Backend {
-            backend: "oracle",
-            detail: format!("spawn `{program}` failed: {e}"),
-        })?;
-    if let Some(mut stdin) = child.stdin.take() {
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new(program).args(cmd_args),
+    )
+    .map_err(|e| LangError::Backend {
+        backend: "oracle",
+        detail: format!("spawn `{program}` failed: {e}"),
+    })?;
+    if let Some(mut stdin) = child.take_stdin() {
         let req = serde_json::json!({
             "id": id,
             "file": file.display().to_string(),
@@ -1650,7 +1646,7 @@ pub fn invoke_external_jsonl_oracle(
             detail: e.to_string(),
         })?;
     }
-    let stdout = child.stdout.take().ok_or_else(|| LangError::Backend {
+    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
         backend: "oracle",
         detail: "missing oracle stdout pipe".to_owned(),
     })?;

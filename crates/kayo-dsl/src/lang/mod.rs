@@ -559,25 +559,27 @@ pub fn build_spec_component_bytes(
     let _ = std::fs::remove_dir_all(&tmp_dir);
     write_backend_files(&tmp_dir, &crate_out)?;
 
-    let status = std::process::Command::new("cargo")
-        .env("RUSTC_WRAPPER", "")
-        .args([
-            "build",
-            "--offline",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--release",
-            "--manifest-path",
-        ])
-        .arg(tmp_dir.join("Cargo.toml"))
-        .output()
-        .map_err(|e| LangError::Backend {
-            backend: "native-component",
-            detail: format!("failed to invoke cargo for wasm32-unknown-unknown: {e}"),
-        })?;
+    let status = kayo_process::run(
+        &kayo_process::ProcessSpec::new("cargo")
+            .env("RUSTC_WRAPPER", "")
+            .args([
+                "build",
+                "--offline",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--release",
+                "--manifest-path",
+            ])
+            .arg(tmp_dir.join("Cargo.toml"))
+            .timeout(std::time::Duration::from_secs(300)),
+    )
+    .map_err(|e| LangError::Backend {
+        backend: "native-component",
+        detail: format!("failed to invoke cargo for wasm32-unknown-unknown: {e}"),
+    })?;
 
-    if !status.status.success() {
-        let stderr = String::from_utf8_lossy(&status.stderr);
+    if !status.success() {
+        let stderr = status.stderr_lossy();
         let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(LangError::Backend {
             backend: "native-component",

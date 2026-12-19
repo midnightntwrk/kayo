@@ -630,7 +630,7 @@ theorem realizes : P3 standard (exampleRequest e) := by
   exact Frame.maximal_model (w := w) (GeneratedModel.static_iff.mp static) rfl rfl ext admissible
     (text e w.Transition ch (ext _ _ (conditions e).2.2.2.2.2))
 
-theorem c5787 : P3 standard (exampleRequest anywhere) ∧
+theorem anywhere_root_class_apart_model : P3 standard (exampleRequest anywhere) ∧
     Anywhere.apart (sig anywhere) "Lblf" "Lbla" = true ∧
     Presentation.covered (sig anywhere) S = false ∧
     value (head "Lblf") [0] = 2 ∧ value (head "Lblf") [1] = 3 := by

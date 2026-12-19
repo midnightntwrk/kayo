@@ -51,11 +51,11 @@ pub enum PredicateKind {
     In(Term, Term),
     /// Logical negation `\not(inner)`.
     Not(Predicate),
-    /// Pattern negation `\not(term)` in predicate position (W1 non-rewritability complement guard).
+    /// Pattern negation `\not(term)` in predicate position (non-rewritability complement guard).
     NotTerm(Term),
-    /// Existentially bound pattern negation `\not(\exists vars. term)` (W1 non-ground cut guard).
+    /// Existentially bound pattern negation `\not(\exists vars. term)` (non-ground cut guard).
     NotExistsTerm(Box<NotExistsTermPayload>),
-    /// Matching-logic meet predicate `\ceil(\and(\exists lhs_vars. lhs, subject))` (W2 branch guard).
+    /// Matching-logic meet predicate `\ceil(\and(\exists lhs_vars. lhs, subject))` (branch guard).
     Meet(Box<MeetPayload>),
     /// Logical conjunction `\and(conjuncts...)`.
     And(Box<[Predicate]>),
@@ -181,7 +181,7 @@ impl Predicate {
         Self::new(PredicateKind::NotTerm(term))
     }
 
-    /// Constructs a W1 non-rewritability cut `\not(\exists vars. term)`.
+    /// Constructs a non-rewritability cut `\not(\exists vars. term)`.
     #[must_use]
     pub fn not_exists_term(vars: impl Into<Box<[(u32, SortId)]>>, term: Term) -> Self {
         let vars = vars.into();
@@ -194,7 +194,7 @@ impl Predicate {
         }
     }
 
-    /// Constructs a W2 matching-logic meet predicate `\ceil(\and(\exists lhs_vars. lhs, subject))`.
+    /// Constructs a matching-logic meet predicate `\ceil(\and(\exists lhs_vars. lhs, subject))`.
     #[must_use]
     pub fn meet(
         lhs_vars: impl Into<Box<[(u32, SortId)]>>,

@@ -504,12 +504,14 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
         } else {
             start.parent().unwrap_or_else(|| Path::new("."))
         };
-        let out = std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(dir)
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let out = kayo_process::run(
+            &kayo_process::ProcessSpec::new("git")
+                .args(["rev-parse", "--show-toplevel"])
+                .current_dir(dir)
+                .timeout(std::time::Duration::from_secs(15)),
+        )
+        .ok()?;
+        if !out.success() {
             return None;
         }
         let s = String::from_utf8(out.stdout).ok()?;
@@ -532,13 +534,14 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
 pub fn git_rev_short(rev: &str, repo_root: Option<&Path>) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(["rev-parse", "--short", rev]);
+        let mut spec = kayo_process::ProcessSpec::new("git")
+            .args(["rev-parse", "--short", rev])
+            .timeout(std::time::Duration::from_secs(15));
         if let Some(root) = repo_root {
-            cmd.current_dir(root);
+            spec = spec.current_dir(root);
         }
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
+        let out = kayo_process::run(&spec).ok()?;
+        if !out.success() {
             return None;
         }
         let s = String::from_utf8(out.stdout).ok()?;
@@ -561,13 +564,14 @@ pub fn git_rev_short(rev: &str, repo_root: Option<&Path>) -> Option<String> {
 pub fn git_user_name(repo_root: Option<&Path>) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(["config", "user.name"]);
+        let mut spec = kayo_process::ProcessSpec::new("git")
+            .args(["config", "user.name"])
+            .timeout(std::time::Duration::from_secs(15));
         if let Some(root) = repo_root {
-            cmd.current_dir(root);
+            spec = spec.current_dir(root);
         }
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
+        let out = kayo_process::run(&spec).ok()?;
+        if !out.success() {
             return None;
         }
         let s = String::from_utf8(out.stdout).ok()?;
@@ -596,12 +600,14 @@ pub fn git_show_at_rev(rev: &str, abs_path: &Path, repo_root: Option<&Path>) -> 
         let rel = canon_file.strip_prefix(&canon_root).ok()?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         let spec = format!("{rev}:{rel_str}");
-        let out = std::process::Command::new("git")
-            .args(["show", &spec])
-            .current_dir(&canon_root)
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let out = kayo_process::run(
+            &kayo_process::ProcessSpec::new("git")
+                .args(["show", &spec])
+                .current_dir(&canon_root)
+                .timeout(std::time::Duration::from_secs(15)),
+        )
+        .ok()?;
+        if !out.success() {
             return None;
         }
         String::from_utf8(out.stdout).ok()

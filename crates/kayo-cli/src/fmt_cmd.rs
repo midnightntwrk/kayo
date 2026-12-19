@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::Args;
 use kayo_check::atomic_write;
@@ -359,23 +358,24 @@ fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String)
 }
 
 fn collect_git_kayo_targets(staged_only: bool) -> Result<Vec<PathBuf>, CliError> {
-    let mut cmd = Command::new("git");
-    cmd.arg("diff").arg("--name-only").arg("--diff-filter=ACMR");
-    if staged_only {
-        cmd.arg("--cached");
+    let mut spec = kayo_process::ProcessSpec::new("git")
+        .args(["diff", "--name-only", "--diff-filter=ACMR"]);
+    spec = if staged_only {
+        spec.arg("--cached")
     } else {
-        cmd.arg("HEAD");
-    }
-    let out = cmd.output().map_err(|e| {
+        spec.arg("HEAD")
+    };
+    let out = kayo_process::run(&spec).map_err(|e| {
         CliError::InvalidArgument(format!("failed to query git changed files: {e}"))
     })?;
-    if !out.status.success() {
+    if !out.success() {
         return Err(CliError::InvalidArgument(format!(
             "git diff failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            out.stderr_lossy().trim()
         )));
     }
-    let paths = String::from_utf8_lossy(&out.stdout)
+    let paths = out
+        .stdout_lossy()
         .lines()
         .map(str::trim)
         .filter(|line| {

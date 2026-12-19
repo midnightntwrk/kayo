@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static RUSTC_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -284,25 +283,27 @@ fn run_rustc_oracle(rust_src: &str) -> Result<String, String> {
         "{rust_src}\nfn main() {{\n    match std::panic::catch_unwind(entry) {{\n        Ok(v) => println!(\"ok:{{v}}\"),\n        Err(_) => println!(\"panic\"),\n    }}\n}}\n"
     );
     fs::write(&src_path, wrapped).map_err(|e| e.to_string())?;
-    let build = Command::new("rustc")
-        .args(["--edition", "2021", "-C", "overflow-checks=on", "-o"])
-        .arg(&bin_path)
-        .arg(&src_path)
-        .output()
-        .map_err(|e| format!("invoke rustc: {e}"))?;
-    if !build.status.success() {
-        let stderr = String::from_utf8_lossy(&build.stderr).into_owned();
+    let build = kayo_process::run(
+        &kayo_process::ProcessSpec::new("rustc")
+            .args(["--edition", "2021", "-C", "overflow-checks=on", "-o"])
+            .arg(&bin_path)
+            .arg(&src_path),
+    )
+    .map_err(|e| format!("invoke rustc: {e}"))?;
+    if !build.success() {
+        let stderr = build.stderr_lossy();
         let _ = fs::remove_dir_all(&dir);
         return Err(format!("rustc oracle compile failed: {stderr}"));
     }
-    let run = Command::new(&bin_path)
-        .output()
-        .map_err(|e| format!("run rustc oracle bin: {e}"))?;
+    let run = kayo_process::run(
+        &kayo_process::ProcessSpec::new(&bin_path).timeout(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|e| format!("run rustc oracle bin: {e}"))?;
     let _ = fs::remove_dir_all(&dir);
-    if !run.status.success() {
+    if !run.success() {
         return Ok("panic".to_owned());
     }
-    Ok(String::from_utf8_lossy(&run.stdout).trim().to_owned())
+    Ok(run.stdout_lossy().trim().to_owned())
 }
 
 fn extract_mir_from_rust_src(rust_src: &str) -> Result<Vec<MirFnJson>, String> {
@@ -313,22 +314,23 @@ fn extract_mir_from_rust_src(rust_src: &str) -> Result<Vec<MirFnJson>, String> {
     let src_path = dir.join("spec.rs");
     let mir_path = dir.join("spec.mir");
     fs::write(&src_path, rust_src).map_err(|e| e.to_string())?;
-    let build = Command::new("rustc")
-        .args([
-            "--edition",
-            "2021",
-            "-C",
-            "overflow-checks=on",
-            "--crate-type=lib",
-            "--emit=mir",
-            "-o",
-        ])
-        .arg(&mir_path)
-        .arg(&src_path)
-        .output()
-        .map_err(|e| format!("invoke rustc --emit=mir: {e}"))?;
-    if !build.status.success() {
-        let stderr = String::from_utf8_lossy(&build.stderr).into_owned();
+    let build = kayo_process::run(
+        &kayo_process::ProcessSpec::new("rustc")
+            .args([
+                "--edition",
+                "2021",
+                "-C",
+                "overflow-checks=on",
+                "--crate-type=lib",
+                "--emit=mir",
+                "-o",
+            ])
+            .arg(&mir_path)
+            .arg(&src_path),
+    )
+    .map_err(|e| format!("invoke rustc --emit=mir: {e}"))?;
+    if !build.success() {
+        let stderr = build.stderr_lossy();
         let _ = fs::remove_dir_all(&dir);
         return Err(format!("rustc --emit=mir failed: {stderr}"));
     }

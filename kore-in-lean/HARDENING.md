@@ -1,6 +1,6 @@
 # Lean hardening audit
 
-See [C3 written fixed points](C3-FIXEDPOINT.md) for the follow-up on
+See [written fixed points](WRITTEN-FIXEDPOINT.md) for the follow-up on
 the P1 evaluator, including the 17 direct and lifted observations.
 
 Hardening passes C1–C3 were run on Lean 4.37.0 under `kore-in-lean/`. Ticket strings
@@ -86,8 +86,8 @@ target/release/kayo compile semantics/kore/kore.k --main-module KORE-NATIVE \
 cd kore-in-lean
 lake build
 D=/tmp/kore-t5-fixed
-python3 tools/t5_suite.py "$D/definition.kore" --budget 200 --case-ms 30000 --timeout 180
-python3 tools/t5_suite.py "$D/definition.kore" --budget 200 --case-ms 480000 --timeout 550 --jobs 17
+python3 tools/semantics_suite.py "$D/definition.kore" --budget 200 --case-ms 30000 --timeout 180
+python3 tools/semantics_suite.py "$D/definition.kore" --budget 200 --case-ms 480000 --timeout 550 --jobs 17
 ```
 
 Repeated release compilations produced identical `definition.kore` files with
@@ -217,7 +217,7 @@ agreement to **14 of 17** across runs. The extended suite still records
 MInt as a timeout. Reproduce the individual check from `kore-in-lean/` with
 
 ```sh
-PYTHONPATH=tools python3 -B -c 'import t5_suite as t; print(next(r for r in t.rows(200) if r.startswith("mint\t")))' |
+PYTHONPATH=tools python3 -B -c 'import semantics_suite as t; print(next(r for r in t.rows(200) if r.startswith("mint\t")))' |
   .lake/build/bin/kore-lean-compare /tmp/kore-t5-fixed/definition.kore
 ```
 

@@ -92,10 +92,10 @@ pub enum LangError {
         /// Rich span, source, label, and note context.
         context: Box<DiagnosticContext>,
     },
-    /// Static semantic refusal (carries the exact canonical Stage-0 refusal code).
+    /// Static semantic refusal (carries the exact canonical refusal code).
     #[error("[{code}] at {line}:{col}: {message}")]
     Refusal {
-        /// Canonical Stage-0 refusal code (e.g. `"readonly-tape-mutation"`).
+        /// Canonical refusal code (e.g. `"readonly-tape-mutation"`).
         code: &'static str,
         /// One-based source line (0 if synthetic).
         line: u32,
@@ -154,7 +154,7 @@ impl LangError {
         }
     }
 
-    /// Return the canonical Stage-0 refusal code if this error is a [`LangError::Refusal`].
+    /// Return the canonical refusal code if this error is a [`LangError::Refusal`].
     #[must_use]
     pub const fn refusal_code(&self) -> Option<&'static str> {
         match self {

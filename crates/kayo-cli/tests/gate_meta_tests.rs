@@ -4,7 +4,8 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+
+use kayo_process::ProcessSpec;
 
 use kayo_check::{
     AnswerTerm, CorpusManifest, FlowConfig, MutantOutcome, VerdictKind, compare_answer_terms,
@@ -94,14 +95,14 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
         "[spec]\nentry = \"spec.kayo\"\ndriver = \"kayo-tests\"\n",
     )
     .expect("write empty flow");
-    let out = Command::new(kayo_bin())
-        .args(["check", &empty_flow.display().to_string()])
-        .output()
-        .expect("run kayo check");
+    let out = kayo_process::run(
+        &ProcessSpec::new(kayo_bin()).args(["check", &empty_flow.display().to_string()]),
+    )
+    .expect("run kayo check");
     assert!(
-        !out.status.success(),
+        !out.success(),
         "kayo check must fail closed on 0 obligations, stdout={}",
-        String::from_utf8_lossy(&out.stdout)
+        out.stdout_lossy()
     );
 
     // (d) Unknown manifest key in FLOW.toml / hillclimb.toml / kayo.toml / CorpusManifest.
@@ -111,12 +112,12 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
         "[spec]\nentry = \"spec.kayo\"\nunknown_typo_key = true\n",
     )
     .expect("write bad hillclimb");
-    let bad_out = Command::new(kayo_bin())
-        .args(["check", &bad_hillclimb.display().to_string()])
-        .output()
-        .expect("run kayo check bad");
+    let bad_out = kayo_process::run(
+        &ProcessSpec::new(kayo_bin()).args(["check", &bad_hillclimb.display().to_string()]),
+    )
+    .expect("run kayo check bad");
     assert!(
-        !bad_out.status.success(),
+        !bad_out.success(),
         "unknown manifest key must fail closed"
     );
 
@@ -150,14 +151,14 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
         "test bad_assert { assert(false); 1 }\n",
     )
     .expect("write refusing spec");
-    let run_out = Command::new(kayo_bin())
-        .args(["run", &refusing_spec.display().to_string()])
-        .output()
-        .expect("run kayo run");
+    let run_out = kayo_process::run(
+        &ProcessSpec::new(kayo_bin()).args(["run", &refusing_spec.display().to_string()]),
+    )
+    .expect("run kayo run");
     assert!(
-        !run_out.status.success(),
+        !run_out.success(),
         "kayo run must exit non-zero on unexpected Refused assertion, stdout={}",
-        String::from_utf8_lossy(&run_out.stdout)
+        run_out.stdout_lossy()
     );
 }
 
@@ -215,14 +216,48 @@ file = "c1.kayo"
 
     // Modify waived file -> waiver becomes stale!
     fs::write(&case_path, "test ok { 1 + 2 }\n").expect("mutate c1.kayo");
-    let status_out = Command::new(kayo_bin())
-        .args(["review", &dir.path().display().to_string(), "status"])
-        .output()
-        .expect("run kayo review status");
+    let status_out = kayo_process::run(
+        &ProcessSpec::new(kayo_bin()).args(["review", &dir.path().display().to_string(), "status"]),
+    )
+    .expect("run kayo review status");
     assert!(
-        !status_out.status.success(),
+        !status_out.success(),
         "kayo review status must exit non-zero on stale waiver, stdout={}",
-        String::from_utf8_lossy(&status_out.stdout)
+        status_out.stdout_lossy()
+    );
+}
+
+#[test]
+fn relocated_binary_runs_outside_workspace() {
+    let dir = tempdir().expect("tempdir");
+    let relocated = dir.path().join("kayo-relocated");
+    fs::copy(kayo_bin(), &relocated).expect("copy kayo binary to temp dir");
+    let spec = dir.path().join("smoke.kayo");
+    fs::write(&spec, "fn add1(x: Int) -> Int { x + 1 }\ntest t { add1(2) }\n").expect("write spec");
+
+    let run_out = kayo_process::run(
+        &ProcessSpec::new(&relocated)
+            .current_dir(dir.path())
+            .args(["run", &spec.display().to_string()]),
+    )
+    .expect("run relocated kayo");
+    assert!(
+        run_out.success(),
+        "relocated kayo binary must run outside workspace:\nstdout={}\nstderr={}",
+        run_out.stdout_lossy(),
+        run_out.stderr_lossy()
+    );
+
+    let explain_out = kayo_process::run(
+        &ProcessSpec::new(&relocated)
+            .current_dir(dir.path())
+            .args(["explain", "readonly-tape-mutation"]),
+    )
+    .expect("run relocated kayo explain");
+    assert!(
+        explain_out.success(),
+        "relocated kayo explain failed: {}",
+        explain_out.stderr_lossy()
     );
 }
 

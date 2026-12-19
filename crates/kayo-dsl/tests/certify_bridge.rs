@@ -9,12 +9,11 @@ use kayo_dsl::lang::{
     compile_project_or_path, elaborate_spec,
 };
 use kayo_kore::{Pattern, Sentence, parse_definition};
+use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
     sync::OnceLock,
 };
 
@@ -30,37 +29,33 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn log(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
+fn log(o: &ProcessOutput) -> String {
+    format!("{}{}", o.stdout_lossy(), o.stderr_lossy())
 }
 
-fn success(o: &Output) -> String {
+fn success(o: &ProcessOutput) -> String {
     let s = log(o);
-    assert!(o.status.success(), "{s}");
+    assert!(o.success(), "{s}");
     s
 }
 
 fn cli() -> &'static Path {
     static CLI: OnceLock<PathBuf> = OnceLock::new();
     CLI.get_or_init(|| {
-        let build = Command::new(env!("CARGO"))
-            .current_dir(root())
-            .args([
+        let build = kayo_process::run(
+            &ProcessSpec::new(env!("CARGO")).current_dir(root()).args([
                 "build",
                 "-j",
                 "4",
                 "-p",
                 "kayo-cli",
                 "--message-format=json",
-            ])
-            .output()
-            .expect("build CLI");
+            ]),
+        )
+        .expect("build CLI");
         success(&build);
-        String::from_utf8_lossy(&build.stdout)
+        build
+            .stdout_lossy()
             .lines()
             .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .find_map(|v| {
@@ -77,11 +72,12 @@ impl Project {
         static DEPENDENCIES: OnceLock<()> = OnceLock::new();
         DEPENDENCIES.get_or_init(|| {
             success(
-                &Command::new("lake")
-                    .current_dir(root().join("lean/kayo-bridge"))
-                    .arg("build")
-                    .output()
-                    .expect("build shared Lean dependencies"),
+                &kayo_process::run(
+                    &ProcessSpec::new("lake")
+                        .current_dir(root().join("lean/kayo-bridge"))
+                        .arg("build"),
+                )
+                .expect("build shared Lean dependencies"),
             );
         });
         let p = std::env::temp_dir().join(format!("kayo-certify-{}-{name}", std::process::id()));
@@ -91,23 +87,15 @@ impl Project {
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.0.join(path)).expect("generated file")
     }
-    fn lean(&self, source: &str) -> Output {
+    fn lean(&self, source: &str) -> ProcessOutput {
         assert_eq!(self.read("lean-toolchain").trim(), TOOLCHAIN);
-        let mut child = Command::new("lake")
-            .current_dir(&self.0)
-            .args(["env", "lean", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("lake env lean");
-        child
-            .stdin
-            .take()
-            .expect("pipe")
-            .write_all(source.as_bytes())
-            .expect("Lean input");
-        child.wait_with_output().expect("Lean output")
+        kayo_process::run(
+            &ProcessSpec::new("lake")
+                .current_dir(&self.0)
+                .args(["env", "lean", "--stdin"])
+                .stdin_bytes(source.as_bytes().to_vec()),
+        )
+        .expect("Lean output")
     }
     fn check_symbols(&self, machine: &str, expected: usize) {
         let src = self.read(&format!("Bridge/{machine}.lean"));
@@ -145,12 +133,13 @@ impl Project {
         assert_eq!(heads.len(), expected);
     }
 
-    fn audit(&self) -> Output {
-        Command::new("lake")
-            .current_dir(&self.0)
-            .args(["env", "lean", "--run", "tools/AuditBridge.lean"])
-            .output()
-            .expect("audit package")
+    fn audit(&self) -> ProcessOutput {
+        kayo_process::run(
+            &ProcessSpec::new("lake")
+                .current_dir(&self.0)
+                .args(["env", "lean", "--run", "tools/AuditBridge.lean"]),
+        )
+        .expect("audit package")
     }
 
     fn check_audit(report: &str) {
@@ -167,14 +156,15 @@ impl Project {
     }
 
     fn verify(&self, input: &Path, name: &str, steps: usize, probe: &str) {
-        let out = Command::new(cli())
-            .args(["lean", "certify"])
-            .arg(input)
-            .args(["--machine", name, "--out"])
-            .arg(&self.0)
-            .args(["--build", "--audit"])
-            .output()
-            .expect("kayo certify");
+        let out = kayo_process::run(
+            &ProcessSpec::new(cli())
+                .args(["lean", "certify"])
+                .arg(input)
+                .args(["--machine", name, "--out"])
+                .arg(&self.0)
+                .args(["--build", "--audit"]),
+        )
+        .expect("kayo certify");
         let report = success(&out);
         eprintln!("{report}");
         assert!(!report.contains("warning:"), "{report}");
@@ -397,10 +387,7 @@ fn explicit_initial_configuration() {
     let p = Project::new("stationary");
     bundle.write(&p.0).expect("write stationary project");
     success(
-        &Command::new("lake")
-            .current_dir(&p.0)
-            .arg("build")
-            .output()
+        &kayo_process::run(&ProcessSpec::new("lake").current_dir(&p.0).arg("build"))
             .expect("build stationary case"),
     );
     Project::check_audit(&success(&p.audit()));
@@ -434,7 +421,7 @@ fn tamper_guard(p: &Project) {
     }
     let rejected = p.audit();
     assert!(
-        !rejected.status.success() && log(&rejected).contains("uncertified operational equation"),
+        !rejected.success() && log(&rejected).contains("uncertified operational equation"),
         "{}",
         log(&rejected)
     );
@@ -445,7 +432,7 @@ fn tamper_guard(p: &Project) {
     fs::write(p.0.join("runtime.kore"), format!("{runtime}\n")).expect("change runtime");
     let rejected = p.audit();
     assert!(
-        !rejected.status.success() && log(&rejected).contains("runtime equation digest mismatch"),
+        !rejected.success() && log(&rejected).contains("runtime equation digest mismatch"),
         "{}",
         log(&rejected)
     );
@@ -471,7 +458,7 @@ fn tamper_guard(p: &Project) {
     fs::write(p.0.join("definition.kore"), &altered).expect("change guard");
     let audit = p.audit();
     assert!(
-        !audit.status.success()
+        !audit.success()
             && log(&audit).contains("defining equation mismatch in definition.kore"),
         "{}",
         log(&audit)
@@ -483,13 +470,10 @@ fn tamper_guard(p: &Project) {
         assert_ne!(src, updated);
         fs::write(path, updated).expect("change matching guard");
     }
-    let out = Command::new("lake")
-        .current_dir(&p.0)
-        .arg("build")
-        .output()
+    let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(&p.0).arg("build"))
         .expect("rebuild after tampering");
     assert!(
-        !out.status.success() && log(&out).contains("EqSim equation mismatch for LblR'TokenBank'0"),
+        !out.success() && log(&out).contains("EqSim equation mismatch for LblR'TokenBank'0"),
         "{}",
         log(&out)
     );
@@ -704,15 +688,16 @@ fn strict_certification_rejects_trace_downgrade() {
         certify(&core, "Input", None).expect("certify").evidence,
         CertificateEvidence::TraceOnly
     );
-    let out = Command::new(cli())
-        .args(["lean", "certify"])
-        .arg(input)
-        .args(["--machine", "Input", "--require-equations", "--out"])
-        .arg(project.0.join("out"))
-        .output()
-        .expect("CLI");
+    let out = kayo_process::run(
+        &ProcessSpec::new(cli())
+            .args(["lean", "certify"])
+            .arg(input)
+            .args(["--machine", "Input", "--require-equations", "--out"])
+            .arg(project.0.join("out")),
+    )
+    .expect("CLI");
     assert!(
-        !out.status.success() && log(&out).contains("TraceOnly"),
+        !out.success() && log(&out).contains("TraceOnly"),
         "{}",
         log(&out)
     );

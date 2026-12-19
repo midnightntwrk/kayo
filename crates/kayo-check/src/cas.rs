@@ -1521,7 +1521,7 @@ mod tests {
         assert_eq!(payload, b"canonical-value");
 
         let eval = EvaluatorId::Baseline(SpecId("kore".to_owned()));
-        let case = CaseId("c001".to_owned());
+        let case = CaseId("case-alpha".to_owned());
         let artifact = RunArtifact {
             evaluator: eval.clone(),
             case: case.clone(),

@@ -6,10 +6,7 @@ use kayo_dsl::lang::backend::lean::{
     LeanBackend, MetaConfig, MetaKind, emit_meta, is_counterexample_module,
 };
 use kayo_dsl::lang::elaborate_project_or_path;
-use std::{
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::{path::PathBuf, time::Instant};
 
 /// Machine property and proof package options.
 #[derive(Debug, clap::Args)]
@@ -69,7 +66,12 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     };
     let proof = emit_meta(&core, &args.machine, args.kind, &cfg)?;
     let is_counterexample = is_counterexample_module(&proof);
-    let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
+    let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            CliError::InvalidArgument(
+                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
+            )
+        })?;
     LeanBackend::write_modular_project(&core, &args.out, &prelude)?;
     let suffix = if is_counterexample {
         "Counterexample"
@@ -175,7 +177,12 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             return Ok(true);
         }
         LeanCommand::Emit { file, out } => {
-            let prelude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude");
+            let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+        .ok_or_else(|| {
+            CliError::InvalidArgument(
+                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
+            )
+        })?;
             let core = elaborate_project_or_path(file)?;
             let count = LeanBackend::write_modular_project(&core, out, &prelude)?;
             println!("Wrote {count} changed files in {}", out.display());

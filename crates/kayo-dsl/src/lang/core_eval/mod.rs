@@ -102,7 +102,7 @@ impl PartialOrd for IntWidth {
 pub enum EvalOutcome {
     /// Finished with a value.
     Finished(Val),
-    /// Refused with canonical Stage-0 refusal reason.
+    /// Refused with canonical refusal reason.
     Refused(String),
 }
 

@@ -1089,8 +1089,8 @@ pub fn certify(
         .iter()
         .find(|m| m.name == name)
         .ok_or_else(|| error(format!("unknown machine {name}")))?;
-    let lean = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../lean")
+    let lean = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
+        .ok_or_else(|| error("cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?
         .canonicalize()
         .map_err(|e| error(e.to_string()))?;
     let prelude = lean.join("kayo-prelude");

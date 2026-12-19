@@ -1,10 +1,11 @@
 //! CLI integration tests for `kayo explain` and source-annotated / `--json` diagnostic rendering.
 
 use std::path::PathBuf;
-use std::process::Command;
 
-fn kayo_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_kayo")
+use kayo_process::{ProcessOutput, ProcessSpec};
+
+fn run_kayo(args: &[&str]) -> ProcessOutput {
+    kayo_process::run(&ProcessSpec::new(env!("CARGO_BIN_EXE_kayo")).args(args)).expect("run kayo")
 }
 
 fn repo_root() -> PathBuf {
@@ -18,25 +19,15 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn explain_single_code_text_and_json() {
-    let out = Command::new(kayo_bin())
-        .args(["explain", "readonly-tape-mutation"])
-        .output()
-        .expect("run kayo explain");
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let out = run_kayo(&["explain", "readonly-tape-mutation"]);
+    assert!(out.success(), "stderr: {}", out.stderr_lossy());
+    let stdout = out.stdout_lossy();
     assert!(stdout.contains("readonly-tape-mutation"));
     assert!(stdout.contains("Explanation:"));
     assert!(stdout.contains("How to fix:"));
 
-    let json_out = Command::new(kayo_bin())
-        .args(["--json", "explain", "readonly-tape-mutation"])
-        .output()
-        .expect("run kayo --json explain");
-    assert!(json_out.status.success());
+    let json_out = run_kayo(&["--json", "explain", "readonly-tape-mutation"]);
+    assert!(json_out.success());
     let parsed: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("valid explain json");
     assert_eq!(parsed["code"], "readonly-tape-mutation");
@@ -46,32 +37,22 @@ fn explain_single_code_text_and_json() {
 
 #[test]
 fn explain_list_and_manifest_examples() {
-    let list_out = Command::new(kayo_bin())
-        .args(["--json", "explain", "--list", "--phase", "static"])
-        .output()
-        .expect("run kayo explain --list");
-    assert!(list_out.status.success());
+    let list_out = run_kayo(&["--json", "explain", "--list", "--phase", "static"]);
+    assert!(list_out.success());
     let parsed: serde_json::Value =
         serde_json::from_slice(&list_out.stdout).expect("valid list json");
     let count = parsed["count"].as_u64().expect("count");
     assert!(count >= 50, "expected >= 50 static codes, got {count}");
 
     let manifest_dir = repo_root().join("semantics/kayo-lang");
-    let ex_out = Command::new(kayo_bin())
-        .args([
-            "explain",
-            "readonly-tape-mutation",
-            "--manifest",
-            manifest_dir.to_str().expect("utf8 path"),
-        ])
-        .output()
-        .expect("run kayo explain --manifest");
-    assert!(
-        ex_out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&ex_out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&ex_out.stdout);
+    let ex_out = run_kayo(&[
+        "explain",
+        "readonly-tape-mutation",
+        "--manifest",
+        manifest_dir.to_str().expect("utf8 path"),
+    ]);
+    assert!(ex_out.success(), "stderr: {}", ex_out.stderr_lossy());
+    let stdout = ex_out.stdout_lossy();
     assert!(
         stdout.contains("Verified corpus examples"),
         "expected verified corpus example section:\n{stdout}"
@@ -84,12 +65,9 @@ fn explain_list_and_manifest_examples() {
 
 #[test]
 fn explain_unknown_code_suggests_close_match() {
-    let out = Command::new(kayo_bin())
-        .args(["explain", "readonly-tape-mutaton"])
-        .output()
-        .expect("run kayo explain typo");
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let out = run_kayo(&["explain", "readonly-tape-mutaton"]);
+    assert!(!out.success());
+    let stderr = out.stderr_lossy();
     assert!(
         stderr.contains("did you mean `readonly-tape-mutation`"),
         "expected typo suggestion in stderr:\n{stderr}"
@@ -100,12 +78,9 @@ fn explain_unknown_code_suggests_close_match() {
 fn dsl_check_renders_snippet_and_json_diagnostic_on_refusal() {
     let refusal_file = repo_root().join("semantics/kayo-lang/corpus/22-refuse-readonly-mutation.kayo");
 
-    let text_out = Command::new(kayo_bin())
-        .args(["dsl", "check", refusal_file.to_str().expect("utf8 path")])
-        .output()
-        .expect("run kayo dsl check");
-    assert!(!text_out.status.success());
-    let stderr = String::from_utf8_lossy(&text_out.stderr);
+    let text_out = run_kayo(&["dsl", "check", refusal_file.to_str().expect("utf8 path")]);
+    assert!(!text_out.success());
+    let stderr = text_out.stderr_lossy();
     assert!(
         stderr.contains("error[readonly-tape-mutation]"),
         "expected annotate-snippets header:\n{stderr}"
@@ -119,16 +94,13 @@ fn dsl_check_renders_snippet_and_json_diagnostic_on_refusal() {
         "expected explain hint in stderr:\n{stderr}"
     );
 
-    let json_out = Command::new(kayo_bin())
-        .args([
-            "--json",
-            "dsl",
-            "check",
-            refusal_file.to_str().expect("utf8 path"),
-        ])
-        .output()
-        .expect("run kayo --json dsl check");
-    assert!(!json_out.status.success());
+    let json_out = run_kayo(&[
+        "--json",
+        "dsl",
+        "check",
+        refusal_file.to_str().expect("utf8 path"),
+    ]);
+    assert!(!json_out.success());
     let diag: serde_json::Value =
         serde_json::from_slice(&json_out.stderr).expect("valid diagnostic json on stderr");
     assert_eq!(diag["kind"], "refusal");
@@ -143,14 +115,11 @@ fn world2_cycles_refused_before_emission() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let file = dir.path().join("cycle.kayo");
     std::fs::write(&file, "query q() -> Bool { base() } law base: q();").expect("cycle");
+    let file_str = file.to_string_lossy().into_owned();
     for command in ["check", "emit"] {
-        let out = Command::new(kayo_bin())
-            .args(["dsl", command])
-            .arg(&file)
-            .output()
-            .expect("run kayo");
-        assert!(!out.status.success());
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let out = run_kayo(&["dsl", command, &file_str]);
+        assert!(!out.success());
+        let stderr = out.stderr_lossy();
         assert!(stderr.contains("world2-cycle"), "{command}: {stderr}");
     }
 }

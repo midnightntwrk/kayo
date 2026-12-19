@@ -1,0 +1,14 @@
+[package]
+name = "kayo-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Safe, process-group-isolated subprocess runner and relocatable resource lookup for Kayo"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

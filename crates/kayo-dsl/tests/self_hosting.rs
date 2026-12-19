@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Stage-2 self-hosting verification:
+//! Self-hosting verification:
 //! 1. `semantics/k-in-kayo/k-module-to-kore.kayo`: compiles a structured K module to Reference-K
 //!    7.1.337 textual KORE across all 4 legs (`CoreEval == Native == Symbolic == Lean`), parses
 //!    and validates the emitted KORE via `kayo_kore`, AND executes it live in `kayo_symbolic`!
@@ -107,7 +107,7 @@ fn stage2_kayo_in_kayo_self_hosts_across_all_legs_and_kills_hillclimb_mutants() 
         );
     }
 
-    // Run anti-shortcut metamorphic properties & Core-IR mutation hill-climbing on both Stage-2 specs!
+    // Run anti-shortcut metamorphic properties & Core-IR mutation hill-climbing on both self-hosted specs!
     let k_path = repo_path("semantics/k-in-kayo/k-module-to-kore.kayo");
     let k_src = fs::read_to_string(&k_path).expect("read k-module-to-kore.kayo");
     let cases = vec![
@@ -118,7 +118,7 @@ fn stage2_kayo_in_kayo_self_hosts_across_all_legs_and_kills_hillclimb_mutants() 
     for p in &props {
         assert!(
             p.failures.is_empty(),
-            "metamorphic property `{}` failed on Stage-2 specs: {:?}",
+            "metamorphic property `{}` failed on self-hosted specs: {:?}",
             p.name,
             p.failures
         );
@@ -126,7 +126,7 @@ fn stage2_kayo_in_kayo_self_hosts_across_all_legs_and_kills_hillclimb_mutants() 
     let mut_report = run_core_ir_mutations(&cases, 24);
     assert!(
         mut_report.total >= 3 && mut_report.killed > 0,
-        "expected Stage-2 hillclimb to generate & kill Core-IR mutants: {mut_report:?}"
+        "expected self-hosted hillclimb to generate & kill Core-IR mutants: {mut_report:?}"
     );
     eprintln!(
         "  [STAGE-2 kayo-in-kayo] agreed across {legs:?}; hillclimb killed {}/{} Core-IR mutants",

@@ -18,8 +18,8 @@ KAYO=${KAYO:-"$HOME/git/workspaces/matching-logic/kayo/target/release/kayo"}
 D=.lake/c3-native
 "$KAYO" compile ../semantics/kore/kore.k --main-module KORE-NATIVE \
   --syntax-module KORE-NATIVE-SYNTAX --emit-standard-kore -o "$D"
-python3 tools/t5_suite.py "$D/definition.kore" --jobs 17 --budget 200 --case-ms 60000 --timeout 90
-python3 tools/t5_suite.py "$D/definition.kore" --jobs 17 --budget 200 --case-ms 390000 --timeout 450
+python3 tools/semantics_suite.py "$D/definition.kore" --jobs 17 --budget 200 --case-ms 60000 --timeout 90
+python3 tools/semantics_suite.py "$D/definition.kore" --jobs 17 --budget 200 --case-ms 390000 --timeout 450
 ```
 
 The generated definition has 5 modules, 21,311 sentences, 12,920,306 bytes
@@ -30,7 +30,7 @@ includes direct evaluation, lifting, search, outer replay and decoding.
 A timeout is the process deadline **including** load. It gives no expansion
 count. Rows count expansions, including the terminal one.
 
-`tools/t5_suite.py` supplies inputs from the corpus without expected answers.
+`tools/semantics_suite.py` supplies inputs from the corpus without expected answers.
 `Compare.lean` evaluates the direct request with fixed defaults and replay.
 It reads the written input, applies `Written.lift`, checks P1 and the gate,
 and calls `Exec.explore` with `Exec.scopedStep`. Before decoding, it rebuilds
@@ -69,7 +69,7 @@ The final three columns refer to the 390 s run. All times are in seconds.
 ¹ A killed process supplies no replay evidence. For each of the two legacy
 inputs I separately ran `.lake/build/bin/kore-lean "$file" "$module" "$start"
 --fixed-defaults --budget=200 --verify --json` with the paths from
-`t5_suite.rows(200)`. Both exited zero. Neither has a decoded outer answer.
+`semantics_suite.rows(200)`. Both exited zero. Neither has a decoded outer answer.
 
 ### Exact observations
 

@@ -12,7 +12,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::Path,
-    process::Command,
 };
 
 /// Pre-proof search result. Passing trials leave the statement open.
@@ -458,7 +457,8 @@ def {n}_check (cfg : Config) : Diagnostic :=
 /// # Errors
 /// Returns generation or filesystem errors.
 pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean");
+    let root = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
+        .ok_or_else(|| backend_error(&"cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?;
     let plausible = root
         .join("kayo-plausible")
         .canonicalize()
@@ -508,11 +508,13 @@ pub(crate) fn run(
 ) -> Result<BTreeMap<String, Check>, LangError> {
     let dir = tempfile::tempdir().map_err(|e| backend_error(&e))?;
     write(core, report, dir.path())?;
-    let out = Command::new("lake")
-        .current_dir(dir.path())
-        .args(["exe", "check-obligations", "--json"])
-        .output()
-        .map_err(|e| backend_error(&e))?;
+    let out = kayo_process::run(
+        &kayo_process::ProcessSpec::new("lake")
+            .current_dir(dir.path())
+            .args(["exe", "check-obligations", "--json"])
+            .timeout(std::time::Duration::from_secs(300)),
+    )
+    .map_err(|e| backend_error(&e))?;
     let results: BTreeMap<_, _> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<Diagnostic>(line).ok())

@@ -779,9 +779,11 @@ dependencies = [
  "kayo-frontend",
  "kayo-hooks",
  "kayo-kore",
+ "kayo-process",
  "kayo-symbolic",
  "postcard",
  "rayon",
+ "regex-automata",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -804,6 +806,7 @@ dependencies = [
  "kayo-hooks",
  "kayo-kore",
  "kayo-kore-corpus",
+ "kayo-process",
  "kayo-symbolic",
  "postcard",
  "rustc-hash",
@@ -825,6 +828,7 @@ dependencies = [
  "kayo-hooks",
  "kayo-kore",
  "kayo-native-rt",
+ "kayo-process",
  "kayo-symbolic",
  "regex-automata",
  "serde",
@@ -908,6 +912,13 @@ name = "kayo-native-rt"
 version = "0.1.0"
 
 [[package]]
+name = "kayo-process"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "kayo-symbolic"
 version = "0.1.0"
 dependencies = [
@@ -915,6 +926,7 @@ dependencies = [
  "kayo-bundle",
  "kayo-hooks",
  "kayo-kore",
+ "kayo-process",
  "num-bigint",
  "num-traits",
  "rustc-hash",

@@ -312,7 +312,7 @@ impl WorkspaceEngine {
             .or_insert(snap)
     }
 
-    /// Formats an open document using the Wave 1 CST-native formatter.
+    /// Formats an open document using the CST-native formatter.
     ///
     /// # Errors
     /// Returns [`FormatError`] on parse or self-check failure.

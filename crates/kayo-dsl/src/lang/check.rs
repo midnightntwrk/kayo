@@ -76,7 +76,7 @@ fn collect_prepass(program: &Program) -> PrePass {
 ///
 /// # Errors
 ///
-/// Returns [`LangError::Refusal`] with the exact canonical Stage-0 refusal code on any static
+/// Returns [`LangError::Refusal`] with the exact canonical refusal code on any static
 /// violation.
 #[expect(
     clippy::too_many_lines,

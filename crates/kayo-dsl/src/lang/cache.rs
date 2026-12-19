@@ -661,14 +661,18 @@ fn current_exe_digest() -> &'static str {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new(program);
-    if program == "lean" {
-        command.current_dir(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"),
-        );
+    let mut spec = kayo_process::ProcessSpec::new(program)
+        .args(args)
+        .timeout(std::time::Duration::from_secs(30))
+        .without_concurrency_limit();
+    if program == "lean"
+        && let Some(dir) =
+            kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+    {
+        spec = spec.current_dir(dir);
     }
-    let output = command.args(args).output().ok()?;
-    if !output.status.success() {
+    let output = kayo_process::run(&spec).ok()?;
+    if !output.success() {
         return None;
     }
     let text = String::from_utf8(output.stdout).ok()?;

@@ -201,7 +201,7 @@ kayo compile semantics/kore/kore.k --main-module KORE-NATIVE \
   --syntax-module KORE-NATIVE-SYNTAX --emit-standard-kore -o /tmp/kore-t5-bench
 cd kore-in-lean
 lake build
-python3 tools/t5_suite.py /tmp/kore-t5-bench/definition.kore
+python3 tools/semantics_suite.py /tmp/kore-t5-bench/definition.kore
 ```
 
 `kore-lean-compare DEFINITION_FILE` reads one TSV case per line from stdin

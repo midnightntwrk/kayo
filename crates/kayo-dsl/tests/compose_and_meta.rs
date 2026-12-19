@@ -5,10 +5,10 @@ use kayo_dsl::lang::{
     core_eval::{EvalOutcome, eval_program},
     elaborate_spec,
 };
+use kayo_process::{ProcessOutput, ProcessSpec};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     sync::OnceLock,
 };
 
@@ -16,14 +16,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn checked(out: &Output) -> String {
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+fn checked(out: &ProcessOutput) -> String {
+    let log = format!("{}{}", out.stdout_lossy(), out.stderr_lossy());
     assert!(
-        out.status.success() && !log.contains("warning:") && !log.contains("error:"),
+        out.success() && !log.contains("warning:") && !log.contains("error:"),
         "{log}"
     );
     log
@@ -32,11 +28,12 @@ fn checked(out: &Output) -> String {
 fn cli() -> &'static Path {
     static CLI: OnceLock<PathBuf> = OnceLock::new();
     CLI.get_or_init(|| {
-        let build = Command::new(env!("CARGO"))
-            .current_dir(root())
-            .args(["build", "-p", "kayo-cli", "--message-format=json"])
-            .output()
-            .expect("build CLI");
+        let build = kayo_process::run(
+            &ProcessSpec::new(env!("CARGO"))
+                .current_dir(root())
+                .args(["build", "-p", "kayo-cli", "--message-format=json"]),
+        )
+        .expect("build CLI");
         checked(&build)
             .lines()
             .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
@@ -69,11 +66,12 @@ impl Package {
             TOOLCHAIN
         );
         let log = checked(
-            &Command::new(cli())
-                .args(["lean", "audit"])
-                .arg(&self.0)
-                .output()
-                .expect("audit"),
+            &kayo_process::run(
+                &ProcessSpec::new(cli())
+                    .args(["lean", "audit"])
+                    .arg(&self.0),
+            )
+            .expect("audit"),
         );
         eprintln!("{}\n{log}", self.0.display());
         assert!(log.contains("Checked ") && log.contains("0 forbidden tokens"));
@@ -88,19 +86,20 @@ impl Package {
             expected,
             "theorem overlap" | "theorem noncommuting" | "theorem violation" | "theorem interference"
         );
-        let out = Command::new(cli())
-            .args(["lean", "meta"])
-            .arg(file)
-            .args(["--machine", machine, "--kind", kind, "--out"])
-            .arg(&self.0)
-            .args(args)
-            .output()
-            .expect("generate proof");
+        let out = kayo_process::run(
+            &ProcessSpec::new(cli())
+                .args(["lean", "meta"])
+                .arg(file)
+                .args(["--machine", machine, "--kind", kind, "--out"])
+                .arg(&self.0)
+                .args(args),
+        )
+        .expect("generate proof");
         if expect_counterexample {
             assert!(
-                !out.status.success(),
+                !out.success(),
                 "counterexample meta generation must exit non-zero: {}",
-                String::from_utf8_lossy(&out.stdout)
+                out.stdout_lossy()
             );
         } else {
             checked(&out);

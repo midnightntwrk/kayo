@@ -1,36 +1,34 @@
 #![forbid(unsafe_code)]
 //! Regenerate and audit the frozen language and machine proofs with the pinned toolchain.
 
+use kayo_process::ProcessSpec;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
 
-fn checked(command: &mut Command) -> String {
+fn checked(spec: &ProcessSpec) -> String {
     let start = Instant::now();
-    let output = command.output().expect("launch proof tool");
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    eprintln!("{command:?} took {:?}", start.elapsed());
+    let output = kayo_process::run(spec).expect("launch proof tool");
+    let log = format!("{}{}", output.stdout_lossy(), output.stderr_lossy());
+    eprintln!("{spec:?} took {:?}", start.elapsed());
     assert!(
-        output.status.success() && !log.contains("warning:") && !log.contains("error:"),
-        "{command:?}\n{log}"
+        output.success() && !log.contains("warning:") && !log.contains("error:"),
+        "{spec:?}\n{log}"
     );
     log
 }
 
 fn cli() -> PathBuf {
-    let messages = checked(Command::new(env!("CARGO")).args([
-        "build",
-        "-p",
-        "kayo-cli",
-        "--message-format=json",
-    ]));
+    let messages = checked(
+        &ProcessSpec::new(env!("CARGO")).args([
+            "build",
+            "-p",
+            "kayo-cli",
+            "--message-format=json",
+        ]),
+    );
     messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -84,15 +82,15 @@ fn dogfood_proofs() {
 fn check_package(kayo: &Path, package: &Path, specs: usize) {
     let generate = || {
         checked(
-            Command::new("./generate.sh")
+            &ProcessSpec::new("./generate.sh")
                 .current_dir(package)
-                .env("KAYO", kayo),
+                .env("KAYO", kayo.to_string_lossy().into_owned()),
         )
     };
-    let build = || checked(Command::new("lake").current_dir(package).arg("build"));
+    let build = || checked(&ProcessSpec::new("lake").current_dir(package).arg("build"));
     let lean = |args: &[&str]| {
         checked(
-            Command::new(kayo)
+            &ProcessSpec::new(kayo)
                 .current_dir(package)
                 .arg("lean")
                 .args(args),
@@ -105,7 +103,7 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
             .trim(),
         "leanprover/lean4:v4.37.0"
     );
-    let version = checked(Command::new("lean").current_dir(package).arg("--version"));
+    let version = checked(&ProcessSpec::new("lean").current_dir(package).arg("--version"));
     assert!(version.contains("version 4.37.0,"), "{version}");
     generate();
     check_imports(package);
@@ -127,7 +125,7 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
 
 #[test]
 fn workspace_clippy() {
-    checked(Command::new(env!("CARGO")).args([
+    checked(&ProcessSpec::new(env!("CARGO")).args([
         "clippy",
         "--workspace",
         "--all-targets",

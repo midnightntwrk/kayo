@@ -673,7 +673,7 @@ fn join_tokens_safely(toks: &[String]) -> String {
 }
 
 // ============================================================================
-// Wave 3: Unified Green/Red CST, Context-Aware CPCT+ Error Recovery &
+// Unified Green/Red CST, Context-Aware CPCT+ Error Recovery &
 // Topiary-Style Generic DSL Formatting for Any `CoreGrammar`
 // ============================================================================
 

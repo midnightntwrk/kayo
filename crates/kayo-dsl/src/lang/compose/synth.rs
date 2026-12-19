@@ -113,7 +113,7 @@ pub(crate) fn classify_and_synthesize_tape(
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
-    reason = "sub-machine Stage-0 struct/enum/helper synthesis"
+    reason = "sub-machine struct/enum/helper synthesis"
 )]
 pub(crate) fn ensure_machine_synthesized(mname: &str, ctx: &mut SubmachineContext<'_>) {
     if !ctx.synthesized_machines.insert(mname.to_owned()) {

@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::Args;
 use kayo_dsl::lang::core_ir::CoreProgram;
@@ -157,16 +156,17 @@ fn load_before_git_core(
 fn resolve_git_relative_path(path: &Path) -> Result<String, CliError> {
     let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let dir = abs.parent().unwrap_or_else(|| Path::new("."));
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| CliError::InvalidArgument(format!("git rev-parse: {e}")))?;
-    if !out.status.success() {
+    let out = kayo_process::run(
+        &kayo_process::ProcessSpec::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "--show-toplevel"]),
+    )
+    .map_err(|e| CliError::InvalidArgument(format!("git rev-parse: {e}")))?;
+    if !out.success() {
         return Ok(path.to_string_lossy().replace('\\', "/"));
     }
-    let root = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let root = PathBuf::from(out.stdout_lossy().trim());
     let root_canon = root.canonicalize().unwrap_or(root);
     let rel = abs.strip_prefix(&root_canon).unwrap_or(path);
     Ok(rel.to_string_lossy().replace('\\', "/"))
@@ -178,17 +178,18 @@ fn read_git_file(after_path: &Path, rev_spec: &str) -> Result<String, CliError> 
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&dir)
-        .arg("show")
-        .arg(rev_spec)
-        .output()
-        .map_err(|e| CliError::InvalidArgument(format!("git show {rev_spec}: {e}")))?;
-    if !out.status.success() {
+    let out = kayo_process::run(
+        &kayo_process::ProcessSpec::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .arg("show")
+            .arg(rev_spec),
+    )
+    .map_err(|e| CliError::InvalidArgument(format!("git show {rev_spec}: {e}")))?;
+    if !out.success() {
         return Err(CliError::InvalidArgument(format!(
             "git show {rev_spec} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            out.stderr_lossy().trim()
         )));
     }
     String::from_utf8(out.stdout)

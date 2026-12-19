@@ -14,9 +14,9 @@ def mixedGuards : IO Unit := do
   let bool := KSort.app "SortB" []
   for (ty,nested) in [(d,true),(d,false),(bool,true)] do
     let label := "mixed guards " ++ (if ty == d then "String" else "Bool") ++ (if nested then " nested" else " top")
-    let test := if ty == d then guard307.replace "SortB" "SortD" else guard307
+    let test := if ty == d then topEqTrueGuard.replace "SortB" "SortD" else topEqTrueGuard
     let other := if nested then "\\or{SortS{}}(" ++ test ++ ",\\equals{SortS{},SortS{}}(Lblb{}(),Lblc{}()))" else test
-    let body ← mutate text guard307 ("\\and{SortS{}}(" ++ guard307 ++ "," ++ other ++ ")")
+    let body ← mutate text topEqTrueGuard ("\\and{SortS{}}(" ++ topEqTrueGuard ++ "," ++ other ++ ")")
     for mode in [rs,weakRs] do
       let y ← elaborated body root start mode
       let r :: _ := y.signature.rules | fail label
@@ -60,7 +60,7 @@ def reassociatedGuards : IO Unit := do
       ("permuted",conj p (conj q e),grouped,c),
       ("disjunction",conj e (disj e (conj e f)),nested,c),
       ("idempotence",conj e (disj e e),conj go,b)] do
-    let body ← mutate text guard307 (Printer.pattern probe)
+    let body ← mutate text topEqTrueGuard (Printer.pattern probe)
     for (mode,rs) in modes do
       let tag := "reassociation " ++ label ++ " " ++ mode
       let y ← elaborated body root start rs
@@ -233,8 +233,8 @@ def conditionOperands : IO Unit := do
   let originalWeak ← answer "original weak requires" req root start weakRs
   let originalPost ← answer "original ensures" post postRoot postStart weakRs
   for (label,body) in [
-      ("guard implication implies",← mutate req guard307 ("\\implies{SortS{}}(\\top{SortS{}}()," ++ guard307 ++ ")")),
-      ("guard implication double negation",← mutate req guard307 ("\\not{SortS{}}(\\not{SortS{}}(" ++ guard307 ++ "))")),
+      ("guard implication implies",← mutate req topEqTrueGuard ("\\implies{SortS{}}(\\top{SortS{}}()," ++ topEqTrueGuard ++ ")")),
+      ("guard implication double negation",← mutate req topEqTrueGuard ("\\not{SortS{}}(\\not{SortS{}}(" ++ topEqTrueGuard ++ "))")),
       ("guard equivalence left",← mutate req literal (join "iff" top literal)),
       ("guard equivalence right",← mutate req literal (join "iff" literal top))] do
     for (mode,expected) in [(rs,original),(weakRs,originalWeak)] do
@@ -294,7 +294,7 @@ def conditionOperands : IO Unit := do
     let call := aliasName ++ "{}(X:SortN{})"
     extend (← mutate text side call) ("  alias " ++ aliasName ++
       "{}(SortN{}) : SortS{} where " ++ call ++ " := " ++ side ++ " []")
-  let lhs ← wrap req left307 "lhs"
+  let lhs ← wrap req guardedGoLhs "lhs"
   requiresCheck "unary lhs" lhs
   let rhs ← wrap post ("\\and{SortS{}} (" ++ twice ++ ", Lblb{}(X:SortN{}))") "rhs"
   expect "unary rhs" ((← answer "unary rhs" rhs postRoot postStart weakRs) ==

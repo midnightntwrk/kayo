@@ -17,7 +17,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use kayo_kore::ContentDigest;
@@ -234,8 +233,14 @@ impl ProveReport {
 pub fn z3_version() -> Option<String> {
     Z3_VERSION_CACHE
         .get_or_init(|| {
-            let out = Command::new("z3").arg("--version").output().ok()?;
-            if !out.status.success() {
+            let out = kayo_process::run(
+                &kayo_process::ProcessSpec::new("z3")
+                    .arg("--version")
+                    .timeout(std::time::Duration::from_secs(15))
+                    .without_concurrency_limit(),
+            )
+            .ok()?;
+            if !out.success() {
                 return None;
             }
             let text = String::from_utf8(out.stdout).ok()?;
@@ -728,26 +733,23 @@ enum Z3Outcome {
 }
 
 fn run_z3(smt: &str) -> Result<Z3Outcome, LangError> {
-    let mut child = Command::new("z3")
-        .args(["-in", "-smt2"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| LangError::Backend {
-            backend: "z3-prove",
-            detail: format!("failed to spawn `z3`: {e}"),
-        })?;
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new("z3").args(["-in", "-smt2"]),
+    )
+    .map_err(|e| LangError::Backend {
+        backend: "z3-prove",
+        detail: format!("failed to spawn `z3`: {e}"),
+    })?;
 
-    let mut stdin = child.stdin.take().ok_or_else(|| LangError::Backend {
+    let mut stdin = child.take_stdin().ok_or_else(|| LangError::Backend {
         backend: "z3-prove",
         detail: "failed to capture z3 stdin".into(),
     })?;
-    let stdout = child.stdout.take().ok_or_else(|| LangError::Backend {
+    let stdout = child.take_stdout().ok_or_else(|| LangError::Backend {
         backend: "z3-prove",
         detail: "failed to capture z3 stdout".into(),
     })?;
-    let mut stderr = child.stderr.take().ok_or_else(|| LangError::Backend {
+    let mut stderr = child.take_stderr().ok_or_else(|| LangError::Backend {
         backend: "z3-prove",
         detail: "failed to capture z3 stderr".into(),
     })?;

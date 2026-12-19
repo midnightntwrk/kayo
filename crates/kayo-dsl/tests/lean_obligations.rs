@@ -8,7 +8,8 @@ use kayo_dsl::lang::{
     elaborate_spec,
     prove::{prove_core_laws_with_z3, z3_available},
 };
-use std::{fs, process::Command};
+use kayo_process::ProcessSpec;
+use std::fs;
 
 const SOURCE: &str = r"
 law identity_list: forall xs: List<Int>. List::len(List::concat(xs, [])) == List::len(xs);
@@ -71,27 +72,19 @@ fn unknown_laws_compile_and_shrink() {
             }
         }
     }
-    let output = Command::new("lake")
-        .current_dir(root)
-        .args(["build"])
-        .output()
+    let output = kayo_process::run(&ProcessSpec::new("lake").current_dir(root).args(["build"]))
         .expect("Lake build");
-    let log = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        output.status.success() && !log.contains("warning:"),
-        "{log}"
-    );
-    let output = Command::new("lake")
-        .current_dir(root)
-        .args(["exe", "check-obligations", "--json"])
-        .output()
-        .expect("run checks");
+    let log = format!("{}{}", output.stdout_lossy(), output.stderr_lossy());
+    assert!(output.success() && !log.contains("warning:"), "{log}");
+    let output = kayo_process::run(
+        &ProcessSpec::new("lake")
+            .current_dir(root)
+            .args(["exe", "check-obligations", "--json"]),
+    )
+    .expect("run checks");
     assert_eq!(output.status.code(), Some(1));
-    let rows: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+    let rows: Vec<serde_json::Value> = output
+        .stdout_lossy()
         .lines()
         .filter_map(|s| serde_json::from_str(s).ok())
         .collect();
@@ -152,12 +145,14 @@ fn pending_query_laws_compile_and_are_falsified() {
     assert_eq!(report.unknown, 2);
     let dir = tempfile::tempdir().expect("package");
     obligations::write(&core, &report, dir.path()).expect("emit obligations");
-    let output = Command::new("lake")
-        .current_dir(dir.path())
-        .args(["exe", "check-obligations", "--json"])
-        .output()
-        .expect("run obligations");
-    let rows = String::from_utf8_lossy(&output.stdout)
+    let output = kayo_process::run(
+        &ProcessSpec::new("lake")
+            .current_dir(dir.path())
+            .args(["exe", "check-obligations", "--json"]),
+    )
+    .expect("run obligations");
+    let rows = output
+        .stdout_lossy()
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .collect::<Vec<_>>();
@@ -185,13 +180,15 @@ fn query_calling_law_compiles_and_is_falsified() {
             .trim(),
         "leanprover/lean4:v4.37.0"
     );
-    let output = Command::new("lake")
-        .current_dir(dir.path())
-        .args(["exe", "check-obligations", "--json"])
-        .output()
-        .expect("run checks");
+    let output = kayo_process::run(
+        &ProcessSpec::new("lake")
+            .current_dir(dir.path())
+            .args(["exe", "check-obligations", "--json"]),
+    )
+    .expect("run checks");
     assert_eq!(output.status.code(), Some(1));
-    let rows = String::from_utf8_lossy(&output.stdout)
+    let rows = output
+        .stdout_lossy()
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .collect::<Vec<_>>();

@@ -190,19 +190,20 @@ fn mutation_patch_matches_fresh_compile_digest_parity() {
 /// `semantics/kore/kore.k` compiles cleanly under Reference-K without parse/ambiguity errors.
 #[test]
 fn reference_k_kompile_smoke_when_installed() {
-    let probe = std::process::Command::new("kompile")
+    let probe = kayo_process::ProcessSpec::new("kompile")
         .arg("--version")
-        .output();
+        .timeout(std::time::Duration::from_secs(15))
+        .run();
     let Ok(out) = probe else {
         // Reference-K `kompile` is not installed on this host; skip smoke check cleanly.
         return;
     };
-    if !out.status.success() {
+    if !out.success() {
         return;
     }
     let root = kore_dir();
     let tmp = tempfile::tempdir().expect("tempdir for kompile");
-    let res = std::process::Command::new("kompile")
+    let res = kayo_process::ProcessSpec::new("kompile")
         .arg(root.join("kore.k"))
         .arg("--main-module")
         .arg("KORE-NATIVE")
@@ -214,12 +215,13 @@ fn reference_k_kompile_smoke_when_installed() {
         .arg("llvm")
         .arg("-o")
         .arg(tmp.path().join("kore-kompiled"))
-        .output()
+        .timeout(std::time::Duration::from_secs(300))
+        .run()
         .expect("run kompile");
     assert!(
-        res.status.success(),
+        res.success(),
         "Reference-K kompile failed on semantics/kore/kore.k:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&res.stdout),
-        String::from_utf8_lossy(&res.stderr)
+        res.stdout_lossy(),
+        res.stderr_lossy()
     );
 }

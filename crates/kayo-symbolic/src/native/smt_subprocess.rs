@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,17 +78,11 @@ impl SmtSolverBinary {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn apply_default_args(&self, command: &mut Command) {
+    fn default_args(&self) -> Vec<String> {
         match self {
-            Self::Z3(_) => {
-                command.args(["-in", "-smt2"]);
-            }
-            Self::Cvc5(_) => {
-                command.args(["--lang", "smt2", "--incremental"]);
-            }
-            Self::Custom { args, .. } => {
-                command.args(args);
-            }
+            Self::Z3(_) => vec!["-in".to_owned(), "-smt2".to_owned()],
+            Self::Cvc5(_) => vec!["--lang".to_owned(), "smt2".to_owned(), "--incremental".to_owned()],
+            Self::Custom { args, .. } => args.clone(),
         }
     }
 }
@@ -1356,9 +1350,9 @@ mod host_subprocess {
     use std::fmt::Write as _;
 
     use super::{
-        Arc, AtomicU64, BufRead, BufReader, BufWriter, Child, ChildStderr, ChildStdin, ChildStdout,
-        Command, Ordering, Predicate, Read, SmtEncoderState, SmtSatResult, SmtSolverFactory,
-        SmtSolverSession, Stdio, SubprocessSmtConfig, SymbolTable, SymbolicError, Write,
+        Arc, AtomicU64, BufRead, BufReader, BufWriter, ChildStderr, ChildStdin, ChildStdout,
+        Ordering, Predicate, Read, SmtEncoderState, SmtSatResult, SmtSolverFactory,
+        SmtSolverSession, SubprocessSmtConfig, SymbolTable, SymbolicError, Write,
     };
 
 /// Process-group-guarded SMT-LIB2 solver subprocess implementing [`SmtSolverSession`].
@@ -1368,7 +1362,7 @@ mod host_subprocess {
 /// child has not yet exited, without any `unsafe` code.
 #[derive(Debug)]
 pub struct SubprocessSmtSession {
-    child: Child,
+    child: kayo_process::StreamingChild,
     stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
     stderr: Option<ChildStderr>,
@@ -1390,40 +1384,31 @@ impl SubprocessSmtSession {
         rlimit_override: Option<u32>,
         symbol_table: Option<&SymbolTable>,
     ) -> Result<Self, SymbolicError> {
-        let mut command = Command::new(config.solver.program());
-        config.solver.apply_default_args(&mut command);
-        command.args(&config.extra_args);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let spec = kayo_process::ProcessSpec::new(config.solver.program())
+            .args(config.solver.default_args())
+            .args(&config.extra_args)
+            .without_concurrency_limit();
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            command.process_group(0);
-        }
-
-        let mut child = command.spawn().map_err(|err| {
+        let mut child = kayo_process::StreamingChild::spawn(&spec).map_err(|err| {
             SymbolicError::Engine(format!(
                 "failed to spawn SMT solver `{}`: {err}",
                 config.solver.program().display()
             ))
         })?;
 
-        let Some(stdin) = child.stdin.take() else {
-            terminate_orphan_child(&mut child);
+        let Some(stdin) = child.take_stdin() else {
+            child.kill_and_reap();
             return Err(SymbolicError::Engine(
                 "spawned SMT solver did not expose piped stdin".to_owned(),
             ));
         };
-        let Some(stdout) = child.stdout.take() else {
-            terminate_orphan_child(&mut child);
+        let Some(stdout) = child.take_stdout() else {
+            child.kill_and_reap();
             return Err(SymbolicError::Engine(
                 "spawned SMT solver did not expose piped stdout".to_owned(),
             ));
         };
-        let stderr = child.stderr.take();
+        let stderr = child.take_stderr();
 
         let encoder =
             symbol_table.map_or_else(SmtEncoderState::new, SmtEncoderState::with_symbol_table);
@@ -1512,35 +1497,9 @@ impl SubprocessSmtSession {
         if self.reaped {
             return;
         }
-        #[cfg(unix)]
-        {
-            let pid = self.child.id();
-            let _ = Command::new("kill")
-                .args(["-s", "KILL", "--", &format!("-{pid}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.kill_and_reap();
         self.reaped = true;
     }
-}
-
-fn terminate_orphan_child(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pid = child.id();
-        let _ = Command::new("kill")
-            .args(["-s", "KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 impl SmtSolverSession for SubprocessSmtSession {

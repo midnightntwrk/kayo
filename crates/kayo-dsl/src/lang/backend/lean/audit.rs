@@ -16,7 +16,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Error};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
 /// Environment variable that explicitly opts into `lake check/comparator --inadvisably-no-sandbox`
@@ -203,13 +202,9 @@ fn uses_sources_config(dir: &Path) -> bool {
         .is_ok_and(|src| src.contains("get_config? sources"))
 }
 
-fn checked_output(output: &Output, label: &str) -> io::Result<String> {
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if output.status.success() {
+fn checked_output(output: &kayo_process::ProcessOutput, label: &str) -> io::Result<String> {
+    let text = format!("{}{}", output.stdout_lossy(), output.stderr_lossy());
+    if output.success() {
         Ok(text)
     } else {
         Err(Error::other(format!(
@@ -219,16 +214,23 @@ fn checked_output(output: &Output, label: &str) -> io::Result<String> {
     }
 }
 
+fn proc_err(err: kayo_process::ProcessError) -> io::Error {
+    Error::other(err)
+}
+
 fn ensure_lake_manifest(dir: &Path, modules: &[String]) -> io::Result<()> {
     if dir.join("lake-manifest.json").try_exists()? {
         return Ok(());
     }
-    let mut cmd = Command::new("lake");
-    cmd.current_dir(dir);
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
+        .timeout(std::time::Duration::from_secs(600));
     if uses_sources_config(dir) && !modules.is_empty() {
-        cmd.arg("-R").arg(format!("-Ksources={}", modules.join(",")));
+        spec = spec
+            .arg("-R")
+            .arg(format!("-Ksources={}", modules.join(",")));
     }
-    let out = cmd.arg("build").output()?;
+    let out = spec.arg("build").run().map_err(proc_err)?;
     checked_output(&out, "lake build (manifest initialization)")?;
     Ok(())
 }
@@ -249,9 +251,9 @@ fn parse_lake_json<T: for<'de> Deserialize<'de>>(stdout: &str, label: &str) -> i
     )))
 }
 
-fn format_sandbox_hint(output: &Output, label: &str) -> Error {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn format_sandbox_hint(output: &kayo_process::ProcessOutput, label: &str) -> Error {
+    let stdout = output.stdout_lossy();
+    let stderr = output.stderr_lossy();
     let combined = format!("{stdout}{stderr}");
     if output.status.code() == Some(2)
         && (combined.contains("bwrap") || combined.contains("Creating new namespace failed"))
@@ -298,17 +300,24 @@ fn stdlib_init_opaques(dir: &Path) -> io::Result<&'static BTreeSet<String>> {
 }
 
 fn collect_export_opaques(dir: &Path, modules: &[String]) -> io::Result<BTreeSet<String>> {
-    let mut child = Command::new("lake")
-        .current_dir(dir)
-        .args(["env", "leanexport"])
-        .args(modules)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new("lake")
+            .current_dir(dir)
+            .args(["env", "leanexport"])
+            .args(modules),
+    )
+    .map_err(proc_err)?;
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
+    let stderr = child.take_stderr();
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stderr {
+            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+        }
+        buf
+    });
     let mut opaques = BTreeSet::new();
     let mut names = BTreeMap::<u64, String>::new();
     names.insert(0, String::new());
@@ -327,13 +336,11 @@ fn collect_export_opaques(dir: &Path, modules: &[String]) -> io::Result<BTreeSet
             opaques.insert(name.clone());
         }
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
+    let status = child.wait()?;
+    let stderr_text = err_thread.join().unwrap_or_default();
+    if !status.success() {
         return Err(Error::other(format!(
-            "leanexport {:?} failed ({}): {}",
-            modules,
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "leanexport {modules:?} failed ({status}): {stderr_text}"
         )));
     }
     Ok(opaques)
@@ -475,17 +482,24 @@ fn verify_leanexport_policy(
         return Err(Error::other("no Lean modules found to audit"));
     }
     let init_opaques = stdlib_init_opaques(dir)?;
-    let mut child = Command::new("lake")
-        .current_dir(dir)
-        .args(["env", "leanexport"])
-        .args(modules)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = kayo_process::StreamingChild::spawn(
+        &kayo_process::ProcessSpec::new("lake")
+            .current_dir(dir)
+            .args(["env", "leanexport"])
+            .args(modules),
+    )
+    .map_err(proc_err)?;
     let stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
+    let stderr = child.take_stderr();
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut s) = stderr {
+            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
+        }
+        buf
+    });
     let mut names = BTreeMap::<u64, String>::new();
     names.insert(0, String::new());
     let mut violations = Vec::new();
@@ -509,12 +523,11 @@ fn verify_leanexport_policy(
         );
     }
 
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
+    let status = child.wait()?;
+    let stderr_text = err_thread.join().unwrap_or_default();
+    if !status.success() {
         return Err(Error::other(format!(
-            "leanexport policy pass failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "leanexport policy pass failed ({status}): {stderr_text}"
         )));
     }
     if !violations.is_empty() {
@@ -762,18 +775,18 @@ fn run_lake_check(
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    let mut cmd = Command::new("lake");
-    cmd.current_dir(dir).arg("check");
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
+        .arg("check")
+        .timeout(std::time::Duration::from_secs(600));
     if paranoid {
-        cmd.arg("--paranoid");
+        spec = spec.arg("--paranoid");
     }
     if no_sandbox_requested() {
-        cmd.arg("--inadvisably-no-sandbox");
+        spec = spec.arg("--inadvisably-no-sandbox");
     }
-    cmd.arg("--json");
-
-    let output = cmd.output()?;
-    if !output.status.success() {
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
         return Err(format_sandbox_hint(&output, "lake check"));
     }
     let parsed: LakeCheckJson =
@@ -821,9 +834,12 @@ fn run_lake_check(
 
     // Ensure `.olean`s exist locally for the streaming `leanexport` policy pass (when `lake check`
     // ran inside a read-only `bwrap` sandbox, `.lake` may not yet contain fresh `.olean`s).
-    let mut build_cmd = Command::new("lake");
-    build_cmd.current_dir(dir).arg("build");
-    let build_out = build_cmd.output()?;
+    let build_out = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
+        .arg("build")
+        .timeout(std::time::Duration::from_secs(600))
+        .run()
+        .map_err(proc_err)?;
     checked_output(&build_out, "lake build (for leanexport policy pass)")?;
 
     let theorems = verify_leanexport_policy(dir, modules, policy)?;
@@ -857,21 +873,20 @@ fn run_lake_comparator(
     ensure_lake_manifest(dir, modules)?;
     scan_implemented_by(dir)?;
 
-    let mut cmd = Command::new("lake");
-    cmd.current_dir(dir)
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(dir)
         .arg("comparator")
         .arg("--config")
-        .arg(config);
+        .arg(config)
+        .timeout(std::time::Duration::from_secs(600));
     if paranoid {
-        cmd.arg("--paranoid");
+        spec = spec.arg("--paranoid");
     }
     if no_sandbox_requested() {
-        cmd.arg("--inadvisably-no-sandbox");
+        spec = spec.arg("--inadvisably-no-sandbox");
     }
-    cmd.arg("--json");
-
-    let output = cmd.output()?;
-    if !output.status.success() {
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
         return Err(format_sandbox_hint(&output, "lake comparator"));
     }
     let parsed: LakeComparatorJson =
@@ -958,17 +973,19 @@ pub fn run_with_policy(
 
     match mode {
         Mode::Build(heartbeats) => {
-            let mut build = Command::new("lake");
-            build.current_dir(dir);
+            let mut build = kayo_process::ProcessSpec::new("lake")
+                .current_dir(dir)
+                .timeout(std::time::Duration::from_secs(600));
             if uses_sources_config(dir) && !modules.is_empty() {
-                build
+                build = build
                     .arg("-R")
                     .arg(format!("-Ksources={}", modules.join(",")));
             }
             if heartbeats {
-                build.arg("-Kheartbeats=true");
+                build = build.arg("-Kheartbeats=true");
             }
-            let log = checked_output(&build.arg("build").output()?, "lake build")?;
+            let out = build.arg("build").run().map_err(proc_err)?;
+            let log = checked_output(&out, "lake build")?;
             Ok(AuditSummary {
                 judgement: "built".to_owned(),
                 sandboxed: false,
@@ -1073,24 +1090,28 @@ pub fn verify_law_statements(
     let tmp = tempfile::tempdir()?;
     let ws = tmp.path();
     let cfg_path = write_comparator_workspace(ws, &pkg_abs, &solution_imports, obligations)?;
-    let upd = Command::new("lake").current_dir(ws).arg("update").output()?;
+    let upd = kayo_process::ProcessSpec::new("lake")
+        .current_dir(ws)
+        .arg("update")
+        .timeout(std::time::Duration::from_secs(300))
+        .run()
+        .map_err(proc_err)?;
     checked_output(&upd, "lake update (comparator workspace)")?;
 
-    let mut cmd = Command::new("lake");
-    cmd.current_dir(ws)
+    let mut spec = kayo_process::ProcessSpec::new("lake")
+        .current_dir(ws)
         .arg("comparator")
         .arg("--config")
-        .arg(&cfg_path);
+        .arg(&cfg_path)
+        .timeout(std::time::Duration::from_secs(600));
     if paranoid {
-        cmd.arg("--paranoid");
+        spec = spec.arg("--paranoid");
     }
     if no_sandbox_requested() {
-        cmd.arg("--inadvisably-no-sandbox");
+        spec = spec.arg("--inadvisably-no-sandbox");
     }
-    cmd.arg("--json");
-
-    let output = cmd.output()?;
-    if !output.status.success() {
+    let output = spec.arg("--json").run().map_err(proc_err)?;
+    if !output.success() {
         return Err(format_sandbox_hint(&output, "lake comparator"));
     }
     let parsed: LakeComparatorJson =

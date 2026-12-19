@@ -445,7 +445,7 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
     );
     assert_eq!(mod_res.unresolved, 0);
 
-    // Verify the 3 raw-character negative controls (`c1332`, `c6942`, `c6951`) parse cleanly
+    // Verify the 3 raw-character negative controls parse cleanly
     // through `kore-syntax.k` Earley fallback into `KastTerm`!
     let syntax_src =
         fs::read_to_string(native_dir.join("kore-syntax.k")).expect("read kore-syntax.k");
@@ -454,31 +454,31 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
         .expect("build KORE-NATIVE-SYNTAX grammar");
     let lexer = kayo_frontend::Lexer::from_grammar(&grammar).expect("build lexer");
 
-    let c1332_def = fs::read_to_string(
+    let raw_tab_def = fs::read_to_string(
         native_dir
             .join("controls/c1332-g-string-literal-raw-character/c1332-g-string-literal-raw-character.kore"),
     )
-    .expect("read c1332");
-    let c6942_pgm = fs::read_to_string(
+    .expect("read raw-tab DEF fixture");
+    let raw_utf8_pgm = fs::read_to_string(
         native_dir
             .join("controls/c6942-mintcensus-t463-start-raw-literal-unused-alias-argument/start.kore"),
     )
-    .expect("read c6942");
-    let c6951_pgm = fs::read_to_string(
+    .expect("read raw-UTF8 PGM fixture");
+    let raw_utf8_stop_pgm = fs::read_to_string(
         native_dir
             .join("controls/c6951-mintcensus3-t492-start-raw-literal-expansion-stop/start.kore"),
     )
-    .expect("read c6951");
+    .expect("read raw-UTF8 expansion-stop PGM fixture");
 
-    let t1332 = kayo_check::parse_kore_with_syntax_fallback(&c1332_def, true, Some((&grammar, &lexer)))
-        .expect("c1332 raw-tab DEF must parse via fallback");
-    assert!(matches!(t1332, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'Definition"));
-    let t6942 = kayo_check::parse_kore_with_syntax_fallback(&c6942_pgm, false, Some((&grammar, &lexer)))
-        .expect("c6942 raw-UTF8 PGM must parse via fallback");
-    assert!(matches!(t6942, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'App"));
-    let t6951 = kayo_check::parse_kore_with_syntax_fallback(&c6951_pgm, false, Some((&grammar, &lexer)))
-        .expect("c6951 raw-UTF8 PGM must parse via fallback");
-    assert!(matches!(t6951, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'LeftAssoc"));
+    let t_raw_tab = kayo_check::parse_kore_with_syntax_fallback(&raw_tab_def, true, Some((&grammar, &lexer)))
+        .expect("raw-tab DEF must parse via fallback");
+    assert!(matches!(t_raw_tab, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'Definition"));
+    let t_raw_utf8 = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_pgm, false, Some((&grammar, &lexer)))
+        .expect("raw-UTF8 PGM must parse via fallback");
+    assert!(matches!(t_raw_utf8, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'App"));
+    let t_raw_utf8_stop = kayo_check::parse_kore_with_syntax_fallback(&raw_utf8_stop_pgm, false, Some((&grammar, &lexer)))
+        .expect("raw-UTF8 expansion-stop PGM must parse via fallback");
+    assert!(matches!(t_raw_utf8_stop, kayo_kore::KastTerm::Apply { ref label, .. } if label == "kore'LeftAssoc"));
 }
 
 fn collect_rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -520,6 +520,10 @@ fn contains_word_token(line: &str, token: &str) -> bool {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single end-to-end quarantine and naming-hygiene scan over all core crates"
+)]
 fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
     let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -527,30 +531,54 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
         .to_path_buf();
 
     let core_crates = [
+        "kayo-process",
         "kayo-kore",
         "kayo-hooks",
         "kayo-bundle",
+        "kayo-k-prelude",
         "kayo-frontend",
         "kayo-symbolic",
         "kayo-dsl",
+        "kayo-native-rt",
         "kayo-check",
     ];
     let forbidden_substrings = [
-        "FORM-BEFORE-IDEM",
-        "KK-WAVE0",
-        "KK-READINGS",
-        "expect.ts",
-        "k-rust-a8",
-        "KK-BOUNDARY",
-        "kk:t",
-        "t409",
-        "KORE-NATIVE",
-        "OWEDFIX",
-        "KILLERS",
-        "HOOKFORM",
-        "ATTRFORM",
+        concat!("FORM-BEFORE-", "IDEM"),
+        concat!("KK-", "WAVE0"),
+        concat!("KK-", "READINGS"),
+        concat!("expect.", "ts"),
+        concat!("k-rust-", "a8"),
+        concat!("KK-", "BOUNDARY"),
+        concat!("kk:", "t"),
+        concat!("t", "409"),
+        concat!("KORE-", "NATIVE"),
+        concat!("OWED", "FIX"),
+        concat!("KILL", "ERS"),
+        concat!("HOOK", "FORM"),
+        concat!("ATTR", "FORM"),
     ];
-    let forbidden_words = ["a8"];
+    let forbidden_words = [concat!("a", "8")];
+    let ticket_sprawl_re = regex_automata::hybrid::regex::Regex::new(concat!(
+        r"(?-u:\b)(?:",
+        "CA",
+        r"-\d{2}|",
+        "Wave",
+        r"\s+\d|",
+        "Stage",
+        r"[- ]\d|",
+        "W",
+        r"[1-3]|",
+        "T",
+        r"0[1-9]|",
+        "T",
+        r"1[0-9]|",
+        "kk:",
+        r"t\d+|",
+        "c",
+        r"\d{3,5})(?-u:\b)",
+    ))
+    .expect("compile naming hygiene regex");
+    let mut ticket_sprawl_cache = ticket_sprawl_re.create_cache();
 
     let mut violations = Vec::new();
 
@@ -566,28 +594,50 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
             ));
         }
 
-        let src_dir = crate_dir.join("src");
-        let mut rs_files = Vec::new();
-        collect_rust_sources(&src_dir, &mut rs_files);
-        for file in rs_files {
-            let content = fs::read_to_string(&file)
-                .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
-            for (line_idx, line) in content.lines().enumerate() {
-                for &needle in &forbidden_substrings {
-                    if line.contains(needle) {
-                        violations.push(format!(
-                            "{}:{}: forbidden C-06/C-08 identifier `{needle}`",
-                            file.display(),
-                            line_idx + 1
-                        ));
+        for subdir in ["src", "tests"] {
+            let dir = crate_dir.join(subdir);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut rs_files = Vec::new();
+            collect_rust_sources(&dir, &mut rs_files);
+            for file in rs_files {
+                let content = fs::read_to_string(&file)
+                    .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+                for (line_idx, line) in content.lines().enumerate() {
+                    if subdir == "src" {
+                        for &needle in &forbidden_substrings {
+                            if line.contains(needle) {
+                                violations.push(format!(
+                                    "{}:{}: forbidden C-06/C-08 identifier `{needle}`",
+                                    file.display(),
+                                    line_idx + 1
+                                ));
+                            }
+                        }
+                        for &word in &forbidden_words {
+                            if contains_word_token(line, word) {
+                                violations.push(format!(
+                                    "{}:{}: forbidden C-08 codename `{word}`",
+                                    file.display(),
+                                    line_idx + 1
+                                ));
+                            }
+                        }
                     }
-                }
-                for &word in &forbidden_words {
-                    if contains_word_token(line, word) {
+
+                    // In `tests/`, real on-disk `semantics/kore/controls/` fixture directory paths
+                    // (e.g. `"controls/c1332-..."`) are corpus references, not code ticket sprawl.
+                    let is_corpus_control_path = subdir == "tests"
+                        && (line.contains("\"controls/c") || line.contains("controls_dir_path()"));
+                    if !is_corpus_control_path
+                        && let Some(m) = ticket_sprawl_re.find(&mut ticket_sprawl_cache, line)
+                    {
                         violations.push(format!(
-                            "{}:{}: forbidden C-08 codename `{word}`",
+                            "{}:{}: forbidden ticket/wave/stage identifier `{}`",
                             file.display(),
-                            line_idx + 1
+                            line_idx + 1,
+                            &line[m.range()]
                         ));
                     }
                 }
@@ -597,7 +647,81 @@ fn core_crates_respect_c06_c08_hygiene_and_quarantine_boundary() {
 
     assert!(
         violations.is_empty(),
-        "C-06/C-08 core crate quarantine violations:\n{}",
+        "C-06/C-08 core crate quarantine & naming hygiene violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn all_crates_avoid_non_test_cargo_manifest_dir() {
+    let crates_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates parent dir")
+        .to_path_buf();
+    let all_crates = [
+        "kayo-process",
+        "kayo-kore",
+        "kayo-hooks",
+        "kayo-bundle",
+        "kayo-k-prelude",
+        "kayo-frontend",
+        "kayo-symbolic",
+        "kayo-dsl",
+        "kayo-native-rt",
+        "kayo-check",
+        "kayo-kore-corpus",
+        "kayo-cli",
+    ];
+    let needle = concat!("CARGO_", "MANIFEST_DIR");
+    let mut violations = Vec::new();
+    for crate_name in all_crates {
+        let src_dir = crates_root.join(crate_name).join("src");
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let mut rs_files = Vec::new();
+        collect_rust_sources(&src_dir, &mut rs_files);
+        for file in rs_files {
+            let content = fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("read {}: {err}", file.display()));
+            let mut in_cfg_test = false;
+            let mut cfg_test_pending = false;
+            let mut cfg_test_depth: usize = 0;
+            for (line_idx, line) in content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed == "#[cfg(test)]" {
+                    cfg_test_pending = true;
+                }
+                if !in_cfg_test && !cfg_test_pending && line.contains(needle) && !trimmed.starts_with("//") {
+                    violations.push(format!(
+                        "{}:{}: non-test production source must not bake `{needle}`",
+                        file.display(),
+                        line_idx + 1
+                    ));
+                }
+                if cfg_test_pending || in_cfg_test {
+                    for ch in line.chars() {
+                        if ch == '{' {
+                            in_cfg_test = true;
+                            cfg_test_pending = false;
+                            cfg_test_depth += 1;
+                        } else if ch == '}' && in_cfg_test {
+                            cfg_test_depth = cfg_test_depth.saturating_sub(1);
+                            if cfg_test_depth == 0 {
+                                in_cfg_test = false;
+                            }
+                        }
+                    }
+                    if cfg_test_pending && trimmed.ends_with(';') {
+                        cfg_test_pending = false;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Non-test CARGO_MANIFEST_DIR violations:\n{}",
         violations.join("\n")
     );
 }
@@ -616,6 +740,7 @@ fn all_crates_avoid_hardcoded_home_paths() {
         concat!("GLOBAL-", "PRACTICE"),
     ];
     let all_crates = [
+        "kayo-process",
         "kayo-kore",
         "kayo-hooks",
         "kayo-bundle",
@@ -623,6 +748,7 @@ fn all_crates_avoid_hardcoded_home_paths() {
         "kayo-frontend",
         "kayo-symbolic",
         "kayo-dsl",
+        "kayo-native-rt",
         "kayo-check",
         "kayo-kore-corpus",
         "kayo-cli",

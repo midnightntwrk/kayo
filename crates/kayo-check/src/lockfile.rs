@@ -435,21 +435,21 @@ mod tests {
 
         let mut hints = HintsFile::default();
         hints.record_case_hint(
-            CaseId("c002".to_owned()),
+            CaseId("case-beta".to_owned()),
             CaseHint {
                 polls: Some(420),
                 steps: Some(15),
             },
         );
-        hints.record_fastest_killer("m001", CaseId("c002".to_owned()));
-        hints.record_fastest_killer("m001", CaseId("c001".to_owned()));
-        hints.record_fastest_killer("m001", CaseId("c002".to_owned()));
+        hints.record_fastest_killer("m001", CaseId("case-beta".to_owned()));
+        hints.record_fastest_killer("m001", CaseId("case-alpha".to_owned()));
+        hints.record_fastest_killer("m001", CaseId("case-beta".to_owned()));
 
         assert_eq!(
             hints.fastest_killers.get("m001"),
             Some(&vec![
-                CaseId("c002".to_owned()),
-                CaseId("c001".to_owned()),
+                CaseId("case-beta".to_owned()),
+                CaseId("case-alpha".to_owned()),
             ])
         );
 

@@ -61,5 +61,5 @@ kayo compile semantics/kore/kore.k \
   --main-module KORE-NATIVE --syntax-module KORE-NATIVE-SYNTAX \
   --emit-standard-kore -o /tmp/kore-t5-def
 cd kore-in-lean
-python3 tools/t5_suite.py /tmp/kore-t5-def/definition.kore --budget 200 --case-ms 30000 --timeout 180
+python3 tools/semantics_suite.py /tmp/kore-t5-def/definition.kore --budget 200 --case-ms 30000 --timeout 180
 ```

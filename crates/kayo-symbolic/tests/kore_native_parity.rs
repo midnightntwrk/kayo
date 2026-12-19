@@ -1040,7 +1040,7 @@ fn live_z3_symbolic_guard_discharge_and_kore_native_end_to_end() {
     let kore_to_kast = build_kore_to_kast_label_map(&kore_def);
 
     let case_dir = controls_dir_path().join("c1-t409-alone");
-    let case = load_control_case(&case_dir).expect("c1-t409-alone loads");
+    let case = load_control_case(&case_dir).expect("baseline control loads");
     let init_term = build_init_config(
         &case.def_src,
         &case.pgm_src,
@@ -1082,7 +1082,7 @@ fn live_z3_symbolic_guard_discharge_and_kore_native_end_to_end() {
         case.expected_answers
     );
     println!(
-        "NativeSymbolicEngine::run (Z3 enabled) on c1-t409-alone PASS: steps={}, polls={}, answer={ans}",
+        "NativeSymbolicEngine::run (Z3 enabled) on baseline control PASS: steps={}, polls={}, answer={ans}",
         kore_out.steps, kore_out.polls
     );
 }

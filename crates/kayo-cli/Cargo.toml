@@ -30,6 +30,7 @@ kayo-frontend = { workspace = true }
 kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
 kayo-kore = { workspace = true }
 kayo-kore-corpus = { workspace = true, default-features = false }
+kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 postcard = { workspace = true }
 rustc-hash = { workspace = true }

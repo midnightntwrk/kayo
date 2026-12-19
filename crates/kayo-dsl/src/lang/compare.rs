@@ -35,7 +35,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -166,9 +165,9 @@ pub enum CanonicalOutcome {
         /// Canonical `kayo-val/1` value representation.
         value: String,
     },
-    /// Canonical refusal with Stage-0 refusal reason code.
+    /// Canonical refusal with refusal reason code.
     Refused {
-        /// Canonical Stage-0 refusal code.
+        /// Canonical refusal code.
         code: String,
         /// Static vs runtime refusal phase.
         phase: RefusalPhase,
@@ -326,7 +325,7 @@ impl CompareReport {
     }
 }
 
-/// Render a [`Val`] into canonical `kayo-val/1` text (erasing integer width tags to match Stage 0).
+/// Render a [`Val`] into canonical `kayo-val/1` text (erasing integer width tags).
 #[must_use]
 pub fn canonicalize_val(val: &Val) -> String {
     match val {
@@ -1110,9 +1109,9 @@ pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(),
     check_canon_val_against_ty(&parsed, ty)
 }
 
-/// Temporary W1-T2 bridge for `trap-assert-all-legs`: `typecheck.rs` already types tail
-/// `assert(c)` as `Unit`, while all evaluators still return `bool(true)` until `W2-T1` unifies
-/// both `.kayo` specs, all backends, and `corpus/{16,18}` to `Unit`.
+/// Temporary compatibility bridge for tail `assert(c)`: `typecheck.rs` already types tail
+/// `assert(c)` as `Unit`, while all evaluators still return `bool(true)` until the specs,
+/// backends, and corpus are unified on `Unit`.
 fn ends_with_tail_assert(expr: &crate::lang::core_ir::Expr) -> bool {
     match expr {
         crate::lang::core_ir::Expr::Assert { rest: None, .. } => true,
@@ -1574,13 +1573,11 @@ pub const KORE_LEAN_BUDGET: u64 = 100_000;
 /// Resolve the `kore-lean` binary: `$KAYO_KORE_LEAN`, else `<repo>/kore-in-lean/.lake/build/bin/kore-lean`.
 #[must_use]
 pub fn resolve_kore_lean_binary() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("KAYO_KORE_LEAN") {
-        let p = PathBuf::from(p);
-        return p.is_file().then_some(p);
-    }
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../kore-in-lean/.lake/build/bin/kore-lean");
-    p.is_file().then_some(p)
+    kayo_process::find_repo_resource(
+        Some("KAYO_KORE_LEAN"),
+        "kore-in-lean/.lake/build/bin/kore-lean",
+    )
+    .filter(|p| p.is_file())
 }
 
 /// Locate the strict KORE interpreter.
@@ -1598,7 +1595,6 @@ fn kore_lean_timeout(default_secs: u64) -> std::time::Duration {
 }
 
 /// Run `kore-lean <def> KAYO-SPEC <start> --eval-mode=cbv --verify --json` and map its answer.
-#[expect(clippy::too_many_lines, reason = "one place maps every kore-lean exit code and JSON key")]
 fn run_kore_lean(
     bin: &Path,
     def_path: &Path,
@@ -1612,8 +1608,8 @@ fn run_kore_lean(
             message: format!("kore-lean-io:{e}"),
         };
     }
-    let mut cmd = Command::new(bin);
-    cmd.arg(def_path)
+    let run_res = kayo_process::ProcessSpec::new(bin)
+        .arg(def_path)
         .arg("KAYO-SPEC")
         .arg(&start_path)
         .arg("--eval-mode=cbv")
@@ -1621,60 +1617,30 @@ fn run_kore_lean(
         .arg("--json")
         .arg(format!("--budget={KORE_LEAN_BUDGET}"))
         .args(KORE_LEAN_READINGS)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        .timeout(timeout)
+        .run();
+    let _ = fs::remove_file(&start_path);
+    let out = match run_res {
+        Ok(o) => o,
+        Err(err) if err.is_not_found() => {
             return CanonicalOutcome::NotRun {
                 reason: missing_tool("kore-lean"),
             };
         }
-        Err(e) => {
+        Err(err) if err.is_timed_out() => {
+            return CanonicalOutcome::Incomplete {
+                reason: "kore-lean-timeout".to_owned(),
+            };
+        }
+        Err(err) => {
             return CanonicalOutcome::Error {
-                message: format!("kore-lean-spawn:{e}"),
+                message: format!("kore-lean-spawn:{err}"),
             };
         }
     };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_t = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut o) = stdout {
-            let _ = std::io::Read::read_to_string(&mut o, &mut buf);
-        }
-        buf
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut o) = stderr {
-            let _ = std::io::Read::read_to_string(&mut o, &mut buf);
-        }
-        buf
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => break None,
-        }
-    };
-    let stdout = out_t.join().unwrap_or_default();
-    let stderr = err_t.join().unwrap_or_default();
-    let _ = fs::remove_file(&start_path);
-    let Some(status) = status else {
-        return CanonicalOutcome::Incomplete {
-            reason: "kore-lean-timeout".to_owned(),
-        };
-    };
-    let code = status.code().unwrap_or(-1);
+    let stdout = out.stdout_lossy();
+    let stderr = out.stderr_lossy();
+    let code = out.status.code().unwrap_or(-1);
     let json: Option<serde_json::Value> = serde_json::from_str(stdout.trim()).ok();
     match (code, json) {
         (0, Some(serde_json::Value::Object(obj))) => {
@@ -1902,7 +1868,7 @@ fn run_native_crate_and_parse(
 ///
 /// # Errors
 /// Returns the compiler diagnostic or IO error if the runtime cannot be built.
-pub fn native_rustc(dir: &Path) -> Result<Command, String> {
+pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
     static RUNTIME: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
     let bytes = RUNTIME
         .get_or_init(|| {
@@ -1911,7 +1877,7 @@ pub fn native_rustc(dir: &Path) -> Result<Command, String> {
             let output = build.path().join("libkayo_native_rt.rlib");
             fs::write(&input, include_str!("../../../kayo-native-rt/src/lib.rs"))
                 .map_err(|e| e.to_string())?;
-            let result = Command::new("rustc")
+            let result = kayo_process::ProcessSpec::new("rustc")
                 .args([
                     "--edition=2024",
                     "--crate-type=rlib",
@@ -1921,10 +1887,10 @@ pub fn native_rustc(dir: &Path) -> Result<Command, String> {
                 ])
                 .arg(&output)
                 .arg(&input)
-                .output()
+                .run()
                 .map_err(|e| e.to_string())?;
-            if !result.status.success() {
-                return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+            if !result.success() {
+                return Err(result.stderr_lossy());
             }
             fs::read(output).map_err(|e| e.to_string())
         })
@@ -1934,13 +1900,11 @@ pub fn native_rustc(dir: &Path) -> Result<Command, String> {
     if !lib.exists() {
         fs::write(&lib, bytes).map_err(|e| e.to_string())?;
     }
-    let mut command = Command::new("rustc");
-    command
+    Ok(kayo_process::ProcessSpec::new("rustc")
         .arg("--extern")
         .arg(format!("kayo_native_rt={}", lib.display()))
         .arg("-L")
-        .arg(format!("dependency={}", dir.display()));
-    Ok(command)
+        .arg(format!("dependency={}", dir.display())))
 }
 
 fn compile_and_exec_native(
@@ -1958,7 +1922,7 @@ fn compile_and_exec_native(
             message: format!("write spec.rs: {e}"),
         };
     }
-    let Ok(mut command) = native_rustc(dir) else {
+    let Ok(command) = native_rustc(dir) else {
         return CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         };
@@ -1974,18 +1938,15 @@ fn compile_and_exec_native(
         ])
         .arg(&rlib_path)
         .arg(&lib_path)
-        .output();
+        .run();
     let Ok(lib_out) = build_lib else {
         return CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         };
     };
-    if !lib_out.status.success() {
+    if !lib_out.success() {
         return CanonicalOutcome::Error {
-            message: format!(
-                "rustc lib failed: {}",
-                String::from_utf8_lossy(&lib_out.stderr).trim()
-            ),
+            message: format!("rustc lib failed: {}", lib_out.stderr_lossy().trim()),
         };
     }
     let driver_src = if wasm_hooks.is_empty() {
@@ -1998,7 +1959,7 @@ fn compile_and_exec_native(
             message: format!("write driver.rs: {e}"),
         };
     }
-    let Ok(mut command) = native_rustc(dir) else {
+    let Ok(command) = native_rustc(dir) else {
         return CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         };
@@ -2009,37 +1970,31 @@ fn compile_and_exec_native(
         .arg("--extern")
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&driver_path)
-        .output();
+        .run();
     let Ok(bin_out) = build_bin else {
         return CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         };
     };
-    if !bin_out.status.success() {
+    if !bin_out.success() {
         return CanonicalOutcome::Error {
-            message: format!(
-                "rustc driver failed: {}",
-                String::from_utf8_lossy(&bin_out.stderr).trim()
-            ),
+            message: format!("rustc driver failed: {}", bin_out.stderr_lossy().trim()),
         };
     }
     if !wasm_hooks.is_empty() {
         return run_native_driver_with_hooks(&bin_path, core, wasm_hooks);
     }
-    let Ok(run_out) = Command::new(&bin_path).output() else {
+    let Ok(run_out) = kayo_process::ProcessSpec::new(&bin_path).run() else {
         return CanonicalOutcome::Error {
             message: "failed to execute compiled native driver".to_owned(),
         };
     };
-    if !run_out.status.success() {
+    if !run_out.success() {
         return CanonicalOutcome::Error {
-            message: format!(
-                "native driver panicked: {}",
-                String::from_utf8_lossy(&run_out.stderr).trim()
-            ),
+            message: format!("native driver panicked: {}", run_out.stderr_lossy().trim()),
         };
     }
-    let stdout = String::from_utf8_lossy(&run_out.stdout).trim().to_owned();
+    let stdout = run_out.stdout_lossy().trim().to_owned();
     parse_canonical_line(&stdout)
 }
 
@@ -2159,25 +2114,23 @@ fn compile_native_batch_binary(
     fs::write(&lib_path, lib_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write spec.rs: {e}"),
     })?;
-    let mut lib_cmd = native_rustc(dir).map_err(|message| CanonicalOutcome::Error { message })?;
-    lib_cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name=spec"]);
+    let mut lib_cmd = native_rustc(dir)
+        .map_err(|message| CanonicalOutcome::Error { message })?
+        .args(["--edition=2024", "--crate-type=lib", "--crate-name=spec"]);
     if optimize {
-        lib_cmd.arg("-O");
+        lib_cmd = lib_cmd.arg("-O");
     }
     let lib_out = lib_cmd
         .args(["-D", "warnings", "-o"])
         .arg(&rlib_path)
         .arg(&lib_path)
-        .output()
+        .run()
         .map_err(|_| CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         })?;
-    if !lib_out.status.success() {
+    if !lib_out.success() {
         return Err(CanonicalOutcome::Error {
-            message: format!(
-                "rustc batch lib failed: {}",
-                String::from_utf8_lossy(&lib_out.stderr).trim()
-            ),
+            message: format!("rustc batch lib failed: {}", lib_out.stderr_lossy().trim()),
         });
     }
     let driver_src = if has_hooks {
@@ -2188,10 +2141,11 @@ fn compile_native_batch_binary(
     fs::write(&driver_path, driver_src).map_err(|e| CanonicalOutcome::Error {
         message: format!("write driver.rs: {e}"),
     })?;
-    let mut bin_cmd = native_rustc(dir).map_err(|message| CanonicalOutcome::Error { message })?;
-    bin_cmd.arg("--edition=2024");
+    let mut bin_cmd = native_rustc(dir)
+        .map_err(|message| CanonicalOutcome::Error { message })?
+        .arg("--edition=2024");
     if optimize {
-        bin_cmd.arg("-O");
+        bin_cmd = bin_cmd.arg("-O");
     }
     let bin_out = bin_cmd
         .arg("-o")
@@ -2199,15 +2153,15 @@ fn compile_native_batch_binary(
         .arg("--extern")
         .arg(format!("spec={}", rlib_path.display()))
         .arg(&driver_path)
-        .output()
+        .run()
         .map_err(|_| CanonicalOutcome::NotRun {
             reason: missing_tool("rustc"),
         })?;
-    if !bin_out.status.success() {
+    if !bin_out.success() {
         return Err(CanonicalOutcome::Error {
             message: format!(
                 "rustc batch driver failed: {}",
-                String::from_utf8_lossy(&bin_out.stderr).trim()
+                bin_out.stderr_lossy().trim()
             ),
         });
     }
@@ -2230,7 +2184,10 @@ fn compile_and_exec_native_batch(
     if !wasm_hooks.is_empty() {
         return run_native_batch_driver_with_hooks(&bin_path, core, count, wasm_hooks);
     }
-    let Ok(run_out) = Command::new(&bin_path).output() else {
+    let Ok(run_out) = kayo_process::ProcessSpec::new(&bin_path)
+        .timeout(std::time::Duration::from_secs(300))
+        .run()
+    else {
         return vec![
             CanonicalOutcome::Error {
                 message: "failed to execute compiled native batch driver".to_owned(),
@@ -2238,12 +2195,12 @@ fn compile_and_exec_native_batch(
             count
         ];
     };
-    if !run_out.status.success() {
+    if !run_out.success() {
         return vec![
             CanonicalOutcome::Error {
                 message: format!(
                     "native batch driver panicked: {}",
-                    String::from_utf8_lossy(&run_out.stderr).trim()
+                    run_out.stderr_lossy().trim()
                 ),
             };
             count
@@ -2260,11 +2217,8 @@ fn run_native_batch_driver_with_hooks(
 ) -> Vec<CanonicalOutcome> {
     use std::io::Read as _;
 
-    let Ok(mut child) = Command::new(bin_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let Ok(mut child) =
+        kayo_process::StreamingChild::spawn(&kayo_process::ProcessSpec::new(bin_path))
     else {
         return vec![
             CanonicalOutcome::Error {
@@ -2273,7 +2227,7 @@ fn run_native_batch_driver_with_hooks(
             count
         ];
     };
-    let Some(mut child_stdin) = child.stdin.take() else {
+    let Some(mut child_stdin) = child.take_stdin() else {
         return vec![
             CanonicalOutcome::Error {
                 message: "native batch driver missing stdin pipe".to_owned(),
@@ -2281,7 +2235,7 @@ fn run_native_batch_driver_with_hooks(
             count
         ];
     };
-    let Some(child_stdout) = child.stdout.take() else {
+    let Some(child_stdout) = child.take_stdout() else {
         return vec![
             CanonicalOutcome::Error {
                 message: "native batch driver missing stdout pipe".to_owned(),
@@ -2418,7 +2372,11 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             count
         ];
     }
-    let run = lean_command().arg("--run").arg(&file_path).output();
+    let run = lean_spec()
+        .arg("--run")
+        .arg(&file_path)
+        .timeout(std::time::Duration::from_secs(300))
+        .run();
     let _ = fs::remove_dir_all(&dir);
     let Ok(out) = run else {
         return vec![
@@ -2428,13 +2386,10 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             count
         ];
     };
-    if !out.status.success() {
+    if !out.success() {
         return vec![
             CanonicalOutcome::Error {
-                message: format!(
-                    "lean --run batch failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
+                message: format!("lean --run batch failed: {}", out.stderr_lossy().trim()),
             };
             count
         ];
@@ -2470,22 +2425,19 @@ fn run_native_driver_with_hooks(
     core: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
-    let Ok(mut child) = Command::new(bin_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let Ok(mut child) =
+        kayo_process::StreamingChild::spawn(&kayo_process::ProcessSpec::new(bin_path))
     else {
         return CanonicalOutcome::Error {
             message: "failed to spawn compiled native driver".to_owned(),
         };
     };
-    let Some(mut child_stdin) = child.stdin.take() else {
+    let Some(mut child_stdin) = child.take_stdin() else {
         return CanonicalOutcome::Error {
             message: "native driver missing stdin pipe".to_owned(),
         };
     };
-    let Some(child_stdout) = child.stdout.take() else {
+    let Some(child_stdout) = child.take_stdout() else {
         return CanonicalOutcome::Error {
             message: "native driver missing stdout pipe".to_owned(),
         };
@@ -2847,29 +2799,28 @@ pub fn parse_canonical_line(line: &str) -> CanonicalOutcome {
     }
 }
 
-fn lean_command() -> Command {
-    let mut command = Command::new("lean");
-    command.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"));
-    command
+fn lean_spec() -> kayo_process::ProcessSpec {
+    let mut spec = kayo_process::ProcessSpec::new("lean");
+    if let Some(dir) =
+        kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+    {
+        spec = spec.current_dir(dir);
+    }
+    spec
 }
+
+const EMBEDDED_LEAN_TOOLCHAIN: &str = include_str!("../../../../lean/kayo-prelude/lean-toolchain");
 
 /// Repository Lean toolchain identifier.
 #[must_use]
 pub fn pinned_lean_toolchain() -> String {
-    ["kore-in-lean", "lean/kayo-prelude"]
+    ["kore-in-lean/lean-toolchain", "lean/kayo-prelude/lean-toolchain"]
         .into_iter()
-        .filter_map(|dir| {
-            fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
-                    .join(dir)
-                    .join("lean-toolchain"),
-            )
-            .ok()
-        })
+        .filter_map(|rel| kayo_process::find_repo_resource(None, rel))
+        .filter_map(|p| fs::read_to_string(p).ok())
         .map(|s| s.trim().to_owned())
         .find(|s| !s.is_empty())
-        .unwrap_or_else(|| "leanprover/lean4:v4.37.0".to_owned())
+        .unwrap_or_else(|| EMBEDDED_LEAN_TOOLCHAIN.trim().to_owned())
 }
 
 pub(crate) fn pinned_lean_version() -> String {
@@ -2886,11 +2837,16 @@ pub fn lean_toolchain_version() -> Option<String> {
     static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     VERSION
         .get_or_init(|| {
-            let out = lean_command().arg("--version").output().ok()?;
-            if !out.status.success() {
+            let out = lean_spec()
+                .arg("--version")
+                .timeout(std::time::Duration::from_secs(15))
+                .without_concurrency_limit()
+                .run()
+                .ok()?;
+            if !out.success() {
                 return None;
             }
-            let text = String::from_utf8_lossy(&out.stdout);
+            let text = out.stdout_lossy();
             let version = text
                 .split_once("version ")?
                 .1
@@ -2911,10 +2867,12 @@ pub(crate) fn unavailable_reason(leg: CompareLeg) -> Option<NotRunReason> {
     if leg == CompareLeg::Native {
         static RUSTC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let found = RUSTC.get_or_init(|| {
-            Command::new("rustc")
+            kayo_process::ProcessSpec::new("rustc")
                 .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
+                .timeout(std::time::Duration::from_secs(15))
+                .without_concurrency_limit()
+                .run()
+                .is_ok_and(|out| out.success())
         });
         return (!found).then(|| missing_tool("rustc"));
     }
@@ -3020,12 +2978,17 @@ fn exec_lean_driver(dir: &Path, spec_src: &str) -> CanonicalOutcome {
             message: format!("write Driver.lean: {e}"),
         };
     }
-    let Ok(out) = lean_command().arg("--run").arg(&lean_path).output() else {
+    let Ok(out) = lean_spec()
+        .arg("--run")
+        .arg(&lean_path)
+        .timeout(std::time::Duration::from_secs(300))
+        .run()
+    else {
         return CanonicalOutcome::NotRun {
             reason: missing_tool("lean"),
         };
     };
-    if !out.status.success() {
+    if !out.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let detail = if stderr.trim().is_empty() {

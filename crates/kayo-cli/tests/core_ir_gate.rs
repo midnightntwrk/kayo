@@ -1,20 +1,22 @@
 //! Exercise the public CLI, including the pure Core IR scorecard.
 #![forbid(unsafe_code)]
 
+use kayo_process::ProcessSpec;
 use serde_json::Value;
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 fn kayo(args: &[&str]) -> Vec<u8> {
-    let output = Command::new(env!("CARGO_BIN_EXE_kayo"))
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(args)
-        .output()
-        .expect("run kayo");
+    let output = kayo_process::run(
+        &ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .args(args),
+    )
+    .expect("run kayo");
     assert!(
-        output.status.success(),
+        output.success(),
         "{args:?}\n{}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
+        output.stderr_lossy(),
+        output.stdout_lossy()
     );
     output.stdout
 }

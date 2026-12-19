@@ -25,7 +25,7 @@ open Models
 open Builtin (call?)
 open Builtin.Equality
 
-example := Models.AnywhereAlgebra.c5787
+example := Models.AnywhereAlgebra.anywhere_root_class_apart_model
 example := Models.AnywhereAlgebra.recursiveLaws
 example := Models.AnywhereAlgebra.active
 example := HookImageModel.active

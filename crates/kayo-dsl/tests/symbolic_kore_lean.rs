@@ -468,16 +468,17 @@ fn kayo_machine_rewrite_steps_to_halt() {
         ),
     )
     .expect("write start");
-    let out = std::process::Command::new(bin)
-        .arg(&def)
-        .arg("KAYO-MACHINE")
-        .arg(&start)
-        .arg("--eval-mode=cbv")
-        .arg("--json")
-        .arg("--budget=1000")
-        .args(KORE_LEAN_READINGS)
-        .output()
-        .expect("run kore-lean");
+    let out = kayo_process::run(
+        &kayo_process::ProcessSpec::new(bin)
+            .arg(&def)
+            .arg("KAYO-MACHINE")
+            .arg(&start)
+            .arg("--eval-mode=cbv")
+            .arg("--json")
+            .arg("--budget=1000")
+            .args(KORE_LEAN_READINGS),
+    )
+    .expect("run kore-lean");
     let _ = std::fs::remove_dir_all(&dir);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("kore-lean JSON");
     let stdout = json["finals"][0].as_str().unwrap_or_default().to_owned();

@@ -7,7 +7,7 @@ use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::compile_spec;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use kayo_process::ProcessSpec;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -131,16 +131,13 @@ fn native_cargo_builds_exact_integer_library_offline() {
     for file in compiled.native.files {
         fs::write(dir.path().join(file.path), file.contents).expect("write emitted crate");
     }
-    let result = Command::new("cargo")
-        .args(["build", "--offline"])
-        .current_dir(dir.path())
-        .output()
-        .expect("cargo build");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let result = kayo_process::run(
+        &ProcessSpec::new("cargo")
+            .args(["build", "--offline"])
+            .current_dir(dir.path()),
+    )
+    .expect("cargo build");
+    assert!(result.success(), "{}", result.stderr_lossy());
 }
 
 #[test]
@@ -203,13 +200,13 @@ fn a3_native_generated_rust_compiles_with_rustc() {
             ])
             .arg(&rlib_path)
             .arg(&rs_path)
-            .output()
+            .run()
             .expect("invoke rustc");
 
         assert!(
-            out.status.success(),
+            out.success(),
             "rustc failed on generated NativeLayer code for {rel}:\n{}\n--- SOURCE ---\n{}",
-            String::from_utf8_lossy(&out.stderr),
+            out.stderr_lossy(),
             lib_rs.contents
         );
     }
@@ -336,12 +333,12 @@ fn a3_native_generated_rust_executes_with_runtime_parity() {
             ])
             .arg(&rlib_path)
             .arg(&rs_path)
-            .output()
+            .run()
             .expect("rustc lib");
         assert!(
-            out.status.success(),
+            out.success(),
             "rustc failed for {crate_name}: {}",
-            String::from_utf8_lossy(&out.stderr)
+            out.stderr_lossy()
         );
         extern_args.push("--extern".to_owned());
         extern_args.push(format!("{crate_name}={}", rlib_path.display()));
@@ -353,7 +350,7 @@ fn a3_native_generated_rust_executes_with_runtime_parity() {
         &driver_rs,
         r"
 fn main() {
-    // 01-wrapping-arith runtime parity with Stage 0 / core_eval
+    // 01-wrapping-arith runtime parity with core_eval
     assert_eq!(arith::checked_in_bounds(10, 5), 13);
     assert_eq!(arith::wrap_add_u8(arith::WRAP_BASE, 10), 4);
     assert_eq!(arith::wrap_sub_u8(3, 5), 254);
@@ -393,19 +390,21 @@ fn main() {
         .arg(&driver_bin)
         .args(&extern_args)
         .arg(&driver_rs)
-        .output()
+        .run()
         .expect("rustc driver");
     assert!(
-        build.status.success(),
+        build.success(),
         "rustc driver failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
+        build.stderr_lossy()
     );
 
-    let run = Command::new(&driver_bin).output().expect("run driver");
+    let run = kayo_process::ProcessSpec::new(&driver_bin)
+        .run()
+        .expect("run driver");
     assert!(
-        run.status.success(),
+        run.success(),
         "generated NativeLayer driver failed:\n{}",
-        String::from_utf8_lossy(&run.stderr)
+        run.stderr_lossy()
     );
 
     let _ = fs::remove_dir_all(&tmp_dir);

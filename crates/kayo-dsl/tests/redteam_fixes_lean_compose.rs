@@ -7,11 +7,8 @@ use kayo_dsl::lang::{
     },
     elaborate_spec,
 };
-use std::{
-    io::Write as _,
-    path::Path,
-    process::{Command, Stdio},
-};
+use kayo_process::ProcessSpec;
+use std::path::Path;
 
 #[test]
 fn checked_predicates() {
@@ -62,26 +59,21 @@ fn check_meta(core: &kayo_dsl::lang::core_ir::CoreProgram, meta: &str, examples:
         .find(|f| f.path == "Spec.lean")
         .expect("Lean")
         .contents;
-    let mut child = Command::new("lean")
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"))
-        .arg("--stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("Lean");
-    writeln!(
-        child.stdin.take().expect("stdin"),
-        "{spec}\n{}\nopen ByteMetaInvariantProgress
-{examples}",
+    let stdin_src = format!(
+        "{spec}\n{}\nopen ByteMetaInvariantProgress\n{examples}\n",
         meta.lines().skip(2).collect::<Vec<_>>().join("\n")
+    );
+    let result = kayo_process::run(
+        &ProcessSpec::new("lean")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean/kayo-prelude"))
+            .arg("--stdin")
+            .stdin_bytes(stdin_src.into_bytes()),
     )
-    .expect("write");
-    let result = child.wait_with_output().expect("check");
+    .expect("check");
     assert!(
-        result.status.success(),
+        result.success(),
         "{}{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
+        result.stdout_lossy(),
+        result.stderr_lossy()
     );
 }
