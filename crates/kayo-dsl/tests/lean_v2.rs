@@ -254,10 +254,15 @@ example : checkHeads [.Rec "{}" [], .Ctor "X" []] ["X", "%{}"] := by decide +ker
             assert_eq!(value, r#"finished:tuple(ok(str("int(42)")), tuple(err(str("non-exhaustive-match")), ok(str("some(int(3))"))))"#);
             assert_eq!(p.emit(core), 0);
             assert!(!p.build().contains("Built Spec"));
-            let mut imports = core.clone();
-            imports
-                .tests
-                .retain(|test| test.name == "self_hosted_private_import");
+            let imports = core
+                .with_tests(
+                    core.tests
+                        .iter()
+                        .filter(|test| test.name == "self_hosted_private_import")
+                        .cloned()
+                        .collect(),
+                )
+                .expect("filter self_hosted_private_import");
             assert_eq!(imports.tests.len(), 1);
             p.emit(&imports);
             p.build();
@@ -477,7 +482,7 @@ fn pattern_guards_and_refusals() {
         elaborate_spec("fn bad(b: Bool) -> Int { match b { true => 1 } }"),
         Err(kayo_dsl::lang::span::LangError::Refusal { code, .. }) if code == "non-exhaustive-match"
     ));
-    let mut core = elaborate_spec(
+    let core = elaborate_spec(
         r"
 struct Pair { a: Int, b: Int }
 fn get(p: Pair) -> Int { match (p) { Pair { a, .. } => a } }
@@ -489,18 +494,22 @@ test go { same((1, 2)) }
 ",
     )
     .expect("patterns");
-    for name in ["same", "bad"] {
-        let f = core
-            .fns
-            .iter_mut()
-            .find(|f| f.name == name)
-            .expect("fixture");
-        let kayo_dsl::lang::core_ir::Expr::Match { arms, .. } = &mut f.body else {
-            panic!("expected match in {name}");
-        };
-        assert_eq!(arms.len(), 2);
-        arms.pop();
-    }
+    let core = core
+        .try_reseal(|draft| {
+            for name in ["same", "bad"] {
+                let f = draft
+                    .fns
+                    .iter_mut()
+                    .find(|f| f.name == name)
+                    .expect("fixture");
+                let kayo_dsl::lang::core_ir::Expr::Match { arms, .. } = &mut f.body else {
+                    panic!("expected match in {name}");
+                };
+                assert_eq!(arms.len(), 2);
+                arms.pop();
+            }
+        })
+        .expect("reseal match arm drop");
     let p = Project::new("patterns");
     p.emit(&core);
     p.build();

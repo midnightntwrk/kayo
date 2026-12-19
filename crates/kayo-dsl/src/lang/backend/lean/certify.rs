@@ -116,9 +116,7 @@ fn driver(core: &CoreProgram, name: &str, run: Option<&Expr>) -> Result<CoreProg
             })
             .ok_or_else(|| error(format!("no test runs {name}::run")))?
     };
-    let mut program = core.clone();
-    program.tests = vec![test];
-    Ok(program)
+    core.with_tests(vec![test])
 }
 
 fn definition(core: &CoreProgram) -> Result<(String, Definition), LangError> {

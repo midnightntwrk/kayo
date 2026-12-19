@@ -1937,18 +1937,45 @@ impl<'a> EmitCtx<'a> {
                 }
                 BitField::Var { name, width, .. } => {
                     rem = rem.saturating_sub(*width);
-                    let mask = (1u128 << *width) - 1;
+                    let mask = if *width >= 128 {
+                        u128::MAX
+                    } else {
+                        (1u128 << *width) - 1
+                    };
                     let ext = self.fresh("bf");
-                    let _ = write!(
-                        out,
-                        "let {ext}: u8 = (({raw_v} >> {rem}) & {mask}u128) as u8; "
-                    );
+                    let field_w = crate::lang::core_ir::IntWidth::for_bit_width(*width);
+                    let (rty, conv) = match field_w {
+                        crate::lang::core_ir::IntWidth::U8 => {
+                            ("u8", format!("(({raw_v} >> {rem}) & {mask}u128) as u8"))
+                        }
+                        crate::lang::core_ir::IntWidth::U16 => {
+                            ("u16", format!("(({raw_v} >> {rem}) & {mask}u128) as u16"))
+                        }
+                        crate::lang::core_ir::IntWidth::U32 => {
+                            ("u32", format!("(({raw_v} >> {rem}) & {mask}u128) as u32"))
+                        }
+                        crate::lang::core_ir::IntWidth::U64 => {
+                            ("u64", format!("(({raw_v} >> {rem}) & {mask}u128) as u64"))
+                        }
+                        crate::lang::core_ir::IntWidth::U256 => (
+                            "KayoU256",
+                            format!("KayoU256::from_u128(({raw_v} >> {rem}) & {mask}u128)"),
+                        ),
+                        crate::lang::core_ir::IntWidth::I64 => {
+                            ("i64", format!("(({raw_v} >> {rem}) & {mask}u128) as i64"))
+                        }
+                        crate::lang::core_ir::IntWidth::Int => (
+                            "KayoInt",
+                            format!("KayoInt::from((({raw_v} >> {rem}) & {mask}u128) as i128)"),
+                        ),
+                    };
+                    let _ = write!(out, "let {ext}: {rty} = {conv}; ");
                     let rn = rust_ident(name);
                     if bound.contains(&name.name_hint) {
                         let _ = write!(out, "if {ext} != {rn} {{ {fail_stmt}; }} ");
                     } else {
                         bound.insert(name.name_hint.clone());
-                        let _ = write!(out, "let {rn}: u8 = {ext}; ");
+                        let _ = write!(out, "let {rn}: {rty} = {ext}; ");
                     }
                 }
             }

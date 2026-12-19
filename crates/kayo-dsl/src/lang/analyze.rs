@@ -5,11 +5,11 @@
 use crate::lang::core_ir::DeclNamespace as Ns;
 use crate::lang::core_ir::{BinOp, Expr, FieldPat, FnDecl, Pat, TypeExpr, UnOp};
 use crate::lang::core_ir::{BuiltinOp as B, IntWidth as W};
-use crate::lang::core_ir::{CoreProgram, FnEffects, RecursionClass};
+use crate::lang::core_ir::{CoreProgramData, FnEffects, RecursionClass};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Populate `fn_effects`, `fn_recursion`, and per-module BLAKE3 digests on `core`.
-pub fn analyze_core_program(core: &mut CoreProgram) {
+pub fn analyze_core_program(core: &mut CoreProgramData) {
     let hook_names: BTreeSet<&str> = core.hooks.iter().map(|h| h.name.as_str()).collect();
     let fn_names: BTreeSet<&str> = core.fns.iter().map(|f| f.name.as_str()).collect();
     let fn_map: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -21,7 +21,7 @@ pub fn analyze_core_program(core: &mut CoreProgram) {
     compute_module_digests(core);
 }
 
-pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::LangError> {
+pub(crate) fn world2_order(core: &CoreProgramData) -> Result<Vec<String>, super::LangError> {
     use super::core_ir::LawBody;
 
     let mut nodes: Vec<_> = core.queries.iter().map(|q| q.name.clone()).collect();
@@ -68,7 +68,7 @@ pub(crate) fn world2_order(core: &CoreProgram) -> Result<Vec<String>, super::Lan
 }
 
 pub(crate) fn build_call_graph(
-    core: &CoreProgram,
+    core: &CoreProgramData,
     fn_names: &BTreeSet<&str>,
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut graph = BTreeMap::new();
@@ -96,7 +96,7 @@ fn collect_callees(expr: &Expr, fn_names: &BTreeSet<&str>, out: &mut BTreeSet<St
 }
 
 fn compute_fn_effects(
-    core: &CoreProgram,
+    core: &CoreProgramData,
     hook_names: &BTreeSet<&str>,
     call_graph: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeMap<String, FnEffects> {
@@ -293,7 +293,7 @@ fn scan_direct_effects(
 }
 
 fn classify_fn_recursion(
-    core: &CoreProgram,
+    core: &CoreProgramData,
     fn_map: &BTreeMap<&str, &FnDecl>,
     enum_names: &BTreeSet<&str>,
     call_graph: &BTreeMap<String, BTreeSet<String>>,
@@ -301,6 +301,10 @@ fn classify_fn_recursion(
     let nodes: Vec<String> = core.fns.iter().map(|f| f.name.clone()).collect();
     let sccs = tarjan_scc(&nodes, call_graph);
     let mut out = BTreeMap::new();
+
+    let struct_names: BTreeSet<&str> = core.structs.iter().map(|s| s.name.as_str()).collect();
+    let mut inductive_names = enum_names.clone();
+    inductive_names.extend(struct_names);
 
     for scc in sccs {
         if scc.len() == 1 {
@@ -315,7 +319,7 @@ fn classify_fn_recursion(
                 RecursionClass::NonRec
             } else if f.decreases.is_some() {
                 RecursionClass::Measure
-            } else if let Some((idx, pname)) = find_structural_param(f, enum_names) {
+            } else if let Some((idx, pname)) = find_structural_param(f, &inductive_names) {
                 RecursionClass::Structural {
                     param_index: idx,
                     param_name: pname,
@@ -325,6 +329,7 @@ fn classify_fn_recursion(
             };
             out.insert(name.clone(), cls);
         } else {
+            let mutual_structural = find_scc_structural_params(&scc, fn_map, &inductive_names);
             for name in scc {
                 let Some(&f) = fn_map.get(name.as_str()) else {
                     continue;
@@ -333,6 +338,11 @@ fn classify_fn_recursion(
                     RecursionClass::DeclaredPartial
                 } else if f.decreases.is_some() {
                     RecursionClass::Measure
+                } else if let Some((idx, pname)) = mutual_structural.get(&name) {
+                    RecursionClass::Structural {
+                        param_index: *idx,
+                        param_name: pname.clone(),
+                    }
                 } else {
                     RecursionClass::Divergent
                 };
@@ -343,25 +353,28 @@ fn classify_fn_recursion(
     out
 }
 
-fn is_structural_type(ty: &TypeExpr, enum_names: &BTreeSet<&str>) -> bool {
+fn is_structural_type(ty: &TypeExpr, inductive_names: &BTreeSet<&str>) -> bool {
     match ty {
-        TypeExpr::List(_) | TypeExpr::Option(_) | TypeExpr::Result(_, _) => true,
-        TypeExpr::Named(n, _) => enum_names.contains(n.as_str()),
+        TypeExpr::List(_) | TypeExpr::Option(_) | TypeExpr::Result(_, _) | TypeExpr::Tuple(..) => {
+            true
+        }
+        TypeExpr::Named(n, _) => inductive_names.contains(n.as_str()),
         _ => false,
     }
 }
 
-fn find_structural_param(f: &FnDecl, enum_names: &BTreeSet<&str>) -> Option<(usize, String)> {
+fn find_structural_param(f: &FnDecl, inductive_names: &BTreeSet<&str>) -> Option<(usize, String)> {
     for (idx, param) in f.params.iter().enumerate() {
-        if !is_structural_type(&param.ty, enum_names) {
+        if !is_structural_type(&param.ty, inductive_names) {
             continue;
         }
+        let mut scc_params = BTreeMap::new();
+        scc_params.insert(f.name.as_str(), idx);
         let mut subterms: BTreeSet<String> = BTreeSet::new();
         let mut saw_call = false;
         let ok = check_structural_calls(
             &f.body,
-            &f.name,
-            idx,
+            &scc_params,
             &param.name,
             &mut subterms,
             &mut saw_call,
@@ -371,6 +384,173 @@ fn find_structural_param(f: &FnDecl, enum_names: &BTreeSet<&str>) -> Option<(usi
         }
     }
     None
+}
+
+fn find_scc_structural_params(
+    scc: &[String],
+    fn_map: &BTreeMap<&str, &FnDecl>,
+    inductive_names: &BTreeSet<&str>,
+) -> BTreeMap<String, (usize, String)> {
+    // Candidate inductive parameter indices per function in the SCC.
+    let mut candidates: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for name in scc {
+        let Some(&f) = fn_map.get(name.as_str()) else {
+            return BTreeMap::new();
+        };
+        if f.is_partial || f.decreases.is_some() {
+            continue;
+        }
+        let idxs: Vec<usize> = f
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_structural_type(&p.ty, inductive_names))
+            .map(|(i, _)| i)
+            .collect();
+        if idxs.is_empty() {
+            return BTreeMap::new();
+        }
+        candidates.insert(name.as_str(), idxs);
+    }
+
+    // Iteratively prune any parameter index `idx` of `f` if `f`'s body makes an SCC call
+    // `g(args)` where NO remaining candidate index of `g` receives a strict subterm of `f.params[idx]`.
+    // For single-candidate-per-fn verification we then verify the chosen tuple directly.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let snapshot = candidates.clone();
+        for (&fname, idxs) in &mut candidates {
+            let f = fn_map[fname];
+            let before = idxs.len();
+            idxs.retain(|&idx| {
+                let mut subterms = BTreeSet::new();
+                check_scc_calls_any(
+                    &f.body,
+                    &snapshot,
+                    &f.params[idx].name,
+                    &mut subterms,
+                )
+            });
+            if idxs.is_empty() {
+                return BTreeMap::new();
+            }
+            if idxs.len() != before {
+                changed = true;
+            }
+        }
+    }
+
+    // Pick the first surviving candidate for each function and verify the exact assignment.
+    let scc_params: BTreeMap<&str, usize> = candidates
+        .iter()
+        .map(|(&name, idxs)| (name, idxs[0]))
+        .collect();
+    let mut chosen = BTreeMap::new();
+    for (&name, &idx) in &scc_params {
+        let f = fn_map[name];
+        let pname = &f.params[idx].name;
+        let mut subterms = BTreeSet::new();
+        let mut saw_call = false;
+        if !check_structural_calls(&f.body, &scc_params, pname, &mut subterms, &mut saw_call) {
+            return BTreeMap::new();
+        }
+        chosen.insert(name.to_owned(), (idx, pname.clone()));
+    }
+    chosen
+}
+
+fn check_scc_calls_any(
+    expr: &Expr,
+    candidates: &BTreeMap<&str, Vec<usize>>,
+    param_name: &str,
+    strict_subterms: &mut BTreeSet<String>,
+) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            if let Some(target_idxs) = candidates.get(callee.as_str()) {
+                let ok = target_idxs.iter().any(|&ti| {
+                    args.get(ti)
+                        .is_some_and(|a| is_strict_subterm_expr(a, param_name, strict_subterms))
+                });
+                if !ok {
+                    return false;
+                }
+            }
+            args.iter()
+                .all(|a| check_scc_calls_any(a, candidates, param_name, strict_subterms))
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            if !check_scc_calls_any(scrutinee, candidates, param_name, strict_subterms) {
+                return false;
+            }
+            let matching_target = matches!(
+                scrutinee.as_ref(),
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
+            ) || is_strict_subterm_expr(scrutinee, param_name, strict_subterms);
+            for (pat, body) in arms {
+                let mut arm_sub = strict_subterms.clone();
+                if matching_target && pat_destructures_strict(pat) {
+                    collect_strict_subterm_vars(pat, &mut arm_sub);
+                }
+                if !check_scc_calls_any(body, candidates, param_name, &mut arm_sub) {
+                    return false;
+                }
+            }
+            true
+        }
+        Expr::Let {
+            pat, value, body, ..
+        } => {
+            if !check_scc_calls_any(value, candidates, param_name, strict_subterms) {
+                return false;
+            }
+            let mut body_sub = strict_subterms.clone();
+            let val_is_target = matches!(
+                value.as_ref(),
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
+            );
+            if (val_is_target && pat_destructures_strict(pat))
+                || is_strict_subterm_expr(value, param_name, strict_subterms)
+            {
+                collect_strict_subterm_vars(pat, &mut body_sub);
+            }
+            check_scc_calls_any(body, candidates, param_name, &mut body_sub)
+        }
+        Expr::ListFold {
+            list,
+            init,
+            elem_var,
+            body,
+            ..
+        } => {
+            if !check_scc_calls_any(list, candidates, param_name, strict_subterms)
+                || !check_scc_calls_any(init, candidates, param_name, strict_subterms)
+            {
+                return false;
+            }
+            let mut body_sub = strict_subterms.clone();
+            if matches!(
+                list.as_ref(),
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
+            ) || is_strict_subterm_expr(list, param_name, strict_subterms)
+            {
+                body_sub.insert(elem_var.name_hint.clone());
+            }
+            check_scc_calls_any(body, candidates, param_name, &mut body_sub)
+        }
+        _ => {
+            let mut ok = true;
+            super::core_ir::for_each_child(expr, &mut |child| {
+                if ok {
+                    ok = check_scc_calls_any(child, candidates, param_name, strict_subterms);
+                }
+            });
+            ok
+        }
+    }
 }
 
 fn collect_strict_subterm_vars(pat: &Pat, out: &mut BTreeSet<String>) {
@@ -435,295 +615,130 @@ fn pat_destructures_strict(pat: &Pat) -> bool {
         Pat::Ctor { args, .. } if !args.is_empty()
     ) || matches!(
         pat,
-        Pat::CtorStruct { fields, .. } if !fields.is_empty()
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } if !fields.is_empty()
     ) || matches!(
         pat,
-        Pat::ListCons { .. } | Pat::ListSingle(_) | Pat::Some(_) | Pat::Ok(_) | Pat::Err(_)
+        Pat::ListCons { .. }
+            | Pat::ListSingle(_)
+            | Pat::Some(_)
+            | Pat::Ok(_)
+            | Pat::Err(_)
+            | Pat::Tuple(..)
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive Expr AST traversal for structural recursion verification"
-)]
+fn is_strict_subterm_expr(
+    expr: &Expr,
+    param_name: &str,
+    strict_subterms: &BTreeSet<String>,
+) -> bool {
+    match expr {
+        Expr::Var(v, _) => strict_subterms.contains(&v.name_hint),
+        Expr::Field { base, .. } => {
+            matches!(base.as_ref(), Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint))
+                || is_strict_subterm_expr(base, param_name, strict_subterms)
+        }
+        _ => false,
+    }
+}
+
 fn check_structural_calls(
     expr: &Expr,
-    fn_name: &str,
-    param_idx: usize,
+    scc_params: &BTreeMap<&str, usize>,
     param_name: &str,
     strict_subterms: &mut BTreeSet<String>,
     saw_call: &mut bool,
 ) -> bool {
     match expr {
-        Expr::Unit(_)
-        | Expr::Unconstrained(_)
-        | Expr::Int(_, _)
-        | Expr::BigInt(_, _)
-        | Expr::Bool(_, _)
-        | Expr::Str(_, _)
-        | Expr::Const(..)
-        | Expr::Var(_, _)
-        | Expr::None(_)
-        | Expr::QualCall { args: None, .. } => true,
         Expr::Call { callee, args, .. } => {
-            if callee == fn_name {
+            if let Some(&target_idx) = scc_params.get(callee.as_str()) {
                 *saw_call = true;
-                let Some(arg) = args.get(param_idx) else {
+                let Some(arg) = args.get(target_idx) else {
                     return false;
                 };
-                if !matches!(arg, Expr::Var(v, _) if strict_subterms.contains(&v.name_hint)) {
+                if !is_strict_subterm_expr(arg, param_name, strict_subterms) {
                     return false;
                 }
             }
-            args.iter().all(|a| {
-                check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            })
+            args.iter()
+                .all(|a| check_structural_calls(a, scc_params, param_name, strict_subterms, saw_call))
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            if !check_structural_calls(
-                scrutinee,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) {
+            if !check_structural_calls(scrutinee, scc_params, param_name, strict_subterms, saw_call)
+            {
                 return false;
             }
             let matching_target = matches!(
                 scrutinee.as_ref(),
                 Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
-            );
+            ) || is_strict_subterm_expr(scrutinee, param_name, strict_subterms);
             for (pat, body) in arms {
                 let mut arm_sub = strict_subterms.clone();
                 if matching_target && pat_destructures_strict(pat) {
                     collect_strict_subterm_vars(pat, &mut arm_sub);
                 }
-                if !check_structural_calls(
-                    body,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    &mut arm_sub,
-                    saw_call,
-                ) {
+                if !check_structural_calls(body, scc_params, param_name, &mut arm_sub, saw_call) {
                     return false;
                 }
             }
             true
         }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            check_structural_calls(
-                cond,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                then_br,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                else_br,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            )
-        }
         Expr::Let {
             pat, value, body, ..
         } => {
-            if !check_structural_calls(
-                value,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) {
+            if !check_structural_calls(value, scc_params, param_name, strict_subterms, saw_call) {
                 return false;
             }
             let mut body_sub = strict_subterms.clone();
-            if matches!(value.as_ref(), Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint))
-                && pat_destructures_strict(pat)
+            let val_is_target = matches!(
+                value.as_ref(),
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
+            );
+            if (val_is_target && pat_destructures_strict(pat))
+                || is_strict_subterm_expr(value, param_name, strict_subterms)
             {
                 collect_strict_subterm_vars(pat, &mut body_sub);
             }
-            check_structural_calls(
-                body,
-                fn_name,
-                param_idx,
-                param_name,
-                &mut body_sub,
-                saw_call,
-            )
-        }
-        Expr::Tuple(a, b, _)
-        | Expr::ListCons {
-            head: a, tail: b, ..
-        } => {
-            check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
-                && check_structural_calls(
-                    b,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            check_structural_calls(
-                lhs,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                rhs,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            )
-        }
-        Expr::Some(e, _)
-        | Expr::Ok(e, _)
-        | Expr::Err(e, _)
-        | Expr::Coerce { value: e, .. }
-        | Expr::Try(e, _, _)
-        | Expr::Field { base: e, .. }
-        | Expr::Unary { expr: e, .. }
-        | Expr::IsPat { expr: e, .. }
-        | Expr::Quantifier { pred: e, .. } => {
-            check_structural_calls(e, fn_name, param_idx, param_name, strict_subterms, saw_call)
-        }
-        Expr::List(es, _) | Expr::QualCall { args: Some(es), .. } => es.iter().all(|a| {
-            check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
-        }),
-        Expr::CtorStruct { fields, .. } | Expr::MachineInit { fields, .. } => {
-            fields.iter().all(|(_, v)| {
-                check_structural_calls(v, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            })
-        }
-        Expr::StructLit { base, fields, .. } => {
-            base.as_ref().is_none_or(|b| {
-                check_structural_calls(b, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            }) && fields.iter().all(|(_, v)| {
-                check_structural_calls(v, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            })
-        }
-        Expr::MethodCall { base, args, .. } => {
-            check_structural_calls(
-                base,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && args.iter().all(|a| {
-                check_structural_calls(a, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            })
-        }
-        Expr::Assert { cond, rest, .. } => {
-            check_structural_calls(
-                cond,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && rest.as_ref().is_none_or(|r| {
-                check_structural_calls(r, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            })
+            check_structural_calls(body, scc_params, param_name, &mut body_sub, saw_call)
         }
         Expr::ListFold {
-            list, init, body, ..
-        } => {
-            check_structural_calls(
-                list,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                init,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                body,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            )
-        }
-        Expr::MachineRun {
-            fields,
-            handle_arms,
+            list,
+            init,
+            elem_var,
+            body,
             ..
         } => {
-            fields.iter().all(|(_, v)| {
-                check_structural_calls(v, fn_name, param_idx, param_name, strict_subterms, saw_call)
-            }) && handle_arms.iter().all(|arm| {
-                check_structural_calls(
-                    &arm.arg,
-                    fn_name,
-                    param_idx,
-                    param_name,
-                    strict_subterms,
-                    saw_call,
-                )
-            })
+            if !check_structural_calls(list, scc_params, param_name, strict_subterms, saw_call)
+                || !check_structural_calls(init, scc_params, param_name, strict_subterms, saw_call)
+            {
+                return false;
+            }
+            let mut body_sub = strict_subterms.clone();
+            if matches!(
+                list.as_ref(),
+                Expr::Var(v, _) if v.as_str() == param_name || strict_subterms.contains(&v.name_hint)
+            ) || is_strict_subterm_expr(list, param_name, strict_subterms)
+            {
+                body_sub.insert(elem_var.name_hint.clone());
+            }
+            check_structural_calls(body, scc_params, param_name, &mut body_sub, saw_call)
         }
-        Expr::TemporalMatch {
-            trace,
-            then_br,
-            else_br,
-            ..
-        } => {
-            check_structural_calls(
-                trace,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                then_br,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            ) && check_structural_calls(
-                else_br,
-                fn_name,
-                param_idx,
-                param_name,
-                strict_subterms,
-                saw_call,
-            )
+        _ => {
+            let mut ok = true;
+            super::core_ir::for_each_child(expr, &mut |child| {
+                if ok {
+                    ok = check_structural_calls(
+                        child,
+                        scc_params,
+                        param_name,
+                        strict_subterms,
+                        saw_call,
+                    );
+                }
+            });
+            ok
         }
     }
 }
@@ -797,7 +812,7 @@ pub(crate) fn tarjan_scc(
     st.sccs
 }
 
-fn compute_module_digests(core: &mut CoreProgram) {
+fn compute_module_digests(core: &mut CoreProgramData) {
     let table = crate::lang::core_hash::compute_digest_table(core);
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     for m in &mut core.modules {

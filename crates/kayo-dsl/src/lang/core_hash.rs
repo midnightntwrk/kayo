@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CoreConst, CoreGrammar, CoreGrammarRule, CoreMachine,
-    CoreNonTerm, CoreProgram, CoreTape, CoreTokenSpec, CoreTy, CtorOwner, DeclKey, DeclNamespace,
+    CoreNonTerm, CoreProgram, CoreProgramData, CoreTape, CoreTokenSpec, CoreTy, CtorOwner, DeclKey,
+    DeclNamespace,
     EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, GrammarItem, GrammarRhs, GrammarSourceKind,
     HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody, LawDecl, MappingArm, MappingDecl,
     Param, Pat, QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff,
@@ -98,7 +99,7 @@ impl CoreDigestTable {
     clippy::too_many_lines,
     reason = "registers all 9 World-1 declaration namespaces into one deterministic Merkle-SCC graph"
 )]
-pub fn compute_digest_table(program: &CoreProgram) -> CoreDigestTable {
+pub fn compute_digest_table(program: &CoreProgramData) -> CoreDigestTable {
     let mut known_keys: BTreeSet<DeclKey> = BTreeSet::new();
     for s in &program.structs {
         known_keys.insert((DeclNamespace::Type, s.name.clone()));
@@ -889,7 +890,6 @@ fn encode_core_ty(sink: &mut CanonSink, ty: &CoreTy, ty_params: &TypeParamRename
                 sink.write_str(name);
             }
         }
-        CoreTy::Unknown => sink.write_tag(19),
     }
 }
 
@@ -1021,6 +1021,7 @@ fn encode_hook_semantic(sink: &mut CanonSink, h: &HookDecl) {
 fn encode_fn_interface(sink: &mut CanonSink, f: &FnDecl) {
     let FnDecl {
         name,
+        origin: _,
         type_params,
         is_partial,
         decreases,
@@ -2148,6 +2149,7 @@ fn encode_expr(
             owner,
             op,
             builtin,
+            target: _,
             args,
             result_ty,
         } => {
@@ -2240,6 +2242,7 @@ fn encode_expr(
         }
         Expr::Call {
             builtin,
+            target: _,
             callee,
             args,
             result_ty,
@@ -2480,8 +2483,7 @@ fn collect_core_ty_deps(
         | CoreTy::Str
         | CoreTy::Bytes
         | CoreTy::Int(_)
-        | CoreTy::TypeParam(_)
-        | CoreTy::Unknown => {}
+        | CoreTy::TypeParam(_) => {}
         CoreTy::List(a) | CoreTy::Option(a) | CoreTy::Set(a) => {
             collect_core_ty_deps(a, known_keys, deps);
         }
@@ -2574,10 +2576,8 @@ fn collect_fn_deps(f: &FnDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
         collect_expr_deps(r, known_keys, deps);
     }
     collect_expr_deps(&f.body, known_keys, deps);
-    for suffix in crate::lang::resolve::MAPPING_SUFFIXES {
-        if let Some(base) = f.name.strip_suffix(suffix) {
-            record_if_known(DeclNamespace::Mapping, base, known_keys, deps);
-        }
+    if let crate::lang::core_ir::FnOrigin::Mapping { mapping, .. } = &f.origin {
+        record_if_known(DeclNamespace::Mapping, mapping, known_keys, deps);
     }
 }
 
@@ -2968,25 +2968,34 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
             }
         }
         Expr::Call {
-            builtin,
-            callee,
+            target,
             args,
             ..
         } => {
-            if builtin.is_none() {
-                record_if_known(DeclNamespace::Value, callee, known_keys, deps);
-                record_if_known(DeclNamespace::Law, callee, known_keys, deps);
-                record_if_known(DeclNamespace::Query, callee, known_keys, deps);
-                for suffix in crate::lang::resolve::GRAMMAR_SUFFIXES {
-                    if let Some(base) = callee.strip_suffix(suffix) {
-                        record_if_known(DeclNamespace::Grammar, base, known_keys, deps);
-                    }
+            use crate::lang::core_ir::CalleeTarget;
+            match target {
+                CalleeTarget::Fn(name) => {
+                    record_if_known(DeclNamespace::Value, name, known_keys, deps);
                 }
-                for suffix in crate::lang::resolve::MAPPING_SUFFIXES {
-                    if let Some(base) = callee.strip_suffix(suffix) {
-                        record_if_known(DeclNamespace::Mapping, base, known_keys, deps);
-                    }
+                CalleeTarget::Query(name) => {
+                    record_if_known(DeclNamespace::Query, name, known_keys, deps);
                 }
+                CalleeTarget::Law(name) => {
+                    record_if_known(DeclNamespace::Law, name, known_keys, deps);
+                }
+                CalleeTarget::Grammar { grammar, .. } => {
+                    record_if_known(DeclNamespace::Grammar, grammar, known_keys, deps);
+                }
+                CalleeTarget::Mapping { mapping, dir } => {
+                    record_if_known(DeclNamespace::Mapping, mapping, known_keys, deps);
+                    record_if_known(
+                        DeclNamespace::Value,
+                        &format!("{mapping}{}", dir.suffix()),
+                        known_keys,
+                        deps,
+                    );
+                }
+                CalleeTarget::Builtin(_) => {}
             }
             for a in args {
                 collect_expr_deps(a, known_keys, deps);
@@ -3199,10 +3208,10 @@ mod tests {
     fn mutual_recursion_scc_is_order_independent_and_couples_members() {
         let base = elaborate_spec(
             r"
-            fn is_even(n: Int) -> Bool {
+            partial fn is_even(n: Int) -> Bool {
                 if (n == 0) { true } else { is_odd(n - 1) }
             }
-            fn is_odd(n: Int) -> Bool {
+            partial fn is_odd(n: Int) -> Bool {
                 if (n == 0) { false } else { is_even(n - 1) }
             }
             test t { is_even(4) }
@@ -3212,10 +3221,10 @@ mod tests {
 
         let swapped = elaborate_spec(
             r"
-            fn is_odd(k: Int) -> Bool {
+            partial fn is_odd(k: Int) -> Bool {
                 if (k == 0) { false } else { is_even(k - 1) }
             }
-            fn is_even(m: Int) -> Bool {
+            partial fn is_even(m: Int) -> Bool {
                 if (m == 0) { true } else { is_odd(m - 1) }
             }
             test t { is_even(4) }
@@ -3225,10 +3234,10 @@ mod tests {
 
         let mutated = elaborate_spec(
             r"
-            fn is_even(n: Int) -> Bool {
+            partial fn is_even(n: Int) -> Bool {
                 if (n == 0) { true } else { is_odd(n - 1) }
             }
-            fn is_odd(n: Int) -> Bool {
+            partial fn is_odd(n: Int) -> Bool {
                 if (n == 1) { true } else { if (n == 0) { false } else { is_even(n - 1) } }
             }
             test t { is_even(4) }

@@ -283,15 +283,15 @@ expect = "ok"
 source = "test t { let x: U8 = 1; U8::to_u64(x) }"
 
 [[case]]
-expect = "ok"
+expect = "type-mismatch"
 source = "test t { match (List::get_or([true,1],1,false)) { _ => 0 } }"
 
 [[case]]
-expect = "ok"
+expect = "type-mismatch"
 source = "test t { match (if false { true } else { 1 }) { _ => 0 } }"
 
 [[case]]
-expect = "ok"
+expect = "type-mismatch"
 source = "test t { match (match true { true => 1, false => false }) { _ => 0 } }"
 
 [[case]]
@@ -359,11 +359,11 @@ expect = "invalid-ctor-pattern"
 source = "struct S {x:Int} struct R {x:Int} test t { match (List::fold([1], Option::None, |acc,t| Option::Some(t))) { Option::Some(true) => 1, _ => 0 } }"
 
 [[case]]
-expect = "invalid-ctor-pattern"
+expect = "type-mismatch"
 source = "struct S {x:Int} struct R {x:Int} test t { match (List::get([1,true,false],0)) { Option::Some(false) => 1, _ => 0 } }"
 
 [[case]]
-expect = "invalid-ctor-pattern"
+expect = "type-mismatch"
 source = "struct S {x:Int} struct R {x:Int} test t { match (List::get([true,1],0)) { Option::Some(true) => 1, _ => 0 } }"
 
 [[case]]
@@ -387,7 +387,7 @@ expect = "invalid-ctor-pattern"
 source = "test t { match (List::get([true], 0)) { Option::Some(1) => 1, _ => 0 } }"
 
 [[case]]
-expect = "invalid-ctor-pattern"
+expect = "type-mismatch"
 source = "test t { match (List::get_or([true,1],1,false)) { true => 1, false => 0 } }"
 
 [[case]]
@@ -411,11 +411,11 @@ expect = "invalid-ctor-pattern"
 source = "test t { match ([1]) { false => 1, _ => 0 } }"
 
 [[case]]
-expect = "invalid-ctor-pattern"
+expect = "type-mismatch"
 source = "test t { match (if false { true } else { 1 }) { true => 1, false => 0 } }"
 
 [[case]]
-expect = "invalid-ctor-pattern"
+expect = "type-mismatch"
 source = "test t { match (match true { true => 1, false => false }) { true => 1, false => 0 } }"
 
 [[case]]

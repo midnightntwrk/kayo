@@ -362,12 +362,80 @@ pub struct ResolvedRef<'a> {
     pub id: usize,
 }
 
+/// Target of a resolved identifier occurrence (local binding or top-level declaration).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedTarget {
+    /// Local binder (`let`, parameter, pattern, quantifier, rule tape/input) defined at `def_span`.
+    Local {
+        /// Binder spelling.
+        name: String,
+        /// Span of the binding site in the same module.
+        def_span: Span,
+    },
+    /// Top-level declaration (possibly imported from another module, or the underlying `grammar`
+    /// or `mapping` of a synthesized helper such as `Arith_parse_str` or `codec_encode`).
+    Decl {
+        /// Source module identifier.
+        module: String,
+        /// Namespace of the declaration.
+        namespace: Ns,
+        /// Canonical declaration name.
+        name: String,
+        /// Span of the declaration in its defining module.
+        def_span: Span,
+    },
+}
+
+/// One resolved identifier reference at a source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedOccurrence {
+    /// Source module containing this occurrence.
+    pub module: String,
+    /// Span of the reference in `module`.
+    pub span: Span,
+    /// Resolved target (local binder or top-level declaration).
+    pub target: ResolvedTarget,
+}
+
+/// Complete scoped reference index produced by [`resolve`] for IDE / LSP navigation.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedIndex {
+    /// Canonical definition `(module, span)` per `(namespace, name)`.
+    pub decls: BTreeMap<(Ns, String), (String, Span)>,
+    /// All resolved identifier occurrences (locals, calls, types, consts, machines, effects, etc.).
+    pub occurrences: Vec<ResolvedOccurrence>,
+}
+
+impl ResolvedIndex {
+    /// Look up the most specific (innermost) resolved occurrence covering byte `offset` in `module`.
+    #[must_use]
+    pub fn at_offset(&self, module: &str, offset: usize) -> Option<&ResolvedOccurrence> {
+        self.occurrences
+            .iter()
+            .filter(|occ| {
+                occ.module == module && occ.span.start <= offset && offset < occ.span.end.max(occ.span.start + 1)
+            })
+            .min_by_key(|occ| occ.span.end.saturating_sub(occ.span.start))
+    }
+
+    /// Return all occurrences resolving to `target`.
+    #[must_use]
+    pub fn references_to(&self, target: &ResolvedTarget) -> Vec<&ResolvedOccurrence> {
+        self.occurrences
+            .iter()
+            .filter(|occ| &occ.target == target)
+            .collect()
+    }
+}
+
 /// Declaration index for a single import closure.
 #[derive(Default)]
 pub struct NameTable<'a> {
     items: BTreeMap<DeclKey, ResolvedRef<'a>>,
     private: BTreeSet<usize>,
     by_module: BTreeMap<(&'a str, Ns, String), usize>,
+    /// Per-span resolved references for scoped IDE/LSP navigation.
+    pub index: ResolvedIndex,
 }
 
 impl<'a> NameTable<'a> {
@@ -382,6 +450,86 @@ impl<'a> NameTable<'a> {
     pub fn lookup(&self, ns: Ns, name: &str) -> Option<ResolvedRef<'a>> {
         self.items.get(&(ns, name.into())).copied()
     }
+}
+
+fn item_span(item: &TopItem) -> Span {
+    match item {
+        TopItem::Import { span, .. }
+        | TopItem::Const { span, .. }
+        | TopItem::TapesGroup { span, .. }
+        | TopItem::TokensGroup { span, .. } => *span,
+        TopItem::Enum(d) => d.span,
+        TopItem::Struct(d) => d.span,
+        TopItem::Machine(d) => d.span,
+        TopItem::Fn(d) => d.span,
+        TopItem::Query(d) => d.span,
+        TopItem::Law(d) => d.span,
+        TopItem::Grammar(d) => d.span,
+        TopItem::Mapping(d) => d.span,
+        TopItem::Effect(d) => d.span,
+    }
+}
+
+/// Build a best-effort [`ResolvedIndex`] for a parsed [`Program`] (works even when some items
+/// contain unrelated errors, for live IDE/LSP navigation).
+#[must_use]
+pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
+    let decls = Declarations::new(program);
+    let mut table = NameTable::default();
+    let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
+    for (id, item) in program.items.iter().enumerate() {
+        let Some(key) = decl_key(item) else { continue };
+        let module = owner(id).map_or("main", |m| m.id.as_str());
+        let span = item_span(item);
+        table.index.decls.insert(key.clone(), (module.to_owned(), span));
+        let entry = ResolvedRef {
+            module,
+            namespace: key.0,
+            id,
+        };
+        let suffixes: &[&str] = match key.0 {
+            Ns::Grammar => GRAMMAR_SUFFIXES,
+            Ns::Mapping => MAPPING_SUFFIXES,
+            Ns::Type
+            | Ns::Constant
+            | Ns::Value
+            | Ns::Query
+            | Ns::Machine
+            | Ns::Effect
+            | Ns::Tokens
+            | Ns::Tapes
+            | Ns::Law => &[],
+        };
+        for k in suffixes
+            .iter()
+            .map(|s| (Ns::Value, format!("{}{s}", key.1)))
+            .chain(std::iter::once(key.clone()))
+        {
+            table.by_module.insert((module, k.0, k.1.clone()), id);
+            table.items.entry(k).or_insert(entry);
+        }
+    }
+    let occurrences = std::cell::RefCell::new(Vec::new());
+    let context = |module| NameResolver {
+        program,
+        decls: &decls,
+        table: &table,
+        module,
+        locals: BTreeMap::new(),
+        occurrences: &occurrences,
+        strict: false,
+    };
+    for (id, item) in program.items.iter().enumerate() {
+        let module = owner(id).map_or("main", |m| m.id.as_str());
+        let _ = context(module).item(item);
+    }
+    let cx = context(program.modules.last().map_or("main", |m| m.id.as_str()));
+    for t in &program.tests {
+        let _ = cx.binds(&t.hook_binds);
+        let _ = cx.expr(&t.body);
+    }
+    table.index.occurrences = occurrences.into_inner();
+    table.index
 }
 
 /// Synthesized callable suffixes generated for every `grammar` declaration.
@@ -411,6 +559,10 @@ pub(crate) fn resolve<'a>(
     for (id, item) in program.items.iter().enumerate() {
         let Some(key) = decl_key(item) else { continue };
         let module = owner(id).map_or("main", |m| m.id.as_str());
+        table
+            .index
+            .decls
+            .insert(key.clone(), (module.to_owned(), item_span(item)));
         let entry = ResolvedRef {
             module,
             namespace: key.0,
@@ -468,11 +620,15 @@ pub(crate) fn resolve<'a>(
             }
         }
     }
+    let occurrences = std::cell::RefCell::new(Vec::new());
     let context = |module| NameResolver {
+        program,
         decls,
         table: &table,
         module,
-        locals: BTreeSet::new(),
+        locals: BTreeMap::new(),
+        occurrences: &occurrences,
+        strict: true,
     };
     for (id, item) in program.items.iter().enumerate() {
         let module = owner(id).map_or("main", |m| m.id.as_str());
@@ -483,18 +639,32 @@ pub(crate) fn resolve<'a>(
         cx.binds(&t.hook_binds)?;
         cx.expr(&t.body)?;
     }
+    table.index.occurrences = occurrences.into_inner();
     Ok(table)
 }
 
 #[derive(Clone)]
-struct NameResolver<'a> {
+struct NameResolver<'a, 'o> {
+    program: &'a Program,
     decls: &'a Declarations<'a>,
     table: &'a NameTable<'a>,
     module: &'a str,
-    locals: BTreeSet<String>,
+    locals: BTreeMap<String, Span>,
+    occurrences: &'o std::cell::RefCell<Vec<ResolvedOccurrence>>,
+    strict: bool,
 }
 
-impl NameResolver<'_> {
+impl NameResolver<'_, '_> {
+    fn record(&self, span: Span, target: ResolvedTarget) {
+        if span.end > span.start {
+            self.occurrences.borrow_mut().push(ResolvedOccurrence {
+                module: self.module.to_owned(),
+                span,
+                target,
+            });
+        }
+    }
+
     fn machine_header(
         &mut self,
         hooks: &[String],
@@ -506,7 +676,7 @@ impl NameResolver<'_> {
             self.visible(h, span, &[Ns::Effect])?;
         }
         if let Some(base) = refines {
-            if self.table.lookup(Ns::Machine, base).is_none() {
+            if self.table.lookup(Ns::Machine, base).is_none() && self.strict {
                 return Err(LangError::refusal(
                     "unknown-refines-base",
                     span,
@@ -516,7 +686,7 @@ impl NameResolver<'_> {
             self.visible(base, span, &[Ns::Machine])?;
             for (owner, name) in self.decls.tapes.keys() {
                 if *owner == base {
-                    self.locals.insert((*name).to_owned());
+                    self.locals.insert((*name).to_owned(), span);
                 }
             }
         }
@@ -559,24 +729,24 @@ impl NameResolver<'_> {
                         match sym {
                             GrammarItem::Lit(_) => {}
                             GrammarItem::TokCap { var, .. } | GrammarItem::NonTerm(var) => {
-                                inner.locals.insert(var.clone());
+                                inner.locals.insert(var.clone(), *span);
                             }
                             GrammarItem::TokVariant {
                                 enum_name, vars, ..
                             } => {
                                 self.visible(enum_name, *span, &[Ns::Type])?;
-                                inner.locals.extend(vars.iter().cloned());
+                                inner.locals.extend(vars.iter().map(|v| (v.clone(), *span)));
                             }
                             GrammarItem::ByteRead { var, len_expr, .. } => {
                                 inner.opt(len_expr.as_deref())?;
-                                inner.locals.insert(var.clone());
+                                inner.locals.insert(var.clone(), *span);
                             }
                             GrammarItem::TypedNonTerm {
                                 var, nonterm, args, ..
                             } => {
                                 self.visible(nonterm, *span, &[Ns::Mapping])?;
                                 inner.all(args)?;
-                                inner.locals.insert(var.clone());
+                                inner.locals.insert(var.clone(), *span);
                             }
                         }
                     }
@@ -635,7 +805,7 @@ impl NameResolver<'_> {
                         .tapes
                         .keys()
                         .filter(|(owner, _)| *owner == m.name)
-                        .map(|(_, n)| (*n).to_owned()),
+                        .map(|(_, n)| ((*n).to_owned(), m.span)),
                 );
                 for item in &m.items {
                     if let MachineItem::Tapes(ts, _) = item {
@@ -707,7 +877,8 @@ impl NameResolver<'_> {
                 ..
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
-                self.locals.extend([s1.clone(), s2.clone()]);
+                self.locals
+                    .extend([(s1.clone(), l.span), (s2.clone(), l.span)]);
                 self.expr(body)?;
             }
             LawBody::Runs {
@@ -719,8 +890,9 @@ impl NameResolver<'_> {
                 ..
             } => {
                 self.visible(machine, l.span, &[Ns::Machine])?;
-                self.locals.extend([first.clone(), last.clone()]);
-                self.locals.extend(mid.iter().cloned());
+                self.locals
+                    .extend([(first.clone(), l.span), (last.clone(), l.span)]);
+                self.locals.extend(mid.iter().map(|m| (m.clone(), l.span)));
                 self.expr(body)?;
             }
         }
@@ -728,24 +900,46 @@ impl NameResolver<'_> {
     }
 
     fn visible(&self, name: &str, span: Span, spaces: &[Ns]) -> Result<(), LangError> {
-        if let Some(r) = spaces.iter().find_map(|ns| self.table.lookup(*ns, name))
-            && self.module != r.module
-            && self.table.private.contains(&r.id)
-        {
-            return Err(private(name, r.module, span));
+        if let Some(r) = spaces.iter().find_map(|ns| self.table.lookup(*ns, name)) {
+            if self.strict && self.module != r.module && self.table.private.contains(&r.id) {
+                return Err(private(name, r.module, span));
+            }
+            if let Some(item) = self.program.items.get(r.id)
+                && let Some((decl_ns, decl_name)) = decl_key(item)
+            {
+                self.record(
+                    span,
+                    ResolvedTarget::Decl {
+                        module: r.module.to_owned(),
+                        namespace: decl_ns,
+                        name: decl_name,
+                        def_span: item_span(item),
+                    },
+                );
+            }
         }
         Ok(())
     }
     fn local(&self, name: &str, span: Span) -> Result<(), LangError> {
-        if self.locals.contains(name) {
+        if let Some(&def_span) = self.locals.get(name) {
+            self.record(
+                span,
+                ResolvedTarget::Local {
+                    name: name.to_owned(),
+                    def_span,
+                },
+            );
             Ok(())
         } else {
             if self.table.lookup(Ns::Constant, name).is_none() {
-                return Err(LangError::refusal(
-                    "unresolved-name",
-                    span,
-                    format!("unknown variable `{name}`"),
-                ));
+                if self.strict {
+                    return Err(LangError::refusal(
+                        "unresolved-name",
+                        span,
+                        format!("unknown variable `{name}`"),
+                    ));
+                }
+                return Ok(());
             }
             self.visible(name, span, &[Ns::Constant])
         }
@@ -819,15 +1013,15 @@ impl NameResolver<'_> {
                 self.visible(group, *span, &[Ns::Tapes])?;
                 if let Some(ts) = self.decls.groups.get(group.as_str()) {
                     for f in *ts {
-                        if let TapeDecl::Field { name, .. } = f {
-                            self.locals.insert(name.clone());
+                        if let TapeDecl::Field { name, span: fsp, .. } = f {
+                            self.locals.insert(name.clone(), *fsp);
                         }
                     }
                 }
             }
             if let TapeDecl::Field { name, ty, span, .. } = t {
                 self.ty(ty, *span)?;
-                self.locals.insert(name.clone());
+                self.locals.insert(name.clone(), *span);
             }
         }
         Ok(())
@@ -836,12 +1030,12 @@ impl NameResolver<'_> {
     fn params(&mut self, params: &[Param]) -> Result<(), LangError> {
         for p in params {
             self.ty(&p.ty, p.span)?;
-            self.locals.insert(p.name.clone());
+            self.locals.insert(p.name.clone(), p.span);
         }
         Ok(())
     }
 
-    fn pattern(&self, pat: &Pat) -> Result<Vec<String>, LangError> {
+    fn pattern(&self, pat: &Pat) -> Result<Vec<(String, Span)>, LangError> {
         let mut names = Vec::new();
         super::usefulness::collect_binders(pat, &mut names, &mut false, &|p| match p {
             Pat::Ctor {
@@ -874,7 +1068,15 @@ impl NameResolver<'_> {
             | Pat::ListSingle(..)
             | Pat::ListEmpty(..) => Ok(()),
         })?;
-        Ok(names)
+        let mut spans = BTreeMap::new();
+        collect_pat_spans(pat, &mut spans);
+        Ok(names
+            .into_iter()
+            .map(|n| {
+                let sp = spans.get(&n).copied().unwrap_or_default();
+                (n, sp)
+            })
+            .collect())
     }
     fn bind(&mut self, pat: &Pat) -> Result<(), LangError> {
         self.locals.extend(self.pattern(pat)?);
@@ -941,7 +1143,7 @@ impl NameResolver<'_> {
         }
         for (name, ty) in r.input.iter().chain(&r.extra_inputs) {
             self.ty(ty, r.span)?;
-            self.locals.insert(name.clone());
+            self.locals.insert(name.clone(), r.span);
         }
         if let Some(st) = &r.state_trans {
             self.state_pat(&st.from, st.span)?;
@@ -1029,10 +1231,11 @@ impl NameResolver<'_> {
                 body,
                 acc_var,
                 elem_var,
-                ..
+                span,
             } => {
                 let mut sub = self.clone();
-                sub.locals.extend([acc_var.clone(), elem_var.clone()]);
+                sub.locals
+                    .extend([(acc_var.clone(), *span), (elem_var.clone(), *span)]);
                 sub.expr(body)?;
                 self.expr(a)?;
                 self.expr(b)
@@ -1051,7 +1254,7 @@ impl NameResolver<'_> {
             } => {
                 self.local(list_id, *span)?;
                 let mut sub = self.clone();
-                sub.locals.insert(var.clone());
+                sub.locals.insert(var.clone(), *span);
                 sub.expr(pred)
             }
             Expr::Some(a, _)
@@ -1079,11 +1282,15 @@ impl NameResolver<'_> {
                 clauses,
                 then_br,
                 else_br,
-                ..
+                span,
             } => {
                 self.expr(trace)?;
                 let mut sub = self.clone();
-                sub.locals.extend([s1.clone(), mid.clone(), s2.clone()]);
+                sub.locals.extend([
+                    (s1.clone(), *span),
+                    (mid.clone(), *span),
+                    (s2.clone(), *span),
+                ]);
                 for c in clauses {
                     match c {
                         QueryClause::Requires(e, _) => sub.expr(e)?,
@@ -1095,7 +1302,7 @@ impl NameResolver<'_> {
                         } => {
                             sub.local(list_id, *span)?;
                             let mut inner = sub.clone();
-                            inner.locals.insert(var.clone());
+                            inner.locals.insert(var.clone(), *span);
                             inner.expr(pred)?;
                         }
                         QueryClause::Let(p, e, _) => {
@@ -1206,5 +1413,59 @@ impl NameResolver<'_> {
             | Expr::None(_) => Ok(()),
             Expr::Var(name, span) => self.local(name, *span),
         }
+    }
+}
+
+fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
+    match pat {
+        Pat::Var(n, sp) => {
+            out.entry(n.clone()).or_insert(*sp);
+        }
+        Pat::At(n, inner, sp) => {
+            out.entry(n.clone()).or_insert(*sp);
+            collect_pat_spans(inner, out);
+        }
+        Pat::Or(a, b, _)
+        | Pat::Tuple(a, b, _, _)
+        | Pat::ListCons {
+            head: a, tail: b, ..
+        } => {
+            collect_pat_spans(a, out);
+            collect_pat_spans(b, out);
+        }
+        Pat::Some(inner, _)
+        | Pat::Ok(inner, _)
+        | Pat::Err(inner, _)
+        | Pat::ListSingle(inner, _) => collect_pat_spans(inner, out),
+        Pat::Ctor { args, .. } => {
+            for a in args {
+                collect_pat_spans(a, out);
+            }
+        }
+        Pat::CtorStruct { fields, span, .. } | Pat::Struct { fields, span, .. } => {
+            for f in fields {
+                match f {
+                    super::ast::FieldPat::Named(_, p) => collect_pat_spans(p, out),
+                    super::ast::FieldPat::Shorthand(n) => {
+                        out.entry(n.clone()).or_insert(*span);
+                    }
+                    super::ast::FieldPat::Rest => {}
+                }
+            }
+        }
+        Pat::Bits(bfs, _) => {
+            for bf in bfs {
+                if let super::ast::BitField::Var { name, span, .. } = bf {
+                    out.entry(name.clone()).or_insert(*span);
+                }
+            }
+        }
+        Pat::Wild(_)
+        | Pat::Int(..)
+        | Pat::BigInt(..)
+        | Pat::Bool(..)
+        | Pat::Str(..)
+        | Pat::None(_)
+        | Pat::ListEmpty(_) => {}
     }
 }

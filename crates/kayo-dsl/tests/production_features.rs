@@ -117,7 +117,6 @@ fn verify_live_wasm_component_across_exec_legs(
     );
 
     // Strip inline test mocks so EVERY leg MUST invoke the real compiled `.component.wasm`!
-    let mut single = proj.core.clone();
     let mut t = proj
         .core
         .tests
@@ -126,7 +125,7 @@ fn verify_live_wasm_component_across_exec_legs(
         .unwrap_or_else(|| panic!("missing test `{test_name}`"))
         .clone();
     t.hook_binds.clear();
-    single.tests = vec![t];
+    let single = proj.core.with_tests(vec![t]).expect("reseal single test");
 
     for leg in [CompareLeg::CoreEval, CompareLeg::Native, CompareLeg::Symbolic] {
         let out = evaluate_core_leg_with_hooks(leg, &single, &wasm_hooks);

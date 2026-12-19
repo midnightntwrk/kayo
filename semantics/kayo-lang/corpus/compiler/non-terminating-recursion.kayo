@@ -1,0 +1,6 @@
+// Recursive functions without structural recursion, `#[decreases(...)]`, or `partial fn` must be refused (`non-terminating-recursion`).
+fn loop_forever(n: Int) -> Int {
+    loop_forever(n + 1)
+}
+
+test t { loop_forever(0) }

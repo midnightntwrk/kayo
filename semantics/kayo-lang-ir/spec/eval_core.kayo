@@ -81,7 +81,7 @@ fn cast(w: Str, n: Int) -> CoreVal {
     CoreVal::Num(w, residue(n, lower(w), modulus(w)))
 }
 
-fn annotate(t: CoreTy, v: CoreVal) -> CoreVal {
+partial fn annotate(t: CoreTy, v: CoreVal) -> CoreVal {
     match (t, v) {
         (CoreTy::Atom(w), CoreVal::Num(_, n)) => if w == "Unknown" {
             v
@@ -223,7 +223,7 @@ fn opt_text(x: Option<Str>) -> CoreVal {
     }
 }
 
-fn text_before(a: Str, b: Str, i: U64) -> Bool {
+partial fn text_before(a: Str, b: Str, i: U64) -> Bool {
     match (Str::byte_at(a, i), Str::byte_at(b, i)) {
         (Option::Some(x), Option::Some(y)) => if x == y {
             text_before(a, b, i + 1)
@@ -235,7 +235,7 @@ fn text_before(a: Str, b: Str, i: U64) -> Bool {
     }
 }
 
-fn bytes_before(a: Bytes, b: Bytes, i: U64) -> Bool {
+partial fn bytes_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     match (Bytes::get(a, i), Bytes::get(b, i)) {
         (Option::Some(x), Option::Some(y)) => if x == y {
             bytes_before(a, b, i + 1)
@@ -247,7 +247,7 @@ fn bytes_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     }
 }
 
-fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
+partial fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
     match (xs, ys) {
         ([a, xt @ ..], [b, yt @ ..]) => if a == b {
             lex_before(xt, yt)
@@ -259,7 +259,7 @@ fn lex_before(xs: List<CoreVal>, ys: List<CoreVal>) -> Bool {
     }
 }
 
-fn before(a: CoreVal, b: CoreVal) -> Bool {
+partial fn before(a: CoreVal, b: CoreVal) -> Bool {
     match (a, b) {
         (CoreVal::Num(_, x), CoreVal::Num(_, y)) => x < y,
         (CoreVal::Bool(x), CoreVal::Bool(y)) => !x && y,
@@ -295,7 +295,7 @@ fn field_values(m: Map<Str, CoreVal>) -> List<CoreVal> {
     List::map(Map::entries(m), |p| p.1)
 }
 
-fn insert_entry(p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(CoreVal, CoreVal)> {
+partial fn insert_entry(p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(CoreVal, CoreVal)> {
     match xs {
         [] => [p],
         [head, rest @ ..] => if before(p.0, head.0) {
@@ -306,11 +306,11 @@ fn insert_entry(p: (CoreVal, CoreVal), xs: List<(CoreVal, CoreVal)>) -> List<(Co
     }
 }
 
-fn ordered(m: Map<CoreVal, CoreVal>) -> List<(CoreVal, CoreVal)> {
+partial fn ordered(m: Map<CoreVal, CoreVal>) -> List<(CoreVal, CoreVal)> {
     List::fold(Map::entries(m), [], |xs, p| insert_entry(p, xs))
 }
 
-fn entry_pairs(m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
+partial fn entry_pairs(m: Map<CoreVal, CoreVal>) -> List<CoreVal> {
     List::map(ordered(m), |p| CoreVal::Pair(p.0, p.1))
 }
 
@@ -399,7 +399,7 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
     }
 }
 
-fn patterns(ps: List<CorePat>, vs: List<CoreVal>, env: Env) -> Option<Env> {
+partial fn patterns(ps: List<CorePat>, vs: List<CoreVal>, env: Env) -> Option<Env> {
     match (ps, vs) {
         ([], []) => Option::Some(env),
         ([p, more @ ..], [x, xs @ ..]) => patterns(more, xs, accepts(p, x, env)?),
@@ -407,7 +407,7 @@ fn patterns(ps: List<CorePat>, vs: List<CoreVal>, env: Env) -> Option<Env> {
     }
 }
 
-fn fields_match(ps: List<FieldPat>, fs: Map<Str, CoreVal>, env: Env) -> Option<Env> {
+partial fn fields_match(ps: List<FieldPat>, fs: Map<Str, CoreVal>, env: Env) -> Option<Env> {
     match ps {
         [] => Option::Some(env),
         [FieldPat::Rest, rest @ ..] => fields_match(rest, fs, env),
@@ -436,7 +436,7 @@ fn bit_patterns(parts: List<BitPart>, n: Int, env: Env) -> Option<Env> {
     }
 }
 
-fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
+partial fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
     let yes = Option::Some(env);
     match (p, x) {
         (CorePat::Wild, _) => yes,
@@ -483,7 +483,7 @@ fn accepts(p: CorePat, x: CoreVal, env: Env) -> Option<Env> {
     }
 }
 
-fn select(arms: List<Arm>, v: CoreVal, e: Env, w: World) -> Result<CoreVal, Exit> {
+partial fn select(arms: List<Arm>, v: CoreVal, e: Env, w: World) -> Result<CoreVal, Exit> {
     match arms {
         [] => Result::Err(Exit::Fault("non-exhaustive-match")),
         [Arm::Case(p, b), rest @ ..] => match accepts(p, v, e) {
@@ -493,7 +493,7 @@ fn select(arms: List<Arm>, v: CoreVal, e: Env, w: World) -> Result<CoreVal, Exit
     }
 }
 
-fn arguments(xs: List<CoreExpr>, e: Env, w: World) -> Result<List<CoreVal>, Exit> {
+partial fn arguments(xs: List<CoreExpr>, e: Env, w: World) -> Result<List<CoreVal>, Exit> {
     match xs {
         [] => Result::Ok([]),
         [x, rest @ ..] => {
@@ -503,7 +503,7 @@ fn arguments(xs: List<CoreExpr>, e: Env, w: World) -> Result<List<CoreVal>, Exit
     }
 }
 
-fn assign(fs: List<FieldExpr>, m: Map<Str, CoreVal>, e: Env, w: World) -> Result<Map<Str, CoreVal>, Exit> {
+partial fn assign(fs: List<FieldExpr>, m: Map<Str, CoreVal>, e: Env, w: World) -> Result<Map<Str, CoreVal>, Exit> {
     match fs {
         [] => Result::Ok(m),
         [FieldExpr::Field(k, x), rest @ ..] => assign(rest, Map::insert(m, k, eval(x, e, w)?), e, w),
@@ -521,7 +521,7 @@ fn project(v: CoreVal, k: Str) -> Result<CoreVal, Exit> {
     need(value, "missing-field")
 }
 
-fn quantify(all: Bool, xs: List<CoreVal>, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+partial fn quantify(all: Bool, xs: List<CoreVal>, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
     match xs {
         [] => Result::Ok(CoreVal::Bool(all)),
         [x, rest @ ..] => {
@@ -535,7 +535,7 @@ fn quantify(all: Bool, xs: List<CoreVal>, v: VarId, b: CoreExpr, e: Env, w: Worl
     }
 }
 
-fn reduce(xs: List<CoreVal>, z: CoreVal, a: VarId, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+partial fn reduce(xs: List<CoreVal>, z: CoreVal, a: VarId, v: VarId, b: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
     match xs {
         [] => Result::Ok(z),
         [x, rest @ ..] => {
@@ -545,7 +545,7 @@ fn reduce(xs: List<CoreVal>, z: CoreVal, a: VarId, v: VarId, b: CoreExpr, e: Env
     }
 }
 
-fn params(ps: List<Param>, args: List<CoreVal>, env: Env) -> Result<Env, Exit> {
+partial fn params(ps: List<Param>, args: List<CoreVal>, env: Env) -> Result<Env, Exit> {
     match (ps, args) {
         ([], []) => Result::Ok(env),
         ([Param::Arg(v, t), rest @ ..], [x, xs @ ..]) => params(rest, xs, bind(env, v, annotate(t, x))),
@@ -560,7 +560,7 @@ fn finish(out: Result<CoreVal, Exit>) -> Result<CoreVal, Exit> {
     }
 }
 
-fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal, Exit> {
+partial fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal, Exit> {
     match Map::get(w.functions, n) {
         Option::None => Result::Err(Exit::Fault("unknown-fn")),
         Option::Some(CoreFn::Fn(_, _, _, ps, ty, pre, dec, body)) => {
@@ -600,7 +600,7 @@ fn invoke(n: Str, args: List<CoreVal>, caller: Env, w: World) -> Result<CoreVal,
     }
 }
 
-fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
+partial fn eval(x: CoreExpr, e: Env, w: World) -> Result<CoreVal, Exit> {
     let CoreExpr::Typed(t, node) = x;
     match node {
         Node::Unconstrained => Result::Err(Exit::Fault("unconstrained")),
@@ -712,7 +712,7 @@ fn join(xs: List<Str>) -> Str {
     })
 }
 
-fn render_bytes(bs: Bytes, i: U64) -> Str {
+partial fn render_bytes(bs: Bytes, i: U64) -> Str {
     match Bytes::get(bs, i) {
         Option::None => "",
         Option::Some(b) => (if i == 0 {
@@ -723,7 +723,7 @@ fn render_bytes(bs: Bytes, i: U64) -> Str {
     }
 }
 
-fn escape(s: Str, start: U64, i: U64) -> Str {
+partial fn escape(s: Str, start: U64, i: U64) -> Str {
     if i >= Str::len(s) {
         Str::slice(s, start, i)
     } else {
@@ -744,15 +744,15 @@ fn escape(s: Str, start: U64, i: U64) -> Str {
     }
 }
 
-fn render_fields(fs: Map<Str, CoreVal>) -> Str {
+partial fn render_fields(fs: Map<Str, CoreVal>) -> Str {
     "{" ++ join(List::map(Map::entries(fs), |p| p.0 ++ ": " ++ render(p.1))) ++ "}"
 }
 
-fn render_list(xs: List<CoreVal>) -> Str {
+partial fn render_list(xs: List<CoreVal>) -> Str {
     join(List::map(xs, |x| render(x)))
 }
 
-fn render(v: CoreVal) -> Str {
+partial fn render(v: CoreVal) -> Str {
     match v {
         CoreVal::Unit => "unit",
         CoreVal::Bool(b) => if b {

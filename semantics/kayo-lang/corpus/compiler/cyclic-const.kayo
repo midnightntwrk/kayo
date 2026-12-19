@@ -1,0 +1,5 @@
+// Cyclic top-level constants must be refused statically (`cyclic-const`).
+const A: Int = B + 1;
+const B: Int = A + 1;
+
+test t { A }

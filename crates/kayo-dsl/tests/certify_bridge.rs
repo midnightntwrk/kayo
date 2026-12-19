@@ -374,12 +374,13 @@ example : __kayo_law_conserved hooks trace = .ok true := trace_conserved",
 
 #[test]
 fn explicit_initial_configuration() {
-    let mut core = elaborate_spec(&LEDGER.replace(
+    let core = elaborate_spec(&LEDGER.replace(
         "unspent: 9, paid: 0 }).last.tapes",
         "unspent: 0, paid: 9 })",
     ))
     .expect("closed run");
-    let run = core.tests.remove(0).body;
+    let run = core.tests[0].body.clone();
+    let core = core.with_tests(Vec::new()).expect("clear tests");
     assert!(certify(&core, "Utxo", None).is_err());
     assert!(certify(&core, "Other", Some(&run)).is_err());
     let bundle = certify(&core, "Utxo", Some(&run)).expect("override test");

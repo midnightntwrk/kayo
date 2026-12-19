@@ -1490,7 +1490,16 @@ impl<'a> Lowerer<'a> {
                             st.guards.push(format!("IntEq({ext}, {value})"));
                         }
                         BitField::Var { name, .. } => {
-                            st = Self::bind_term(name, &format!("VInt(0, {ext})"), st, outer);
+                            let fw = match crate::lang::core_ir::IntWidth::for_bit_width(width) {
+                                crate::lang::core_ir::IntWidth::U8 => 0,
+                                crate::lang::core_ir::IntWidth::U16 => 1,
+                                crate::lang::core_ir::IntWidth::U32 => 2,
+                                crate::lang::core_ir::IntWidth::U64 => 3,
+                                crate::lang::core_ir::IntWidth::I64 => 4,
+                                crate::lang::core_ir::IntWidth::U256 => 5,
+                                crate::lang::core_ir::IntWidth::Int => 6,
+                            };
+                            st = Self::bind_term(name, &format!("VInt({fw}, {ext})"), st, outer);
                         }
                     }
                 }

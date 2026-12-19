@@ -250,6 +250,71 @@ pub type EvalAllCoverageResult = (
     BTreeMap<String, usize>,
 );
 
+/// Evaluate all top-level `const` initializers in dependency order at elaboration time.
+///
+/// # Errors
+/// Returns `const-eval-refused` if any constant initializer refuses or propagates `None`/`Err`.
+pub(crate) fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), super::LangError> {
+    if program.consts.is_empty() {
+        return Ok(());
+    }
+    let mut world = World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: BTreeMap::new(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    };
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(code) => {
+                return Err(super::LangError::refusal(
+                    "const-eval-refused",
+                    super::Span::default(),
+                    format!("constant `{}` refused during elaboration: {code}", c.name),
+                ));
+            }
+            EvalFlow::PropNone | EvalFlow::PropErr(_) => {
+                return Err(super::LangError::refusal(
+                    "const-eval-refused",
+                    super::Span::default(),
+                    format!(
+                        "constant `{}` propagated early exit during elaboration",
+                        c.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate every `test` block in a sealed [`CoreProgram`] (sharing constants and LR(1) tables
 /// once) and return `(per_test_outcomes, rule_hits, fn_hits, grammar_hits)`.
 #[must_use]

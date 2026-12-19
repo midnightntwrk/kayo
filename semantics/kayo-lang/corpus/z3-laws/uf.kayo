@@ -9,6 +9,7 @@ fn is_ident_start(b: Int) -> Bool {
     (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
 }
 
+#[decreases(Str::len(s) - i)]
 fn count_spaces(s: Str, i: U64) -> U64 {
     if i < Str::len(s) && byte_or(s, i) == 32 {
         count_spaces(s, i + 1)

@@ -526,8 +526,7 @@ pub fn build_spec_component_bytes(
     test_name: Option<&str>,
     strip_inline_mocks: bool,
 ) -> Result<Vec<u8>, LangError> {
-    let mut target_core = core.clone();
-    if let Some(tname) = test_name {
+    let mut tests = if let Some(tname) = test_name {
         let chosen = core
             .tests
             .iter()
@@ -537,13 +536,16 @@ pub fn build_spec_component_bytes(
                 backend: "native-component",
                 detail: format!("test `{tname}` not found"),
             })?;
-        target_core.tests = vec![chosen];
-    }
+        vec![chosen]
+    } else {
+        core.tests.clone()
+    };
     if strip_inline_mocks {
-        for t in &mut target_core.tests {
+        for t in &mut tests {
             t.hook_binds.clear();
         }
     }
+    let target_core = core.with_tests(tests)?;
 
     let pkg_slug = package_name
         .map(kayo_hooks::to_wit_kebab)

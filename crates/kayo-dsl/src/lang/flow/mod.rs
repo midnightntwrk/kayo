@@ -541,7 +541,7 @@ impl LoadedFlowSpec {
         let core = check_and_elaborate(&program)?;
         Ok(ids
             .into_iter()
-            .zip(core.tests)
+            .zip(core.into_data().tests)
             .map(|((id, name), mut t)| {
                 t.name = name;
                 (id, t)
@@ -1254,6 +1254,7 @@ fn resolve_vector_test(
         let mut program = loaded.base_program.clone();
         program.tests = parsed.tests;
         check_and_elaborate(&program)?
+            .into_data()
             .tests
             .into_iter()
             .next()
@@ -1345,9 +1346,7 @@ fn build_vector_core(
     base_core: &CoreProgram,
     vec: &PreparedVector,
 ) -> Result<CoreProgram, LangError> {
-    let mut core = base_core.clone();
-    core.tests = vec![resolve_vector_test(loaded, base_core, vec)?];
-    Ok(core)
+    base_core.with_tests(vec![resolve_vector_test(loaded, base_core, vec)?])
 }
 
 fn project_outcome(out: &CanonicalOutcome, proj: VectorProjection) -> String {
@@ -1933,10 +1932,15 @@ pub fn collect_flow_spec_coverage(
         }
     }
     for idx in 0..base_core.tests.len() {
-        let mut core = base_core.clone();
-        if idx > 0 {
-            core.tests.swap(0, idx);
-        }
+        let core = if idx > 0 {
+            let mut tests = base_core.tests.clone();
+            tests.swap(0, idx);
+            base_core
+                .with_tests(tests)
+                .unwrap_or_else(|_| base_core.clone())
+        } else {
+            base_core.clone()
+        };
         let (_, r_hits, f_hits, g_hits) =
             crate::lang::core_eval::eval_program_with_grammar_coverage(&core, &loaded.wasm_hooks);
         for (k, n) in r_hits {

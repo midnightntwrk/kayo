@@ -343,8 +343,9 @@ impl TypeCtx {
             }
             Pat::Bits(bfs) => {
                 for bf in bfs {
-                    if let crate::lang::core_ir::BitField::Var { name, .. } = bf {
-                        out.insert(name.name_hint.clone(), TypeExpr::U8);
+                    if let crate::lang::core_ir::BitField::Var { name, width } = bf {
+                        let ty = crate::lang::core_ir::IntWidth::for_bit_width(*width).to_type_expr();
+                        out.insert(name.name_hint.clone(), ty);
                     }
                 }
             }

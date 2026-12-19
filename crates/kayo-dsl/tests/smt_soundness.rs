@@ -188,10 +188,20 @@ fn identical_guard_text_can_reference_different_bindings() {
 
 #[test]
 fn stale_plan_cannot_prove_a_changed_law() {
-    let mut core = elaborate_spec("law claim: true;").expect("true law");
-    core.laws = elaborate_spec("law claim: false;").expect("false law").laws;
-    core.semantic_digest = core.compute_world1_digest();
-    assert!(prove_core_laws_with_z3(&core).is_err());
+    let core = elaborate_spec("law claim: true;").expect("true law");
+    let false_laws = elaborate_spec("law claim: false;")
+        .expect("false law")
+        .laws
+        .clone();
+    let resealed = core
+        .try_reseal(|draft| {
+            draft.laws = false_laws;
+        })
+        .expect("reseal false law");
+    if z3_available() {
+        let report = prove_core_laws_with_z3(&resealed).expect("Z3");
+        assert_eq!(report.laws[0].status, LawProofStatus::Refuted);
+    }
 }
 
 #[test]

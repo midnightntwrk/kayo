@@ -478,6 +478,7 @@ fn unescape_rust_debug_str(s: &str) -> String {
 fn build_spec_fuzz_test(eval_fn: &str, idx: usize, src: &str) -> TestDecl {
     let call_expr = crate::lang::core_ir::Expr::Call {
         builtin: None,
+        target: crate::lang::core_ir::CalleeTarget::Fn(eval_fn.to_owned()),
         callee: eval_fn.to_owned(),
         args: vec![crate::lang::core_ir::Expr::Str(
             src.to_owned(),
@@ -563,7 +564,7 @@ pub(super) fn run_generated_differential_fuzz(
                         format!("{}: well-typed generator emitted static refusal `{out}`", case.id),
                     );
                 }
-                rust_digests.push(core_opt.map(|c| c.semantic_digest));
+                rust_digests.push(core_opt.map(|c| c.semantic_digest.clone()));
                 rust_outcomes.push(Some(out));
             }
             Err(why) => {

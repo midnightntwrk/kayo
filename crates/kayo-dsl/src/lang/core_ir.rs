@@ -103,6 +103,33 @@ impl IntWidth {
             Self::Int => None,
         }
     }
+
+    /// Smallest unsigned/arbitrary integer width that can represent an unsigned `width`-bit field.
+    #[must_use]
+    pub const fn for_bit_width(width: u32) -> Self {
+        match width {
+            0..=8 => Self::U8,
+            9..=16 => Self::U16,
+            17..=32 => Self::U32,
+            33..=64 => Self::U64,
+            65..=256 => Self::U256,
+            _ => Self::Int,
+        }
+    }
+
+    /// Surface [`TypeExpr`] corresponding to this [`IntWidth`].
+    #[must_use]
+    pub const fn to_type_expr(self) -> TypeExpr {
+        match self {
+            Self::U8 => TypeExpr::U8,
+            Self::U16 => TypeExpr::U16,
+            Self::U32 => TypeExpr::U32,
+            Self::U64 => TypeExpr::U64,
+            Self::I64 => TypeExpr::I64,
+            Self::U256 => TypeExpr::U256,
+            Self::Int => TypeExpr::Int,
+        }
+    }
 }
 
 /// Sealed tape metadata inside a [`CoreMachine`].
@@ -365,9 +392,11 @@ pub enum RecursionClass {
     DeclaredPartial,
 }
 
-/// Sealed, statically validated `kayo-lang` Core-IR program.
+/// Inner payload of a sealed [`CoreProgram`]. Exposed read-only via [`std::ops::Deref`] on
+/// [`CoreProgram`] and mutably only inside [`CoreProgram::try_reseal`], which re-verifies all
+/// Core-IR invariants and recomputes `semantic_digest`, effects, recursion classes, and SMT plans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CoreProgram {
+pub struct CoreProgramData {
     #[serde(skip)]
     pub(crate) smt: super::smt_ir::Plan,
     /// World-1 BLAKE3 hex semantic digest (excludes World-2 queries and tests!).
@@ -376,7 +405,7 @@ pub struct CoreProgram {
     pub structs: Vec<StructDecl>,
     /// Enum declarations.
     pub enums: Vec<EnumDecl>,
-    /// Constants.
+    /// Constants (sealed in topological dependency order).
     pub consts: Vec<CoreConst>,
     /// Declared foreign hooks.
     pub hooks: Vec<HookDecl>,
@@ -410,7 +439,96 @@ pub struct CoreProgram {
     pub fn_recursion: BTreeMap<String, RecursionClass>,
 }
 
+/// Sealed, statically validated `kayo-lang` Core-IR program.
+///
+/// Fields are private and readable via [`std::ops::Deref`]. The only ways to construct or modify a
+/// [`CoreProgram`] are [`CoreProgram::seal`] and [`CoreProgram::try_reseal`], both of which
+/// enforce [`verify_core`](super::lower::verify_core) and recompute derived analyses & digests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct CoreProgram {
+    data: CoreProgramData,
+}
+
+impl std::ops::Deref for CoreProgram {
+    type Target = CoreProgramData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
 impl CoreProgram {
+    /// Verify all Core-IR invariants, sort & evaluate top-level constants, compute World-1 digest,
+    /// run effect/recursion analyses, and lower the SMT plan before sealing.
+    pub(crate) fn seal(mut data: CoreProgramData) -> Result<Self, super::LangError> {
+        super::lower::order_and_check_const_cycles(&mut data)?;
+        super::lower::verify_core(&data)?;
+        super::analyze::world2_order(&data)?;
+        let mut sealed = Self { data };
+        sealed.data.semantic_digest = sealed.compute_world1_digest();
+        super::analyze::analyze_core_program(&mut sealed.data);
+        let divergent: Vec<&str> = sealed
+            .data
+            .fns
+            .iter()
+            .filter(|f| {
+                f.origin != FnOrigin::Synthesized
+                    && matches!(
+                        sealed.data.fn_recursion.get(&f.name),
+                        Some(RecursionClass::Divergent)
+                    )
+            })
+            .map(|f| f.name.as_str())
+            .collect();
+        if !divergent.is_empty() {
+            return Err(super::LangError::refusal(
+                "non-terminating-recursion",
+                super::Span::default(),
+                format!(
+                    "recursive function(s) {} require `partial fn`, `#[decreases(...)]`, or structural recursion",
+                    divergent.join(", ")
+                ),
+            ));
+        }
+        (sealed.data.smt, sealed.data.overlaps) = super::smt_ir::Plan::lower(&sealed);
+        super::lower::eval_and_seal_consts(&sealed)?;
+        Ok(sealed)
+    }
+
+    /// Apply a controlled transformation to a cloned [`CoreProgramData`] and re-seal it,
+    /// verifying all Core-IR invariants and recomputing digests, effects, and SMT plans.
+    ///
+    /// # Errors
+    /// Returns [`LangError`](super::LangError) if the mutated program violates any Core-IR
+    /// invariant.
+    pub fn try_reseal(
+        &self,
+        edit: impl FnOnce(&mut CoreProgramData),
+    ) -> Result<Self, super::LangError> {
+        let mut draft = self.data.clone();
+        edit(&mut draft);
+        Self::seal(draft)
+    }
+
+    /// Return a verified [`CoreProgram`] with replaced World-2 `tests` while preserving World-1
+    /// digests, effects, recursion classes, and SMT plans.
+    ///
+    /// # Errors
+    /// Returns [`LangError`](super::LangError) if any replacement test violates Core-IR invariants.
+    pub fn with_tests(&self, tests: Vec<TestDecl>) -> Result<Self, super::LangError> {
+        let mut draft = self.data.clone();
+        draft.tests = tests;
+        super::lower::verify_core(&draft)?;
+        Ok(Self { data: draft })
+    }
+
+    /// Consume this [`CoreProgram`] and return its owned [`CoreProgramData`] payload.
+    #[must_use]
+    pub fn into_data(self) -> CoreProgramData {
+        self.data
+    }
+
     /// Compute the per-declaration Merkle-SCC digest table for this sealed [`CoreProgram`].
     #[must_use]
     pub fn digest_table(&self) -> super::core_hash::CoreDigestTable {

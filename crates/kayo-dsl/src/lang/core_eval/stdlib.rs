@@ -12,78 +12,92 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) fn eval_qual_call(
-    ns: &str,
-    op: &str,
-    builtin: Option<B>,
+    target: &crate::lang::core_ir::QualTarget,
     args: Vec<Val>,
     w: &World<'_>,
 ) -> EvalFlow {
-    if let Some(op) = builtin {
-        if let Some(flow) = eval_collection_qual(op, &args)
-            .or_else(|| eval_bytes_qual(op, &args))
-            .or_else(|| eval_cast_qual(op, &args))
-        {
-            return flow;
-        }
+    use crate::lang::core_ir::QualTarget;
+    match target {
+        QualTarget::Builtin(op) => {
+            let op = *op;
+            if let Some(flow) = eval_collection_qual(op, &args)
+                .or_else(|| eval_bytes_qual(op, &args))
+                .or_else(|| eval_cast_qual(op, &args))
+            {
+                return flow;
+            }
 
-        if op.width() == Some(W::U256)
-            && let [a, b] = args.as_slice()
-            && let (Some(ua), Some(ub)) = (val_as_u256(a), val_as_u256(b))
-        {
-            return eval_u256_width_op(op, ua, ub);
-        }
+            if op.width() == Some(W::U256)
+                && let [a, b] = args.as_slice()
+                && let (Some(ua), Some(ub)) = (val_as_u256(a), val_as_u256(b))
+            {
+                return eval_u256_width_op(op, ua, ub);
+            }
 
-        if op.width() == Some(W::Int)
-            && matches!(
-                op,
-                B::IntCheckedDiv(_) | B::IntCheckedRem(_) | B::IntTruncDiv(_) | B::IntTruncRem(_)
-            )
-            && let [Val::Z(a), Val::Z(b)] = args.as_slice()
-        {
-            let result = match op {
-                B::IntCheckedDiv(_) => a.clone().checked_div_euclid(b.clone()),
-                B::IntCheckedRem(_) => a.clone().checked_rem_euclid(b.clone()),
-                B::IntTruncDiv(_) => a.clone().trunc_div(b.clone()),
-                _ => a.clone().trunc_rem(b.clone()),
-            };
-            return if matches!(op, B::IntCheckedDiv(_) | B::IntCheckedRem(_)) {
-                EvalFlow::Ok(result.map_or(Val::None, |v| Val::Some(Box::new(Val::Z(v)))))
-            } else {
-                z_result(result)
-            };
-        }
-        if let Some(width) = op.width()
-            && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
-        {
-            return eval_width_op(width, op, *a, *b);
-        }
+            if op.width() == Some(W::Int)
+                && matches!(
+                    op,
+                    B::IntCheckedDiv(_)
+                        | B::IntCheckedRem(_)
+                        | B::IntTruncDiv(_)
+                        | B::IntTruncRem(_)
+                )
+                && let [Val::Z(a), Val::Z(b)] = args.as_slice()
+            {
+                let result = match op {
+                    B::IntCheckedDiv(_) => a.clone().checked_div_euclid(b.clone()),
+                    B::IntCheckedRem(_) => a.clone().checked_rem_euclid(b.clone()),
+                    B::IntTruncDiv(_) => a.clone().trunc_div(b.clone()),
+                    _ => a.clone().trunc_rem(b.clone()),
+                };
+                return if matches!(op, B::IntCheckedDiv(_) | B::IntCheckedRem(_)) {
+                    EvalFlow::Ok(result.map_or(Val::None, |v| Val::Some(Box::new(Val::Z(v)))))
+                } else {
+                    z_result(result)
+                };
+            }
+            if let Some(width) = op.width()
+                && let [Val::Int(_, a), Val::Int(_, b)] = args.as_slice()
+            {
+                return eval_width_op(width, op, *a, *b);
+            }
 
-        return EvalFlow::Refused("invalid-builtin-arguments".into());
+            EvalFlow::Refused("invalid-builtin-arguments".into())
+        }
+        QualTarget::Hook { effect: ns, op } => {
+            if let Some(entry) = w.hooks.iter().find(|h| {
+                h.hook == *ns
+                    && h.op == *op
+                    && h.args.len() == args.len()
+                    && h.args.iter().zip(&args).all(|(x, y)| val_eq(x, y))
+            }) {
+                return EvalFlow::Ok(entry.result.clone());
+            }
+            if let Some(runtime) = w.wasm_hooks.get(ns)
+                && let Some(hook_decl) = w.program.hooks.iter().find(|h| h.name == *ns)
+                && let Some((entry_idx, fn_sig)) =
+                    hook_decl.fns.iter().enumerate().find(|(_, f)| f.name == *op)
+            {
+                let Ok(idx) = u32::try_from(entry_idx) else {
+                    return EvalFlow::Refused("wasm-hook-index-overflow".to_owned());
+                };
+                let param_tys: Vec<TypeExpr> = fn_sig.params.iter().map(|p| p.ty.clone()).collect();
+                return eval_wasm_hook_runtime(
+                    runtime,
+                    ns,
+                    op,
+                    idx,
+                    &param_tys,
+                    &fn_sig.ret_ty,
+                    &args,
+                );
+            }
+            EvalFlow::Refused("hook-unbound".to_owned())
+        }
+        QualTarget::Ctor {
+            enum_name, variant, ..
+        } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), args)),
     }
-    if let Some(entry) = w.hooks.iter().find(|h| {
-        h.hook == ns
-            && h.op == op
-            && h.args.len() == args.len()
-            && h.args.iter().zip(&args).all(|(x, y)| val_eq(x, y))
-    }) {
-        return EvalFlow::Ok(entry.result.clone());
-    }
-    if let Some(runtime) = w.wasm_hooks.get(ns)
-        && let Some(hook_decl) = w.program.hooks.iter().find(|h| h.name == ns)
-        && let Some((entry_idx, fn_sig)) =
-            hook_decl.fns.iter().enumerate().find(|(_, f)| f.name == op)
-    {
-        let Ok(idx) = u32::try_from(entry_idx) else {
-            return EvalFlow::Refused("wasm-hook-index-overflow".to_owned());
-        };
-        let param_tys: Vec<TypeExpr> = fn_sig.params.iter().map(|p| p.ty.clone()).collect();
-        return eval_wasm_hook_runtime(runtime, ns, op, idx, &param_tys, &fn_sig.ret_ty, &args);
-    }
-    if w.program.hooks.iter().any(|h| h.name == ns) {
-        return EvalFlow::Refused("hook-unbound".to_owned());
-    }
-
-    EvalFlow::Ok(Val::Ctor(ns.to_owned(), op.to_owned(), args))
 }
 
 pub(super) fn eval_collection_qual(op: B, args: &[Val]) -> Option<EvalFlow> {

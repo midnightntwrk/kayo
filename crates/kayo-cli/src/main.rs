@@ -1322,7 +1322,7 @@ fn run_dsl_check(file: &Path, json_output: bool) -> Result<(bool, String), CliEr
     let report = DslCheckReport {
         file: file.to_path_buf(),
         module,
-        world1_digest: compiled.core.semantic_digest,
+        world1_digest: compiled.core.semantic_digest.clone(),
         kore_digest,
         type_count: compiled.core.structs.len() + compiled.core.enums.len(),
         function_count: compiled.core.fns.len(),
@@ -1330,7 +1330,7 @@ fn run_dsl_check(file: &Path, json_output: bool) -> Result<(bool, String), CliEr
         rule_count,
         sentence_count,
         clean,
-        unresolved_overlaps: compiled.core.overlaps.unresolved,
+        unresolved_overlaps: compiled.core.overlaps.unresolved.clone(),
         proven_disjoint_count: compiled.core.overlaps.proven_disjoint,
         total_micros: duration_micros_u64(start.elapsed()),
     };
@@ -1393,7 +1393,7 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
 
     let report = DslMutationsReport {
         file: file.to_path_buf(),
-        world1_digest: core.semantic_digest,
+        world1_digest: core.semantic_digest.clone(),
         rule_count,
         mutation_count: mutations.len(),
         parse_micros,

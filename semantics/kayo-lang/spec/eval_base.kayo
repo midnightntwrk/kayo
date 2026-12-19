@@ -173,7 +173,7 @@ pub fn checked_trunc_rem(w: KWidth, a: Int, b: Int) -> Result<KVal, Str> {
     }
 }
 
-fn pow2_int(k: Int) -> Int {
+partial fn pow2_int(k: Int) -> Int {
     if k <= 0 {
         1
     } else {
@@ -188,7 +188,7 @@ pub fn merge_widths(a: KWidth, b: KWidth) -> KWidth {
     }
 }
 
-pub fn coerce_val_type(ty: KType, v: KVal) -> KVal {
+pub partial fn coerce_val_type(ty: KType, v: KVal) -> KVal {
     match (ty, v) {
         (KType::U8, KVal::Int(_, n)) => KVal::Int(KWidth::U8, mask_width(KWidth::U8, n)),
         (KType::U16, KVal::Int(_, n)) => KVal::Int(KWidth::U16, mask_width(KWidth::U16, n)),
@@ -237,7 +237,7 @@ pub fn coerce_val_type(ty: KType, v: KVal) -> KVal {
     }
 }
 
-fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
+partial fn coerce_val_list(ts: List<KType>, vs: List<KVal>) -> List<KVal> {
     match (ts, vs) {
         ([t, tr @ ..], [v, vr @ ..]) => List::concat([coerce_val_type(t, v)], coerce_val_list(tr, vr)),
         _ => vs,
@@ -282,7 +282,7 @@ pub fn val_to_u256(v: KVal) -> Option<U256> {
     }
 }
 
-pub fn vals_eq(a: KVal, b: KVal) -> Bool {
+pub partial fn vals_eq(a: KVal, b: KVal) -> Bool {
     match (a, b) {
         (KVal::Unit, KVal::Unit) => true,
         (KVal::Bool(x), KVal::Bool(y)) => x == y,
@@ -306,7 +306,7 @@ pub fn vals_eq(a: KVal, b: KVal) -> Bool {
     }
 }
 
-pub fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
+pub partial fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
     match (xs, ys) {
         ([], []) => true,
         ([a, ra @ ..], [b, rb @ ..]) => vals_eq(a, b) && val_lists_eq(ra, rb),
@@ -314,7 +314,7 @@ pub fn val_lists_eq(xs: List<KVal>, ys: List<KVal>) -> Bool {
     }
 }
 
-fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bool {
+partial fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bool {
     match es {
         [] => true,
         [(k, v), rest @ ..] => match Map::get(other, k) {
@@ -326,7 +326,7 @@ fn val_field_maps_eq(es: List<(Str, KVal)>, other: Map<Str, KVal>) -> Bool {
 
 // --- Pattern Matching (non-linear, or, `@`, tuple, multi-head list, struct, ctor, `bits!`) ---
 
-pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub partial fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match pat {
         KPat::Wild => Option::Some(env),
         KPat::Var(x) => match Map::get(env, x) {
@@ -454,7 +454,7 @@ pub fn match_pat(pat: KPat, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
     }
 }
 
-fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match ps {
         [p] => match_pat(p, val, env),
         [p, rest @ ..] => match val {
@@ -469,7 +469,7 @@ fn match_tuple_pat(ps: List<KPat>, val: KVal, env: Map<Str, KVal>) -> Option<Map
     }
 }
 
-pub fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub partial fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match (ps, vs) {
         ([], []) => Option::Some(env),
         ([p, pr @ ..], [v, vr @ ..]) => {
@@ -480,7 +480,7 @@ pub fn match_pat_list(ps: List<KPat>, vs: List<KVal>, env: Map<Str, KVal>) -> Op
     }
 }
 
-fn match_list_pat_elems(es: List<KListPatElem>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn match_list_pat_elems(es: List<KListPatElem>, vs: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match es {
         [] => if List::len(vs) == 0 {
             Option::Some(env)
@@ -500,7 +500,7 @@ fn match_list_pat_elems(es: List<KListPatElem>, vs: List<KVal>, env: Map<Str, KV
     }
 }
 
-pub fn match_field_pats(fps: List<KFieldPat>, fs: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+pub partial fn match_field_pats(fps: List<KFieldPat>, fs: Map<Str, KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match fps {
         [] => Option::Some(env),
         [fp, rest @ ..] => {
@@ -528,7 +528,7 @@ fn sum_bit_widths(bs: List<KBitField>) -> Int {
     }
 }
 
-fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn match_bit_fields(bs: List<KBitField>, rem: Int, raw: Int, w: KWidth, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match bs {
         [] => Option::Some(env),
         [b, rest @ ..] => match b {
@@ -570,7 +570,7 @@ pub fn decimal_value(n: Int, w: KWidth) -> KVal {
     }
 }
 
-fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {
+partial fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {
     match pat {
         KPat::Var(x) => Map::get(env, x),
         KPat::IntLit(n) => Option::Some(KVal::Int(w, n)),
@@ -598,7 +598,7 @@ fn instantiate_pat(pat: KPat, env: Map<Str, KVal>, w: KWidth) -> Option<KVal> {
     }
 }
 
-fn instantiate_pat_list(ps: List<KPat>, env: Map<Str, KVal>, w: KWidth) -> Option<List<KVal>> {
+partial fn instantiate_pat_list(ps: List<KPat>, env: Map<Str, KVal>, w: KWidth) -> Option<List<KVal>> {
     match ps {
         [] => Option::Some([]),
         [p, rest @ ..] => {
@@ -609,7 +609,7 @@ fn instantiate_pat_list(ps: List<KPat>, env: Map<Str, KVal>, w: KWidth) -> Optio
     }
 }
 
-fn instantiate_field_pats(fps: List<KFieldPat>, env: Map<Str, KVal>, w: KWidth, acc: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn instantiate_field_pats(fps: List<KFieldPat>, env: Map<Str, KVal>, w: KWidth, acc: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match fps {
         [] => Option::Some(acc),
         [fp, rest @ ..] => match fp {
@@ -817,7 +817,7 @@ fn collect_tok_name_set(toks: List<ObjTokSpec>, acc: Set<Str>) -> Set<Str> {
     }
 }
 
-fn extract_obj_grammar_block(cur_nt: Str, ds: List<KGrammarItemDecl>, toks: List<ObjTokSpec>, raw_rls: List<(Str, List<KGrammarSym>, KGrammarRhs)>, pmap: Map<Str, (Int, Str)>) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
+partial fn extract_obj_grammar_block(cur_nt: Str, ds: List<KGrammarItemDecl>, toks: List<ObjTokSpec>, raw_rls: List<(Str, List<KGrammarSym>, KGrammarRhs)>, pmap: Map<Str, (Int, Str)>) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
     match ds {
         [] => (toks, raw_rls, pmap),
         [d, rest @ ..] => match d {
@@ -1022,7 +1022,7 @@ fn is_ascii_alnum_b(b: U8) -> Bool {
     is_ascii_alpha_b(b) || is_ascii_digit_b(b)
 }
 
-fn parse_dec_str_loop(s: Str, idx: U64, len: U64, acc: Int) -> Option<Int> {
+partial fn parse_dec_str_loop(s: Str, idx: U64, len: U64, acc: Int) -> Option<Int> {
     if idx >= len {
         Option::Some(acc)
     } else {
@@ -1046,7 +1046,7 @@ fn parse_dec_str(s: Str) -> Option<Int> {
     }
 }
 
-fn check_all_ident_chars(s: Str, idx: U64, len: U64) -> Bool {
+partial fn check_all_ident_chars(s: Str, idx: U64, len: U64) -> Bool {
     if idx >= len {
         true
     } else {
@@ -1156,7 +1156,7 @@ fn first_of_prefix_terms(syms: List<CfgSym>, nullable: Set<Str>, firsts: Map<Str
     }
 }
 
-fn compute_nullable_and_first(rules: List<CfgRule>, rounds: U64, nullable: Set<Str>, firsts: Map<Str, List<Str>>) -> (Set<Str>, Map<Str, List<Str>>) {
+partial fn compute_nullable_and_first(rules: List<CfgRule>, rounds: U64, nullable: Set<Str>, firsts: Map<Str, List<Str>>) -> (Set<Str>, Map<Str, List<Str>>) {
     if rounds == 0 {
         (nullable, firsts)
     } else {
@@ -1191,7 +1191,7 @@ fn compute_follow_pass(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str
     List::fold(rules, follows, |acc, r| compute_follow_rule(r.lhs, r.rhs, nullable, firsts, acc))
 }
 
-fn compute_follow_sets(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str, List<Str>>, rounds: U64, follows: Map<Str, List<Str>>) -> Map<Str, List<Str>> {
+partial fn compute_follow_sets(rules: List<CfgRule>, nullable: Set<Str>, firsts: Map<Str, List<Str>>, rounds: U64, follows: Map<Str, List<Str>>) -> Map<Str, List<Str>> {
     if rounds == 0 {
         follows
     } else {
@@ -1220,7 +1220,7 @@ fn add_lr0_items_for_nt(rules: List<CfgRule>, idx: U64, nt: Str, seen: Set<(U64,
     }
 }
 
-fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, fuel: U64) -> (Set<(U64, U64)>, List<(U64, U64)>) {
+partial fn lr0_closure_loop(queue: List<(U64, U64)>, seen: Set<(U64, U64)>, items: List<(U64, U64)>, rules: List<CfgRule>, fuel: U64) -> (Set<(U64, U64)>, List<(U64, U64)>) {
     if fuel == 0 {
         (seen, items)
     } else {
@@ -1363,7 +1363,7 @@ fn populate_reductions(st: U64, items: List<(U64, U64)>, rules: List<CfgRule>, f
     })
 }
 
-fn build_lr1_states_loop(cursor: U64, sts_in: List<(Set<(U64, U64)>, List<(U64, U64)>)>, act: Map<(U64, Str), LrAction>, goto_tbl: Map<(U64, Str), U64>, rules: List<CfgRule>, follows: Map<Str, List<Str>>, tok_prec: Map<Str, (Int, Str)>, fuel: U64) -> LrTable {
+partial fn build_lr1_states_loop(cursor: U64, sts_in: List<(Set<(U64, U64)>, List<(U64, U64)>)>, act: Map<(U64, Str), LrAction>, goto_tbl: Map<(U64, Str), U64>, rules: List<CfgRule>, follows: Map<Str, List<Str>>, tok_prec: Map<Str, (Int, Str)>, fuel: U64) -> LrTable {
     if fuel == 0 || cursor >= List::len(sts_in) {
         new LrTable { rules: rules, action: act, goto: goto_tbl }
     } else {
@@ -1448,7 +1448,7 @@ fn apply_cfg_action(act: CfgAction, popped: List<KVal>) -> Option<KVal> {
     }
 }
 
-fn lr1_parse_loop(tbl: LrTable, g: ObjGrammar, toks: List<Str>, pos: U64, st_stack: List<U64>, val_stack: List<KVal>, fuel: U64) -> Option<KVal> {
+partial fn lr1_parse_loop(tbl: LrTable, g: ObjGrammar, toks: List<Str>, pos: U64, st_stack: List<U64>, val_stack: List<KVal>, fuel: U64) -> Option<KVal> {
     if fuel == 0 {
         Option::None
     } else {
@@ -1499,7 +1499,7 @@ fn is_hex_byte(b: U8) -> Bool {
     is_ascii_digit_b(b) || b >= 65 && b <= 70 || b >= 97 && b <= 102
 }
 
-fn scan_ident_end(s: Str, idx: U64, len: U64) -> U64 {
+partial fn scan_ident_end(s: Str, idx: U64, len: U64) -> U64 {
     if idx >= len {
         idx
     } else {
@@ -1514,7 +1514,7 @@ fn scan_ident_end(s: Str, idx: U64, len: U64) -> U64 {
     }
 }
 
-fn scan_digits_end(s: Str, idx: U64, len: U64) -> U64 {
+partial fn scan_digits_end(s: Str, idx: U64, len: U64) -> U64 {
     if idx >= len {
         idx
     } else {
@@ -1529,7 +1529,7 @@ fn scan_digits_end(s: Str, idx: U64, len: U64) -> U64 {
     }
 }
 
-fn scan_hex_end(s: Str, idx: U64, len: U64) -> U64 {
+partial fn scan_hex_end(s: Str, idx: U64, len: U64) -> U64 {
     if idx >= len {
         idx
     } else {
@@ -1559,7 +1559,7 @@ fn longest_lit_match(s: Str, idx: U64, len: U64, lits: List<Str>, best: U64) -> 
     }
 }
 
-fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<Str>, fuel: U64) -> Option<List<Str>> {
+partial fn obj_lex_loop(s: Str, idx: U64, len: U64, lits: List<Str>, acc: List<Str>, fuel: U64) -> Option<List<Str>> {
     if idx >= len {
         Option::Some(acc)
     } else if fuel == 0 {

@@ -148,77 +148,76 @@ pub fn splice_core_program(
     bad: &CoreProgram,
     take_from_bad: &BTreeSet<DeclKey>,
 ) -> CoreProgram {
-    let mut out = good.clone();
     if take_from_bad.is_empty() {
-        return out;
+        return good.clone();
     }
 
-    splice_vec(
-        &mut out.structs,
-        &bad.structs,
-        DeclNamespace::Type,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.enums,
-        &bad.enums,
-        DeclNamespace::Type,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.consts,
-        &bad.consts,
-        DeclNamespace::Constant,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.hooks,
-        &bad.hooks,
-        DeclNamespace::Effect,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.fns,
-        &bad.fns,
-        DeclNamespace::Value,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.mappings,
-        &bad.mappings,
-        DeclNamespace::Mapping,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.grammars,
-        &bad.grammars,
-        DeclNamespace::Grammar,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.machines,
-        &bad.machines,
-        DeclNamespace::Machine,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-    splice_vec(
-        &mut out.laws,
-        &bad.laws,
-        DeclNamespace::Law,
-        take_from_bad,
-        |d| d.name.as_str(),
-    );
-
-    out.semantic_digest = out.compute_world1_digest();
-    out
+    good.try_reseal(|out| {
+        splice_vec(
+            &mut out.structs,
+            &bad.structs,
+            DeclNamespace::Type,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.enums,
+            &bad.enums,
+            DeclNamespace::Type,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.consts,
+            &bad.consts,
+            DeclNamespace::Constant,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.hooks,
+            &bad.hooks,
+            DeclNamespace::Effect,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.fns,
+            &bad.fns,
+            DeclNamespace::Value,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.mappings,
+            &bad.mappings,
+            DeclNamespace::Mapping,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.grammars,
+            &bad.grammars,
+            DeclNamespace::Grammar,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.machines,
+            &bad.machines,
+            DeclNamespace::Machine,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+        splice_vec(
+            &mut out.laws,
+            &bad.laws,
+            DeclNamespace::Law,
+            take_from_bad,
+            |d| d.name.as_str(),
+        );
+    })
+    .unwrap_or_else(|_| good.clone())
 }
 
 fn splice_vec<T: Clone>(

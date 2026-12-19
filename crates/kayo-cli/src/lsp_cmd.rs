@@ -91,7 +91,7 @@ fn load_generic_engine(spec: Option<&std::path::Path>) -> Result<Option<GenericD
     };
     let (_, core) = load_and_elaborate_with_overrides(spec_path, &BTreeMap::new())
         .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
-    let Some(grammar) = core.grammars.into_iter().next() else {
+    let Some(grammar) = core.into_data().grammars.into_iter().next() else {
         return Err(CliError::InvalidArgument(format!(
             "spec `{}` defines no `grammar` declarations",
             spec_path.display()

@@ -1474,7 +1474,11 @@ grammar Arith: Lex <-> Expr {
 }
 "#;
         let core = elaborate_spec(spec).expect("elaborate arith grammar");
-        core.grammars.into_iter().next().expect("Arith grammar")
+        core.into_data()
+            .grammars
+            .into_iter()
+            .next()
+            .expect("Arith grammar")
     }
 
     #[test]

@@ -356,29 +356,29 @@ fn join_strs(xs: List<Str>, sep: Str) -> Str {
     }
 }
 
-fn format_val_list(xs: List<KVal>) -> Str {
+partial fn format_val_list(xs: List<KVal>) -> Str {
     join_strs(List::map(xs, |v| format_val(v)), ", ")
 }
 
-fn format_struct_fields(entries: List<(Str, KVal)>) -> Str {
+partial fn format_struct_fields(entries: List<(Str, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
         (k, v) => k ++ ": " ++ format_val(v),
     }), ", ")
 }
 
-fn format_map_entries(entries: List<(KVal, KVal)>) -> Str {
+partial fn format_map_entries(entries: List<(KVal, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
         (k, v) => format_val(k) ++ " => " ++ format_val(v),
     }), ", ")
 }
 
-fn format_set_entries(entries: List<(KVal, Bool)>) -> Str {
+partial fn format_set_entries(entries: List<(KVal, Bool)>) -> Str {
     join_strs(List::map(entries, |p| match p {
         (k, _) => format_val(k),
     }), ", ")
 }
 
-fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
+partial fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
     if idx >= len {
         join_strs(acc, ", ")
     } else {
@@ -387,7 +387,7 @@ fn format_bytes_dec(bs: Bytes, idx: U64, len: U64, acc: List<Str>) -> Str {
     }
 }
 
-fn escape_canon_str_loop(s: Str, start: U64, idx: U64) -> Str {
+partial fn escape_canon_str_loop(s: Str, start: U64, idx: U64) -> Str {
     if idx >= Str::len(s) {
         Str::slice(s, start, idx)
     } else {
@@ -408,7 +408,7 @@ fn escape_canon_str_loop(s: Str, start: U64, idx: U64) -> Str {
     }
 }
 
-fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
+partial fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     match (Bytes::get(a, i), Bytes::get(b, i)) {
         (Option::Some(x), Option::Some(y)) => if x == y {
             byte_key_before(a, b, i + 1)
@@ -419,7 +419,7 @@ fn byte_key_before(a: Bytes, b: Bytes, i: U64) -> Bool {
     }
 }
 
-fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
+partial fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
     match (xs, ys) {
         ([x, rest @ ..], [y, tail @ ..]) => if x == y {
             keys_before(rest, tail)
@@ -430,7 +430,7 @@ fn keys_before(xs: List<KVal>, ys: List<KVal>) -> Bool {
     }
 }
 
-fn key_before(a: KVal, b: KVal) -> Bool {
+partial fn key_before(a: KVal, b: KVal) -> Bool {
     match (a, b) {
         (KVal::Int(_, x), KVal::Int(_, y)) => x < y,
         (KVal::U256Val(x), KVal::U256Val(y)) => x < y,
@@ -463,7 +463,7 @@ fn ordered_entries<V>(m: Map<KVal, V>) -> List<(KVal, V)> {
     List::fold(Map::entries(m), [], |acc, pair| insert_entry(pair, acc))
 }
 
-fn format_ntuple(xs: List<KVal>) -> Str {
+partial fn format_ntuple(xs: List<KVal>) -> Str {
     match xs {
         [] => "unit",
         [x] => format_val(x),
@@ -471,7 +471,7 @@ fn format_ntuple(xs: List<KVal>) -> Str {
     }
 }
 
-fn format_val(v: KVal) -> Str {
+partial fn format_val(v: KVal) -> Str {
     match v {
         KVal::Unit => "unit",
         KVal::Bool(b) => if b {
@@ -505,7 +505,7 @@ fn format_val(v: KVal) -> Str {
     }
 }
 
-fn format_pool_item(v: KVal) -> Str {
+partial fn format_pool_item(v: KVal) -> Str {
     match v {
         KVal::List(steps) => match List::reverse(steps) {
             [KVal::Step(mname, tps, st, _), ..] => match st {
@@ -522,7 +522,7 @@ fn format_pool_item(v: KVal) -> Str {
     }
 }
 
-fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
+partial fn format_pool_entries(entries: List<(Int, KVal)>) -> Str {
     join_strs(List::map(entries, |p| match p {
         (k, v) => "int(" ++ Int::to_str(k) ++ ") => " ++ format_pool_item(v),
     }), ", ")
@@ -534,7 +534,7 @@ fn hex_integer(text: Str) -> Int {
     hex_integer_loop(text, 2, 0)
 }
 
-fn hex_integer_loop(text: Str, pos: U64, acc: Int) -> Int {
+partial fn hex_integer_loop(text: Str, pos: U64, acc: Int) -> Int {
     match Str::byte_at(text, pos) {
         Option::None => acc,
         Option::Some(95) => hex_integer_loop(text, pos + 1, acc),
@@ -585,7 +585,7 @@ fn only_constraint(h: WidthHint) -> WidthHint {
     }
 }
 
-fn width_hint(e: KExpr, scope: Map<Str, WidthHint>) -> WidthHint {
+partial fn width_hint(e: KExpr, scope: Map<Str, WidthHint>) -> WidthHint {
     match e {
         KExpr::Var(x) => Map::get_or(scope, x, WidthHint::Unknown),
         KExpr::FixedLit(t, _) => fixed_hint(t),
@@ -648,7 +648,7 @@ fn resolve_binding(p: KPat, ty: Option<KType>, value: KExpr, body: KExpr, env: M
 
 // Resolve literal operands before arithmetic so intermediate results obey
 // the declared width, including overflow and the width of left shifts.
-fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
+partial fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
     match expected {
         Option::None => e,
         Option::Some(t) => match e {
@@ -670,7 +670,7 @@ fn resolve_literals(e: KExpr, expected: Option<KType>) -> KExpr {
     }
 }
 
-fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
+partial fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
     match xs {
         KListElemList::Single(KListElem::Expr(x)) => KListElemList::Single(KListElem::Expr(resolve_literals(x, Option::Some(t)))),
         KListElemList::Cons(x, rest) => {
@@ -684,7 +684,7 @@ fn resolve_list_literals(xs: KListElemList, t: KType) -> KListElemList {
     }
 }
 
-fn fixed_literals(e: KExpr, t: KType) -> KExpr {
+partial fn fixed_literals(e: KExpr, t: KType) -> KExpr {
     match e {
         KExpr::If(_, _, _) | KExpr::Block(_) => resolve_literals(e, Option::Some(t)),
         KExpr::IntLit(n) => KExpr::FixedLit(t, n),
@@ -705,7 +705,7 @@ fn fixed_literals(e: KExpr, t: KType) -> KExpr {
     }
 }
 
-fn resolve_return(b: KBlock, ty: KType) -> KBlock {
+partial fn resolve_return(b: KBlock, ty: KType) -> KBlock {
     match b {
         KBlock::Tail(e) => KBlock::Tail(resolve_literals(e, Option::Some(ty))),
         KBlock::StmtSeq(KStmt::Let(KPat::Var(n), Option::None, value), KBlock::Tail(KExpr::Var(result))) => if n == result {

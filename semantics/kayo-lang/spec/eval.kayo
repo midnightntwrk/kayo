@@ -115,7 +115,7 @@ fn field_decls_to_map(fs: List<KFieldDecl>, acc: Map<Str, KType>) -> Map<Str, KT
     }
 }
 
-fn expand_eval_tapes_ro(ts: List<KTapeDecl>, groups: Map<Str, List<KTapeDecl>>, acc: Map<Str, KType>, ro: Set<Str>) -> (Map<Str, KType>, Set<Str>) {
+partial fn expand_eval_tapes_ro(ts: List<KTapeDecl>, groups: Map<Str, List<KTapeDecl>>, acc: Map<Str, KType>, ro: Set<Str>) -> (Map<Str, KType>, Set<Str>) {
     match ts {
         [] => (acc, ro),
         [t, rest @ ..] => {
@@ -292,12 +292,12 @@ fn build_right_tuple(es: List<KVal>) -> KVal {
     }
 }
 
-fn eval_expr_list(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>) -> Result<List<KVal>, EvalFlow> {
+partial fn eval_expr_list(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>) -> Result<List<KVal>, EvalFlow> {
     let (res, _) = eval_expr_list_eff(es, w, env, Map::empty());
     res
 }
 
-fn eval_list_elems_eff(es: List<KListElem>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<List<KVal>, EvalFlow>, Map<Str, KVal>) {
+partial fn eval_list_elems_eff(es: List<KListElem>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<List<KVal>, EvalFlow>, Map<Str, KVal>) {
     match es {
         [] => (Result::Ok([]), effs),
         [KListElem::Expr(e), rest @ ..] => {
@@ -326,12 +326,12 @@ fn eval_list_elems_eff(es: List<KListElem>, w: EvalWorld, env: Map<Str, KVal>, e
     }
 }
 
-fn eval_field_inits(fs: List<KFieldInit>, w: EvalWorld, env: Map<Str, KVal>, acc: Map<Str, KVal>) -> Result<Map<Str, KVal>, EvalFlow> {
+partial fn eval_field_inits(fs: List<KFieldInit>, w: EvalWorld, env: Map<Str, KVal>, acc: Map<Str, KVal>) -> Result<Map<Str, KVal>, EvalFlow> {
     let (res, _) = eval_field_inits_eff(fs, w, env, acc, Map::empty());
     res
 }
 
-fn eval_field_inits_eff(fs: List<KFieldInit>, w: EvalWorld, env: Map<Str, KVal>, acc: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<Map<Str, KVal>, EvalFlow>, Map<Str, KVal>) {
+partial fn eval_field_inits_eff(fs: List<KFieldInit>, w: EvalWorld, env: Map<Str, KVal>, acc: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<Map<Str, KVal>, EvalFlow>, Map<Str, KVal>) {
     match fs {
         [] => (Result::Ok(acc), effs),
         [f, rest @ ..] => match f {
@@ -738,7 +738,7 @@ fn eval_width_qual(ns: Str, op: Str, args: List<KVal>) -> Option<EvalFlow> {
     }
 }
 
-fn eval_apply_closure(cl: KVal, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_apply_closure(cl: KVal, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match cl {
         KVal::Closure(ps, body, cenv) => match bind_closure_params(ps, args, cenv) {
             Option::Some(env2) => eval_expr(body, w, env2),
@@ -748,7 +748,7 @@ fn eval_apply_closure(cl: KVal, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     }
 }
 
-fn bind_closure_params(ps: List<KPat>, args: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn bind_closure_params(ps: List<KPat>, args: List<KVal>, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match (ps, args) {
         ([], []) => Option::Some(env),
         ([p, pr @ ..], [a, ar @ ..]) => {
@@ -759,7 +759,7 @@ fn bind_closure_params(ps: List<KPat>, args: List<KVal>, env: Map<Str, KVal>) ->
     }
 }
 
-fn eval_list_fold_loop(xs: List<KVal>, acc: KVal, cl: KVal, w: EvalWorld) -> EvalFlow {
+partial fn eval_list_fold_loop(xs: List<KVal>, acc: KVal, cl: KVal, w: EvalWorld) -> EvalFlow {
     match xs {
         [] => EvalFlow::Ok(acc),
         [x, rest @ ..] => match eval_apply_closure(cl, [acc, x], w) {
@@ -769,7 +769,7 @@ fn eval_list_fold_loop(xs: List<KVal>, acc: KVal, cl: KVal, w: EvalWorld) -> Eva
     }
 }
 
-fn eval_list_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
+partial fn eval_list_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
     match xs {
         [] => EvalFlow::Ok(KVal::List(acc)),
         [x, rest @ ..] => match eval_apply_closure(cl, [x], w) {
@@ -779,7 +779,7 @@ fn eval_list_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -
     }
 }
 
-fn eval_list_filter_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
+partial fn eval_list_filter_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
     match xs {
         [] => EvalFlow::Ok(KVal::List(acc)),
         [x, rest @ ..] => match eval_apply_closure(cl, [x], w) {
@@ -790,7 +790,7 @@ fn eval_list_filter_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>
     }
 }
 
-fn eval_list_filter_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
+partial fn eval_list_filter_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<KVal>) -> EvalFlow {
     match xs {
         [] => EvalFlow::Ok(KVal::List(acc)),
         [x, rest @ ..] => match eval_apply_closure(cl, [x], w) {
@@ -801,7 +801,7 @@ fn eval_list_filter_map_loop(xs: List<KVal>, cl: KVal, w: EvalWorld, acc: List<K
     }
 }
 
-fn eval_map_retain_loop(es: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, acc: Map<KVal, KVal>) -> EvalFlow {
+partial fn eval_map_retain_loop(es: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, acc: Map<KVal, KVal>) -> EvalFlow {
     match es {
         [] => EvalFlow::Ok(KVal::Map(acc)),
         [(k, v), rest @ ..] => match eval_apply_closure(cl, [k, v], w) {
@@ -812,7 +812,7 @@ fn eval_map_retain_loop(es: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, acc: Map
     }
 }
 
-fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWorld, acc: Map<KVal, KVal>) -> EvalFlow {
+partial fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWorld, acc: Map<KVal, KVal>) -> EvalFlow {
     match es {
         [] => EvalFlow::Ok(KVal::Map(acc)),
         [KVal::Tuple(k, delta), rest @ ..] => {
@@ -826,18 +826,18 @@ fn eval_map_reduce_by_key_loop(es: List<KVal>, init_v: KVal, cl: KVal, w: EvalWo
     }
 }
 
-fn key_parts(xs: List<KVal>, ys: List<KVal>) -> List<KVal> {
+partial fn key_parts(xs: List<KVal>, ys: List<KVal>) -> List<KVal> {
     match (xs, ys) {
         ([x, xr @ ..], [y, yr @ ..]) => List::concat([key_like(x, y)], key_parts(xr, yr)),
         _ => xs,
     }
 }
 
-fn key_fields(xs: Map<Str, KVal>, ys: Map<Str, KVal>) -> Map<Str, KVal> {
+partial fn key_fields(xs: Map<Str, KVal>, ys: Map<Str, KVal>) -> Map<Str, KVal> {
     List::fold(Map::entries(xs), Map::empty(), |acc, p| Map::insert(acc, p.0, key_like(p.1, Map::get_or(ys, p.0, p.1))))
 }
 
-fn key_like(k: KVal, sample: KVal) -> KVal {
+partial fn key_like(k: KVal, sample: KVal) -> KVal {
     match (k, sample) {
         (KVal::Int(KWidth::Int, n), KVal::Int(w, _)) => KVal::Int(w, n),
         (KVal::Int(KWidth::Int, n), KVal::U256Val(_)) => KVal::U256Val(U256::from_int(n)),
@@ -906,7 +906,7 @@ fn bytes_from_list(xs: List<KVal>, acc: List<U8>) -> EvalFlow {
     }
 }
 
-fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Option<EvalFlow> {
+partial fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Option<EvalFlow> {
     match (ns, op, args) {
         ("Option", "Some", [v]) => Option::Some(EvalFlow::Ok(KVal::SomeVal(v))),
         ("Result", "Ok", [v]) => Option::Some(EvalFlow::Ok(KVal::OkVal(v))),
@@ -1073,7 +1073,7 @@ fn find_hook_bind(binds: List<HookEntry>, ns: Str, op: Str, args: List<KVal>) ->
     }
 }
 
-fn eval_fn_call(sf: SealedFn, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_fn_call(sf: SealedFn, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     let fenv = bind_fn_params(sf.params, args, Map::empty());
     let w2_res = match sf.decreases {
         Option::None => Result::Ok(w),
@@ -1126,14 +1126,14 @@ fn eval_fn_call(sf: SealedFn, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     }
 }
 
-fn bind_fn_params(ps: List<KParam>, args: List<KVal>, acc: Map<Str, KVal>) -> Map<Str, KVal> {
+partial fn bind_fn_params(ps: List<KParam>, args: List<KVal>, acc: Map<Str, KVal>) -> Map<Str, KVal> {
     match (ps, args) {
         ([KParam::Param(n, ty), pr @ ..], [v, ar @ ..]) => bind_fn_params(pr, ar, Map::insert(acc, n, coerce_val_type(ty, v))),
         _ => acc,
     }
 }
 
-fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     if callee == "assert" {
         match args {
             [KVal::Bool(true)] => EvalFlow::Ok(KVal::Unit),
@@ -1210,7 +1210,7 @@ fn eval_call_named(callee: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
 
 // --- Law Runtime Evaluation (`M::steps`, `M::runs`, value laws) ---
 
-fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match (lb, args) {
         (KLawBody::Expr(pred), []) => eval_expr(pred, w, Map::empty()),
         (KLawBody::ForallVals(ps_l, pred), vs) => {
@@ -1249,7 +1249,7 @@ fn eval_law_call(lb: KLawBody, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     }
 }
 
-fn eval_law_steps_pairs(steps: List<KVal>, s1n: Str, s2n: Str, pred: KExpr, w: EvalWorld) -> EvalFlow {
+partial fn eval_law_steps_pairs(steps: List<KVal>, s1n: Str, s2n: Str, pred: KExpr, w: EvalWorld) -> EvalFlow {
     match steps {
         [a, b, rest @ ..] => {
             let lenv = Map::insert(Map::insert(Map::empty(), s1n, a), s2n, b);
@@ -1275,7 +1275,7 @@ fn is_temporal_pat(pat: KPat) -> Option<(Str, Str, Str)> {
     }
 }
 
-fn try_temporal_pairs(steps: List<KVal>, i: U64, j: U64, n: U64, s1n: Str, midn: Str, s2n: Str, wh: Option<KBlock>, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn try_temporal_pairs(steps: List<KVal>, i: U64, j: U64, n: U64, s1n: Str, midn: Str, s2n: Str, wh: Option<KBlock>, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     if i + 1 >= n {
         Option::None
     } else if j >= n {
@@ -1301,7 +1301,7 @@ fn match_lexical(p: KPat, value: KVal, env: Map<Str, KVal>) -> Option<Map<Str, K
     Option::Some(merge_str_maps(env, bound))
 }
 
-fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
+partial fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<Str, KVal>> {
     match b {
         KBlock::Empty => Option::Some(env),
         KBlock::Tail(_) => Option::Some(env),
@@ -1326,7 +1326,7 @@ fn eval_where_guard(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> Option<Map<
     }
 }
 
-fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+partial fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match arms {
         [] => (EvalFlow::Refused("non-exhaustive-match"), effs),
         [KMatchArm::Arm(pat, wh, rhs), rest @ ..] => match is_temporal_pat(pat) {
@@ -1354,7 +1354,7 @@ fn eval_match_arms_eff(arms: List<KMatchArm>, scr: KVal, w: EvalWorld, env: Map<
     }
 }
 
-fn eval_forall_list(xs: List<KVal>, var_n: Str, body: KExpr, is_forall: Bool, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_forall_list(xs: List<KVal>, var_n: Str, body: KExpr, is_forall: Bool, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match xs {
         [] => EvalFlow::Ok(KVal::Bool(is_forall)),
         [x, rest @ ..] => match eval_expr(body, w, Map::insert(env, var_n, x)) {
@@ -1416,7 +1416,7 @@ fn eval_field_access(v: KVal, fname: Str) -> EvalFlow {
     }
 }
 
-fn eval_qual_call_dispatch(ns: Str, op: Str, args: List<KVal>, w: EvalWorld, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+partial fn eval_qual_call_dispatch(ns: Str, op: Str, args: List<KVal>, w: EvalWorld, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match Map::get(effs, ns) {
         Option::Some(h_val) => match invoke_effect_handler(h_val, op, args, w) {
             Result::Ok((new_h, ret_v)) => (EvalFlow::Ok(ret_v), Map::insert(effs, ns, new_h)),
@@ -1446,12 +1446,12 @@ fn eval_qual_call_dispatch(ns: Str, op: Str, args: List<KVal>, w: EvalWorld, eff
     }
 }
 
-fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_expr(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     let (res, _) = eval_expr_eff(expr, w, env, Map::empty());
     res
 }
 
-fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+partial fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match expr {
         KExpr::Unconstrained(_) => (EvalFlow::Refused("unconstrained"), effs),
         KExpr::Unit => (EvalFlow::Ok(KVal::Unit), effs),
@@ -1754,7 +1754,7 @@ fn eval_expr_eff(expr: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, 
     }
 }
 
-fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_block(b: KBlock, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     let (res, _) = eval_block_eff(b, w, env, Map::empty());
     res
 }
@@ -1822,14 +1822,14 @@ fn state_variant(name: Str, variants: List<KVariantDecl>) -> Option<KVariantDecl
     }
 }
 
-fn coerce_payload(args: List<KVal>, tys: List<KType>) -> List<KVal> {
+partial fn coerce_payload(args: List<KVal>, tys: List<KType>) -> List<KVal> {
     match (args, tys) {
         ([v, vs @ ..], [ty, ts @ ..]) => List::concat([coerce_val_type(ty, v)], coerce_payload(vs, ts)),
         _ => [],
     }
 }
 
-fn eval_state_match_arms(arms: KStateMatchArmList, sv: KVal, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_state_match_arms(arms: KStateMatchArmList, sv: KVal, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match arms {
         KStateMatchArmList::Single(KStateMatchArm::Arm(p, st)) => match match_lexical(p, sv, env) {
             Option::Some(env2) => eval_state_expr(st, sm, w, env2),
@@ -1842,7 +1842,7 @@ fn eval_state_match_arms(arms: KStateMatchArmList, sv: KVal, sm: SealedMachine, 
     }
 }
 
-fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_state_expr(se: KStateExpr, sm: SealedMachine, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match se {
         KStateExpr::Unit(sn) => EvalFlow::Ok(KVal::Ctor(sm.name, sn, [])),
         KStateExpr::Tuple(sn, args_l) => match eval_expr_list(expr_list_vec(args_l), w, env) {
@@ -1928,12 +1928,12 @@ fn bind_readonly_tapes(entries: List<(Str, KVal)>, ro_tps: Set<Str>, acc: Map<St
     }
 }
 
-fn try_fire_rule(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: KVal, w: EvalWorld) -> RuleFireResult {
+partial fn try_fire_rule(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: KVal, w: EvalWorld) -> RuleFireResult {
     let (res, _) = try_fire_rule_eff(sm, r, args, cur_step, w, Map::empty());
     res
 }
 
-fn try_auto_rules(sm: SealedMachine, rls: List<SealedRule>, cur_step: KVal, w: EvalWorld) -> RuleFireResult {
+partial fn try_auto_rules(sm: SealedMachine, rls: List<SealedRule>, cur_step: KVal, w: EvalWorld) -> RuleFireResult {
     match rls {
         [] => RuleFireResult::NotEnabled,
         [r, rest @ ..] => if r.has_params {
@@ -1959,7 +1959,7 @@ fn find_sealed_rule(rls: List<SealedRule>, name: Str) -> Option<SealedRule> {
     }
 }
 
-fn try_run_handle_arms(sm: SealedMachine, arms: List<KHandleArm>, cur_step: KVal, w: EvalWorld, env: Map<Str, KVal>) -> RuleFireResult {
+partial fn try_run_handle_arms(sm: SealedMachine, arms: List<KHandleArm>, cur_step: KVal, w: EvalWorld, env: Map<Str, KVal>) -> RuleFireResult {
     match cur_step {
         KVal::Step(_, _, cur_st, _) => match arms {
             [] => RuleFireResult::NotEnabled,
@@ -1985,7 +1985,7 @@ fn try_run_handle_arms(sm: SealedMachine, arms: List<KHandleArm>, cur_step: KVal
     }
 }
 
-fn machine_run_loop(sm: SealedMachine, steps: List<KVal>, cur_step: KVal, handle_arms: List<KHandleArm>, w: EvalWorld, env: Map<Str, KVal>, budget: Int) -> EvalFlow {
+partial fn machine_run_loop(sm: SealedMachine, steps: List<KVal>, cur_step: KVal, handle_arms: List<KHandleArm>, w: EvalWorld, env: Map<Str, KVal>, budget: Int) -> EvalFlow {
     if budget <= 0 {
         EvalFlow::Ok(KVal::List(steps))
     } else {
@@ -2001,7 +2001,7 @@ fn machine_run_loop(sm: SealedMachine, steps: List<KVal>, cur_step: KVal, handle
     }
 }
 
-fn eval_machine_or_compose_run(mname: Str, fm: Map<Str, KVal>, handle_arms: List<KHandleArm>, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_machine_or_compose_run(mname: Str, fm: Map<Str, KVal>, handle_arms: List<KHandleArm>, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match Map::get(w.machines, mname) {
         Option::Some(sm) => {
             let tps = coerce_field_map(fm, sm.tps);
@@ -2152,7 +2152,7 @@ fn block_has_req_eval(b: KBlock) -> Bool {
     }
 }
 
-fn eval_pool_map_step_pure(pm: Str, next_id: Int, entries: List<(Int, KVal)>, cl: KVal, w: EvalWorld, new_items: Map<Int, KVal>, outputs: List<KVal>) -> EvalFlow {
+partial fn eval_pool_map_step_pure(pm: Str, next_id: Int, entries: List<(Int, KVal)>, cl: KVal, w: EvalWorld, new_items: Map<Int, KVal>, outputs: List<KVal>) -> EvalFlow {
     match entries {
         [] => EvalFlow::Ok(KVal::Tuple(KVal::Pool(pm, next_id, new_items), KVal::List(outputs))),
         [(id, p_val), rest @ ..] => match eval_apply_closure(cl, [KVal::Int(KWidth::U64, id), p_val], w) {
@@ -2174,7 +2174,7 @@ fn eval_pool_map_step_pure(pm: Str, next_id: Int, entries: List<(Int, KVal)>, cl
     }
 }
 
-fn eval_map_map_step_pure(entries: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, new_map: Map<KVal, KVal>, outputs: List<KVal>) -> EvalFlow {
+partial fn eval_map_map_step_pure(entries: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, new_map: Map<KVal, KVal>, outputs: List<KVal>) -> EvalFlow {
     match entries {
         [] => EvalFlow::Ok(KVal::Tuple(KVal::Map(new_map), KVal::List(outputs))),
         [(k, m_val), rest @ ..] => match eval_apply_closure(cl, [k, m_val], w) {
@@ -2192,7 +2192,7 @@ fn eval_map_map_step_pure(entries: List<(KVal, KVal)>, cl: KVal, w: EvalWorld, n
     }
 }
 
-fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match sub_val {
         KVal::List(steps) => {
             let n = List::len(steps);
@@ -2247,7 +2247,7 @@ fn eval_submachine_method_call(sub_val: KVal, rname: Str, args: List<KVal>, w: E
     }
 }
 
-fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
+partial fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) -> EvalFlow {
     match rv {
         KVal::List(steps) => {
             let n = List::len(steps);
@@ -2277,7 +2277,7 @@ fn eval_trace_method_call(rv: KVal, mname: Str, args: List<KVal>, w: EvalWorld) 
 
 // --- One-Shot Effect Handler Evaluation (`handle c.rule(args) with Eff => h`) ---
 
-fn invoke_effect_handler(h_val: KVal, op: Str, args: List<KVal>, w: EvalWorld) -> Result<(KVal, KVal), EvalFlow> {
+partial fn invoke_effect_handler(h_val: KVal, op: Str, args: List<KVal>, w: EvalWorld) -> Result<(KVal, KVal), EvalFlow> {
     match h_val {
         KVal::List(steps) => {
             let n = List::len(steps);
@@ -2305,7 +2305,7 @@ fn invoke_effect_handler(h_val: KVal, op: Str, args: List<KVal>, w: EvalWorld) -
     }
 }
 
-fn eval_expr_list_eff(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<List<KVal>, EvalFlow>, Map<Str, KVal>) {
+partial fn eval_expr_list_eff(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<List<KVal>, EvalFlow>, Map<Str, KVal>) {
     match es {
         [] => (Result::Ok([]), effs),
         [e, rest @ ..] => {
@@ -2324,7 +2324,7 @@ fn eval_expr_list_eff(es: List<KExpr>, w: EvalWorld, env: Map<Str, KVal>, effs: 
     }
 }
 
-fn eval_bin_eff(op: Str, a: KExpr, b: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+partial fn eval_bin_eff(op: Str, a: KExpr, b: KExpr, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     let (r1, effs1) = eval_expr_eff(a, w, env, effs);
     match r1 {
         EvalFlow::Ok(av) => {
@@ -2338,7 +2338,7 @@ fn eval_bin_eff(op: Str, a: KExpr, b: KExpr, w: EvalWorld, env: Map<Str, KVal>, 
     }
 }
 
-fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
+partial fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (EvalFlow, Map<Str, KVal>) {
     match b {
         KBlock::Empty => (EvalFlow::Ok(KVal::Unit), effs),
         KBlock::Tail(e) => eval_expr_eff(e, w, env, effs),
@@ -2385,7 +2385,7 @@ fn eval_block_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, K
     }
 }
 
-fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal, effs: Map<Str, KVal>) -> (WhereOutcome, Map<Str, KVal>) {
+partial fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KVal, effs: Map<Str, KVal>) -> (WhereOutcome, Map<Str, KVal>) {
     let rw = if w.in_rule_mode {
         w
     } else {
@@ -2463,7 +2463,7 @@ fn eval_rule_where_eff(b: KBlock, w: EvalWorld, env: Map<Str, KVal>, emitted: KV
     }
 }
 
-fn apply_rule_writes_eff(diffs: List<KTapeDiff>, tp_tys: Map<Str, KType>, tps: Map<Str, KVal>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<Map<Str, KVal>, EvalFlow>, Map<Str, KVal>) {
+partial fn apply_rule_writes_eff(diffs: List<KTapeDiff>, tp_tys: Map<Str, KType>, tps: Map<Str, KVal>, w: EvalWorld, env: Map<Str, KVal>, effs: Map<Str, KVal>) -> (Result<Map<Str, KVal>, EvalFlow>, Map<Str, KVal>) {
     let rw = if w.in_rule_mode {
         w
     } else {
@@ -2489,7 +2489,7 @@ fn apply_rule_writes_eff(diffs: List<KTapeDiff>, tp_tys: Map<Str, KType>, tps: M
     }
 }
 
-fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: KVal, w: EvalWorld, effs: Map<Str, KVal>) -> (RuleFireResult, Map<Str, KVal>) {
+partial fn try_fire_rule_eff(sm: SealedMachine, r: SealedRule, args: List<KVal>, cur_step: KVal, w: EvalWorld, effs: Map<Str, KVal>) -> (RuleFireResult, Map<Str, KVal>) {
     match cur_step {
         KVal::Step(_, tps, cur_st, _) => {
             let ro_env = bind_readonly_tapes(Map::entries(tps), sm.ro_tps, Map::empty());
@@ -2567,7 +2567,7 @@ fn collect_eff_outputs(binds: List<(Str, Str)>, effs: Map<Str, KVal>) -> List<KV
     }
 }
 
-fn eval_handle_effect_expr(inner: KExpr, binds: List<(Str, Str)>, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
+partial fn eval_handle_effect_expr(inner: KExpr, binds: List<(Str, Str)>, w: EvalWorld, env: Map<Str, KVal>) -> EvalFlow {
     match inner {
         KExpr::MethodCall(recv_e, rname, args_l) => match eval_expr(recv_e, w, env) {
             EvalFlow::Ok(KVal::List(steps)) => match eval_expr_list(expr_list_vec(args_l), w, env) {

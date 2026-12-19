@@ -103,12 +103,21 @@ pub(super) fn match_bits_pat(bfs: &[BitField], raw: i128, env: &Env) -> Option<E
             }
             BitField::Var { name, width, .. } => {
                 rem = rem.saturating_sub(*width);
-                let extracted = (raw >> rem) & ((1i128 << *width) - 1);
-                cur = match_pat(
-                    &Pat::Bind(name.clone()),
-                    &Val::Int(IntWidth::U8, extracted),
-                    &cur,
-                )?;
+                let mask = if *width >= 127 {
+                    i128::MAX
+                } else {
+                    (1i128 << *width) - 1
+                };
+                let extracted = (raw >> rem) & mask;
+                let w = IntWidth::for_bit_width(*width);
+                let val = match w {
+                    IntWidth::Int => Val::Z(kayo_native_rt::KayoInt::from(extracted)),
+                    IntWidth::U256 => {
+                        Val::U256(crate::lang::u256::KayoU256::from_u128(extracted.cast_unsigned()))
+                    }
+                    _ => Val::Int(w, extracted),
+                };
+                cur = match_pat(&Pat::Bind(name.clone()), &val, &cur)?;
             }
         }
     }

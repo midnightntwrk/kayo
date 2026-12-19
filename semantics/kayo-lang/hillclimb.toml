@@ -1634,6 +1634,9 @@ compiler_cases = [
     { file = "corpus/compiler/verifier.kayo", action = "rename_missing", expect = "transform-unknown-fn" },
     { file = "corpus/compiler/verifier.kayo", action = "duplicate_function", expect = "duplicate-core-function" },
     { file = "corpus/compiler/verifier.kayo", action = "mistype_integer", expect = "invalid-core" },
+    { file = "corpus/compiler/cyclic-const.kayo", expect = "cyclic-const" },
+    { file = "corpus/compiler/const-eval-refused.kayo", expect = "const-eval-refused" },
+    { file = "corpus/compiler/non-terminating-recursion.kayo", expect = "non-terminating-recursion" },
 ]
 
 # User-declared cross-case metamorphic properties (same schema as kayo-check [[property]])

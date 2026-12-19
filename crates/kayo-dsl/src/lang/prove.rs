@@ -570,12 +570,13 @@ fn replay_counterexample_in_core_eval(
         };
     }
 
-    let mut replay_core = core.clone();
-    replay_core.tests = vec![TestDecl {
-        name: "__z3_counterexample_replay".to_owned(),
-        hook_binds: Vec::new(),
-        body: wrapped,
-    }];
+    let replay_core = core
+        .with_tests(vec![TestDecl {
+            name: "__z3_counterexample_replay".to_owned(),
+            hook_binds: Vec::new(),
+            body: wrapped,
+        }])
+        .ok()?;
     match eval_program(&replay_core) {
         EvalOutcome::Finished(Val::Bool(false)) => {
             Some("core_eval replay: confirmed false".to_owned())

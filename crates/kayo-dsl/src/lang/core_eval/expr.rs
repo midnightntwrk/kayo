@@ -43,21 +43,16 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         Expr::Coerce {
             value,
             src,
-            ns,
-            op,
             result_ty,
+            ..
         } => {
             let crate::lang::core_ir::CoreTy::Int(dst) = result_ty else {
                 unreachable!("verified integer conversion")
             };
-            eval_qual_call_expr(
-                ns,
-                op,
-                Some(crate::lang::core_ir::BuiltinOp::IntCast(*src, *dst)),
-                Some(std::slice::from_ref(value.as_ref())),
-                w,
-                env,
-            )
+            let target = crate::lang::core_ir::QualTarget::Builtin(
+                crate::lang::core_ir::BuiltinOp::IntCast(*src, *dst),
+            );
+            eval_qual_call_expr(&target, Some(std::slice::from_ref(value.as_ref())), w, env)
         }
         Expr::Var(x, _) => env
             .get(x.id)
@@ -108,12 +103,10 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
         } => eval_list_fold(list, init, acc_var, elem_var, body, w, env),
         Expr::Assert { cond, rest, .. } => eval_assert(cond, rest.as_deref(), w, env),
         Expr::QualCall {
-            ns,
-            op,
-            builtin,
+            target,
             args,
             ..
-        } => eval_qual_call_expr(ns, op, *builtin, args.as_deref(), w, env),
+        } => eval_qual_call_expr(target, args.as_deref(), w, env),
         Expr::CtorStruct {
             enum_name,
             variant,
@@ -159,11 +152,11 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
             ..
         } => eval_temporal_match(trace, s1, mid, s2, clauses, then_br, else_br, w, env),
         Expr::Call {
+            target,
             callee,
-            builtin,
             args,
             ..
-        } => eval_call_expr(callee, *builtin, args, w, env),
+        } => eval_call_expr(target, callee, args, w, env),
         Expr::Unary { op, expr, .. } => match (op, eval_expr(expr, w, env)) {
             (UnOp::Not, EvalFlow::Ok(Val::Bool(b))) => EvalFlow::Ok(Val::Bool(!b)),
             (UnOp::Not, EvalFlow::Ok(_)) => EvalFlow::Refused("not-non-bool".to_owned()),
@@ -208,13 +201,12 @@ pub(super) fn eval_quantifier(
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
-    let list_v = match eval_expr(
-        &Expr::Var(list_id.clone(), crate::lang::core_ir::CoreTy::Unknown),
-        w,
-        env,
-    ) {
-        EvalFlow::Ok(v) => v,
-        other => return other,
+    let list_v = if let Some(v) = env.get(list_id.id) {
+        v.clone()
+    } else if let Some(v) = w.consts.get(&list_id.name_hint) {
+        v.clone()
+    } else {
+        return EvalFlow::Refused(format!("unbound-var:{}", list_id.name_hint));
     };
     let Val::List(elems) = list_v else {
         let code = if is_forall {
@@ -464,15 +456,21 @@ pub(super) fn eval_assert(cond: &Expr, rest: Option<&Expr>, w: &World<'_>, env: 
 }
 
 pub(super) fn eval_qual_call_expr(
-    ns: &str,
-    op: &str,
-    builtin: Option<crate::lang::core_ir::BuiltinOp>,
+    target: &crate::lang::core_ir::QualTarget,
     args: Option<&[Expr]>,
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
     let Some(arg_exprs) = args else {
-        return EvalFlow::Ok(Val::Ctor(ns.to_owned(), op.to_owned(), Vec::new()));
+        return match target {
+            crate::lang::core_ir::QualTarget::Ctor {
+                enum_name, variant, ..
+            } => EvalFlow::Ok(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())),
+            crate::lang::core_ir::QualTarget::Builtin(_)
+            | crate::lang::core_ir::QualTarget::Hook { .. } => {
+                EvalFlow::Refused("unknown-qual-call".to_owned())
+            }
+        };
     };
     let mut vals = Vec::with_capacity(arg_exprs.len());
     for a in arg_exprs {
@@ -481,7 +479,7 @@ pub(super) fn eval_qual_call_expr(
             other => return other,
         }
     }
-    eval_qual_call(ns, op, builtin, vals, w)
+    eval_qual_call(target, vals, w)
 }
 
 pub(super) fn eval_ctor_struct(
@@ -750,12 +748,13 @@ pub(super) fn eval_temporal_match(
     reason = "dispatches grammar, CST, Span, query, and user function calls"
 )]
 pub(super) fn eval_call_expr(
+    target: &crate::lang::core_ir::CalleeTarget,
     callee: &str,
-    builtin: Option<crate::lang::core_ir::BuiltinOp>,
     args: &[Expr],
     w: &World<'_>,
     env: &Env,
 ) -> EvalFlow {
+    use crate::lang::core_ir::{BuiltinOp, CalleeTarget, GrammarOp};
     let mut vals = Vec::with_capacity(args.len());
     for a in args {
         match eval_expr(a, w, env) {
@@ -763,102 +762,8 @@ pub(super) fn eval_call_expr(
             other => return other,
         }
     }
-    if let Some(gname) = callee.strip_suffix("_parse_str")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
-            _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_parse_cst")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Str(src)] => {
-                let Some(tree) = crate::lang::cst::parse_cst_lr(g, src) else {
-                    return EvalFlow::Ok(Val::None);
-                };
-                let text = crate::lang::cst::unparse_cst(&tree);
-                {
-                    let mut ghits = w.grammar_hits.borrow_mut();
-                    for prod_key in tree.fired_productions {
-                        *ghits.entry(prod_key).or_default() += 1;
-                    }
-                }
-                w.node_spans.borrow_mut().extend(tree.node_spans);
-                let mut fields = BTreeMap::new();
-                fields.insert("ast".to_owned(), tree.ast);
-                fields.insert("span".to_owned(), tree.root_span.to_val());
-                fields.insert("text".to_owned(), Val::Str(text));
-                EvalFlow::Ok(Val::Some(Box::new(Val::Struct("Cst".to_owned(), fields))))
-            }
-            _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_unparse_cst")
-        && w.grammars.contains_key(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("text") {
-                Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
-                _ => EvalFlow::Refused("missing-field".to_owned()),
-            },
-            _ => EvalFlow::Refused("missing-field".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_parse_bytes")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Bytes(bs)] => {
-                let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
-                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
-            }
-            _ => EvalFlow::Refused("grammar-parse-non-bytes".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_unparse_bytes")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [ast_val] => match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
-                Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
-                None => EvalFlow::Refused("unparse-failed".to_owned()),
-            },
-            _ => EvalFlow::Refused("unparse-failed".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_unparse")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [ast_val] => {
-                if matches!(
-                    g.source_kind,
-                    crate::lang::core_ir::GrammarSourceKind::Bytes
-                ) {
-                    match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
-                        Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
-                        None => EvalFlow::Refused("unparse-failed".to_owned()),
-                    }
-                } else if g.is_data_dependent() {
-                    match super::grammar_ddg::unparse_ddg_str(g, ast_val, w) {
-                        Some(s) => EvalFlow::Ok(Val::Str(s)),
-                        None => EvalFlow::Refused("unparse-failed".to_owned()),
-                    }
-                } else {
-                    match crate::lang::cst::unparse_ast(g, ast_val) {
-                        Some(s) => EvalFlow::Ok(Val::Str(s)),
-                        None => EvalFlow::Refused("unparse-failed".to_owned()),
-                    }
-                }
-            }
-            _ => EvalFlow::Refused("unparse-failed".to_owned()),
-        };
-    }
-    if builtin == Some(crate::lang::core_ir::BuiltinOp::SpanOf) {
-        return match vals.as_slice() {
+    match target {
+        CalleeTarget::Builtin(BuiltinOp::SpanOf) => match vals.as_slice() {
             [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("span") {
                 Some(sp) => EvalFlow::Ok(sp.clone()),
                 None => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
@@ -874,75 +779,158 @@ pub(super) fn eval_call_expr(
                 EvalFlow::Ok(found.unwrap_or_default().to_val())
             }
             _ => EvalFlow::Ok(crate::lang::cst::NodeSpan::default().to_val()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_lex")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Str(src)] => {
-                if let Some(mname) = g.scanner_machine() {
-                    let toks =
-                        super::grammar_ddg::run_world1_scanner(mname, src, w).unwrap_or_default();
-                    EvalFlow::Ok(Val::List(toks))
-                } else {
-                    let lexed = lex_grammar_source(g, src)
-                        .into_iter()
-                        .map(Val::Str)
-                        .collect();
-                    EvalFlow::Ok(Val::List(lexed))
-                }
+        },
+        CalleeTarget::Builtin(_) => EvalFlow::Refused("unknown-fn".to_owned()),
+        CalleeTarget::Grammar { grammar, op } => {
+            let Some(&g) = w.grammars.get(grammar) else {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            };
+            match op {
+                GrammarOp::ParseStr => match vals.as_slice() {
+                    [Val::Str(src)] => EvalFlow::Ok(grammar_parse_str(g, src, w)),
+                    _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+                },
+                GrammarOp::ParseCst => match vals.as_slice() {
+                    [Val::Str(src)] => {
+                        let Some(tree) = crate::lang::cst::parse_cst_lr(g, src) else {
+                            return EvalFlow::Ok(Val::None);
+                        };
+                        let text = crate::lang::cst::unparse_cst(&tree);
+                        {
+                            let mut ghits = w.grammar_hits.borrow_mut();
+                            for prod_key in tree.fired_productions {
+                                *ghits.entry(prod_key).or_default() += 1;
+                            }
+                        }
+                        w.node_spans.borrow_mut().extend(tree.node_spans);
+                        let mut fields = BTreeMap::new();
+                        fields.insert("ast".to_owned(), tree.ast);
+                        fields.insert("span".to_owned(), tree.root_span.to_val());
+                        fields.insert("text".to_owned(), Val::Str(text));
+                        EvalFlow::Ok(Val::Some(Box::new(Val::Struct("Cst".to_owned(), fields))))
+                    }
+                    _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+                },
+                GrammarOp::UnparseCst => match vals.as_slice() {
+                    [Val::Struct(sn, fields)] if sn == "Cst" => match fields.get("text") {
+                        Some(v @ Val::Str(_)) => EvalFlow::Ok(v.clone()),
+                        _ => EvalFlow::Refused("missing-field".to_owned()),
+                    },
+                    _ => EvalFlow::Refused("missing-field".to_owned()),
+                },
+                GrammarOp::ParseBytes => match vals.as_slice() {
+                    [Val::Bytes(bs)] => {
+                        let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
+                        EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+                    }
+                    _ => EvalFlow::Refused("grammar-parse-non-bytes".to_owned()),
+                },
+                GrammarOp::UnparseBytes => match vals.as_slice() {
+                    [ast_val] => match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
+                        Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
+                        None => EvalFlow::Refused("unparse-failed".to_owned()),
+                    },
+                    _ => EvalFlow::Refused("unparse-failed".to_owned()),
+                },
+                GrammarOp::Unparse => match vals.as_slice() {
+                    [ast_val] => {
+                        if matches!(
+                            g.source_kind,
+                            crate::lang::core_ir::GrammarSourceKind::Bytes
+                        ) {
+                            match super::grammar_ddg::unparse_ddg_bytes(g, ast_val, w) {
+                                Some(bs) => EvalFlow::Ok(Val::Bytes(std::sync::Arc::new(bs))),
+                                None => EvalFlow::Refused("unparse-failed".to_owned()),
+                            }
+                        } else if g.is_data_dependent() {
+                            match super::grammar_ddg::unparse_ddg_str(g, ast_val, w) {
+                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                None => EvalFlow::Refused("unparse-failed".to_owned()),
+                            }
+                        } else {
+                            match crate::lang::cst::unparse_ast(g, ast_val) {
+                                Some(s) => EvalFlow::Ok(Val::Str(s)),
+                                None => EvalFlow::Refused("unparse-failed".to_owned()),
+                            }
+                        }
+                    }
+                    _ => EvalFlow::Refused("unparse-failed".to_owned()),
+                },
+                GrammarOp::Lex => match vals.as_slice() {
+                    [Val::Str(src)] => {
+                        if let Some(mname) = g.scanner_machine() {
+                            let toks = super::grammar_ddg::run_world1_scanner(mname, src, w)
+                                .unwrap_or_default();
+                            EvalFlow::Ok(Val::List(toks))
+                        } else {
+                            let lexed = lex_grammar_source(g, src)
+                                .into_iter()
+                                .map(Val::Str)
+                                .collect();
+                            EvalFlow::Ok(Val::List(lexed))
+                        }
+                    }
+                    _ => EvalFlow::Refused("grammar-lex-non-str".to_owned()),
+                },
+                GrammarOp::Parse => match vals.as_slice() {
+                    [Val::Bytes(bs)] => {
+                        let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
+                        EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+                    }
+                    [Val::List(toks)] => EvalFlow::Ok(grammar_parse(g, toks, w)),
+                    _ => EvalFlow::Refused("grammar-parse-non-list".to_owned()),
+                },
+                GrammarOp::Highlight => match vals.as_slice() {
+                    [Val::List(toks)] => EvalFlow::Ok(Val::List(grammar_highlight(g, toks))),
+                    _ => EvalFlow::Refused("grammar-highlight-non-list".to_owned()),
+                },
             }
-            _ => EvalFlow::Refused("grammar-lex-non-str".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_parse")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::Bytes(bs)] => {
-                let parsed = super::grammar_ddg::parse_ddg_bytes(g, bs, w);
-                EvalFlow::Ok(parsed.map_or(Val::None, |v| Val::Some(Box::new(v))))
+        }
+        CalleeTarget::Fn(name) => {
+            let Some(&f) = w.fns.get(name) else {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            };
+            *w.fn_hits.borrow_mut().entry(name.clone()).or_default() += 1;
+            if let Some((m, r)) = name.split_once("__call_") {
+                *w.rule_hits
+                    .borrow_mut()
+                    .entry(format!("{m}::{r}"))
+                    .or_default() += 1;
             }
-            [Val::List(toks)] => EvalFlow::Ok(grammar_parse(g, toks, w)),
-            _ => EvalFlow::Refused("grammar-parse-non-list".to_owned()),
-        };
-    }
-    if let Some(gname) = callee.strip_suffix("_highlight")
-        && let Some(&g) = w.grammars.get(gname)
-    {
-        return match vals.as_slice() {
-            [Val::List(toks)] => EvalFlow::Ok(Val::List(grammar_highlight(g, toks))),
-            _ => EvalFlow::Refused("grammar-highlight-non-list".to_owned()),
-        };
-    }
-    if let Some(&f) = w.fns.get(callee) {
-        *w.fn_hits.borrow_mut().entry(callee.to_owned()).or_default() += 1;
-        if let Some((m, r)) = callee.split_once("__call_") {
-            *w.rule_hits
-                .borrow_mut()
-                .entry(format!("{m}::{r}"))
-                .or_default() += 1;
+            eval_call_fn(f, vals, env, w)
         }
-        return eval_call_fn(f, vals, env, w);
-    }
-    if let Some(&q) = w.queries.get(callee) {
-        if w.mode != 2 {
-            return EvalFlow::Refused("query-in-where".to_owned());
+        CalleeTarget::Mapping { mapping, dir } => {
+            let fn_name = format!("{mapping}{}", dir.suffix());
+            let Some(&f) = w.fns.get(&fn_name) else {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            };
+            *w.fn_hits.borrow_mut().entry(fn_name).or_default() += 1;
+            eval_call_fn(f, vals, env, w)
         }
-        let mut qenv = Env::new();
-        for (p, v) in q.params.iter().zip(vals) {
-            qenv.insert(p.id, coerce_type(&p.ty, v));
+        CalleeTarget::Query(name) => {
+            let Some(&q) = w.queries.get(name) else {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            };
+            if w.mode != 2 {
+                return EvalFlow::Refused("query-in-where".to_owned());
+            }
+            let mut qenv = Env::new();
+            for (p, v) in q.params.iter().zip(vals) {
+                qenv.insert(p.id, coerce_type(&p.ty, v));
+            }
+            finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &qenv))
         }
-        return finish_fn_call(&q.ret_ty, eval_expr(&q.body, w, &qenv));
-    }
-    if let Some(&l) = w.laws.get(callee) {
-        if w.mode != 2 {
-            return EvalFlow::Refused("unknown-fn".to_owned());
+        CalleeTarget::Law(name) => {
+            let _ = callee;
+            let Some(&l) = w.laws.get(name) else {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            };
+            if w.mode != 2 {
+                return EvalFlow::Refused("unknown-fn".to_owned());
+            }
+            eval_call_law(l, vals, w)
         }
-        return eval_call_law(l, vals, w);
     }
-    EvalFlow::Refused("unknown-fn".to_owned())
 }
 
 pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {

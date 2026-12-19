@@ -578,9 +578,11 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
         if out.len() >= cap {
             return out;
         }
-        if let Expr::Int(n, sp) = &c.value {
-            let mut m = core.clone();
-            m.consts[idx].value = Expr::Int(n.saturating_add(1), sp.clone());
+        if let Expr::Int(n, sp) = &c.value
+            && let Ok(m) = core.try_reseal(|draft| {
+                draft.consts[idx].value = Expr::Int(n.saturating_add(1), sp.clone());
+            })
+        {
             out.push((format!("const.{}.bump", c.name), m));
         }
     }
@@ -599,9 +601,11 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
             if out.len() >= cap {
                 return out;
             }
-            let mut m = core.clone();
-            m.fns[idx].body = new_body;
-            out.push((format!("fn.{}.{tag}", f.name), m));
+            if let Ok(m) = core.try_reseal(|draft| {
+                draft.fns[idx].body = new_body;
+            }) {
+                out.push((format!("fn.{}.{tag}", f.name), m));
+            }
         }
     }
 
@@ -612,9 +616,11 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
                 if out.len() >= cap {
                     return out;
                 }
-                if matches!(wc, WhereClause::Requires(_)) {
-                    let mut m = core.clone();
-                    m.machines[mi].rules[ri].where_clauses.remove(wi);
+                if matches!(wc, WhereClause::Requires(_))
+                    && let Ok(m) = core.try_reseal(|draft| {
+                        draft.machines[mi].rules[ri].where_clauses.remove(wi);
+                    })
+                {
                     out.push((
                         format!(
                             "machine.{}.rule.{}.drop-requires-{wi}",
@@ -635,15 +641,17 @@ pub fn generate_core_mutants(core: &CoreProgram, cap: usize) -> Vec<(String, Cor
                         if out.len() >= cap {
                             return out;
                         }
-                        let mut m = core.clone();
-                        m.machines[mi].rules[ri].diffs[di].after = Some(new_after);
-                        out.push((
-                            format!(
-                                "machine.{}.rule.{}.tape.{}.{tag}",
-                                mach.name, rule.name, diff.tape
-                            ),
-                            m,
-                        ));
+                        if let Ok(m) = core.try_reseal(|draft| {
+                            draft.machines[mi].rules[ri].diffs[di].after = Some(new_after);
+                        }) {
+                            out.push((
+                                format!(
+                                    "machine.{}.rule.{}.tape.{}.{tag}",
+                                    mach.name, rule.name, diff.tape
+                                ),
+                                m,
+                            ));
+                        }
                     }
                 }
             }

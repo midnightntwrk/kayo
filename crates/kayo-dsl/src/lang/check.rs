@@ -28,7 +28,6 @@ struct PrePass {
     mapping_names: BTreeSet<String>,
     scanner_machines: BTreeMap<String, MachineDecl>,
     enum_variants: BTreeMap<String, BTreeSet<String>>,
-    fn_ret_types: BTreeMap<String, TypeExpr>,
 }
 
 fn collect_prepass(program: &Program) -> PrePass {
@@ -39,7 +38,6 @@ fn collect_prepass(program: &Program) -> PrePass {
         mapping_names: BTreeSet::new(),
         scanner_machines: BTreeMap::new(),
         enum_variants: BTreeMap::new(),
-        fn_ret_types: BTreeMap::new(),
     };
     for item in &program.items {
         match item {
@@ -62,9 +60,6 @@ fn collect_prepass(program: &Program) -> PrePass {
             TopItem::Enum(e) => {
                 let vs = e.variants.iter().map(|v| v.name.clone()).collect();
                 pre.enum_variants.insert(e.name.clone(), vs);
-            }
-            TopItem::Fn(f) => {
-                pre.fn_ret_types.insert(f.name.clone(), f.ret_ty.clone());
             }
             _ => {}
         }
@@ -310,7 +305,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
     if let Some(e) = error {
         return Err(e);
     }
-    let mut core = super::lower::lower_to_core(
+    let draft = super::lower::lower_to_core(
         &checked,
         &signatures,
         &grammars,
@@ -318,12 +313,7 @@ pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> 
         tape_groups,
         modules,
     )?;
-    super::lower::verify_core(&core)?;
-    super::analyze::world2_order(&core)?;
-    core.semantic_digest = core.compute_world1_digest();
-    super::analyze::analyze_core_program(&mut core);
-    (core.smt, core.overlaps) = super::smt_ir::Plan::lower(&core);
-    Ok(core)
+    CoreProgram::seal(draft)
 }
 
 pub(crate) fn expand_tape_decls(
@@ -748,29 +738,56 @@ fn validate_mapping(
                 ));
             }
         }
-    }
-    // Exhaustiveness on RHS if target is a declared enum
-    if let TypeExpr::Named(ename, args) = &m.dst_ty
-        && args.is_empty()
-        && let Some(all_variants) = enum_variants.get(ename)
-    {
-        let mut covered: BTreeSet<String> = BTreeSet::new();
-        let mut has_wild = false;
-        for arm in &m.arms {
-            collect_pat_enum_variants(&arm.rhs, ename, &mut covered, &mut has_wild);
+        // Both sides of every bidirectional arm must bind the exact same variable set.
+        let mut lhs_names = Vec::new();
+        let mut rhs_names = Vec::new();
+        super::usefulness::collect_binders(&arm.lhs, &mut lhs_names, &mut false, &|_| Ok(()))?;
+        super::usefulness::collect_binders(&arm.rhs, &mut rhs_names, &mut false, &|_| Ok(()))?;
+        let lhs_set: BTreeSet<String> = lhs_names.into_iter().collect();
+        let rhs_set: BTreeSet<String> = rhs_names.into_iter().collect();
+        if lhs_set != rhs_set {
+            return Err(LangError::refusal(
+                "or-pat-binder-mismatch",
+                m.span,
+                format!(
+                    "mapping `{}` arm binds different variables on LHS ({:?}) vs RHS ({:?})",
+                    m.name, lhs_set, rhs_set
+                ),
+            ));
         }
-        if !has_wild && covered.len() < all_variants.len() {
-            let missing: Vec<&str> = all_variants
-                .difference(&covered)
-                .map(String::as_str)
-                .collect();
+    }
+    // Single refutability oracle (`usefulness.rs`) for RHS exhaustiveness.
+    let sigs: super::usefulness::EnumSigs = enum_variants
+        .iter()
+        .map(|(k, vs)| (k.clone(), vs.iter().cloned().collect()))
+        .collect();
+    let dst_ty = match &m.dst_ty {
+        TypeExpr::Bool => Some(super::typed_ir::Ty::Bool),
+        TypeExpr::Option(_) => Some(super::typed_ir::Ty::Option(Box::new(
+            super::typed_ir::Ty::Unit,
+        ))),
+        TypeExpr::Result(_, _) => Some(super::typed_ir::Ty::Result(
+            Box::new(super::typed_ir::Ty::Unit),
+            Box::new(super::typed_ir::Ty::Unit),
+        )),
+        TypeExpr::Named(ename, args)
+            if args.is_empty() && enum_variants.contains_key(ename) =>
+        {
+            Some(super::typed_ir::Ty::Enum(ename.clone(), Vec::new()))
+        }
+        _ => None,
+    };
+    if let Some(subject) = dst_ty {
+        let rhs_pats: Vec<&Pat> = m.arms.iter().map(|arm| &arm.rhs).collect();
+        let cov = super::usefulness::analyze_typed_pats(&rhs_pats, &sigs, Some(&subject));
+        if !cov.exhaustive {
             return Err(LangError::refusal(
                 "non-exhaustive-mapping",
                 m.span,
                 format!(
-                    "mapping `{}` does not cover `{ename}` variant(s): {}",
+                    "mapping `{}` does not cover `{}`",
                     m.name,
-                    missing.join(", ")
+                    cov.witness.unwrap_or_else(|| "_".to_owned())
                 ),
             ));
         }
@@ -944,7 +961,44 @@ fn encode_bit_fields(bfs: &[BitField], rem: u32, total: u32, sp: Span) -> Expr {
     }
     let (val_expr, w) = match &bfs[0] {
         BitField::Lit { value, width, .. } => (literal(*value), *width),
-        BitField::Var { name, width, .. } => (Expr::Var(name.clone(), sp), *width),
+        BitField::Var { name, width, .. } => {
+            let var = Expr::Var(name.clone(), sp);
+            let src_w = IntWidth::for_bit_width(*width);
+            let dst_w = IntWidth::for_bit_width(total);
+            let widened = if src_w == dst_w {
+                var
+            } else {
+                let ns = match src_w {
+                    IntWidth::U8 => "U8",
+                    IntWidth::U16 => "U16",
+                    IntWidth::U32 => "U32",
+                    IntWidth::U64 => "U64",
+                    IntWidth::I64 => "I64",
+                    IntWidth::U256 => "U256",
+                    IntWidth::Int => "Int",
+                };
+                let op = match dst_w {
+                    IntWidth::U8 => "to_u8",
+                    IntWidth::U16 => "to_u16",
+                    IntWidth::U32 => "to_u32",
+                    IntWidth::U64 => "to_u64",
+                    IntWidth::I64 => "to_i64",
+                    IntWidth::U256 => "to_u256",
+                    IntWidth::Int => "to_int",
+                };
+                if IntWidth::conversion(ns, op).is_some() {
+                    Expr::QualCall {
+                        ns: ns.to_owned(),
+                        op: op.to_owned(),
+                        args: Some(vec![var]),
+                        span: sp,
+                    }
+                } else {
+                    var
+                }
+            };
+            (widened, *width)
+        }
     };
     let mask = (1i128 << w) - 1;
     let shift = rem.saturating_sub(w);
@@ -1320,8 +1374,7 @@ fn check_rule_expr(
         &pre.decl_hooks,
         Some(allowed_hooks),
         sp,
-    )?;
-    check_no_result_try_in_rule(e, &pre.fn_ret_types)
+    )
 }
 
 fn validate_law(l: &LawDecl, machines: &BTreeMap<String, CoreMachine>) -> Result<(), LangError> {
@@ -1532,90 +1585,6 @@ fn check_world1_expr(
         | Expr::Str(_, _)
         | Expr::Var(_, _)
         | Expr::None(_) => Ok(()),
-    }
-}
-
-fn check_no_result_try_in_rule(
-    expr: &Expr,
-    fn_ret_types: &BTreeMap<String, TypeExpr>,
-) -> Result<(), LangError> {
-    match expr {
-        Expr::Try(inner, sp) => {
-            let is_result = match inner.as_ref() {
-                Expr::Ok(_, _) | Expr::Err(_, _) => true,
-                Expr::Call { callee, .. } => {
-                    matches!(fn_ret_types.get(callee), Some(TypeExpr::Result(_, _)))
-                }
-                _ => false,
-            };
-            if is_result {
-                return Err(LangError::refusal(
-                    "result-try-in-rule",
-                    *sp,
-                    "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
-                ));
-            }
-            check_no_result_try_in_rule(inner, fn_ret_types)
-        }
-        Expr::Tuple(a, b, _, _)
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Let {
-            value: a, body: b, ..
-        } => {
-            check_no_result_try_in_rule(a, fn_ret_types)?;
-            check_no_result_try_in_rule(b, fn_ret_types)
-        }
-        Expr::If {
-            cond,
-            then_br,
-            else_br,
-            ..
-        } => {
-            check_no_result_try_in_rule(cond, fn_ret_types)?;
-            check_no_result_try_in_rule(then_br, fn_ret_types)?;
-            check_no_result_try_in_rule(else_br, fn_ret_types)
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            check_no_result_try_in_rule(scrutinee, fn_ret_types)?;
-            for (_, b) in arms {
-                check_no_result_try_in_rule(b, fn_ret_types)?;
-            }
-            Ok(())
-        }
-        Expr::Call { args, .. } => {
-            for a in args {
-                check_no_result_try_in_rule(a, fn_ret_types)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn collect_pat_enum_variants(
-    pat: &Pat,
-    ename: &str,
-    out: &mut BTreeSet<String>,
-    has_wild: &mut bool,
-) {
-    match pat {
-        Pat::Wild(_) | Pat::Var(_, _) => *has_wild = true,
-        Pat::At(_, p, _) => collect_pat_enum_variants(p, ename, out, has_wild),
-        Pat::Or(a, b, _) => {
-            collect_pat_enum_variants(a, ename, out, has_wild);
-            collect_pat_enum_variants(b, ename, out, has_wild);
-        }
-        Pat::Ctor {
-            enum_name, variant, ..
-        }
-        | Pat::CtorStruct {
-            enum_name, variant, ..
-        } if enum_name == ename => {
-            out.insert(variant.clone());
-        }
-        _ => {}
     }
 }
 

@@ -73,11 +73,157 @@ pub struct Param {
     pub ty: TypeExpr,
 }
 
+/// Synthesized grammar operation targeted by a call expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum GrammarOp {
+    /// `<G>_parse`
+    Parse,
+    /// `<G>_parse_str`
+    ParseStr,
+    /// `<G>_parse_bytes`
+    ParseBytes,
+    /// `<G>_parse_cst`
+    ParseCst,
+    /// `<G>_unparse`
+    Unparse,
+    /// `<G>_unparse_bytes`
+    UnparseBytes,
+    /// `<G>_unparse_cst`
+    UnparseCst,
+    /// `<G>_lex`
+    Lex,
+    /// `<G>_highlight`
+    Highlight,
+}
+
+impl GrammarOp {
+    /// Canonical synthesized function suffix for this grammar operation.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Parse => "_parse",
+            Self::ParseStr => "_parse_str",
+            Self::ParseBytes => "_parse_bytes",
+            Self::ParseCst => "_parse_cst",
+            Self::Unparse => "_unparse",
+            Self::UnparseBytes => "_unparse_bytes",
+            Self::UnparseCst => "_unparse_cst",
+            Self::Lex => "_lex",
+            Self::Highlight => "_highlight",
+        }
+    }
+
+    /// Parse a grammar operation suffix.
+    #[must_use]
+    pub fn from_suffix(suffix: &str) -> Option<Self> {
+        match suffix {
+            "_parse" => Some(Self::Parse),
+            "_parse_str" => Some(Self::ParseStr),
+            "_parse_bytes" => Some(Self::ParseBytes),
+            "_parse_cst" => Some(Self::ParseCst),
+            "_unparse" => Some(Self::Unparse),
+            "_unparse_bytes" => Some(Self::UnparseBytes),
+            "_unparse_cst" => Some(Self::UnparseCst),
+            "_lex" => Some(Self::Lex),
+            "_highlight" => Some(Self::Highlight),
+            _ => None,
+        }
+    }
+}
+
+/// Direction of a synthesized bidirectional `mapping` helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum MappingDir {
+    /// `<M>_encode`
+    Encode,
+    /// `<M>_decode`
+    Decode,
+}
+
+impl MappingDir {
+    /// Canonical synthesized function suffix for this mapping direction.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Encode => "_encode",
+            Self::Decode => "_decode",
+        }
+    }
+}
+
+/// Typed declaration target of an unqualified [`CoreExpr::Call`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CalleeTarget {
+    /// Source or synthesized function declaration.
+    Fn(String),
+    /// World-2 `query` declaration.
+    Query(String),
+    /// Named `law` obligation called in World-2.
+    Law(String),
+    /// Synthesized grammar operation (`<G>_parse`, `<G>_lex`, ...).
+    Grammar {
+        /// Grammar declaration name.
+        grammar: String,
+        /// Operation kind.
+        op: GrammarOp,
+    },
+    /// Synthesized bidirectional mapping helper (`<M>_encode`, `<M>_decode`).
+    Mapping {
+        /// Mapping declaration name.
+        mapping: String,
+        /// Direction.
+        dir: MappingDir,
+    },
+    /// Unqualified compiler intrinsic (e.g. `span_of`).
+    Builtin(BuiltinOp),
+}
+
+/// Typed declaration target of a qualified [`CoreExpr::QualCall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum QualTarget {
+    /// Standard library primitive operation.
+    Builtin(BuiltinOp),
+    /// Declared foreign effect / hook operation.
+    Hook {
+        /// Effect namespace name.
+        effect: String,
+        /// Operation name.
+        op: String,
+    },
+    /// Declared enum variant or machine typestate constructor.
+    Ctor {
+        /// Owning enum or machine name.
+        enum_name: String,
+        /// Constructor namespace kind.
+        owner: CtorOwner,
+        /// Variant name.
+        variant: String,
+    },
+}
+
+/// Provenance of a [`CoreFn`] declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum FnOrigin {
+    /// User-written `fn` declaration.
+    Source,
+    /// Synthesized from a bidirectional `mapping` declaration.
+    Mapping {
+        /// Source `mapping` name.
+        mapping: String,
+        /// Synthesis direction.
+        dir: MappingDir,
+    },
+    /// Synthesized by machine composition / pool elaboration.
+    Synthesized,
+}
+
 /// Pure or partial function declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreFn {
     /// Function name.
     pub name: String,
+    /// Provenance (source `fn`, mapping codec, or composition helper).
+    pub origin: FnOrigin,
     /// Generic type parameters.
     pub type_params: Vec<String>,
     /// Whether marked `partial fn`.
@@ -581,6 +727,8 @@ pub enum CoreExpr {
         op: String,
         /// Resolved standard operation, if this is a primitive call.
         builtin: Option<BuiltinOp>,
+        /// Typed resolution target (builtin, declared hook, or declared constructor).
+        target: QualTarget,
         /// Arguments (`None` for unit `E::V`, `Some(args)` for `Ns::op(...)`).
         args: Option<Vec<Expr>>,
         /// Checked result type.
@@ -625,6 +773,8 @@ pub enum CoreExpr {
     Call {
         /// Resolved intrinsic for unqualified primitive calls.
         builtin: Option<BuiltinOp>,
+        /// Typed resolution target (`Fn`, `Query`, `Law`, `Grammar`, `Mapping`, or `Builtin`).
+        target: CalleeTarget,
         /// Callee name.
         callee: String,
         /// Arguments.
@@ -789,7 +939,7 @@ pub enum TryKind {
     Result,
 }
 /// Kind of declaration owning a constructor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum CtorOwner {
     /// An ordinary enumeration.
     Enum,
@@ -835,8 +985,6 @@ pub enum CoreTy {
     Tapes(String),
     /// Generic type parameter.
     TypeParam(String),
-    /// Unconstrained type left by inference.
-    Unknown,
 }
 pub use CoreExpr as Expr;
 pub use CoreFieldPat as FieldPat;

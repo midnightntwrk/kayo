@@ -328,6 +328,7 @@ pub(super) fn check_recovering(
 
 // The sealed productions have their own node identities after precedence sorting.
 // Record types against those exact nodes before lowering.
+#[expect(clippy::too_many_lines, reason = "top-level bidirectional typecheck driver")]
 pub(super) fn check_with_grammars<'a>(
     program: &'a Program,
     grammars: &'a [super::stage::StageGrammar],
@@ -353,12 +354,14 @@ pub(super) fn check_with_grammars<'a>(
         table: TypeTable::default(),
         numeric_exprs: vec![],
         numeric_patterns: vec![],
+        concat_exprs: vec![],
         matches: vec![],
         unresolved: None,
         effect_scope: None,
+        active_type_params: std::collections::BTreeSet::new(),
+        current_ret_ty: None,
         in_rule: false,
         uncertain: false,
-        discarding: false,
     };
     for item in &program.items {
         cx.item(item)?;
@@ -377,6 +380,7 @@ pub(super) fn check_with_grammars<'a>(
         mut table,
         numeric_exprs,
         numeric_patterns,
+        concat_exprs,
         mut u,
         unresolved,
         matches,
@@ -385,6 +389,18 @@ pub(super) fn check_with_grammars<'a>(
     for i in std::mem::take(&mut u.numbers) {
         if u.vars[i].is_none() {
             u.vars[i] = Some(Ty::Int(W::Int));
+        }
+    }
+    for (sp, ct) in concat_exprs {
+        let resolved = u.resolve(ct);
+        if !matches!(
+            resolved,
+            Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Trace(_) | Ty::Var(_) | Ty::Discarded
+        ) {
+            return Err(mismatch(
+                sp,
+                format!("`++` requires Str, Bytes, or List, found {resolved:?}"),
+            ));
         }
     }
     for (i, m) in std::mem::take(&mut u.initializers) {
@@ -487,12 +503,14 @@ struct TypeChecker<'a, 'd> {
     table: TypeTable,
     numeric_exprs: Vec<(&'a Expr, Ty)>,
     numeric_patterns: Vec<(Ty, Span, kayo_native_rt::KayoInt)>,
+    concat_exprs: Vec<(Span, Ty)>,
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
     unresolved: Option<LangError>,
     effect_scope: Option<&'a str>,
+    active_type_params: std::collections::BTreeSet<String>,
+    current_ret_ty: Option<Ty>,
     in_rule: bool,
     uncertain: bool,
-    discarding: bool,
 }
 
 fn mismatch(sp: Span, why: impl Into<String>) -> LangError {
@@ -600,10 +618,163 @@ impl<'a> TypeChecker<'a, '_> {
             .zip(ts.iter().cloned())
             .collect()
     }
+    #[expect(clippy::too_many_lines, reason = "exhaustive TypeExpr validation")]
+    fn validate_type_expr(&self, t: &TypeExpr, sp: Span) -> Checked<()> {
+        use TypeExpr as T;
+        match t {
+            T::Unit
+            | T::Bool
+            | T::Str
+            | T::Bytes
+            | T::U8
+            | T::U16
+            | T::U32
+            | T::U64
+            | T::I64
+            | T::Int
+            | T::U256 => Ok(()),
+            T::List(a) | T::Set(a) | T::Option(a) => self.validate_type_expr(a, sp),
+            T::Result(a, b) | T::Map(a, b) | T::Tuple(a, b, _) => {
+                self.validate_type_expr(a, sp)?;
+                self.validate_type_expr(b, sp)
+            }
+            T::Pool(a) => {
+                if let T::Named(m, args) = a.as_ref()
+                    && args.is_empty()
+                    && (self.d.methods.contains_key(&(m.as_str(), "run"))
+                        || self.d.records.contains_key(format!("Pool__{m}").as_str()))
+                {
+                    Ok(())
+                } else {
+                    Err(LangError::refusal(
+                        "unknown-pool-machine",
+                        sp,
+                        format!("`Pool<...>` requires a declared machine, found `{a:?}`"),
+                    ))
+                }
+            }
+            T::Trace(a) => {
+                if let T::Named(m, args) = a.as_ref()
+                    && args.is_empty()
+                    && self.d.methods.contains_key(&(m.as_str(), "run"))
+                {
+                    Ok(())
+                } else {
+                    Err(mismatch(
+                        sp,
+                        format!("`Trace<...>` requires a declared machine, found `{a:?}`"),
+                    ))
+                }
+            }
+            T::Named(n, ts) => {
+                if self.active_type_params.contains(n) {
+                    if !ts.is_empty() {
+                        return Err(mismatch(
+                            sp,
+                            format!("type parameter `{n}` takes no type arguments"),
+                        ));
+                    }
+                    return Ok(());
+                }
+                if n == "Cst" {
+                    if ts.len() != 1 {
+                        return Err(mismatch(
+                            sp,
+                            format!("`Cst` expects 1 type argument, found {}", ts.len()),
+                        ));
+                    }
+                    return self.validate_type_expr(&ts[0], sp);
+                }
+                if n == "Span" {
+                    if !ts.is_empty() {
+                        return Err(mismatch(sp, "`Span` takes no type arguments"));
+                    }
+                    return Ok(());
+                }
+                if let Some(params) = self.d.params.get(n.as_str()) {
+                    if ts.len() != params.len() {
+                        return Err(mismatch(
+                            sp,
+                            format!(
+                                "type `{n}` expects {} type argument(s), found {}",
+                                params.len(),
+                                ts.len()
+                            ),
+                        ));
+                    }
+                    for arg in ts {
+                        self.validate_type_expr(arg, sp)?;
+                    }
+                    return Ok(());
+                }
+                if self.d.effects.contains_key(n.as_str())
+                    || self.d.methods.contains_key(&(n.as_str(), "run"))
+                {
+                    if !ts.is_empty() {
+                        return Err(mismatch(
+                            sp,
+                            format!("type `{n}` takes no type arguments"),
+                        ));
+                    }
+                    return Ok(());
+                }
+                Err(mismatch(sp, format!("unknown type `{n}`")))
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "exhaustive TopItem checking")]
     fn item(&mut self, item: &'a TopItem) -> Checked<()> {
         let empty = Scope::new();
         match item {
+            TopItem::Struct(s) => {
+                self.active_type_params = s.type_params.iter().cloned().collect();
+                for f in &s.fields {
+                    self.validate_type_expr(&f.ty, f.span)?;
+                }
+                self.active_type_params.clear();
+            }
+            TopItem::Enum(e) => {
+                self.active_type_params = e.type_params.iter().cloned().collect();
+                for v in &e.variants {
+                    match &v.kind {
+                        VariantKind::Unit => {}
+                        VariantKind::Tuple(ts) => {
+                            for t in ts {
+                                self.validate_type_expr(t, v.span)?;
+                            }
+                        }
+                        VariantKind::Struct(fs) => {
+                            for f in fs {
+                                self.validate_type_expr(&f.ty, f.span)?;
+                            }
+                        }
+                    }
+                }
+                self.active_type_params.clear();
+            }
+            TopItem::TapesGroup { decls, .. } => {
+                for d in decls {
+                    if let super::ast::TapeDecl::Field { ty, span, .. } = d {
+                        self.validate_type_expr(ty, *span)?;
+                    }
+                }
+            }
+            TopItem::TokensGroup { entries, .. } => {
+                for entry in entries {
+                    if let super::ast::TokenGroupEntry::Token(td) = entry
+                        && let Some(ty) = &td.ty
+                    {
+                        self.validate_type_expr(ty, td.span)?;
+                    }
+                }
+            }
             TopItem::Fn(f) => {
+                self.active_type_params = f.type_params.iter().cloned().collect();
+                for p in &f.params {
+                    self.validate_type_expr(&p.ty, p.span)?;
+                }
+                self.validate_type_expr(&f.ret_ty, f.span)?;
                 let scope = self.params(&f.params);
                 if let Some(r) = &f.requires {
                     self.expr(r, &scope, Some(Ty::Bool))?;
@@ -611,25 +782,89 @@ impl<'a> TypeChecker<'a, '_> {
                 if let Some(d) = &f.decreases {
                     self.expr(d, &scope, None)?;
                 }
-                self.expr(&f.body, &scope, Some(self.ty(&f.ret_ty)))?;
+                let ret_ty = self.ty(&f.ret_ty);
+                self.current_ret_ty = Some(ret_ty.clone());
+                let res = self.expr(&f.body, &scope, Some(ret_ty));
+                self.current_ret_ty = None;
+                self.active_type_params.clear();
+                res?;
             }
             TopItem::Query(q) => {
-                self.expr(&q.body, &self.params(&q.params), Some(self.ty(&q.ret_ty)))?;
+                for p in &q.params {
+                    self.validate_type_expr(&p.ty, p.span)?;
+                }
+                self.validate_type_expr(&q.ret_ty, q.span)?;
+                let ret_ty = self.ty(&q.ret_ty);
+                self.current_ret_ty = Some(ret_ty.clone());
+                let res = self.expr(&q.body, &self.params(&q.params), Some(ret_ty));
+                self.current_ret_ty = None;
+                res?;
             }
-            TopItem::Const { ty, value, .. } => {
+            TopItem::Const { ty, value, span, .. } => {
+                self.validate_type_expr(ty, *span)?;
                 self.expr(value, &empty, Some(self.ty(ty)))?;
             }
-            TopItem::Law(l) => self.law(l)?,
+            TopItem::Law(l) => {
+                if let LawBody::ForallVal { params, .. } = &l.body {
+                    for p in params {
+                        self.validate_type_expr(&p.ty, p.span)?;
+                    }
+                }
+                self.law(l)?;
+            }
             TopItem::Effect(h) => {
+                for f in &h.fns {
+                    for p in &f.params {
+                        self.validate_type_expr(&p.ty, p.span)?;
+                    }
+                    self.validate_type_expr(&f.ret_ty, f.span)?;
+                }
                 self.effect_scope = Some(&h.name);
                 for l in &h.laws {
+                    if let LawBody::ForallVal { params, .. } = &l.body {
+                        for p in params {
+                            self.validate_type_expr(&p.ty, p.span)?;
+                        }
+                    }
                     self.law(l)?;
                 }
                 self.effect_scope = None;
             }
             TopItem::Machine(m) => {
+                if let Some(emits) = &m.emits {
+                    self.validate_type_expr(emits, m.span)?;
+                }
                 if let Some(base) = &m.refines {
                     self.u.bases.insert(m.name.clone(), base.clone());
+                }
+                for mi in &m.items {
+                    match mi {
+                        MachineItem::Tapes(ts, _) => {
+                            for td in ts {
+                                if let super::ast::TapeDecl::Field { ty, span, .. } = td {
+                                    self.validate_type_expr(ty, *span)?;
+                                }
+                            }
+                        }
+                        MachineItem::States(vs, _) => {
+                            for v in vs {
+                                match &v.kind {
+                                    VariantKind::Unit => {}
+                                    VariantKind::Tuple(ts) => {
+                                        for t in ts {
+                                            self.validate_type_expr(t, v.span)?;
+                                        }
+                                    }
+                                    VariantKind::Struct(fs) => {
+                                        for f in fs {
+                                            self.validate_type_expr(&f.ty, f.span)?;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        MachineItem::Rule(_) | MachineItem::RemoveRule(..) => {}
+                    }
                 }
                 let tapes = self
                     .d
@@ -641,12 +876,20 @@ impl<'a> TypeChecker<'a, '_> {
                 self.in_rule = true;
                 for mi in &m.items {
                     if let MachineItem::Rule(r) = mi {
+                        for (_, ty) in r.input.iter().chain(&r.extra_inputs) {
+                            self.validate_type_expr(ty, r.span)?;
+                        }
+                        if let Some(ret) = &r.ret_ty {
+                            self.validate_type_expr(ret, r.span)?;
+                        }
                         self.rule(&m.name, r, &tapes)?;
                     }
                 }
                 self.in_rule = false;
             }
             TopItem::Mapping(m) => {
+                self.validate_type_expr(&m.src_ty, m.span)?;
+                self.validate_type_expr(&m.dst_ty, m.span)?;
                 for arm in &m.arms {
                     self.bind(&arm.lhs, self.ty(&m.src_ty), &mut Scope::new())?;
                     self.bind(&arm.rhs, self.ty(&m.dst_ty), &mut Scope::new())?;
@@ -665,11 +908,7 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 self.grammar(&g.items, &empty)?;
             }
-            TopItem::Import { .. }
-            | TopItem::TapesGroup { .. }
-            | TopItem::TokensGroup { .. }
-            | TopItem::Enum(_)
-            | TopItem::Struct(_) => {}
+            TopItem::Import { .. } => {}
         }
         Ok(())
     }
@@ -1008,8 +1247,13 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 if let Pat::Bits(bs, _) = p {
                     for b in bs {
-                        if let BitField::Var { name, span, .. } = b {
-                            self.name(out, name, Ty::Int(W::U8), *span)?;
+                        if let BitField::Var {
+                            name,
+                            width,
+                            span,
+                        } = b
+                        {
+                            self.name(out, name, Ty::Int(W::for_bit_width(*width)), *span)?;
                         }
                     }
                 }
@@ -1367,8 +1611,12 @@ impl<'a> TypeChecker<'a, '_> {
         use BinOp as B;
         let want = match op {
             B::And | B::Or | B::Implies => Some(Ty::Bool),
-            B::Eq | B::Ne | B::Concat | B::Lt | B::Le | B::Gt | B::Ge => None,
-            B::Add
+            B::Eq | B::Ne | B::Concat => None,
+            B::Lt
+            | B::Le
+            | B::Gt
+            | B::Ge
+            | B::Add
             | B::Sub
             | B::Mul
             | B::Div
@@ -1383,6 +1631,9 @@ impl<'a> TypeChecker<'a, '_> {
         let y = self.expr(b, scope, want)?;
 
         let t = self.u.unify(x, y, sp, "type-mismatch")?;
+        if op == B::Concat {
+            self.concat_exprs.push((sp, t.clone()));
+        }
         Ok(
             if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge) {
                 Ty::Bool
@@ -1391,18 +1642,8 @@ impl<'a> TypeChecker<'a, '_> {
             },
         )
     }
-    // Wildcard-only matches may discard a heterogeneous result. Still check
-    // every child, including conditions, annotations and callback bodies.
+    // Check every sibling branch against the shared type.
     fn sibling(&mut self, e: &'a Expr, scope: &Scope, prior: Option<Ty>) -> Checked<Ty> {
-        if self.discarding
-            && let Some(t) = prior
-        {
-            let next = self.expr(e, scope, None)?;
-            return Ok(self
-                .u
-                .unify(t, next, e.span(), "type-mismatch")
-                .unwrap_or(Ty::Discarded));
-        }
         self.expr(e, scope, prior)
     }
     fn expr(&mut self, e: &'a Expr, scope: &Scope, expected: Option<Ty>) -> Checked<Ty> {
@@ -1548,7 +1789,10 @@ impl<'a> TypeChecker<'a, '_> {
                 let sig = self.qualified(ns, op, es.len(), sp)?;
                 self.apply(sig, es, scope, expected, sp)?
             }
-            Expr::Unconstrained(ty, _) => self.ty(ty),
+            Expr::Unconstrained(ty, _) => {
+                self.validate_type_expr(ty, sp)?;
+                self.ty(ty)
+            }
             Expr::Call { callee, args, .. } => {
                 if self.in_rule
                     && self.d.queries.contains_key(callee.as_str())
@@ -1613,6 +1857,9 @@ impl<'a> TypeChecker<'a, '_> {
                 body,
                 ..
             } => {
+                if let Some(t) = ty {
+                    self.validate_type_expr(t, sp)?;
+                }
                 let v = self.expr(value, scope, ty.as_ref().map(|t| self.ty(t)))?;
                 let mut inner = scope.clone();
                 self.bind(pat, v, &mut inner)?;
@@ -1631,17 +1878,7 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                let unused = arms.iter().all(|(p, _)| matches!(p, Pat::Wild(_)));
-                let outer = std::mem::replace(&mut self.discarding, unused);
-                let subject = self.expr(scrutinee, scope, None);
-                self.discarding = outer;
-                let t = subject.map_err(|err| {
-                    if !unused && err.refusal_code() == Some("type-mismatch") {
-                        LangError::refusal("invalid-ctor-pattern", sp, err.to_string())
-                    } else {
-                        err
-                    }
-                })?;
+                let t = self.expr(scrutinee, scope, None)?;
                 let mut out = expected;
                 let mut rows = vec![];
                 for (p, x) in arms {
@@ -1662,11 +1899,51 @@ impl<'a> TypeChecker<'a, '_> {
                 Ty::Bool
             }
             Expr::Try(x, _) => {
-                let t = self.expr(x, scope, None)?;
-                match self.u.resolve(t) {
-                    Ty::Result(t, _) | Ty::Option(t) => *t,
-                    Ty::Var(_) => self.u.fresh(),
-                    _ => return Err(mismatch(sp, "expected Option or Result")),
+                let raw_t = self.expr(x, scope, None)?;
+                let t = self.u.resolve(raw_t);
+                if self.in_rule {
+                    if matches!(t, Ty::Result(..)) {
+                        return Err(LangError::refusal(
+                            "result-try-in-rule",
+                            sp,
+                            "`?` on `Result` is forbidden inside machine rules (use `Option` only)",
+                        ));
+                    }
+                    let ok = self.u.fresh();
+                    self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+                    self.u.resolve(ok)
+                } else if let Some(ret_ty) = self.current_ret_ty.clone() {
+                    let ret_ty = self.u.resolve(ret_ty);
+                    match (t, ret_ty) {
+                        (Ty::Option(ok), Ty::Option(_)) => *ok,
+                        (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
+                            self.u.unify(*err, *ret_err, sp, "type-mismatch")?;
+                            *ok
+                        }
+                        (t @ Ty::Var(_), Ty::Option(_)) => {
+                            let ok = self.u.fresh();
+                            self.u.unify(t, opt(ok.clone()), sp, "type-mismatch")?;
+                            self.u.resolve(ok)
+                        }
+                        (t @ Ty::Var(_), Ty::Result(_, ret_err)) => {
+                            let ok = self.u.fresh();
+                            self.u.unify(t, res(ok.clone(), *ret_err), sp, "type-mismatch")?;
+                            self.u.resolve(ok)
+                        }
+                        (Ty::Option(_) | Ty::Result(..), _) => {
+                            return Err(mismatch(
+                                sp,
+                                "`?` requires enclosing function to return matching Option or Result",
+                            ));
+                        }
+                        _ => return Err(mismatch(sp, "expected Option or Result")),
+                    }
+                } else {
+                    match t {
+                        Ty::Result(t, _) | Ty::Option(t) => *t,
+                        Ty::Var(_) => self.u.fresh(),
+                        _ => return Err(mismatch(sp, "expected Option or Result")),
+                    }
                 }
             }
             Expr::Assert { cond, rest, .. } => {
@@ -1754,16 +2031,70 @@ impl<'a> TypeChecker<'a, '_> {
                 hook_binds,
                 ..
             } => {
+                if !self.d.methods.contains_key(&(machine.as_str(), "run")) {
+                    return Err(mismatch(sp, format!("unknown machine `{machine}`")));
+                }
                 self.hooks(hook_binds, scope)?;
+                let expected_tapes: BTreeMap<&str, &TypeExpr> = self
+                    .d
+                    .tapes
+                    .iter()
+                    .filter(|((m, _), _)| *m == machine.as_str())
+                    .map(|((_, k), t)| (*k, *t))
+                    .collect();
+                let mut seen = std::collections::BTreeSet::new();
                 for (n, x) in fields {
-                    let t = self.d.tapes.get(&(machine, n)).map(|t| self.ty(t));
-                    self.expr(x, scope, t)?;
+                    if !seen.insert(n.as_str()) {
+                        return Err(LangError::refusal(
+                            "duplicate-tape",
+                            sp,
+                            format!("duplicate tape `{n}` in `{machine}` initializer"),
+                        ));
+                    }
+                    let Some(tape_ty) = expected_tapes.get(n.as_str()) else {
+                        return Err(LangError::refusal(
+                            "unknown-tape",
+                            sp,
+                            format!("unknown tape `{n}` in `{machine}` initializer"),
+                        ));
+                    };
+                    self.expr(x, scope, Some(self.ty(tape_ty)))?;
+                }
+                if seen.len() < expected_tapes.len() {
+                    let missing: Vec<&str> = expected_tapes
+                        .keys()
+                        .copied()
+                        .filter(|k| !seen.contains(k))
+                        .collect();
+                    return Err(mismatch(
+                        sp,
+                        format!(
+                            "missing tape(s) in `{machine}` initializer: {}",
+                            missing.join(", ")
+                        ),
+                    ));
                 }
                 if let Expr::MachineRun { handle_arms, .. } = e {
                     for arm in handle_arms {
                         let mut inner = scope.clone();
                         self.state_pat(machine, &arm.state_pat, &mut inner, sp)?;
-                        self.expr(&arm.arg, &inner, None)?;
+                        let Some(rule) = self.d.rules.get(&(machine.as_str(), arm.rule_name.as_str()))
+                        else {
+                            return Err(LangError::refusal(
+                                "unknown-submachine-rule",
+                                arm.span,
+                                format!("unknown handle rule `{}` on `{machine}`", arm.rule_name),
+                            ));
+                        };
+                        if !rule.has_input_parens && rule.input.is_none() {
+                            return Err(LangError::refusal(
+                                "unknown-submachine-rule",
+                                arm.span,
+                                format!("handle target `{}` on `{machine}` is not an input rule", arm.rule_name),
+                            ));
+                        }
+                        let arg_ty = rule.input.as_ref().map(|(_, t)| self.ty(t));
+                        self.expr(&arm.arg, &inner, arg_ty)?;
                     }
                 }
                 if self.in_rule || matches!(expected, Some(Ty::Machine(_))) {

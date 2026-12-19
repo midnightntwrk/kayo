@@ -474,8 +474,7 @@ pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(),
         return Err(backend_error(&"proof report does not match specification"));
     }
     // Proved and refuted laws may still be executable dependencies of pending checks.
-    let mut world = core.clone();
-    world.tests.clear();
+    let world = core.with_tests(Vec::new())?;
     let mut package = LeanBackend::emit_modular(&world, &root.join("kayo-prelude"))?;
     for file in &mut package.files {
         if file.path == "lakefile.lean" {

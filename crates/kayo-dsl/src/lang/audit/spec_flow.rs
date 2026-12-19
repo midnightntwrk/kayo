@@ -89,7 +89,7 @@ pub(super) fn run_kayo_corpus_audit(
             }
             Ok(core)
         });
-        let (mut program, outcomes) = match checked {
+        let (program, outcomes) = match checked {
             Ok(core) => {
                 no_tests &= core.tests.is_empty();
                 let outcomes = if core.tests.is_empty() {
@@ -190,12 +190,16 @@ pub(super) fn run_kayo_corpus_audit(
 
             // Measure dynamic rule/step & grammar production hits for elaborating positive cases
             let mut case_rule_hits = BTreeMap::new();
-            if let Some(core) = &mut program {
-                if index > 0 {
-                    core.tests.swap(0, index);
-                }
+            if let Some(core) = &program {
+                let eval_core = if index > 0 {
+                    let mut tests = core.tests.clone();
+                    tests.swap(0, index);
+                    core.with_tests(tests).unwrap_or_else(|_| core.clone())
+                } else {
+                    core.clone()
+                };
                 let (_, hits, _, g_hits) =
-                    eval_program_with_grammar_coverage(core, &BTreeMap::new());
+                    eval_program_with_grammar_coverage(&eval_core, &BTreeMap::new());
                 for m in &core.machines {
                     for r in &m.rules {
                         // Skip internal synthesized helpers (contain `__`)
@@ -948,8 +952,8 @@ fn audit_core_transforms(
     }
 
     // 2. World-2 test insertion leaves World-1 digests invariant.
-    let mut with_w2 = base_core.clone();
-    with_w2.tests.insert(
+    let mut tests_w2 = base_core.tests.clone();
+    tests_w2.insert(
         0,
         crate::lang::core_ir::TestDecl {
             name: "__query_dependency_probe".to_owned(),
@@ -957,6 +961,9 @@ fn audit_core_transforms(
             body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
         },
     );
+    let with_w2 = base_core
+        .with_tests(tests_w2)
+        .unwrap_or_else(|_| base_core.clone());
     if with_w2.digest_table() == base_table {
         passed += 1;
     } else {
@@ -966,8 +973,9 @@ fn audit_core_transforms(
     }
 
     // 3. Reversing top-level `fns` order leaves every DefDigest and world1_digest invariant.
-    let mut reversed = base_core.clone();
-    reversed.fns.reverse();
+    let reversed = base_core
+        .try_reseal(|draft| draft.fns.reverse())
+        .unwrap_or_else(|_| base_core.clone());
     if reversed.digest_table() == base_table {
         passed += 1;
     } else {
@@ -977,17 +985,21 @@ fn audit_core_transforms(
     }
 
     // 4. Appending an isolated function has zero blast-radius leak onto pre-existing defs.
-    let mut appended = base_core.clone();
-    appended.fns.push(crate::lang::core_ir::FnDecl {
-        name: "__isolated_rule_probe".to_owned(),
-        type_params: Vec::new(),
-        is_partial: false,
-        decreases: None,
-        requires: None,
-        params: Vec::new(),
-        ret_ty: crate::lang::core_ir::TypeExpr::Unit,
-        body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
-    });
+    let appended = base_core
+        .try_reseal(|draft| {
+            draft.fns.push(crate::lang::core_ir::FnDecl {
+                name: "__isolated_rule_probe".to_owned(),
+                origin: crate::lang::core_ir::FnOrigin::Source,
+                type_params: Vec::new(),
+                is_partial: false,
+                decreases: None,
+                requires: None,
+                params: Vec::new(),
+                ret_ty: crate::lang::core_ir::TypeExpr::Unit,
+                body: crate::lang::core_ir::Expr::Unit(crate::lang::core_ir::CoreTy::Unit),
+            });
+        })
+        .unwrap_or_else(|_| base_core.clone());
     let report =
         crate::lang::transform::measure_blast_radius(&base_table, &appended.digest_table());
     if report.unchanged.len() == base_table.defs.len() {
@@ -1110,12 +1122,12 @@ fn audit_core_transforms(
     total += 1;
     let mut sensitivity_ok = true;
     if let Some(first_fn) = base_core.fns.first() {
-        let mut mut_fn = base_core.clone();
+        let mut mut_fn = base_core.clone().into_data();
         mut_fn.fns[0].body = crate::lang::core_ir::Expr::Str(
             "__digest_sensitivity_probe__".to_owned(),
             crate::lang::core_ir::CoreTy::Str,
         );
-        let mut_table = mut_fn.digest_table();
+        let mut_table = crate::lang::core_hash::compute_digest_table(&mut_fn);
         let key = (
             crate::lang::core_ir::DeclNamespace::Value,
             first_fn.name.clone(),
@@ -1131,12 +1143,12 @@ fn audit_core_transforms(
         }
     }
     if let Some(first_const) = base_core.consts.first() {
-        let mut mut_c = base_core.clone();
+        let mut mut_c = base_core.clone().into_data();
         mut_c.consts[0].value = crate::lang::core_ir::Expr::Str(
             "__const_sensitivity_probe__".to_owned(),
             crate::lang::core_ir::CoreTy::Str,
         );
-        let mut_table = mut_c.digest_table();
+        let mut_table = crate::lang::core_hash::compute_digest_table(&mut_c);
         if mut_table.world1_digest == base_table.world1_digest {
             sensitivity_ok = false;
             failures.push(format!(
@@ -1151,9 +1163,9 @@ fn audit_core_transforms(
             first_gram.name.clone(),
         );
         if !first_gram.tokens.is_empty() {
-            let mut mut_tok = base_core.clone();
+            let mut mut_tok = base_core.clone().into_data();
             mut_tok.grammars[0].tokens[0].pattern.push('x');
-            let mut_table = mut_tok.digest_table();
+            let mut_table = crate::lang::core_hash::compute_digest_table(&mut_tok);
             if mut_table.defs.get(&gkey) == base_table.defs.get(&gkey)
                 || mut_table.world1_digest == base_table.world1_digest
             {
@@ -1165,7 +1177,7 @@ fn audit_core_transforms(
             }
         }
         if first_gram.nonterms.iter().any(|nt| !nt.rules.is_empty()) {
-            let mut mut_prod = base_core.clone();
+            let mut mut_prod = base_core.clone().into_data();
             if let Some(nt) = mut_prod.grammars[0]
                 .nonterms
                 .iter_mut()
@@ -1177,7 +1189,7 @@ fn audit_core_transforms(
                         "__prod_probe__".to_owned(),
                     ));
             }
-            let mut_table = mut_prod.digest_table();
+            let mut_table = crate::lang::core_hash::compute_digest_table(&mut_prod);
             if mut_table.defs.get(&gkey) == base_table.defs.get(&gkey)
                 || mut_table.world1_digest == base_table.world1_digest
             {

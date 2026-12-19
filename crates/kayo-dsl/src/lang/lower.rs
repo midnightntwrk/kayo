@@ -6,10 +6,11 @@
 use super::{
     LangError, Span, ast as a,
     core_ir::{
-        BinOp, BinaryMode, BitField, BuiltinOp, CoreConst, CoreGrammar, CoreGrammarRule,
-        CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreTape, CoreTy, CtorOwner, EnumDecl,
-        Expr, FieldDecl, FieldPat, FnDecl, GrammarItem, HandleArm, HookBind, HookDecl, HookFnSig,
-        IntWidth, LawBody, LawDecl, MappingArm, MappingDecl, OverlapSummary, Param, Pat,
+        BinOp, BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreConst, CoreGrammar,
+        CoreGrammarRule, CoreMachine, CoreModule, CoreNonTerm, CoreProgram, CoreProgramData,
+        CoreTape, CoreTy, CtorOwner, EnumDecl, Expr, FieldDecl, FieldPat, FnDecl, FnOrigin,
+        GrammarItem, GrammarOp, HandleArm, HookBind, HookDecl, HookFnSig, IntWidth, LawBody,
+        LawDecl, MappingArm, MappingDecl, MappingDir, OverlapSummary, Param, Pat, QualTarget,
         QueryClause, QueryDecl, RuleDecl, StatePat, StateTrans, StructDecl, TapeDiff, TestDecl,
         TryKind, TypeExpr, VarId, VariantDecl, VariantKind, WhereClause,
     },
@@ -26,7 +27,12 @@ impl CoreTy {
         let bx = |t: &Ty| Box::new(Self::from_ty(t));
         match t {
             Ty::Int(w) => Self::Int(*w),
-            Ty::Unit => Self::Unit,
+            Ty::Unit
+            | Ty::Var(_)
+            | Ty::Discarded
+            | Ty::Update(..)
+            | Ty::Fn(..)
+            | Ty::Effect(_) => Self::Unit,
             Ty::Bool => Self::Bool,
             Ty::Str => Self::Str,
             Ty::Bytes => Self::Bytes,
@@ -51,14 +57,11 @@ impl CoreTy {
                 if let Ty::Machine(n) = x.as_ref() {
                     Self::Struct(format!("Pool__{n}"), vec![])
                 } else {
-                    Self::Unknown
+                    Self::Unit
                 }
             }
             Ty::Cst(x) => Self::Struct("Cst".into(), vec![Self::from_ty(x)]),
             Ty::Param(n) => Self::TypeParam(n.clone()),
-            Ty::Var(_) | Ty::Discarded | Ty::Update(..) | Ty::Fn(..) | Ty::Effect(_) => {
-                Self::Unknown
-            }
         }
     }
     pub(crate) fn repr(&self) -> Option<TypeExpr> {
@@ -85,7 +88,6 @@ impl CoreTy {
             T::Tapes(n) => named(format!("{n}Tapes")),
             T::MachineState(n) => named(format!("{n}State")),
             T::TypeParam(n) => named(n.clone()),
-            T::Unknown => return None,
         })
     }
 }
@@ -94,21 +96,127 @@ struct Lower<'a> {
     types: &'a TypeTable,
     enums: &'a EnumSigs,
     constants: &'a BTreeMap<&'a str, &'a TypeExpr>,
+    functions: BTreeSet<&'a str>,
+    queries: BTreeSet<&'a str>,
+    laws: BTreeSet<&'a str>,
+    effects: BTreeSet<&'a str>,
+    effect_ops: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    current_effect: Option<&'a str>,
+    grammars: BTreeSet<&'a str>,
+    mappings: BTreeSet<&'a str>,
     alternatives: Scope,
     next: u32,
     fresh_counter: u32,
     error: Option<LangError>,
 }
 impl<'a> Lower<'a> {
-    fn new(checked: &'a TypedProgram<'a>, enums: &'a EnumSigs) -> Self {
+    fn new(
+        checked: &'a TypedProgram<'a>,
+        enums: &'a EnumSigs,
+        grammars: &'a [StageGrammar],
+        mappings: &'a [a::MappingDecl],
+    ) -> Self {
         Self {
             types: checked.types(),
             constants: &checked.decls.constants,
+            functions: checked.decls.functions.keys().copied().collect(),
+            queries: checked.decls.queries.keys().copied().collect(),
+            laws: checked.decls.laws.keys().copied().collect(),
+            effects: checked.decls.effects.keys().copied().collect(),
+            effect_ops: checked
+                .decls
+                .effects
+                .iter()
+                .map(|(&n, h)| (n, h.fns.iter().map(|f| f.name.as_str()).collect()))
+                .collect(),
+            current_effect: None,
+            grammars: grammars.iter().map(|g| g.name.as_str()).collect(),
+            mappings: mappings.iter().map(|m| m.name.as_str()).collect(),
             enums,
             alternatives: Scope::new(),
             next: 0,
             fresh_counter: 0,
             error: None,
+        }
+    }
+
+    fn resolve_callee(&mut self, callee: &str, span: Span) -> CalleeTarget {
+        if callee == super::resolve::SPAN_OF {
+            return CalleeTarget::Builtin(BuiltinOp::SpanOf);
+        }
+        for (suffix, dir) in [
+            ("_encode", MappingDir::Encode),
+            ("_decode", MappingDir::Decode),
+        ] {
+            if let Some(base) = callee.strip_suffix(suffix)
+                && self.mappings.contains(base)
+            {
+                return CalleeTarget::Mapping {
+                    mapping: base.to_owned(),
+                    dir,
+                };
+            }
+        }
+        for suffix in super::resolve::GRAMMAR_SUFFIXES {
+            if let Some(base) = callee.strip_suffix(suffix)
+                && self.grammars.contains(base)
+                && let Some(op) = GrammarOp::from_suffix(suffix)
+            {
+                return CalleeTarget::Grammar {
+                    grammar: base.to_owned(),
+                    op,
+                };
+            }
+        }
+        if self.functions.contains(callee) {
+            return CalleeTarget::Fn(callee.to_owned());
+        }
+        if self.queries.contains(callee) {
+            return CalleeTarget::Query(callee.to_owned());
+        }
+        if self.laws.contains(callee) {
+            return CalleeTarget::Law(callee.to_owned());
+        }
+        self.error.get_or_insert_with(|| {
+            LangError::refusal("invalid-core", span, format!("unresolved callee `{callee}`"))
+        });
+        CalleeTarget::Fn(callee.to_owned())
+    }
+
+    fn resolve_qual(
+        &mut self,
+        ns: &str,
+        op: &str,
+        builtin: Option<BuiltinOp>,
+        owner: Option<CtorOwner>,
+        span: Span,
+    ) -> QualTarget {
+        if let Some(b) = builtin {
+            return QualTarget::Builtin(b);
+        }
+        if let Some(owner) = owner {
+            return QualTarget::Ctor {
+                enum_name: ns.to_owned(),
+                owner,
+                variant: op.to_owned(),
+            };
+        }
+        if self.effects.contains(ns) {
+            return QualTarget::Hook {
+                effect: ns.to_owned(),
+                op: op.to_owned(),
+            };
+        }
+        self.error.get_or_insert_with(|| {
+            LangError::refusal(
+                "invalid-core",
+                span,
+                format!("unresolved qualified call `{ns}::{op}`"),
+            )
+        });
+        QualTarget::Hook {
+            effect: ns.to_owned(),
+            op: op.to_owned(),
         }
     }
     fn fresh(&mut self, n: &str) -> VarId {
@@ -152,8 +260,15 @@ impl<'a> Lower<'a> {
             })
             .collect()
     }
-    fn ty(&self, x: &X) -> T {
-        self.types.expr(x).map_or(T::Unknown, T::from_ty)
+    fn ty(&mut self, x: &X) -> T {
+        if let Some(t) = self.types.expr(x) {
+            T::from_ty(t)
+        } else {
+            self.error.get_or_insert_with(|| {
+                LangError::refusal("invalid-core", x.span(), "untyped expression in lowering")
+            });
+            T::Unit
+        }
     }
     fn fields_pat(&mut self, fs: &[a::FieldPat], s: &mut Scope) -> Vec<FieldPat> {
         fs.iter()
@@ -290,6 +405,11 @@ impl<'a> Lower<'a> {
                 owner: Some(CtorOwner::MachineState),
                 op: n.clone(),
                 builtin: None,
+                target: QualTarget::Ctor {
+                    enum_name: m.into(),
+                    owner: CtorOwner::MachineState,
+                    variant: n.clone(),
+                },
                 args: if let S::Tuple(_, xs) = x {
                     Some(self.args(xs, s))
                 } else {
@@ -350,9 +470,21 @@ impl<'a> Lower<'a> {
             X::BigInt(n, _) => Expr::BigInt(n.clone(), result_ty),
             X::Bool(b, _) => Expr::Bool(*b, result_ty),
             X::Str(n, _) => Expr::Str(n.clone(), result_ty),
-            X::Var(n, _) => match s.get(n) {
+            X::Var(n, sp) => match s.get(n) {
                 Some(v) => Expr::Var(v.clone(), result_ty),
-                None => Expr::Const(n.clone(), result_ty),
+                None if self.constants.contains_key(n.as_str()) => {
+                    Expr::Const(n.clone(), result_ty)
+                }
+                None => {
+                    self.error.get_or_insert_with(|| {
+                        LangError::refusal(
+                            "invalid-core",
+                            *sp,
+                            format!("lowering scope miss for `{n}`"),
+                        )
+                    });
+                    Expr::Const(n.clone(), result_ty)
+                }
             },
             X::Tuple(l, r, ..) => {
                 Expr::Tuple(self.expr(l, s).into(), self.expr(r, s).into(), result_ty)
@@ -503,7 +635,7 @@ impl<'a> Lower<'a> {
                 handle_arms: handle_arms
                     .iter()
                     .map(|a| {
-                        let mut local = Scope::new();
+                        let mut local = s.clone();
                         let state_pat = self.state_pat(&a.state_pat, &mut local);
                         HandleArm {
                             state_pat,
@@ -534,7 +666,7 @@ impl<'a> Lower<'a> {
                 fields: self.fields(fields, s),
                 result_ty,
             },
-            X::QualCall { ns, op, args, .. } => {
+            X::QualCall { ns, op, args, span } => {
                 if let Some(xs) = args
                     && let Some(node) = self.soac(ns, op, xs, s, &result_ty)
                 {
@@ -553,22 +685,48 @@ impl<'a> Lower<'a> {
                         result_ty: T::Int(dst),
                     };
                 }
+                let owner = self.enums.contains_key(ns).then_some(CtorOwner::Enum);
+                let target = self.resolve_qual(ns, op, builtin, owner, *span);
                 Expr::QualCall {
                     ns: ns.clone(),
-                    owner: self.enums.contains_key(ns).then_some(CtorOwner::Enum),
+                    owner,
                     op: op.clone(),
                     builtin,
+                    target,
                     args: args.as_ref().map(|xs| self.args(xs, s)),
                     result_ty,
                 }
             }
             X::Unconstrained(..) => Expr::Unconstrained(result_ty),
-            X::Call { callee, args, .. } => Expr::Call {
-                builtin: (callee == super::resolve::SPAN_OF).then_some(BuiltinOp::SpanOf),
-                callee: callee.clone(),
-                args: self.args(args, s),
-                result_ty,
-            },
+            X::Call { callee, args, span } => {
+                if let Some(eff) = self.current_effect
+                    && self
+                        .effect_ops
+                        .get(eff)
+                        .is_some_and(|ops| ops.contains(callee.as_str()))
+                {
+                    return Expr::QualCall {
+                        ns: eff.to_owned(),
+                        owner: None,
+                        op: callee.clone(),
+                        builtin: None,
+                        target: QualTarget::Hook {
+                            effect: eff.to_owned(),
+                            op: callee.clone(),
+                        },
+                        args: Some(self.args(args, s)),
+                        result_ty,
+                    };
+                }
+                let target = self.resolve_callee(callee, *span);
+                Expr::Call {
+                    builtin: (callee == super::resolve::SPAN_OF).then_some(BuiltinOp::SpanOf),
+                    target,
+                    callee: callee.clone(),
+                    args: self.args(args, s),
+                    result_ty,
+                }
+            }
             X::MethodCall {
                 base, method, args, ..
             } => Expr::MethodCall {
@@ -684,13 +842,24 @@ impl<'a> Lower<'a> {
         reason = "construction of first-order folds from nonrecursive combinators"
     )]
     fn soac(&mut self, ns: &str, op: &str, args: &[X], s: &Scope, ty: &T) -> Option<Expr> {
-        let call = |ns: &str, op: &str, args: Vec<Expr>, ty: T| Expr::QualCall {
-            ns: ns.into(),
-            op: op.into(),
-            owner: None,
-            builtin: BuiltinOp::resolve(ns, op),
-            args: Some(args),
-            result_ty: ty,
+        let call = |ns: &str, op: &str, args: Vec<Expr>, ty: T| {
+            let builtin = BuiltinOp::resolve(ns, op);
+            let target = builtin.map_or_else(
+                || QualTarget::Hook {
+                    effect: ns.into(),
+                    op: op.into(),
+                },
+                QualTarget::Builtin,
+            );
+            Expr::QualCall {
+                ns: ns.into(),
+                op: op.into(),
+                owner: None,
+                builtin,
+                target,
+                args: Some(args),
+                result_ty: ty,
+            }
         };
         let xs = args.first()?;
         if ns == "List" && matches!(op, "first" | "head" | "last") {
@@ -708,17 +877,24 @@ impl<'a> Lower<'a> {
         }
         if ns == "Pool" && matches!(op, "entries" | "len") {
             let base = self.expr(xs, s);
+            let elem_ty = match base.ty() {
+                T::Struct(pool_name, _) => pool_name
+                    .strip_prefix("Pool__")
+                    .map_or(T::Unit, |m| T::Struct(format!("{m}__Inst"), vec![])),
+                _ => T::Unit,
+            };
+            let pair_ty = T::Pair(T::Int(IntWidth::U64).into(), elem_ty.clone().into());
             let items = Expr::Field {
                 base: base.into(),
                 field: "items".into(),
-                result_ty: T::Unknown,
+                result_ty: T::Map(T::Int(IntWidth::U64).into(), elem_ty.into()),
             };
             let entries = call(
                 "Map",
                 "entries",
                 vec![items],
                 if op == "len" {
-                    T::List(T::Unknown.into())
+                    T::List(pair_ty.into())
                 } else {
                     ty.clone()
                 },
@@ -1127,8 +1303,8 @@ pub(super) fn lower_to_core(
     mappings: &[a::MappingDecl],
     tape_groups: BTreeMap<String, Vec<CoreTape>>,
     modules: Vec<CoreModule>,
-) -> Result<CoreProgram, LangError> {
-    let mut core = CoreProgram {
+) -> Result<CoreProgramData, LangError> {
+    let mut core = CoreProgramData {
         semantic_digest: String::new(),
         smt: super::smt_ir::Plan::default(),
         structs: vec![],
@@ -1150,7 +1326,8 @@ pub(super) fn lower_to_core(
         fn_effects: BTreeMap::new(),
         fn_recursion: BTreeMap::new(),
     };
-    let new = || Lower::new(checked, enums);
+    let mapping_names: BTreeSet<&str> = mappings.iter().map(|m| m.name.as_str()).collect();
+    let new = || Lower::new(checked, enums, grammars, mappings);
     for i in &checked.program.items {
         let mut l = new();
         let mut s = Scope::new();
@@ -1173,16 +1350,38 @@ pub(super) fn lower_to_core(
                 ty: ty.clone(),
                 value: l.expr(value, &s),
             }),
-            I::Fn(f) => core.fns.push(FnDecl {
-                name: f.name.clone(),
-                is_partial: f.is_partial,
-                type_params: f.type_params.clone(),
-                params: l.params(&f.params, &mut s),
-                ret_ty: f.ret_ty.clone(),
-                decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
-                requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
-                body: l.expr(&f.body, &s),
-            }),
+            I::Fn(f) => {
+                let origin = if let Some(base) = f.name.strip_suffix("_encode")
+                    && mapping_names.contains(base)
+                {
+                    FnOrigin::Mapping {
+                        mapping: base.to_owned(),
+                        dir: MappingDir::Encode,
+                    }
+                } else if let Some(base) = f.name.strip_suffix("_decode")
+                    && mapping_names.contains(base)
+                {
+                    FnOrigin::Mapping {
+                        mapping: base.to_owned(),
+                        dir: MappingDir::Decode,
+                    }
+                } else if f.name.contains("__") {
+                    FnOrigin::Synthesized
+                } else {
+                    FnOrigin::Source
+                };
+                core.fns.push(FnDecl {
+                    name: f.name.clone(),
+                    origin,
+                    is_partial: f.is_partial,
+                    type_params: f.type_params.clone(),
+                    params: l.params(&f.params, &mut s),
+                    ret_ty: f.ret_ty.clone(),
+                    decreases: f.decreases.as_ref().map(|x| l.expr(x, &s)),
+                    requires: f.requires.as_ref().map(|x| l.expr(x, &s)),
+                    body: l.expr(&f.body, &s),
+                });
+            }
             I::Query(q) => core.queries.push(QueryDecl {
                 name: q.name.clone(),
                 params: l.params(&q.params, &mut s),
@@ -1190,19 +1389,30 @@ pub(super) fn lower_to_core(
                 body: l.expr(&q.body, &s),
             }),
             I::Law(law) => core.laws.push(l.law(law)),
-            I::Effect(h) => core.hooks.push(HookDecl {
-                name: h.name.clone(),
-                fns: h
-                    .fns
-                    .iter()
-                    .map(|f| HookFnSig {
-                        name: f.name.clone(),
-                        params: new().params(&f.params, &mut Scope::new()),
-                        ret_ty: f.ret_ty.clone(),
-                    })
-                    .collect(),
-                laws: h.laws.iter().map(|law| new().law(law)).collect(),
-            }),
+            I::Effect(h) => {
+                let mut laws = Vec::with_capacity(h.laws.len());
+                for law in &h.laws {
+                    let mut el = new();
+                    el.current_effect = Some(&h.name);
+                    laws.push(el.law(law));
+                    if let Some(e) = el.error {
+                        return Err(e);
+                    }
+                }
+                core.hooks.push(HookDecl {
+                    name: h.name.clone(),
+                    fns: h
+                        .fns
+                        .iter()
+                        .map(|f| HookFnSig {
+                            name: f.name.clone(),
+                            params: new().params(&f.params, &mut Scope::new()),
+                            ret_ty: f.ret_ty.clone(),
+                        })
+                        .collect(),
+                    laws,
+                });
+            }
             I::Machine(m) => {
                 let mut out = CoreMachine {
                     name: m.name.clone(),
@@ -1272,53 +1482,294 @@ pub(super) fn lower_to_core(
     Ok(core)
 }
 
+/// Topologically order `data.consts` by direct and transitive (`fn`) constant dependencies,
+/// rejecting cyclic constant definitions with `cyclic-const`.
+pub(super) fn order_and_check_const_cycles(data: &mut CoreProgramData) -> Result<(), LangError> {
+    if data.consts.len() <= 1 {
+        // Still detect direct self-cycle (`const A: Int = A;`) or single-const cycle through a fn.
+        if let Some(c) = data.consts.first() {
+            let fn_map: BTreeMap<&str, &FnDecl> =
+                data.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+            let mut direct = BTreeSet::new();
+            let mut visited_fns = BTreeSet::new();
+            collect_const_deps_expr(&c.value, &fn_map, &mut visited_fns, &mut direct);
+            if direct.contains(&c.name) {
+                return Err(LangError::refusal(
+                    "cyclic-const",
+                    Span::default(),
+                    format!("cyclic constant definition `{}`", c.name),
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    let fn_map: BTreeMap<&str, &FnDecl> = data.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let const_names: BTreeSet<String> = data.consts.iter().map(|c| c.name.clone()).collect();
+    let mut deps_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in &data.consts {
+        let mut deps = BTreeSet::new();
+        let mut visited_fns = BTreeSet::new();
+        collect_const_deps_expr(&c.value, &fn_map, &mut visited_fns, &mut deps);
+        deps.retain(|d| const_names.contains(d));
+        deps_map.insert(c.name.clone(), deps);
+    }
+
+    // DFS topological sort preserving source order where independent.
+    let mut state: BTreeMap<String, u8> = BTreeMap::new(); // 0=unvisited, 1=visiting, 2=done
+    let mut order: Vec<String> = Vec::with_capacity(data.consts.len());
+
+    let names_in_order: Vec<String> = data.consts.iter().map(|c| c.name.clone()).collect();
+    for name in &names_in_order {
+        visit_const_dep(name, &deps_map, &mut state, &mut order)?;
+    }
+
+    let mut by_name: BTreeMap<String, CoreConst> = data
+        .consts
+        .drain(..)
+        .map(|c| (c.name.clone(), c))
+        .collect();
+    for name in order {
+        if let Some(c) = by_name.remove(&name) {
+            data.consts.push(c);
+        }
+    }
+    Ok(())
+}
+
+fn visit_const_dep(
+    name: &str,
+    deps_map: &BTreeMap<String, BTreeSet<String>>,
+    state: &mut BTreeMap<String, u8>,
+    order: &mut Vec<String>,
+) -> Result<(), LangError> {
+    match state.get(name).copied().unwrap_or(0) {
+        2 => return Ok(()),
+        1 => {
+            return Err(LangError::refusal(
+                "cyclic-const",
+                Span::default(),
+                format!("cyclic constant definition involving `{name}`"),
+            ));
+        }
+        _ => {}
+    }
+    state.insert(name.to_owned(), 1);
+    if let Some(deps) = deps_map.get(name) {
+        for dep in deps {
+            visit_const_dep(dep, deps_map, state, order)?;
+        }
+    }
+    state.insert(name.to_owned(), 2);
+    order.push(name.to_owned());
+    Ok(())
+}
+
+fn collect_const_deps_expr(
+    e: &Expr,
+    fn_map: &BTreeMap<&str, &FnDecl>,
+    visited_fns: &mut BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match e {
+        Expr::Const(c, _) => {
+            out.insert(c.clone());
+        }
+        Expr::Call {
+            target: CalleeTarget::Fn(name),
+            ..
+        } => {
+            if visited_fns.insert(name.clone())
+                && let Some(f) = fn_map.get(name.as_str())
+            {
+                collect_const_deps_expr(&f.body, fn_map, visited_fns, out);
+                if let Some(req) = &f.requires {
+                    collect_const_deps_expr(req, fn_map, visited_fns, out);
+                }
+            }
+        }
+        _ => {}
+    }
+    super::core_ir::for_each_child(e, &mut |child| {
+        collect_const_deps_expr(child, fn_map, visited_fns, out);
+    });
+}
+
+/// Evaluate all top-level `const` initializers at elaboration time in topological order,
+/// refusing any initializer that fails to evaluate.
+pub(super) fn eval_and_seal_consts(core: &CoreProgram) -> Result<(), LangError> {
+    if core.consts.is_empty() {
+        return Ok(());
+    }
+    super::core_eval::eval_consts_for_elaboration(core)
+}
+
+struct VerifyCtx<'a> {
+    consts: BTreeSet<&'a str>,
+    fn_arities: BTreeMap<&'a str, usize>,
+    query_arities: BTreeMap<&'a str, usize>,
+    law_arities: BTreeMap<&'a str, usize>,
+    grammars: BTreeSet<&'a str>,
+    mappings: BTreeSet<&'a str>,
+    hook_ops: BTreeMap<(&'a str, &'a str), usize>,
+    ctors: BTreeMap<(CtorOwner, &'a str, &'a str), Option<usize>>,
+}
+
 /// Check the contracts relied on by all consumers before computing a digest.
-pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
-    let mut names = BTreeSet::new();
+#[expect(clippy::too_many_lines, reason = "exhaustive core invariant verifier")]
+pub(super) fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
+    let mut fn_arities = BTreeMap::new();
     for f in &core.fns {
-        if !names.insert(&f.name) {
+        if fn_arities.insert(f.name.as_str(), f.params.len()).is_some() {
             return Err(LangError::refusal(
                 "duplicate-core-function",
                 Span::default(),
                 &f.name,
             ));
         }
+    }
+    let mut consts = BTreeSet::new();
+    for c in &core.consts {
+        if !consts.insert(c.name.as_str()) {
+            return Err(invalid(&format!("duplicate core const `{}`", c.name)));
+        }
+    }
+    let query_arities: BTreeMap<&str, usize> = core
+        .queries
+        .iter()
+        .map(|q| (q.name.as_str(), q.params.len()))
+        .collect();
+    let law_arities: BTreeMap<&str, usize> = core
+        .laws
+        .iter()
+        .map(|l| {
+            let arity = match &l.body {
+                LawBody::Expr(_) => 0,
+                LawBody::ForallVal { params, .. } => params.len(),
+                LawBody::Steps { .. } | LawBody::Runs { .. } => 1,
+            };
+            (l.name.as_str(), arity)
+        })
+        .collect();
+    let grammars: BTreeSet<&str> = core.grammars.iter().map(|g| g.name.as_str()).collect();
+    let mappings: BTreeSet<&str> = core.mappings.iter().map(|m| m.name.as_str()).collect();
+    let mut hook_ops = BTreeMap::new();
+    for h in &core.hooks {
+        for f in &h.fns {
+            hook_ops.insert((h.name.as_str(), f.name.as_str()), f.params.len());
+        }
+    }
+    let mut ctors = BTreeMap::new();
+    for e in &core.enums {
+        for v in &e.variants {
+            let arity = match &v.kind {
+                VariantKind::Unit => Some(0),
+                VariantKind::Tuple(ts) => Some(ts.len()),
+                VariantKind::Struct(_) => None,
+            };
+            ctors.insert((CtorOwner::Enum, e.name.as_str(), v.name.as_str()), arity);
+        }
+    }
+    for m in &core.machines {
+        for v in &m.states {
+            let arity = match &v.kind {
+                VariantKind::Unit => Some(0),
+                VariantKind::Tuple(ts) => Some(ts.len()),
+                VariantKind::Struct(_) => None,
+            };
+            ctors.insert(
+                (CtorOwner::MachineState, m.name.as_str(), v.name.as_str()),
+                arity,
+            );
+        }
+    }
+    let ctx = VerifyCtx {
+        consts,
+        fn_arities,
+        query_arities,
+        law_arities,
+        grammars,
+        mappings,
+        hook_ops,
+        ctors,
+    };
+
+    for f in &core.fns {
+        let mut scope = BTreeSet::new();
+        for p in &f.params {
+            if !scope.insert(p.id) {
+                return Err(invalid(&format!("duplicate param id in fn `{}`", f.name)));
+            }
+        }
         for e in f.requires.iter().chain(&f.decreases).chain([&f.body]) {
-            verify_expr(e, &f.type_params)?;
+            verify_expr(e, &f.type_params, &scope, &ctx)?;
         }
     }
     for c in &core.consts {
-        verify_expr(&c.value, &[])?;
+        verify_expr(&c.value, &[], &BTreeSet::new(), &ctx)?;
     }
     for q in &core.queries {
-        verify_expr(&q.body, &[])?;
-    }
-    for t in &core.tests {
-        for h in &t.hook_binds {
-            for e in h.args.iter().chain([&h.result]) {
-                verify_expr(e, &[])?;
+        let mut scope = BTreeSet::new();
+        for p in &q.params {
+            if !scope.insert(p.id) {
+                return Err(invalid(&format!(
+                    "duplicate param id in query `{}`",
+                    q.name
+                )));
             }
         }
-        verify_expr(&t.body, &[])?;
+        verify_expr(&q.body, &[], &scope, &ctx)?;
+    }
+    for t in &core.tests {
+        let empty = BTreeSet::new();
+        for h in &t.hook_binds {
+            for e in h.args.iter().chain([&h.result]) {
+                verify_expr(e, &[], &empty, &ctx)?;
+            }
+        }
+        verify_expr(&t.body, &[], &empty, &ctx)?;
     }
     for l in core
         .laws
         .iter()
         .chain(core.hooks.iter().flat_map(|h| &h.laws))
     {
+        let mut scope: BTreeSet<u32> = l.inputs.values().copied().collect();
         match &l.body {
+            LawBody::ForallVal { params, body } => {
+                for p in params {
+                    scope.insert(p.id);
+                }
+                verify_expr(body, &[], &scope, &ctx)?;
+            }
             LawBody::Expr(e)
             | LawBody::Steps { body: e, .. }
-            | LawBody::Runs { body: e, .. }
-            | LawBody::ForallVal { body: e, .. } => verify_expr(e, &[])?,
+            | LawBody::Runs { body: e, .. } => verify_expr(e, &[], &scope, &ctx)?,
         }
     }
     for m in &core.machines {
         for r in &m.rules {
+            let mut scope: BTreeSet<u32> = r.inputs.values().copied().collect();
+            if let Some(st) = &r.state_trans {
+                let mut st_scope = BTreeSet::new();
+                verify_state_pat(&st.from, &mut st_scope)?;
+                scope.extend(st_scope);
+            }
+            let mut diff_scope = BTreeSet::new();
+            for d in &r.diffs {
+                verify_pat(&d.pat, &mut diff_scope)?;
+            }
+            scope.extend(diff_scope);
             for c in &r.where_clauses {
                 match c {
-                    WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => {
-                        verify_expr(e, &[])?;
+                    WhereClause::Requires(e) | WhereClause::Emit(e) => {
+                        verify_expr(e, &[], &scope, &ctx)?;
+                    }
+                    WhereClause::Let(p, e) => {
+                        verify_expr(e, &[], &scope, &ctx)?;
+                        let mut bound = BTreeSet::new();
+                        verify_pat(p, &mut bound)?;
+                        scope.extend(bound);
                     }
                 }
             }
@@ -1328,45 +1779,118 @@ pub(super) fn verify_core(core: &CoreProgram) -> Result<(), LangError> {
                 .filter_map(|d| d.after.as_ref())
                 .chain(&r.ret_expr)
             {
-                verify_expr(e, &[])?;
+                verify_expr(e, &[], &scope, &ctx)?;
             }
             if let Some(st) = &r.state_trans {
-                if !matches!(st.to.ty(),T::MachineState(n) if n==&m.name) {
+                if !matches!(st.to.ty(), T::MachineState(n) if n == &m.name) {
                     return Err(invalid("transition belongs to another machine"));
                 }
-                verify_expr(&st.to, &[])?;
+                verify_expr(&st.to, &[], &scope, &ctx)?;
             }
         }
     }
     for g in &core.grammars {
-        for r in g
-            .rules
-            .iter()
-            .chain(g.nonterms.iter().flat_map(|nt| &nt.rules))
-        {
-            for item in &r.items {
-                match item {
-                    GrammarItem::ByteRead {
-                        len_expr: Some(e), ..
-                    } => verify_expr(e, &[])?,
-                    GrammarItem::TypedNonTerm { args, .. } => {
-                        for e in args {
-                            verify_expr(e, &[])?;
+        for nt in &g.nonterms {
+            let param_ids: BTreeSet<u32> = nt.params.iter().map(|p| p.id).collect();
+            for r in &nt.rules {
+                let mut scope = param_ids.clone();
+                scope.extend(r.bindings.values().copied());
+                for item in &r.items {
+                    match item {
+                        GrammarItem::ByteRead {
+                            len_expr: Some(e), ..
+                        } => verify_expr(e, &[], &scope, &ctx)?,
+                        GrammarItem::TypedNonTerm { args, .. } => {
+                            for e in args {
+                                verify_expr(e, &[], &scope, &ctx)?;
+                            }
                         }
+                        GrammarItem::ByteRead { len_expr: None, .. }
+                        | GrammarItem::NonTerm(_)
+                        | GrammarItem::TokCap { .. }
+                        | GrammarItem::Lit(_)
+                        | GrammarItem::TokVariant { .. } => {}
                     }
-                    GrammarItem::ByteRead { len_expr: None, .. }
-                    | GrammarItem::NonTerm(_)
-                    | GrammarItem::TokCap { .. }
-                    | GrammarItem::Lit(_)
-                    | GrammarItem::TokVariant { .. } => {}
                 }
-            }
-            if let Some(e) = &r.guard {
-                verify_expr(e, &[])?;
+                if let Some(e) = &r.guard {
+                    verify_expr(e, &[], &scope, &ctx)?;
+                }
             }
         }
     }
     Ok(())
+}
+
+fn verify_state_pat(sp: &StatePat, scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
+    match sp {
+        StatePat::Unit(_) => Ok(()),
+        StatePat::Tuple(_, ps) => ps.iter().try_for_each(|p| verify_pat(p, scope)),
+        StatePat::Struct(_, fs) => verify_field_pats(fs, scope),
+    }
+}
+
+fn verify_field_pats(fs: &[FieldPat], scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
+    for f in fs {
+        match f {
+            FieldPat::Rest => {}
+            FieldPat::Shorthand(v) => {
+                scope.insert(v.id);
+            }
+            FieldPat::Named(_, p) => verify_pat(p, scope)?,
+        }
+    }
+    Ok(())
+}
+
+fn verify_pat(p: &Pat, scope: &mut BTreeSet<u32>) -> Result<(), LangError> {
+    match p {
+        Pat::Wild | Pat::Int(_) | Pat::BigInt(_) | Pat::Bool(_) | Pat::Str(_) | Pat::None | Pat::ListEmpty => Ok(()),
+        Pat::Bind(v) => {
+            scope.insert(v.id);
+            Ok(())
+        }
+        Pat::EqVar(v) => {
+            if scope.contains(&v.id) {
+                Ok(())
+            } else {
+                Err(invalid(&format!("unbound EqVar `{}` (#{})", v.name_hint, v.id)))
+            }
+        }
+        Pat::At(v, inner) => {
+            scope.insert(v.id);
+            verify_pat(inner, scope)
+        }
+        Pat::Or(a, b) => {
+            let mut left = scope.clone();
+            let mut right = scope.clone();
+            verify_pat(a, &mut left)?;
+            verify_pat(b, &mut right)?;
+            scope.extend(left);
+            scope.extend(right);
+            Ok(())
+        }
+        Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::ListSingle(q) => verify_pat(q, scope),
+        Pat::Tuple(a, b)
+        | Pat::ListCons {
+            head: a,
+            tail: b,
+        } => {
+            verify_pat(a, scope)?;
+            verify_pat(b, scope)
+        }
+        Pat::Ctor { args, .. } => args.iter().try_for_each(|q| verify_pat(q, scope)),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            verify_field_pats(fields, scope)
+        }
+        Pat::Bits(bfs) => {
+            for bf in bfs {
+                if let BitField::Var { name, .. } = bf {
+                    scope.insert(name.id);
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn invalid(detail: &str) -> LangError {
@@ -1395,17 +1919,64 @@ fn verify_type(ty: &T, params: &[String]) -> Result<(), LangError> {
         | T::Trace(_)
         | T::Step(_)
         | T::Tapes(_)
-        | T::TypeParam(_)
-        | T::Unknown => Ok(()),
+        | T::TypeParam(_) => Ok(()),
     }
 }
 
-fn verify_expr(e: &Expr, params: &[String]) -> Result<(), LangError> {
-    // CorePat carries no types. Its scrutinee and the uses of its binders carry them.
+fn int_fits_width(val: i128, w: IntWidth) -> bool {
+    match w {
+        IntWidth::Int => true,
+        IntWidth::U256 => val >= 0,
+        _ => super::core_eval::mask_width(w, val) == val,
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "exhaustive core expression verifier")]
+fn verify_expr(
+    e: &Expr,
+    params: &[String],
+    scope: &BTreeSet<u32>,
+    ctx: &VerifyCtx<'_>,
+) -> Result<(), LangError> {
     verify_type(e.ty(), params)?;
     match e {
-        Expr::Int(_, t) | Expr::BigInt(_, t) if !matches!(t, T::Int(_) | T::Unknown) => {
-            return Err(invalid("non-integer literal type"));
+        Expr::Int(v, t) => {
+            let T::Int(w) = t else {
+                return Err(invalid("non-integer literal type"));
+            };
+            if !int_fits_width(*v, *w) {
+                return Err(invalid(&format!("integer literal {v} out of range for {w:?}")));
+            }
+            return Ok(());
+        }
+        Expr::BigInt(s, t) => {
+            let T::Int(w) = t else {
+                return Err(invalid("non-integer literal type"));
+            };
+            let parsed: kayo_native_rt::KayoInt = s
+                .parse()
+                .map_err(|()| invalid(&format!("invalid bigint literal `{s}`")))?;
+            let fits = match w {
+                IntWidth::Int => true,
+                IntWidth::U256 => parsed.checked_words().is_some(),
+                _ => matches!(parsed, kayo_native_rt::KayoInt::Small(v) if int_fits_width(v, *w)),
+            };
+            if !fits {
+                return Err(invalid(&format!("bigint literal {s} out of range for {w:?}")));
+            }
+            return Ok(());
+        }
+        Expr::Var(v, _) => {
+            if !scope.contains(&v.id) {
+                return Err(invalid(&format!("unbound VarId `{}` (#{})", v.name_hint, v.id)));
+            }
+            return Ok(());
+        }
+        Expr::Const(c, _) => {
+            if !ctx.consts.contains(c.as_str()) {
+                return Err(invalid(&format!("unknown core const `{c}`")));
+            }
+            return Ok(());
         }
         Expr::Coerce {
             src,
@@ -1414,44 +1985,261 @@ fn verify_expr(e: &Expr, params: &[String]) -> Result<(), LangError> {
             ..
         } => {
             if matches!(value.as_ref(), Expr::Int(..) | Expr::BigInt(..))
-                || !matches!(result_ty,T::Int(dst) if dst!=src)
-                || !matches!(value.ty(), T::Unknown) && value.ty() != &T::Int(*src)
+                || !matches!(result_ty, T::Int(dst) if dst != src)
+                || value.ty() != &T::Int(*src)
             {
                 return Err(invalid("ill-typed width conversion"));
             }
+            return verify_expr(value, params, scope, ctx);
         }
-        Expr::Try(v, kind, _)
+        Expr::Try(v, kind, _) => {
             if matches!(
                 (kind, v.ty()),
                 (TryKind::Result, T::Option(_)) | (TryKind::Option, T::Result(..))
-            ) =>
-        {
-            return Err(invalid("wrong try channel"));
+            ) {
+                return Err(invalid("wrong try channel"));
+            }
+            return verify_expr(v, params, scope, ctx);
         }
-        Expr::Field { base, field, .. }
-            if matches!(base.ty(), T::Pair(..)) && !matches!(field.as_str(), "0" | "1") =>
-        {
-            return Err(invalid("unlowered tuple projection"));
+        Expr::Field { base, field, .. } => {
+            if matches!(base.ty(), T::Pair(..)) && !matches!(field.as_str(), "0" | "1") {
+                return Err(invalid("unlowered tuple projection"));
+            }
+            return verify_expr(base, params, scope, ctx);
         }
         Expr::Binary {
             mode: BinaryMode::Numeric(w),
             result_ty: T::Int(t),
+            lhs,
+            rhs,
             ..
-        } if w != t => return Err(invalid("arithmetic result width")),
+        } => {
+            if w != t {
+                return Err(invalid("arithmetic result width"));
+            }
+            verify_expr(lhs, params, scope, ctx)?;
+            return verify_expr(rhs, params, scope, ctx);
+        }
+        Expr::Call { target, args, .. } => {
+            match target {
+                CalleeTarget::Fn(n) => {
+                    if ctx.fn_arities.get(n.as_str()) != Some(&args.len()) {
+                        return Err(invalid(&format!("call target fn `{n}` missing or wrong arity")));
+                    }
+                }
+                CalleeTarget::Query(n) => {
+                    if ctx.query_arities.get(n.as_str()) != Some(&args.len()) {
+                        return Err(invalid(&format!(
+                            "call target query `{n}` missing or wrong arity"
+                        )));
+                    }
+                }
+                CalleeTarget::Law(n) => {
+                    if ctx.law_arities.get(n.as_str()) != Some(&args.len()) {
+                        return Err(invalid(&format!(
+                            "call target law `{n}` missing or wrong arity"
+                        )));
+                    }
+                }
+                CalleeTarget::Grammar { grammar, .. } => {
+                    if !ctx.grammars.contains(grammar.as_str()) || args.len() != 1 {
+                        return Err(invalid(&format!(
+                            "call target grammar `{grammar}` missing or wrong arity"
+                        )));
+                    }
+                }
+                CalleeTarget::Mapping { mapping, .. } => {
+                    if !ctx.mappings.contains(mapping.as_str()) || args.len() != 1 {
+                        return Err(invalid(&format!(
+                            "call target mapping `{mapping}` missing or wrong arity"
+                        )));
+                    }
+                }
+                CalleeTarget::Builtin(BuiltinOp::SpanOf) => {
+                    if args.len() != 1 {
+                        return Err(invalid("span_of expects 1 argument"));
+                    }
+                }
+                CalleeTarget::Builtin(_) => {
+                    return Err(invalid("unsupported unqualified builtin target"));
+                }
+            }
+            for a in args {
+                verify_expr(a, params, scope, ctx)?;
+            }
+            return Ok(());
+        }
         Expr::QualCall {
-            builtin: Some(_),
-            owner: Some(_),
+            builtin,
+            owner,
+            target,
+            args,
             ..
-        } => return Err(invalid("constructor marked as primitive")),
+        } => {
+            if builtin.is_some() && owner.is_some() {
+                return Err(invalid("constructor marked as primitive"));
+            }
+            let argc = args.as_deref().map_or(0, <[Expr]>::len);
+            match target {
+                QualTarget::Builtin(_) => {
+                    if builtin.is_none() || owner.is_some() {
+                        return Err(invalid("inconsistent builtin QualTarget"));
+                    }
+                }
+                QualTarget::Hook { effect, op } => {
+                    if ctx.hook_ops.get(&(effect.as_str(), op.as_str())) != Some(&argc) {
+                        return Err(invalid(&format!(
+                            "unknown hook `{effect}::{op}` or wrong arity"
+                        )));
+                    }
+                }
+                QualTarget::Ctor {
+                    enum_name,
+                    owner: co,
+                    variant,
+                } => {
+                    match ctx.ctors.get(&(*co, enum_name.as_str(), variant.as_str())) {
+                        Some(Some(expected)) if *expected == argc => {}
+                        _ => {
+                            return Err(invalid(&format!(
+                                "unknown constructor `{enum_name}::{variant}` or wrong arity"
+                            )));
+                        }
+                    }
+                }
+            }
+            for a in args.iter().flatten() {
+                verify_expr(a, params, scope, ctx)?;
+            }
+            return Ok(());
+        }
         Expr::ListFold {
-            acc_var, elem_var, ..
-        } if acc_var.id == elem_var.id => return Err(invalid("aliased fold binders")),
+            list,
+            init,
+            acc_var,
+            elem_var,
+            body,
+            ..
+        } => {
+            if acc_var.id == elem_var.id {
+                return Err(invalid("aliased fold binders"));
+            }
+            verify_expr(list, params, scope, ctx)?;
+            verify_expr(init, params, scope, ctx)?;
+            let mut inner = scope.clone();
+            inner.insert(acc_var.id);
+            inner.insert(elem_var.id);
+            return verify_expr(body, params, &inner, ctx);
+        }
+        Expr::Quantifier {
+            var, list_id, pred, ..
+        } => {
+            if !scope.contains(&list_id.id) {
+                return Err(invalid(&format!(
+                    "unbound quantifier list `{}` (#{})",
+                    list_id.name_hint, list_id.id
+                )));
+            }
+            let mut inner = scope.clone();
+            inner.insert(var.id);
+            return verify_expr(pred, params, &inner, ctx);
+        }
+        Expr::Let {
+            pat, value, body, ..
+        } => {
+            verify_expr(value, params, scope, ctx)?;
+            let mut inner = scope.clone();
+            let mut bound = BTreeSet::new();
+            verify_pat(pat, &mut bound)?;
+            inner.extend(bound);
+            return verify_expr(body, params, &inner, ctx);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            verify_expr(scrutinee, params, scope, ctx)?;
+            for (p, b) in arms {
+                let mut inner = scope.clone();
+                let mut bound = BTreeSet::new();
+                verify_pat(p, &mut bound)?;
+                inner.extend(bound);
+                verify_expr(b, params, &inner, ctx)?;
+            }
+            return Ok(());
+        }
+        Expr::TemporalMatch {
+            trace,
+            s1,
+            mid,
+            s2,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            verify_expr(trace, params, scope, ctx)?;
+            let mut inner = scope.clone();
+            inner.insert(s1.id);
+            inner.insert(mid.id);
+            inner.insert(s2.id);
+            for c in clauses {
+                match c {
+                    QueryClause::Requires(x) => verify_expr(x, params, &inner, ctx)?,
+                    QueryClause::Let(p, x) => {
+                        verify_expr(x, params, &inner, ctx)?;
+                        let mut bound = BTreeSet::new();
+                        verify_pat(p, &mut bound)?;
+                        inner.extend(bound);
+                    }
+                    QueryClause::RequiresForall { var, list_id, pred } => {
+                        if !inner.contains(&list_id.id) {
+                            return Err(invalid(&format!(
+                                "unbound temporal quantifier list `{}` (#{})",
+                                list_id.name_hint, list_id.id
+                            )));
+                        }
+                        let mut sub = inner.clone();
+                        sub.insert(var.id);
+                        verify_expr(pred, params, &sub, ctx)?;
+                    }
+                }
+            }
+            verify_expr(then_br, params, &inner, ctx)?;
+            return verify_expr(else_br, params, scope, ctx);
+        }
+        Expr::MachineRun {
+            fields,
+            handle_arms,
+            hook_binds,
+            ..
+        } => {
+            for (_, v) in fields {
+                verify_expr(v, params, scope, ctx)?;
+            }
+            for arm in handle_arms {
+                let mut inner = scope.clone();
+                verify_state_pat(&arm.state_pat, &mut inner)?;
+                verify_expr(&arm.arg, params, &inner, ctx)?;
+            }
+            for hb in hook_binds {
+                for a in &hb.args {
+                    verify_expr(a, params, scope, ctx)?;
+                }
+                verify_expr(&hb.result, params, scope, ctx)?;
+            }
+            return Ok(());
+        }
+        Expr::IsPat { expr, pat, .. } => {
+            verify_expr(expr, params, scope, ctx)?;
+            let mut bound = BTreeSet::new();
+            return verify_pat(pat, &mut bound);
+        }
         _ => {}
     }
     let mut result = Ok(());
     super::core_ir::for_each_child(e, &mut |child| {
         if result.is_ok() {
-            result = verify_expr(child, params);
+            result = verify_expr(child, params, scope, ctx);
         }
     });
     result
@@ -1463,18 +2251,20 @@ mod tests {
 
     #[test]
     fn type_parameters_are_local_to_each_declaration() {
-        let mut core =
+        let core =
             crate::lang::elaborate_spec("fn id<T>(x: T) -> T { x } test t { let x = 1; x }")
                 .expect("valid generic function");
-        let Expr::Let { value, .. } = &mut core.tests[0].body else {
-            panic!("expected let")
-        };
-        **value = Expr::None(T::Option(Box::new(T::Struct(
-            "Key".into(),
-            vec![T::TypeParam("T".into())],
-        ))));
+        let res = core.try_reseal(|draft| {
+            let Expr::Let { value, .. } = &mut draft.tests[0].body else {
+                panic!("expected let")
+            };
+            **value = Expr::None(T::Option(Box::new(T::Struct(
+                "Key".into(),
+                vec![T::TypeParam("T".into())],
+            ))));
+        });
         assert!(matches!(
-            verify_core(&core),
+            res,
             Err(LangError::Refusal {
                 code: "invalid-core",
                 ..

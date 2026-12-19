@@ -11,7 +11,7 @@ fn world2_isolation_digest() {
     let world2 = base
         .replace("tapes.x }", "tapes.x + 100 }")
         .replace("x: 0", "x: 1");
-    let digest = |src: &str| elaborate_spec(src).expect("sealed").semantic_digest;
+    let digest = |src: &str| elaborate_spec(src).expect("sealed").semantic_digest.clone();
     assert_eq!(digest(base), digest(&world2));
     assert_ne!(digest(base), digest(&base.replace("v + 1", "v + 2")));
 }

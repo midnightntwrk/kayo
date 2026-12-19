@@ -413,16 +413,19 @@ impl Search {
                 });
             }
         }
-        let mut core = core.clone();
         let machine = core.machines.iter().position(|item| item.name == m.name)?;
-        for r in &mut core.machines[machine].rules {
-            r.has_input_parens = true;
-        }
-        core.tests = vec![TestDecl {
-            name: "probe".to_owned(),
-            body: Expr::Unit(T::Unit),
-            hook_binds: vec![],
-        }];
+        let core = core
+            .try_reseal(|draft| {
+                for r in &mut draft.machines[machine].rules {
+                    r.has_input_parens = true;
+                }
+                draft.tests = vec![TestDecl {
+                    name: "probe".to_owned(),
+                    body: Expr::Unit(T::Unit),
+                    hook_binds: vec![],
+                }];
+            })
+            .ok()?;
         Some(Self {
             core,
             seeds,
@@ -441,20 +444,21 @@ impl Search {
                 result_ty: seed.init.ty().clone(),
             };
         }
-        self.core.tests[0].body = Expr::Field {
+        let test_body = Expr::Field {
             base: Box::new(body),
             field: "last".to_owned(),
             result_ty: T::Step(self.core.machines[self.machine].name.clone()),
         };
         // CoreEval initializes from the first state. Witnesses quantify over all configurations.
-        if seed.state != 0 {
-            self.core.machines[self.machine].states.swap(0, seed.state);
-        }
-        let result = eval_program(&self.core);
-        if seed.state != 0 {
-            self.core.machines[self.machine].states.swap(0, seed.state);
-        }
-        result
+        let Ok(probe_core) = self.core.try_reseal(|draft| {
+            draft.tests[0].body = test_body;
+            if seed.state != 0 {
+                draft.machines[self.machine].states.swap(0, seed.state);
+            }
+        }) else {
+            return EvalOutcome::Refused("invalid-core".to_owned());
+        };
+        eval_program(&probe_core)
     }
 
     fn ordered(&mut self, seed: usize, rs: &[Rule<'_>]) -> Option<Val> {
@@ -510,8 +514,14 @@ impl Search {
                 result_ty: T::Bool,
             };
         }
-        self.core.tests[0].body = body;
-        match eval_program(&self.core) {
+        let Ok(probe_core) = self.core.with_tests(vec![TestDecl {
+            name: "probe".to_owned(),
+            body,
+            hook_binds: vec![],
+        }]) else {
+            return None;
+        };
+        match eval_program(&probe_core) {
             EvalOutcome::Finished(Val::Bool(b)) => Some(b),
             EvalOutcome::Refused(code)
                 if matches!(code.as_str(), "int-overflow" | "int-underflow") =>

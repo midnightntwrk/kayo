@@ -25,6 +25,7 @@ use crate::lang::fmt::{
 };
 use crate::lang::parser::cst::{CstParseResult, KayoSyntaxKind, parse_cst};
 use crate::lang::prove::{LawProofEntry, LawProofStatus, prove_core_laws_with_z3_cached};
+use crate::lang::resolve::{ResolvedIndex, ResolvedTarget, resolve_program_index};
 use crate::lang::span::{LangError, Span};
 use crate::lang::syntax_tree::{RedNode, offset_to_line_col};
 use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
@@ -200,6 +201,8 @@ pub struct DocumentSnapshot {
     pub text: String,
     /// Lossless resilient CST parse result.
     pub cst: CstParseResult,
+    /// Scoped resolved reference index (locals, declarations, synthesized grammar/mapping targets).
+    pub resolved: ResolvedIndex,
     /// Sealed Core-IR when static checking succeeded on `partial_program`.
     pub core: Option<CoreProgram>,
     /// Stratified Merkle-SCC digest table (`DefDigest { I, S, T }`) when `core` is available.
@@ -295,11 +298,13 @@ impl WorkspaceEngine {
         };
 
         let symbols = extract_kayo_symbols(&text, &cst.red_root());
+        let resolved = resolve_program_index(&cst.partial_program);
 
         let snap = DocumentSnapshot {
             uri: uri.to_owned(),
             text,
             cst,
+            resolved,
             core,
             digests,
             diagnostics,
@@ -361,39 +366,139 @@ impl WorkspaceEngine {
         })
     }
 
-    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` across all open documents.
+    /// Resolves go-to-definition at 1-based `(line, col)` in `uri` using the scoped
+    /// [`ResolvedIndex`] first (locals, synthesized grammar/mapping callees, imports) before
+    /// falling back to the CST symbol table across open workspace documents.
     #[must_use]
     pub fn goto_definition(&self, uri: &str, line: u32, col: u32) -> Option<IdeLocation> {
         let doc = self.docs.get(uri)?;
         let offset = line_col_to_offset(&doc.text, line, col)?;
+
+        // 1. Scoped semantic resolution (locals, synthesized grammar/mapping ops, declarations).
+        if let Some(occ) = doc.resolved.at_offset("main", offset) {
+            match &occ.target {
+                ResolvedTarget::Local { name, def_span } => {
+                    return Some(IdeLocation {
+                        uri: doc.uri.clone(),
+                        range: IdeRange::from_span(&doc.text, *def_span),
+                        name: name.clone(),
+                        kind: "local".to_owned(),
+                    });
+                }
+                ResolvedTarget::Decl {
+                    namespace,
+                    name,
+                    def_span,
+                    ..
+                } => {
+                    if let Some(sym) = doc.symbols.iter().find(|s| s.name == *name) {
+                        return Some(IdeLocation {
+                            uri: doc.uri.clone(),
+                            range: sym.selection_range,
+                            name: sym.name.clone(),
+                            kind: sym.kind.clone(),
+                        });
+                    }
+                    for other in self.docs.values() {
+                        if other.uri == uri {
+                            continue;
+                        }
+                        if let Some(sym) = other.symbols.iter().find(|s| s.name == *name) {
+                            return Some(IdeLocation {
+                                uri: other.uri.clone(),
+                                range: sym.selection_range,
+                                name: sym.name.clone(),
+                                kind: sym.kind.clone(),
+                            });
+                        }
+                    }
+                    return Some(IdeLocation {
+                        uri: doc.uri.clone(),
+                        range: IdeRange::from_span(&doc.text, *def_span),
+                        name: name.clone(),
+                        kind: format!("{namespace:?}").to_lowercase(),
+                    });
+                }
+            }
+        }
+
         let tok = doc.cst.red_root().token_at_offset(offset)?;
         let ident = tok.text();
         if ident.is_empty() {
             return None;
         }
-        // Prefer same-document symbol first, then search across open workspace documents.
-        if let Some(sym) = doc.symbols.iter().find(|s| s.name == ident) {
-            return Some(IdeLocation {
-                uri: doc.uri.clone(),
-                range: sym.selection_range,
-                name: sym.name.clone(),
-                kind: sym.kind.clone(),
-            });
-        }
-        for other in self.docs.values() {
-            if other.uri == uri {
-                continue;
-            }
-            if let Some(sym) = other.symbols.iter().find(|s| s.name == ident) {
+        // 2. Fallback: CST symbol lookup (handles synthesized suffixes & cross-doc imports).
+        let candidate_names: Vec<&str> = std::iter::once(ident)
+            .chain(
+                crate::lang::resolve::GRAMMAR_SUFFIXES
+                    .iter()
+                    .filter_map(|s| ident.strip_suffix(s)),
+            )
+            .chain(
+                crate::lang::resolve::MAPPING_SUFFIXES
+                    .iter()
+                    .filter_map(|s| ident.strip_suffix(s)),
+            )
+            .collect();
+        for cand in &candidate_names {
+            if let Some(sym) = doc.symbols.iter().find(|s| s.name == *cand) {
                 return Some(IdeLocation {
-                    uri: other.uri.clone(),
+                    uri: doc.uri.clone(),
                     range: sym.selection_range,
                     name: sym.name.clone(),
                     kind: sym.kind.clone(),
                 });
             }
         }
+        for other in self.docs.values() {
+            if other.uri == uri {
+                continue;
+            }
+            for cand in &candidate_names {
+                if let Some(sym) = other.symbols.iter().find(|s| s.name == *cand) {
+                    return Some(IdeLocation {
+                        uri: other.uri.clone(),
+                        range: sym.selection_range,
+                        name: sym.name.clone(),
+                        kind: sym.kind.clone(),
+                    });
+                }
+            }
+        }
         None
+    }
+
+    /// Resolves all scoped references to the symbol at 1-based `(line, col)` in `uri`.
+    #[must_use]
+    pub fn references(&self, uri: &str, line: u32, col: u32) -> Vec<IdeLocation> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Vec::new();
+        };
+        let Some(offset) = line_col_to_offset(&doc.text, line, col) else {
+            return Vec::new();
+        };
+        let Some(occ) = doc.resolved.at_offset("main", offset) else {
+            return Vec::new();
+        };
+        let target = &occ.target;
+        doc.resolved
+            .references_to(target)
+            .into_iter()
+            .map(|r| {
+                let (name, kind) = match &r.target {
+                    ResolvedTarget::Local { name, .. } => (name.clone(), "local".to_owned()),
+                    ResolvedTarget::Decl {
+                        name, namespace, ..
+                    } => (name.clone(), format!("{namespace:?}").to_lowercase()),
+                };
+                IdeLocation {
+                    uri: doc.uri.clone(),
+                    range: IdeRange::from_span(&doc.text, r.span),
+                    name,
+                    kind,
+                }
+            })
+            .collect()
     }
 
     /// Computes stratified [`IdeBlastRadius`] (`DefDigest { I, S, T }` + `reverse_cone`) for a
@@ -824,6 +929,56 @@ mod tests {
         let snap2 = engine.update_document(uri, v2.to_owned());
         assert!(snap2.cutoff.early_cutoff_hit, "body edit must hit early cutoff: {:?}", snap2.cutoff);
         assert!(snap2.cutoff.semantic_changed.iter().any(|d| d.ends_with("::helper")));
+    }
+
+    #[test]
+    fn workspace_engine_resolves_locals_synthesized_grammars_and_mappings() {
+        let mut engine = WorkspaceEngine::new();
+        let uri = "file:///scoped.kayo";
+        let src = "\
+enum Atom { Num(Int) }
+grammar Mini : Str <-> Atom {
+    token NUM = /[0-9]+/ : Int;
+    NUM(n) <-> Atom::Num(n);
+}
+mapping code : U8 <-> Atom {
+    bits![1:2, v:6] <-> Atom::Num(v),
+}
+fn demo(x: Int) -> Int {
+    let y = x + 1;
+    let z = Mini_parse_str(\"1\");
+    let _ = code_decode(64);
+    let _ = z;
+    y + x
+}
+";
+        engine.update_document(uri, src.to_owned());
+        // Line 14: `y + x` -> `y` resolves to local `let y` on line 10, `x` to param `x` on line 9.
+        let def_y = engine.goto_definition(uri, 14, 5).expect("local y def");
+        assert_eq!(def_y.kind, "local");
+        assert_eq!(def_y.name, "y");
+        assert_eq!(def_y.range.start_line, 10);
+
+        let def_x = engine.goto_definition(uri, 14, 9).expect("param x def");
+        assert_eq!(def_x.kind, "local");
+        assert_eq!(def_x.name, "x");
+        assert_eq!(def_x.range.start_line, 9);
+
+        // References to `x` at line 14 col 9 find both uses (line 10 and line 14).
+        let refs_x = engine.references(uri, 14, 9);
+        assert_eq!(refs_x.len(), 2, "expected 2 references to x: {refs_x:?}");
+
+        // Synthesized `Mini_parse_str` on line 11 resolves directly to `grammar Mini` on line 2.
+        let def_g = engine.goto_definition(uri, 11, 14).expect("grammar def");
+        assert_eq!(def_g.name, "Mini");
+        assert_eq!(def_g.kind, "grammar");
+        assert_eq!(def_g.range.start_line, 2);
+
+        // Synthesized `code_decode` on line 12 resolves directly to `mapping code` on line 6.
+        let def_m = engine.goto_definition(uri, 12, 14).expect("mapping def");
+        assert_eq!(def_m.name, "code");
+        assert_eq!(def_m.kind, "mapping");
+        assert_eq!(def_m.range.start_line, 6);
     }
 
     #[test]

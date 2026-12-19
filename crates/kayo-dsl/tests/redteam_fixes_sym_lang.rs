@@ -148,10 +148,14 @@ fn addition_is_total_beyond_host_range() {
 
 #[test]
 fn invalid_sealed_diff() {
-    let mut core = elaborate_spec("machine M { tapes { x: U8 } rule r { x: _ => 1, } }")
+    let core = elaborate_spec("machine M { tapes { x: U8 } rule r { x: _ => 1, } }")
         .expect("seal machine");
-    let diffs = &mut core.machines[0].rules[0].diffs;
-    diffs.push(diffs[0].clone());
+    let core = core
+        .try_reseal(|draft| {
+            let diffs = &mut draft.machines[0].rules[0].diffs;
+            diffs.push(diffs[0].clone());
+        })
+        .expect("reseal duplicate diff");
     assert!(emit_kore(&core, KoreProfile::Default).is_err());
 }
 
@@ -523,14 +527,14 @@ fn audit_r3_comparison_bounds() {
 
 #[test]
 fn audit_r3_lean_rechecks_world2_order() {
-    use kayo_dsl::lang::backend::{Backend, lean::LeanBackend};
-    let mut core = elaborate_spec("query q() -> Bool { base() } law base: true;").expect("acyclic");
+    let core = elaborate_spec("query q() -> Bool { base() } law base: true;").expect("acyclic");
     let cyclic = elaborate_spec("query q() -> Bool { true } law base: q();").expect("call");
-    core.laws[0].clone_from(&cyclic.laws[0]);
-    assert_eq!(
-        LeanBackend.emit(&core).expect_err("cycle").refusal_code(),
-        Some("world2-cycle")
-    );
+    let err = core
+        .try_reseal(|draft| {
+            draft.laws[0].clone_from(&cyclic.laws[0]);
+        })
+        .expect_err("world2-cycle rejected at seal boundary");
+    assert_eq!(err.refusal_code(), Some("world2-cycle"));
 }
 
 #[test]

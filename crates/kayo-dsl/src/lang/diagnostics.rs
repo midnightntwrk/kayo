@@ -129,6 +129,30 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         explanation: "A handler must specialize a machine operation and a callback must belong to a supported collection operation. Neither can be evaluated as a standalone value.",
         how_to_fix: "Use the handler in a machine rule or pass the callback directly to a supported combinator.",
     },
+    DiagnosticDoc {
+        code: "cyclic-const",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A top-level constant depends on itself directly or through helper functions",
+        explanation: "Top-level `const` declarations are evaluated in topological dependency order at elaboration time. Cyclic constant graphs have no well-founded initialization order.",
+        how_to_fix: "Break the cycle between the named `const` initializers so constants form a DAG.",
+    },
+    DiagnosticDoc {
+        code: "const-eval-refused",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A top-level constant initializer refused during elaboration",
+        explanation: "Top-level `const` initializers must evaluate cleanly to a concrete value during elaboration without arithmetic overflow, division by zero, assertion failure, or early exit.",
+        how_to_fix: "Fix the initializer expression so it evaluates without refusing.",
+    },
+    DiagnosticDoc {
+        code: "non-terminating-recursion",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::PatternsAndTypes,
+        summary: "A recursive function lacks structural recursion, `#[decreases(...)]`, or `partial fn`",
+        explanation: "Every recursive function must either recurse structurally on an inductive parameter, declare an explicit `#[decreases(...)]` termination measure, or opt into fuel-indexed evaluation via `partial fn`.",
+        how_to_fix: "Add `#[decreases(measure)]`, restructure recursion on an inductive parameter, or mark the function `partial fn`.",
+    },
     // --- Patterns, Types & Mappings ---
     DiagnosticDoc {
         code: "bits-width-mismatch",

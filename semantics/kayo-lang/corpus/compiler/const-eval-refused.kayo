@@ -1,0 +1,4 @@
+// Top-level constant initializers that refuse during elaboration must be rejected (`const-eval-refused`).
+const BAD: Int = 1 / 0;
+
+test t { BAD }

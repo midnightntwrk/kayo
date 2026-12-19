@@ -27,7 +27,7 @@ fn app(name: &str, args: &str) -> String {
 fn ty(t: &T) -> Dump {
     Ok(match t {
         T::Int(w) => format!("{w:?}"),
-        T::Unit | T::Str | T::Bytes | T::Bool | T::Unknown => format!("{t:?}"),
+        T::Unit | T::Str | T::Bytes | T::Bool => format!("{t:?}"),
         T::Pair(a, b) => format!("[Pair {} {}]", ty(a)?, ty(b)?),
         T::Map(a, b) => format!("[Map {} {}]", ty(a)?, ty(b)?),
         T::Result(a, b) => format!("[Result {} {}]", ty(a)?, ty(b)?),

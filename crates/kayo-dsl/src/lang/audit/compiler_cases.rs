@@ -43,7 +43,7 @@ fn error(detail: String) -> LangError {
 
 fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
     let elaborate = || check_and_elaborate(&load_program_with_imports(path)?);
-    let mut core = match action {
+    let core = match action {
         Action::Elaborate => return elaborate().map(|_| ()),
         Action::StrictCompile => return elaborate()?.overlaps.check(false).map(|_| ()),
         Action::RenameMissing => {
@@ -56,13 +56,14 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
         Action::DuplicateFunction | Action::MistypeInteger => elaborate()
             .map_err(|e| error(format!("invalid verifier fixture {}: {e}", path.display())))?,
     };
-    let f = core
+    let mut draft = core.into_data();
+    let f = draft
         .fns
         .first_mut()
         .ok_or_else(|| error("expected a function".into()))?;
     if action == Action::DuplicateFunction {
         let duplicate = f.clone();
-        core.fns.push(duplicate);
+        draft.fns.push(duplicate);
     } else if let Expr::Int(_, ty) | Expr::BigInt(_, ty) = &mut f.body {
         *ty = CoreTy::Bool;
     } else {
@@ -70,7 +71,7 @@ fn exercise(path: &Path, action: Action) -> Result<(), LangError> {
             "expected a function returning an integer literal".into(),
         ));
     }
-    verify_core(&core)
+    verify_core(&draft)
 }
 
 /// Run every declared `[hillclimb] compiler_cases` entry and return the map from observed

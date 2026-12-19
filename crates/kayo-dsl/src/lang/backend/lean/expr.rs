@@ -2391,7 +2391,19 @@ impl<'a> LeanEmitCtx<'a> {
                 }
                 BitField::Var { name, .. } => {
                     let rx = lean_ident(name);
-                    let fv = format!("(UInt8.ofNat {extract})");
+                    let fv = match crate::lang::core_ir::IntWidth::for_bit_width(width) {
+                        crate::lang::core_ir::IntWidth::U8 => format!("(UInt8.ofNat {extract})"),
+                        crate::lang::core_ir::IntWidth::U16 => format!("(UInt16.ofNat {extract})"),
+                        crate::lang::core_ir::IntWidth::U32 => format!("(UInt32.ofNat {extract})"),
+                        crate::lang::core_ir::IntWidth::U64 => format!("(UInt64.ofNat {extract})"),
+                        crate::lang::core_ir::IntWidth::U256 => {
+                            format!("(KayoU256.ofNat {extract})")
+                        }
+                        crate::lang::core_ir::IntWidth::I64
+                        | crate::lang::core_ir::IntWidth::Int => {
+                            format!("(Int.ofNat {extract})")
+                        }
+                    };
                     if fresh {
                         acc = format!("(let {rx} := {fv}; {acc})");
                     } else {

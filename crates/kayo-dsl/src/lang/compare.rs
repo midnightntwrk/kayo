@@ -505,7 +505,7 @@ pub fn canonicalize_val_typed(val: &Val) -> String {
 )]
 pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
     match ty {
-        CoreTy::Unknown | CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::TypeParam(_) => Ok(()),
         CoreTy::Unit => matches!(val, Val::Unit)
             .then_some(())
             .ok_or_else(|| format!("expected Unit, got {}", canonicalize_val_typed(val))),
@@ -995,7 +995,7 @@ fn check_int_range(raw: &str, w: IntWidth) -> Result<(), String> {
 
 fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String> {
     match ty {
-        CoreTy::Unknown | CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::TypeParam(_) => Ok(()),
         CoreTy::Unit => matches!(val, CanonVal::Unit)
             .then_some(())
             .ok_or_else(|| format!("expected Unit, got {val:?}")),
@@ -1227,8 +1227,14 @@ fn evaluate_batch(
         return Vec::new();
     }
     if tests.len() == 1 && leg != CompareLeg::KoreLean {
-        let mut single = base_core.clone();
-        single.tests = vec![tests[0].clone()];
+        let single = match base_core.with_tests(vec![tests[0].clone()]) {
+            Ok(c) => c,
+            Err(e) => {
+                return vec![CanonicalOutcome::Error {
+                    message: e.to_string(),
+                }];
+            }
+        };
         return vec![evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)];
     }
     if let Some(reason) = unavailable_reason(leg) {
@@ -1263,10 +1269,11 @@ fn evaluate_batch(
         }
         CompareLeg::Symbolic | CompareLeg::Tooling => tests
             .iter()
-            .map(|t| {
-                let mut single = base_core.clone();
-                single.tests = vec![(*t).clone()];
-                evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)
+            .map(|t| match base_core.with_tests(vec![(*t).clone()]) {
+                Ok(single) => evaluate_core_leg_with_hooks(leg, &single, wasm_hooks),
+                Err(e) => CanonicalOutcome::Error {
+                    message: e.to_string(),
+                },
             })
             .collect(),
     };
@@ -1691,8 +1698,17 @@ fn eval_core_kore_lean_batch(
     tests: &[&TestDecl],
     timeout: std::time::Duration,
 ) -> Vec<CanonicalOutcome> {
-    let mut core = base_core.clone();
-    core.tests = tests.iter().map(|t| (*t).clone()).collect();
+    let core = match base_core.with_tests(tests.iter().map(|t| (*t).clone()).collect()) {
+        Ok(c) => c,
+        Err(e) => {
+            return vec![
+                CanonicalOutcome::Error {
+                    message: e.to_string(),
+                };
+                tests.len()
+            ];
+        }
+    };
     let (bin, def, dir) = match kore_lean_session(&core) {
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
