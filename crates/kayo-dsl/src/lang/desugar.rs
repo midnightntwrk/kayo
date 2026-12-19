@@ -214,6 +214,10 @@ fn desugar_grammar_item(it: &GrammarItemDecl) -> Result<GrammarItemDecl, LangErr
             levels: levels.clone(),
             span: *span,
         },
+        GrammarItemDecl::Format { directives, span } => GrammarItemDecl::Format {
+            directives: directives.clone(),
+            span: *span,
+        },
         GrammarItemDecl::Rule {
             items,
             rhs,

@@ -698,7 +698,12 @@ pub(super) fn finalize_audit_report(
     // --- Section 5: Sign-Off & Waivers (`REVIEW.toml`) ---
     let rev_approved = cases
         .iter()
-        .filter(|c| c.review.status == CaseReviewStatus::Approved)
+        .filter(|c| {
+            matches!(
+                c.review.status,
+                CaseReviewStatus::Approved | CaseReviewStatus::FormattingOnly
+            )
+        })
         .count();
     let rev_waived = cases
         .iter()
@@ -764,7 +769,9 @@ pub(super) fn finalize_audit_report(
                 summary: format!("New case without sign-off (+{} lines): `{}`", c.review.added_lines, c.id),
                 action: format!("Inspect `{}` and sign off in REVIEW.toml", c.id),
             }),
-            CaseReviewStatus::Approved | CaseReviewStatus::Waived => {}
+            CaseReviewStatus::Approved
+            | CaseReviewStatus::FormattingOnly
+            | CaseReviewStatus::Waived => {}
         }
     }
 
@@ -872,6 +879,7 @@ pub(super) fn finalize_audit_report(
         cases,
         orphan_review_ids: Vec::new(),
         transforms: None,
+        fmt_completeness: None,
         fuzz: None,
     }
 }

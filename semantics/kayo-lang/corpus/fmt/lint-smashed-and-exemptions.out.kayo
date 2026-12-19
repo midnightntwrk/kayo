@@ -1,0 +1,21 @@
+struct WideRecord {
+    alpha_field_one: U64,
+    beta_field_two: U64,
+    gamma_field_three: U64,
+    delta_field_four: U64,
+    epsilon_field_five: U64,
+}
+
+fn crammed_record() -> WideRecord {
+    new WideRecord { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }
+}
+
+fn indivisible_u256_not_smashed() -> U256 {
+    U256::from_int(115792089237316195423570985008687907853269984665640564039457584007913129639935)
+}
+
+test main {
+    let w = crammed_record();
+    let big = indivisible_u256_not_smashed();
+    (w.alpha_field_one, big == big)
+}

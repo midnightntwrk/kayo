@@ -178,7 +178,15 @@ fn collect_eval_terms(vs: List<KVariantDecl>, acc: Set<Str>) -> Set<Str> {
     }
 }
 
-fn seal_machine_items(items: List<KMachineItem>, groups: Map<Str, List<KTapeDecl>>, tps: Map<Str, KType>, ro_tps: Set<Str>, sts: List<KVariantDecl>, terms: Set<Str>, rls: List<SealedRule>) -> (Map<Str, KType>, Set<Str>, List<KVariantDecl>, Set<Str>, List<SealedRule>) {
+fn seal_machine_items(
+    items: List<KMachineItem>,
+    groups: Map<Str, List<KTapeDecl>>,
+    tps: Map<Str, KType>,
+    ro_tps: Set<Str>,
+    sts: List<KVariantDecl>,
+    terms: Set<Str>,
+    rls: List<SealedRule>,
+) -> (Map<Str, KType>, Set<Str>, List<KVariantDecl>, Set<Str>, List<SealedRule>) {
     match items {
         [] => (tps, ro_tps, sts, terms, rls),
         [it, rest @ ..] => match it {
@@ -860,7 +868,12 @@ partial fn key_like(k: KVal, sample: KVal) -> KVal {
         },
         (KVal::Map(xs), KVal::Map(ys)) => {
             let samples = Map::entries(ys);
-            KVal::Map(List::fold(Map::entries(xs), Map::empty(), |acc, p| Map::insert(acc, List::fold(samples, p.0, |x, q| key_like(x, q.0)), List::fold(samples, p.1, |x, q| key_like(x, q.1)))))
+            KVal::Map(List::fold(
+                Map::entries(xs),
+                Map::empty(),
+                |acc,
+                p| Map::insert(acc, List::fold(samples, p.0, |x, q| key_like(x, q.0)), List::fold(samples, p.1, |x, q| key_like(x, q.1))),
+            ))
         },
         (KVal::Set(xs), KVal::Set(ys)) => {
             let samples = Map::entries(ys);
@@ -1268,7 +1281,13 @@ partial fn eval_law_steps_pairs(steps: List<KVal>, s1n: Str, s2n: Str, pred: KEx
 fn is_temporal_pat(pat: KPat) -> Option<(Str, Str, Str)> {
     match pat {
         KPat::List(es_l) => match list_pat_elem_list_vec(es_l) {
-            [KListPatElem::RestWild, KListPatElem::Elem(KPat::Var(s1)), KListPatElem::RestBind(mid), KListPatElem::Elem(KPat::Var(s2)), KListPatElem::RestWild] => Option::Some((s1, mid, s2)),
+            [
+                KListPatElem::RestWild,
+                KListPatElem::Elem(KPat::Var(s1)),
+                KListPatElem::RestBind(mid),
+                KListPatElem::Elem(KPat::Var(s2)),
+                KListPatElem::RestWild,
+            ] => Option::Some((s1, mid, s2)),
             _ => Option::None,
         },
         _ => Option::None,

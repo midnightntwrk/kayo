@@ -246,6 +246,7 @@ fn render_inspect_report(
 /// Core JSON-RPC 2.0 / LSP 3.17 framing & dispatch loop (testable over in-memory buffers).
 #[expect(
     clippy::too_many_lines,
+    clippy::large_stack_frames,
     reason = "complete LSP 3.17 request/notification dispatcher"
 )]
 fn serve_lsp_loop<R: BufRead, W: Write>(
@@ -270,6 +271,7 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         "definitionProvider": generic.is_none(),
                         "documentSymbolProvider": true,
                         "documentFormattingProvider": true,
+                        "documentRangeFormattingProvider": generic.is_none(),
                         "codeActionProvider": false,
                     },
                     "serverInfo": {
@@ -437,6 +439,52 @@ fn serve_lsp_loop<R: BufRead, W: Write>(
                         }])
                     }
                     None => json!([]),
+                };
+                if let Some(req_id) = id {
+                    write_lsp_message(
+                        writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": edits }),
+                    )?;
+                }
+            }
+            "textDocument/rangeFormatting" => {
+                let uri = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let edits = if generic.is_none()
+                    && let Some(snap) = workspace.snapshot(uri)
+                {
+                    let src_text = snap.text.as_str();
+                    let sl = params
+                        .pointer("/range/start/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let sc = params
+                        .pointer("/range/start/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let el = params
+                        .pointer("/range/end/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(sl);
+                    let ec = params
+                        .pointer("/range/end/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(sc);
+                    let start_line = u32::try_from(sl).unwrap_or(0).saturating_add(1);
+                    let start_col = u32::try_from(sc).unwrap_or(0).saturating_add(1);
+                    let end_line = u32::try_from(el).unwrap_or(0).saturating_add(1);
+                    let end_col = u32::try_from(ec).unwrap_or(0).saturating_add(1);
+                    match workspace.format_range(uri, start_line, start_col, end_line, end_col) {
+                        Ok(Some((range, new_text))) => json!([{
+                            "range": range_to_lsp(src_text, range),
+                            "newText": new_text,
+                        }]),
+                        _ => json!([]),
+                    }
+                } else {
+                    json!([])
                 };
                 if let Some(req_id) = id {
                     write_lsp_message(

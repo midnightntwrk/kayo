@@ -571,6 +571,7 @@ fn render_subject_subrow(out: &mut String, subj: &SubjectRow) {
 fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     let (rev_key, rev_lbl, rev_cls) = match c.review.status {
         CaseReviewStatus::Approved => ("approved", "approved", "rev-ok"),
+        CaseReviewStatus::FormattingOnly => ("format-only", "format-only", "rev-ok"),
         CaseReviewStatus::Waived => ("waived", "waived", "rev-warn"),
         CaseReviewStatus::Changed => ("changed", "changed", "rev-warn"),
         CaseReviewStatus::StaleWaiver => ("stale-waiver", "stale waiver", "rev-fail"),
@@ -579,6 +580,9 @@ fn render_case_card(out: &mut String, c: &CaseAuditEntry, serve_mode: bool) {
     let delta_stat = match c.review.status {
         CaseReviewStatus::Changed | CaseReviewStatus::StaleWaiver => {
             format!(" +{}/-{}", c.review.added_lines, c.review.removed_lines)
+        }
+        CaseReviewStatus::FormattingOnly => {
+            format!(" fmt +{}/-{}", c.review.added_lines, c.review.removed_lines)
         }
         CaseReviewStatus::New => format!(" +{}", c.review.added_lines),
         CaseReviewStatus::Approved | CaseReviewStatus::Waived => String::new(),

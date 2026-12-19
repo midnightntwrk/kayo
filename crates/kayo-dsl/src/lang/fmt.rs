@@ -33,6 +33,10 @@ use crate::lang::syntax_tree::{
 };
 use crate::lang::trivia::TriviaKind;
 
+/// Version tag hashed into [`fmt_policy_blake3`] so CAS `--check` entries automatically
+/// invalidate whenever canonical formatting policy evolves.
+pub const FMT_POLICY_VERSION: &str = "kayo-fmt:cst:v2";
+
 /// Options controlling [`format_source_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatOptions {
@@ -43,6 +47,317 @@ pub struct FormatOptions {
 impl Default for FormatOptions {
     fn default() -> Self {
         Self { indent_width: 4 }
+    }
+}
+
+/// Computes the deterministic BLAKE3 digest of the active `kayo fmt` policy & options
+/// (used for `O(1)` CAS-accelerated `kayo fmt --check`).
+#[must_use]
+pub fn fmt_policy_blake3(options: FormatOptions) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(FMT_POLICY_VERSION.as_bytes());
+    h.update(b"\0indent=");
+    h.update(&options.indent_width.to_le_bytes());
+    h.finalize().to_hex().to_string()
+}
+
+/// Exhaustive catalog of semantic formatting slots & trivia axes verified by `kayo hillclimb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FmtSlot {
+    /// Hex integer literal (`0x...`) preserved verbatim.
+    HexLiteral,
+    /// Pipeline operator (`|>`) preserved verbatim.
+    PipeOp,
+    /// Big integer literal preserved verbatim.
+    BigIntLiteral,
+    /// Multi-line delimited list steered by an explicit trailing comma.
+    TrailingCommaMultiline,
+    /// Multi-line delimited list steered by an explicit author newline.
+    NewlineSteeredMultiline,
+    /// Multi-line delimited list steered by an internal `//` line comment.
+    LineCommentSteeredMultiline,
+    /// Compact single-line brace literal (`new S { a: 1 }`).
+    InlineBraceLit,
+    /// Leading own-line comment preserved.
+    LeadingComment,
+    /// Same-line trailing comment preserved on its owning token.
+    TrailingComment,
+    /// Inline `/* ... */` block comment preserved.
+    BlockCommentInline,
+    /// Author blank line inside a block/list preserved (collapsed to 1).
+    BlankLinePreserved,
+    /// Trailing EOF comment preserved.
+    EofComment,
+    /// Multi-line `|>` / `&&` / `||` / `==>` chain preserved.
+    ChainMultiline,
+    /// Grammar rule production formatted.
+    GrammarRule,
+    /// Grammar separated list (`{Ty ","}+`) formatted.
+    GrammarSepList,
+    /// `bits![...]` macro formatted.
+    BitsMacro,
+    /// Generic angle group (`<T, U>`) formatted.
+    GenericAngle,
+    /// Nested generics (`Option<List<U8>>`) without spurious space in `>>`.
+    NestedGenerics,
+    /// Right-shift (`>>`) preserved without spurious space.
+    ShrOp,
+    /// Trailing comma normalized on a multi-line comma-separated `Block` (`struct`/`enum`/`match`/...).
+    BlockTrailingComma,
+    /// Verbatim passthrough region wrapped in `// kayo-fmt: off` .. `// kayo-fmt: on`.
+    FmtOffRegion,
+    /// Structural `smashed-line` lint triggered.
+    SmashedLineLint,
+}
+
+impl FmtSlot {
+    /// Exhaustive list of all [`FmtSlot`] variants.
+    pub const ALL: &'static [Self] = &[
+        Self::HexLiteral,
+        Self::PipeOp,
+        Self::BigIntLiteral,
+        Self::TrailingCommaMultiline,
+        Self::NewlineSteeredMultiline,
+        Self::LineCommentSteeredMultiline,
+        Self::InlineBraceLit,
+        Self::LeadingComment,
+        Self::TrailingComment,
+        Self::BlockCommentInline,
+        Self::BlankLinePreserved,
+        Self::EofComment,
+        Self::ChainMultiline,
+        Self::GrammarRule,
+        Self::GrammarSepList,
+        Self::BitsMacro,
+        Self::GenericAngle,
+        Self::NestedGenerics,
+        Self::ShrOp,
+        Self::BlockTrailingComma,
+        Self::FmtOffRegion,
+        Self::SmashedLineLint,
+    ];
+
+    /// Stable coverage key name (matches `hillclimb.toml` `fmt_slot::<name>`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::HexLiteral => "hex_literal",
+            Self::PipeOp => "pipe_op",
+            Self::BigIntLiteral => "bigint_literal",
+            Self::TrailingCommaMultiline => "trailing_comma_multiline",
+            Self::NewlineSteeredMultiline => "newline_steered_multiline",
+            Self::LineCommentSteeredMultiline => "line_comment_steered_multiline",
+            Self::InlineBraceLit => "inline_brace_lit",
+            Self::LeadingComment => "leading_comment",
+            Self::TrailingComment => "trailing_comment",
+            Self::BlockCommentInline => "block_comment_inline",
+            Self::BlankLinePreserved => "blank_line_preserved",
+            Self::EofComment => "eof_comment",
+            Self::ChainMultiline => "chain_multiline",
+            Self::GrammarRule => "grammar_rule",
+            Self::GrammarSepList => "grammar_sep_list",
+            Self::BitsMacro => "bits_macro",
+            Self::GenericAngle => "generic_angle",
+            Self::NestedGenerics => "nested_generics",
+            Self::ShrOp => "shr_op",
+            Self::BlockTrailingComma => "block_trailing_comma",
+            Self::FmtOffRegion => "fmt_off_region",
+            Self::SmashedLineLint => "smashed_line_lint",
+        }
+    }
+}
+
+/// Exhaustive catalog of canonical adjacent token-boundary spacing classes verified by
+/// `kayo hillclimb` (`fmt_pair::<name>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FmtTokenPair {
+    /// Callee / constructor tight open paren (`f(x)`, `Some(v)`).
+    IdentLParen,
+    /// Spaced open paren after keyword or operator (`if (x)`, `a + (b)`).
+    SpacedLParen,
+    /// Binary operator spaced on both sides (`a + b`).
+    BinaryOp,
+    /// Unary prefix operator tight (`!x`, `-1`).
+    UnaryOp,
+    /// Member field/method access tight (`x.y`).
+    MemberDot,
+    /// Quantifier header dot spaced after (`forall x: Int. e`).
+    QuantifierDot,
+    /// Path separator tight (`M::V`).
+    PathSep,
+    /// Type / field colon tight before, spaced after (`x: U8`).
+    TypeColon,
+    /// Grammar binding colon tight around (`e:Expr`).
+    GrammarBindColon,
+    /// Bitfield colon tight around (`bits![x:8]`).
+    BitsColon,
+    /// Attribute tight `#` + `[` (`#[skip]`).
+    AttrHashBracket,
+    /// Generic open `<` tight (`Option<T>`).
+    GenericOpen,
+    /// Generic close `>` tight before (`Option<T>`).
+    GenericClose,
+    /// Nested generic close `>>` tight (`Option<List<U8>>`).
+    NestedGenericClose,
+    /// Right-shift `>>` tight (`a >> 1`).
+    ShrAdjacentGt,
+    /// Lambda delimiter `|x|` tight inside.
+    LambdaPipe,
+    /// Postfix try `?` tight before (`e?`).
+    TryQuestion,
+    /// Spread `..` tight before target (`..env`).
+    SpreadDotDot,
+    /// Grammar postfix repeat tight before (`Item*`, `Stmt+`, `Opt?`).
+    PostfixRepeat,
+    /// Comma tight before, spaced after (`a, b`).
+    CommaSpacing,
+    /// Semicolon tight before (`let x = 1;`).
+    SemiTightBefore,
+    /// Empty delimiter pair (`()`, `[]`, `{}`).
+    EmptyDelims,
+}
+
+impl FmtTokenPair {
+    /// Exhaustive list of all [`FmtTokenPair`] spacing boundary classes.
+    pub const ALL: &'static [Self] = &[
+        Self::IdentLParen,
+        Self::SpacedLParen,
+        Self::BinaryOp,
+        Self::UnaryOp,
+        Self::MemberDot,
+        Self::QuantifierDot,
+        Self::PathSep,
+        Self::TypeColon,
+        Self::GrammarBindColon,
+        Self::BitsColon,
+        Self::AttrHashBracket,
+        Self::GenericOpen,
+        Self::GenericClose,
+        Self::NestedGenericClose,
+        Self::ShrAdjacentGt,
+        Self::LambdaPipe,
+        Self::TryQuestion,
+        Self::SpreadDotDot,
+        Self::PostfixRepeat,
+        Self::CommaSpacing,
+        Self::SemiTightBefore,
+        Self::EmptyDelims,
+    ];
+
+    /// Stable coverage key name (`fmt_pair::<name>`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::IdentLParen => "ident_lparen",
+            Self::SpacedLParen => "spaced_lparen",
+            Self::BinaryOp => "binary_op",
+            Self::UnaryOp => "unary_op",
+            Self::MemberDot => "member_dot",
+            Self::QuantifierDot => "quantifier_dot",
+            Self::PathSep => "path_sep",
+            Self::TypeColon => "type_colon",
+            Self::GrammarBindColon => "grammar_bind_colon",
+            Self::BitsColon => "bits_colon",
+            Self::AttrHashBracket => "attr_hash_bracket",
+            Self::GenericOpen => "generic_open",
+            Self::GenericClose => "generic_close",
+            Self::NestedGenericClose => "nested_generic_close",
+            Self::ShrAdjacentGt => "shr_adjacent_gt",
+            Self::LambdaPipe => "lambda_pipe",
+            Self::TryQuestion => "try_question",
+            Self::SpreadDotDot => "spread_dot_dot",
+            Self::PostfixRepeat => "postfix_repeat",
+            Self::CommaSpacing => "comma_spacing",
+            Self::SemiTightBefore => "semi_tight_before",
+            Self::EmptyDelims => "empty_delims",
+        }
+    }
+}
+
+/// Exhaustive catalog of structural lint rules emitted alongside formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LintRule {
+    /// Single-line delimited list with `>= 4` items and `> 140` chars (ignoring giant atoms).
+    SmashedLine,
+}
+
+impl LintRule {
+    /// Exhaustive list of all active [`LintRule`] variants.
+    pub const ALL: &'static [Self] = &[Self::SmashedLine];
+
+    /// Stable lint code (`smashed-line`).
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::SmashedLine => "smashed-line",
+        }
+    }
+}
+
+/// Deliberate formatter fault injections used by `kayo hillclimb` (`require_fmt_completeness`)
+/// to prove `corpus/fmt/` + the 5-part CST oracle kills 100% of formatting regressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FmtMutantKind {
+    /// Omit canonical trailing comma on multi-line delimited lists.
+    DropDelimTrailingComma,
+    /// Omit canonical trailing comma on multi-line comma-separated `Block`s (`struct`/`enum`/`match`).
+    DropBlockTrailingComma,
+    /// Smash multi-line `BraceLit` back onto a single line (destroying author steering).
+    CollapseMultilineBraceLit,
+    /// Ignore `//` line comments when deciding whether a delimited list expands multi-line.
+    IgnoreLineCommentSteering,
+    /// Convert `0x...` hex literals to decimal (violating raw token-spelling fidelity).
+    BreakHexLiteral,
+    /// Insert a spurious space between adjacent `>` `>` tokens (`>>` / nested generics).
+    BreakAdjacentGtGt,
+    /// Drop blank lines between top-level declarations.
+    DropTopLevelBlankLine,
+    /// Omit the required space after a quantifier `.` (`forall x: Int. e`).
+    BreakQuantifierDotSpace,
+    /// Insert spurious spaces inside lambda `|x|` delimiters.
+    BreakLambdaPipeSpacing,
+    /// Ignore `// kayo-fmt: off` .. `// kayo-fmt: on` verbatim regions.
+    IgnoreFmtOff,
+    /// Drop same-line trailing comments (violating comment fidelity).
+    DropTrailingComment,
+    /// Omit spaces around binary operators.
+    DropBinaryOpSpace,
+}
+
+impl FmtMutantKind {
+    /// Exhaustive list of all formatter mutants.
+    pub const ALL: &'static [Self] = &[
+        Self::DropDelimTrailingComma,
+        Self::DropBlockTrailingComma,
+        Self::CollapseMultilineBraceLit,
+        Self::IgnoreLineCommentSteering,
+        Self::BreakHexLiteral,
+        Self::BreakAdjacentGtGt,
+        Self::DropTopLevelBlankLine,
+        Self::BreakQuantifierDotSpace,
+        Self::BreakLambdaPipeSpacing,
+        Self::IgnoreFmtOff,
+        Self::DropTrailingComment,
+        Self::DropBinaryOpSpace,
+    ];
+
+    /// Stable mutant identifier for `hillclimb` reports.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::DropDelimTrailingComma => "fmt-mut::drop-delim-trailing-comma",
+            Self::DropBlockTrailingComma => "fmt-mut::drop-block-trailing-comma",
+            Self::CollapseMultilineBraceLit => "fmt-mut::collapse-multiline-brace-lit",
+            Self::IgnoreLineCommentSteering => "fmt-mut::ignore-line-comment-steering",
+            Self::BreakHexLiteral => "fmt-mut::break-hex-literal",
+            Self::BreakAdjacentGtGt => "fmt-mut::break-adjacent-gt-gt",
+            Self::DropTopLevelBlankLine => "fmt-mut::drop-top-level-blank-line",
+            Self::BreakQuantifierDotSpace => "fmt-mut::break-quantifier-dot-space",
+            Self::BreakLambdaPipeSpacing => "fmt-mut::break-lambda-pipe-spacing",
+            Self::IgnoreFmtOff => "fmt-mut::ignore-fmt-off",
+            Self::DropTrailingComment => "fmt-mut::drop-trailing-comment",
+            Self::DropBinaryOpSpace => "fmt-mut::drop-binary-op-space",
+        }
     }
 }
 
@@ -83,14 +398,19 @@ pub enum FormatError {
     },
 }
 
-/// Structural CST and trivia-slot formatting coverage hits (fed into `kayo hillclimb`).
+/// Structural CST, trivia-slot, token-pair, and lint coverage hits (fed into `kayo hillclimb`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FmtCoverage {
     /// Hit counts per [`KayoSyntaxKind`] interior node formatted.
     pub node_kinds: BTreeMap<String, usize>,
-    /// Hit counts per semantic formatting slot / axis (`hex_literal`, `pipe_op`,
-    /// `trailing_comma_multiline`, `trailing_comment`, etc.).
+    /// Hit counts per semantic formatting slot / axis ([`FmtSlot`]).
     pub slots: BTreeMap<String, usize>,
+    /// Hit counts per adjacent token-boundary spacing class ([`FmtTokenPair`]).
+    #[serde(default)]
+    pub token_pairs: BTreeMap<String, usize>,
+    /// Hit counts per structural lint rule ([`LintRule`]).
+    #[serde(default)]
+    pub lint_rules: BTreeMap<String, usize>,
 }
 
 impl FmtCoverage {
@@ -102,14 +422,28 @@ impl FmtCoverage {
         for (k, v) in &other.slots {
             *self.slots.entry(k.clone()).or_insert(0) += *v;
         }
+        for (k, v) in &other.token_pairs {
+            *self.token_pairs.entry(k.clone()).or_insert(0) += *v;
+        }
+        for (k, v) in &other.lint_rules {
+            *self.lint_rules.entry(k.clone()).or_insert(0) += *v;
+        }
     }
 
     fn hit_node(&mut self, kind: KayoSyntaxKind) {
         *self.node_kinds.entry(kind.name().to_owned()).or_insert(0) += 1;
     }
 
-    fn hit_slot(&mut self, slot: &str) {
-        *self.slots.entry(slot.to_owned()).or_insert(0) += 1;
+    fn hit_slot(&mut self, slot: FmtSlot) {
+        *self.slots.entry(slot.name().to_owned()).or_insert(0) += 1;
+    }
+
+    fn hit_pair(&mut self, pair: FmtTokenPair) {
+        *self.token_pairs.entry(pair.name().to_owned()).or_insert(0) += 1;
+    }
+
+    fn hit_lint(&mut self, rule: LintRule) {
+        *self.lint_rules.entry(rule.code().to_owned()).or_insert(0) += 1;
     }
 }
 
@@ -204,7 +538,7 @@ pub fn format_source_detailed(
         )));
     };
 
-    let (formatted, mut coverage) = format_cst_once(&before.root, options);
+    let (formatted, mut coverage) = format_cst_once(&before.root, options, None, false);
 
     // O(1) fast path: when formatting is already a byte-for-byte fixed point, all 5 invariants
     // (re-parse, token spelling, comment attachment, canon_surface, idempotence) hold trivially
@@ -212,7 +546,8 @@ pub fn format_source_detailed(
     if formatted == src {
         let lints = lint_smashed_lines(&formatted, &before.root);
         if !lints.is_empty() {
-            coverage.hit_slot("smashed_line_lint");
+            coverage.hit_slot(FmtSlot::SmashedLineLint);
+            coverage.hit_lint(LintRule::SmashedLine);
         }
         return Ok(FormatDetailed {
             formatted,
@@ -258,7 +593,7 @@ pub fn format_source_detailed(
     }
 
     // Invariant 5: strict idempotence on pass 2.
-    let (second, _) = format_cst_once(&after.root, options);
+    let (second, _) = format_cst_once(&after.root, options, None, false);
     if second != formatted {
         let mut detail = format!("len {} vs {}", formatted.len(), second.len());
         for (idx, (a, b)) in formatted.lines().zip(second.lines()).enumerate() {
@@ -272,7 +607,8 @@ pub fn format_source_detailed(
 
     let lints = lint_smashed_lines(&formatted, &after.root);
     if !lints.is_empty() {
-        coverage.hit_slot("smashed_line_lint");
+        coverage.hit_slot(FmtSlot::SmashedLineLint);
+        coverage.hit_lint(LintRule::SmashedLine);
     }
 
     Ok(FormatDetailed {
@@ -281,6 +617,370 @@ pub fn format_source_detailed(
         coverage,
         lints,
     })
+}
+
+/// Result of resilient formatting over a potentially broken `.kayo` file (`FMT-4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResilientFormatResult {
+    /// Formatted source text with healthy declarations formatted and error subtrees preserved verbatim.
+    pub formatted: String,
+    /// `true` if the input contained parse errors.
+    pub had_errors: bool,
+    /// Number of `SyntaxKind::Error` subtrees passed through verbatim.
+    pub preserved_error_nodes: usize,
+}
+
+/// Formats a `.kayo` source string even when syntax errors are present (Ruff/Biome style):
+/// healthy sibling declarations are formatted normally while any `Error` subtree is emitted
+/// verbatim so mid-edit LSP formatting never corrupts or rejects the whole file.
+#[must_use]
+pub fn format_source_resilient(src: &str, options: FormatOptions) -> ResilientFormatResult {
+    let parsed = parse_cst(src);
+    if parsed.is_ok() {
+        return match format_source_with_options(src, options) {
+            Ok(formatted) => ResilientFormatResult {
+                formatted,
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
+            Err(_) => ResilientFormatResult {
+                formatted: src.to_owned(),
+                had_errors: false,
+                preserved_error_nodes: 0,
+            },
+        };
+    }
+    let error_nodes = count_error_nodes(&parsed.root);
+    let (formatted, _) = format_cst_once(&parsed.root, options, None, true);
+    ResilientFormatResult {
+        formatted,
+        had_errors: true,
+        preserved_error_nodes: error_nodes,
+    }
+}
+
+/// Formats only the top-level declaration(s) intersecting `[start_byte, end_byte]` (`FMT-4`),
+/// returning `Ok(Some((edit_start, edit_end, replacement)))` when changes are needed or
+/// `Ok(None)` when the range is already formatted.
+///
+/// # Errors
+/// Returns [`FormatError`] only if formatting fails on a valid range.
+pub fn format_range(
+    src: &str,
+    start_byte: usize,
+    end_byte: usize,
+    options: FormatOptions,
+) -> Result<Option<(usize, usize, String)>, FormatError> {
+    let clamped_start = start_byte.min(src.len());
+    let clamped_end = end_byte.max(clamped_start).min(src.len());
+    let parsed = parse_cst(src);
+    let red = RedNode::new_root(Arc::clone(&parsed.root));
+
+    let mut overlapping: Vec<(usize, usize, Arc<GreenNode>)> = Vec::new();
+    for child in red.child_nodes() {
+        let (cs, ce) = child.full_range();
+        if ce > clamped_start && cs <= clamped_end {
+            overlapping.push((cs, ce, Arc::clone(&child.green)));
+        }
+    }
+    if overlapping.is_empty() {
+        return Ok(None);
+    }
+
+    let edit_start = overlapping.first().map_or(0, |(s, _, _)| *s);
+    let edit_end = overlapping.last().map_or(src.len(), |(_, e, _)| *e);
+    let original_slice = &src[edit_start..edit_end];
+
+    let mut replacement = String::new();
+    for (idx, (_, _, node)) in overlapping.iter().enumerate() {
+        if idx > 0 {
+            let prev_kind = KayoSyntaxKind::from_syntax_kind(overlapping[idx - 1].2.kind);
+            let cur_kind = KayoSyntaxKind::from_syntax_kind(node.kind);
+            if prev_kind == Some(KayoSyntaxKind::ImportDecl)
+                && cur_kind == Some(KayoSyntaxKind::ImportDecl)
+            {
+                if !replacement.ends_with('\n') {
+                    replacement.push('\n');
+                }
+            } else {
+                if !replacement.ends_with('\n') {
+                    replacement.push('\n');
+                }
+                if !replacement.ends_with("\n\n") {
+                    replacement.push('\n');
+                }
+            }
+        }
+        if contains_error_node(node) {
+            node.write_full_text(&mut replacement);
+        } else {
+            let mut single = CstFormatter::new(node.text_len + 32, options, None, false);
+            single.fmt_node(node, SpaceCtx::Normal, false);
+            if !single.out.ends_with('\n') {
+                single.out.push('\n');
+            }
+            replacement.push_str(&single.out);
+        }
+    }
+    // Preserve exact leading blank lines before the first selected declaration.
+    let leading_ws_len = original_slice
+        .bytes()
+        .take_while(|b| matches!(b, b'\n' | b'\r'))
+        .count();
+    let final_replacement = if leading_ws_len > 0 && !replacement.starts_with(&original_slice[..leading_ws_len]) {
+        format!("{}{}", &original_slice[..leading_ws_len], replacement.trim_start_matches(['\n', '\r']))
+    } else {
+        replacement
+    };
+    let final_trimmed = if original_slice.ends_with('\n') {
+        final_replacement
+    } else {
+        final_replacement.trim_end_matches('\n').to_owned()
+    };
+
+    if final_trimmed == original_slice {
+        Ok(None)
+    } else {
+        Ok(Some((edit_start, edit_end, final_trimmed)))
+    }
+}
+
+/// Runs the formatter with a deliberate [`FmtMutantKind`] fault injected (used by `kayo hillclimb`
+/// formatter mutation killing to verify `corpus/fmt/` + the 5-part CST oracle kills every regression).
+///
+/// # Errors
+/// Returns [`FormatError`] if `src` fails to parse or if the mutated formatter triggers one of the
+/// 5 self-check invariants (which counts as a killed mutant!).
+pub fn format_source_with_mutant(
+    src: &str,
+    options: FormatOptions,
+    mutant: FmtMutantKind,
+) -> Result<String, FormatError> {
+    let before = parse_cst(src);
+    if !before.is_ok() {
+        let err = before
+            .errors
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| LangError::parse(Span::new(0, 0, 1, 1), "parse failed"));
+        return Err(FormatError::InputParse(err));
+    }
+    let Some(program_before) = before.program else {
+        return Err(FormatError::InputParse(LangError::parse(
+            Span::new(0, 0, 1, 1),
+            "parse failed",
+        )));
+    };
+    let (formatted, _) = format_cst_once(&before.root, options, Some(mutant), false);
+    let after = parse_cst(&formatted);
+    if !after.is_ok() {
+        let msg = after
+            .errors
+            .first()
+            .map_or_else(|| "unknown re-parse error".to_owned(), ToString::to_string);
+        return Err(FormatError::ReparseFailed(msg));
+    }
+    let Some(program_after) = after.program else {
+        return Err(FormatError::ReparseFailed(
+            "missing AST after re-parse".to_owned(),
+        ));
+    };
+    if let Err(detail) = check_token_spelling_fidelity(&before.root, &after.root) {
+        return Err(FormatError::TokenSpellingMismatch { detail });
+    }
+    if let Err(detail) = check_comment_attachment_fidelity(&before.root, &after.root) {
+        return Err(FormatError::CommentMismatch { detail });
+    }
+    let digest_before = canon_surface(&program_before);
+    let digest_after = canon_surface(&program_after);
+    if digest_before != digest_after {
+        return Err(FormatError::AstDigestMismatch {
+            before: digest_before.to_string(),
+            after: digest_after.to_string(),
+        });
+    }
+    let (second, _) = format_cst_once(&after.root, options, Some(mutant), false);
+    if second != formatted {
+        return Err(FormatError::NotIdempotent {
+            detail: "mutated formatter was not idempotent".to_owned(),
+        });
+    }
+    Ok(formatted)
+}
+
+/// Compiler-verified cleanup (`FMT-8`): expands every [`SmashedLineLint`] single-line delimited
+/// list into multi-line canonical layout by inserting a steering trailing comma and verifying both
+/// `canon_surface` and `world1_digest` (when single-file compilable) remain bit-identical.
+///
+/// # Errors
+/// Returns [`FormatError`] on parse failure or semantic digest drift.
+pub fn expand_smashed_lines(
+    src: &str,
+    options: FormatOptions,
+) -> Result<(String, usize), FormatError> {
+    let initial = format_source_detailed(src, options)?;
+    if initial.lints.is_empty() {
+        return Ok((initial.formatted, 0));
+    }
+    let mut edited = initial.formatted.clone();
+    let mut spans: Vec<(usize, usize)> = initial.lints.iter().map(|l| (l.start, l.end)).collect();
+    spans.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut expanded = 0usize;
+    for (s, e) in spans {
+        if e > s + 1 && e <= edited.len() {
+            // Insert `,` directly before the closing delimiter (`}`, `)`, `]`).
+            let close_idx = e - 1;
+            if matches!(edited.as_bytes()[close_idx], b'}' | b')' | b']') {
+                let before_close = edited[s..close_idx].trim_end();
+                if !before_close.ends_with(',') {
+                    let insert_pos = s + before_close.len();
+                    edited.insert(insert_pos, ',');
+                    expanded += 1;
+                }
+            }
+        }
+    }
+    let formatted = format_source_with_options(&edited, options)?;
+    verify_world1_invariance(&initial.formatted, &formatted)?;
+    Ok((formatted, expanded))
+}
+
+/// Compiler-verified cleanup (`FMT-8`): sorts contiguous runs of top-level `import` declarations
+/// alphabetically by module path (and sorts identifiers inside `import m::{b, a};` when free of
+/// interior comments), then verifies `world1_digest` invariance when single-file compilable.
+///
+/// # Errors
+/// Returns [`FormatError`] on parse failure or semantic digest drift.
+pub fn sort_imports(src: &str, options: FormatOptions) -> Result<(String, bool), FormatError> {
+    let parsed = parse_cst(src);
+    if !parsed.is_ok() {
+        let err = parsed
+            .errors
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| LangError::parse(Span::new(0, 0, 1, 1), "parse failed"));
+        return Err(FormatError::InputParse(err));
+    }
+    let mut out = String::with_capacity(src.len() + 32);
+    let children = &parsed.root.children;
+    let mut i = 0usize;
+    let mut changed = false;
+
+    while i < children.len() {
+        let is_import = matches!(
+            &children[i],
+            GreenElement::Node(n)
+                if KayoSyntaxKind::from_syntax_kind(n.kind) == Some(KayoSyntaxKind::ImportDecl)
+        );
+        if !is_import {
+            write_element_verbatim(&mut out, &children[i]);
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < children.len()
+            && matches!(
+                &children[i],
+                GreenElement::Node(n)
+                    if KayoSyntaxKind::from_syntax_kind(n.kind) == Some(KayoSyntaxKind::ImportDecl)
+            )
+        {
+            i += 1;
+        }
+        let mut entries: Vec<(String, String)> = Vec::with_capacity(i - run_start);
+        for el in &children[run_start..i] {
+            if let GreenElement::Node(n) = el {
+                let raw = n.full_text();
+                let (key, sorted_text) = sort_single_import_node(n, &raw);
+                if sorted_text != raw {
+                    changed = true;
+                }
+                entries.push((key, sorted_text));
+            }
+        }
+        let orig_keys: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let new_keys: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+        if orig_keys != new_keys {
+            changed = true;
+        }
+        for (_, text) in entries {
+            out.push_str(&text);
+        }
+    }
+
+    let formatted = format_source_with_options(&out, options)?;
+    if changed {
+        verify_world1_invariance(src, &formatted)?;
+    }
+    let did_change = changed || formatted != src;
+    Ok((formatted, did_change))
+}
+
+fn sort_single_import_node(node: &GreenNode, raw: &str) -> (String, String) {
+    let toks = node.tokens();
+    // Extract module path key (all tokens between `import` and `::` or `{`).
+    let mut key = String::new();
+    let mut saw_import = false;
+    for t in &toks {
+        if !saw_import {
+            if &*t.text == "import" {
+                saw_import = true;
+            }
+            continue;
+        }
+        if matches!(&*t.text, "{" | ";") {
+            break;
+        }
+        key.push_str(&t.text);
+    }
+
+    // Sort identifiers inside `ImportList` (`{b, a}`) when comment-free.
+    let mut rebuilt = String::with_capacity(raw.len());
+    for el in &node.children {
+        match el {
+            GreenElement::Node(n)
+                if KayoSyntaxKind::from_syntax_kind(n.kind) == Some(KayoSyntaxKind::ImportList)
+                    && !node_has_comments(n) =>
+            {
+                let mut names: Vec<String> = n
+                    .tokens()
+                    .iter()
+                    .filter(|t| {
+                        KayoSyntaxKind::from_syntax_kind(t.kind) == Some(KayoSyntaxKind::TokIdent)
+                    })
+                    .map(|t| t.text.to_string())
+                    .collect();
+                if names.len() > 1 {
+                    names.sort();
+                    rebuilt.push('{');
+                    rebuilt.push_str(&names.join(", "));
+                    rebuilt.push('}');
+                } else {
+                    n.write_full_text(&mut rebuilt);
+                }
+            }
+            _ => write_element_verbatim(&mut rebuilt, el),
+        }
+    }
+    (key, rebuilt)
+}
+
+fn verify_world1_invariance(before_src: &str, after_src: &str) -> Result<(), FormatError> {
+    if let (Ok(c_before), Ok(c_after)) = (
+        crate::lang::elaborate_spec(before_src),
+        crate::lang::elaborate_spec(after_src),
+    ) {
+        let d_before = crate::lang::core_hash::compute_digest_table(&c_before).world1_digest;
+        let d_after = crate::lang::core_hash::compute_digest_table(&c_after).world1_digest;
+        if d_before != d_after {
+            return Err(FormatError::AstDigestMismatch {
+                before: d_before.to_string(),
+                after: d_after.to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Checks that non-trivia raw token slices are identical between `before` and `after`, permitting
@@ -369,12 +1069,53 @@ const SMASHED_LINE_MAX_CHARS: usize = 140;
 #[must_use]
 pub fn lint_smashed_lines(src: &str, root: &Arc<GreenNode>) -> Vec<SmashedLineLint> {
     let red = RedNode::new_root(Arc::clone(root));
+    let off_ranges = collect_fmt_off_byte_ranges(src);
     let mut lints = Vec::new();
-    collect_smashed_lints(src, &red, &mut lints);
+    collect_smashed_lints(src, &red, &off_ranges, &mut lints);
     lints
 }
 
-fn collect_smashed_lints(src: &str, node: &Arc<RedNode>, out: &mut Vec<SmashedLineLint>) {
+fn collect_fmt_off_byte_ranges(src: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut off_start: Option<usize> = None;
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(toggle) = comment_toggles_fmt(trimmed) {
+            if toggle && off_start.is_none() {
+                off_start = Some(offset);
+            } else if !toggle
+                && let Some(start) = off_start.take()
+            {
+                ranges.push((start, offset + line.len()));
+            }
+        }
+        offset += line.len();
+    }
+    if let Some(start) = off_start {
+        ranges.push((start, src.len()));
+    }
+    ranges
+}
+
+fn comment_toggles_fmt(comment: &str) -> Option<bool> {
+    let body = comment.trim().strip_prefix("//")?.trim();
+    let rest = body.strip_prefix("kayo-fmt:")?.trim();
+    if rest.starts_with("off") {
+        Some(true)
+    } else if rest.starts_with("on") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn collect_smashed_lints(
+    src: &str,
+    node: &Arc<RedNode>,
+    off_ranges: &[(usize, usize)],
+    out: &mut Vec<SmashedLineLint>,
+) {
     let Some(kind) = KayoSyntaxKind::from_syntax_kind(node.kind()) else {
         return;
     };
@@ -388,6 +1129,9 @@ fn collect_smashed_lints(src: &str, node: &Arc<RedNode>, out: &mut Vec<SmashedLi
         KayoSyntaxKind::BraceLit | KayoSyntaxKind::ParenGroup | KayoSyntaxKind::BracketGroup
     ) {
         let (ts, te) = node.trimmed_range();
+        if off_ranges.iter().any(|(os, oe)| ts >= *os && te <= *oe) {
+            return;
+        }
         let slice = src.get(ts..te).unwrap_or("");
         if !slice.contains('\n') && slice.len() > SMASHED_LINE_MAX_CHARS {
             let items = count_direct_commas(&node.green) + 1;
@@ -416,7 +1160,7 @@ fn collect_smashed_lints(src: &str, node: &Arc<RedNode>, out: &mut Vec<SmashedLi
     }
 
     for child in node.child_nodes() {
-        collect_smashed_lints(src, &child, out);
+        collect_smashed_lints(src, &child, off_ranges, out);
     }
 }
 
@@ -586,16 +1330,13 @@ enum PrevWordClass {
     UpperIdent,
 }
 
-fn format_cst_once(root: &GreenNode, options: FormatOptions) -> (String, FmtCoverage) {
-    let mut f = CstFormatter {
-        out: String::with_capacity(root.text_len + 64),
-        indent: 0,
-        options,
-        prev: PrevTok::None,
-        in_lambda_params: false,
-        in_quantifier_header: false,
-        coverage: FmtCoverage::default(),
-    };
+fn format_cst_once(
+    root: &GreenNode,
+    options: FormatOptions,
+    mutant: Option<FmtMutantKind>,
+    resilient: bool,
+) -> (String, FmtCoverage) {
+    let mut f = CstFormatter::new(root.text_len + 64, options, mutant, resilient);
     f.fmt_root(root);
     if !f.out.is_empty() && !f.out.ends_with('\n') {
         f.out.push('\n');
@@ -603,6 +1344,10 @@ fn format_cst_once(root: &GreenNode, options: FormatOptions) -> (String, FmtCove
     (f.out, f.coverage)
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "single-pass CST formatting state flags"
+)]
 struct CstFormatter {
     out: String,
     indent: usize,
@@ -610,10 +1355,35 @@ struct CstFormatter {
     prev: PrevTok,
     in_lambda_params: bool,
     in_quantifier_header: bool,
+    in_format_block: bool,
+    fmt_off: bool,
+    resilient: bool,
+    mutant: Option<FmtMutantKind>,
     coverage: FmtCoverage,
 }
 
 impl CstFormatter {
+    fn new(
+        capacity: usize,
+        options: FormatOptions,
+        mutant: Option<FmtMutantKind>,
+        resilient: bool,
+    ) -> Self {
+        Self {
+            out: String::with_capacity(capacity),
+            indent: 0,
+            options,
+            prev: PrevTok::None,
+            in_lambda_params: false,
+            in_quantifier_header: false,
+            in_format_block: false,
+            fmt_off: false,
+            resilient,
+            mutant,
+            coverage: FmtCoverage::default(),
+        }
+    }
+
     fn at_line_start(&self) -> bool {
         self.out.is_empty() || self.out.ends_with('\n')
     }
@@ -652,9 +1422,48 @@ impl CstFormatter {
                 GreenElement::Node(node) => {
                     let kind =
                         KayoSyntaxKind::from_syntax_kind(node.kind).unwrap_or(KayoSyntaxKind::Error);
-                    let want_blank = prev_decl.is_some_and(|pk| {
-                        !(pk == KayoSyntaxKind::ImportDecl && kind == KayoSyntaxKind::ImportDecl)
-                    });
+                    let ignore_fmt_off = self.mutant == Some(FmtMutantKind::IgnoreFmtOff);
+                    let leading_toggle = first_token(node).and_then(token_leading_fmt_toggle);
+                    if !ignore_fmt_off && leading_toggle == Some(false) {
+                        self.fmt_off = false;
+                    }
+                    let starts_off = !ignore_fmt_off && leading_toggle == Some(true);
+                    if self.fmt_off || starts_off {
+                        self.coverage.hit_slot(FmtSlot::FmtOffRegion);
+                        if prev_decl.is_some() && !self.fmt_off {
+                            self.ensure_blank_line();
+                        }
+                        let raw = node.full_text();
+                        let emitted = if self.out.ends_with("\n\n") {
+                            raw.trim_start_matches(['\n', '\r'])
+                        } else {
+                            raw.as_str()
+                        };
+                        self.out.push_str(emitted);
+                        self.ensure_newline();
+                        self.fmt_off = update_fmt_off_from_node(node, true);
+                        prev_decl = Some(kind);
+                        continue;
+                    }
+                    if self.resilient && contains_error_node(node) {
+                        if prev_decl.is_some() {
+                            self.ensure_blank_line();
+                        }
+                        let raw = node.full_text();
+                        let emitted = if self.out.ends_with("\n\n") {
+                            raw.trim_start_matches(['\n', '\r'])
+                        } else {
+                            raw.as_str()
+                        };
+                        self.out.push_str(emitted);
+                        self.ensure_newline();
+                        prev_decl = Some(kind);
+                        continue;
+                    }
+                    let want_blank = self.mutant != Some(FmtMutantKind::DropTopLevelBlankLine)
+                        && prev_decl.is_some_and(|pk| {
+                            !(pk == KayoSyntaxKind::ImportDecl && kind == KayoSyntaxKind::ImportDecl)
+                        });
                     if want_blank {
                         self.ensure_blank_line();
                     } else if prev_decl.is_some() {
@@ -682,7 +1491,7 @@ impl CstFormatter {
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
-                self.coverage.hit_slot("eof_comment");
+                self.coverage.hit_slot(FmtSlot::EofComment);
                 let want_blank = if prev_was_comment {
                     newlines_since_comment >= 2
                 } else {
@@ -704,13 +1513,51 @@ impl CstFormatter {
 
     fn fmt_node(&mut self, node: &GreenNode, ctx: SpaceCtx, inside_multiline_list: bool) {
         let kind = KayoSyntaxKind::from_syntax_kind(node.kind).unwrap_or(KayoSyntaxKind::Error);
+        if self.resilient && kind == KayoSyntaxKind::Error {
+            node.write_full_text(&mut self.out);
+            self.prev = PrevTok::None;
+            return;
+        }
         self.coverage.hit_node(kind);
 
         match kind {
-            KayoSyntaxKind::Block => self.fmt_block(node, false),
+            KayoSyntaxKind::Block => self.fmt_block(node, false, block_is_comma_list(node)),
+            KayoSyntaxKind::StructDecl
+            | KayoSyntaxKind::EnumDecl
+            | KayoSyntaxKind::TapesDecl
+            | KayoSyntaxKind::TokensDecl
+            | KayoSyntaxKind::MappingDecl
+            | KayoSyntaxKind::MachineTapes
+            | KayoSyntaxKind::MachineStates => {
+                for el in &node.children {
+                    match el {
+                        GreenElement::Node(n)
+                            if KayoSyntaxKind::from_syntax_kind(n.kind)
+                                == Some(KayoSyntaxKind::Block) =>
+                        {
+                            self.fmt_block(n, false, true);
+                        }
+                        GreenElement::Node(n) => self.fmt_node(n, ctx, inside_multiline_list),
+                        GreenElement::Token(t) => {
+                            self.emit_token(t, ctx, inside_multiline_list, false);
+                        }
+                    }
+                }
+            }
             KayoSyntaxKind::MachineDecl => self.fmt_machine_decl(node),
             KayoSyntaxKind::GrammarDecl | KayoSyntaxKind::GrammarNonTerm => {
                 self.fmt_grammar_container(node);
+            }
+            KayoSyntaxKind::GrammarFormat => {
+                let prev = self.in_format_block;
+                self.in_format_block = true;
+                for el in &node.children {
+                    match el {
+                        GreenElement::Node(n) => self.fmt_node(n, SpaceCtx::Normal, false),
+                        GreenElement::Token(t) => self.emit_token(t, SpaceCtx::Normal, false, false),
+                    }
+                }
+                self.in_format_block = prev;
             }
             KayoSyntaxKind::GrammarRule => self.fmt_grammar_rule(node),
             KayoSyntaxKind::GrammarSepList => self.fmt_grammar_sep_list(node),
@@ -758,7 +1605,7 @@ impl CstFormatter {
                 GreenElement::Node(n)
                     if KayoSyntaxKind::from_syntax_kind(n.kind) == Some(KayoSyntaxKind::Block) =>
                 {
-                    self.fmt_block(n, true);
+                    self.fmt_block(n, true, false);
                 }
                 GreenElement::Node(n) => self.fmt_node(n, SpaceCtx::Normal, false),
                 GreenElement::Token(t) => self.emit_token(t, SpaceCtx::Normal, false, false),
@@ -828,7 +1675,7 @@ impl CstFormatter {
     }
 
     fn fmt_grammar_rule(&mut self, node: &GreenNode) {
-        self.coverage.hit_slot("grammar_rule");
+        self.coverage.hit_slot(FmtSlot::GrammarRule);
         let is_inline_token = node.tokens().iter().any(|t| &*t.text == "token");
         let ctx = SpaceCtx::GrammarRule {
             after_token_kw: is_inline_token,
@@ -850,7 +1697,7 @@ impl CstFormatter {
     }
 
     fn fmt_grammar_sep_list(&mut self, node: &GreenNode) {
-        self.coverage.hit_slot("grammar_sep_list");
+        self.coverage.hit_slot(FmtSlot::GrammarSepList);
         // `{Ty ","}` — zero spaces inside `{` and `}`, single space between `Ty` and `","`.
         for (idx, el) in node.children.iter().enumerate() {
             match el {
@@ -887,7 +1734,7 @@ impl CstFormatter {
     }
 
     fn fmt_bits_group(&mut self, node: &GreenNode) {
-        self.coverage.hit_slot("bits_macro");
+        self.coverage.hit_slot(FmtSlot::BitsMacro);
         for el in &node.children {
             match el {
                 GreenElement::Node(n) => self.fmt_node(n, SpaceCtx::Bits, false),
@@ -897,12 +1744,12 @@ impl CstFormatter {
     }
 
     fn fmt_angle_group(&mut self, node: &GreenNode) {
-        self.coverage.hit_slot("generic_angle");
+        self.coverage.hit_slot(FmtSlot::GenericAngle);
         for el in &node.children {
             match el {
                 GreenElement::Node(n) => {
                     if KayoSyntaxKind::from_syntax_kind(n.kind) == Some(KayoSyntaxKind::AngleGroup) {
-                        self.coverage.hit_slot("nested_generics");
+                        self.coverage.hit_slot(FmtSlot::NestedGenerics);
                     }
                     self.fmt_node(n, SpaceCtx::Angle, false);
                 }
@@ -911,7 +1758,11 @@ impl CstFormatter {
         }
     }
 
-    fn fmt_block(&mut self, node: &GreenNode, is_machine_body: bool) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "formats block bodies with machine items, blank lines, trailing commas, chains, and fmt-off regions"
+    )]
+    fn fmt_block(&mut self, node: &GreenNode, is_machine_body: bool, allow_trailing_comma: bool) {
         let len = node.children.len();
         if len <= 2 && !node_has_comments(node) {
             self.emit_compact_empty_pair(node);
@@ -924,9 +1775,43 @@ impl CstFormatter {
         self.indent += 1;
 
         let inner = &node.children[1..len.saturating_sub(1)];
+        let last_inner_idx = inner.len().checked_sub(1);
+        let insert_block_trailing_comma = allow_trailing_comma
+            && self.mutant != Some(FmtMutantKind::DropBlockTrailingComma)
+            && last_inner_idx.is_some_and(|li| {
+                !matches!(
+                    last_token_of_element(&inner[li])
+                        .and_then(|t| KayoSyntaxKind::from_syntax_kind(t.kind)),
+                    Some(
+                        KayoSyntaxKind::TokComma
+                            | KayoSyntaxKind::TokSemi
+                            | KayoSyntaxKind::TokDotDot
+                    )
+                )
+            });
+
         let mut prev_machine_item = false;
         for (idx, el) in inner.iter().enumerate() {
+            let is_last = Some(idx) == last_inner_idx;
             let next_el = inner.get(idx + 1);
+            let ignore_fmt_off = self.mutant == Some(FmtMutantKind::IgnoreFmtOff);
+            let leading_toggle = first_token_of_element(el).and_then(token_leading_fmt_toggle);
+            if !ignore_fmt_off && leading_toggle == Some(false) {
+                self.fmt_off = false;
+            }
+            if !ignore_fmt_off && (self.fmt_off || leading_toggle == Some(true)) {
+                self.coverage.hit_slot(FmtSlot::FmtOffRegion);
+                let mut raw = String::new();
+                write_element_verbatim(&mut raw, el);
+                let trimmed = if self.out.ends_with('\n') {
+                    raw.trim_start_matches(['\n', '\r'])
+                } else {
+                    raw.as_str()
+                };
+                self.out.push_str(trimmed);
+                self.fmt_off = update_fmt_off_from_element(el, true);
+                continue;
+            }
             match el {
                 GreenElement::Node(n) => {
                     let nk = KayoSyntaxKind::from_syntax_kind(n.kind);
@@ -952,10 +1837,14 @@ impl CstFormatter {
                     if first_token(n).is_some_and(GreenToken::has_leading_blank_line)
                         && !self.out.ends_with("{\n")
                     {
-                        self.coverage.hit_slot("blank_line_preserved");
+                        self.coverage.hit_slot(FmtSlot::BlankLinePreserved);
                         self.ensure_blank_line();
                     }
                     self.fmt_node(n, SpaceCtx::Normal, false);
+                    if is_last && insert_block_trailing_comma {
+                        self.coverage.hit_slot(FmtSlot::BlockTrailingComma);
+                        insert_comma_before_trailing_comment(&mut self.out);
+                    }
                     // After a nested `Block` inside a `Block`, break line unless followed by
                     // continuation token (`else`, `,`, `;`, `where`, `handle`, `with`, `.`, `?`, binary op).
                     if nk == Some(KayoSyntaxKind::Block) && !next_continues_after_block(next_el) {
@@ -966,7 +1855,7 @@ impl CstFormatter {
                     let tk = KayoSyntaxKind::from_syntax_kind(t.kind);
                     if t.has_leading_blank_line() && self.at_line_start() && !self.out.ends_with("{\n")
                     {
-                        self.coverage.hit_slot("blank_line_preserved");
+                        self.coverage.hit_slot(FmtSlot::BlankLinePreserved);
                         self.ensure_blank_line();
                     }
                     // Preserve explicit author line break before binary/pipe chain operators inside blocks.
@@ -979,18 +1868,36 @@ impl CstFormatter {
                                 | KayoSyntaxKind::TokImplies
                         )
                     ) && token_preceded_by_newline(inner, idx);
+                    let append_comma = is_last && insert_block_trailing_comma;
+                    if append_comma {
+                        self.coverage.hit_slot(FmtSlot::BlockTrailingComma);
+                    }
+                    if is_last
+                        && allow_trailing_comma
+                        && tk == Some(KayoSyntaxKind::TokComma)
+                    {
+                        if self.mutant == Some(FmtMutantKind::DropBlockTrailingComma) {
+                            self.emit_leading_comments(t, false);
+                            self.emit_trailing_comments(t);
+                            self.ensure_newline();
+                            continue;
+                        }
+                        self.coverage.hit_slot(FmtSlot::BlockTrailingComma);
+                    }
                     if break_before_chain && !self.at_line_start() {
-                        self.coverage.hit_slot("chain_multiline");
+                        self.coverage.hit_slot(FmtSlot::ChainMultiline);
                         self.indent += 1;
                         self.ensure_newline();
-                        self.emit_token(t, SpaceCtx::Normal, false, false);
+                        self.emit_token(t, SpaceCtx::Normal, false, append_comma);
                         self.indent = self.indent.saturating_sub(1);
                     } else {
-                        self.emit_token(t, SpaceCtx::Normal, false, false);
+                        self.emit_token(t, SpaceCtx::Normal, false, append_comma);
                     }
 
                     // Direct `;` or `,` inside a `Block` ends the statement/field/variant/arm line!
-                    if matches!(tk, Some(KayoSyntaxKind::TokSemi | KayoSyntaxKind::TokComma)) {
+                    if tk == Some(KayoSyntaxKind::TokSemi)
+                        || (tk == Some(KayoSyntaxKind::TokComma) && !self.in_format_block)
+                    {
                         self.ensure_newline();
                     } else if matches!(
                         tk,
@@ -1001,7 +1908,7 @@ impl CstFormatter {
                         )
                     ) && t.has_trailing_newline()
                     {
-                        self.coverage.hit_slot("chain_multiline");
+                        self.coverage.hit_slot(FmtSlot::ChainMultiline);
                         self.indent += 1;
                         self.ensure_newline();
                         // Emit next element at continuation indent cleanly via line start
@@ -1012,6 +1919,9 @@ impl CstFormatter {
         }
 
         if let Some(GreenElement::Token(close)) = node.children.last() {
+            if token_leading_fmt_toggle(close) == Some(false) {
+                self.fmt_off = false;
+            }
             self.emit_dangling_leading_comments(close);
             self.indent = self.indent.saturating_sub(1);
             self.ensure_newline();
@@ -1039,20 +1949,29 @@ impl CstFormatter {
 
         // Non-destructive `zig fmt`-style steering:
         // trailing comma OR internal newline OR internal `//` line comment => multi-line!
-        let is_multiline = has_trailing_comma || has_newline || has_line_comment;
+        let ignore_comment_steer =
+            has_line_comment && self.mutant == Some(FmtMutantKind::IgnoreLineCommentSteering);
+        let collapse_brace = kind == KayoSyntaxKind::BraceLit
+            && self.mutant == Some(FmtMutantKind::CollapseMultilineBraceLit);
+        let is_multiline = !collapse_brace
+            && !ignore_comment_steer
+            && (has_trailing_comma || has_newline || has_line_comment);
         if is_multiline {
             if has_trailing_comma {
-                self.coverage.hit_slot("trailing_comma_multiline");
+                self.coverage.hit_slot(FmtSlot::TrailingCommaMultiline);
             }
             if has_newline {
-                self.coverage.hit_slot("newline_steered_multiline");
+                self.coverage.hit_slot(FmtSlot::NewlineSteeredMultiline);
+            }
+            if has_line_comment {
+                self.coverage.hit_slot(FmtSlot::LineCommentSteeredMultiline);
             }
             self.fmt_delim_multiline(node, kind, ctx, has_any_comma || kind == KayoSyntaxKind::BraceLit);
             return;
         }
 
         if kind == KayoSyntaxKind::BraceLit {
-            self.coverage.hit_slot("inline_brace_lit");
+            self.coverage.hit_slot(FmtSlot::InlineBraceLit);
         }
         // Single-line compact emission
         if let Some(GreenElement::Token(open)) = node.children.first() {
@@ -1095,6 +2014,7 @@ impl CstFormatter {
 
         let last_non_eof_idx = inner.len().checked_sub(1);
         let needs_inserted_trailing_comma = allow_trailing_comma
+            && self.mutant != Some(FmtMutantKind::DropDelimTrailingComma)
             && kind != KayoSyntaxKind::ImportList
             && last_non_eof_idx.is_some_and(|li| {
                 !matches!(
@@ -1115,7 +2035,7 @@ impl CstFormatter {
                     if first_token(n).is_some_and(GreenToken::has_leading_blank_line)
                         && self.at_line_start()
                     {
-                        self.coverage.hit_slot("blank_line_preserved");
+                        self.coverage.hit_slot(FmtSlot::BlankLinePreserved);
                         self.ensure_blank_line();
                     }
                     self.fmt_node(n, ctx, true);
@@ -1126,8 +2046,17 @@ impl CstFormatter {
                 }
                 GreenElement::Token(t) => {
                     let tk = KayoSyntaxKind::from_syntax_kind(t.kind);
+                    if is_last
+                        && tk == Some(KayoSyntaxKind::TokComma)
+                        && self.mutant == Some(FmtMutantKind::DropDelimTrailingComma)
+                    {
+                        self.emit_leading_comments(t, false);
+                        self.emit_trailing_comments(t);
+                        self.ensure_newline();
+                        continue;
+                    }
                     if t.has_leading_blank_line() && self.at_line_start() {
-                        self.coverage.hit_slot("blank_line_preserved");
+                        self.coverage.hit_slot(FmtSlot::BlankLinePreserved);
                         self.ensure_blank_line();
                     }
                     self.emit_token(t, ctx, true, is_last && needs_inserted_trailing_comma);
@@ -1149,6 +2078,7 @@ impl CstFormatter {
     }
 
     fn emit_compact_empty_pair(&mut self, node: &GreenNode) {
+        self.coverage.hit_pair(FmtTokenPair::EmptyDelims);
         for (i, el) in node.children.iter().enumerate() {
             if let GreenElement::Token(t) = el {
                 if i == 0 {
@@ -1168,7 +2098,7 @@ impl CstFormatter {
             if item.is_newline() {
                 newlines_since_comment += 1;
             } else if item.is_comment() {
-                self.coverage.hit_slot("leading_comment");
+                self.coverage.hit_slot(FmtSlot::LeadingComment);
                 if saw_comment && newlines_since_comment >= 2 {
                     self.ensure_blank_line();
                 } else {
@@ -1211,7 +2141,7 @@ impl CstFormatter {
             } else if item.is_comment() {
                 match item.kind {
                     TriviaKind::BlockComment if allow_inline_block && !self.at_line_start() => {
-                        self.coverage.hit_slot("block_comment_inline");
+                        self.coverage.hit_slot(FmtSlot::BlockCommentInline);
                         if !self.out.ends_with([' ', '(', '[', '{']) {
                             self.out.push(' ');
                         }
@@ -1220,7 +2150,7 @@ impl CstFormatter {
                         self.prev = PrevTok::None;
                     }
                     _ => {
-                        self.coverage.hit_slot("leading_comment");
+                        self.coverage.hit_slot(FmtSlot::LeadingComment);
                         let want_blank = if prev_was_comment {
                             newlines_since_comment >= 2
                         } else {
@@ -1249,12 +2179,15 @@ impl CstFormatter {
     }
 
     fn emit_trailing_comments(&mut self, tok: &GreenToken) {
+        if self.mutant == Some(FmtMutantKind::DropTrailingComment) {
+            return;
+        }
         let mut emitted_line_comment = false;
         for item in &tok.trailing {
             if item.is_comment() {
-                self.coverage.hit_slot("trailing_comment");
+                self.coverage.hit_slot(FmtSlot::TrailingComment);
                 if item.kind == TriviaKind::BlockComment {
-                    self.coverage.hit_slot("block_comment_inline");
+                    self.coverage.hit_slot(FmtSlot::BlockCommentInline);
                 }
                 self.out.push(' ');
                 self.out.push_str(&item.text);
@@ -1272,14 +2205,130 @@ impl CstFormatter {
     fn record_token_slots(&mut self, tok: &GreenToken, kind: KayoSyntaxKind) {
         match kind {
             KayoSyntaxKind::TokInt if tok.text.starts_with("0x") || tok.text.starts_with("0X") => {
-                self.coverage.hit_slot("hex_literal");
+                self.coverage.hit_slot(FmtSlot::HexLiteral);
             }
-            KayoSyntaxKind::TokPipeGt => self.coverage.hit_slot("pipe_op"),
-            KayoSyntaxKind::TokBigInt => self.coverage.hit_slot("bigint_literal"),
+            KayoSyntaxKind::TokPipeGt => self.coverage.hit_slot(FmtSlot::PipeOp),
+            KayoSyntaxKind::TokBigInt => self.coverage.hit_slot(FmtSlot::BigIntLiteral),
             _ => {}
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::fn_params_excessive_bools,
+        reason = "tracks canonical token-boundary spacing classes from emit_token state"
+    )]
+    fn record_token_pair(
+        &mut self,
+        prev: PrevTok,
+        next: KayoSyntaxKind,
+        ctx: SpaceCtx,
+        is_adjacent_gt: bool,
+        closed_quantifier_dot: bool,
+        opened_lambda_pipe: bool,
+        closed_lambda_pipe: bool,
+    ) {
+        if closed_quantifier_dot {
+            self.coverage.hit_pair(FmtTokenPair::QuantifierDot);
+        }
+        if opened_lambda_pipe || closed_lambda_pipe {
+            self.coverage.hit_pair(FmtTokenPair::LambdaPipe);
+        }
+        if is_adjacent_gt {
+            if ctx == SpaceCtx::Angle {
+                self.coverage.hit_pair(FmtTokenPair::NestedGenericClose);
+            } else {
+                self.coverage.hit_pair(FmtTokenPair::ShrAdjacentGt);
+            }
+        }
+        let PrevTok::Token {
+            kind: pk,
+            was_unary_op,
+            ..
+        } = prev
+        else {
+            return;
+        };
+        if was_unary_op {
+            self.coverage.hit_pair(FmtTokenPair::UnaryOp);
+        }
+        if next == KayoSyntaxKind::TokDot && !closed_quantifier_dot {
+            self.coverage.hit_pair(FmtTokenPair::MemberDot);
+        }
+        if pk == KayoSyntaxKind::TokColonColon || next == KayoSyntaxKind::TokColonColon {
+            self.coverage.hit_pair(FmtTokenPair::PathSep);
+        }
+        if next == KayoSyntaxKind::TokQuestion && !matches!(ctx, SpaceCtx::GrammarRule { .. }) {
+            self.coverage.hit_pair(FmtTokenPair::TryQuestion);
+        }
+        if pk == KayoSyntaxKind::TokDotDot {
+            self.coverage.hit_pair(FmtTokenPair::SpreadDotDot);
+        }
+        if pk == KayoSyntaxKind::TokHash && next == KayoSyntaxKind::TokLBracket {
+            self.coverage.hit_pair(FmtTokenPair::AttrHashBracket);
+        }
+        if next == KayoSyntaxKind::TokComma {
+            self.coverage.hit_pair(FmtTokenPair::CommaSpacing);
+        }
+        if next == KayoSyntaxKind::TokSemi {
+            self.coverage.hit_pair(FmtTokenPair::SemiTightBefore);
+        }
+        if pk == KayoSyntaxKind::TokColon {
+            match ctx {
+                SpaceCtx::Bits => self.coverage.hit_pair(FmtTokenPair::BitsColon),
+                SpaceCtx::GrammarRule {
+                    after_token_kw: false,
+                } => self.coverage.hit_pair(FmtTokenPair::GrammarBindColon),
+                _ => self.coverage.hit_pair(FmtTokenPair::TypeColon),
+            }
+        }
+        if ctx == SpaceCtx::Angle {
+            if pk == KayoSyntaxKind::TokLt {
+                self.coverage.hit_pair(FmtTokenPair::GenericOpen);
+            }
+            if next == KayoSyntaxKind::TokGt {
+                self.coverage.hit_pair(FmtTokenPair::GenericClose);
+            }
+        }
+        if matches!(ctx, SpaceCtx::GrammarRule { .. })
+            && matches!(
+                next,
+                KayoSyntaxKind::TokPlus | KayoSyntaxKind::TokStar | KayoSyntaxKind::TokQuestion
+            )
+        {
+            self.coverage.hit_pair(FmtTokenPair::PostfixRepeat);
+        }
+        if next == KayoSyntaxKind::TokLParen {
+            if matches!(
+                pk,
+                KayoSyntaxKind::TokIdent
+                    | KayoSyntaxKind::TokRParen
+                    | KayoSyntaxKind::TokRBracket
+                    | KayoSyntaxKind::TokGt
+            ) {
+                self.coverage.hit_pair(FmtTokenPair::IdentLParen);
+            } else {
+                self.coverage.hit_pair(FmtTokenPair::SpacedLParen);
+            }
+        }
+        if matches!(
+            next,
+            KayoSyntaxKind::TokPlus
+                | KayoSyntaxKind::TokStar
+                | KayoSyntaxKind::TokSlash
+                | KayoSyntaxKind::TokEqEq
+                | KayoSyntaxKind::TokNotEq
+                | KayoSyntaxKind::TokAndAnd
+                | KayoSyntaxKind::TokOrOr
+        ) {
+            self.coverage.hit_pair(FmtTokenPair::BinaryOp);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single-pass token emitter tracking spacing pairs, comments, lambda pipes, and mutant hooks"
+    )]
     fn emit_token(
         &mut self,
         tok: &GreenToken,
@@ -1331,18 +2380,67 @@ impl CstFormatter {
             )
             && tok.leading.is_empty();
         if is_adjacent_gt && ctx != SpaceCtx::Angle {
-            self.coverage.hit_slot("shr_op");
+            self.coverage.hit_slot(FmtSlot::ShrOp);
         }
+
+        self.record_token_pair(
+            self.prev,
+            kind,
+            ctx,
+            is_adjacent_gt,
+            closed_quantifier_dot,
+            opened_lambda_pipe,
+            closed_lambda_pipe,
+        );
+
+        let break_gt = is_adjacent_gt && self.mutant == Some(FmtMutantKind::BreakAdjacentGtGt);
+        let break_lambda = self.mutant == Some(FmtMutantKind::BreakLambdaPipeSpacing)
+            && (closed_lambda_pipe
+                || matches!(
+                    self.prev,
+                    PrevTok::Token {
+                        opened_lambda_pipe: true,
+                        ..
+                    }
+                ));
+        let drop_binop_space = self.mutant == Some(FmtMutantKind::DropBinaryOpSpace)
+            && (matches!(
+                kind,
+                KayoSyntaxKind::TokPlus | KayoSyntaxKind::TokStar | KayoSyntaxKind::TokEqEq
+            ) || matches!(
+                self.prev,
+                PrevTok::Token {
+                    kind: KayoSyntaxKind::TokPlus | KayoSyntaxKind::TokStar | KayoSyntaxKind::TokEqEq,
+                    ..
+                }
+            ));
 
         if self.at_line_start() {
             self.push_indent();
-        } else if !is_adjacent_gt && needs_space(self.prev, kind, &tok.text, ctx, closed_lambda_pipe)
+        } else if break_gt
+            || break_lambda
+            || (!is_adjacent_gt
+                && !drop_binop_space
+                && needs_space(self.prev, kind, &tok.text, ctx, closed_lambda_pipe))
         {
             self.out.push(' ');
         }
 
-        self.out.push_str(&tok.text);
-        if closed_quantifier_dot {
+        if self.mutant == Some(FmtMutantKind::BreakHexLiteral)
+            && kind == KayoSyntaxKind::TokInt
+            && let Some(hex_body) = tok
+                .text
+                .strip_prefix("0x")
+                .or_else(|| tok.text.strip_prefix("0X"))
+            && let Ok(val) = u128::from_str_radix(&hex_body.replace('_', ""), 16)
+        {
+            use std::fmt::Write as _;
+            let _ = write!(self.out, "{val}");
+        } else {
+            self.out.push_str(&tok.text);
+        }
+
+        if closed_quantifier_dot && self.mutant != Some(FmtMutantKind::BreakQuantifierDotSpace) {
             self.out.push(' ');
         }
         if append_comma_before_trailing_comment {
@@ -1763,11 +2861,124 @@ fn last_token_of_element(el: &GreenElement) -> Option<&GreenToken> {
     }
 }
 
+fn write_element_verbatim(out: &mut String, el: &GreenElement) {
+    match el {
+        GreenElement::Token(t) => t.write_full_text(out),
+        GreenElement::Node(n) => n.write_full_text(out),
+    }
+}
+
+fn block_is_comma_list(node: &GreenNode) -> bool {
+    let len = node.children.len();
+    if len <= 2 {
+        return false;
+    }
+    let inner = &node.children[1..len - 1];
+    let mut has_comma_or_arm = false;
+    for el in inner {
+        if let GreenElement::Token(t) = el {
+            match KayoSyntaxKind::from_syntax_kind(t.kind) {
+                Some(KayoSyntaxKind::TokSemi) => return false,
+                Some(KayoSyntaxKind::TokKeyword)
+                    if matches!(
+                        &*t.text,
+                        "let"
+                            | "emit"
+                            | "discard"
+                            | "assert"
+                            | "fn"
+                            | "law"
+                            | "rule"
+                            | "tapes"
+                            | "states"
+                            | "remove"
+                            | "override"
+                            | "precedence"
+                            | "format"
+                    ) =>
+                {
+                    return false;
+                }
+                Some(KayoSyntaxKind::TokFatArrow | KayoSyntaxKind::TokComma) => {
+                    has_comma_or_arm = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    has_comma_or_arm
+}
+
+fn contains_error_node(node: &GreenNode) -> bool {
+    if KayoSyntaxKind::from_syntax_kind(node.kind) == Some(KayoSyntaxKind::Error) {
+        return true;
+    }
+    node.children.iter().any(|el| match el {
+        GreenElement::Node(n) => contains_error_node(n),
+        GreenElement::Token(t) => {
+            KayoSyntaxKind::from_syntax_kind(t.kind) == Some(KayoSyntaxKind::TokError)
+        }
+    })
+}
+
+fn count_error_nodes(node: &GreenNode) -> usize {
+    let self_err = usize::from(
+        KayoSyntaxKind::from_syntax_kind(node.kind) == Some(KayoSyntaxKind::Error),
+    );
+    self_err
+        + node
+            .children
+            .iter()
+            .map(|el| match el {
+                GreenElement::Node(n) => count_error_nodes(n),
+                GreenElement::Token(_) => 0,
+            })
+            .sum::<usize>()
+}
+
+fn token_leading_fmt_toggle(tok: &GreenToken) -> Option<bool> {
+    let mut state = None;
+    for item in &tok.leading {
+        if item.is_comment()
+            && let Some(toggle) = comment_toggles_fmt(&item.text)
+        {
+            state = Some(toggle);
+        }
+    }
+    state
+}
+
+fn update_fmt_off_from_token(tok: &GreenToken, mut state: bool) -> bool {
+    for item in tok.leading.iter().chain(tok.trailing.iter()) {
+        if item.is_comment()
+            && let Some(toggle) = comment_toggles_fmt(&item.text)
+        {
+            state = toggle;
+        }
+    }
+    state
+}
+
+fn update_fmt_off_from_node(node: &GreenNode, mut state: bool) -> bool {
+    for tok in node.tokens() {
+        state = update_fmt_off_from_token(&tok, state);
+    }
+    state
+}
+
+fn update_fmt_off_from_element(el: &GreenElement, state: bool) -> bool {
+    match el {
+        GreenElement::Token(t) => update_fmt_off_from_token(t, state),
+        GreenElement::Node(n) => update_fmt_off_from_node(n, state),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        FormatOptions, SourceCorpusExclusionCache, format_source, format_source_detailed,
-        is_source_corpus_excluded,
+        FormatOptions, SourceCorpusExclusionCache, expand_smashed_lines, format_range,
+        format_source, format_source_detailed, format_source_resilient, is_source_corpus_excluded,
+        sort_imports,
     };
     use std::path::Path;
 
@@ -1809,6 +3020,53 @@ mod tests {
             out,
             "fn f() -> S {\n    new S {\n        a: 1,\n        b: 2,\n    }\n}\n"
         );
+    }
+
+    #[test]
+    fn block_trailing_commas_and_fmt_off_and_resilient_and_cleanups_work() {
+        // FMT-3: multi-line struct/match trailing commas
+        let blk = "struct S {\n    a: U8,\n    b: U8\n}\n\nfn g(x: U8) -> U8 {\n    match x {\n        0 => 1,\n        _ => 2\n    }\n}\n";
+        let blk_out = format_source(blk).expect("format block trailing commas");
+        assert!(blk_out.contains("b: U8,\n}"), "{blk_out}");
+        assert!(blk_out.contains("_ => 2,\n    }"), "{blk_out}");
+
+        // FMT-5: // kayo-fmt: off .. // kayo-fmt: on verbatim region
+        let off = concat!(
+            "fn a() -> U8 { 1 }\n\n",
+            "// kayo-fmt: off\n",
+            "fn  table( x : U8 ) -> U8 {   x+1   }\n",
+            "// kayo-fmt: on\n\n",
+            "fn c() -> U8 { 2 }\n",
+        );
+        let off_out = format_source(off).expect("format with kayo-fmt: off");
+        assert!(off_out.contains("fn  table( x : U8 ) -> U8 {   x+1   }\n"), "{off_out}");
+        assert!(off_out.contains("fn c() -> U8 {\n    2\n}\n"), "{off_out}");
+
+        // FMT-4: resilient formatting preserves broken decl while formatting healthy siblings
+        let broken = "fn ok(x:U8)->U8{x+1}\n\nfn broken( -> {\n\nfn ok2() -> U8 { 2 }\n";
+        let res = format_source_resilient(broken, FormatOptions::default());
+        assert!(res.had_errors);
+        assert!(res.formatted.contains("fn ok(x: U8) -> U8 {\n    x + 1\n}"), "{}", res.formatted);
+
+        // FMT-4: range formatting only touches selected decl
+        let two = "fn a(x:U8)->U8{x+1}\n\nfn b(y:U8)->U8{y+2}\n";
+        let b_pos = two.find("fn b").expect("find fn b");
+        let edit = format_range(two, b_pos, two.len(), FormatOptions::default())
+            .expect("range fmt")
+            .expect("should edit fn b");
+        assert!(edit.0 >= b_pos - 2);
+        assert!(edit.2.contains("fn b(y: U8) -> U8"));
+
+        // FMT-8: expand_smashed_lines + sort_imports
+        let crammed = "struct S {\n    alpha_field_one: U64,\n    beta_field_two: U64,\n    gamma_field_three: U64,\n    delta_field_four: U64,\n    epsilon_field_five: U64,\n}\n\nfn f() -> S {\n    new S { alpha_field_one: 1000000000, beta_field_two: 2000000000, gamma_field_three: 3000000000, delta_field_four: 4000000000, epsilon_field_five: 5000000000 }\n}\n";
+        let (expanded, cnt) = expand_smashed_lines(crammed, FormatOptions::default()).expect("expand");
+        assert_eq!(cnt, 1);
+        assert!(expanded.contains("alpha_field_one: 1000000000,\n"), "{expanded}");
+
+        let unsorted = "import zeta::{b, a};\nimport alpha::{d, c};\n\nfn f() -> U8 {\n    1\n}\n";
+        let (sorted, changed) = sort_imports(unsorted, FormatOptions::default()).expect("sort");
+        assert!(changed);
+        assert!(sorted.starts_with("import alpha::{c, d};\nimport zeta::{a, b};\n"), "{sorted}");
     }
 
     #[test]

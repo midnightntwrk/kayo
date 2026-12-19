@@ -118,6 +118,11 @@ pub struct AuditSettings {
     /// Require every `[spec]` `.kayo` file to be canonically formatted (`kayo fmt --check`).
     #[serde(default)]
     pub require_fmt: bool,
+    /// Require full 5-axis formatter & lint completeness (`constructs`, `slots/directives`,
+    /// `token pairs`, two-sided `lints`, and `100%` formatter mutation killing) for any
+    /// `[[projection]] kind = "fmt"` (works for both `kayo-lang` and any user-DSL `grammar`).
+    #[serde(default)]
+    pub require_fmt_completeness: bool,
     /// Require every static refusal code registered in `DIAGNOSTIC_CATALOG` to be exercised by at
     /// least one corpus case in this `hillclimb.toml`.
     #[serde(default)]
@@ -903,9 +908,57 @@ pub struct AuditReport {
     /// Native content-addressing transform and witness invariant summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transforms: Option<TransformAuditSummary>,
+    /// Systematic 5-axis formatter & lint completeness report (`FMT-2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fmt_completeness: Option<Box<FmtCompletenessSummary>>,
     /// Deterministic seeded generated differential fuzzing summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fuzz: Option<FuzzAuditSummary>,
+}
+
+/// Systematic 5-axis formatter & lint completeness summary (`FMT-2`), derived uniformly from
+/// either `kayo-lang`'s exhaustive CST registries or any user DSL's `CoreGrammar` + `LR(1)` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FmtCompletenessSummary {
+    /// Active formatter target (`"kayo-dsl-fmt"` or `"grammar:<Name>"`).
+    pub mode: String,
+    /// Count of dirty-to-clean corpus cases (`input != formatted`).
+    pub dirty_transform_cases: usize,
+    /// Axis 1: Constructs / productions covered by dirty-to-clean transforms.
+    pub constructs_hit: usize,
+    /// Axis 1 denominator.
+    pub constructs_total: usize,
+    /// Uncovered construct / production names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_constructs: Vec<String>,
+    /// Axis 2: Layout slots / `format { ... }` directives covered.
+    pub slots_hit: usize,
+    /// Axis 2 denominator.
+    pub slots_total: usize,
+    /// Uncovered layout slot / directive names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_slots: Vec<String>,
+    /// Axis 3: Token-boundary spacing pairs covered.
+    pub pairs_hit: usize,
+    /// Axis 3 denominator.
+    pub pairs_total: usize,
+    /// Uncovered token-boundary spacing pairs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_pairs: Vec<String>,
+    /// Axis 4: Lint rules with BOTH positive trigger and negative anti-false-positive exemption.
+    pub lint_checks_passed: usize,
+    /// Axis 4 denominator (`2 * LintRule::ALL.len()`).
+    pub lint_checks_total: usize,
+    /// Missing positive or negative lint checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_lint_checks: Vec<String>,
+    /// Axis 5: Deliberate formatter mutants killed by the `fmt` corpus + CST oracle.
+    pub mutants_killed: usize,
+    /// Axis 5 denominator.
+    pub mutants_total: usize,
+    /// Surviving formatter mutant IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub survived_mutants: Vec<String>,
 }
 
 /// Run a complete zero-lies hillclimb check on any `hillclimb.toml`, `FLOW.toml`, project

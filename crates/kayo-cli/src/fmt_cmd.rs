@@ -7,18 +7,24 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use kayo_check::atomic_write;
+use kayo_dsl::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
 use kayo_dsl::lang::fmt::{
-    FormatOptions, SmashedLineLint, SourceCorpusExclusionCache, format_source_detailed,
+    FormatOptions, SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines,
+    fmt_policy_blake3, format_source_detailed, sort_imports,
 };
+use kayo_kore::ContentDigest;
 use serde::Serialize;
 
 use crate::CliError;
+use crate::cache_adapter::{CasArtifactCache, default_user_cas_dir};
+
+const FMT_CAS_NAMESPACE: &str = "kayo_fmt_clean_v1";
 
 /// Command-line arguments for `kayo fmt`.
 #[derive(Debug, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "clap CLI flags for --check, --stdout, --include-source-corpus, --staged, --changed"
+    reason = "clap CLI flags for fmt modes, git scoping, CAS control, and compiler-verified cleanups"
 )]
 pub struct FmtArgs {
     /// `.kayo` files or directories to format (defaults to current directory `.`).
@@ -38,6 +44,15 @@ pub struct FmtArgs {
     /// Format only git-changed `.kayo` files (`git diff --name-only HEAD`).
     #[arg(long)]
     pub changed: bool,
+    /// Disable local CAS `O(1)` `--check` memoization (`FMT-7`).
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Opt-in compiler-verified cleanup: auto-expand `smashed-line` lists (`FMT-8`).
+    #[arg(long)]
+    pub expand_smashed: bool,
+    /// Opt-in compiler-verified cleanup: sort contiguous top-level `import` blocks (`FMT-8`).
+    #[arg(long)]
+    pub sort_imports: bool,
     /// Optional `.kayo` specification defining a `grammar` to format files of that user DSL.
     #[arg(long)]
     pub spec: Option<PathBuf>,
@@ -49,6 +64,7 @@ struct FmtReport {
     checked: usize,
     formatted: usize,
     unchanged: usize,
+    cas_hits: usize,
     skipped_source_corpus: usize,
     would_change: Vec<String>,
     lints: Vec<FmtLintEntry>,
@@ -68,16 +84,30 @@ struct FmtFileError {
 }
 
 enum FileOutcome {
-    Unchanged(Vec<SmashedLineLint>),
+    Unchanged {
+        lints: Vec<SmashedLineLint>,
+        cas_hit: bool,
+    },
     WouldChange(Vec<SmashedLineLint>),
     Formatted(Vec<SmashedLineLint>),
     Error(String),
+}
+
+#[derive(Clone, Copy)]
+struct FmtExecMode {
+    check: bool,
+    expand_smashed: bool,
+    sort_imports: bool,
 }
 
 /// Executes `kayo fmt` and returns `(clean_exit, rendered_output)`.
 ///
 /// # Errors
 /// Returns [`CliError`] on invalid CLI arguments, I/O errors, or JSON serialization failure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates git/path discovery, corpus exclusion, CAS --check, parallel formatting, and reporting"
+)]
 pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError> {
     if let Some(spec_path) = &args.spec {
         return run_generic_dsl_fmt(spec_path, args, json_output);
@@ -97,8 +127,19 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
                 "`kayo fmt --stdout` requires exactly one `.kayo` file path".to_owned(),
             ));
         }
-        let src = fs::read_to_string(&inputs[0])?;
-        let det = format_source_detailed(&src, FormatOptions::default())
+        let mut src = fs::read_to_string(&inputs[0])?;
+        let opts = FormatOptions::default();
+        if args.sort_imports {
+            src = sort_imports(&src, opts)
+                .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?
+                .0;
+        }
+        if args.expand_smashed {
+            src = expand_smashed_lines(&src, opts)
+                .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?
+                .0;
+        }
+        let det = format_source_detailed(&src, opts)
             .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?;
         return Ok((true, det.formatted));
     }
@@ -132,14 +173,27 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
         }
     }
 
-    let check_mode = args.check;
-    let per_file: Vec<(PathBuf, FileOutcome)> = format_files_parallel(&active_files, check_mode);
+    let mode = FmtExecMode {
+        check: args.check,
+        expand_smashed: args.expand_smashed,
+        sort_imports: args.sort_imports,
+    };
+    let cas = if args.no_cache || mode.expand_smashed || mode.sort_imports {
+        None
+    } else {
+        CasArtifactCache::open(default_user_cas_dir()).ok()
+    };
+    let policy_hash = fmt_policy_blake3(FormatOptions::default());
+    let toolchain = ToolchainId::current();
+    let per_file: Vec<(PathBuf, FileOutcome)> =
+        format_files_parallel(&active_files, mode, cas.as_ref(), &policy_hash, &toolchain);
 
     let mut report = FmtReport {
-        check_mode,
+        check_mode: args.check,
         checked: active_files.len(),
         formatted: 0,
         unchanged: 0,
+        cas_hits: 0,
         skipped_source_corpus,
         would_change: Vec::new(),
         lints: Vec::new(),
@@ -149,8 +203,11 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
     for (path, outcome) in per_file {
         let path_str = path.display().to_string();
         match outcome {
-            FileOutcome::Unchanged(lints) => {
+            FileOutcome::Unchanged { lints, cas_hit } => {
                 report.unchanged += 1;
+                if cas_hit {
+                    report.cas_hits += 1;
+                }
                 for lint in lints {
                     report.lints.push(FmtLintEntry {
                         path: path_str.clone(),
@@ -188,14 +245,62 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
     render_report(&report, json_output)
 }
 
-fn format_files_parallel(files: &[PathBuf], check_mode: bool) -> Vec<(PathBuf, FileOutcome)> {
+fn fmt_cas_key(policy_hash: &str, raw_bytes: &[u8], toolchain: &ToolchainId) -> CacheKey {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-fmt-clean:v1\0");
+    h.update(policy_hash.as_bytes());
+    h.update(b"\0");
+    h.update(raw_bytes);
+    CacheKey::new(
+        "kayo-fmt-clean",
+        1,
+        toolchain.clone(),
+        ContentDigest::from_bytes(*h.finalize().as_bytes()),
+    )
+}
+
+fn lookup_cas_clean(
+    cas: &CasArtifactCache,
+    policy_hash: &str,
+    raw_bytes: &[u8],
+    toolchain: &ToolchainId,
+) -> Option<Vec<SmashedLineLint>> {
+    let key = fmt_cas_key(policy_hash, raw_bytes, toolchain);
+    let digest = cas.get_ref(FMT_CAS_NAMESPACE, &key).ok()??;
+    let blob = cas.get_blob(&digest).ok()??;
+    serde_json::from_slice(&blob.payload).ok()
+}
+
+fn record_cas_clean(
+    cas: &CasArtifactCache,
+    policy_hash: &str,
+    canonical_bytes: &[u8],
+    lints: &[SmashedLineLint],
+    toolchain: &ToolchainId,
+) {
+    let Ok(payload) = serde_json::to_vec(lints) else {
+        return;
+    };
+    let key = fmt_cas_key(policy_hash, canonical_bytes, toolchain);
+    if let Ok(digest) = cas.put_blob(CacheArtifactKind::ProjectionValue, 1, &[], &payload) {
+        let _ = cas.put_ref(FMT_CAS_NAMESPACE, &key, digest);
+    }
+}
+
+fn format_files_parallel(
+    files: &[PathBuf],
+    mode: FmtExecMode,
+    cas: Option<&CasArtifactCache>,
+    policy_hash: &str,
+    toolchain: &ToolchainId,
+) -> Vec<(PathBuf, FileOutcome)> {
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(8);
     if files.len() <= 4 || workers <= 1 {
         return files
             .iter()
-            .map(|p| (p.clone(), process_single_file(p, check_mode)))
+            .map(|p| (p.clone(), process_single_file(p, mode, cas, policy_hash, toolchain)))
             .collect();
     }
 
@@ -207,7 +312,7 @@ fn format_files_parallel(files: &[PathBuf], check_mode: bool) -> Vec<(PathBuf, F
             handles.push(scope.spawn(move || {
                 chunk
                     .iter()
-                    .map(|p| (p.clone(), process_single_file(p, check_mode)))
+                    .map(|p| (p.clone(), process_single_file(p, mode, cas, policy_hash, toolchain)))
                     .collect::<Vec<_>>()
             }));
         }
@@ -220,20 +325,66 @@ fn format_files_parallel(files: &[PathBuf], check_mode: bool) -> Vec<(PathBuf, F
     results
 }
 
-fn process_single_file(path: &Path, check_mode: bool) -> FileOutcome {
+fn process_single_file(
+    path: &Path,
+    mode: FmtExecMode,
+    cas: Option<&CasArtifactCache>,
+    policy_hash: &str,
+    toolchain: &ToolchainId,
+) -> FileOutcome {
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => return FileOutcome::Error(e.to_string()),
     };
-    match format_source_detailed(&src, FormatOptions::default()) {
+    if let Some(store) = cas
+        && let Some(cached_lints) = lookup_cas_clean(store, policy_hash, src.as_bytes(), toolchain)
+    {
+        return FileOutcome::Unchanged {
+            lints: cached_lints,
+            cas_hit: true,
+        };
+    }
+
+    let opts = FormatOptions::default();
+    let mut working = src.clone();
+    if mode.sort_imports {
+        match sort_imports(&working, opts) {
+            Ok((next, _)) => working = next,
+            Err(err) => return FileOutcome::Error(err.to_string()),
+        }
+    }
+    if mode.expand_smashed {
+        match expand_smashed_lines(&working, opts) {
+            Ok((next, _)) => working = next,
+            Err(err) => return FileOutcome::Error(err.to_string()),
+        }
+    }
+
+    match format_source_detailed(&working, opts) {
         Ok(det) => {
-            if det.unchanged {
-                FileOutcome::Unchanged(det.lints)
-            } else if check_mode {
+            let actually_unchanged = det.formatted == src;
+            if actually_unchanged {
+                if let Some(store) = cas {
+                    record_cas_clean(store, policy_hash, src.as_bytes(), &det.lints, toolchain);
+                }
+                FileOutcome::Unchanged {
+                    lints: det.lints,
+                    cas_hit: false,
+                }
+            } else if mode.check {
                 FileOutcome::WouldChange(det.lints)
             } else if let Err(e) = write_formatted_preserving_meta(path, det.formatted.as_bytes()) {
                 FileOutcome::Error(e.to_string())
             } else {
+                if let Some(store) = cas {
+                    record_cas_clean(
+                        store,
+                        policy_hash,
+                        det.formatted.as_bytes(),
+                        &det.lints,
+                        toolchain,
+                    );
+                }
                 FileOutcome::Formatted(det.lints)
             }
         }
@@ -278,6 +429,7 @@ fn run_generic_dsl_fmt(
         checked: 0,
         formatted: 0,
         unchanged: 0,
+        cas_hits: 0,
         skipped_source_corpus: 0,
         would_change: Vec::new(),
         lints: Vec::new(),
@@ -346,10 +498,11 @@ fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String)
     }
     let _ = writeln!(
         out,
-        "fmt: checked={}, formatted={}, unchanged={}, skipped_source_corpus={}, lints={}, errors={}",
+        "fmt: checked={}, formatted={}, unchanged={}, cas_hits={}, skipped_source_corpus={}, lints={}, errors={}",
         report.checked,
         report.formatted,
         report.unchanged,
+        report.cas_hits,
         report.skipped_source_corpus,
         report.lints.len(),
         report.errors.len()
@@ -450,6 +603,9 @@ mod tests {
                 include_source_corpus: false,
                 staged: false,
                 changed: false,
+                no_cache: true,
+                expand_smashed: false,
+                sort_imports: false,
                 spec: None,
             },
             false,
@@ -471,6 +627,9 @@ mod tests {
                 include_source_corpus: false,
                 staged: false,
                 changed: false,
+                no_cache: true,
+                expand_smashed: false,
+                sort_imports: false,
                 spec: None,
             },
             false,
@@ -497,6 +656,9 @@ mod tests {
                 include_source_corpus: false,
                 staged: false,
                 changed: false,
+                no_cache: true,
+                expand_smashed: false,
+                sort_imports: false,
                 spec: None,
             },
             false,

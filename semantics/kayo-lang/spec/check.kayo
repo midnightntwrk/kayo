@@ -150,10 +150,21 @@ fn collect_decls(items: List<KTopItem>, env: CheckEnv) -> CheckEnv {
                         Option::Some(base) => Map::insert(env.machine_refines, n, base),
                         Option::None => env.machine_refines,
                     };
-                    new CheckEnv { ..env, variants: variants, declared_machines: Set::insert(env.declared_machines, n), machine_refines: ref_map, machine_items: Map::insert(env.machine_items, n, body) }
+                    new CheckEnv {
+                        ..env,
+                        variants: variants,
+                        declared_machines: Set::insert(env.declared_machines, n),
+                        machine_refines: ref_map,
+                        machine_items: Map::insert(env.machine_items, n, body),
+                    }
                 },
                 KTopItem::Law(KLawDecl::Law(n, _)) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, KType::Bool) },
-                KTopItem::Query(n, ps, ret, _) => new CheckEnv { ..env, queries: Set::insert(env.queries, n), fns_ret: Map::insert(env.fns_ret, n, ret), fn_args: Map::insert(env.fn_args, n, all_params(param_list_vec(ps))) },
+                KTopItem::Query(n, ps, ret, _) => new CheckEnv {
+                    ..env,
+                    queries: Set::insert(env.queries, n),
+                    fns_ret: Map::insert(env.fns_ret, n, ret),
+                    fn_args: Map::insert(env.fn_args, n, all_params(param_list_vec(ps))),
+                },
                 KTopItem::Fn(fd) => match fd {
                     KFnDecl::Fn(_, n, tps, ps, ret, _, _) | KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) => new CheckEnv { ..env, fns_ret: Map::insert(env.fns_ret, n, ret), fn_args: match tps {
                         KOptTypeParams::None => Map::insert(env.fn_args, n, all_params(param_list_vec(ps))),
@@ -326,7 +337,7 @@ fn grammar_style_flags(ds: List<KGrammarItemDecl>, has_nt: Bool, has_top: Bool) 
         [] => (has_nt, has_top),
         [d, rest @ ..] => match d {
             KGrammarItemDecl::IdentRule(_, KGrammarIdentTail::NonTermBlock(_, _) | KGrammarIdentTail::NonTermBlockSelf(_)) => grammar_style_flags(rest, true, has_top),
-            KGrammarItemDecl::InlineToken(_, _, _, _) => grammar_style_flags(rest, has_nt, has_top),
+            KGrammarItemDecl::InlineToken(_, _, _, _) | KGrammarItemDecl::Format(_) => grammar_style_flags(rest, has_nt, has_top),
             _ => grammar_style_flags(rest, has_nt, true),
         },
     }
@@ -3233,11 +3244,28 @@ fn verify_scope_consumed(entries: List<(Str, (Str, Bool))>, outer: Map<Str, (Str
     }
 }
 
-partial fn check_match_arms_resources(arms: List<KMatchArm>, scr_ty: Option<KType>, moved: Str, env: CheckEnv, base_res: Map<Str, (Str, Bool)>, var_tys: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>) -> Result<Map<Str, (Str, Bool)>, Str> {
+partial fn check_match_arms_resources(
+    arms: List<KMatchArm>,
+    scr_ty: Option<KType>,
+    moved: Str,
+    env: CheckEnv,
+    base_res: Map<Str, (Str, Bool)>,
+    var_tys: Map<Str, KType>,
+    cur_tapes: Map<Str, (Bool, KType)>,
+) -> Result<Map<Str, (Str, Bool)>, Str> {
     check_match_arms_res_loop(arms, scr_ty, moved, env, base_res, var_tys, cur_tapes, Option::None)
 }
 
-partial fn check_match_arms_res_loop(arms: List<KMatchArm>, scr_ty: Option<KType>, moved: Str, env: CheckEnv, base_res: Map<Str, (Str, Bool)>, var_tys: Map<Str, KType>, cur_tapes: Map<Str, (Bool, KType)>, acc_res: Option<Map<Str, (Str, Bool)>>) -> Result<Map<Str, (Str, Bool)>, Str> {
+partial fn check_match_arms_res_loop(
+    arms: List<KMatchArm>,
+    scr_ty: Option<KType>,
+    moved: Str,
+    env: CheckEnv,
+    base_res: Map<Str, (Str, Bool)>,
+    var_tys: Map<Str, KType>,
+    cur_tapes: Map<Str, (Bool, KType)>,
+    acc_res: Option<Map<Str, (Str, Bool)>>,
+) -> Result<Map<Str, (Str, Bool)>, Str> {
     match arms {
         [] => match acc_res {
             Option::Some(r) => Result::Ok(r),
@@ -3591,7 +3619,15 @@ fn rule_outputs(b: KBlock, outputs: KBlock) -> KBlock {
     }
 }
 
-fn check_rule_resources(machine_name: Str, ps: List<KParam>, trans: Option<(KStatePat, KStateExpr)>, diffs: List<KTapeDiff>, wh: Option<KBlock>, tps: Map<Str, (Bool, KType)>, env: CheckEnv) -> Result<Unit, Str> {
+fn check_rule_resources(
+    machine_name: Str,
+    ps: List<KParam>,
+    trans: Option<(KStatePat, KStateExpr)>,
+    diffs: List<KTapeDiff>,
+    wh: Option<KBlock>,
+    tps: Map<Str, (Bool, KType)>,
+    env: CheckEnv,
+) -> Result<Unit, Str> {
     let (inputs, locals) = bind_params_resources(ps, env, Map::empty(), env.local_types);
     let (initial, scope, target) = (match trans {
         Option::None => Result::Ok((inputs, locals, KExpr::Unit)),
@@ -3697,7 +3733,18 @@ fn remove_rule_decl(rls: List<KRuleDecl>, target: Str) -> List<KRuleDecl> {
     }
 }
 
-fn check_machine_rules(machine_name: Str, items: List<KMachineItem>, env: CheckEnv, tps: Map<Str, (Bool, KType)>, sts: List<Str>, terminals: Set<Str>, has_emits: Bool, allowed_hooks: Set<Str>, rules: Map<Str, CheckedRule>, rule_decls: List<KRuleDecl>) -> Result<(Map<Str, CheckedRule>, List<KRuleDecl>), Str> {
+fn check_machine_rules(
+    machine_name: Str,
+    items: List<KMachineItem>,
+    env: CheckEnv,
+    tps: Map<Str, (Bool, KType)>,
+    sts: List<Str>,
+    terminals: Set<Str>,
+    has_emits: Bool,
+    allowed_hooks: Set<Str>,
+    rules: Map<Str, CheckedRule>,
+    rule_decls: List<KRuleDecl>,
+) -> Result<(Map<Str, CheckedRule>, List<KRuleDecl>), Str> {
     match items {
         [] => Result::Ok((rules, rule_decls)),
         [it, rest @ ..] => match it {
@@ -3777,7 +3824,14 @@ fn check_machine_rules(machine_name: Str, items: List<KMachineItem>, env: CheckE
                     let param_tys = List::map(ps_vec, |p| match p {
                         KParam::Param(_, t) => t,
                     });
-                    let cr = new CheckedRule { has_params: opt_ps != Option::None, from_state: from_opt, to_states: to_list, is_guarded: is_guarded, ret_ty: ret_ty, param_tys: param_tys };
+                    let cr = new CheckedRule {
+                        has_params: opt_ps != Option::None,
+                        from_state: from_opt,
+                        to_states: to_list,
+                        is_guarded: is_guarded,
+                        ret_ty: ret_ty,
+                        param_tys: param_tys,
+                    };
                     let rules2 = Map::insert(rules, rname, cr);
                     let decls2 = if is_ov {
                         replace_rule_decl(rule_decls, rname, rd)
@@ -4758,7 +4812,18 @@ fn private_keys(it: KTopItem) -> List<Str> {
         KTopItem::Fn(KFnDecl::Fn(_, n, _, _, _, _, _)) | KTopItem::Fn(KFnDecl::PartialFn(_, n, _, _, _, _, _)) => ["fn:" ++ n],
         KTopItem::Machine(KMachineDecl::Machine(n, _, _, _, _)) => ["machine:" ++ n],
         KTopItem::Mapping(n, _, _, _) => ["mapping:" ++ n, "fn:" ++ n ++ "_encode", "fn:" ++ n ++ "_decode"],
-        KTopItem::Grammar(n, _, _, _) => ["grammar:" ++ n, "fn:" ++ n ++ "_parse", "fn:" ++ n ++ "_parse_str", "fn:" ++ n ++ "_parse_bytes", "fn:" ++ n ++ "_parse_cst", "fn:" ++ n ++ "_unparse", "fn:" ++ n ++ "_unparse_bytes", "fn:" ++ n ++ "_unparse_cst", "fn:" ++ n ++ "_lex", "fn:" ++ n ++ "_highlight"],
+        KTopItem::Grammar(n, _, _, _) => [
+            "grammar:" ++ n,
+            "fn:" ++ n ++ "_parse",
+            "fn:" ++ n ++ "_parse_str",
+            "fn:" ++ n ++ "_parse_bytes",
+            "fn:" ++ n ++ "_parse_cst",
+            "fn:" ++ n ++ "_unparse",
+            "fn:" ++ n ++ "_unparse_bytes",
+            "fn:" ++ n ++ "_unparse_cst",
+            "fn:" ++ n ++ "_lex",
+            "fn:" ++ n ++ "_highlight",
+        ],
         KTopItem::Query(n, _, _, _) => ["query:" ++ n],
         KTopItem::Law(KLawDecl::Law(n, _)) => ["law:" ++ n],
         KTopItem::TapesGroup(n, _) => ["tapes:" ++ n],

@@ -646,6 +646,90 @@ pub enum GrammarRhs {
     BracketVar(String),
 }
 
+/// Target of a declarative `format { ... }` directive inside `grammar`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum FormatTarget {
+    /// Whole AST constructor (`KTopItem::Struct`, `KExpr::Call`).
+    Ctor {
+        /// Enum name (`KTopItem`).
+        enum_name: String,
+        /// Variant name (`Struct`).
+        variant: String,
+    },
+    /// Specific named child binding inside an AST constructor (`KProgram::Program.items`).
+    CtorField {
+        /// Enum name (`KProgram`).
+        enum_name: String,
+        /// Variant name (`Program`).
+        variant: String,
+        /// Named binding on the production (`items`).
+        field: String,
+    },
+    /// Nonterminal name (`KFieldDeclList`, `KParamList`).
+    NonTerm(String),
+}
+
+/// Declarative World-2 formatting directive inside `grammar G { ... format { ... } }` (`FMT-1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum FormatDirective {
+    /// Emit listed constructor(s) with zero internal spaces.
+    Tight(Vec<FormatTarget>),
+    /// Zero space immediately before the listed literal token(s).
+    TightBefore(Vec<String>),
+    /// Zero space immediately after the listed literal token(s).
+    TightAfter(Vec<String>),
+    /// Zero space both before and after the listed literal token(s).
+    TightAround(Vec<String>),
+    /// Force space immediately before the listed literal token(s) (overrides outer tight).
+    SpaceBefore(Vec<String>),
+    /// Force space immediately after the listed literal token(s) (overrides outer tight).
+    SpaceAfter(Vec<String>),
+    /// Paired delimiter with zero spaces inside (`tight_inside "<" ">"`, `tight_inside "|" "|"`).
+    TightInside {
+        /// Opening delimiter literal.
+        open: String,
+        /// Closing delimiter literal.
+        close: String,
+    },
+    /// Paired delimiter with spaces inside (`space_inside "{" "}"`).
+    SpaceInside {
+        /// Opening delimiter literal.
+        open: String,
+        /// Closing delimiter literal.
+        close: String,
+    },
+    /// Repeated binding/nonterminal separated by single newline (`\n`).
+    Line(Vec<FormatTarget>),
+    /// Repeated binding/nonterminal separated by blank line (`\n\n`).
+    BlankLine(Vec<FormatTarget>),
+    /// Pack consecutive items of these constructor(s) with a single newline inside a `blank_line` list.
+    Group(Vec<FormatTarget>),
+    /// Delimited multi-line indented block (`block KTopItem::Struct, ...`).
+    Block(Vec<FormatTarget>),
+    /// Delimited single-line/steerable inline construct (`inline KTopItem::Import, KExpr::StructLit`).
+    Inline(Vec<FormatTarget>),
+    /// Indent specific child binding(s) (handles brace-free ML/Python/KORE/match arms).
+    Indent(Vec<FormatTarget>),
+    /// Steerable list nonterminal(s) (`steerable KFieldDeclList;` or `steerable(no_trailing_sep) ...;`).
+    Steerable {
+        /// If `true`, multi-line expansion does NOT insert a trailing separator (e.g. JSON/KORE).
+        no_trailing_sep: bool,
+        /// Target list nonterminals or constructor fields.
+        targets: Vec<FormatTarget>,
+    },
+    /// Emit matching constructor/nonterminal subtree verbatim without touching interior whitespace.
+    Verbatim(Vec<FormatTarget>),
+    /// Constructor- or nonterminal-scoped override block (`in KExpr::Lambda { ... }`).
+    Scoped {
+        /// Scopes where `directives` apply.
+        scopes: Vec<FormatTarget>,
+        /// Directives active inside `scopes`.
+        directives: Vec<Self>,
+        /// Source span.
+        span: Span,
+    },
+}
+
 /// Item inside `grammar Name : Source <-> AstTy { ... }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum GrammarItemDecl {
@@ -655,6 +739,13 @@ pub enum GrammarItemDecl {
     Precedence {
         /// Precedence levels tightest -> loosest.
         levels: Vec<PrecLevel>,
+        /// Source span.
+        span: Span,
+    },
+    /// Co-located World-2 declarative formatting block `format { ... }` (`FMT-1`).
+    Format {
+        /// Declarative formatting directives (stripped from World-1 `canon_core_grammar`!).
+        directives: Vec<FormatDirective>,
         /// Source span.
         span: Span,
     },

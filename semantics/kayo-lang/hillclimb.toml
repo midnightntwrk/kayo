@@ -1600,6 +1600,26 @@ id = "fmt-machines-grammars-laws-out"
 file = "corpus/fmt/machines-grammars-laws.out.kayo"
 expect = "ok:tuple(int(3), tuple(int(4), bool(true)))"
 
+[[program]]
+id = "fmt-grammar-format-and-fmt-off-in"
+file = "corpus/fmt/grammar-format-and-fmt-off.in.kayo"
+expect = "ok:int(9)"
+
+[[program]]
+id = "fmt-grammar-format-and-fmt-off-out"
+file = "corpus/fmt/grammar-format-and-fmt-off.out.kayo"
+expect = "ok:int(9)"
+
+[[program]]
+id = "fmt-lint-smashed-and-exemptions-in"
+file = "corpus/fmt/lint-smashed-and-exemptions.in.kayo"
+expect = "ok:tuple(int(1000000000), bool(true))"
+
+[[program]]
+id = "fmt-lint-smashed-and-exemptions-out"
+file = "corpus/fmt/lint-smashed-and-exemptions.out.kayo"
+expect = "ok:tuple(int(1000000000), bool(true))"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1612,7 +1632,9 @@ lean_proofs = "verified"
 codec_policy = "roundtrip"
 require_compiler_diagnostics = true
 require_fmt = true
+require_fmt_completeness = true
 compiler_cases = [
+    { file = "corpus/compiler/invalid-format-target.kayo", expect = "invalid-format-target" },
     { file = "corpus/compiler/rule-return-without-type.kayo", expect = "rule-return-without-type" },
     { file = "corpus/compiler/unresolved-variable.kayo", expect = "unresolved-name" },
     { file = "corpus/compiler/unknown-list-op.kayo", expect = "type-mismatch" },
@@ -1701,6 +1723,8 @@ cases = [
   "fmt-trailing-comma-structs-out",
   "fmt-comments-attachments-out",
   "fmt-machines-grammars-laws-out",
+  "fmt-grammar-format-and-fmt-off-out",
+  "fmt-lint-smashed-and-exemptions-out",
 ]
 
 [[property]]
@@ -1751,6 +1775,34 @@ description = "Messy and formatted machine/grammar/law/query programs execute id
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
+
+[[property]]
+name = "fmt-converges-grammar-format-and-fmt-off"
+description = "Messy grammar format { ... }, // kayo-fmt: off verbatim region, and line-comment steering converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out"]
+
+[[property]]
+name = "fmt-eval-equiv-grammar-format-and-fmt-off"
+description = "Messy and formatted grammar-format / fmt-off programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out"]
+
+[[property]]
+name = "fmt-converges-lint-smashed-and-exemptions"
+description = "Messy smashed-line trigger and U256 exemption pair converges canonically without destroying steering"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
+
+[[property]]
+name = "fmt-eval-equiv-lint-smashed-and-exemptions"
+description = "Messy and formatted smashed-line lint programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
 
 [[group]]
 key = "fmt"
@@ -2233,3 +2285,10 @@ category = "CST Formatter"
 description = "Formatter preserves Roslyn/Biome leading, trailing, inline block, EOF comments, blank lines, and grammar/machine surface"
 cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
 rules = ["fmt_slot::leading_comment", "fmt_slot::trailing_comment", "fmt_slot::block_comment_inline", "fmt_slot::blank_line_preserved", "fmt_slot::eof_comment", "fmt_slot::grammar_rule", "fmt_slot::grammar_sep_list"]
+
+[[obligation]]
+id = "fmt:grammar-format-fmt-off-and-lints"
+category = "CST Formatter"
+description = "Formatter covers co-located grammar format { ... }, // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
+rules = ["fmt::GrammarFormat", "fmt_slot::fmt_off_region", "fmt_slot::line_comment_steered_multiline", "fmt_slot::block_trailing_comma", "fmt_slot::smashed_line_lint", "fmt_lint::smashed-line"]

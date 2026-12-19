@@ -87,6 +87,8 @@ pub enum KayoSyntaxKind {
     MachineStates = 30,
     /// Machine `remove rule ...;` item.
     MachineRemoveRule = 31,
+    /// Grammar `format { ... }` block (`FMT-1`).
+    GrammarFormat = 32,
 
     // --- Leaf Tokens (64..) ---
     /// Identifier.
@@ -198,6 +200,43 @@ impl From<KayoSyntaxKind> for SyntaxKind {
 }
 
 impl KayoSyntaxKind {
+    /// Exhaustive list of all valid (non-`Error`) interior CST node kinds in `kayo-lang`,
+    /// used by `kayo hillclimb` to enforce 100% formatter construct completeness.
+    pub const ALL_INTERIOR: &'static [Self] = &[
+        Self::Root,
+        Self::ImportDecl,
+        Self::ConstDecl,
+        Self::StructDecl,
+        Self::EnumDecl,
+        Self::FnDecl,
+        Self::TapesDecl,
+        Self::EffectDecl,
+        Self::LawDecl,
+        Self::MappingDecl,
+        Self::TokensDecl,
+        Self::GrammarDecl,
+        Self::MachineDecl,
+        Self::QueryDecl,
+        Self::TestDecl,
+        Self::Attr,
+        Self::Block,
+        Self::BraceLit,
+        Self::ImportList,
+        Self::ParenGroup,
+        Self::BracketGroup,
+        Self::BitsGroup,
+        Self::AngleGroup,
+        Self::GrammarRule,
+        Self::GrammarSepList,
+        Self::GrammarNonTerm,
+        Self::GrammarPrec,
+        Self::MachineRule,
+        Self::MachineTapes,
+        Self::MachineStates,
+        Self::MachineRemoveRule,
+        Self::GrammarFormat,
+    ];
+
     /// Converts a raw [`SyntaxKind`] back into a [`KayoSyntaxKind`], if in range.
     #[must_use]
     pub const fn from_syntax_kind(kind: SyntaxKind) -> Option<Self> {
@@ -234,6 +273,7 @@ impl KayoSyntaxKind {
             29 => Some(Self::MachineTapes),
             30 => Some(Self::MachineStates),
             31 => Some(Self::MachineRemoveRule),
+            32 => Some(Self::GrammarFormat),
             64 => Some(Self::TokIdent),
             65 => Some(Self::TokInt),
             66 => Some(Self::TokBigInt),
@@ -426,6 +466,7 @@ impl KayoSyntaxKind {
             Self::MachineTapes => "MachineTapes",
             Self::MachineStates => "MachineStates",
             Self::MachineRemoveRule => "MachineRemoveRule",
+            Self::GrammarFormat => "GrammarFormat",
             Self::TokIdent => "Ident",
             Self::TokInt => "Int",
             Self::TokBigInt => "BigInt",
@@ -937,6 +978,13 @@ impl<'a> KayoCstBuilder<'a> {
                 if matches!(self.peek(), Some(TokenKind::LBrace)) {
                     self.parse_brace_block(BraceCtx::General);
                 }
+                self.builder.finish_node();
+            } else if matches!(self.peek(), Some(TokenKind::Ident(s)) if s == "format")
+                && matches!(self.peek_at(1), Some(TokenKind::LBrace))
+            {
+                self.builder.start_node(SyntaxKind::from(KayoSyntaxKind::GrammarFormat));
+                self.bump();
+                self.parse_brace_block(BraceCtx::General);
                 self.builder.finish_node();
             } else if matches!(self.peek(), Some(TokenKind::Hash | TokenKind::KwToken)) {
                 // Inline token declaration: `[#[...]] token Name ...;`

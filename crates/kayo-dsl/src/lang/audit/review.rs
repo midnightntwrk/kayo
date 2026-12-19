@@ -107,6 +107,9 @@ impl Default for ReviewLedger {
 pub enum CaseReviewStatus {
     /// Exact BLAKE3 match with an `Approved` entry in `REVIEW.toml`.
     Approved,
+    /// Previously `Approved`, raw bytes changed (e.g. `kayo fmt`), but both `semantic_blake3`
+    /// and `outcome_blake3` remain bit-identical (`FMT-6`).
+    FormattingOnly,
     /// Exact BLAKE3 match with a `Waived` entry in `REVIEW.toml`.
     Waived,
     /// Previously `Approved`, but the file's BLAKE3 hash changed since sign-off.
@@ -302,9 +305,21 @@ pub fn reconcile_case_with_outcome(
     }
 
     // Content hash or outcome hash drifted since last sign-off.
-    let status = match entry.status {
-        ReviewDecision::Approved => CaseReviewStatus::Changed,
-        ReviewDecision::Waived => CaseReviewStatus::StaleWaiver,
+    // If previously `Approved`, outcome did not drift, and `semantic_blake3` matches bit-for-bit,
+    // classify as `FormattingOnly` so running `kayo fmt` never invalidates human semantic sign-off.
+    let formatting_only = entry.status == ReviewDecision::Approved
+        && !outcome_drifted
+        && entry.semantic_blake3.as_deref().is_some_and(|expected_sem| {
+            canon_surface_source(content)
+                .is_ok_and(|cur_sem| cur_sem.to_string() == expected_sem)
+        });
+    let status = if formatting_only {
+        CaseReviewStatus::FormattingOnly
+    } else {
+        match entry.status {
+            ReviewDecision::Approved => CaseReviewStatus::Changed,
+            ReviewDecision::Waived => CaseReviewStatus::StaleWaiver,
+        }
     };
     let (added_lines, removed_lines, diff) = if entry.blake3 == hash && outcome_drifted {
         (
@@ -399,6 +414,43 @@ pub fn approve_entries_with_outcomes(
             },
         );
         updated += 1;
+    }
+    updated
+}
+
+/// Re-hashes ONLY cases whose live status is [`CaseReviewStatus::FormattingOnly`] (same
+/// `semantic_blake3` and `outcome_blake3`, updated raw bytes after `kayo fmt`) (`FMT-6`).
+pub fn approve_format_only_entries(
+    ledger: &mut ReviewLedger,
+    cases: &[(String, PathBuf, String)],
+    outcomes: &BTreeMap<String, String>,
+    commit: Option<&str>,
+    reviewer: Option<&str>,
+    repo_root: Option<&Path>,
+) -> usize {
+    let mut updated = 0usize;
+    for (id, abs_path, content) in cases {
+        let info = reconcile_case_with_outcome(
+            id,
+            abs_path,
+            content,
+            outcomes.get(id).map(String::as_str),
+            ledger,
+            repo_root,
+        );
+        if info.status != CaseReviewStatus::FormattingOnly {
+            continue;
+        }
+        if let Some(entry) = ledger.cases.get_mut(id) {
+            entry.blake3 = blake3_hex(content);
+            if let Some(c) = commit {
+                entry.commit = Some(c.to_owned());
+            }
+            if let Some(r) = reviewer {
+                entry.reviewer = Some(r.to_owned());
+            }
+            updated += 1;
+        }
     }
     updated
 }

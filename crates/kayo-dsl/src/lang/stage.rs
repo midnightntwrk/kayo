@@ -57,6 +57,8 @@ pub struct StageGrammar {
     pub rules: Vec<StageGrammarRule>,
     /// All sealed nonterminals (`nonterms[0]` is always the start nonterminal).
     pub nonterms: Vec<StageNonTerm>,
+    /// Optional co-located World-2 declarative `format { ... }` specification.
+    pub format: Option<super::core_ir::CoreFormatSpec>,
 }
 
 impl StageMachine {

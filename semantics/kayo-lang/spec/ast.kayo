@@ -193,9 +193,37 @@ pub enum KTokenDecl {
 pub enum KGrammarItemDecl {
     InlineToken(List<KAttr>, Str, Option<KType>, Str),
     Precedence(List<KPrecLevel>),
+    Format(List<KFormatDir>),
     RuleEmpty(KGrammarRhs),
     RuleLead(KGrammarSym, List<KGrammarSym>, KGrammarRhs),
     IdentRule(Str, KGrammarIdentTail),
+}
+
+pub enum KFormatDir {
+    Scoped(KFormatTargetList, List<KFormatDir>),
+    Rule(Str, KFormatArgs),
+}
+
+pub enum KFormatArgs {
+    Lits(KStrLitList),
+    Inside(Str, Str),
+    Targets(KFormatTargetList),
+}
+
+pub enum KFormatTarget {
+    NonTerm(Str),
+    Ctor(Str, Str),
+    CtorField(Str, Str, Str),
+}
+
+pub enum KFormatTargetList {
+    Single(KFormatTarget),
+    Cons(KFormatTarget, KFormatTargetList),
+}
+
+pub enum KStrLitList {
+    Single(Str),
+    Cons(Str, KStrLitList),
 }
 
 pub enum KGrammarIdentTail {

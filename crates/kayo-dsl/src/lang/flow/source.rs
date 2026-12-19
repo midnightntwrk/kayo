@@ -33,6 +33,9 @@ pub struct SourceProjection {
     pub eval: Option<String>,
     /// Host comparator.
     pub oracle: Option<String>,
+    /// Optional grammar name in `[spec]` for generic user-DSL `kind = "fmt"` projections (`FMT-1`/`FMT-2`).
+    #[serde(default)]
+    pub grammar: Option<String>,
     /// Applicable program shapes.
     #[serde(default)]
     pub applies_to: Domain,

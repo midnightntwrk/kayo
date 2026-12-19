@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use kayo_dsl::lang::audit::html::{render_audit_html, render_audit_html_with_token};
 use kayo_dsl::lang::audit::review::{
-    CaseReviewStatus, approve_entries_with_outcomes, approve_from_commit, find_git_root,
-    git_rev_short, git_user_name, load_review_ledger, reconcile_case,
-    reconcile_case_with_outcome, review_ledger_path, revoke_entries, save_review_ledger,
-    waive_entry,
+    CaseReviewStatus, approve_entries_with_outcomes, approve_format_only_entries,
+    approve_from_commit, find_git_root, git_rev_short, git_user_name, load_review_ledger,
+    reconcile_case, reconcile_case_with_outcome, review_ledger_path, revoke_entries,
+    save_review_ledger, waive_entry,
 };
 use kayo_dsl::lang::audit::{
     AuditOptions, LegsSource, ObjectOptions, render_next_text, render_summary_text,
@@ -38,6 +38,10 @@ pub enum ReviewAction {
         /// Sign off every case in the manifest at its current BLAKE3 content hash.
         #[arg(long)]
         all: bool,
+        /// Re-hash only cases whose raw bytes changed (e.g. `kayo fmt`) while `semantic_blake3`
+        /// and `outcome_blake3` remained bit-identical (`FMT-6`).
+        #[arg(long)]
+        format_only: bool,
         /// Bootstrap `REVIEW.toml` from a historical git commit (e.g. `1f507f0a`):
         /// unchanged files become Approved, edited files become Changed with inline diffs,
         /// and newer files remain New.
@@ -247,6 +251,7 @@ pub fn run_dsl_review(
     let message = match action {
         ReviewAction::Status => {
             let mut approved = 0usize;
+            let mut format_only = 0usize;
             let mut changed = 0usize;
             let mut new_cnt = 0usize;
             let mut waived = 0usize;
@@ -256,6 +261,7 @@ pub fn run_dsl_review(
                 let info = reconcile_case(id, abs, src, &ledger, repo_root.as_deref());
                 match info.status {
                     CaseReviewStatus::Approved => approved += 1,
+                    CaseReviewStatus::FormattingOnly => format_only += 1,
                     CaseReviewStatus::Waived => waived += 1,
                     CaseReviewStatus::Changed => {
                         changed += 1;
@@ -279,6 +285,7 @@ pub fn run_dsl_review(
                     "ledger": ledger_path.display().to_string(),
                     "total": cases.len(),
                     "approved": approved,
+                    "format_only": format_only,
                     "changed": changed,
                     "new": new_cnt,
                     "waived": waived,
@@ -288,10 +295,11 @@ pub fn run_dsl_review(
                 return Ok((stale == 0, serde_json::to_string_pretty(&payload)?));
             }
             let mut out = format!(
-                "REVIEW.toml ({}) — total={} | approved={} | changed={} | new={} | waived={} | stale_waivers={}\n",
+                "REVIEW.toml ({}) — total={} | approved={} | format_only={} | changed={} | new={} | waived={} | stale_waivers={}\n",
                 ledger_path.display(),
                 cases.len(),
                 approved,
+                format_only,
                 changed,
                 new_cnt,
                 waived,
@@ -309,6 +317,7 @@ pub fn run_dsl_review(
         ReviewAction::Approve {
             ids,
             all,
+            format_only,
             from_commit,
             note,
         } => {
@@ -324,6 +333,22 @@ pub fn run_dsl_review(
                     .map_err(|e| CliError::Lang(Box::new(e)))?;
                 format!(
                     "Bootstrapped {} with {n} case hash(es) from commit `{rev}`",
+                    ledger_path.display()
+                )
+            } else if *format_only {
+                let outcomes = collect_observed_outcomes(target);
+                let n = approve_format_only_entries(
+                    &mut ledger,
+                    &cases,
+                    &outcomes,
+                    head.as_deref(),
+                    reviewer.as_deref(),
+                    repo_root.as_deref(),
+                );
+                save_review_ledger(&ledger_path, &ledger)
+                    .map_err(|e| CliError::Lang(Box::new(e)))?;
+                format!(
+                    "Re-hashed {n} format-only case(s) in {}",
                     ledger_path.display()
                 )
             } else if *all {

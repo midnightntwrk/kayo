@@ -8,6 +8,7 @@
 //! verified representation.
 
 pub use super::core_nodes::*;
+pub use crate::lang::ast::{FormatDirective, FormatTarget};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -221,6 +222,119 @@ pub enum GrammarSourceKind {
     Bytes,
 }
 
+/// Span-free World-2 declarative formatting specification attached to a [`CoreGrammar`] (`FMT-1`).
+///
+/// Strictly excluded from World-1 `canon_core_grammar` / `DefDigest` / `world1_digest` hashing so
+/// layout edits never invalidate Lean proofs or Z3 caches; hashed separately via
+/// [`CoreGrammar::fmt_policy_blake3`] for `O(1)` CAS invalidation of `fmt` projections & checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CoreFormatSpec {
+    /// Validated declarative formatting directives (with spans stripped).
+    pub directives: Vec<CoreFormatDirective>,
+}
+
+/// Span-free sealed directive inside [`CoreFormatSpec`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CoreFormatDirective {
+    /// Emit listed constructor(s) with zero internal spaces.
+    Tight(Vec<FormatTarget>),
+    /// Zero space immediately before the listed literal token(s).
+    TightBefore(Vec<String>),
+    /// Zero space immediately after the listed literal token(s).
+    TightAfter(Vec<String>),
+    /// Zero space both before and after the listed literal token(s).
+    TightAround(Vec<String>),
+    /// Force space immediately before the listed literal token(s).
+    SpaceBefore(Vec<String>),
+    /// Force space immediately after the listed literal token(s).
+    SpaceAfter(Vec<String>),
+    /// Paired delimiter with zero spaces inside.
+    TightInside {
+        /// Opening delimiter literal.
+        open: String,
+        /// Closing delimiter literal.
+        close: String,
+    },
+    /// Paired delimiter with spaces inside.
+    SpaceInside {
+        /// Opening delimiter literal.
+        open: String,
+        /// Closing delimiter literal.
+        close: String,
+    },
+    /// Repeated binding/nonterminal separated by single newline.
+    Line(Vec<FormatTarget>),
+    /// Repeated binding/nonterminal separated by blank line.
+    BlankLine(Vec<FormatTarget>),
+    /// Pack consecutive same-constructor items with a single newline inside a `blank_line` list.
+    Group(Vec<FormatTarget>),
+    /// Delimited multi-line indented block.
+    Block(Vec<FormatTarget>),
+    /// Delimited single-line/steerable inline construct.
+    Inline(Vec<FormatTarget>),
+    /// Indent specific child binding(s).
+    Indent(Vec<FormatTarget>),
+    /// Steerable list nonterminal(s).
+    Steerable {
+        /// If `true`, multi-line expansion omits trailing separator.
+        no_trailing_sep: bool,
+        /// Target list nonterminals or constructor fields.
+        targets: Vec<FormatTarget>,
+    },
+    /// Emit matching subtree verbatim.
+    Verbatim(Vec<FormatTarget>),
+    /// Constructor- or nonterminal-scoped overrides.
+    Scoped {
+        /// Scopes where `directives` apply.
+        scopes: Vec<FormatTarget>,
+        /// Directives active inside `scopes`.
+        directives: Vec<Self>,
+    },
+}
+
+impl CoreFormatDirective {
+    /// Converts a surface [`FormatDirective`] into its span-free [`CoreFormatDirective`].
+    #[must_use]
+    pub fn from_ast(d: &FormatDirective) -> Self {
+        match d {
+            FormatDirective::Tight(v) => Self::Tight(v.clone()),
+            FormatDirective::TightBefore(v) => Self::TightBefore(v.clone()),
+            FormatDirective::TightAfter(v) => Self::TightAfter(v.clone()),
+            FormatDirective::TightAround(v) => Self::TightAround(v.clone()),
+            FormatDirective::SpaceBefore(v) => Self::SpaceBefore(v.clone()),
+            FormatDirective::SpaceAfter(v) => Self::SpaceAfter(v.clone()),
+            FormatDirective::TightInside { open, close } => Self::TightInside {
+                open: open.clone(),
+                close: close.clone(),
+            },
+            FormatDirective::SpaceInside { open, close } => Self::SpaceInside {
+                open: open.clone(),
+                close: close.clone(),
+            },
+            FormatDirective::Line(v) => Self::Line(v.clone()),
+            FormatDirective::BlankLine(v) => Self::BlankLine(v.clone()),
+            FormatDirective::Group(v) => Self::Group(v.clone()),
+            FormatDirective::Block(v) => Self::Block(v.clone()),
+            FormatDirective::Inline(v) => Self::Inline(v.clone()),
+            FormatDirective::Indent(v) => Self::Indent(v.clone()),
+            FormatDirective::Steerable {
+                no_trailing_sep,
+                targets,
+            } => Self::Steerable {
+                no_trailing_sep: *no_trailing_sep,
+                targets: targets.clone(),
+            },
+            FormatDirective::Verbatim(v) => Self::Verbatim(v.clone()),
+            FormatDirective::Scoped {
+                scopes, directives, ..
+            } => Self::Scoped {
+                scopes: scopes.clone(),
+                directives: directives.iter().map(Self::from_ast).collect(),
+            },
+        }
+    }
+}
+
 /// Sealed concrete syntax grammar (`grammar Name : Source <-> Ast` with `precedence { ... }` validated & resolved).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreGrammar {
@@ -241,9 +355,29 @@ pub struct CoreGrammar {
     pub token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa>,
     /// Certified `LALR(1)` parse table built once during elaboration.
     pub lr_table: Option<crate::lang::grammar_lr::LrTable>,
+    /// Optional co-located World-2 declarative `format { ... }` specification (excluded from
+    /// World-1 `canon_core_grammar` hashing!).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<CoreFormatSpec>,
 }
 
 impl CoreGrammar {
+    /// Computes the deterministic World-2 BLAKE3 policy digest covering this grammar's semantic
+    /// digest + optional `format { ... }` specification (used for `O(1)` CAS invalidation of
+    /// generic DSL `fmt` checks without perturbing World-1 proofs).
+    #[must_use]
+    pub fn fmt_policy_blake3(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kayo-grammar-fmt-policy:v1\0");
+        h.update(crate::lang::core_hash::canon_core_grammar(self).as_bytes());
+        if let Some(spec) = &self.format
+            && let Ok(bytes) = serde_json::to_vec(spec)
+        {
+            h.update(b"\0format=");
+            h.update(&bytes);
+        }
+        h.finalize().to_hex().to_string()
+    }
     /// Returns `true` when this grammar declares multiple nonterminals, typed EBNF references,
     /// or Tier B enum-variant terminals.
     #[must_use]

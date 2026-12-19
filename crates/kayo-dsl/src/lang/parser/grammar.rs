@@ -3,8 +3,9 @@
 
 use super::Parser;
 use crate::lang::ast::{
-    Assoc, BinOp, ByteReadKind, Expr, GrammarDeclBlock, GrammarItem, GrammarItemDecl,
-    GrammarRepeat, GrammarRhs, Param, PrecLevel, TokenDecl, TokenGroupEntry, TopItem,
+    Assoc, BinOp, ByteReadKind, Expr, FormatDirective, FormatTarget, GrammarDeclBlock,
+    GrammarItem, GrammarItemDecl, GrammarRepeat, GrammarRhs, Param, PrecLevel, TokenDecl,
+    TokenGroupEntry, TopItem,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
@@ -70,6 +71,11 @@ impl Parser {
                 self.parse_grammar_inline_token(sp)?
             } else if self.eat(&TokenKind::KwPrecedence) {
                 self.parse_precedence_block(sp)?
+            } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "format")
+                && self.peek_at(1).kind == TokenKind::LBrace
+            {
+                self.bump();
+                self.parse_format_block(sp)?
             } else if matches!(self.peek_kind(), TokenKind::Ident(_))
                 && (matches!(
                     self.peek_at(1).kind,
@@ -149,6 +155,194 @@ impl Parser {
             levels,
             span: sp.merge(end),
         })
+    }
+
+    /// Parses a co-located World-2 `format { ... }` block inside `grammar G { ... }` (`FMT-1`).
+    pub(super) fn parse_format_block(&mut self, sp: Span) -> Result<GrammarItemDecl, LangError> {
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let directives = self.parse_format_directives()?;
+        let end = self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok(GrammarItemDecl::Format {
+            directives,
+            span: sp.merge(end),
+        })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive contextual directive parser for grammar format { ... } blocks"
+    )]
+    fn parse_format_directives(&mut self) -> Result<Vec<FormatDirective>, LangError> {
+        let mut directives = Vec::new();
+        while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+            let dsp = self.span();
+            if self.eat(&TokenKind::KwIn) {
+                let scopes = self.parse_format_targets()?;
+                self.expect(&TokenKind::LBrace, "`{`")?;
+                let inner = self.parse_format_directives()?;
+                let end = self.expect(&TokenKind::RBrace, "`}`")?;
+                directives.push(FormatDirective::Scoped {
+                    scopes,
+                    directives: inner,
+                    span: dsp.merge(end),
+                });
+                continue;
+            }
+            let (verb, vsp) = self.expect_ident()?;
+            let dir = match verb.as_str() {
+                "tight" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Tight(targets)
+                }
+                "tight_before" => {
+                    let lits = self.parse_format_str_list()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::TightBefore(lits)
+                }
+                "tight_after" => {
+                    let lits = self.parse_format_str_list()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::TightAfter(lits)
+                }
+                "tight_around" => {
+                    let lits = self.parse_format_str_list()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::TightAround(lits)
+                }
+                "space_before" => {
+                    let lits = self.parse_format_str_list()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::SpaceBefore(lits)
+                }
+                "space_after" => {
+                    let lits = self.parse_format_str_list()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::SpaceAfter(lits)
+                }
+                "tight_inside" => {
+                    let (open, _) = self.expect_str()?;
+                    let (close, _) = self.expect_str()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::TightInside { open, close }
+                }
+                "space_inside" => {
+                    let (open, _) = self.expect_str()?;
+                    let (close, _) = self.expect_str()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::SpaceInside { open, close }
+                }
+                "line" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Line(targets)
+                }
+                "blank_line" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::BlankLine(targets)
+                }
+                "group" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Group(targets)
+                }
+                "block" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Block(targets)
+                }
+                "inline" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Inline(targets)
+                }
+                "indent" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Indent(targets)
+                }
+                "steerable" => {
+                    let mut no_trailing_sep = false;
+                    if self.eat(&TokenKind::LParen) {
+                        let (opt, opt_sp) = self.expect_ident()?;
+                        if opt != "no_trailing_sep" {
+                            return Err(LangError::parse(
+                                opt_sp,
+                                format!(
+                                    "unknown `steerable(...)` option `{opt}`; expected `no_trailing_sep`"
+                                ),
+                            ));
+                        }
+                        no_trailing_sep = true;
+                        self.expect(&TokenKind::RParen, "`)`")?;
+                    }
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Steerable {
+                        no_trailing_sep,
+                        targets,
+                    }
+                }
+                "verbatim" => {
+                    let targets = self.parse_format_targets()?;
+                    self.expect(&TokenKind::Semi, "`;`")?;
+                    FormatDirective::Verbatim(targets)
+                }
+                other => {
+                    return Err(LangError::parse(
+                        vsp,
+                        format!(
+                            "unknown `format` directive `{other}`; expected one of `tight`, `tight_before`, `tight_after`, `tight_around`, `space_before`, `space_after`, `tight_inside`, `space_inside`, `line`, `blank_line`, `group`, `block`, `inline`, `indent`, `steerable`, `verbatim`, or `in`"
+                        ),
+                    ));
+                }
+            };
+            directives.push(dir);
+        }
+        Ok(directives)
+    }
+
+    fn parse_format_str_list(&mut self) -> Result<Vec<String>, LangError> {
+        let mut lits = Vec::new();
+        loop {
+            let (s, _) = self.expect_str()?;
+            lits.push(s);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(lits)
+    }
+
+    fn parse_format_targets(&mut self) -> Result<Vec<FormatTarget>, LangError> {
+        let mut targets = Vec::new();
+        loop {
+            let (first, _) = self.expect_ident()?;
+            let target = if self.eat(&TokenKind::ColonColon) {
+                let (variant, _) = self.expect_ident()?;
+                if self.eat(&TokenKind::Dot) {
+                    let (field, _) = self.expect_ident()?;
+                    FormatTarget::CtorField {
+                        enum_name: first,
+                        variant,
+                        field,
+                    }
+                } else {
+                    FormatTarget::Ctor {
+                        enum_name: first,
+                        variant,
+                    }
+                }
+            } else {
+                FormatTarget::NonTerm(first)
+            };
+            targets.push(target);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(targets)
     }
 
     /// Look ahead to distinguish a parameterized nonterminal header `Nt(n: Int) [-> Ast] {`

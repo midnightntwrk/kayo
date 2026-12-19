@@ -1290,6 +1290,116 @@ def __kayo_eq_KFnDecl (x y : KFnDecl) : Bool :=
   | .PartialFn a0 a1 a2 a3 a4 a5 a6, .PartialFn b0 b1 b2 b3 b4 b5 b6 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3) && (a4 == b4) && (a5 == b5) && (a6 == b6)
   | _, _ => false
 instance : BEq KFnDecl := ⟨__kayo_eq_KFnDecl⟩
+inductive KFormatTarget where
+  | NonTerm : String → KFormatTarget
+  | Ctor : String → String → KFormatTarget
+  | CtorField : String → String → String → KFormatTarget
+def __kayo_canon_KFormatTarget (x : KFormatTarget) : String :=
+  match x with
+  | .NonTerm a0 => "ctor(KFormatTarget::NonTerm(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Ctor a0 a1 => "ctor(KFormatTarget::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .CtorField a0 a1 a2 => "ctor(KFormatTarget::CtorField(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+instance : KayoCanon KFormatTarget := ⟨__kayo_canon_KFormatTarget⟩
+instance : Repr KFormatTarget where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KFormatTarget (x y : KFormatTarget) : Bool :=
+  match x, y with
+  | .NonTerm a0, .NonTerm b0 => (a0 == b0)
+  | .Ctor a0 a1, .Ctor b0 b1 => (a0 == b0) && (a1 == b1)
+  | .CtorField a0 a1 a2, .CtorField b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
+  | _, _ => false
+instance : BEq KFormatTarget := ⟨__kayo_eq_KFormatTarget⟩
+inductive KFormatTargetList where
+  | Single : KFormatTarget → KFormatTargetList
+  | Cons : KFormatTarget → KFormatTargetList → KFormatTargetList
+mutual
+def __kayo_canon_KFormatTargetList (x : KFormatTargetList) : String :=
+  match x with
+  | .Single a0 => "ctor(KFormatTargetList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KFormatTargetList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KFormatTargetList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KFormatTargetList := ⟨__kayo_canon_KFormatTargetList⟩
+instance : Repr KFormatTargetList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_KFormatTargetList (x y : KFormatTargetList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (a0 == b0)
+  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KFormatTargetList a1 b1)
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq KFormatTargetList := ⟨__kayo_eq_KFormatTargetList⟩
+inductive KStrLitList where
+  | Single : String → KStrLitList
+  | Cons : String → KStrLitList → KStrLitList
+mutual
+def __kayo_canon_KStrLitList (x : KStrLitList) : String :=
+  match x with
+  | .Single a0 => "ctor(KStrLitList::Single(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Cons a0 a1 => "ctor(KStrLitList::Cons(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KStrLitList a1)] ++ "))"
+termination_by structural x
+end
+instance : KayoCanon KStrLitList := ⟨__kayo_canon_KStrLitList⟩
+instance : Repr KStrLitList where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_KStrLitList (x y : KStrLitList) : Bool :=
+  match x, y with
+  | .Single a0, .Single b0 => (a0 == b0)
+  | .Cons a0 a1, .Cons b0 b1 => (a0 == b0) && (__kayo_eq_KStrLitList a1 b1)
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq KStrLitList := ⟨__kayo_eq_KStrLitList⟩
+inductive KFormatArgs where
+  | Lits : KStrLitList → KFormatArgs
+  | Inside : String → String → KFormatArgs
+  | Targets : KFormatTargetList → KFormatArgs
+def __kayo_canon_KFormatArgs (x : KFormatArgs) : String :=
+  match x with
+  | .Lits a0 => "ctor(KFormatArgs::Lits(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Inside a0 a1 => "ctor(KFormatArgs::Inside(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Targets a0 => "ctor(KFormatArgs::Targets(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+instance : KayoCanon KFormatArgs := ⟨__kayo_canon_KFormatArgs⟩
+instance : Repr KFormatArgs where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_eq_KFormatArgs (x y : KFormatArgs) : Bool :=
+  match x, y with
+  | .Lits a0, .Lits b0 => (a0 == b0)
+  | .Inside a0 a1, .Inside b0 b1 => (a0 == b0) && (a1 == b1)
+  | .Targets a0, .Targets b0 => (a0 == b0)
+  | _, _ => false
+instance : BEq KFormatArgs := ⟨__kayo_eq_KFormatArgs⟩
+inductive KFormatDir where
+  | Scoped : KFormatTargetList → (List KFormatDir) → KFormatDir
+  | Rule : String → KFormatArgs → KFormatDir
+mutual
+def __kayo_canon_KFormatDir (x : KFormatDir) : String :=
+  match x with
+  | .Scoped a0 a1 => "ctor(KFormatDir::Scoped(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), ("list([" ++ String.intercalate ", " (__kayo_canon_KFormatDir_nested0 a1) ++ "])" )] ++ "))"
+  | .Rule a0 a1 => "ctor(KFormatDir::Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+termination_by structural x
+def __kayo_canon_KFormatDir_nested0 (x : (List KFormatDir)) : List String :=
+  match x with
+  | [] => []
+  | a :: xs => (__kayo_canon_KFormatDir a) :: __kayo_canon_KFormatDir_nested0 xs
+termination_by structural x
+end
+instance : KayoCanon KFormatDir := ⟨__kayo_canon_KFormatDir⟩
+instance : Repr KFormatDir where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+mutual
+def __kayo_eq_KFormatDir (x y : KFormatDir) : Bool :=
+  match x, y with
+  | .Scoped a0 a1, .Scoped b0 b1 => (a0 == b0) && (__kayo_eq_KFormatDir_nested0 a1 b1)
+  | .Rule a0 a1, .Rule b0 b1 => (a0 == b0) && (a1 == b1)
+  | _, _ => false
+termination_by structural x
+def __kayo_eq_KFormatDir_nested0 (x y : (List KFormatDir)) : Bool :=
+  match x, y with
+  | [], [] => true
+  | a :: xs, b :: ys => (__kayo_eq_KFormatDir a b) && __kayo_eq_KFormatDir_nested0 xs ys
+  | _, _ => false
+termination_by structural x
+end
+instance : BEq KFormatDir := ⟨__kayo_eq_KFormatDir⟩
 inductive KGrammarRhs where
   | Ctor : String → String → KIdList → KGrammarRhs
   | UnitCtor : String → String → KGrammarRhs
@@ -1412,6 +1522,7 @@ inductive KGrammarIdentTail where
 inductive KGrammarItemDecl where
   | InlineToken : (List KAttr) → String → (Option KType) → String → KGrammarItemDecl
   | Precedence : (List KPrecLevel) → KGrammarItemDecl
+  | Format : (List KFormatDir) → KGrammarItemDecl
   | RuleEmpty : KGrammarRhs → KGrammarItemDecl
   | RuleLead : KGrammarSym → (List KGrammarSym) → KGrammarRhs → KGrammarItemDecl
   | IdentRule : String → KGrammarIdentTail → KGrammarItemDecl
@@ -1434,6 +1545,7 @@ def __kayo_canon_KGrammarItemDecl (x : KGrammarItemDecl) : String :=
   match x with
   | .InlineToken a0 a1 a2 a3 => "ctor(KGrammarItemDecl::InlineToken(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .Precedence a0 => "ctor(KGrammarItemDecl::Precedence(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Format a0 => "ctor(KGrammarItemDecl::Format(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .RuleEmpty a0 => "ctor(KGrammarItemDecl::RuleEmpty(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .RuleLead a0 a1 a2 => "ctor(KGrammarItemDecl::RuleLead(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .IdentRule a0 a1 => "ctor(KGrammarItemDecl::IdentRule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KGrammarIdentTail a1)] ++ "))"
@@ -1467,6 +1579,7 @@ def __kayo_eq_KGrammarItemDecl (x y : KGrammarItemDecl) : Bool :=
   match x, y with
   | .InlineToken a0 a1 a2 a3, .InlineToken b0 b1 b2 b3 => (a0 == b0) && (a1 == b1) && (a2 == b2) && (a3 == b3)
   | .Precedence a0, .Precedence b0 => (a0 == b0)
+  | .Format a0, .Format b0 => (a0 == b0)
   | .RuleEmpty a0, .RuleEmpty b0 => (a0 == b0)
   | .RuleLead a0 a1 a2, .RuleLead b0 b1 b2 => (a0 == b0) && (a1 == b1) && (a2 == b2)
   | .IdentRule a0 a1, .IdentRule b0 b1 => (a0 == b0) && (__kayo_eq_KGrammarIdentTail a1 b1)

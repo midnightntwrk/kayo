@@ -256,9 +256,37 @@ grammar KayoLang: KayoLex <-> KProgram {
     KGrammarItemDecl {
         attrs:KAttr* "token" Ident(n) ty:KOptTypeAnn? "=" StrLit(pat) ";" <-> KGrammarItemDecl::InlineToken(attrs, n, ty, pat);
         "precedence" "{" lvls:KPrecLevel* "}" <-> KGrammarItemDecl::Precedence(lvls);
+        "format" "{" dirs:KFormatDir* "}" <-> KGrammarItemDecl::Format(dirs);
         "<->" rhs:KGrammarRhs ";" <-> KGrammarItemDecl::RuleEmpty(rhs);
         s:KGrammarLitSym syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarItemDecl::RuleLead(s, syms, rhs);
         Ident(id) tail:KGrammarIdentTail <-> KGrammarItemDecl::IdentRule(id, tail);
+    }
+
+    KFormatDir {
+        "in" scs:KFormatTargetList "{" dirs:KFormatDir* "}" <-> KFormatDir::Scoped(scs, dirs);
+        Ident(verb) args:KFormatArgs ";" <-> KFormatDir::Rule(verb, args);
+    }
+
+    KFormatArgs {
+        StrLit(a) StrLit(b) <-> KFormatArgs::Inside(a, b);
+        ls:KStrLitList <-> KFormatArgs::Lits(ls);
+        ts:KFormatTargetList <-> KFormatArgs::Targets(ts);
+    }
+
+    KFormatTarget {
+        Ident(n) <-> KFormatTarget::NonTerm(n);
+        Ident(e) "::" Ident(v) <-> KFormatTarget::Ctor(e, v);
+        Ident(e) "::" Ident(v) "." Ident(f) <-> KFormatTarget::CtorField(e, v, f);
+    }
+
+    KFormatTargetList {
+        t:KFormatTarget <-> KFormatTargetList::Single(t);
+        t:KFormatTarget "," rest:KFormatTargetList <-> KFormatTargetList::Cons(t, rest);
+    }
+
+    KStrLitList {
+        StrLit(s) <-> KStrLitList::Single(s);
+        StrLit(s) "," rest:KStrLitList <-> KStrLitList::Cons(s, rest);
     }
 
     KGrammarLitSym -> KGrammarSym {
@@ -725,5 +753,42 @@ grammar KayoLang: KayoLex <-> KProgram {
         <-> KHandleArmList::Nil;
         a:KHandleArm <-> KHandleArmList::Single(a);
         a:KHandleArm "," rest:KHandleArmList <-> KHandleArmList::Cons(a, rest);
+    }
+
+    format {
+        tight_before ":", ",", ";";
+        tight_after "#", "..";
+        tight_around ".", "::";
+
+        block KTopItem::Struct, KTopItem::LinearStruct, KTopItem::AffineStruct, KTopItem::Enum, KTopItem::TapesGroup, KTopItem::TokensGroup, KTopItem::Effect, KTopItem::Mapping, KTopItem::Grammar, KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Match, KExpr::Block;
+        inline KTopItem::Import, KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct;
+        line KBlock;
+        blank_line KProgram::Program.items, KProgram::Program.tests;
+        group KTopItem::Import;
+
+        steerable KFieldDeclList, KParamList, KVariantList, KIdList, KTypeList, KFieldInitList, KExprList, KMatchArmList, KHandleArmList, KPatList, KTapeDeclList, KMappingArmList, KTokenDeclList;
+
+        tight KAttr::Flag, KAttr::Arg, KAttr::Decreases, KBitField::Lit, KBitField::HexLit, KBitField::Var, KExpr::Field, KExpr::Index, KExpr::Try, KExpr::Neg, KExpr::Not;
+
+        in KFnDecl::Fn, KFnDecl::PartialFn, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple {
+            tight_before "(";
+        }
+        in KType::Generic, KOptTypeParams::Some {
+            tight_before "<";
+            tight_inside "<" ">";
+        }
+        in KExpr::Lambda {
+            tight_inside "|" "|";
+        }
+        in KExpr::Forall, KExpr::Exists, KLawBody::ForallSlice, KLawBody::ForallVals {
+            space_after ".";
+        }
+        in KTopItem::Import {
+            tight_before "{";
+            tight_inside "{" "}";
+        }
+        in KExpr::StructLit, KExpr::QualStruct, KPat::AnonStruct, KPat::Struct, KPat::CtorStruct {
+            space_inside "{" "}";
+        }
     }
 }

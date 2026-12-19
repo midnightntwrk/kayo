@@ -539,6 +539,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         how_to_fix: "Align the start nonterminal's type annotation with the grammar header's target AST type.",
     },
     DiagnosticDoc {
+        code: "invalid-format-target",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::GrammarsAndTokens,
+        summary: "A `format { ... }` directive references an undeclared nonterminal, constructor, or binding",
+        explanation: "Every nonterminal (`Nt`), constructor (`Enum::Variant`), or named child binding (`Enum::Variant.field`) referenced in a co-located `grammar` `format { ... }` block must exist in that grammar so layout rules remain refactor-safe and verifiable.",
+        how_to_fix: "Check the spelling of the nonterminal, constructor, or production binding in the `format { ... }` block against the rules in the enclosing `grammar`.",
+    },
+    DiagnosticDoc {
         code: "invalid-scanner-machine",
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::GrammarsAndTokens,

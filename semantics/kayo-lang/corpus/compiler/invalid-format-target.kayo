@@ -1,0 +1,16 @@
+enum Expr {
+    Lit(Int),
+}
+
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+
+grammar G: Lex <-> Expr {
+    Num(n) <-> Expr::Lit(n);
+
+    format {
+        tight Expr::Missing;
+    }
+}

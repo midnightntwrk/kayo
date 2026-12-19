@@ -1137,6 +1137,9 @@ fn encode_grammar_interface(sink: &mut CanonSink, g: &CoreGrammar) {
         nonterms,
         token_dfas: _,
         lr_table: _,
+        // Strictly World-2 presentation metadata: formatting tweaks NEVER invalidate
+        // World-1 `DefDigest`, `world1_digest`, Lean proofs, or Z3 caches!
+        format: _,
     } = g;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(7);

@@ -10,11 +10,12 @@ use kayo_kore::ContentDigest;
 
 use crate::lang::ast::{
     Assoc, AttrItem, BinOp, BitField, ByteReadKind, DeclKey, DeclNamespace, EnumDecl, Expr,
-    FieldDecl, FieldPat, FnDecl, GrammarDeclBlock, GrammarItem, GrammarItemDecl, GrammarRepeat,
-    GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody, LawDecl, Linearity, MachineDecl,
-    MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel, Program, QueryClause, QueryDecl,
-    RuleDecl, StateExpr, StatePat, StateTrans, StructDecl, TapeDecl, TapeDiff, TestDecl, TokenDecl,
-    TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl, VariantKind, WhereClause,
+    FieldDecl, FieldPat, FnDecl, FormatDirective, FormatTarget, GrammarDeclBlock, GrammarItem,
+    GrammarItemDecl, GrammarRepeat, GrammarRhs, HandleArm, HookBind, HookDecl, HookFnSig, LawBody,
+    LawDecl, Linearity, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat, PrecLevel,
+    Program, QueryClause, QueryDecl, RuleDecl, StateExpr, StatePat, StateTrans, StructDecl,
+    TapeDecl, TapeDiff, TestDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, UnOp, VariantDecl,
+    VariantKind, WhereClause,
 };
 use crate::lang::cache::{update_len_prefixed, update_opt_len_prefixed};
 use crate::lang::parser::parse_program;
@@ -864,6 +865,120 @@ impl CanonEncode for GrammarRhs {
     }
 }
 
+impl CanonEncode for FormatTarget {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Ctor { enum_name, variant } => {
+                sink.write_tag(0);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+            }
+            Self::CtorField {
+                enum_name,
+                variant,
+                field,
+            } => {
+                sink.write_tag(1);
+                sink.write_str(enum_name);
+                sink.write_str(variant);
+                sink.write_str(field);
+            }
+            Self::NonTerm(nt) => {
+                sink.write_tag(2);
+                sink.write_str(nt);
+            }
+        }
+    }
+}
+
+impl CanonEncode for FormatDirective {
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn canon_encode(&self, sink: &mut CanonSink) {
+        match self {
+            Self::Tight(v) => {
+                sink.write_tag(0);
+                sink.write_slice(v);
+            }
+            Self::TightBefore(v) => {
+                sink.write_tag(1);
+                sink.write_slice(v);
+            }
+            Self::TightAfter(v) => {
+                sink.write_tag(2);
+                sink.write_slice(v);
+            }
+            Self::TightAround(v) => {
+                sink.write_tag(3);
+                sink.write_slice(v);
+            }
+            Self::SpaceBefore(v) => {
+                sink.write_tag(4);
+                sink.write_slice(v);
+            }
+            Self::SpaceAfter(v) => {
+                sink.write_tag(5);
+                sink.write_slice(v);
+            }
+            Self::TightInside { open, close } => {
+                sink.write_tag(6);
+                sink.write_str(open);
+                sink.write_str(close);
+            }
+            Self::SpaceInside { open, close } => {
+                sink.write_tag(7);
+                sink.write_str(open);
+                sink.write_str(close);
+            }
+            Self::Line(v) => {
+                sink.write_tag(8);
+                sink.write_slice(v);
+            }
+            Self::BlankLine(v) => {
+                sink.write_tag(9);
+                sink.write_slice(v);
+            }
+            Self::Group(v) => {
+                sink.write_tag(10);
+                sink.write_slice(v);
+            }
+            Self::Block(v) => {
+                sink.write_tag(11);
+                sink.write_slice(v);
+            }
+            Self::Inline(v) => {
+                sink.write_tag(12);
+                sink.write_slice(v);
+            }
+            Self::Indent(v) => {
+                sink.write_tag(13);
+                sink.write_slice(v);
+            }
+            Self::Steerable {
+                no_trailing_sep,
+                targets,
+            } => {
+                sink.write_tag(14);
+                sink.write_bool(*no_trailing_sep);
+                sink.write_slice(targets);
+            }
+            Self::Verbatim(v) => {
+                sink.write_tag(15);
+                sink.write_slice(v);
+            }
+            Self::Scoped {
+                scopes,
+                directives,
+                span: _,
+            } => {
+                sink.write_tag(16);
+                sink.write_slice(scopes);
+                sink.write_slice(directives);
+            }
+        }
+    }
+}
+
 impl CanonEncode for GrammarItemDecl {
     #[deny(clippy::wildcard_enum_match_arm)]
     fn canon_encode(&self, sink: &mut CanonSink) {
@@ -875,6 +990,13 @@ impl CanonEncode for GrammarItemDecl {
             Self::Precedence { levels, span: _ } => {
                 sink.write_tag(1);
                 sink.write_slice(levels);
+            }
+            Self::Format {
+                directives,
+                span: _,
+            } => {
+                sink.write_tag(4);
+                sink.write_slice(directives);
             }
             Self::Rule {
                 items,

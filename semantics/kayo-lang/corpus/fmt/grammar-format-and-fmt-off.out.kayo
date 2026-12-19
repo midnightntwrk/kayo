@@ -1,0 +1,59 @@
+enum MiniDoc {
+    Doc(List<MiniItem>),
+}
+
+enum MiniItem {
+    Imp(Str),
+    Def(Str, Int),
+}
+
+tokens MiniLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+    Num: Int = "[0-9]+",
+}
+
+grammar MiniG: MiniLex <-> MiniDoc {
+    MiniDoc {
+        items:MiniItem* <-> MiniDoc::Doc(items);
+    }
+
+    MiniItem {
+        "import" Ident(m) ";" <-> MiniItem::Imp(m);
+        "def" Ident(n) "=" Num(v) ";" <-> MiniItem::Def(n, v);
+    }
+
+    format {
+        tight_before ";";
+        tight_after "#";
+        blank_line MiniDoc::Doc.items;
+        group MiniItem::Imp, MiniItem::Def;
+        steerable MiniItem;
+        in MiniItem::Def {
+            tight_inside "(" ")";
+            tight_before ",", ";";
+        }
+    }
+}
+
+struct Pair {
+    a: U8,
+    b: U8,
+}
+
+// kayo-fmt: off
+fn  aligned_add( x : U8 , y : U8 ) -> U8 {   x + y   }
+
+// kayo-fmt: on
+
+fn make_pair(x: U8) -> Pair {
+    new Pair {
+        a: x, // keep multi-line via line comment
+        b: aligned_add(x, 1),
+    }
+}
+
+test main {
+    let p = make_pair(4);
+    p.a + p.b
+}

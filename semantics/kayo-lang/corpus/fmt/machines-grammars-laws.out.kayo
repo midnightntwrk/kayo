@@ -1,7 +1,7 @@
 // Machines, grammars with separated lists, laws with quantifiers, and fold queries (messy input).
 enum MiniExpr {
     Lit(Int),
-    Pair(List<MiniExpr>)
+    Pair(List<MiniExpr>),
 }
 
 tokens MiniLex {
@@ -17,11 +17,11 @@ grammar MiniG: MiniLex <-> MiniExpr {
 machine StepCounter {
     tapes {
         count: U64,
-        limit: U64
+        limit: U64,
     }
 
     rule inc {
-        count: c => c + 1
+        count: c => c + 1,
     } where {
         requires c < limit;
     }

@@ -1,6 +1,6 @@
 // Hex literals, pipe chains, nested generics, right-shift, and `bits!` codecs (messy input).
 enum Nib {
-    Val(U8)
+    Val(U8),
 }
 
 fn first_val(xs: List<Option<U8>>) -> U8 {

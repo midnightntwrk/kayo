@@ -1,13 +1,13 @@
 // Steerable single-line vs multi-line struct literals (trailing comma & non-destructive newline steering).
 struct Point {
     x: U64,
-    y: U64
+    y: U64,
 }
 
 struct Env {
     a: U64,
     b: U64,
-    c: U64
+    c: U64,
 }
 
 fn make_point() -> Point {

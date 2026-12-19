@@ -817,7 +817,13 @@ fn collect_tok_name_set(toks: List<ObjTokSpec>, acc: Set<Str>) -> Set<Str> {
     }
 }
 
-partial fn extract_obj_grammar_block(cur_nt: Str, ds: List<KGrammarItemDecl>, toks: List<ObjTokSpec>, raw_rls: List<(Str, List<KGrammarSym>, KGrammarRhs)>, pmap: Map<Str, (Int, Str)>) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
+partial fn extract_obj_grammar_block(
+    cur_nt: Str,
+    ds: List<KGrammarItemDecl>,
+    toks: List<ObjTokSpec>,
+    raw_rls: List<(Str, List<KGrammarSym>, KGrammarRhs)>,
+    pmap: Map<Str, (Int, Str)>,
+) -> (List<ObjTokSpec>, List<(Str, List<KGrammarSym>, KGrammarRhs)>, Map<Str, (Int, Str)>) {
     match ds {
         [] => (toks, raw_rls, pmap),
         [d, rest @ ..] => match d {
@@ -829,6 +835,7 @@ partial fn extract_obj_grammar_block(cur_nt: Str, ds: List<KGrammarItemDecl>, to
                 let pm2 = build_prec_map(lvls, 1, pmap);
                 extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, pm2)
             },
+            KGrammarItemDecl::Format(_) => extract_obj_grammar_block(cur_nt, rest, toks, raw_rls, pmap),
             KGrammarItemDecl::RuleEmpty(rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, [], rhs)), pmap),
             KGrammarItemDecl::RuleLead(s, more, rhs) => extract_obj_grammar_block(cur_nt, rest, toks, List::push(raw_rls, (cur_nt, List::concat([s], more), rhs)), pmap),
             KGrammarItemDecl::IdentRule(id, tail) => match tail {
@@ -892,18 +899,78 @@ fn add_lit(lit: Str, lits: Set<Str>, lit_list: List<Str>) -> (Set<Str>, List<Str
     }
 }
 
-fn lower_rule_syms(cur_nt: Str, syms: List<KGrammarSym>, pos: U64, tok_names: Set<Str>, out_syms: List<CfgSym>, binds: List<(Str, U64)>, seen_helpers: Set<Str>, helpers: List<CfgRule>, lits: Set<Str>, hl_lits: Set<Str>, lit_list: List<Str>) -> (List<CfgSym>, List<(Str, U64)>, Set<Str>, List<CfgRule>, Set<Str>, Set<Str>, List<Str>) {
+fn lower_rule_syms(
+    cur_nt: Str,
+    syms: List<KGrammarSym>,
+    pos: U64,
+    tok_names: Set<Str>,
+    out_syms: List<CfgSym>,
+    binds: List<(Str, U64)>,
+    seen_helpers: Set<Str>,
+    helpers: List<CfgRule>,
+    lits: Set<Str>,
+    hl_lits: Set<Str>,
+    lit_list: List<Str>,
+) -> (List<CfgSym>, List<(Str, U64)>, Set<Str>, List<CfgRule>, Set<Str>, Set<Str>, List<Str>) {
     match syms {
         [] => (out_syms, binds, seen_helpers, helpers, lits, hl_lits, lit_list),
         [s, rest @ ..] => match s {
             KGrammarSym::Lit(raw) => {
                 let lit = Str::unescape_lit(raw);
                 let (lits2, ll2) = add_lit(lit, lits, lit_list);
-                lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Lit(lit)), binds, seen_helpers, helpers, lits2, Set::insert(hl_lits, lit), ll2)
+                lower_rule_syms(
+                    cur_nt,
+                    rest,
+                    pos + 1,
+                    tok_names,
+                    List::push(out_syms, CfgSym::Lit(lit)),
+                    binds,
+                    seen_helpers,
+                    helpers,
+                    lits2,
+                    Set::insert(hl_lits, lit),
+                    ll2,
+                )
             },
-            KGrammarSym::TokCap(tname, v) => lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Tok(tname)), List::push(binds, (v, pos)), seen_helpers, helpers, lits, hl_lits, lit_list),
-            KGrammarSym::NonTerm(v) => lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, CfgSym::Nt(cur_nt)), List::push(binds, (v, pos)), seen_helpers, helpers, lits, hl_lits, lit_list),
-            KGrammarSym::TypedOne(v, nt) => lower_rule_syms(cur_nt, rest, pos + 1, tok_names, List::push(out_syms, ref_cfg_sym(nt, tok_names)), List::push(binds, (v, pos)), seen_helpers, helpers, lits, hl_lits, lit_list),
+            KGrammarSym::TokCap(tname, v) => lower_rule_syms(
+                cur_nt,
+                rest,
+                pos + 1,
+                tok_names,
+                List::push(out_syms, CfgSym::Tok(tname)),
+                List::push(binds, (v, pos)),
+                seen_helpers,
+                helpers,
+                lits,
+                hl_lits,
+                lit_list,
+            ),
+            KGrammarSym::NonTerm(v) => lower_rule_syms(
+                cur_nt,
+                rest,
+                pos + 1,
+                tok_names,
+                List::push(out_syms, CfgSym::Nt(cur_nt)),
+                List::push(binds, (v, pos)),
+                seen_helpers,
+                helpers,
+                lits,
+                hl_lits,
+                lit_list,
+            ),
+            KGrammarSym::TypedOne(v, nt) => lower_rule_syms(
+                cur_nt,
+                rest,
+                pos + 1,
+                tok_names,
+                List::push(out_syms, ref_cfg_sym(nt, tok_names)),
+                List::push(binds, (v, pos)),
+                seen_helpers,
+                helpers,
+                lits,
+                hl_lits,
+                lit_list,
+            ),
             KGrammarSym::TypedOpt(v, nt) => {
                 let hname = nt ++ "#opt";
                 let item_sym = ref_cfg_sym(nt, tok_names);
@@ -983,7 +1050,18 @@ fn record_infix_tok_prec(rhs: List<CfgSym>, idx: U64, lvl: Int, assoc: Str, acc:
     }
 }
 
-fn lower_all_obj_rules(raw: List<(Str, List<KGrammarSym>, KGrammarRhs)>, pmap: Map<Str, (Int, Str)>, tok_names: Set<Str>, rules: List<CfgRule>, seen_helpers: Set<Str>, helpers: List<CfgRule>, tok_prec: Map<Str, (Int, Str)>, lits: Set<Str>, hl_lits: Set<Str>, lit_list: List<Str>) -> (List<CfgRule>, Map<Str, (Int, Str)>, Set<Str>, Set<Str>, List<Str>) {
+fn lower_all_obj_rules(
+    raw: List<(Str, List<KGrammarSym>, KGrammarRhs)>,
+    pmap: Map<Str, (Int, Str)>,
+    tok_names: Set<Str>,
+    rules: List<CfgRule>,
+    seen_helpers: Set<Str>,
+    helpers: List<CfgRule>,
+    tok_prec: Map<Str, (Int, Str)>,
+    lits: Set<Str>,
+    hl_lits: Set<Str>,
+    lit_list: List<Str>,
+) -> (List<CfgRule>, Map<Str, (Int, Str)>, Set<Str>, Set<Str>, List<Str>) {
     match raw {
         [] => (List::concat(rules, helpers), tok_prec, lits, hl_lits, lit_list),
         [(lhs, syms, rhs), rest @ ..] => {
@@ -1344,7 +1422,14 @@ fn insert_lr_action(act: Map<(U64, Str), LrAction>, st: U64, tok_key: Str, incom
     Map::insert(act, (st, tok_key), merged)
 }
 
-fn populate_reductions(st: U64, items: List<(U64, U64)>, rules: List<CfgRule>, follows: Map<Str, List<Str>>, tok_prec: Map<Str, (Int, Str)>, act: Map<(U64, Str), LrAction>) -> Map<(U64, Str), LrAction> {
+fn populate_reductions(
+    st: U64,
+    items: List<(U64, U64)>,
+    rules: List<CfgRule>,
+    follows: Map<Str, List<Str>>,
+    tok_prec: Map<Str, (Int, Str)>,
+    act: Map<(U64, Str), LrAction>,
+) -> Map<(U64, Str), LrAction> {
     List::fold(items, act, |acc, it| {
         let (ri, dot) = it;
         match List::get(rules, ri) {
@@ -1363,7 +1448,16 @@ fn populate_reductions(st: U64, items: List<(U64, U64)>, rules: List<CfgRule>, f
     })
 }
 
-partial fn build_lr1_states_loop(cursor: U64, sts_in: List<(Set<(U64, U64)>, List<(U64, U64)>)>, act: Map<(U64, Str), LrAction>, goto_tbl: Map<(U64, Str), U64>, rules: List<CfgRule>, follows: Map<Str, List<Str>>, tok_prec: Map<Str, (Int, Str)>, fuel: U64) -> LrTable {
+partial fn build_lr1_states_loop(
+    cursor: U64,
+    sts_in: List<(Set<(U64, U64)>, List<(U64, U64)>)>,
+    act: Map<(U64, Str), LrAction>,
+    goto_tbl: Map<(U64, Str), U64>,
+    rules: List<CfgRule>,
+    follows: Map<Str, List<Str>>,
+    tok_prec: Map<Str, (Int, Str)>,
+    fuel: U64,
+) -> LrTable {
     if fuel == 0 || cursor >= List::len(sts_in) {
         new LrTable { rules: rules, action: act, goto: goto_tbl }
     } else {

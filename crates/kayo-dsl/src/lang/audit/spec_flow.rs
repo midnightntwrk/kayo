@@ -516,9 +516,186 @@ pub(super) fn run_external_driver_audit(
         });
     }
 
+    // Evaluate host-tool formatting projections (`[[projection]] kind = "fmt"`): supports BOTH
+    // `kayo-lang` (`oracle = "kayo-dsl-fmt"`) AND any user-defined DSL (`grammar = "<Name>"`),
+    // feeding CST-kind / slot / token-pair / lint / production coverage into `[[obligation]]`s
+    // and assembling the 5-axis `FmtCompletenessSummary` (`FMT-2`).
     let mut fmt_fired_rules: BTreeSet<String> = BTreeSet::new();
+    let mut fmt_completeness: Option<super::FmtCompletenessSummary> = None;
+    let fmt_property_cases: BTreeSet<String> = flow_meta
+        .property
+        .iter()
+        .filter(|p| {
+            manifest
+                .projection
+                .iter()
+                .any(|pr| pr.name == p.projection && pr.kind == "fmt")
+        })
+        .flat_map(|p| p.cases.iter().cloned())
+        .collect();
+
     for proj in manifest.projection.iter().filter(|p| p.kind == "fmt") {
+        if let Some(grammar_name) = proj.grammar.as_deref() {
+            let leg_key = format!("{}:grammar:{grammar_name}", proj.name);
+            let Some(grammar) = base_core.grammars.iter().find(|g| g.name == grammar_name) else {
+                continue;
+            };
+            let mut dirty_cases: Vec<(String, String)> = Vec::new();
+            let mut prods_hit_dirty: BTreeSet<String> = BTreeSet::new();
+            let mut dirs_hit: BTreeSet<String> = BTreeSet::new();
+            let mut pairs_hit: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut pos_lint = false;
+            let mut neg_lint = false;
+
+            for case in &mut case_entries {
+                if case.source.trim().is_empty()
+                    || case.id.contains("::")
+                    || case.outcome_kind == "waived"
+                {
+                    continue;
+                }
+                let parsed = crate::lang::cst::parse_grammar_cst_resilient(grammar, &case.source);
+                if !parsed.is_ok() {
+                    case.legs.insert(
+                        leg_key.clone(),
+                        LegCell::from_verdict(
+                            &LegVerdict::StaticRefusalAgree,
+                            Some("refused:parse-error".to_owned()),
+                        ),
+                    );
+                    continue;
+                }
+                match crate::lang::cst::format_grammar_source_detailed(grammar, &case.source) {
+                    Ok(det) => {
+                        for p in &det.coverage.prods_hit {
+                            fmt_fired_rules.insert(format!("fmt_prod::{p}"));
+                            if !det.unchanged {
+                                prods_hit_dirty.insert(p.clone());
+                            }
+                        }
+                        for d in &det.coverage.directives_hit {
+                            fmt_fired_rules.insert(format!("fmt_dir::{d}"));
+                            dirs_hit.insert(d.clone());
+                        }
+                        for pair in &det.coverage.token_pairs_hit {
+                            pairs_hit.insert(pair.clone());
+                        }
+                        if !det.lints.is_empty() {
+                            pos_lint = true;
+                            fmt_fired_rules.insert("fmt_lint::smashed-line".to_owned());
+                        } else if det.formatted.lines().any(|l| l.len() > 140) {
+                            neg_lint = true;
+                        }
+                        if !det.unchanged || fmt_property_cases.contains(&case.id) {
+                            dirty_cases.push((case.source.clone(), det.formatted.clone()));
+                        }
+                        let out_hash = super::review::blake3_hex(&det.formatted);
+                        case.legs.insert(
+                            leg_key.clone(),
+                            LegCell::from_verdict(
+                                &LegVerdict::Agree,
+                                Some(format!("ok:blake3:{out_hash}")),
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        case.parity_ok = false;
+                        case.legs.insert(
+                            leg_key.clone(),
+                            LegCell::from_verdict(
+                                &LegVerdict::Disagree {
+                                    expected: CanonicalOutcome::Finished {
+                                        value: "ok:generic-cst-fmt".to_owned(),
+                                    },
+                                    actual: CanonicalOutcome::Finished {
+                                        value: format!("err:{err}"),
+                                    },
+                                },
+                                Some(format!("err:{err}")),
+                            ),
+                        );
+                    }
+                }
+            }
+
+            let all_prods = crate::lang::cst::grammar_production_labels(grammar);
+            let missing_constructs: Vec<String> = all_prods
+                .iter()
+                .filter(|p| !prods_hit_dirty.contains(*p))
+                .cloned()
+                .collect();
+            let all_dirs = crate::lang::cst::grammar_format_directive_keys(grammar);
+            let missing_slots: Vec<String> = all_dirs
+                .iter()
+                .filter(|d| !dirs_hit.contains(*d))
+                .cloned()
+                .collect();
+            let all_pairs = crate::lang::cst::reachable_terminal_pairs(grammar);
+            let missing_pairs: Vec<String> = all_pairs
+                .iter()
+                .filter(|(a, b)| {
+                    let a_lit = a.strip_prefix("lit:");
+                    let b_lit = b.strip_prefix("lit:");
+                    match (a_lit, b_lit) {
+                        (Some(al), Some(bl)) => !pairs_hit.contains(&(al.to_owned(), bl.to_owned())),
+                        _ => false,
+                    }
+                })
+                .map(|(a, b)| format!("{a} -> {b}"))
+                .collect();
+            let mut missing_lint_checks = Vec::new();
+            if !pos_lint {
+                missing_lint_checks.push("positive:smashed-line".to_owned());
+            }
+            if !neg_lint {
+                missing_lint_checks.push("negative-exemption:smashed-line".to_owned());
+            }
+            let mut survived_mutants = Vec::new();
+            for &m in crate::lang::cst::GenericFmtMutantKind::ALL {
+                let killed = dirty_cases.iter().any(|(src, canon)| {
+                    match crate::lang::cst::format_grammar_source_with_mutant(grammar, src, m) {
+                        Err(_) => true,
+                        Ok(out) => out != *canon,
+                    }
+                });
+                if !killed {
+                    survived_mutants.push(m.id().to_owned());
+                }
+            }
+            fmt_completeness = Some(super::FmtCompletenessSummary {
+                mode: format!("grammar:{grammar_name}"),
+                dirty_transform_cases: dirty_cases.len(),
+                constructs_hit: all_prods.len().saturating_sub(missing_constructs.len()),
+                constructs_total: all_prods.len(),
+                missing_constructs,
+                slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
+                slots_total: all_dirs.len(),
+                missing_slots,
+                pairs_hit: all_pairs.len().saturating_sub(missing_pairs.len()),
+                pairs_total: all_pairs.len(),
+                missing_pairs,
+                lint_checks_passed: 2 - missing_lint_checks.len(),
+                lint_checks_total: 2,
+                missing_lint_checks,
+                mutants_killed: crate::lang::cst::GenericFmtMutantKind::ALL
+                    .len()
+                    .saturating_sub(survived_mutants.len()),
+                mutants_total: crate::lang::cst::GenericFmtMutantKind::ALL.len(),
+                survived_mutants,
+            });
+            continue;
+        }
+
+        // Native `kayo-lang` CST formatter (`oracle = "kayo-dsl-fmt"`).
         let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
+        let mut dirty_nodes: BTreeSet<String> = BTreeSet::new();
+        let mut dirty_slots: BTreeSet<String> = BTreeSet::new();
+        let mut dirty_pairs: BTreeSet<String> = BTreeSet::new();
+        let mut lint_pos_rules: BTreeSet<String> = BTreeSet::new();
+        let mut lint_neg_exemptions: BTreeSet<String> = BTreeSet::new();
+        let mut fmt_mutant_corpus: Vec<(String, String)> = Vec::new();
+        let mut dirty_transform_cases = 0usize;
+
         for case in &mut case_entries {
             if !Path::new(&case.path)
                 .extension()
@@ -543,15 +720,49 @@ pub(super) fn run_external_driver_audit(
                 crate::lang::fmt::FormatOptions::default(),
             ) {
                 Ok(det) => {
+                    let is_dirty = !det.unchanged;
+                    let is_fmt_case = is_dirty || fmt_property_cases.contains(&case.id);
+                    if is_dirty {
+                        dirty_transform_cases += 1;
+                    }
                     for (node_name, hits) in &det.coverage.node_kinds {
                         if *hits > 0 {
                             fmt_fired_rules.insert(format!("fmt::{node_name}"));
+                            if is_dirty {
+                                dirty_nodes.insert(node_name.clone());
+                            }
                         }
                     }
                     for (slot, hits) in &det.coverage.slots {
                         if *hits > 0 {
                             fmt_fired_rules.insert(format!("fmt_slot::{slot}"));
+                            if is_fmt_case {
+                                dirty_slots.insert(slot.clone());
+                            }
                         }
+                    }
+                    for (pair, hits) in &det.coverage.token_pairs {
+                        if *hits > 0 {
+                            fmt_fired_rules.insert(format!("fmt_pair::{pair}"));
+                            if is_dirty {
+                                dirty_pairs.insert(pair.clone());
+                            }
+                        }
+                    }
+                    for (rule_code, hits) in &det.coverage.lint_rules {
+                        if *hits > 0 {
+                            fmt_fired_rules.insert(format!("fmt_lint::{rule_code}"));
+                            lint_pos_rules.insert(rule_code.clone());
+                        }
+                    }
+                    if det.lints.is_empty() && det.formatted.lines().any(|l| l.len() > 140) {
+                        lint_neg_exemptions
+                            .insert(crate::lang::fmt::LintRule::SmashedLine.code().to_owned());
+                    }
+                    if fmt_property_cases.contains(&case.id)
+                        || (is_dirty && fmt_mutant_corpus.len() < 48)
+                    {
+                        fmt_mutant_corpus.push((case.source.clone(), det.formatted.clone()));
                     }
                     let out_hash = super::review::blake3_hex(&det.formatted);
                     case.legs.insert(
@@ -581,6 +792,71 @@ pub(super) fn run_external_driver_audit(
                 }
             }
         }
+
+        let all_nodes = crate::lang::parser::cst::KayoSyntaxKind::ALL_INTERIOR;
+        let missing_constructs: Vec<String> = all_nodes
+            .iter()
+            .filter(|k| !dirty_nodes.contains(k.name()))
+            .map(|k| k.name().to_owned())
+            .collect();
+        let all_slots = crate::lang::fmt::FmtSlot::ALL;
+        let missing_slots: Vec<String> = all_slots
+            .iter()
+            .filter(|s| !dirty_slots.contains(s.name()))
+            .map(|s| s.name().to_owned())
+            .collect();
+        let all_pairs = crate::lang::fmt::FmtTokenPair::ALL;
+        let missing_pairs: Vec<String> = all_pairs
+            .iter()
+            .filter(|p| !dirty_pairs.contains(p.name()))
+            .map(|p| p.name().to_owned())
+            .collect();
+        let all_lints = crate::lang::fmt::LintRule::ALL;
+        let mut missing_lint_checks = Vec::new();
+        for &rule in all_lints {
+            if !lint_pos_rules.contains(rule.code()) {
+                missing_lint_checks.push(format!("positive:{}", rule.code()));
+            }
+            if !lint_neg_exemptions.contains(rule.code()) {
+                missing_lint_checks.push(format!("negative-exemption:{}", rule.code()));
+            }
+        }
+        let all_mutants = crate::lang::fmt::FmtMutantKind::ALL;
+        let mut survived_mutants = Vec::new();
+        for &m in all_mutants {
+            let killed = fmt_mutant_corpus.iter().any(|(src, canon)| {
+                match crate::lang::fmt::format_source_with_mutant(
+                    src,
+                    crate::lang::fmt::FormatOptions::default(),
+                    m,
+                ) {
+                    Err(_) => true,
+                    Ok(out) => out != *canon,
+                }
+            });
+            if !killed {
+                survived_mutants.push(m.id().to_owned());
+            }
+        }
+        fmt_completeness = Some(super::FmtCompletenessSummary {
+            mode: "kayo-dsl-fmt".to_owned(),
+            dirty_transform_cases,
+            constructs_hit: all_nodes.len().saturating_sub(missing_constructs.len()),
+            constructs_total: all_nodes.len(),
+            missing_constructs,
+            slots_hit: all_slots.len().saturating_sub(missing_slots.len()),
+            slots_total: all_slots.len(),
+            missing_slots,
+            pairs_hit: all_pairs.len().saturating_sub(missing_pairs.len()),
+            pairs_total: all_pairs.len(),
+            missing_pairs,
+            lint_checks_passed: (all_lints.len() * 2).saturating_sub(missing_lint_checks.len()),
+            lint_checks_total: all_lints.len() * 2,
+            missing_lint_checks,
+            mutants_killed: all_mutants.len().saturating_sub(survived_mutants.len()),
+            mutants_total: all_mutants.len(),
+            survived_mutants,
+        });
     }
 
     super::object::compare(
@@ -905,11 +1181,26 @@ pub(super) fn run_external_driver_audit(
     }
 
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, &manifest);
+    let valid_corpus_sources: Vec<(String, String)> = report
+        .cases
+        .iter()
+        .filter(|c| {
+            Path::new(&c.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+                && !c.source.trim().is_empty()
+                && !c.id.contains("::")
+                && c.outcome_kind != "waived"
+                && crate::lang::parser::parse_cst(&c.source).is_ok()
+        })
+        .map(|c| (c.id.clone(), c.source.clone()))
+        .collect();
     let transform_summary = audit_core_transforms(
         &base_core,
         spec_cov.case_dep_sets.len(),
         &spec_root,
         flow_meta.audit.require_fmt,
+        &valid_corpus_sources,
     );
     let tf_failed = transform_summary.failures.len();
     report.axes.push(super::AxisScore::build(
@@ -938,19 +1229,121 @@ pub(super) fn run_external_driver_audit(
         });
     }
     report.transforms = Some(transform_summary);
+
+    // Attach 5-axis Formatter & Lint Completeness (`FMT-2`) axis + `--next` gaps + `--gate`.
+    if let Some(fc) = fmt_completeness {
+        let total_checks = fc.constructs_total
+            + fc.slots_total
+            + fc.pairs_total
+            + fc.lint_checks_total
+            + fc.mutants_total;
+        let passed_checks = fc.constructs_hit
+            + fc.slots_hit
+            + fc.pairs_hit
+            + fc.lint_checks_passed
+            + fc.mutants_killed;
+        let uncovered_checks = total_checks.saturating_sub(passed_checks);
+        report.axes.push(super::AxisScore::build(
+            "coverage",
+            "fmt-completeness",
+            format!("Formatter & Lint Completeness ({})", fc.mode),
+            false,
+            passed_checks,
+            0,
+            0,
+            uncovered_checks,
+            "coverage",
+        ));
+        if flow_meta.audit.require_fmt_completeness {
+            for c in &fc.missing_constructs {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-completeness".to_owned(),
+                    id: format!("fmt-construct:{c}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("CST construct `{c}` has 0 dirty-to-clean `fmt` corpus hits"),
+                    action: format!("Add a messy->canonical pair exercising `{c}` in `corpus/fmt/`"),
+                });
+            }
+            for s in &fc.missing_slots {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-completeness".to_owned(),
+                    id: format!("fmt-slot:{s}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Formatting slot/directive `{s}` has 0 `fmt` corpus hits"),
+                    action: format!("Add a `corpus/fmt/` case exercising `{s}`"),
+                });
+            }
+            for p in &fc.missing_pairs {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-completeness".to_owned(),
+                    id: format!("fmt-pair:{p}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Token-boundary spacing class `{p}` has 0 dirty-to-clean `fmt` hits"),
+                    action: format!("Add a messy->canonical `corpus/fmt/` pair exercising `{p}`"),
+                });
+            }
+            for l in &fc.missing_lint_checks {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-completeness".to_owned(),
+                    id: format!("fmt-lint:{l}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Lint completeness check `{l}` is uncovered"),
+                    action: format!("Add a `corpus/fmt/` case covering `{l}`"),
+                });
+            }
+            for m in &fc.survived_mutants {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-completeness".to_owned(),
+                    id: m.clone(),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Formatter mutant `{m}` survived `corpus/fmt/`"),
+                    action: format!("Pin a dirty->canonical `corpus/fmt/` pair that kills `{m}`"),
+                });
+            }
+            if uncovered_checks > 0 {
+                report.gate_ok = false;
+                report.gate_failures.push(format!(
+                    "Formatter & lint completeness ({passed_checks}/{total_checks}) has {uncovered_checks} gap(s) (constructs {}/{}, slots {}/{}, pairs {}/{}, lints {}/{}, mutants {}/{})",
+                    fc.constructs_hit,
+                    fc.constructs_total,
+                    fc.slots_hit,
+                    fc.slots_total,
+                    fc.pairs_hit,
+                    fc.pairs_total,
+                    fc.lint_checks_passed,
+                    fc.lint_checks_total,
+                    fc.mutants_killed,
+                    fc.mutants_total,
+                ));
+            }
+        }
+        report.fmt_completeness = Some(Box::new(fc));
+    }
+    report.gaps.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.axis.cmp(&b.axis))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     Ok(report)
 }
 
 #[expect(
     clippy::too_many_lines,
     clippy::large_stack_frames,
-    reason = "runs all 10 native Core-IR, sensitivity, Spec-EMI, metamorphic cache, comment, fmt, and whitespace checks"
+    reason = "runs all native Core-IR, sensitivity, Spec-EMI, metamorphic cache, comment, fmt, perturbation, and differential CST checks"
 )]
 fn audit_core_transforms(
     base_core: &crate::lang::core_ir::CoreProgram,
     case_depsets_recorded: usize,
     spec_root: &Path,
     require_fmt_fixed_point: bool,
+    valid_corpus_sources: &[(String, String)],
 ) -> super::TransformAuditSummary {
     let base_table = base_core.digest_table();
     let mut failures = Vec::new();
@@ -1097,39 +1490,146 @@ fn audit_core_transforms(
             passed += 1;
         }
 
-        // 7. Seeded whitespace-perturbation metamorphic check: perturbing indentation/spaces
-        // preserves `canon_surface` AND converges to the exact same `blake3(fmt(src))`.
+        // 7. Full-corpus seeded whitespace + blank-line + comment-injection perturbation check:
+        // perturbing indentation, horizontal spacing, and blank lines across ALL `[spec]` files
+        // AND ALL valid `.kayo` corpus cases preserves `canon_surface` AND converges to the exact
+        // same `blake3(fmt(src))` (`FMT-2` Axis 5).
         total += 1;
         let mut ws_meta_ok = true;
-        if let Some(sample_file) = spec_kayo_files.first()
-            && let Ok(src) = std::fs::read_to_string(sample_file)
-        {
-            let perturbed = perturb_safe_whitespace(&src);
+        for file in &spec_kayo_files {
+            if let Ok(src) = std::fs::read_to_string(file) {
+                let perturbed = perturb_safe_whitespace(&src);
+                match (
+                    crate::lang::fmt::format_source(&src),
+                    crate::lang::fmt::format_source(&perturbed),
+                    crate::lang::hash::canon_surface_source(&src),
+                    crate::lang::hash::canon_surface_source(&perturbed),
+                ) {
+                    (Ok(fa), Ok(fb), Ok(ha), Ok(hb)) if fa == fb && ha == hb => {}
+                    (Ok(fa), Ok(fb), _, _) if fa != fb => {
+                        ws_meta_ok = false;
+                        failures.push(format!(
+                            "whitespace-convergence: perturbed spec `{}` did not converge to identical formatted bytes",
+                            file.display()
+                        ));
+                    }
+                    _ => {
+                        ws_meta_ok = false;
+                        failures.push(format!(
+                            "whitespace-invariance: perturbed spec `{}` drifted in canon_surface or parse",
+                            file.display()
+                        ));
+                    }
+                }
+                let commented = format!("// kayo-perturb-comment\n{src}");
+                if let (Ok(ha), Ok(hc), Ok(fc)) = (
+                    crate::lang::hash::canon_surface_source(&src),
+                    crate::lang::hash::canon_surface_source(&commented),
+                    crate::lang::fmt::format_source(&commented),
+                ) {
+                    if ha != hc || !fc.contains("// kayo-perturb-comment") {
+                        ws_meta_ok = false;
+                        failures.push(format!(
+                            "comment-perturbation: `{}` drifted under leading comment injection",
+                            file.display()
+                        ));
+                    }
+                } else {
+                    ws_meta_ok = false;
+                    failures.push(format!(
+                        "comment-perturbation: `{}` failed parse/fmt under comment injection",
+                        file.display()
+                    ));
+                }
+            }
+        }
+        for (cid, src) in valid_corpus_sources {
+            if src.contains("kayo-fmt: off") || src.contains("kayo-fmt:off") {
+                continue;
+            }
+            let perturbed = perturb_safe_whitespace(src);
             match (
-                crate::lang::fmt::format_source(&src),
+                crate::lang::fmt::format_source(src),
                 crate::lang::fmt::format_source(&perturbed),
-                crate::lang::hash::canon_surface_source(&src),
+                crate::lang::hash::canon_surface_source(src),
                 crate::lang::hash::canon_surface_source(&perturbed),
             ) {
                 (Ok(fa), Ok(fb), Ok(ha), Ok(hb)) if fa == fb && ha == hb => {}
                 (Ok(fa), Ok(fb), _, _) if fa != fb => {
                     ws_meta_ok = false;
                     failures.push(format!(
-                        "whitespace-convergence: perturbed `{}` did not converge to identical formatted bytes",
-                        sample_file.display()
+                        "whitespace-convergence: perturbed corpus `{cid}` did not converge to identical formatted bytes"
                     ));
+                    break;
                 }
                 _ => {
                     ws_meta_ok = false;
                     failures.push(format!(
-                        "whitespace-invariance: perturbed `{}` drifted in canon_surface or parse",
-                        sample_file.display()
+                        "whitespace-invariance: perturbed corpus `{cid}` drifted in canon_surface or parse"
                     ));
+                    break;
                 }
             }
         }
         if ws_meta_ok {
             passed += 1;
+        }
+
+        // 8b (`FMT-9`): Differential CST Parity between hand-written `parser/cst.rs` and
+        // self-hosted `syntax.kayo` + `format { ... }` when `[spec]` declares `grammar KayoLang`.
+        if let Some(kayo_lang_g) = base_core
+            .grammars
+            .iter()
+            .find(|g| g.name == "KayoLang" && g.format.is_some())
+        {
+            total += 1;
+            let mut cst_parity_ok = true;
+            let parity_samples = [
+                "import alpha::{a, b};\nimport beta::{c};\n\nfn add(x: U8, y: U8) -> U8 {\n    x + y\n}\n",
+                "struct Pair {\n    a: U8,\n    b: Option<List<U8>>,\n}\n\nfn make(x: U8) -> Pair {\n    let f = |v| v + 1;\n    new Pair { a: f(x), b: None }\n}\n",
+            ];
+            for (idx, sample) in parity_samples.iter().enumerate() {
+                let rust_cst = crate::lang::parser::parse_cst(sample);
+                let gen_cst = crate::lang::cst::parse_grammar_cst_resilient(kayo_lang_g, sample);
+                if !rust_cst.is_ok()
+                    || !gen_cst.is_ok()
+                    || gen_cst.root.full_text() != *sample
+                    || rust_cst.root.non_trivia_token_texts()
+                        != gen_cst.root.non_trivia_token_texts()
+                    || rust_cst.root.comment_texts() != gen_cst.root.comment_texts()
+                {
+                    cst_parity_ok = false;
+                    failures.push(format!(
+                        "differential-cst-parity: sample #{idx} diverged between parser/cst.rs and syntax.kayo"
+                    ));
+                    break;
+                }
+                match (
+                    crate::lang::fmt::format_source(sample),
+                    crate::lang::cst::format_grammar_source(kayo_lang_g, sample),
+                ) {
+                    (Ok(rf), Ok(gf)) if rf == gf => {}
+                    (Ok(rf), Ok(gf)) => {
+                        cst_parity_ok = false;
+                        failures.push(format!(
+                            "differential-fmt-parity: sample #{idx} diverged (`kayo fmt` len {} vs `syntax.kayo` len {})",
+                            rf.len(),
+                            gf.len()
+                        ));
+                        break;
+                    }
+                    _ => {
+                        cst_parity_ok = false;
+                        failures.push(format!(
+                            "differential-fmt-parity: sample #{idx} errored in formatter"
+                        ));
+                        break;
+                    }
+                }
+            }
+            if cst_parity_ok {
+                passed += 1;
+            }
         }
     }
 

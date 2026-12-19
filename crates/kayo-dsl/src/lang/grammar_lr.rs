@@ -2190,6 +2190,7 @@ test ok_comment {
             }],
             token_dfas: std::collections::BTreeMap::new(),
             lr_table: None,
+            format: None,
         };
 
         let g1 = make_grammar("alpha", Span::new(1, 5, 1, 2));

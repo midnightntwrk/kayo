@@ -7,16 +7,17 @@ use super::stage::{
 };
 use crate::lang::ast::DeclNamespace as Ns;
 use crate::lang::ast::{
-    AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, GrammarDeclBlock, GrammarItemDecl,
-    GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem, MappingArm, MappingDecl, Param, Pat,
-    Program, RuleDecl, StateExpr, StatePat, StructDecl, TapeDecl, TokenDecl, TokenGroupEntry,
-    TopItem, TypeExpr, WhereClause,
+    AttrItem, BinOp, BitField, EnumDecl, Expr, FieldPat, FnDecl, FormatDirective, FormatTarget,
+    GrammarDeclBlock, GrammarItemDecl, GrammarRhs, LawBody, LawDecl, MachineDecl, MachineItem,
+    MappingArm, MappingDecl, Param, Pat, Program, RuleDecl, StateExpr, StatePat, StructDecl,
+    TapeDecl, TokenDecl, TokenGroupEntry, TopItem, TypeExpr, WhereClause,
 };
 use crate::lang::compose::{
     SubmachineContext, check_fn_linearity, elaborate_hierarchical_machine, rewrite_submachine_inits,
 };
 use crate::lang::core_ir::{
-    CoreModule, CoreProgram, CoreTape, CoreTokenSpec, GrammarSourceKind, IntWidth,
+    CoreFormatDirective, CoreFormatSpec, CoreModule, CoreProgram, CoreTape, CoreTokenSpec,
+    GrammarSourceKind, IntWidth,
 };
 use crate::lang::span::{LangError, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -568,6 +569,7 @@ fn seal_grammar(
     let mut top_rules: Vec<(Vec<crate::lang::ast::GrammarItem>, GrammarRhs, Option<Expr>)> =
         Vec::new();
     let mut top_precs = Vec::new();
+    let mut format_blocks: Vec<(Vec<FormatDirective>, Span)> = Vec::new();
     let mut nt_blocks: Vec<NtBlockRef<'_>> = Vec::new();
 
     for item in &g.items {
@@ -580,6 +582,9 @@ fn seal_grammar(
             }
             GrammarItemDecl::Precedence { levels, span } => {
                 top_precs.push((levels.clone(), *span));
+            }
+            GrammarItemDecl::Format { directives, span } => {
+                format_blocks.push((directives.clone(), *span));
             }
             GrammarItemDecl::NonTermBlock {
                 name,
@@ -717,6 +722,18 @@ fn seal_grammar(
             )
         })?;
     }
+    let format = if format_blocks.is_empty() {
+        None
+    } else {
+        let mut all_dirs = Vec::new();
+        for (dirs, fspan) in format_blocks {
+            validate_format_directives(&g.name, &nonterms, &dirs, fspan)?;
+            all_dirs.extend(dirs.iter().map(CoreFormatDirective::from_ast));
+        }
+        Some(CoreFormatSpec {
+            directives: all_dirs,
+        })
+    };
     Ok(CoreGrammar {
         name: g.name.clone(),
         source_kind,
@@ -724,7 +741,138 @@ fn seal_grammar(
         tokens,
         rules,
         nonterms,
+        format,
     })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates all declarative format targets against sealed grammar nonterminals and constructors"
+)]
+fn validate_format_directives(
+    grammar_name: &str,
+    nonterms: &[CoreNonTerm],
+    directives: &[FormatDirective],
+    span: Span,
+) -> Result<(), LangError> {
+    let nt_names: BTreeSet<&str> = nonterms.iter().map(|nt| nt.name.as_str()).collect();
+    let mut ctor_fields: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for nt in nonterms {
+        for r in &nt.rules {
+            let (en, vn) = match &r.rhs {
+                GrammarRhs::Ctor {
+                    enum_name, variant, ..
+                }
+                | GrammarRhs::UnitCtor { enum_name, variant } => (enum_name, variant),
+                GrammarRhs::BracketVar(_) => continue,
+            };
+            let fields = ctor_fields
+                .entry((en.clone(), vn.clone()))
+                .or_default();
+            for item in &r.items {
+                match item {
+                    crate::lang::ast::GrammarItem::TokCap { var, .. }
+                    | crate::lang::ast::GrammarItem::NonTerm(var)
+                    | crate::lang::ast::GrammarItem::TypedNonTerm { var, .. }
+                    | crate::lang::ast::GrammarItem::ByteRead { var, .. } => {
+                        fields.insert(var.clone());
+                    }
+                    crate::lang::ast::GrammarItem::TokVariant { vars, .. } => {
+                        for v in vars {
+                            fields.insert(v.clone());
+                        }
+                    }
+                    crate::lang::ast::GrammarItem::Lit(_) => {}
+                }
+            }
+        }
+    }
+
+    let check_target = |t: &FormatTarget, sp: Span| -> Result<(), LangError> {
+        match t {
+            FormatTarget::NonTerm(nt) => {
+                if !nt_names.contains(nt.as_str()) {
+                    return Err(LangError::refusal(
+                        "invalid-format-target",
+                        sp,
+                        format!("unknown nonterminal `{nt}` in `format` block of grammar `{grammar_name}`"),
+                    ));
+                }
+            }
+            FormatTarget::Ctor { enum_name, variant } => {
+                if !ctor_fields.contains_key(&(enum_name.clone(), variant.clone())) {
+                    return Err(LangError::refusal(
+                        "invalid-format-target",
+                        sp,
+                        format!(
+                            "unknown constructor `{enum_name}::{variant}` in `format` block of grammar `{grammar_name}`"
+                        ),
+                    ));
+                }
+            }
+            FormatTarget::CtorField {
+                enum_name,
+                variant,
+                field,
+            } => {
+                let Some(fields) = ctor_fields.get(&(enum_name.clone(), variant.clone())) else {
+                    return Err(LangError::refusal(
+                        "invalid-format-target",
+                        sp,
+                        format!(
+                            "unknown constructor `{enum_name}::{variant}` in `format` block of grammar `{grammar_name}`"
+                        ),
+                    ));
+                };
+                if !fields.contains(field) {
+                    return Err(LangError::refusal(
+                        "invalid-format-target",
+                        sp,
+                        format!(
+                            "unknown binding `{field}` on `{enum_name}::{variant}` in `format` block of grammar `{grammar_name}`"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+
+    for dir in directives {
+        match dir {
+            FormatDirective::Tight(ts)
+            | FormatDirective::Line(ts)
+            | FormatDirective::BlankLine(ts)
+            | FormatDirective::Group(ts)
+            | FormatDirective::Block(ts)
+            | FormatDirective::Inline(ts)
+            | FormatDirective::Indent(ts)
+            | FormatDirective::Steerable { targets: ts, .. }
+            | FormatDirective::Verbatim(ts) => {
+                for t in ts {
+                    check_target(t, span)?;
+                }
+            }
+            FormatDirective::Scoped {
+                scopes,
+                directives: inner,
+                span: ssp,
+            } => {
+                for t in scopes {
+                    check_target(t, *ssp)?;
+                }
+                validate_format_directives(grammar_name, nonterms, inner, *ssp)?;
+            }
+            FormatDirective::TightBefore(_)
+            | FormatDirective::TightAfter(_)
+            | FormatDirective::TightAround(_)
+            | FormatDirective::SpaceBefore(_)
+            | FormatDirective::SpaceAfter(_)
+            | FormatDirective::TightInside { .. }
+            | FormatDirective::SpaceInside { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 fn validate_mapping(

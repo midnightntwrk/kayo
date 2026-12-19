@@ -21,7 +21,7 @@ use crate::lang::cst::{
 };
 use crate::lang::diagnostics::lookup_diagnostic;
 use crate::lang::fmt::{
-    FormatError, FormatOptions, format_source_with_options, lint_smashed_lines,
+    FormatError, FormatOptions, format_range, format_source_resilient, lint_smashed_lines,
 };
 use crate::lang::parser::cst::{CstParseResult, KayoSyntaxKind, parse_cst};
 use crate::lang::prove::{LawProofEntry, LawProofStatus, prove_core_laws_with_z3_cached};
@@ -317,10 +317,11 @@ impl WorkspaceEngine {
             .or_insert(snap)
     }
 
-    /// Formats an open document using the CST-native formatter.
+    /// Formats an open document using the resilient CST-native formatter (`FMT-4`): healthy
+    /// declarations format cleanly while any syntax-error subtrees pass through verbatim.
     ///
     /// # Errors
-    /// Returns [`FormatError`] on parse or self-check failure.
+    /// Returns [`FormatError`] only when `uri` is not open.
     pub fn format_document(&self, uri: &str) -> Result<String, FormatError> {
         let Some(doc) = self.docs.get(uri) else {
             return Err(FormatError::InputParse(LangError::parse(
@@ -328,7 +329,37 @@ impl WorkspaceEngine {
                 format!("document not open: {uri}"),
             )));
         };
-        format_source_with_options(&doc.text, FormatOptions::default())
+        Ok(format_source_resilient(&doc.text, FormatOptions::default()).formatted)
+    }
+
+    /// Formats only the top-level declaration(s) overlapping the 1-based `(start_line, start_col)`
+    /// to `(end_line, end_col)` range (`FMT-4`), returning `Ok(Some((range, new_text)))` if
+    /// formatting changes the selected range.
+    ///
+    /// # Errors
+    /// Returns [`FormatError`] when `uri` is not open or range formatting fails.
+    pub fn format_range(
+        &self,
+        uri: &str,
+        start_line: u32,
+        start_col: u32,
+        end_line: u32,
+        end_col: u32,
+    ) -> Result<Option<(IdeRange, String)>, FormatError> {
+        let Some(doc) = self.docs.get(uri) else {
+            return Err(FormatError::InputParse(LangError::parse(
+                Span::new(0, 0, 1, 1),
+                format!("document not open: {uri}"),
+            )));
+        };
+        let start_byte = line_col_to_offset(&doc.text, start_line, start_col).unwrap_or(0);
+        let end_byte = line_col_to_offset(&doc.text, end_line, end_col).unwrap_or(doc.text.len());
+        let Some((es, ee, new_text)) =
+            format_range(&doc.text, start_byte, end_byte, FormatOptions::default())?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((IdeRange::from_bytes(&doc.text, es, ee), new_text)))
     }
 
     /// Resolves hover markdown at 1-based `(line, col)` in `uri`, optionally querying live Z3

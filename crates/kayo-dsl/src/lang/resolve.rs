@@ -766,6 +766,7 @@ impl NameResolver<'_, '_> {
                         }
                     }
                 }
+                GrammarItemDecl::Format { .. } => {}
             }
         }
         Ok(())

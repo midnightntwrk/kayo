@@ -1282,6 +1282,7 @@ impl<'a> Lower<'a> {
             nonterms,
             token_dfas,
             lr_table: None,
+            format: g.format.clone(),
         };
         cg.lr_table = Some(crate::lang::grammar_lr::build_lalr1_table(&cg));
         cg
