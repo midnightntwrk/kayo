@@ -120,6 +120,7 @@ impl Project {
         let expected = match eval_program(core) {
             EvalOutcome::Finished(v) => format!("finished:{}", canonicalize_val(&v)),
             EvalOutcome::Refused(e) => format!("refused:{e}"),
+            EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         };
         let actual = self.probe("#eval IO.println __kayo_test_main");
         assert_eq!(actual.trim(), expected);

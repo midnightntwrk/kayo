@@ -1,12 +1,13 @@
 //! Verified backend outcomes shared by source and specification audits.
 use crate::lang::LangError;
 use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, update_len_prefixed,
+    ArtifactCache, CacheArtifactKind, CacheKey, PersistableOutcome, ToolchainId,
 };
-use crate::lang::compare::{CanonicalOutcome, CompareLeg, resolve_kore_lean_binary};
-use kayo_kore::ContentDigest;
+use crate::lang::compare::{CanonicalOutcome, CompareLeg};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+const OUTCOMES_SCHEMA: u16 = 2;
 
 #[derive(Default)]
 pub(crate) struct Outcomes<'a> {
@@ -41,48 +42,35 @@ impl<'a> Outcomes<'a> {
         let Some(cache) = self.cache else {
             return Ok(run());
         };
-        let toolchain = self.identity.get_or_init(|| {
-            let mut id = ToolchainId::detect_external_tools();
-            if let Some(path) = resolve_kore_lean_binary()
-                && let Ok(bytes) = std::fs::read(path)
-            {
-                id.exe_digest.push_str(&blake3::hash(&bytes).to_hex());
-            }
-            id
-        });
-        let mut hash = blake3::Hasher::new();
-        update_len_prefixed(&mut hash, leg.as_str().as_bytes());
-        for input in inputs {
-            update_len_prefixed(&mut hash, input);
-        }
-        let key = CacheKey::new(
-            domain,
-            1,
-            toolchain.clone(),
-            ContentDigest::from_bytes(*hash.finalize().as_bytes()),
-        );
+        let toolchain = self
+            .identity
+            .get_or_init(ToolchainId::detect_external_tools);
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(inputs.len() + 1);
+        parts.push(leg.as_str().as_bytes());
+        parts.extend_from_slice(inputs);
+        let key = CacheKey::from_parts(domain, OUTCOMES_SCHEMA, toolchain.clone(), &parts);
         if let Some(digest) = cache.get_ref(domain, &key).map_err(error)?
             && let Some(blob) = cache.get_blob(&digest).map_err(error)?
         {
-            if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != 1 {
+            if blob.kind != CacheArtifactKind::OutcomeRecord || blob.schema != OUTCOMES_SCHEMA {
                 return Err(error("invalid outcome envelope"));
             }
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return serde_json::from_slice(&blob.payload).map_err(error);
+            let stored: Vec<PersistableOutcome> =
+                serde_json::from_slice(&blob.payload).map_err(error)?;
+            return Ok(stored.into_iter().map(Into::into).collect());
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
         let outs = run();
         if !outs.is_empty()
-            && outs.iter().all(|out| {
-                matches!(
-                    out,
-                    CanonicalOutcome::Finished { .. } | CanonicalOutcome::Refused { .. }
-                )
-            })
+            && let Ok(persistable) = outs
+                .iter()
+                .map(PersistableOutcome::try_from)
+                .collect::<Result<Vec<_>, _>>()
         {
-            let bytes = serde_json::to_vec(&outs).map_err(error)?;
+            let bytes = serde_json::to_vec(&persistable).map_err(error)?;
             let d = cache
-                .put_blob(CacheArtifactKind::OutcomeRecord, 1, &[], &bytes)
+                .put_blob(CacheArtifactKind::OutcomeRecord, OUTCOMES_SCHEMA, &[], &bytes)
                 .map_err(error)?;
             cache.put_ref(domain, &key, d).map_err(error)?;
         }

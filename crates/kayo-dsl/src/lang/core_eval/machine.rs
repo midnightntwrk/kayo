@@ -65,6 +65,7 @@ pub(super) fn run_machine_loop(
                 });
             }
             StepFlow::Refused(r) => return EvalFlow::Refused(r),
+            StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
             StepFlow::Stuck => {
                 if handle_arms.is_empty() {
                     return EvalFlow::Ok(Val::List(trace));
@@ -82,11 +83,12 @@ pub(super) fn run_machine_loop(
                     }
                     StepFlow::Stuck => return EvalFlow::Ok(Val::List(trace)),
                     StepFlow::Refused(r) => return EvalFlow::Refused(r),
+                    StepFlow::Incomplete(r) => return EvalFlow::Incomplete(r),
                 }
             }
         }
     }
-    EvalFlow::Ok(Val::List(trace))
+    EvalFlow::Incomplete(format!("fuel-exhausted:{fuel}"))
 }
 
 pub(super) fn pat_quick_matches(pat: &Pat, val: &Val) -> bool {
@@ -202,6 +204,7 @@ pub(super) fn try_handle_arms(
             let arg_v = match eval_expr(&arm.arg, &w2, &bind_env) {
                 EvalFlow::Ok(v) => v,
                 EvalFlow::Refused(r) => return StepFlow::Refused(r),
+                EvalFlow::Incomplete(r) => return StepFlow::Incomplete(r),
                 _ => return StepFlow::Refused("handle-arg-eval-error".to_owned()),
             };
             return invoke_input_rule(m, &arm.rule_name, vec![arg_v], tapes, cur_st, w);
@@ -399,6 +402,7 @@ pub(super) fn try_one_rule(
                 EvalFlow::Ok(Val::Bool(true)) => {}
                 EvalFlow::Ok(Val::Bool(false)) | EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+                EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 _ => return StepFlow::Refused("requires-non-bool".to_owned()),
             },
             WhereClause::Let(pat, expr) => match eval_expr(expr, world, &env) {
@@ -410,12 +414,14 @@ pub(super) fn try_one_rule(
                 }
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+                EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("where-let-error".to_owned()),
             },
             WhereClause::Emit(ev_expr) => match eval_expr(ev_expr, world, &env) {
                 EvalFlow::Ok(val) => emitted = Val::Some(Box::new(val)),
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+                EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("emit-eval-error".to_owned()),
             },
         }
@@ -426,6 +432,7 @@ pub(super) fn try_one_rule(
         EvalFlow::Ok(s) => s,
         EvalFlow::PropNone => return StepFlow::Stuck,
         EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+        EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
         EvalFlow::PropErr(_) => return StepFlow::Refused("state-eval-error".to_owned()),
     };
 
@@ -444,6 +451,7 @@ pub(super) fn try_one_rule(
                 }
                 EvalFlow::PropNone => return StepFlow::Stuck,
                 EvalFlow::Refused(reason) => return StepFlow::Refused(reason),
+                EvalFlow::Incomplete(reason) => return StepFlow::Incomplete(reason),
                 EvalFlow::PropErr(_) => return StepFlow::Refused("after-eval-error".to_owned()),
             }
         }

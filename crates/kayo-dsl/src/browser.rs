@@ -239,6 +239,7 @@ pub fn run_kayo_snippet_json_with_budget(
         let rendered = match outcome {
             EvalOutcome::Finished(val) => format!("finished:{}", canonicalize_val(&val)),
             EvalOutcome::Refused(reason) => format!("refused:{reason}"),
+            EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
         };
         let report = BrowserRunReport {
             ok: true,

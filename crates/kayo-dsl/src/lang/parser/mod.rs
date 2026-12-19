@@ -33,11 +33,16 @@ pub fn parse_tokens(tokens: Vec<Token>) -> Result<Program, LangError> {
     parser.parse_program()
 }
 
+/// Maximum syntactic nesting depth allowed by [`Parser`] and [`parse_cst`].
+pub const MAX_PARSE_DEPTH: usize = 256;
+
 pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
     /// Disables `Enum::Variant { ... }` brace parsing inside unparenthesized `if`/`match` headers.
     pub(super) no_struct_brace: bool,
+    /// Current recursion nesting depth (capped at [`MAX_PARSE_DEPTH`]).
+    pub(super) depth: usize,
 }
 
 impl Parser {
@@ -46,7 +51,24 @@ impl Parser {
             tokens,
             pos: 0,
             no_struct_brace: false,
+            depth: 0,
         }
+    }
+
+    pub(super) fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, LangError>,
+    ) -> Result<T, LangError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(LangError::parse(
+                self.span(),
+                format!("nesting depth exceeds limit ({MAX_PARSE_DEPTH})"),
+            ));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
     }
 
     fn peek(&self) -> &Token {
@@ -244,6 +266,10 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<TypeExpr, LangError> {
+        self.with_depth(Self::parse_type_inner)
+    }
+
+    fn parse_type_inner(&mut self) -> Result<TypeExpr, LangError> {
         if self.eat(&TokenKind::LParen) {
             let mut elems = vec![self.parse_type()?];
             self.expect(&TokenKind::Comma, "`,`")?;

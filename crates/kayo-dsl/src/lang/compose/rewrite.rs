@@ -26,10 +26,20 @@ pub(crate) fn rewrite_submachine_inits(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "exhaustive Expr AST traversal for sub-machine lowering"
+    clippy::large_stack_frames,
+    reason = "exhaustive AST expression rewriter for submachine initializers"
 )]
 fn rewrite_expr(expr: &Expr, expected_ty: Option<&TypeExpr>, machines: &Rewrite<'_>) -> Expr {
     match expr {
+        Expr::Pipe { lhs, rhs, span } => Expr::Pipe {
+            lhs: Box::new(rewrite_expr(lhs, None, machines)),
+            rhs: Box::new(rewrite_expr(rhs, None, machines)),
+            span: *span,
+        },
+        Expr::TupleList(es, span) => Expr::TupleList(
+            es.iter().map(|e| rewrite_expr(e, None, machines)).collect(),
+            *span,
+        ),
         Expr::MachineInit {
             machine,
             fields,

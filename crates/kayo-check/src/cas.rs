@@ -200,6 +200,43 @@ pub fn current_exe_digest() -> &'static str {
     })
 }
 
+/// Unified domain-separated `BLAKE3` cache key builder shared across `kayo-check`,
+/// `kayo-cli`, and `kayo-kore-corpus`.
+///
+/// Requires an explicit domain tag, schema version, eager engine/binary identity, and
+/// length-prefixed canonical content parts so stale or cross-domain collisions are impossible.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CasCacheKey {
+    digest: ContentDigest,
+}
+
+impl CasCacheKey {
+    /// Constructs a canonical cache key from `(domain, schema, engine_id, parts)`.
+    #[must_use]
+    pub fn new(domain: &[u8], schema: u16, engine_id: &str, parts: &[&[u8]]) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(domain);
+        hasher.update(&schema.to_le_bytes());
+        let engine_len = u64::try_from(engine_id.len()).unwrap_or(u64::MAX);
+        hasher.update(&engine_len.to_le_bytes());
+        hasher.update(engine_id.as_bytes());
+        for part in parts {
+            let len = u64::try_from(part.len()).unwrap_or(u64::MAX);
+            hasher.update(&len.to_le_bytes());
+            hasher.update(part);
+        }
+        Self {
+            digest: ContentDigest::from_bytes(*hasher.finalize().as_bytes()),
+        }
+    }
+
+    /// Returns the underlying 32-byte `BLAKE3` [`ContentDigest`].
+    #[must_use]
+    pub const fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+}
+
 /// Computes the domain-separated `BLAKE3` content digest for an artifact kind, schema,
 /// outgoing blob references, and payload.
 #[must_use]

@@ -1,5 +1,7 @@
 tokens CalcLex {
     #[skip] Ws  = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
             Num : Int = "[0-9]+",
 }
 

@@ -91,6 +91,14 @@ fn prelude() -> Result<&'static (kdsl::Unit, String), String> {
 ///
 /// Returns a description of the first internal lowering error.
 pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, String> {
+    for g in &core.grammars {
+        if g.scanner_machine().is_some() || g.is_data_dependent() {
+            return Err(format!(
+                "grammar `{}` requires Tier B/C runtime support unsupported by SymbolicBackend",
+                g.name
+            ));
+        }
+    }
     let (pu, prelude_body) = prelude()?;
     let mut lw = Lowerer::new(core, pu, profile);
     lw.declare_decls();
@@ -135,21 +143,60 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     Ok(out)
 }
 
+fn format_type_expr(ty: &crate::lang::core_ir::TypeExpr) -> String {
+    use crate::lang::core_ir::TypeExpr;
+    match ty {
+        TypeExpr::Unit => "Unit".to_owned(),
+        TypeExpr::Bool => "Bool".to_owned(),
+        TypeExpr::U8 => "U8".to_owned(),
+        TypeExpr::U16 => "U16".to_owned(),
+        TypeExpr::U32 => "U32".to_owned(),
+        TypeExpr::U64 => "U64".to_owned(),
+        TypeExpr::I64 => "I64".to_owned(),
+        TypeExpr::U256 => "U256".to_owned(),
+        TypeExpr::Int => "Int".to_owned(),
+        TypeExpr::Bytes => "Bytes".to_owned(),
+        TypeExpr::Str => "Str".to_owned(),
+        TypeExpr::Option(t) => format!("Option<{}>", format_type_expr(t)),
+        TypeExpr::Result(a, b) => format!("Result<{}, {}>", format_type_expr(a), format_type_expr(b)),
+        TypeExpr::Tuple(a, b, _) => format!("({}, {})", format_type_expr(a), format_type_expr(b)),
+        TypeExpr::List(t) => format!("List<{}>", format_type_expr(t)),
+        TypeExpr::Map(k, v) => format!("Map<{}, {}>", format_type_expr(k), format_type_expr(v)),
+        TypeExpr::Set(t) => format!("Set<{}>", format_type_expr(t)),
+        TypeExpr::Trace(m) => format!("Trace<{}>", format_type_expr(m)),
+        TypeExpr::Pool(m) => format!("Pool<{}>", format_type_expr(m)),
+        TypeExpr::Named(n, args) => {
+            if args.is_empty() {
+                n.clone()
+            } else {
+                let ps: Vec<String> = args.iter().map(format_type_expr).collect();
+                format!("{n}<{}>", ps.join(", "))
+            }
+        }
+    }
+}
+
 fn emit_hooks_json(core: &CoreProgram) -> Result<String, LangError> {
+    let table = core.digest_table();
     let hooks_entries: Vec<serde_json::Value> = core
         .hooks
         .iter()
         .map(|h| {
-            let sig_str = format!("{h:?}");
-            let digest = blake3::hash(sig_str.as_bytes()).to_hex().to_string();
+            let digest = table
+                .defs
+                .get(&(crate::lang::core_ir::DeclNamespace::Effect, h.name.clone()))
+                .map_or_else(
+                    || core.semantic_digest.clone(),
+                    |d| d.semantic.to_string(),
+                );
             let fns: Vec<serde_json::Value> = h
                 .fns
                 .iter()
                 .map(|f| {
                     json!({
                         "name": f.name,
-                        "params": f.params.iter().map(|p| format!("{}: {:?}", p.name, p.ty)).collect::<Vec<_>>(),
-                        "ret": format!("{:?}", f.ret_ty),
+                        "params": f.params.iter().map(|p| format!("{}: {}", p.name, format_type_expr(&p.ty))).collect::<Vec<_>>(),
+                        "ret": format_type_expr(&f.ret_ty),
                     })
                 })
                 .collect();

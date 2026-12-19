@@ -3,9 +3,8 @@
 //! in `NativeLayer` (`A3`).
 
 use crate::lang::backend::native::types::{TypeCtx, rust_ident};
-use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
-use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule};
-use crate::lang::grammar_lr::{CfgAction, CfgSym, LrAction, build_lalr1_table};
+use crate::lang::core_ir::{Assoc, CoreGrammar, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
+use crate::lang::grammar_lr::{CfgAction, CfgSym, LrAction, cached_lalr1_table};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -17,11 +16,7 @@ pub fn emit_grammar_native(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     emit_token_matcher_helpers(out, g);
     emit_lex_fn(out, g);
     emit_highlight_fn(out, g);
-    if g.is_multi_nonterm() {
-        emit_multi_nonterm_lr_parser(out, g, ctx);
-    } else {
-        emit_parse_fn(out, g, ctx);
-    }
+    emit_multi_nonterm_lr_parser(out, g, ctx);
     let _ = writeln!(
         out,
         "fn __kayo_fn_{gname}_parse_str(src: String) -> Result<Option<{ast}>, &'static str> {{\n    let toks = __kayo_fn_{gname}_lex(src)?;\n    __kayo_fn_{gname}_parse(toks)\n}}\n"
@@ -182,31 +177,42 @@ fn emit_lex_fn(out: &mut String, g: &CoreGrammar) {
 
 fn emit_token_matcher_helpers(out: &mut String, g: &CoreGrammar) {
     let gname = &g.name;
-    let _ = writeln!(
-        out,
-        "fn __kayo_tok_match_{gname}(pat: &str, s: &str) -> bool {{"
-    );
-    out.push_str(
-        r#"    if s.is_empty() { return false; }
-    if pat.starts_with("//") { return s.starts_with("//"); }
-    if pat.starts_with('"') { return s.len() >= 2 && s.starts_with('"') && s.ends_with('"'); }
-    if pat.starts_with("0x") {
-        return s.starts_with("0x") && s.len() > 2 && s[2..].bytes().all(|b| b.is_ascii_hexdigit() || b == b'_');
+    for (idx, spec) in g.tokens.iter().enumerate() {
+        let dfa = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
+        let _ = writeln!(out, "fn __kayo_tok_dfa_{gname}_{idx}(s: &str) -> bool {{");
+        if let Some(dfa) = dfa {
+            let _ = writeln!(out, "    let mut st: u32 = {};", dfa.start);
+            out.push_str("    for &b in s.as_bytes() {\n        st = match (st, b) {\n");
+            for (sid, st) in dfa.states.iter().enumerate() {
+                for &(lo, hi, next) in &st.transitions {
+                    if lo == hi {
+                        let _ = writeln!(out, "            ({sid}, {lo}) => {next},");
+                    } else {
+                        let _ = writeln!(out, "            ({sid}, {lo}..={hi}) => {next},");
+                    }
+                }
+            }
+            out.push_str("            _ => return false,\n        };\n    }\n");
+            let accepts: Vec<String> = dfa
+                .states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.accept)
+                .map(|(i, _)| i.to_string())
+                .collect();
+            if accepts.is_empty() {
+                out.push_str("    false\n}\n\n");
+            } else {
+                let _ = writeln!(out, "    matches!(st, {})\n}}\n", accepts.join(" | "));
+            }
+        } else {
+            let _ = writeln!(out, "    s == {:?}\n}}\n", spec.pattern);
+        }
     }
-    if pat.starts_with("[0-9]") {
-        return s.bytes().next().is_some_and(|b| b.is_ascii_digit())
-            && s.bytes().all(|b| b.is_ascii_digit() || b == b'_');
-    }
-    if pat.contains("a-zA-Z") {
-        let mut bs = s.bytes();
-        let Some(first) = bs.next() else { return false; };
-        return (first.is_ascii_alphabetic() || first == b'_')
-            && bs.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    }
-    s == pat
-}
-"#,
-    );
 }
 
 fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
@@ -259,7 +265,7 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
             os.join(" | ")
         );
     }
-    for tok in &g.tokens {
+    for (idx, tok) in g.tokens.iter().enumerate() {
         if tok.is_skip {
             continue;
         }
@@ -270,299 +276,12 @@ fn emit_highlight_fn(out: &mut String, g: &CoreGrammar) {
         };
         let _ = write!(
             out,
-            "if __kayo_tok_match_{gname}({:?}, &t) {{ {:?} }} else ",
-            tok.pattern, scope
+            "if __kayo_tok_dfa_{gname}_{idx}(&t) {{ {scope:?} }} else "
         );
     }
     out.push_str("{ \"unknown\" };\n");
     out.push_str("        out.push((t, String::from(cls)));\n");
     out.push_str("    }\n    Ok(out)\n}\n\n");
-}
-
-fn emit_parse_fn(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
-    let gname = &g.name;
-    let ast = &g.ast_ty;
-    let max_lvl = g
-        .rules
-        .iter()
-        .map(|r| u32::try_from(r.level).unwrap_or(1))
-        .max()
-        .unwrap_or(1)
-        + 2;
-
-    let _ = writeln!(
-        out,
-        "fn __kayo_fn_{gname}_parse(toks: Vec<String>) -> Result<Option<{ast}>, &'static str> {{"
-    );
-    let _ = writeln!(
-        out,
-        "    let mut pos = 0usize;\n    let Some(v) = __kayo_parse_bp_{gname}(&toks, &mut pos, 0) else {{ return Ok(None); }};"
-    );
-    out.push_str("    if pos == toks.len() { Ok(Some(v)) } else { Ok(None) }\n}\n\n");
-
-    emit_parse_bp(out, g, ctx, max_lvl);
-    emit_parse_prefix(out, g, ctx, max_lvl);
-}
-
-fn emit_parse_bp(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32) {
-    let gname = &g.name;
-    let ast = &g.ast_ty;
-    let _ = writeln!(
-        out,
-        "fn __kayo_parse_bp_{gname}(toks: &[String], pos: &mut usize, min_bp: u32) -> Option<{ast}> {{"
-    );
-    let _ = writeln!(
-        out,
-        "    let mut lhs = __kayo_parse_prefix_{gname}(toks, pos)?;"
-    );
-    out.push_str("    loop {\n        let Some(tok) = toks.get(*pos) else { break; };\n");
-    let infix_rules: Vec<&CoreGrammarRule> = g
-        .rules
-        .iter()
-        .filter(|r| {
-            matches!(
-                r.items.as_slice(),
-                [
-                    GrammarItem::NonTerm(_),
-                    GrammarItem::Lit(_),
-                    GrammarItem::NonTerm(_)
-                ]
-            )
-        })
-        .collect();
-    if infix_rules.is_empty() {
-        out.push_str("        let _ = (tok, min_bp);\n        break;\n");
-    } else {
-        out.push_str("        match tok.as_str() {\n");
-        let mut seen_ops = BTreeSet::new();
-        for r in &infix_rules {
-            if let [
-                GrammarItem::NonTerm(_),
-                GrammarItem::Lit(op),
-                GrammarItem::NonTerm(_),
-            ] = r.items.as_slice()
-            {
-                if !seen_ops.insert(op.clone()) {
-                    continue;
-                }
-                let lvl = u32::try_from(r.level).unwrap_or(1);
-                let l_bp = max_lvl.saturating_sub(lvl).saturating_mul(2);
-                let r_bp = match r.assoc {
-                    Assoc::Left | Assoc::NonAssoc => l_bp + 1,
-                    Assoc::Right => l_bp,
-                };
-                let _ = writeln!(out, "            {op:?} => {{");
-                let _ = writeln!(out, "                if {l_bp} < min_bp {{ break; }}");
-                out.push_str("                *pos += 1;\n");
-                let _ = writeln!(
-                    out,
-                    "                let rhs = __kayo_parse_bp_{gname}(toks, pos, {r_bp})?;"
-                );
-                let ctor = emit_grammar_ctor(&r.rhs, &["lhs", "rhs"], ctx);
-                let _ = writeln!(out, "                lhs = {ctor};");
-                out.push_str("            }\n");
-            }
-        }
-        out.push_str("            _ => break,\n        }\n");
-    }
-    out.push_str("    }\n    Some(lhs)\n}\n\n");
-}
-
-fn emit_parse_prefix(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32) {
-    let gname = &g.name;
-    let ast = &g.ast_ty;
-    let mut reserved = BTreeSet::new();
-    for r in &g.rules {
-        for it in &r.items {
-            if let GrammarItem::Lit(l) = it {
-                reserved.insert(l.clone());
-            }
-        }
-    }
-    let res_pats: Vec<String> = reserved.iter().map(|s| format!("{s:?}")).collect();
-
-    let _ = writeln!(
-        out,
-        "fn __kayo_parse_prefix_{gname}(toks: &[String], pos: &mut usize) -> Option<{ast}> {{"
-    );
-    out.push_str("    let tok = toks.get(*pos)?;\n");
-
-    emit_prefix_brackets_and_unary(out, g, ctx, max_lvl);
-    emit_prefix_statements(out, g, ctx);
-    emit_prefix_atoms(out, g, ctx, &res_pats);
-
-    out.push_str("    None\n}\n\n");
-}
-
-fn emit_prefix_brackets_and_unary(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, max_lvl: u32) {
-    let gname = &g.name;
-    for r in &g.rules {
-        if let [
-            GrammarItem::Lit(open),
-            GrammarItem::NonTerm(_),
-            GrammarItem::Lit(close),
-        ] = r.items.as_slice()
-            && matches!(r.rhs, GrammarRhs::BracketVar(_))
-        {
-            let _ = writeln!(out, "    if tok == {open:?} {{");
-            out.push_str("        let saved = *pos;\n        *pos += 1;\n");
-            let _ = writeln!(
-                out,
-                "        if let Some(inner) = __kayo_parse_bp_{gname}(toks, pos, 0) {{"
-            );
-            let _ = writeln!(
-                out,
-                "            if toks.get(*pos).is_some_and(|t| t == {close:?}) {{ *pos += 1; return Some(inner); }}"
-            );
-            out.push_str("        }\n        *pos = saved;\n    }\n");
-        }
-    }
-    for r in &g.rules {
-        if let [GrammarItem::Lit(op), GrammarItem::NonTerm(_)] = r.items.as_slice() {
-            let lvl = u32::try_from(r.level).unwrap_or(1);
-            let bp = max_lvl.saturating_sub(lvl).saturating_mul(2) + 1;
-            let _ = writeln!(out, "    if tok == {op:?} {{");
-            out.push_str("        let saved = *pos;\n        *pos += 1;\n");
-            let _ = writeln!(
-                out,
-                "        if let Some(inner) = __kayo_parse_bp_{gname}(toks, pos, {bp}) {{"
-            );
-            let ctor = emit_grammar_ctor(&r.rhs, &["inner"], ctx);
-            let _ = writeln!(out, "            return Some({ctor});");
-            out.push_str("        }\n        *pos = saved;\n    }\n");
-        }
-    }
-}
-
-fn emit_prefix_statements(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
-    let gname = &g.name;
-    for r in &g.rules {
-        if r.items.len() >= 3
-            && let Some(GrammarItem::Lit(lead)) = r.items.first()
-            && !matches!(r.rhs, GrammarRhs::BracketVar(_))
-        {
-            let _ = writeln!(out, "    if tok == {lead:?} {{");
-            out.push_str("        let saved = *pos;\n        *pos += 1;\n");
-            let mut arg_vars = Vec::new();
-            let mut ok_cond = String::from("true");
-            for (idx, item) in r.items[1..].iter().enumerate() {
-                match item {
-                    GrammarItem::Lit(lit) => {
-                        let _ = writeln!(
-                            out,
-                            "        let __m{idx} = toks.get(*pos).is_some_and(|t| t == {lit:?}); if __m{idx} {{ *pos += 1; }}"
-                        );
-                        let _ = write!(ok_cond, " && __m{idx}");
-                    }
-                    GrammarItem::NonTerm(_) => {
-                        let v = format!("__nt{idx}");
-                        let _ = writeln!(
-                            out,
-                            "        let {v} = if {ok_cond} {{ __kayo_parse_bp_{gname}(toks, pos, 0) }} else {{ None }};"
-                        );
-                        let _ = write!(ok_cond, " && {v}.is_some()");
-                        arg_vars.push(v);
-                    }
-                    GrammarItem::TokCap { .. }
-                    | GrammarItem::TypedNonTerm { .. }
-                    | GrammarItem::TokVariant { .. }
-                    | GrammarItem::ByteRead { .. } => {}
-                }
-            }
-            let _ = writeln!(out, "        if {ok_cond} {{");
-            let mut unwrapped = Vec::new();
-            for v in &arg_vars {
-                let u = format!("{v}_u");
-                let _ = writeln!(
-                    out,
-                    "            let Some({u}) = {v} else {{ unreachable!() }};"
-                );
-                unwrapped.push(u);
-            }
-            let arg_refs: Vec<&str> = unwrapped.iter().map(String::as_str).collect();
-            let ctor = emit_grammar_ctor(&r.rhs, &arg_refs, ctx);
-            let _ = writeln!(out, "            return Some({ctor});");
-            out.push_str("        }\n        *pos = saved;\n    }\n");
-        }
-    }
-}
-
-fn emit_prefix_atoms(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx, res_pats: &[String]) {
-    let gname = &g.name;
-    for r in &g.rules {
-        if let [GrammarItem::TokCap { tok_name, .. }] = r.items.as_slice()
-            && let Some(spec) = g.tokens.iter().find(|t| t.name == *tok_name)
-        {
-            let res_guard = if res_pats.is_empty() {
-                String::new()
-            } else {
-                format!(" && !matches!(tok.as_str(), {})", res_pats.join(" | "))
-            };
-            let _ = writeln!(
-                out,
-                "    if __kayo_tok_match_{gname}({:?}, tok){res_guard} {{",
-                spec.pattern
-            );
-            out.push_str("        *pos += 1;\n");
-            let is_int = matches!(
-                spec.ty,
-                TypeExpr::Int
-                    | TypeExpr::U8
-                    | TypeExpr::U16
-                    | TypeExpr::U32
-                    | TypeExpr::U64
-                    | TypeExpr::I64
-                    | TypeExpr::U256
-            );
-            if is_int {
-                out.push_str("        let val = __kayo_parse_int_tok(tok)?;\n");
-            } else {
-                out.push_str("        let val = tok.clone();\n");
-            }
-            let ctor = emit_grammar_ctor(&r.rhs, &["val"], ctx);
-            let _ = writeln!(out, "        return Some({ctor});");
-            out.push_str("    }\n");
-        }
-    }
-    for r in &g.rules {
-        if let [GrammarItem::Lit(lit)] = r.items.as_slice() {
-            let ctor = emit_grammar_ctor(&r.rhs, &[], ctx);
-            let _ = writeln!(
-                out,
-                "    if tok == {lit:?} {{ *pos += 1; return Some({ctor}); }}"
-            );
-        }
-    }
-}
-
-fn emit_grammar_ctor(rhs: &GrammarRhs, arg_names: &[&str], ctx: &TypeCtx) -> String {
-    match rhs {
-        GrammarRhs::BracketVar(_) => arg_names
-            .first()
-            .copied()
-            .unwrap_or("Default::default()")
-            .to_owned(),
-        GrammarRhs::UnitCtor { enum_name, variant } => format!("{enum_name}::{variant}"),
-        GrammarRhs::Ctor {
-            enum_name, variant, ..
-        } => {
-            let expected_tys = ctx.enum_tuples.get(&(enum_name.clone(), variant.clone()));
-            let formatted: Vec<String> = arg_names
-                .iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    if let Some(ts) = expected_tys
-                        && let Some(t) = ts.get(i)
-                        && ctx.is_boxed_field(enum_name, t)
-                    {
-                        return format!("Box::new({a})");
-                    }
-                    (*a).to_owned()
-                })
-                .collect();
-            format!("{enum_name}::{variant}({})", formatted.join(", "))
-        }
-    }
 }
 
 #[expect(
@@ -572,7 +291,7 @@ fn emit_grammar_ctor(rhs: &GrammarRhs, arg_names: &[&str], ctx: &TypeCtx) -> Str
 fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let gname = &g.name;
     let ast = &g.ast_ty;
-    let table = build_lalr1_table(g);
+    let table = cached_lalr1_table(g);
     let val_enum = format!("__KayoLrVal_{gname}");
 
     // 1. Emit tagged stack value enum (keyed by unique AST type name so nonterminals sharing an
@@ -639,7 +358,7 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         out,
         "    if let Some(tid) = lit_tid {{ if __kayo_lr_act_{gname}(state, tid) != 0 {{ return Some((tid, {val_enum}::Str(String::from(tok)))); }} }}"
     );
-    for spec in &g.tokens {
+    for (idx, spec) in g.tokens.iter().enumerate() {
         if spec.is_skip {
             continue;
         }
@@ -657,13 +376,12 @@ fn emit_multi_nonterm_lr_parser(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx
         );
         let _ = writeln!(
             out,
-            "    if __kayo_lr_act_{gname}(state, {tid}) != 0 && __kayo_tok_match_{gname}({:?}, tok) {{",
-            spec.pattern
+            "    if __kayo_lr_act_{gname}(state, {tid}) != 0 && __kayo_tok_dfa_{gname}_{idx}(tok) {{"
         );
         if spec.ty == TypeExpr::U256 {
             let _ = writeln!(
                 out,
-                r#"        if let Some(n) = KayoU256::from_dec_str(&tok.replace('_', "")) {{ return Some(({tid}, {val_enum}::Wide(n))); }}"#
+                "        if let Some(n) = __kayo_parse_int_tok(tok) {{ if !n.negative() {{ if let Some(w) = n.checked_words() {{ return Some(({tid}, {val_enum}::Wide(KayoU256::from_words(w)))); }} }} }}"
             );
         } else if is_int {
             let _ = writeln!(
@@ -862,19 +580,19 @@ fn emit_lr_unpack(
             format!("match {expr} {{ {val_enum}::Int(n) => n, _ => return Ok(None) }}")
         }
         TypeExpr::U8 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u8, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => match u8::try_from(n) {{ Ok(v) => v, Err(_) => return Ok(None) }}, _ => return Ok(None) }}")
         }
         TypeExpr::U16 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u16, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => match u16::try_from(n) {{ Ok(v) => v, Err(_) => return Ok(None) }}, _ => return Ok(None) }}")
         }
         TypeExpr::U32 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u32, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => match u32::try_from(n) {{ Ok(v) => v, Err(_) => return Ok(None) }}, _ => return Ok(None) }}")
         }
         TypeExpr::U64 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as u64, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => match u64::try_from(n) {{ Ok(v) => v, Err(_) => return Ok(None) }}, _ => return Ok(None) }}")
         }
         TypeExpr::I64 => {
-            format!("match {expr} {{ {val_enum}::Int(n) => n.low() as i64, _ => return Ok(None) }}")
+            format!("match {expr} {{ {val_enum}::Int(n) => match i64::try_from(n) {{ Ok(v) => v, Err(_) => return Ok(None) }}, _ => return Ok(None) }}")
         }
         TypeExpr::Option(inner) => {
             let sub = emit_lr_unpack(val_enum, "*__o", inner, None, nonterms);

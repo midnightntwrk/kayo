@@ -105,7 +105,16 @@ pub struct CstToken {
     pub end: usize,
 }
 
-/// Lossless Concrete Syntax Tree paired with its clean AST and per-node `Span` provenance table.
+/// Single CST provenance node storing its exact source span and ordered child node IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CstSpanNode {
+    /// Exact source byte/line/column span of this reduced node.
+    pub span: NodeSpan,
+    /// Ordered child CST node IDs matching constructor argument / element positions.
+    pub children: Vec<u64>,
+}
+
+/// Lossless Concrete Syntax Tree paired with its clean AST and node-ID `Span` provenance tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CstTree {
     /// Grammar name that produced this tree.
@@ -118,8 +127,10 @@ pub struct CstTree {
     pub root_span: NodeSpan,
     /// Clean AST value (zero `span` field pollution).
     pub ast: Val,
-    /// Automatic provenance side-table mapping every reduced AST node to its exact [`NodeSpan`].
-    pub node_spans: Vec<(Val, NodeSpan)>,
+    /// Root node ID in [`Self::nodes`].
+    pub root_id: u64,
+    /// Node-ID indexed CST provenance tree (immune to value-equality collisions).
+    pub nodes: BTreeMap<u64, CstSpanNode>,
     /// User grammar production keys (`grammar::<G>::<label>`) reduced while building this CST.
     pub fired_productions: Vec<String>,
 }
@@ -136,29 +147,13 @@ pub fn unparse_cst(cst: &CstTree) -> String {
     out
 }
 
-fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Val {
+fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
     match &table.cfg.terms[tid] {
-        CfgTerm::Eof => Val::Unit,
-        CfgTerm::Lit(_) => Val::Str(text.to_owned()),
+        CfgTerm::Eof => Some(Val::Unit),
+        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
         CfgTerm::Tok(tname) => {
-            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
-                if spec.pattern.starts_with("0x")
-                    && let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
-                {
-                    if matches!(spec.ty, TypeExpr::Str) {
-                        return Val::Str(text.to_owned());
-                    }
-                    let clean: String = hex.chars().filter(|&c| c != '_').collect();
-                    if spec.ty == TypeExpr::Int
-                        && let Some(n) = kayo_native_rt::KayoInt::from_str_radix(&clean, 16)
-                    {
-                        return Val::Z(n);
-                    }
-                    if let Ok(n) = i128::from_str_radix(&clean, 16) {
-                        return Val::Int(IntWidth::from_type(&spec.ty), n);
-                    }
-                }
-                if matches!(
+            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
+                && matches!(
                     spec.ty,
                     TypeExpr::Int
                         | TypeExpr::U8
@@ -167,36 +162,29 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
                         | TypeExpr::U64
                         | TypeExpr::I64
                         | TypeExpr::U256
-                ) {
-                    let clean: String = text.chars().filter(|&c| c != '_').collect();
-                    if spec.ty == TypeExpr::Int
-                        && let Ok(n) = clean.parse()
-                    {
-                        return Val::Z(n);
-                    }
-                    if let Ok(n) = clean.parse::<i128>() {
-                        return Val::Int(IntWidth::from_type(&spec.ty), n);
-                    }
-                }
+                )
+            {
+                return crate::lang::grammar_lr::parse_int_token_for_type(&spec.ty, text);
             }
-            Val::Str(text.to_owned())
+            Some(Val::Str(text.to_owned()))
         }
     }
 }
 
 /// Parse `src` with `g` using the Van Wyk Context-Aware `LR(1)` automaton, returning a lossless
-/// [`CstTree`] preserving all trivia and recording exact [`NodeSpan`]s for every reduced AST node.
+/// [`CstTree`] preserving all trivia and recording exact [`NodeSpan`]s keyed by unique CST node ID.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
-    reason = "context-aware LR(1) shift-reduce CST & span recorder"
+    reason = "context-aware LR(1) shift-reduce CST & node-ID span recorder"
 )]
 pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
     let table = cached_lalr1_table(g);
     let mut state_stack: Vec<usize> = vec![0];
-    let mut val_stack: Vec<(Val, usize, usize)> = Vec::new();
+    let mut val_stack: Vec<(Val, usize, usize, u64)> = Vec::new();
     let mut tokens: Vec<CstToken> = Vec::new();
-    let mut node_spans: Vec<(Val, NodeSpan)> = Vec::new();
+    let mut nodes: BTreeMap<u64, CstSpanNode> = BTreeMap::new();
+    let mut next_id: u64 = 1;
     let mut fired_productions: Vec<String> = Vec::new();
     let mut byte_pos = 0usize;
 
@@ -214,9 +202,18 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                     start: tok_start,
                     end: next_byte_pos,
                 });
-                let tok_val = token_val_for_cst(g, &table, lookahead_tid, &lookahead_text);
+                let tok_val = token_val_for_cst(g, &table, lookahead_tid, &lookahead_text)?;
+                let id = next_id;
+                next_id += 1;
+                nodes.insert(
+                    id,
+                    CstSpanNode {
+                        span: NodeSpan::from_bytes(src, tok_start, next_byte_pos),
+                        children: Vec::new(),
+                    },
+                );
                 state_stack.push(next_state);
-                val_stack.push((tok_val, tok_start, next_byte_pos));
+                val_stack.push((tok_val, tok_start, next_byte_pos, id));
                 byte_pos = next_byte_pos;
             }
             LrAction::Reduce(prod_idx) => {
@@ -226,21 +223,22 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                     return None;
                 }
                 let start_idx = val_stack.len() - pop_n;
-                let children: Vec<(Val, usize, usize)> = val_stack.drain(start_idx..).collect();
+                let children: Vec<(Val, usize, usize, u64)> = val_stack.drain(start_idx..).collect();
                 state_stack.truncate(state_stack.len() - pop_n);
 
-                let (span_start, span_end) =
-                    if let (Some((_, s, _)), Some((_, _, e))) = (children.first(), children.last())
-                    {
-                        (*s, *e)
-                    } else {
-                        let p = try_skip_grammar_trivia_for_grammar(g, src, byte_pos).ok()?;
-                        (p, p)
-                    };
+                let (span_start, span_end) = if let (Some((_, s, _, _)), Some((_, _, e, _))) =
+                    (children.first(), children.last())
+                {
+                    (*s, *e)
+                } else {
+                    let p = try_skip_grammar_trivia_for_grammar(g, src, byte_pos).ok()?;
+                    (p, p)
+                };
 
-                let reduced = match &prod.action {
+                let node_span = NodeSpan::from_bytes(src, span_start, span_end);
+                let (reduced, reduced_id) = match &prod.action {
                     CfgAction::Accept => {
-                        let (ast, rs, re) = children.into_iter().next()?;
+                        let (ast, rs, re, root_id) = children.into_iter().next()?;
                         let trailing_trivia = src[byte_pos..].to_owned();
                         let root_span = NodeSpan::from_bytes(src, rs, re);
                         return Some(CstTree {
@@ -249,65 +247,161 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                             trailing_trivia,
                             root_span,
                             ast,
-                            node_spans,
+                            root_id,
+                            nodes,
                             fired_productions,
                         });
                     }
-                    CfgAction::OptNone => Val::None,
-                    CfgAction::OptSome => Val::Some(Box::new(children.into_iter().next()?.0)),
-                    CfgAction::ListEmpty => Val::List(Vec::new()),
-                    CfgAction::ListSingle => Val::List(vec![children.into_iter().next()?.0]),
+                    CfgAction::OptNone => {
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: Vec::new(),
+                            },
+                        );
+                        (Val::None, id)
+                    }
+                    CfgAction::OptSome => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: vec![cid],
+                            },
+                        );
+                        (Val::Some(Box::new(v)), id)
+                    }
+                    CfgAction::ListEmpty => {
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: Vec::new(),
+                            },
+                        );
+                        (Val::List(Vec::new()), id)
+                    }
+                    CfgAction::ListSingle => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: vec![cid],
+                            },
+                        );
+                        (Val::List(vec![v]), id)
+                    }
                     CfgAction::ListPush => {
                         let mut it = children.into_iter();
-                        let Val::List(mut xs) = it.next()?.0 else {
+                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
                             return None;
                         };
-                        xs.push(it.next()?.0);
-                        Val::List(xs)
+                        let (el, _, _, el_id) = it.next()?;
+                        xs.push(el);
+                        let mut cids = nodes
+                            .get(&list_id)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        cids.push(el_id);
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: cids,
+                            },
+                        );
+                        (Val::List(xs), id)
                     }
                     CfgAction::ListSepPush => {
                         let mut it = children.into_iter();
-                        let Val::List(mut xs) = it.next()?.0 else {
+                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
                             return None;
                         };
                         let _sep = it.next()?;
-                        xs.push(it.next()?.0);
-                        Val::List(xs)
+                        let (el, _, _, el_id) = it.next()?;
+                        xs.push(el);
+                        let mut cids = nodes
+                            .get(&list_id)
+                            .map(|n| n.children.clone())
+                            .unwrap_or_default();
+                        cids.push(el_id);
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: cids,
+                            },
+                        );
+                        (Val::List(xs), id)
                     }
-                    CfgAction::PassThrough => children.into_iter().next()?.0,
+                    CfgAction::PassThrough => {
+                        let (v, _, _, cid) = children.into_iter().next()?;
+                        (v, cid)
+                    }
                     CfgAction::UserRule { rhs, arg_slots } => {
-                        let val = match rhs {
+                        let (val, child_ids) = match rhs {
                             GrammarRhs::BracketVar(_) => {
                                 let slot = *arg_slots.first()?;
-                                children.get(slot)?.0.clone()
+                                let (v, _, _, cid) = children.get(slot)?.clone();
+                                let cids = nodes
+                                    .get(&cid)
+                                    .map(|n| n.children.clone())
+                                    .unwrap_or_default();
+                                (v, cids)
                             }
-                            GrammarRhs::UnitCtor { enum_name, variant } => {
-                                Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
-                            }
+                            GrammarRhs::UnitCtor { enum_name, variant } => (
+                                Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()),
+                                Vec::new(),
+                            ),
                             GrammarRhs::Ctor {
                                 enum_name, variant, ..
                             } => {
-                                let args: Vec<Val> = arg_slots
-                                    .iter()
-                                    .filter_map(|&slot| children.get(slot).map(|c| c.0.clone()))
-                                    .collect();
-                                Val::Ctor(enum_name.clone(), variant.clone(), args)
+                                let mut args = Vec::with_capacity(arg_slots.len());
+                                let mut cids = Vec::with_capacity(arg_slots.len());
+                                for &slot in arg_slots {
+                                    let c = children.get(slot)?;
+                                    args.push(c.0.clone());
+                                    cids.push(c.3);
+                                }
+                                (Val::Ctor(enum_name.clone(), variant.clone(), args), cids)
                             }
                         };
                         fired_productions.push(format!("grammar::{}::{}", g.name, prod.label));
-                        node_spans
-                            .push((val.clone(), NodeSpan::from_bytes(src, span_start, span_end)));
-                        val
+                        let id = next_id;
+                        next_id += 1;
+                        nodes.insert(
+                            id,
+                            CstSpanNode {
+                                span: node_span,
+                                children: child_ids,
+                            },
+                        );
+                        (val, id)
                     }
                 };
 
                 let top_state = *state_stack.last()?;
                 let next_state = *table.gotos[top_state].get(&prod.lhs)?;
                 state_stack.push(next_state);
-                val_stack.push((reduced, span_start, span_end));
+                val_stack.push((reduced, span_start, span_end, reduced_id));
             }
             LrAction::Accept => {
-                let (ast, rs, re) = val_stack.pop()?;
+                let (ast, rs, re, root_id) = val_stack.pop()?;
                 let trailing_trivia = src[byte_pos..].to_owned();
                 let root_span = NodeSpan::from_bytes(src, rs, re);
                 return Some(CstTree {
@@ -316,7 +410,8 @@ pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
                     trailing_trivia,
                     root_span,
                     ast,
-                    node_spans,
+                    root_id,
+                    nodes,
                     fired_productions,
                 });
             }
@@ -1460,6 +1555,8 @@ mod tests {
 enum Expr { Lit(Int), Add(Expr, Expr), Mul(Expr, Expr) }
 tokens Lex {
     #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] BlockComment = "/\\*([^*]|\\*+[^*/])*\\*+/",
     Num: Int = "[0-9]+",
 }
 grammar Arith: Lex <-> Expr {

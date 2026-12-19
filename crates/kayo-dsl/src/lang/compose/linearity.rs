@@ -111,6 +111,7 @@ pub(super) struct LinCtx<'a> {
 
 type BinderVisitor<'a> = dyn FnMut(Option<&str>, bool, Option<&TypeExpr>, Span) + 'a;
 
+#[expect(clippy::too_many_lines, reason = "exhaustive surface pattern binder traversal")]
 pub(crate) fn collect_pat_binders(
     pat: &Pat,
     ty: Option<&TypeExpr>,
@@ -141,6 +142,12 @@ pub(crate) fn collect_pat_binders(
                 _ => None,
             };
             collect_pat_binders(p, inner, decls, visit);
+        }
+        Pat::Neg(p, _) => collect_pat_binders(p, ty, decls, visit),
+        Pat::TupleList(es, _) => {
+            for p in es {
+                collect_pat_binders(p, None, decls, visit);
+            }
         }
         Pat::Tuple(a, b, _, _) => {
             let (x, y) = if let Some(TypeExpr::Tuple(x, y, ..)) = ty {
@@ -595,6 +602,15 @@ pub(super) fn check_expr_lin(
     let struct_lin = lctx.struct_lin;
     let decls = lctx.decls;
     match expr {
+        Expr::Pipe { lhs, rhs, .. } => {
+            check_expr_lin(lhs, env, lctx)?;
+            check_expr_lin(rhs, env, lctx)?;
+        }
+        Expr::TupleList(es, _) => {
+            for e in es {
+                check_expr_lin(e, env, lctx)?;
+            }
+        }
         Expr::Var(name, sp) => {
             env.consume_var(name, *sp)?;
         }

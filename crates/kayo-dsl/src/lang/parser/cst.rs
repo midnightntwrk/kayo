@@ -653,6 +653,7 @@ struct KayoCstBuilder<'a> {
     tokens: &'a [Token],
     green: &'a [Arc<GreenToken>],
     pos: usize,
+    depth: usize,
     builder: TreeBuilder,
 }
 
@@ -670,6 +671,7 @@ impl<'a> KayoCstBuilder<'a> {
             tokens,
             green,
             pos: 0,
+            depth: 0,
             builder: TreeBuilder::new(),
         }
     }
@@ -904,6 +906,11 @@ impl<'a> KayoCstBuilder<'a> {
     }
 
     fn parse_brace_block(&mut self, ctx: BraceCtx) {
+        if self.depth >= super::MAX_PARSE_DEPTH {
+            self.bump();
+            return;
+        }
+        self.depth += 1;
         self.builder.start_node(SyntaxKind::from(KayoSyntaxKind::Block));
         self.bump(); // `{`
         match ctx {
@@ -919,6 +926,7 @@ impl<'a> KayoCstBuilder<'a> {
             self.bump();
         }
         self.builder.finish_node();
+        self.depth -= 1;
     }
 
     fn parse_grammar_items(&mut self) {
@@ -1164,6 +1172,11 @@ impl<'a> KayoCstBuilder<'a> {
         close_tok: &TokenKind,
         ctx: BraceCtx,
     ) {
+        if self.depth >= super::MAX_PARSE_DEPTH {
+            self.bump();
+            return;
+        }
+        self.depth += 1;
         self.builder.start_node(SyntaxKind::from(node_kind));
         self.bump(); // opening delimiter
         let stop_on_rbrace = *close_tok != TokenKind::RBrace;
@@ -1178,9 +1191,15 @@ impl<'a> KayoCstBuilder<'a> {
             self.bump();
         }
         self.builder.finish_node();
+        self.depth -= 1;
     }
 
     fn parse_angle_group(&mut self) {
+        if self.depth >= super::MAX_PARSE_DEPTH {
+            self.bump();
+            return;
+        }
+        self.depth += 1;
         self.builder.start_node(SyntaxKind::from(KayoSyntaxKind::AngleGroup));
         self.bump(); // `<`
         while !self.at_eof() && !matches!(self.peek(), Some(TokenKind::Gt)) {
@@ -1196,6 +1215,7 @@ impl<'a> KayoCstBuilder<'a> {
             self.bump();
         }
         self.builder.finish_node();
+        self.depth -= 1;
     }
 
     /// Distinguishes `<T, U>` generic type parameter/argument lists from `<` comparison operators.

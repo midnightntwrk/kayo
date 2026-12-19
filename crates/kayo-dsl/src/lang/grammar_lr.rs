@@ -12,8 +12,222 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::lang::core_ir::{Assoc,GrammarItem,GrammarRepeat,GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, IntWidth, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec};
+use serde::Serialize;
+
+/// Single state in a compiled deterministic token automaton ([`TokenDfa`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenDfaState {
+    /// Whether reaching this state at end-of-token accepts.
+    pub accept: bool,
+    /// Sorted, non-overlapping inclusive byte-range transitions `(lo, hi, next_state)`.
+    pub transitions: Vec<(u8, u8, u32)>,
+}
+
+/// Self-contained, deterministic byte-level DFA compiled from a token regex pattern.
+///
+/// Built once during elaboration via `regex-automata` and consumed identically by `CoreEval`,
+/// `Native`, `Symbolic`, and `Lean` backends with zero prefix-sniffing heuristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenDfa {
+    /// Start state index in [`Self::states`].
+    pub start: u32,
+    /// Reachable DFA states.
+    pub states: Vec<TokenDfaState>,
+}
+
+impl TokenDfa {
+    /// Step one byte from `state`, returning the next state index or `None` on dead transition.
+    #[must_use]
+    pub fn step(&self, state: u32, byte: u8) -> Option<u32> {
+        let st = self.states.get(state as usize)?;
+        for &(lo, hi, next) in &st.transitions {
+            if byte < lo {
+                return None;
+            }
+            if byte <= hi {
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    /// Returns `true` iff the entire byte slice of `s` is accepted by this DFA.
+    #[must_use]
+    pub fn matches_exact(&self, s: &str) -> bool {
+        if self.states.is_empty() {
+            return false;
+        }
+        let mut st = self.start;
+        for &b in s.as_bytes() {
+            let Some(next) = self.step(st, b) else {
+                return false;
+            };
+            st = next;
+        }
+        self.states.get(st as usize).is_some_and(|s| s.accept)
+    }
+
+    /// Returns the longest non-empty byte prefix of `rest` accepted by this DFA.
+    #[must_use]
+    pub fn longest_prefix(&self, rest: &str) -> Option<usize> {
+        if rest.is_empty() || self.states.is_empty() {
+            return None;
+        }
+        let mut st = self.start;
+        let mut best: Option<usize> = None;
+        for (idx, &b) in rest.as_bytes().iter().enumerate() {
+            let Some(next) = self.step(st, b) else {
+                break;
+            };
+            st = next;
+            if self.states[st as usize].accept {
+                best = Some(idx + 1);
+            }
+        }
+        best
+    }
+}
+
+/// Compile a regex `pattern` into a deterministic, self-contained [`TokenDfa`].
+///
+/// # Errors
+/// Returns an error message when `pattern` is not a valid regex or exceeds the DFA state cap.
+pub fn compile_token_dfa(pattern: &str) -> Result<TokenDfa, String> {
+    use regex_automata::hybrid::dfa::{self, DFA};
+    use regex_automata::{Anchored, Input};
+
+    const MAX_DFA_STATES: usize = 1024;
+    if pattern.is_empty() {
+        return Err("empty token regex pattern".to_owned());
+    }
+    let anchored_pat = format!(r"\A(?:{pattern})\z");
+    let dfa = DFA::builder()
+        .configure(dfa::Config::new().unicode_word_boundary(true))
+        .build(&anchored_pat)
+        .map_err(|e| format!("invalid token regex `{pattern}`: {e}"))?;
+    let mut cache = dfa.create_cache();
+    let start_sid = dfa
+        .start_state_forward(&mut cache, &Input::new("").anchored(Anchored::Yes))
+        .map_err(|e| format!("failed to initialize token DFA for `{pattern}`: {e}"))?;
+
+    let mut sid_to_idx: BTreeMap<regex_automata::hybrid::LazyStateID, u32> = BTreeMap::new();
+    let mut queue: VecDeque<regex_automata::hybrid::LazyStateID> = VecDeque::new();
+    let mut states: Vec<TokenDfaState> = Vec::new();
+
+    sid_to_idx.insert(start_sid, 0);
+    queue.push_back(start_sid);
+    states.push(TokenDfaState {
+        accept: false,
+        transitions: Vec::new(),
+    });
+
+    while let Some(sid) = queue.pop_front() {
+        let cur_idx = sid_to_idx[&sid] as usize;
+        let eoi = dfa
+            .next_eoi_state(&mut cache, sid)
+            .map_err(|e| format!("DFA EOI failure for `{pattern}`: {e}"))?;
+        let accept = eoi.is_match();
+
+        let mut transitions: Vec<(u8, u8, u32)> = Vec::new();
+        for b in 0u8..=255u8 {
+            let next = dfa
+                .next_state(&mut cache, sid, b)
+                .map_err(|e| format!("DFA transition failure for `{pattern}`: {e}"))?;
+            if next.is_dead() || next.is_quit() {
+                continue;
+            }
+            let next_idx = if let Some(&existing) = sid_to_idx.get(&next) {
+                existing
+            } else {
+                if states.len() >= MAX_DFA_STATES {
+                    return Err(format!(
+                        "token regex `{pattern}` exceeds DFA state limit ({MAX_DFA_STATES})"
+                    ));
+                }
+                let id = u32::try_from(states.len()).unwrap_or(u32::MAX);
+                sid_to_idx.insert(next, id);
+                states.push(TokenDfaState {
+                    accept: false,
+                    transitions: Vec::new(),
+                });
+                queue.push_back(next);
+                id
+            };
+            if let Some(last) = transitions.last_mut()
+                && last.2 == next_idx
+                && last.1.checked_add(1) == Some(b)
+            {
+                last.1 = b;
+            } else {
+                transitions.push((b, b, next_idx));
+            }
+        }
+        states[cur_idx] = TokenDfaState {
+            accept,
+            transitions,
+        };
+    }
+
+    Ok(TokenDfa { start: 0, states })
+}
+
+/// Uniform range-checked integer token parser shared across `CoreEval` and CST construction.
+#[must_use]
+pub fn parse_int_token_for_type(ty: &TypeExpr, text: &str) -> Option<crate::lang::core_eval::Val> {
+    use crate::lang::core_eval::Val;
+    use crate::lang::u256::KayoU256;
+
+    let clean: String = text.chars().filter(|&c| c != '_').collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let (neg, rest) = match clean.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, clean.as_str()),
+    };
+    let (radix, digits) = if let Some(hex) = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))
+    {
+        (16u32, hex)
+    } else {
+        (10u32, rest)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut parsed = kayo_native_rt::KayoInt::from_str_radix(digits, radix)?;
+    if neg {
+        parsed = -parsed;
+    }
+    match ty {
+        TypeExpr::Int => Some(Val::Z(parsed)),
+        TypeExpr::U8 => u8::try_from(parsed)
+            .ok()
+            .map(|n| Val::Int(IntWidth::U8, i128::from(n))),
+        TypeExpr::U16 => u16::try_from(parsed)
+            .ok()
+            .map(|n| Val::Int(IntWidth::U16, i128::from(n))),
+        TypeExpr::U32 => u32::try_from(parsed)
+            .ok()
+            .map(|n| Val::Int(IntWidth::U32, i128::from(n))),
+        TypeExpr::U64 => u64::try_from(parsed)
+            .ok()
+            .map(|n| Val::Int(IntWidth::U64, i128::from(n))),
+        TypeExpr::I64 => i64::try_from(parsed)
+            .ok()
+            .map(|n| Val::Int(IntWidth::I64, i128::from(n))),
+        TypeExpr::U256 => {
+            if parsed.negative() {
+                return None;
+            }
+            parsed.checked_words().map(|w| Val::U256(KayoU256(w)))
+        }
+        _ => None,
+    }
+}
 
 /// Span-free, deterministic `BLAKE3` content digest of a [`CoreGrammar`].
 ///
@@ -45,6 +259,9 @@ impl GrammarDigest {
 #[must_use]
 pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
     static CACHE: OnceLock<Mutex<BTreeMap<GrammarDigest, Arc<LrTable>>>> = OnceLock::new();
+    if let Some(table) = &grammar.lr_table {
+        return Arc::new(table.clone());
+    }
     let key = GrammarDigest::of(grammar);
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(guard) = cache.lock()
@@ -63,7 +280,7 @@ pub fn cached_lalr1_table(grammar: &CoreGrammar) -> Arc<LrTable> {
 }
 
 /// Symbol in a desugared CFG production.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum CfgSym {
     /// Terminal index into [`CfgGrammar::terms`] (`0` = EOF `$`).
     Term(usize),
@@ -72,7 +289,7 @@ pub enum CfgSym {
 }
 
 /// Terminal kind in a desugared CFG.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum CfgTerm {
     /// End-of-input sentinel `$`.
     Eof,
@@ -95,7 +312,7 @@ impl CfgTerm {
 }
 
 /// Nonterminal metadata in a desugared CFG.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CfgNonTerm {
     /// Nonterminal name (user name or synthetic `__opt_*` / `__many0_*` / ...).
     pub name: String,
@@ -106,7 +323,7 @@ pub struct CfgNonTerm {
 }
 
 /// Marks whether a CFG nonterminal is user-defined or an EBNF desugaring helper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum EbnfNtKind {
     /// Normal user-declared nonterminal (or `$Start`).
     User,
@@ -123,7 +340,7 @@ pub enum EbnfNtKind {
 }
 
 /// Semantic reduction action attached to each CFG production.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CfgAction {
     /// Augmented start production `$Start -> StartNt`.
     Accept,
@@ -153,7 +370,7 @@ pub enum CfgAction {
 }
 
 /// Single CFG production in [`CfgGrammar`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CfgProd {
     /// LHS nonterminal index.
     pub lhs: usize,
@@ -170,7 +387,7 @@ pub struct CfgProd {
 }
 
 /// Complete desugared multi-nonterminal CFG.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CfgGrammar {
     /// Nonterminals (`0` = `$Start`, `1` = grammar start nonterminal).
     pub nonterms: Vec<CfgNonTerm>,
@@ -191,7 +408,7 @@ pub struct CfgGrammar {
 }
 
 /// Action cell in an `LALR(1)` parse table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum LrAction {
     /// Shift token and push target state.
     Shift(usize),
@@ -204,7 +421,7 @@ pub enum LrAction {
 }
 
 /// Compiled `LALR(1)` automaton and parse table for a [`CfgGrammar`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LrTable {
     /// Desugared CFG.
     pub cfg: CfgGrammar,
@@ -220,6 +437,8 @@ pub struct LrTable {
     pub lexical_clashes: Vec<String>,
     /// Whether the grammar satisfies `LL(1)`.
     pub is_ll1: bool,
+    /// `true` when LR(0) state construction exceeded `MAX_STATES` (must fail closed).
+    pub state_limit_exceeded: bool,
 }
 
 impl LrTable {
@@ -893,6 +1112,7 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
     let mut transitions: Vec<BTreeMap<CfgSym, usize>> = vec![BTreeMap::new()];
     let mut queue = VecDeque::from([0usize]);
 
+    let mut state_limit_exceeded = false;
     while let Some(sid) = queue.pop_front() {
         let mut by_sym: BTreeMap<CfgSym, BTreeSet<Lr0Item>> = BTreeMap::new();
         for &it in &states[sid] {
@@ -916,11 +1136,15 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                 queue.push_back(next_id);
                 next_id
             } else {
-                continue;
+                state_limit_exceeded = true;
+                break;
             };
             trans.insert(sym, target);
         }
         transitions[sid] = trans;
+        if state_limit_exceeded {
+            break;
+        }
     }
 
     // 2. Exact LALR(1) lookahead propagation across LR(0) states until fixed point
@@ -1106,6 +1330,7 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         conflicts,
         lexical_clashes,
         is_ll1,
+        state_limit_exceeded,
     }
 }
 
@@ -1516,38 +1741,6 @@ fn match_whitespace_pattern(pat: &str, rest: &str) -> Option<usize> {
     None
 }
 
-fn grammar_referenced_tokens_and_literals<'a>(
-    grammar: &'a CoreGrammar,
-) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
-    let mut used_toks = BTreeSet::new();
-    let mut lits = BTreeSet::new();
-    let mut visit_rules = |rules: &'a [CoreGrammarRule]| {
-        for rule in rules {
-            for item in &rule.items {
-                match item {
-                    GrammarItem::Lit(lit) => {
-                        lits.insert(lit.as_str());
-                    }
-                    GrammarItem::TokCap { tok_name, .. } => {
-                        used_toks.insert(tok_name.as_str());
-                    }
-                    GrammarItem::TypedNonTerm { nonterm, .. } => {
-                        used_toks.insert(nonterm.as_str());
-                    }
-                    GrammarItem::TokVariant { .. }
-                    | GrammarItem::ByteRead { .. }
-                    | GrammarItem::NonTerm(_) => {}
-                }
-            }
-        }
-    };
-    visit_rules(&grammar.rules);
-    for nt in &grammar.nonterms {
-        visit_rules(&nt.rules);
-    }
-    (used_toks, lits)
-}
-
 /// Advance `pos` past leading trivia declared by `grammar` (`#[skip]` tokens and unreferenced
 /// `#[highlight(comment)]` / `#[highlight(block_comment)]` tokens).
 ///
@@ -1565,40 +1758,11 @@ pub fn try_skip_grammar_trivia_for_grammar(
 ) -> Result<usize, TriviaError> {
     let bytes = src.as_bytes();
     let has_explicit_skip = grammar.tokens.iter().any(|t| t.is_skip);
-    let (used_toks, lits) = grammar_referenced_tokens_and_literals(grammar);
-
     let trivia_specs: Vec<&CoreTokenSpec> = grammar
         .tokens
         .iter()
-        .filter(|spec| {
-            if spec.is_skip {
-                return true;
-            }
-            if (spec.scope == "comment" || spec.scope == "block_comment")
-                && !used_toks.contains(spec.name.as_str())
-            {
-                if spec.pattern.starts_with("//") && lits.contains("//") {
-                    return false;
-                }
-                if is_block_comment_pattern(&spec.pattern) && lits.contains("/*") {
-                    return false;
-                }
-                return true;
-            }
-            false
-        })
+        .filter(|spec| spec.is_skip)
         .collect();
-
-    let has_declared_line_comment = grammar
-        .tokens
-        .iter()
-        .any(|t| t.scope == "comment" || (!t.is_skip && t.pattern.starts_with("//")));
-    let has_declared_block_comment = grammar
-        .tokens
-        .iter()
-        .any(|t| t.scope == "block_comment" || (!t.is_skip && is_block_comment_pattern(&t.pattern)));
-    let skip_default_line_comment = !lits.contains("//") && !has_declared_line_comment;
-    let skip_default_block_comment = !lits.contains("/*") && !has_declared_block_comment;
 
     while pos < bytes.len() {
         let rest = &src[pos..];
@@ -1623,25 +1787,6 @@ pub fn try_skip_grammar_trivia_for_grammar(
         }
         if best_len > 0 {
             pos += best_len;
-            continue;
-        }
-        if skip_default_line_comment && rest.starts_with("//") {
-            pos += 2;
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            continue;
-        }
-        if skip_default_block_comment && rest.starts_with("/*") {
-            let start = pos;
-            pos += 2;
-            while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                pos += 1;
-            }
-            if pos + 1 >= bytes.len() {
-                return Err(TriviaError::UnterminatedBlockComment { offset: start });
-            }
-            pos += 2;
             continue;
         }
         if !has_explicit_skip && bytes[pos].is_ascii_whitespace() {
@@ -1696,12 +1841,10 @@ pub fn skip_grammar_trivia(src: &str, pos: usize) -> usize {
     try_skip_grammar_trivia(src, pos).unwrap_or(src.len())
 }
 
-/// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled anchored
-/// `regex-automata` hybrid DFA, returning its byte length.
+/// Match the longest prefix of `rest` accepted by `spec.pattern` using a compiled deterministic
+/// [`TokenDfa`], returning its byte length.
 #[must_use]
 pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
-    use regex_automata::hybrid::dfa::{self, DFA};
-    use regex_automata::{Anchored, Input};
     use std::cell::RefCell;
 
     if rest.is_empty() {
@@ -1713,7 +1856,7 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
     }
 
     thread_local! {
-        static TOKEN_DFA_CACHE: RefCell<BTreeMap<String, Option<(DFA, dfa::Cache)>>> =
+        static TOKEN_DFA_CACHE: RefCell<BTreeMap<String, Option<TokenDfa>>> =
             const { RefCell::new(BTreeMap::new()) };
     }
 
@@ -1722,23 +1865,10 @@ pub fn match_token_prefix(spec: &CoreTokenSpec, rest: &str) -> Option<usize> {
         if map.len() > 256 && !map.contains_key(pat) {
             map.clear();
         }
-        let entry = map.entry(pat.to_owned()).or_insert_with(|| {
-            let dfa = DFA::builder()
-                .configure(DFA::config().unicode_word_boundary(true))
-                .build(pat)
-                .ok()?;
-            let cache = dfa.create_cache();
-            Some((dfa, cache))
-        });
-        if let Some((dfa, cache)) = entry.as_mut() {
-            let input = Input::new(rest).anchored(Anchored::Yes);
-            if let Ok(Some(hm)) = dfa.try_search_fwd(cache, &input) {
-                let end = hm.offset();
-                return (end > 0).then_some(end);
-            }
-            return None;
-        }
-        rest.starts_with(pat).then_some(pat.len())
+        let entry = map
+            .entry(pat.to_owned())
+            .or_insert_with(|| compile_token_dfa(pat).ok());
+        entry.as_ref().and_then(|dfa| dfa.longest_prefix(rest))
     })
 }
 
@@ -2058,6 +2188,8 @@ test ok_comment {
                     guard: Some(Expr::Bool(true, crate::lang::core_ir::CoreTy::Bool)),
                 }],
             }],
+            token_dfas: std::collections::BTreeMap::new(),
+            lr_table: None,
         };
 
         let g1 = make_grammar("alpha", Span::new(1, 5, 1, 2));

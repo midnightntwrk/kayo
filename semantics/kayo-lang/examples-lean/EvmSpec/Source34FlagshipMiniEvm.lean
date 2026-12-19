@@ -160,7 +160,7 @@ def MiniEvm_step_exec (hooks : __KayoHooks) (c : MiniEvmCfg) : Outcome (Option (
   | .propNone => .ok none
 
 def MiniEvm_run_loop (__kayo_hooks : __KayoHooks) : Nat → List MiniEvmStepRec → (MiniEvmCfg → Outcome (Option (MiniEvmCfg × Option EvmEvent))) → Outcome (List MiniEvmStepRec)
-  | 0, tr, _ => .ok tr
+  | 0, _, _ => .timeout
   | n + 1, tr, handler => do
     let last ← KayoLift.kLift (kayoListLast tr)
     let cur : MiniEvmCfg := { tapes := last.tapes, state := last.state }

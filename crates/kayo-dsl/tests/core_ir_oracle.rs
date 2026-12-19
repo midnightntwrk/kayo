@@ -27,6 +27,9 @@ fn compare(ir: &CoreProgram, surface: &CoreProgram, src: &str) -> String {
     let expected = EvalOutcome::Finished(match eval_program(&core) {
         EvalOutcome::Finished(v) => Val::Ok(Box::new(Val::Str(canonicalize_val(&v)))),
         EvalOutcome::Refused(reason) => Val::Err(Box::new(Val::Str(reason))),
+        EvalOutcome::Incomplete { reason } => {
+            Val::Err(Box::new(Val::Str(format!("incomplete:{reason}"))))
+        }
     });
     assert_eq!(
         hosted(ir, "eval_core_dump", &dump),

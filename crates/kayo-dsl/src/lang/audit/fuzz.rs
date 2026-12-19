@@ -419,6 +419,7 @@ fn eval_rust_core_safe(src: &str) -> Result<(String, Option<RefusalPhase>, Optio
                     Some(core),
                 ))
             }
+            EvalOutcome::Incomplete { reason } => Ok((format!("incomplete:{reason}"), None, Some(core))),
         }
     });
     match caught {

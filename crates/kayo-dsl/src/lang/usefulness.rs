@@ -137,6 +137,7 @@ pub(crate) fn analyze_typed_pats(
 #[must_use]
 pub fn expand_or(p: &Pat) -> Vec<Pat> {
     match p {
+        Pat::Neg(..) | Pat::TupleList(..) => expand_or(&super::desugar::desugar_pat(p)),
         Pat::Or(a, b, _) => {
             let mut out = expand_or(a);
             out.extend(expand_or(b));
@@ -304,11 +305,17 @@ pub(crate) fn collect_binders(
                 }
             }
         }
-        Pat::Some(inner, _)
+        Pat::Neg(inner, _)
+        | Pat::Some(inner, _)
         | Pat::Ok(inner, _)
         | Pat::Err(inner, _)
         | Pat::ListSingle(inner, _) => {
             collect_binders(inner, out, opaque, visible)?;
+        }
+        Pat::TupleList(es, _) => {
+            for e in es {
+                collect_binders(e, out, opaque, visible)?;
+            }
         }
         Pat::Tuple(a, b, _, _)
         | Pat::ListCons {
@@ -361,6 +368,7 @@ pub(crate) fn collect_binders(
 #[must_use]
 pub fn normalize_pat(p: &Pat) -> MPat {
     match p {
+        Pat::Neg(..) | Pat::TupleList(..) => normalize_pat(&super::desugar::desugar_pat(p)),
         Pat::Wild(_) | Pat::Var(_, _) | Pat::Bits(_, _) | Pat::Or(_, _, _) => MPat::Wild,
         Pat::At(_, inner, _) => normalize_pat(inner),
         Pat::Bool(b, _) => ctor0(if *b { "true" } else { "false" }),

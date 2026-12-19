@@ -458,13 +458,17 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
 
     out.push_str("#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\n");
     let _ = writeln!(out, "pub struct {mn}Trace {{");
-    let _ = writeln!(out, "    pub steps: Vec<{mn}Step>,");
-    out.push_str("    pub hooks: __KayoHooks,\n");
+    let _ = writeln!(out, "    steps: Vec<{mn}Step>,");
+    out.push_str("    hooks: __KayoHooks,\n");
     out.push_str("}\n");
     let _ = writeln!(out, "impl KayoCanon for {mn}Trace {{");
     out.push_str("    fn kayo_canon(&self) -> String { self.steps.kayo_canon() }\n}\n");
 
     let _ = writeln!(out, "impl {mn}Trace {{");
+    let _ = writeln!(
+        out,
+        "    pub fn steps(&self) -> &[{mn}Step] {{ &self.steps }}"
+    );
     let _ = writeln!(
         out,
         "    pub fn init(tapes: {mn}Tapes, hooks: __KayoHooks) -> Self {{\n        Self {{ steps: vec![{mn}Step {{ tapes, state: {init_st}, event: None }}], hooks }}\n    }}"
@@ -479,7 +483,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => break,\n            }}\n        }}\n        Ok(self)\n    }}"
+        "    pub fn __kayo_resume(mut self) -> Result<Self, &'static str> {{\n        for _ in 0..200_000usize {{\n            let last = self.steps.last().ok_or(\"empty-trace\")?;\n            match __kayo_step_{mn}(&last.tapes, &last.state, &self.hooks)? {{\n                Some((tapes, state, event)) => self.steps.push({mn}Step {{ tapes, state, event }}),\n                None => return Ok(self),\n            }}\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
     );
     let has_user_resume = m
         .rules
@@ -497,7 +501,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            break;\n        }}\n        Ok(tr)\n    }}"
+        "    pub fn run_handled<F>(tapes: {mn}Tapes, hooks: __KayoHooks, mut handler: F) -> Result<Self, &'static str>\n    where F: FnMut(&{mn}Tapes, &{st_ty}, &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n        let mut tr = Self::init(tapes, hooks);\n        for _ in 0..200_000usize {{\n            let last = tr.steps.last().ok_or(\"empty-trace\")?;\n            if let Some((tapes, state, event)) = __kayo_step_{mn}(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            if let Some((tapes, state, event)) = handler(&last.tapes, &last.state, &tr.hooks)? {{\n                tr.steps.push({mn}Step {{ tapes, state, event }});\n                continue;\n            }}\n            return Ok(tr);\n        }}\n        Err(\"__kayo_incomplete:fuel-exhausted:200000\")\n    }}"
     );
     if let Some(base_name) = &m.refines
         && let Some(base) = ctx.machines.get(base_name)

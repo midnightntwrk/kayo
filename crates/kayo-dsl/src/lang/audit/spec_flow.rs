@@ -120,6 +120,7 @@ pub(super) fn run_kayo_corpus_audit(
                         lean_ok,
                         flow_meta.audit.grammar_class,
                         &flow_meta.audit.grammar_class_overrides,
+                        cache,
                         &mut proofs,
                     );
                 }
@@ -654,7 +655,7 @@ pub(super) fn run_external_driver_audit(
             detail: format!("{} has no mutations", mut_path.display()),
         })?;
         let base_table = base_core.digest_table();
-        let toolchain = crate::lang::cache::ToolchainId::current();
+        let toolchain = crate::lang::cache::ToolchainId::detect_external_tools();
         let mrep = crate::lang::flow::run_kayo_flow_mutations_cached(
             &manifest,
             &loaded,
@@ -703,11 +704,25 @@ pub(super) fn run_external_driver_audit(
         && eff.contains(&CompareLeg::Lean)
         && (!base_core.mappings.is_empty() || !base_core.machines.is_empty())
     {
-        let out = crate::lang::compare::evaluate_core_leg_with_hooks(
-            CompareLeg::Lean,
-            &base_core,
-            &loaded.wasm_hooks,
-        );
+        let outcomes_cache = crate::lang::flow::artifacts::Outcomes::new(objects.cache);
+        let out = outcomes_cache
+            .batch(
+                "hillclimb-spec-lean-live",
+                CompareLeg::Lean,
+                &[base_core.semantic_digest.as_bytes()],
+                || {
+                    vec![crate::lang::compare::evaluate_core_leg_with_hooks(
+                        CompareLeg::Lean,
+                        &base_core,
+                        &loaded.wasm_hooks,
+                    )]
+                },
+            )
+            .ok()
+            .and_then(|mut xs| xs.pop())
+            .unwrap_or(CanonicalOutcome::Error {
+                message: "lean-live cache error".to_owned(),
+            });
         matches!(out, CanonicalOutcome::Finished { .. })
     } else {
         false
@@ -720,6 +735,7 @@ pub(super) fn run_external_driver_audit(
             lean_live_ok,
             flow_meta.audit.grammar_class,
             &flow_meta.audit.grammar_class_overrides,
+            objects.cache,
         )
     } else {
         ProofAuditSummary {

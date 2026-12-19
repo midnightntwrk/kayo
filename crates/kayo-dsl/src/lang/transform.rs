@@ -405,7 +405,13 @@ fn collect_pat_edits(
             collect_pat_edits(src, a, suffix, scope, edits);
             collect_pat_edits(src, b, suffix, scope, edits);
         }
-        Pat::Some(inner, _)
+        Pat::TupleList(es, _) => {
+            for p in es {
+                collect_pat_edits(src, p, suffix, scope, edits);
+            }
+        }
+        Pat::Neg(inner, _)
+        | Pat::Some(inner, _)
         | Pat::Ok(inner, _)
         | Pat::Err(inner, _)
         | Pat::ListSingle(inner, _) => {
@@ -513,13 +519,19 @@ fn collect_expr_edits(
                 });
             }
         }
-        Expr::Tuple(a, b, _, _)
+        Expr::Pipe { lhs: a, rhs: b, .. }
+        | Expr::Tuple(a, b, _, _)
         | Expr::ListCons {
             head: a, tail: b, ..
         }
         | Expr::Binary { lhs: a, rhs: b, .. } => {
             collect_expr_edits(src, a, suffix, scope, edits);
             collect_expr_edits(src, b, suffix, scope, edits);
+        }
+        Expr::TupleList(es, _) => {
+            for e in es {
+                collect_expr_edits(src, e, suffix, scope, edits);
+            }
         }
         Expr::Some(inner, _)
         | Expr::Ok(inner, _)

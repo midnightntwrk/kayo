@@ -37,6 +37,17 @@ fn resolve_native_rt_path() -> String {
 
 impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        for g in &core.grammars {
+            if g.scanner_machine().is_some() || g.is_data_dependent() {
+                return Err(LangError::Backend {
+                    backend: "native",
+                    detail: format!(
+                        "grammar `{}` requires Tier B/C runtime support unsupported by NativeBackend",
+                        g.name
+                    ),
+                });
+            }
+        }
         // The no_std library relies on its final host for allocation and
         // panic handling. Only the standalone component wrapper is a cdylib.
         let rt_path = resolve_native_rt_path();
@@ -394,7 +405,7 @@ pub fn emit_batch_native_lib(
         let _ = writeln!(out, "        {idx} => __kayo_vec_{idx}(__ext_cb),");
     }
     out.push_str("        _ => Err(\"batch-index-oob\"),\n    };\n");
-    out.push_str("    match res {\n        Ok(s) => s,\n        Err(code) => format!(\"refused:{code}\"),\n    }\n}\n");
+    out.push_str("    match res {\n        Ok(s) => s,\n        Err(code) => match code.strip_prefix(\"__kayo_incomplete:\") {\n            Some(reason) => format!(\"incomplete:{reason}\"),\n            None => format!(\"refused:{code}\"),\n        },\n    }\n}\n");
     export_constants(&mut out, core);
     out
 }
@@ -446,7 +457,26 @@ impl KayoCanon for i32 { fn kayo_canon(&self) -> String { format!("int({self})")
 impl KayoCanon for i64 { fn kayo_canon(&self) -> String { format!("int({self})") } }
 impl KayoCanon for u128 { fn kayo_canon(&self) -> String { format!("int({self})") } }
 impl KayoCanon for KayoInt { fn kayo_canon(&self) -> String { format!("int({self})") } }
-impl KayoCanon for String { fn kayo_canon(&self) -> String { format!("str({self:?})") } }
+fn __kayo_escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || (c as u32) == 0x7f => {
+                use core::fmt::Write as _;
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+impl KayoCanon for String { fn kayo_canon(&self) -> String { format!("str(\"{}\")", __kayo_escape_str(self)) } }
 impl<T: KayoCanon> KayoCanon for Box<T> { fn kayo_canon(&self) -> String { (**self).kayo_canon() } }
 impl<T: KayoCanon> KayoCanon for Option<T> {
     fn kayo_is_none(&self) -> bool { self.is_none() }
@@ -780,11 +810,17 @@ fn __kayo_shl<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shl(b.k_sh
 fn __kayo_shr<T: KayoShift, S: KayoShiftCount>(a: T, b: S) -> T { a.k_shr(b.k_shift_u32()) }
 
 fn __kayo_parse_int_tok(s: &str) -> Option<KayoInt> {
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        KayoInt::from_str_radix(hex,16)
+    let clean: String = s.chars().filter(|&c| c != '_').collect();
+    let (neg, rest) = match clean.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, clean.as_str()),
+    };
+    let parsed = if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        KayoInt::from_str_radix(hex, 16)?
     } else {
-        s.parse::<KayoInt>().ok()
-    }
+        rest.parse::<KayoInt>().ok()?
+    };
+    Some(if neg { -parsed } else { parsed })
 }
 
 fn __kayo_map_insert<K: Ord, V>(mut m: BTreeMap<K, V>, k: K, v: V) -> BTreeMap<K, V> { m.insert(k, v); m }
@@ -1331,7 +1367,7 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    for __w in __trace.steps.windows(2) {{\n        let {} = __w[0].clone();\n        let {} = __w[1].clone();\n        if !({b}) {{ return Ok(false); }}\n    }}\n    Ok(true)\n}}\n",
+                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    for __w in __trace.steps().windows(2) {{\n        let {} = __w[0].clone();\n        let {} = __w[1].clone();\n        if !({b}) {{ return Ok(false); }}\n    }}\n    Ok(true)\n}}\n",
                 rust_ident(s1),
                 rust_ident(s2)
             );
@@ -1354,13 +1390,13 @@ fn emit_law(out: &mut String, l: &LawDecl, ctx: &TypeCtx) {
             let b = ectx.emit_expr(body, Some(&TypeExpr::Bool));
             let mid_bind = mid.as_ref().map_or_else(String::new, |mv| {
                 format!(
-                    "    let {} = if __n >= 2 {{ __trace.steps[1..(__n - 1)].to_vec() }} else {{ Vec::new() }};\n",
+                    "    let {} = if __n >= 2 {{ __trace.steps()[1..(__n - 1)].to_vec() }} else {{ Vec::new() }};\n",
                     rust_ident(mv)
                 )
             });
             let _ = writeln!(
                 out,
-                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    let __n = __trace.steps.len();\n    if __n == 0 {{ return Ok(true); }}\n    let {} = __trace.steps[0].clone();\n    let {} = __trace.steps[__n - 1].clone();\n{mid_bind}    Ok({b})\n}}\n",
+                "fn __kayo_law_{lid}(__trace: {machine}Trace, __kayo_hooks: &__KayoHooks) -> Result<bool, &'static str> {{\n    let __n = __trace.steps().len();\n    if __n == 0 {{ return Ok(true); }}\n    let {} = __trace.steps()[0].clone();\n    let {} = __trace.steps()[__n - 1].clone();\n{mid_bind}    Ok({b})\n}}\n",
                 rust_ident(first),
                 rust_ident(last)
             );
@@ -1437,6 +1473,6 @@ fn emit_test_main(out: &mut String, core: &CoreProgram, ctx: &TypeCtx) {
     };
     emit_single_test_body(out, "__kayo_test_body", test, core, ctx);
     out.push_str(
-        "pub fn __kayo_test_main_with_ext(__ext_cb: Option<KayoExtHookFn>) -> String {\n    match __kayo_test_body(__ext_cb) {\n        Ok(s) => s,\n        Err(code) => format!(\"refused:{code}\"),\n    }\n}\n\npub fn __kayo_test_main() -> String {\n    __kayo_test_main_with_ext(None)\n}\n",
+        "pub fn __kayo_test_main_with_ext(__ext_cb: Option<KayoExtHookFn>) -> String {\n    match __kayo_test_body(__ext_cb) {\n        Ok(s) => s,\n        Err(code) => match code.strip_prefix(\"__kayo_incomplete:\") {\n            Some(reason) => format!(\"incomplete:{reason}\"),\n            None => format!(\"refused:{code}\"),\n        },\n    }\n}\n\npub fn __kayo_test_main() -> String {\n    __kayo_test_main_with_ext(None)\n}\n",
     );
 }

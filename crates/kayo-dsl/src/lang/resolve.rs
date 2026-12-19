@@ -474,6 +474,8 @@ fn item_span(item: &TopItem) -> Span {
 /// contain unrelated errors, for live IDE/LSP navigation).
 #[must_use]
 pub fn resolve_program_index(program: &Program) -> ResolvedIndex {
+    let desugared = super::desugar::desugar_program(program).unwrap_or_else(|_| program.clone());
+    let program = &desugared;
     let decls = Declarations::new(program);
     let mut table = NameTable::default();
     let owner = |id| program.modules.iter().find(|m| m.items.contains(&id));
@@ -1056,6 +1058,8 @@ impl NameResolver<'_, '_> {
             | Pat::Bool(..)
             | Pat::Int(..)
             | Pat::BigInt(..)
+            | Pat::Neg(..)
+            | Pat::TupleList(..)
             | Pat::Str(..)
             | Pat::Var(..)
             | Pat::Wild(..)
@@ -1190,7 +1194,8 @@ impl NameResolver<'_, '_> {
                 }
                 Ok(())
             }
-            Expr::Tuple(a, b, _, _)
+            Expr::Pipe { lhs: a, rhs: b, .. }
+            | Expr::Tuple(a, b, _, _)
             | Expr::Binary { lhs: a, rhs: b, .. }
             | Expr::ListCons {
                 head: a, tail: b, ..
@@ -1198,6 +1203,7 @@ impl NameResolver<'_, '_> {
                 self.expr(a)?;
                 self.expr(b)
             }
+            Expr::TupleList(es, _) => es.iter().try_for_each(|x| self.expr(x)),
             Expr::Let {
                 pat,
                 ty,
@@ -1436,8 +1442,9 @@ fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
         Pat::Some(inner, _)
         | Pat::Ok(inner, _)
         | Pat::Err(inner, _)
+        | Pat::Neg(inner, _)
         | Pat::ListSingle(inner, _) => collect_pat_spans(inner, out),
-        Pat::Ctor { args, .. } => {
+        Pat::TupleList(args, _) | Pat::Ctor { args, .. } => {
             for a in args {
                 collect_pat_spans(a, out);
             }

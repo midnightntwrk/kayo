@@ -917,6 +917,10 @@ pub enum Pat {
     Ok(Box<Pat>, Span),
     /// `Result::Err(p)`
     Err(Box<Pat>, Span),
+    /// Negated integer literal pattern `-n` (desugared during lowering).
+    Neg(Box<Pat>, Span),
+    /// Flat N-ary tuple pattern `(p1, p2, ...)` (desugared during lowering).
+    TupleList(Vec<Pat>, Span),
     /// Tuple `(p1, p2)`
     Tuple(Box<Pat>, Box<Pat>, bool, Span),
     /// Enum unit / tuple constructor `E::V` or `E::V(ps...)`
@@ -1071,6 +1075,17 @@ pub enum Expr {
     Str(String, Span),
     /// Variable or constant reference.
     Var(String, Span),
+    /// Pipe expression `lhs |> rhs` (desugared during lowering).
+    Pipe {
+        /// Left-hand piped value.
+        lhs: Box<Expr>,
+        /// Right-hand target expression.
+        rhs: Box<Expr>,
+        /// Source span.
+        span: Span,
+    },
+    /// Flat N-ary tuple `(a, b, ...)` (desugared during lowering).
+    TupleList(Vec<Expr>, Span),
     /// Tuple `(a, b)`.
     Tuple(Box<Expr>, Box<Expr>, bool, Span),
     /// `(forall x in list_id. pred)`
@@ -1342,6 +1357,8 @@ impl Expr {
             | Self::Bool(_, s)
             | Self::Str(_, s)
             | Self::Var(_, s)
+            | Self::Pipe { span: s, .. }
+            | Self::TupleList(_, s)
             | Self::Tuple(_, _, _, s)
             | Self::Forall { span: s, .. }
             | Self::Exists { span: s, .. }

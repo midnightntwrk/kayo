@@ -3,9 +3,8 @@
 
 use super::Parser;
 use super::pat::lhs_pat_span;
-use crate::lang::ast::{
-    BinOp, Expr, HandleArm, Pat, QueryClause, UnOp,
-};
+use crate::lang::ast::{BinOp, Expr, HandleArm, Pat, QueryClause, UnOp};
+use crate::lang::desugar::{pat_as_ident_or_tmp, wrap_pat_let};
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
 
@@ -120,6 +119,10 @@ impl Parser {
     }
 
     pub(super) fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, LangError> {
+        self.with_depth(|this| this.parse_bp_inner(min_bp))
+    }
+
+    fn parse_bp_inner(&mut self, min_bp: u8) -> Result<Expr, LangError> {
         let mut lhs = self.parse_prefix()?;
 
         loop {
@@ -180,14 +183,19 @@ impl Parser {
                 continue;
             }
 
-            // Pipe operator `lhs |> f(a, b)` -> `f(lhs, a, b)` (left-assoc, tighter than `==`, looser than `+`).
+            // Pipe operator `lhs |> rhs` (left-assoc, tighter than `==`, looser than `+`; desugared in lowering).
             if *self.peek_kind() == TokenKind::PipeGt {
                 if 9 < min_bp {
                     break;
                 }
                 self.bump();
                 let rhs = self.parse_bp(10)?;
-                lhs = apply_pipe(lhs, rhs)?;
+                let sp = lhs.span().merge(rhs.span());
+                lhs = Expr::Pipe {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                    span: sp,
+                };
                 continue;
             }
 
@@ -238,16 +246,6 @@ impl Parser {
                 self.bump();
                 let e = self.parse_bp(21)?;
                 let end = e.span();
-                if let Expr::Int(n, _) = e
-                    && n >= 0
-                {
-                    return Ok(Expr::Int(-n, sp.merge(end)));
-                }
-                if let Expr::BigInt(ref n, _) = e
-                    && *n == i128::MIN.unsigned_abs().to_string()
-                {
-                    return Ok(Expr::Int(i128::MIN, sp.merge(end)));
-                }
                 Ok(Expr::Unary {
                     op: UnOp::Neg,
                     expr: Box::new(e),
@@ -325,12 +323,7 @@ impl Parser {
             }
             self.no_struct_brace = prev_nsb;
             let end = self.expect(&TokenKind::RParen, "`)`")?;
-            let mut acc = elems.pop().expect("tuple expr has at least 2 elements");
-            for (i, prev) in elems.into_iter().rev().enumerate() {
-                let tsp = prev.span().merge(end);
-                acc = Expr::Tuple(Box::new(prev), Box::new(acc), i != 0, tsp);
-            }
-            Ok(acc)
+            Ok(Expr::TupleList(elems, sp.merge(end)))
         } else {
             self.no_struct_brace = prev_nsb;
             self.expect(&TokenKind::RParen, "`)`")?;
@@ -806,100 +799,6 @@ impl Parser {
         }
         let end = self.expect(&TokenKind::RBrace, "`}`")?;
         Ok((handle_arms, end))
-    }
-}
-
-fn pat_as_ident_or_tmp(pat: &Pat, fallback: &str) -> String {
-    match pat {
-        Pat::Var(name, _) => name.clone(),
-        _ => fallback.to_owned(),
-    }
-}
-
-fn wrap_pat_let(pat: Pat, var_name: &str, body: Expr) -> Expr {
-    if matches!(&pat, Pat::Var(name, _) if name == var_name) {
-        return body;
-    }
-    let sp = body.span();
-    Expr::Let {
-        pat,
-        ty: None,
-        value: Box::new(Expr::Var(var_name.to_owned(), sp)),
-        body: Box::new(body),
-        span: sp,
-    }
-}
-
-fn apply_pipe(lhs: Expr, rhs: Expr) -> Result<Expr, LangError> {
-    let sp = lhs.span().merge(rhs.span());
-    match rhs {
-        Expr::Call {
-            callee, mut args, ..
-        } => {
-            args.insert(0, lhs);
-            Ok(Expr::Call {
-                callee,
-                args,
-                span: sp,
-            })
-        }
-        Expr::QualCall {
-            ns,
-            op,
-            args: Some(mut args),
-            ..
-        } => {
-            args.insert(0, lhs);
-            if ns == "List"
-                && op == "fold"
-                && args.len() == 3
-                && matches!(&args[2], Expr::Lambda { params, .. } if params.len() == 2)
-            {
-                let mut it = args.into_iter();
-                let list = it.next().expect("arg 0");
-                let init = it.next().expect("arg 1");
-                let Expr::Lambda { params, body, .. } = it.next().expect("arg 2") else {
-                    unreachable!("checked above");
-                };
-                let mut pit = params.into_iter();
-                let p0 = pit.next().expect("p0");
-                let p1 = pit.next().expect("p1");
-                let acc_var = pat_as_ident_or_tmp(&p0, "__fold_acc");
-                let elem_var = pat_as_ident_or_tmp(&p1, "__fold_elem");
-                let body = wrap_pat_let(p0, &acc_var, wrap_pat_let(p1, &elem_var, *body));
-                return Ok(Expr::ListFold {
-                    list: Box::new(list),
-                    init: Box::new(init),
-                    acc_var,
-                    elem_var,
-                    body: Box::new(body),
-                    span: sp,
-                });
-            }
-            Ok(Expr::QualCall {
-                ns,
-                op,
-                args: Some(args),
-                span: sp,
-            })
-        }
-        Expr::Var(callee, _) => Ok(Expr::Call {
-            callee,
-            args: vec![lhs],
-            span: sp,
-        }),
-        Expr::QualCall {
-            ns, op, args: None, ..
-        } => Ok(Expr::QualCall {
-            ns,
-            op,
-            args: Some(vec![lhs]),
-            span: sp,
-        }),
-        other => Err(LangError::parse(
-            other.span(),
-            "right-hand side of `|>` must be a function or qualified call",
-        )),
     }
 }
 

@@ -53,7 +53,7 @@ pub struct AuditPolicy {
 }
 
 /// Structured outcome from a `lake check` / `lake comparator` + `leanexport` audit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct AuditSummary {
     /// Top-level `judgement` from Lake (`"accepted"` on success).
     pub judgement: String,

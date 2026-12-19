@@ -237,6 +237,10 @@ pub struct CoreGrammar {
     pub rules: Vec<CoreGrammarRule>,
     /// All sealed nonterminals (`nonterms[0]` is always the start nonterminal).
     pub nonterms: Vec<CoreNonTerm>,
+    /// Compiled deterministic byte-level token DFAs keyed by token name.
+    pub token_dfas: BTreeMap<String, crate::lang::grammar_lr::TokenDfa>,
+    /// Certified `LALR(1)` parse table built once during elaboration.
+    pub lr_table: Option<crate::lang::grammar_lr::LrTable>,
 }
 
 impl CoreGrammar {

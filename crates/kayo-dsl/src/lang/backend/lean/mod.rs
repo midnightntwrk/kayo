@@ -128,6 +128,15 @@ fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Res
     }
     emit_lean_consts(&mut project.shared, core, types);
     for g in &core.grammars {
+        if g.scanner_machine().is_some() || g.is_data_dependent() {
+            return Err(LangError::Backend {
+                backend: "lean",
+                detail: format!(
+                    "grammar `{}` requires Tier B/C runtime support unsupported by LeanBackend",
+                    g.name
+                ),
+            });
+        }
         emit_lean_grammar(project.source(Ns::Grammar, &g.name), g);
     }
     emit_lean_fns_topo(project, core, types);

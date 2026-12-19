@@ -1483,18 +1483,17 @@ fn compute_boundary_cache_key(
     start_text: &str,
     checker_identity: &str,
 ) -> ContentDigest {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(BOUNDARY_CACHE_DOMAIN);
-    hasher.update(&BOUNDARY_CACHE_SCHEMA_VERSION.to_le_bytes());
-    hasher.update(&(checker_identity.len() as u64).to_le_bytes());
-    hasher.update(checker_identity.as_bytes());
-    hasher.update(&(definition_text.len() as u64).to_le_bytes());
-    hasher.update(definition_text.as_bytes());
-    hasher.update(&(module.len() as u64).to_le_bytes());
-    hasher.update(module.as_bytes());
-    hasher.update(&(start_text.len() as u64).to_le_bytes());
-    hasher.update(start_text.as_bytes());
-    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+    kayo_check::cas::CasCacheKey::new(
+        BOUNDARY_CACHE_DOMAIN,
+        u16::try_from(BOUNDARY_CACHE_SCHEMA_VERSION).expect("boundary cache schema fits u16"),
+        checker_identity,
+        &[
+            definition_text.as_bytes(),
+            module.as_bytes(),
+            start_text.as_bytes(),
+        ],
+    )
+    .digest()
 }
 
 fn lookup_cached_outcome(

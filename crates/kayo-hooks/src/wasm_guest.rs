@@ -66,6 +66,7 @@ pub struct WasmGuestDispatcher {
     engine: Engine,
     module: Module,
     config: GuestPoolConfig,
+    wasm_bytes: Vec<u8>,
     supported_entries: Option<BTreeSet<EntryIndex>>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
@@ -106,10 +107,17 @@ impl WasmGuestDispatcher {
             engine,
             module,
             config,
+            wasm_bytes: wasm_bytes.to_vec(),
             supported_entries: None,
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
+    }
+
+    /// Returns the raw `.wasm` module bytes for content-addressed cache keying.
+    #[must_use]
+    pub fn wasm_bytes(&self) -> &[u8] {
+        &self.wasm_bytes
     }
 
     /// Reads, compiles, and validates a WebAssembly hook plugin from a `.wasm` file on disk.

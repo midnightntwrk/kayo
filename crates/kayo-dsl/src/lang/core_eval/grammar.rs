@@ -2,11 +2,10 @@
 //! Embedded `grammar` LALR(1) parsing, fallback parser, and syntax highlighting for `core_eval`.
 
 use super::{Val, World};
-use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRhs, TypeExpr};
-use crate::lang::core_ir::{CoreGrammar, CoreGrammarRule, CoreTokenSpec, IntWidth};
+use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::grammar_lr::{
-    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, format_rule_label,
-    lex_grammar_source, scan_next_token_context_aware,
+    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, parse_int_token_for_type,
+    scan_next_token_context_aware,
 };
 use std::sync::Arc;
 
@@ -15,12 +14,8 @@ pub(super) fn grammar_parse_str(g: &CoreGrammar, src: &str, w: &World<'_>) -> Va
         super::grammar_ddg::parse_scanner_grammar_str(g, mname, src, w)
     } else if g.is_data_dependent() {
         super::grammar_ddg::parse_ddg_str(g, src, w)
-    } else if g.is_multi_nonterm() {
-        parse_str_lr_context_aware(g, src, w)
     } else {
-        let lexed: Vec<String> = lex_grammar_source(g, src);
-        let refs: Vec<&str> = lexed.iter().map(String::as_str).collect();
-        parse_tokens(g, &refs, w)
+        parse_str_lr_context_aware(g, src, w)
     };
     parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
 }
@@ -40,11 +35,7 @@ pub(super) fn grammar_parse(g: &CoreGrammar, toks: &[Val], w: &World<'_>) -> Val
     let Some(strs) = strs else {
         return Val::None;
     };
-    let parsed = if g.is_multi_nonterm() {
-        parse_tokens_lr(g, &strs, w)
-    } else {
-        parse_tokens(g, &strs, w)
-    };
+    let parsed = parse_tokens_lr(g, &strs, w);
     parsed.map_or(Val::None, |v| Val::Some(Box::new(v)))
 }
 
@@ -86,6 +77,7 @@ pub(super) fn classify_lr_token(
             continue;
         }
         if let Some(val) = match_token_spec_contextual(
+            g,
             spec,
             tok,
             lit_exists && state_acts.contains_key(&table.cfg.lit_to_term[tok]),
@@ -97,6 +89,7 @@ pub(super) fn classify_lr_token(
 }
 
 pub(super) fn match_token_spec_contextual(
+    g: &CoreGrammar,
     spec: &CoreTokenSpec,
     tok: &str,
     block_ident_lit: bool,
@@ -104,23 +97,15 @@ pub(super) fn match_token_spec_contextual(
     if block_ident_lit {
         return None;
     }
-    if crate::lang::grammar_lr::match_token_prefix(spec, tok) != Some(tok.len()) {
+    let matched = g
+        .token_dfas
+        .get(&spec.name)
+        .map_or_else(
+            || crate::lang::grammar_lr::match_token_prefix(spec, tok) == Some(tok.len()),
+            |dfa| dfa.matches_exact(tok),
+        );
+    if !matched {
         return None;
-    }
-    if spec.pattern.starts_with("0x") {
-        let hex = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X"))?;
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_') {
-            return None;
-        }
-        if matches!(spec.ty, TypeExpr::Str) {
-            return Some(Val::Str(tok.to_owned()));
-        }
-        let clean: String = hex.chars().filter(|&c| c != '_').collect();
-        if spec.ty == TypeExpr::Int {
-            return kayo_native_rt::KayoInt::from_str_radix(&clean, 16).map(Val::Z);
-        }
-        let n = i128::from_str_radix(&clean, 16).ok()?;
-        return Some(Val::Int(IntWidth::from_type(&spec.ty), n));
     }
     match spec.ty {
         TypeExpr::Int
@@ -129,29 +114,20 @@ pub(super) fn match_token_spec_contextual(
         | TypeExpr::U32
         | TypeExpr::U64
         | TypeExpr::I64
-        | TypeExpr::U256 => {
-            let clean: String = tok.chars().filter(|&c| c != '_').collect();
-            if spec.ty == TypeExpr::Int {
-                return clean.parse().ok().map(Val::Z);
-            }
-            let raw = super::super::u256::KayoU256::from_str_radix(&clean, 10)?;
-            Some(super::stdlib::coerce_type(&spec.ty, Val::U256(raw)))
-        }
+        | TypeExpr::U256 => parse_int_token_for_type(&spec.ty, tok),
         _ => Some(Val::Str(tok.to_owned())),
     }
 }
 
-fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Val {
+fn token_val_for_term(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
     match &table.cfg.terms[tid] {
-        CfgTerm::Eof => Val::Unit,
-        CfgTerm::Lit(_) => Val::Str(text.to_owned()),
+        CfgTerm::Eof => Some(Val::Unit),
+        CfgTerm::Lit(_) => Some(Val::Str(text.to_owned())),
         CfgTerm::Tok(tname) => {
-            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname)
-                && let Some(val) = match_token_spec_contextual(spec, text, false)
-            {
-                return val;
+            if let Some(spec) = g.tokens.iter().find(|t| t.name == *tname) {
+                return match_token_spec_contextual(g, spec, text, false);
             }
-            Val::Str(text.to_owned())
+            Some(Val::Str(text.to_owned()))
         }
     }
 }
@@ -169,7 +145,7 @@ pub(super) fn parse_str_lr_context_aware(g: &CoreGrammar, src: &str, w: &World<'
 
         match table.actions[state].get(&lookahead_tid).copied()? {
             LrAction::Shift(next_state) => {
-                let tok_val = token_val_for_term(g, &table, lookahead_tid, &lookahead_text);
+                let tok_val = token_val_for_term(g, &table, lookahead_tid, &lookahead_text)?;
                 state_stack.push(next_state);
                 val_stack.push(tok_val);
                 byte_pos = next_byte_pos;
@@ -320,255 +296,6 @@ pub(super) fn parse_tokens_lr(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> 
     }
 }
 
-fn record_single_nt_rule_hit(g: &CoreGrammar, rule: &CoreGrammarRule, w: &World<'_>) {
-    let label = format_rule_label(&g.ast_ty, rule);
-    let key = format!("grammar::{}::{label}", g.name);
-    *w.grammar_hits.borrow_mut().entry(key).or_default() += 1;
-}
-
-pub(super) fn parse_tokens(g: &CoreGrammar, toks: &[&str], w: &World<'_>) -> Option<Val> {
-    if toks.is_empty() {
-        return None;
-    }
-    // Group rules by precedence level (already sorted descending: loosest -> tightest -> 0 atoms)
-    let mut idx = 0usize;
-    while idx < g.rules.len() {
-        let lvl = g.rules[idx].level;
-        let start = idx;
-        while idx < g.rules.len() && g.rules[idx].level == lvl {
-            idx += 1;
-        }
-        let group = &g.rules[start..idx];
-
-        // Same-level multi-operator infix tie-breaking (e.g., `10 + 3 - 2` where Add & Sub share a level!)
-        let infix_ops: Vec<(&CoreGrammarRule, &str)> = group
-            .iter()
-            .filter_map(|r| match r.items.as_slice() {
-                [
-                    GrammarItem::NonTerm(_),
-                    GrammarItem::Lit(op),
-                    GrammarItem::NonTerm(_),
-                ] => Some((r, op.as_str())),
-                _ => None,
-            })
-            .collect();
-        if !infix_ops.is_empty() && lvl > 0 {
-            let all_left = infix_ops.iter().all(|(r, _)| r.assoc == Assoc::Left);
-            if let Some(v) = parse_infix_group(g, &infix_ops, all_left, toks, w) {
-                return Some(v);
-            }
-        }
-
-        // Remaining rules in this level (prefix unary, keyword-binary, brackets, atoms)
-        for r in group {
-            if let Some(v) = match_grammar_rule(g, r, toks, w) {
-                record_single_nt_rule_hit(g, r, w);
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn parse_infix_group(
-    g: &CoreGrammar,
-    ops: &[(&CoreGrammarRule, &str)],
-    is_left: bool,
-    toks: &[&str],
-    w: &World<'_>,
-) -> Option<Val> {
-    let mut depths = Vec::with_capacity(toks.len());
-    let mut depth = 0i32;
-    for &t in toks {
-        if t == "(" {
-            depth += 1;
-            depths.push(depth);
-        } else if t == ")" {
-            depths.push(depth);
-            depth -= 1;
-        } else {
-            depths.push(depth);
-        }
-    }
-
-    let indices: Vec<usize> = if is_left {
-        (1..toks.len().saturating_sub(1)).rev().collect()
-    } else {
-        (1..toks.len().saturating_sub(1)).collect()
-    };
-
-    for i in indices {
-        if depths[i] != 0 {
-            continue;
-        }
-        for &(rule, op_str) in ops {
-            if toks[i] == op_str
-                && let GrammarRhs::Ctor {
-                    enum_name, variant, ..
-                } = &rule.rhs
-                && let (Some(l), Some(r)) = (
-                    parse_tokens(g, &toks[..i], w),
-                    parse_tokens(g, &toks[i + 1..], w),
-                )
-            {
-                record_single_nt_rule_hit(g, rule, w);
-                return Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![l, r]));
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn match_grammar_rule(
-    g: &CoreGrammar,
-    r: &CoreGrammarRule,
-    toks: &[&str],
-    w: &World<'_>,
-) -> Option<Val> {
-    match (r.items.as_slice(), &r.rhs) {
-        // 1. Unit literal: `"lit" => E::V;`
-        ([GrammarItem::Lit(lit)], GrammarRhs::UnitCtor { enum_name, variant })
-            if toks.len() == 1 && toks[0] == lit =>
-        {
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), Vec::new()))
-        }
-        // 2. Named token capture: `Num(n) => E::Lit(n);`
-        (
-            [GrammarItem::TokCap { tok_name, .. }],
-            GrammarRhs::Ctor {
-                enum_name, variant, ..
-            },
-        ) if toks.len() == 1 => {
-            let v = match_named_token(g, tok_name, toks[0])?;
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![v]))
-        }
-        // 3. Grouping bracket: `"(" a ")" => a;`
-        (
-            [
-                GrammarItem::Lit(open),
-                GrammarItem::NonTerm(_),
-                GrammarItem::Lit(close),
-            ],
-            GrammarRhs::BracketVar(_),
-        ) if toks.len() >= 3 && toks[0] == open && toks[toks.len() - 1] == close => {
-            let mut depth = 0i32;
-            for (idx, &t) in toks.iter().enumerate() {
-                if t == open && open != close {
-                    depth += 1;
-                } else if t == close {
-                    depth -= 1;
-                    if depth == 0 && idx + 1 < toks.len() {
-                        return None;
-                    }
-                }
-            }
-            parse_tokens(g, &toks[1..toks.len() - 1], w)
-        }
-        // 4. Prefix unary: `"-" a => E::Neg(a);`
-        (
-            [GrammarItem::Lit(lit), GrammarItem::NonTerm(_)],
-            GrammarRhs::Ctor {
-                enum_name, variant, ..
-            },
-        ) if toks.len() >= 2 && toks[0] == lit => {
-            let inner = parse_tokens(g, &toks[1..], w)?;
-            Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![inner]))
-        }
-        // 5. Keyword-prefix binary: `"rule" lhs "=>" rhs => KAst::Rule(lhs, rhs);`
-        (
-            [
-                GrammarItem::Lit(kw),
-                GrammarItem::NonTerm(_),
-                GrammarItem::Lit(sep),
-                GrammarItem::NonTerm(_),
-            ],
-            GrammarRhs::Ctor {
-                enum_name, variant, ..
-            },
-        ) if toks.len() >= 4 && toks[0] == kw => {
-            let rest = &toks[1..];
-            let mut depth = 0i32;
-            for i in 1..rest.len().saturating_sub(1) {
-                if rest[i] == "(" {
-                    depth += 1;
-                } else if rest[i] == ")" {
-                    depth -= 1;
-                } else if depth == 0
-                    && rest[i] == sep
-                    && let (Some(l), Some(r)) = (
-                        parse_tokens(g, &rest[..i], w),
-                        parse_tokens(g, &rest[i + 1..], w),
-                    )
-                {
-                    return Some(Val::Ctor(enum_name.clone(), variant.clone(), vec![l, r]));
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn match_named_token(g: &CoreGrammar, tok_name: &str, tok: &str) -> Option<Val> {
-    let spec = g.tokens.iter().find(|t| t.name == tok_name && !t.is_skip)?;
-    match_token_spec(spec, g, tok)
-}
-
-pub(super) fn match_token_spec(spec: &CoreTokenSpec, g: &CoreGrammar, tok: &str) -> Option<Val> {
-    if spec.pattern.starts_with("//") {
-        return tok.starts_with("//").then(|| Val::Str(tok.to_owned()));
-    }
-    if spec.pattern.starts_with('"') {
-        return (tok.len() >= 2 && tok.starts_with('"') && tok.ends_with('"'))
-            .then(|| Val::Str(tok.to_owned()));
-    }
-    if spec.pattern.starts_with("0x") {
-        let hex = tok.strip_prefix("0x")?;
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_') {
-            return None;
-        }
-        let clean: String = hex.chars().filter(|&c| c != '_').collect();
-        if spec.ty == TypeExpr::Int {
-            return kayo_native_rt::KayoInt::from_str_radix(&clean, 16).map(Val::Z);
-        }
-        let n = i128::from_str_radix(&clean, 16).ok()?;
-        return Some(Val::Int(IntWidth::from_type(&spec.ty), n));
-    }
-    match spec.ty {
-        TypeExpr::Int
-        | TypeExpr::U8
-        | TypeExpr::U16
-        | TypeExpr::U32
-        | TypeExpr::U64
-        | TypeExpr::I64
-        | TypeExpr::U256 => {
-            if tok.is_empty()
-                || !tok.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                || !tok.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-            {
-                return None;
-            }
-            let clean: String = tok.chars().filter(|&c| c != '_').collect();
-            if spec.ty == TypeExpr::Int {
-                return clean.parse().ok().map(Val::Z);
-            }
-            let n = clean.parse::<i128>().ok()?;
-            Some(Val::Int(IntWidth::from_type(&spec.ty), n))
-        }
-        _ => {
-            let mut bs = tok.bytes();
-            let first = bs.next()?;
-            if is_grammar_lit(g, tok)
-                || !(first.is_ascii_alphabetic() || first == b'_')
-                || !bs.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return None;
-            }
-            Some(Val::Str(tok.to_owned()))
-        }
-    }
-}
-
 pub(super) fn is_grammar_lit(g: &CoreGrammar, tok: &str) -> bool {
     g.rules.iter().any(|r| {
         r.items
@@ -603,7 +330,7 @@ pub(super) fn classify_token(g: &CoreGrammar, tok: &str) -> String {
         return "operator".to_owned();
     }
     for spec in &g.tokens {
-        if !spec.is_skip && match_token_spec(spec, g, tok).is_some() {
+        if !spec.is_skip && match_token_spec_contextual(g, spec, tok, false).is_some() {
             return spec.scope.clone();
         }
     }

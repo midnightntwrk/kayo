@@ -585,9 +585,8 @@ fn cbv_resumes_long_calls_from_a_nullary_entry() {
         ),
         (
             384,
-            CanonicalOutcome::Refused {
-                code: "call-depth-exceeded".into(),
-                phase: RefusalPhase::Runtime,
+            CanonicalOutcome::Finished {
+                value: "int(7)".into(),
             },
         ),
     ] {

@@ -19,12 +19,9 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::sync::OnceLock;
 
-use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use super::cache::{
-    ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId, update_len_prefixed,
-};
+use super::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
 use super::core_eval::{EvalOutcome, Val, eval_program};
 use super::core_hash::CoreDigestTable;
 use super::core_ir::{CoreProgram, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Pat, TestDecl, TypeExpr, VarId};
@@ -394,28 +391,36 @@ fn prove_core_laws_impl(
 }
 
 fn z3_law_cache_key(toolchain: &ToolchainId, table: &CoreDigestTable, law: &Law) -> CacheKey {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(DOMAIN_Z3_LAW_KEY);
-    hasher.update(&Z3_ENC_VERSION.to_le_bytes());
-    hasher.update(&Z3_DEFAULT_RLIMIT.to_le_bytes());
-    update_len_prefixed(&mut hasher, law.name.as_bytes());
+    let enc_ver = Z3_ENC_VERSION.to_le_bytes();
+    let rlimit = Z3_DEFAULT_RLIMIT.to_le_bytes();
+    let mut parts: Vec<&[u8]> = vec![DOMAIN_Z3_LAW_KEY, &enc_ver, &rlimit, law.name.as_bytes()];
     if let Some(def) = table.defs.get(&(DeclNamespace::Law, law.name.clone())) {
-        hasher.update(def.transitive.as_bytes());
+        parts.push(def.transitive.as_bytes());
     }
-    if let Some(cases) = &law.cases {
-        let len = u64::try_from(cases.len()).unwrap_or(u64::MAX);
-        hasher.update(&len.to_le_bytes());
-        for (name, query) in cases {
-            update_len_prefixed(&mut hasher, name.as_bytes());
-            update_len_prefixed(&mut hasher, query.script().as_bytes());
-        }
+    let case_count = law
+        .cases
+        .as_ref()
+        .map_or(0u64, |cs| u64::try_from(cs.len()).unwrap_or(u64::MAX))
+        .to_le_bytes();
+    parts.push(&case_count);
+    let owned_scripts: Vec<(String, String)> = law
+        .cases
+        .as_ref()
+        .map(|cs| {
+            cs.iter()
+                .map(|(name, query)| (name.clone(), query.script()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (name, script) in &owned_scripts {
+        parts.push(name.as_bytes());
+        parts.push(script.as_bytes());
     }
-    let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
-    CacheKey::new(
+    CacheKey::from_parts(
         Z3_VERDICT_REF_NAMESPACE,
         Z3_VERDICT_SCHEMA,
         toolchain.clone(),
-        payload_digest,
+        &parts,
     )
 }
 
@@ -587,7 +592,7 @@ fn replay_counterexample_in_core_eval(
         EvalOutcome::Finished(Val::Bool(true)) => {
             Some("core_eval replay: model evaluated true (abstracted)".to_owned())
         }
-        EvalOutcome::Finished(_) => None,
+        EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => None,
     }
 }
 

@@ -684,6 +684,17 @@ pub fn run_kayo_flow(
     )
 }
 
+fn compute_hooks_digest(
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    for (name, rt) in wasm_hooks {
+        crate::lang::cache::update_len_prefixed(&mut h, name.as_bytes());
+        crate::lang::cache::update_len_prefixed(&mut h, rt.wasm_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "collects per-projection batches and restores source order"
@@ -722,14 +733,12 @@ pub(crate) fn run_cached(
     }
 
     let mut per_leg_outputs = BTreeMap::new();
-    let spec = if cache.cache.is_some()
-        && loaded.wasm_hooks.is_empty()
-        && manifest.spec.driver == "source"
-    {
-        Some(format!("{:?}", loaded.base_program).into_bytes())
-    } else {
-        None
-    };
+    let hooks_digest = compute_hooks_digest(&loaded.wasm_hooks);
+    let timeout_tag = manifest
+        .oracle
+        .kore_lean_timeout_secs
+        .unwrap_or(0)
+        .to_le_bytes();
     for leg in CompareLeg::CANONICAL
         .into_iter()
         .chain([CompareLeg::Tooling])
@@ -745,8 +754,13 @@ pub(crate) fn run_cached(
         let mut outputs = vec![CanonicalOutcome::NotApplicable; flat_meta.len()];
         let run =
             || evaluate_core_leg_batch_with_hooks(leg, &base_core, &tests, &loaded.wasm_hooks);
-        let results = if let Some(spec) = &spec {
-            let mut inputs = vec![spec.as_slice()];
+        let results = if cache.cache.is_some() {
+            let mut inputs: Vec<&[u8]> = vec![
+                base_core.semantic_digest.as_bytes(),
+                manifest.spec.driver.as_bytes(),
+                hooks_digest.as_bytes(),
+                &timeout_tag,
+            ];
             inputs.extend(
                 selected
                     .iter()
@@ -1496,6 +1510,9 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                 format!("refused:{refusal_code}"),
                 Some(RefusalPhase::Runtime),
             ),
+            crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
+                (format!("incomplete:{reason}"), None)
+            }
         };
     }
     let results = crate::lang::core_eval::eval_program_all_tests(&core);
@@ -1518,6 +1535,9 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
                     format!("refused:{refusal_code}"),
                     Some(RefusalPhase::Runtime),
                 );
+            }
+            crate::lang::core_eval::EvalOutcome::Incomplete { reason } => {
+                return (format!("incomplete:{reason}"), None);
             }
         }
     }

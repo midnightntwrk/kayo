@@ -536,10 +536,15 @@ fn fast_audit_on_kayo_lang_flow_produces_all_5_axes_next_list_and_html() {
     assert_eq!(bad_law_rep.proofs.lean_pending_laws.len(), 2);
     if lean_toolchain_available() {
         use kayo_dsl::lang::backend::lean::obligations::Check;
-        assert!(matches!(
-            bad_law_rep.proofs.lean_checks.values().next(),
-            Some(Check::Falsified { witness, .. }) if witness == "0"
-        ));
+        assert!(
+            bad_law_rep
+                .proofs
+                .lean_checks
+                .values()
+                .any(|c| matches!(c, Check::Falsified { witness, .. } if witness == "0")),
+            "expected a falsified law with witness 0, got {:?}",
+            bad_law_rep.proofs.lean_checks
+        );
         assert!(!bad_law_rep.soundness_ok);
     }
 
@@ -823,7 +828,9 @@ fn self_hosted_spec_tests_pin_smoke_and_private_import() {
         .zip(&outcomes)
         .map(|(t, o)| match o {
             EvalOutcome::Finished(v) => (t.name.clone(), canonicalize_val(v)),
-            other @ EvalOutcome::Refused(_) => (t.name.clone(), format!("{other:?}")),
+            other @ (EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. }) => {
+                (t.name.clone(), format!("{other:?}"))
+            }
         })
         .collect();
     assert_eq!(
@@ -870,7 +877,9 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
             .any(|r| r.name == "static-check:core-eval" && r.does_not_hold == 0)
     );
     assert_eq!(report.subjects[5].name, "oracle:kayo-dsl");
-    for h in &report.canonical_legs[1..] {
+    assert_eq!(report.canonical_legs[0].run_status, LegRunStatus::Ran);
+    assert_eq!(report.canonical_legs[1].run_status, LegRunStatus::Ran);
+    for h in &report.canonical_legs[2..] {
         assert_eq!(
             h.run_status,
             LegRunStatus::NotRun(NotRunReason::DisabledByManifest)
@@ -883,7 +892,7 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
         .expect("leg axis");
     assert_eq!(
         (axis.status, axis.passed, axis.uncovered),
-        (AxisStatus::Warn, 1, 4)
+        (AxisStatus::Warn, 2, 3)
     );
     assert_eq!(
         report
@@ -891,14 +900,14 @@ fn kayo_lang_audit_lists_five_canonical_legs() {
             .iter()
             .filter(|g| g.axis == "canonical-legs")
             .count(),
-        4
+        3
     );
     let html = render_audit_html(report, false);
     let skipped: Vec<_> = html
         .lines()
         .filter(|l| l.contains("sub-row") && l.contains("NOT RUN"))
         .collect();
-    assert_eq!(skipped.len(), 4);
+    assert_eq!(skipped.len(), 3);
     assert!(skipped.iter().all(|row| !row.contains("100%")));
     assert!(html.contains("Lean 4.37.0") && html.contains("prover-grid"));
     let pkg = report

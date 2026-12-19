@@ -20,7 +20,7 @@ pub(super) fn eval_qual_call(
     match target {
         QualTarget::Builtin(op) => {
             let op = *op;
-            if let Some(flow) = eval_collection_qual(op, &args)
+            if let Some(flow) = eval_collection_qual(op, &args, w)
                 .or_else(|| eval_bytes_qual(op, &args))
                 .or_else(|| eval_cast_qual(op, &args))
             {
@@ -100,7 +100,7 @@ pub(super) fn eval_qual_call(
     }
 }
 
-pub(super) fn eval_collection_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
+pub(super) fn eval_collection_qual(op: B, args: &[Val], w: &World<'_>) -> Option<EvalFlow> {
     let flow = match (op, args) {
         (B::MapEmpty, []) => EvalFlow::Ok(Val::Map(Arc::new(BTreeMap::new()))),
         (B::MapInsert, [Val::Map(m), k, v]) => {
@@ -122,7 +122,7 @@ pub(super) fn eval_collection_qual(op: B, args: &[Val]) -> Option<EvalFlow> {
             EvalFlow::Ok(Val::Map(Arc::new(m2)))
         }
         (B::MapEntries, [Val::Map(m)]) => {
-            let entries = super::ordered_entries(m)
+            let entries = super::ordered_entries(m, w.program)
                 .into_iter()
                 .map(|(k, v)| Val::Tuple(Box::new(k.clone()), Box::new(v.clone())))
                 .collect();

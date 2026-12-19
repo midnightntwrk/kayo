@@ -22,9 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::lang::cache::{
-    ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId, update_len_prefixed,
-};
+use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId};
 use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
     CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test,
@@ -379,17 +377,16 @@ impl MutantKillWitness {
         mutant_world1: ContentDigest,
         leg: &str,
     ) -> CacheKey {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(DOMAIN_MUTANT_KILL_KEY);
-        hasher.update(baseline_world1.as_bytes());
-        hasher.update(mutant_world1.as_bytes());
-        update_len_prefixed(&mut hasher, leg.as_bytes());
-        let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
-        CacheKey::new(
+        CacheKey::from_parts(
             MUTANT_KILL_REF_NAMESPACE,
             MUTANT_KILL_SCHEMA,
             toolchain,
-            payload_digest,
+            &[
+                DOMAIN_MUTANT_KILL_KEY,
+                baseline_world1.as_bytes(),
+                mutant_world1.as_bytes(),
+                leg.as_bytes(),
+            ],
         )
     }
 
@@ -490,15 +487,11 @@ impl CaseOutcomeWitness {
     /// `toolchain`.
     #[must_use]
     pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(DOMAIN_CASE_ID);
-        update_len_prefixed(&mut hasher, case_id.as_bytes());
-        let payload_digest = ContentDigest::from_bytes(*hasher.finalize().as_bytes());
-        CacheKey::new(
+        CacheKey::from_parts(
             CASE_WITNESS_REF_NAMESPACE,
             CASE_WITNESS_SCHEMA,
             toolchain,
-            payload_digest,
+            &[DOMAIN_CASE_ID, case_id.as_bytes()],
         )
     }
 }
@@ -518,12 +511,15 @@ pub struct CachedCaseOutcome {
     pub outcome_digest: ContentDigest,
 }
 
-/// Deterministic summary string for an [`EvalOutcome`].
+/// Deterministic summary string for an [`EvalOutcome`] (canonical value encoding, zero `Debug`).
 #[must_use]
 pub fn format_outcome_summary(outcome: &EvalOutcome) -> String {
     match outcome {
-        EvalOutcome::Finished(val) => format!("Finished({val:?})"),
+        EvalOutcome::Finished(val) => {
+            format!("Finished({})", crate::lang::compare::canonicalize_val_typed(val))
+        }
         EvalOutcome::Refused(reason) => format!("Refused({reason})"),
+        EvalOutcome::Incomplete { reason } => format!("Incomplete({reason})"),
     }
 }
 
@@ -569,7 +565,7 @@ pub fn eval_program_cached(
 
     let first_refusal = outcomes.iter().find_map(|(_, o)| match o {
         EvalOutcome::Refused(reason) => Some(reason.clone()),
-        EvalOutcome::Finished(_) => None,
+        EvalOutcome::Finished(_) | EvalOutcome::Incomplete { .. } => None,
     });
     let (is_refused, refusal_reason) = match first_refusal {
         Some(reason) => (true, Some(reason)),

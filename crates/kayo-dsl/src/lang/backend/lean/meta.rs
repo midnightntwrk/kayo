@@ -466,7 +466,7 @@ impl Search {
             match self.evaluate(seed, &[r]) {
                 EvalOutcome::Finished(v) => return Some(v),
                 EvalOutcome::Refused(reason) if reason == "input-rule-not-enabled" => (),
-                EvalOutcome::Refused(_) => return None,
+                EvalOutcome::Refused(_) | EvalOutcome::Incomplete { .. } => return None,
             }
         }
         None

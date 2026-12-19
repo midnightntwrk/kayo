@@ -141,6 +141,12 @@ impl ToolchainId {
             id.rustc_version.clone_from(&probed.rustc);
             id.z3_version.clone_from(&probed.z3);
             id.lean_version.clone_from(&probed.lean);
+            if let Some(path) = super::compare::resolve_kore_lean_binary()
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                id.exe_digest.push(':');
+                id.exe_digest.push_str(&blake3::hash(&bytes).to_hex());
+            }
         }
         id
     }
@@ -364,6 +370,28 @@ impl CacheKey {
         }
     }
 
+    /// Constructs a [`CacheKey`] by length-prefixed `BLAKE3` hashing of canonical input parts.
+    #[must_use]
+    pub fn from_parts(
+        domain: &'static str,
+        schema_version: u16,
+        toolchain: ToolchainId,
+        parts: &[&[u8]],
+    ) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(domain.as_bytes());
+        hasher.update(&[0]);
+        for part in parts {
+            update_len_prefixed(&mut hasher, part);
+        }
+        Self::new(
+            domain,
+            schema_version,
+            toolchain,
+            ContentDigest::from_bytes(*hasher.finalize().as_bytes()),
+        )
+    }
+
     /// Computes the deterministic `BLAKE3` digest for this lookup key.
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
@@ -374,6 +402,56 @@ impl CacheKey {
         hasher.update(self.toolchain.digest().as_bytes());
         hasher.update(self.payload_digest.as_bytes());
         ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+    }
+}
+
+/// Deterministically persistable backend outcome.
+///
+/// Structurally excludes `Incomplete` (fuel/timeout/OOM/signal), `Error` (tool/environment
+/// failures), `NotRun`, and `NotApplicable` so non-deterministic or transient outcomes can
+/// never be serialized into the content-addressed cache.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersistableOutcome {
+    /// Deterministic finished value (canonical string encoding, zero `Debug` formatting).
+    Finished {
+        /// Canonical value representation.
+        value: String,
+    },
+    /// Deterministic static or runtime refusal.
+    Refused {
+        /// Canonical kebab-case refusal code.
+        code: String,
+        /// Static vs runtime refusal phase.
+        phase: super::compare::RefusalPhase,
+    },
+}
+
+impl TryFrom<&super::compare::CanonicalOutcome> for PersistableOutcome {
+    type Error = ();
+
+    fn try_from(outcome: &super::compare::CanonicalOutcome) -> Result<Self, Self::Error> {
+        match outcome {
+            super::compare::CanonicalOutcome::Finished { value } => {
+                Ok(Self::Finished { value: value.clone() })
+            }
+            super::compare::CanonicalOutcome::Refused { code, phase } => Ok(Self::Refused {
+                code: code.clone(),
+                phase: *phase,
+            }),
+            super::compare::CanonicalOutcome::Incomplete { .. }
+            | super::compare::CanonicalOutcome::Error { .. }
+            | super::compare::CanonicalOutcome::NotRun { .. }
+            | super::compare::CanonicalOutcome::NotApplicable => Err(()),
+        }
+    }
+}
+
+impl From<PersistableOutcome> for super::compare::CanonicalOutcome {
+    fn from(outcome: PersistableOutcome) -> Self {
+        match outcome {
+            PersistableOutcome::Finished { value } => Self::Finished { value },
+            PersistableOutcome::Refused { code, phase } => Self::Refused { code, phase },
+        }
     }
 }
 

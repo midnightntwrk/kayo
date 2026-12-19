@@ -7,8 +7,8 @@ import ast::{KProgram};
 
 tokens KayoLex {
     #[skip] Ws = "[ \\t\\r\\n]+",
-    #[highlight(comment)] Comment: Str = "//[^\\n]*",
-    #[highlight(block_comment)] BlockComment: Str = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
+    #[skip] #[highlight(comment)] Comment: Str = "//[^\\n]*",
+    #[skip] #[highlight(block_comment)] BlockComment: Str = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
     #[highlight(string)] StrLit: Str = "\"(?:[^\"\\\\]|\\\\.)*\"",
     #[highlight(hex)] HexLit: Str = "0x[0-9a-fA-F_]+",
     DecLit: Int = "[0-9][0-9_]*",

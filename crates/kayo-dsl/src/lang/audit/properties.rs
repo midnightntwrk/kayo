@@ -418,8 +418,10 @@ impl Assertions {
     fn verify(
         &self,
         dir: Option<&Path>,
-        _cache: Option<&dyn ArtifactCache>,
+        cache: Option<&dyn ArtifactCache>,
     ) -> Result<(audit::AuditSummary, BTreeMap<String, String>), String> {
+        const DOMAIN: &str = "hillclimb-lean-package-audit";
+        const SCHEMA: u16 = 1;
         let dir = dir.ok_or("missing Lean proof package (lean/)")?;
         let [(_, _digest, package)] = self.packages.as_slice() else {
             return Err("expected one sealed specification per Lean package".into());
@@ -441,6 +443,38 @@ impl Assertions {
         };
         check_sources()?;
 
+        let mut target_leaves = BTreeSet::new();
+        for id in self.statements.keys() {
+            if let Some((_, law)) = id.rsplit_once("::") {
+                target_leaves.insert(format!("law_{law}"));
+            }
+        }
+        let cache_key = cache.map(|_| {
+            let pkg_digest = hash_lean_package_closure(dir);
+            let mut parts: Vec<&[u8]> = vec![pkg_digest.as_bytes()];
+            for leaf in &target_leaves {
+                parts.push(leaf.as_bytes());
+            }
+            crate::lang::cache::CacheKey::from_parts(
+                DOMAIN,
+                SCHEMA,
+                crate::lang::cache::ToolchainId::detect_external_tools(),
+                &parts,
+            )
+        });
+        if let (Some(c), Some(key)) = (cache, &cache_key)
+            && let Ok(Some(digest)) = c.get_ref(DOMAIN, key)
+            && let Ok(Some(blob)) = c.get_blob(&digest)
+            && blob.kind == crate::lang::cache::CacheArtifactKind::OutcomeRecord
+            && blob.schema == SCHEMA
+            && let Ok((summary, discharged)) = serde_json::from_slice::<(
+                audit::AuditSummary,
+                BTreeMap<String, String>,
+            )>(&blob.payload)
+        {
+            return Ok((summary, discharged));
+        }
+
         let summary = audit::run_with_policy(
             dir,
             audit::Mode::Audit { paranoid: false },
@@ -448,12 +482,6 @@ impl Assertions {
         )
         .map_err(|e| e.to_string())?;
 
-        let mut target_leaves = BTreeSet::new();
-        for id in self.statements.keys() {
-            if let Some((_, law)) = id.rsplit_once("::") {
-                target_leaves.insert(format!("law_{law}"));
-            }
-        }
         let discovered = audit::discover_law_theorems(dir, &target_leaves)
             .map_err(|e| e.to_string())?;
         let mut obligations_to_check = Vec::new();
@@ -474,7 +502,71 @@ impl Assertions {
                 .map_err(|e| e.to_string())?;
         }
         check_sources()?;
+        if let (Some(c), Some(key)) = (cache, &cache_key)
+            && let Ok(bytes) = serde_json::to_vec(&(&summary, &discharged))
+            && let Ok(digest) = c.put_blob(
+                crate::lang::cache::CacheArtifactKind::OutcomeRecord,
+                SCHEMA,
+                &[],
+                &bytes,
+            )
+        {
+            let _ = c.put_ref(DOMAIN, key, digest);
+        }
         Ok((summary, discharged))
+    }
+}
+
+fn hash_lean_package_closure(dir: &Path) -> kayo_kore::ContentDigest {
+    let mut files = Vec::new();
+    let mut roots = vec![dir.to_path_buf()];
+    for anc in dir.ancestors() {
+        let candidate = anc.join("lean").join("kayo-prelude");
+        if candidate.is_dir() {
+            roots.push(candidate);
+            break;
+        }
+        let sibling = anc.join("kayo-prelude");
+        if sibling.is_dir() && sibling != dir {
+            roots.push(sibling);
+            break;
+        }
+    }
+    for root in roots {
+        collect_lean_closure_files(&root, &root, &mut files);
+    }
+    files.sort();
+    let mut hasher = blake3::Hasher::new();
+    for (label, path) in files {
+        crate::lang::cache::update_len_prefixed(&mut hasher, label.as_bytes());
+        if let Ok(bytes) = std::fs::read(&path) {
+            crate::lang::cache::update_len_prefixed(&mut hasher, &bytes);
+        }
+    }
+    kayo_kore::ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+}
+
+fn collect_lean_closure_files(root: &Path, cur: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(cur) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_dir() {
+            if name_str == ".lake" || name_str == "target" || name_str.starts_with('.') {
+                continue;
+            }
+            collect_lean_closure_files(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "lean" || e == "toml")
+            || name_str == "lean-toolchain"
+            || name_str == "lake-manifest.json"
+        {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let root_name = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            out.push((format!("{root_name}/{}", rel.display()), path));
+        }
     }
 }
 

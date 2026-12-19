@@ -654,7 +654,7 @@ fn emit_machine_runtime(out: &mut String, core: &CoreProgram, m: &CoreMachine) {
     // Multi-step loop + handler + resume
     let _ = writeln!(
         out,
-        "def {mn}_run_loop (__kayo_hooks : __KayoHooks) : Nat → List {mn}StepRec → ({mn}Cfg → Outcome (Option ({mn}Cfg × Option {ev_ty}))) → Outcome (List {mn}StepRec)\n  | 0, tr, _ => .ok tr\n  | n + 1, tr, handler => do\n    let last ← KayoLift.kLift (kayoListLast tr)\n    let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n    match (← {mn}_step_exec __kayo_hooks cur) with\n    | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n    | Option.none =>\n      match (← handler cur) with\n      | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n      | Option.none => .ok tr\n"
+        "def {mn}_run_loop (__kayo_hooks : __KayoHooks) : Nat → List {mn}StepRec → ({mn}Cfg → Outcome (Option ({mn}Cfg × Option {ev_ty}))) → Outcome (List {mn}StepRec)\n  | 0, _, _ => .timeout\n  | n + 1, tr, handler => do\n    let last ← KayoLift.kLift (kayoListLast tr)\n    let cur : {mn}Cfg := {{ tapes := last.tapes, state := last.state }}\n    match (← {mn}_step_exec __kayo_hooks cur) with\n    | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n    | Option.none =>\n      match (← handler cur) with\n      | Option.some (nxt, ev) => {mn}_run_loop __kayo_hooks n (tr ++ [{{ tapes := nxt.tapes, state := nxt.state, event := ev }}]) handler\n      | Option.none => .ok tr\n"
     );
     let _ = writeln!(
         out,

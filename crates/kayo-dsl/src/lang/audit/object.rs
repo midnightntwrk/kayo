@@ -1,13 +1,16 @@
 //! Object-language comparisons on independently elaborated corpus programs.
 use super::{CaseAuditEntry, LegCell, LegCellStatus};
-use crate::lang::cache::ArtifactCache;
+use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::compare::{
     CanonicalOutcome, CompareLeg, LegVerdict, eval_kore_timeout, evaluate_core_leg, judge_leg,
 };
 use crate::lang::flow::{
     KayoFlowManifest, KayoFlowProgramEntry, artifacts::Outcomes, resolve_legs,
 };
-use crate::lang::prove::{ProveReport, prove_core_laws_with_z3};
+use crate::lang::prove::{
+    LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
+    prove_core_laws_with_z3_cached,
+};
 use crate::lang::{LangError, elaborate_spec};
 use std::collections::BTreeMap;
 
@@ -29,11 +32,28 @@ fn error(detail: impl Into<String>) -> LangError {
     }
 }
 
+fn law_status_label(status: &LawProofStatus) -> &'static str {
+    match status {
+        LawProofStatus::Proved => "proved",
+        LawProofStatus::Refuted => "refuted",
+        LawProofStatus::Unknown => "unknown",
+        LawProofStatus::ToolError => "toolerror",
+    }
+}
+
+fn overlap_status_label(status: &OverlapZ3Status) -> &'static str {
+    match status {
+        OverlapZ3Status::Disjoint => "disjoint",
+        OverlapZ3Status::Overlapping => "overlapping",
+        OverlapZ3Status::Unknown => "unknown",
+    }
+}
+
 fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
     let laws: BTreeMap<_, _> = report
         .laws
         .iter()
-        .map(|l| (l.name.clone(), format!("{:?}", l.status).to_lowercase()))
+        .map(|l| (l.name.clone(), law_status_label(&l.status).to_owned()))
         .collect();
     let overlaps: BTreeMap<_, _> = report
         .overlaps
@@ -41,7 +61,7 @@ fn proof_cell(entry: &KayoFlowProgramEntry, report: &ProveReport) -> LegCell {
         .map(|o| {
             (
                 format!("{}::{}:{}", o.machine, o.rule_a, o.rule_b),
-                format!("{:?}", o.status).to_lowercase(),
+                overlap_status_label(&o.status).to_owned(),
             )
         })
         .collect();
@@ -126,12 +146,13 @@ impl Driver<'_> {
                 ..
             }
         );
+        let timeout_tag = self.timeout.unwrap_or(0).to_le_bytes();
         for &leg in &self.legs {
             let actual = if let Ok(c) = &core {
                 let mut out = self.outcomes.batch(
                     "hillclimb-object",
                     leg,
-                    &[case.source.as_bytes()],
+                    &[case.source.as_bytes(), &timeout_tag],
                     || {
                         vec![match (leg, self.timeout) {
                             (CompareLeg::CoreEval, _) => reference.clone(),
@@ -155,7 +176,12 @@ impl Driver<'_> {
         if self.prove && (!is_static || expected) {
             let proof = match &core {
                 Ok(c) => {
-                    let rep = prove_core_laws_with_z3(c)?;
+                    let rep = if let Some(cache) = self.outcomes.cache {
+                        let tc = ToolchainId::detect_external_tools();
+                        prove_core_laws_with_z3_cached(c, cache, &tc)?
+                    } else {
+                        prove_core_laws_with_z3(c)?
+                    };
                     if !expected
                         && rep.total == 0
                         && rep.overlaps.is_empty()

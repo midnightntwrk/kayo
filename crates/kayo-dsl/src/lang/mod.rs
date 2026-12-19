@@ -21,6 +21,7 @@ mod lower;
 mod builtin;
 pub mod cst;
 pub mod depset;
+pub mod desugar;
 pub mod diagnostics;
 pub mod flow;
 pub mod fmt;

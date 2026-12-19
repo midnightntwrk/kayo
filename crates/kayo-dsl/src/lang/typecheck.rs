@@ -1204,6 +1204,18 @@ impl<'a> TypeChecker<'a, '_> {
             self.uncertain = true;
         }
         match p {
+            Pat::Neg(inner, _) => {
+                let d = super::desugar::desugar_pat(p);
+                if matches!(d, Pat::Neg(..)) {
+                    self.pat(inner, t, out)?;
+                } else {
+                    self.pat(&d, t, out)?;
+                }
+            }
+            Pat::TupleList(..) => {
+                let d = super::desugar::desugar_pat(p);
+                self.pat(&d, t, out)?;
+            }
             Pat::Wild(_) => {}
             Pat::Var(n, sp) => self.name(out, n, t, *sp)?,
             Pat::At(n, q, sp) => {
@@ -1669,6 +1681,31 @@ impl<'a> TypeChecker<'a, '_> {
             Expr::Int(..) | Expr::BigInt(..) => self.u.literal(),
             Expr::Str(..) => Ty::Str,
             Expr::Var(n, _) => self.lookup(n, scope, sp)?,
+            Expr::Pipe { lhs, rhs, .. } => {
+                let _ = self.expr(lhs, scope, None)?;
+                self.expr(rhs, scope, expected)?
+            }
+            Expr::TupleList(es, _) => {
+                let expected_elems = match expected {
+                    Some(Ty::Tuple(ts)) => {
+                        if ts.len() != es.len() {
+                            return Err(LangError::refusal(
+                                "tuple-arity-mismatch",
+                                sp,
+                                "tuple arity",
+                            ));
+                        }
+                        Some(ts)
+                    }
+                    _ => None,
+                };
+                let mut out = Vec::with_capacity(es.len());
+                for (i, item) in es.iter().enumerate() {
+                    let exp = expected_elems.as_ref().and_then(|ts| ts.get(i).cloned());
+                    out.push(self.expr(item, scope, exp)?);
+                }
+                Ty::Tuple(out)
+            }
             Expr::Tuple(a, b, flat, _) => {
                 let flat = *flat;
                 let (x, y) = if let Some(Ty::Tuple(mut ts)) = expected {

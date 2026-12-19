@@ -287,6 +287,18 @@ impl<'a> Lower<'a> {
     }
     fn pat(&mut self, p: &P, s: &mut Scope) -> Pat {
         match p {
+            P::Neg(inner, _) => {
+                let d = super::desugar::desugar_pat(p);
+                if matches!(d, P::Neg(..)) {
+                    self.pat(inner, s)
+                } else {
+                    self.pat(&d, s)
+                }
+            }
+            P::TupleList(..) => {
+                let d = super::desugar::desugar_pat(p);
+                self.pat(&d, s)
+            }
             P::Wild(_) => Pat::Wild,
             P::Int(n, _) => Pat::Int(*n),
             P::BigInt(n, _) => Pat::BigInt(n.clone()),
@@ -486,6 +498,10 @@ impl<'a> Lower<'a> {
                     Expr::Const(n.clone(), result_ty)
                 }
             },
+            X::Pipe { .. } | X::TupleList(..) => {
+                let d = super::desugar::desugar_expr(x).unwrap_or_else(|_| X::Unit(x.span()));
+                self.expr(&d, s)
+            }
             X::Tuple(l, r, ..) => {
                 Expr::Tuple(self.expr(l, s).into(), self.expr(r, s).into(), result_ty)
             }
@@ -1248,7 +1264,13 @@ impl<'a> Lower<'a> {
                 }
             })
             .collect();
-        CoreGrammar {
+        let mut token_dfas = BTreeMap::new();
+        for tok in &g.tokens {
+            if let Ok(dfa) = crate::lang::grammar_lr::compile_token_dfa(&tok.pattern) {
+                token_dfas.insert(tok.name.clone(), dfa);
+            }
+        }
+        let mut cg = CoreGrammar {
             name: g.name.clone(),
             source_kind: g.source_kind.clone(),
             ast_ty: g.ast_ty.clone(),
@@ -1258,7 +1280,11 @@ impl<'a> Lower<'a> {
                 .flat_map(|nt| nt.rules.iter().cloned())
                 .collect(),
             nonterms,
-        }
+            token_dfas,
+            lr_table: None,
+        };
+        cg.lr_table = Some(crate::lang::grammar_lr::build_lalr1_table(&cg));
+        cg
     }
 }
 fn let_in(pat: Pat, value: Expr, body: Expr) -> Expr {
@@ -1652,6 +1678,24 @@ pub(super) fn verify_core(core: &CoreProgramData) -> Result<(), LangError> {
         })
         .collect();
     let grammars: BTreeSet<&str> = core.grammars.iter().map(|g| g.name.as_str()).collect();
+    for g in &core.grammars {
+        if let Some(table) = &g.lr_table
+            && table.state_limit_exceeded
+        {
+            return Err(invalid(&format!(
+                "grammar `{}` exceeded LR(1) state limit ({} states)",
+                g.name, table.state_count
+            )));
+        }
+        for tok in &g.tokens {
+            if !g.token_dfas.contains_key(&tok.name) {
+                return Err(invalid(&format!(
+                    "grammar `{}` token `{}` missing compiled DFA",
+                    g.name, tok.name
+                )));
+            }
+        }
+    }
     let mappings: BTreeSet<&str> = core.mappings.iter().map(|m| m.name.as_str()).collect();
     let mut hook_ops = BTreeMap::new();
     for h in &core.hooks {

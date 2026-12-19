@@ -518,7 +518,7 @@ impl<'a> DdgCtx<'a, '_> {
         let spec = self.g.tokens.iter().find(|t| t.name == tok_name)?;
         let len = match_token_prefix(spec, &src[p..])?;
         let slice = &src[p..p + len];
-        let val = match_token_spec_contextual(spec, slice, false)
+        let val = match_token_spec_contextual(self.g, spec, slice, false)
             .unwrap_or_else(|| Val::Str(slice.to_owned()));
         Some((val, p + len))
     }

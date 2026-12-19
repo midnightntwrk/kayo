@@ -1135,6 +1135,8 @@ fn encode_grammar_interface(sink: &mut CanonSink, g: &CoreGrammar) {
         tokens,
         rules: _,
         nonterms,
+        token_dfas: _,
+        lr_table: _,
     } = g;
     let ty_params = TypeParamRenamer::default();
     sink.write_tag(7);

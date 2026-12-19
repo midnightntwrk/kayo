@@ -9,8 +9,10 @@ use super::grammar_analysis::{GrammarClassRequirement, analyze_grammar};
 use super::{ProofAuditSummary, ProofBoundsRow, ProofLawRow, ProofLeanRow, ProofOverlapRow};
 use crate::lang::backend::Backend as _;
 use crate::lang::backend::lean::LeanBackend;
+use crate::lang::cache::{ArtifactCache, CacheArtifactKind, CacheKey, ToolchainId};
 use crate::lang::prove::{
-    LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3, z3_available,
+    LawProofStatus, OverlapZ3Status, ProveReport, prove_core_laws_with_z3,
+    prove_core_laws_with_z3_cached, z3_available,
 };
 
 pub(super) fn collect_core_proofs(
@@ -19,6 +21,7 @@ pub(super) fn collect_core_proofs(
     lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
     grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
+    cache: Option<&dyn ArtifactCache>,
     summary: &mut ProofAuditSummary,
 ) {
     let grammar_start = summary.grammars.len();
@@ -31,7 +34,13 @@ pub(super) fn collect_core_proofs(
         summary,
     );
     if summary.z3_available {
-        let rep = match prove_core_laws_with_z3(core) {
+        let prove_res = if let Some(c) = cache {
+            let tc = ToolchainId::detect_external_tools();
+            prove_core_laws_with_z3_cached(core, c, &tc)
+        } else {
+            prove_core_laws_with_z3(core)
+        };
+        let rep = match prove_res {
             Ok(rep) => rep,
             Err(err) => {
                 summary.laws_total += 1;
@@ -48,11 +57,12 @@ pub(super) fn collect_core_proofs(
         };
         summary.checked_specs.insert(id.into());
         fold_prove_report(id, &rep, summary);
-        if rep.unknown > 0
-            && let Ok(checks) = crate::lang::backend::lean::obligations::run(core, &rep)
-        {
-            for (name, check) in checks {
-                summary.lean_checks.insert(format!("{id}::{name}"), check);
+        if rep.unknown > 0 {
+            let checks = run_obligations_cached(core, &rep, cache);
+            if let Ok(checks) = checks {
+                for (name, check) in checks {
+                    summary.lean_checks.insert(format!("{id}::{name}"), check);
+                }
             }
         }
     }
@@ -92,12 +102,43 @@ pub(super) fn collect_core_proofs(
     }
 }
 
+fn run_obligations_cached(
+    core: &crate::lang::core_ir::CoreProgram,
+    rep: &ProveReport,
+    cache: Option<&dyn ArtifactCache>,
+) -> Result<BTreeMap<String, crate::lang::backend::lean::obligations::Check>, crate::lang::LangError>
+{
+    const DOMAIN: &str = "hillclimb-lean-obligations";
+    const SCHEMA: u16 = 1;
+    let Some(c) = cache else {
+        return crate::lang::backend::lean::obligations::run(core, rep);
+    };
+    let tc = ToolchainId::detect_external_tools();
+    let key = CacheKey::from_parts(DOMAIN, SCHEMA, tc, &[core.semantic_digest.as_bytes()]);
+    if let Ok(Some(digest)) = c.get_ref(DOMAIN, &key)
+        && let Ok(Some(blob)) = c.get_blob(&digest)
+        && blob.kind == CacheArtifactKind::OutcomeRecord
+        && blob.schema == SCHEMA
+        && let Ok(cached) = serde_json::from_slice(&blob.payload)
+    {
+        return Ok(cached);
+    }
+    let checks = crate::lang::backend::lean::obligations::run(core, rep)?;
+    if let Ok(bytes) = serde_json::to_vec(&checks)
+        && let Ok(digest) = c.put_blob(CacheArtifactKind::OutcomeRecord, SCHEMA, &[], &bytes)
+    {
+        let _ = c.put_ref(DOMAIN, &key, digest);
+    }
+    Ok(checks)
+}
+
 pub(super) fn run_single_core_proof(
     label: &str,
     core: &crate::lang::core_ir::CoreProgram,
     lean_live_ok: bool,
     grammar_req: GrammarClassRequirement,
     grammar_overrides: &BTreeMap<String, GrammarClassRequirement>,
+    cache: Option<&dyn ArtifactCache>,
 ) -> ProofAuditSummary {
     let mut summary = ProofAuditSummary {
         z3_available: z3_available(),
@@ -109,6 +150,7 @@ pub(super) fn run_single_core_proof(
         lean_live_ok,
         grammar_req,
         grammar_overrides,
+        cache,
         &mut summary,
     );
     summary

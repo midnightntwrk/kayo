@@ -161,7 +161,7 @@ def Sm83_step_exec (hooks : __KayoHooks) (c : Sm83Cfg) : Outcome (Option (Sm83Cf
   | .propNone => .ok none
 
 def Sm83_run_loop (__kayo_hooks : __KayoHooks) : Nat → List Sm83StepRec → (Sm83Cfg → Outcome (Option (Sm83Cfg × Option CpuEvent))) → Outcome (List Sm83StepRec)
-  | 0, tr, _ => .ok tr
+  | 0, _, _ => .timeout
   | n + 1, tr, handler => do
     let last ← KayoLift.kLift (kayoListLast tr)
     let cur : Sm83Cfg := { tapes := last.tapes, state := last.state }
@@ -257,7 +257,7 @@ def ZkSm83_step_exec (hooks : __KayoHooks) (c : ZkSm83Cfg) : Outcome (Option (Zk
   | .propNone => .ok none
 
 def ZkSm83_run_loop (__kayo_hooks : __KayoHooks) : Nat → List ZkSm83StepRec → (ZkSm83Cfg → Outcome (Option (ZkSm83Cfg × Option CpuEvent))) → Outcome (List ZkSm83StepRec)
-  | 0, tr, _ => .ok tr
+  | 0, _, _ => .timeout
   | n + 1, tr, handler => do
     let last ← KayoLift.kLift (kayoListLast tr)
     let cur : ZkSm83Cfg := { tapes := last.tapes, state := last.state }

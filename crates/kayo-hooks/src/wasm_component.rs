@@ -56,6 +56,7 @@ pub struct WasmComponentDispatcher {
     linker: Linker<ComponentStoreState>,
     config: GuestPoolConfig,
     exports: Vec<ExportedHookFn>,
+    wasm_bytes: Vec<u8>,
     active_calls: AtomicU32,
     invocations: AtomicU64,
 }
@@ -110,6 +111,7 @@ impl WasmComponentDispatcher {
             component,
             config,
             exports,
+            wasm_bytes: wasm_bytes.to_vec(),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
@@ -204,9 +206,16 @@ impl WasmComponentDispatcher {
             linker,
             config,
             exports,
+            wasm_bytes: wasm_bytes.to_vec(),
             active_calls: AtomicU32::new(0),
             invocations: AtomicU64::new(0),
         })
+    }
+
+    /// Returns the raw `.wasm` component bytes for content-addressed cache keying.
+    #[must_use]
+    pub fn wasm_bytes(&self) -> &[u8] {
+        &self.wasm_bytes
     }
 
     /// Reads, compiles, and validates a pure WebAssembly Component from a `.wasm` file on disk.
@@ -364,6 +373,16 @@ pub enum WasmHookRuntime {
 }
 
 impl WasmHookRuntime {
+    /// Returns the raw `.wasm` binary bytes for content-addressed cache keying.
+    #[must_use]
+    pub fn wasm_bytes(&self) -> &[u8] {
+        match self {
+            Self::Component(c) => c.wasm_bytes(),
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(m) => m.wasm_bytes(),
+        }
+    }
+
     /// Loads a WebAssembly hook binary from raw bytes, auto-detecting Component vs Core Module.
     ///
     /// # Errors

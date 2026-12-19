@@ -29,8 +29,211 @@ pub(crate) fn matches_byte(pat: &crate::lang::core_ir::Pat, byte: u8) -> bool {
     pattern::match_pat(pat, &Val::Int(IntWidth::U8, byte.into()), &Env::new()).is_some()
 }
 
-pub(crate) fn ordered_entries(m: &BTreeMap<Val, Val>) -> Vec<(&Val, &Val)> {
-    m.iter().collect()
+/// Normative declaration-order total order on [`Val`] given the sealed [`CoreProgram`].
+///
+/// Structs compare fields in declaration order; enums compare variants by declaration index
+/// (then tuple args or struct fields in declaration order); maps and sets compare their
+/// elements sorted under this same declaration-order total order.
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "exhaustive declaration-order total order over Val")]
+pub fn cmp_val_decl_order(a: &Val, b: &Val, program: &CoreProgram) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let rank = |v: &Val| -> u8 {
+        match v {
+            Val::Unit => 0,
+            Val::Bool(_) => 1,
+            Val::Z(_) => 2,
+            Val::Int(_, _) => 3,
+            Val::U256(_) => 4,
+            Val::Bytes(_) => 5,
+            Val::Str(_) => 6,
+            Val::Some(_) => 7,
+            Val::None => 8,
+            Val::Ok(_) => 9,
+            Val::Err(_) => 10,
+            Val::Tuple(_, _) => 11,
+            Val::List(_) => 12,
+            Val::Map(_) => 13,
+            Val::Set(_) => 14,
+            Val::Struct(_, _) => 15,
+            Val::Ctor(_, _, _) => 16,
+            Val::CtorStruct(_, _, _) => 17,
+            Val::Step { .. } => 18,
+        }
+    };
+    let cmp_slice = |xs: &[Val], ys: &[Val]| -> Ordering {
+        for (x, y) in xs.iter().zip(ys.iter()) {
+            let o = cmp_val_decl_order(x, y, program);
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        xs.len().cmp(&ys.len())
+    };
+    let cmp_fields = |order: Option<Vec<&str>>,
+                      m1: &BTreeMap<String, Val>,
+                      m2: &BTreeMap<String, Val>|
+     -> Ordering {
+        if let Some(names) = order {
+            for name in names {
+                match (m1.get(name), m2.get(name)) {
+                    (Some(v1), Some(v2)) => {
+                        let o = cmp_val_decl_order(v1, v2, program);
+                        if o != Ordering::Equal {
+                            return o;
+                        }
+                    }
+                    (Some(_), None) => return Ordering::Greater,
+                    (None, Some(_)) => return Ordering::Less,
+                    (None, None) => {}
+                }
+            }
+            return Ordering::Equal;
+        }
+        for ((k1, v1), (k2, v2)) in m1.iter().zip(m2.iter()) {
+            let o = k1.cmp(k2).then_with(|| cmp_val_decl_order(v1, v2, program));
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        m1.len().cmp(&m2.len())
+    };
+    let variant_rank = |en: &str, vn: &str| -> Option<usize> {
+        program
+            .enums
+            .iter()
+            .find(|e| e.name == en)
+            .and_then(|e| e.variants.iter().position(|v| v.name == vn))
+            .or_else(|| {
+                program
+                    .machines
+                    .iter()
+                    .find(|m| m.name == en)
+                    .and_then(|m| m.states.iter().position(|s| s.name == vn))
+            })
+    };
+    let variant_field_order = |en: &str, vn: &str| -> Option<Vec<&str>> {
+        let kind = program
+            .enums
+            .iter()
+            .find(|e| e.name == en)
+            .and_then(|e| e.variants.iter().find(|v| v.name == vn))
+            .map(|v| &v.kind)
+            .or_else(|| {
+                program
+                    .machines
+                    .iter()
+                    .find(|m| m.name == en)
+                    .and_then(|m| m.states.iter().find(|s| s.name == vn))
+                    .map(|s| &s.kind)
+            })?;
+        if let crate::lang::core_ir::VariantKind::Struct(fs) = kind {
+            Some(fs.iter().map(|f| f.name.as_str()).collect())
+        } else {
+            None
+        }
+    };
+    match (a, b) {
+        (Val::Unit, Val::Unit) | (Val::None, Val::None) => Ordering::Equal,
+        (Val::Bool(x), Val::Bool(y)) => x.cmp(y),
+        (Val::Z(x), Val::Z(y)) => x.cmp(y),
+        (Val::Int(w1, x), Val::Int(w2, y)) => w1.cmp(w2).then_with(|| x.cmp(y)),
+        (Val::U256(x), Val::U256(y)) => x.cmp(y),
+        (Val::Bytes(x), Val::Bytes(y)) => x.cmp(y),
+        (Val::Str(x), Val::Str(y)) => x.cmp(y),
+        (Val::Some(x), Val::Some(y)) | (Val::Ok(x), Val::Ok(y)) | (Val::Err(x), Val::Err(y)) => {
+            cmp_val_decl_order(x, y, program)
+        }
+        (Val::Tuple(a1, a2), Val::Tuple(b1, b2)) => {
+            cmp_val_decl_order(a1, b1, program).then_with(|| cmp_val_decl_order(a2, b2, program))
+        }
+        (Val::List(xs), Val::List(ys)) => cmp_slice(xs, ys),
+        (Val::Map(m1), Val::Map(m2)) => {
+            let e1 = ordered_entries(m1, program);
+            let e2 = ordered_entries(m2, program);
+            for ((k1, v1), (k2, v2)) in e1.iter().zip(e2.iter()) {
+                let o = cmp_val_decl_order(k1, k2, program)
+                    .then_with(|| cmp_val_decl_order(v1, v2, program));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            e1.len().cmp(&e2.len())
+        }
+        (Val::Set(s1), Val::Set(s2)) => {
+            let e1 = ordered_set_elements(s1, program);
+            let e2 = ordered_set_elements(s2, program);
+            for (x, y) in e1.iter().zip(e2.iter()) {
+                let o = cmp_val_decl_order(x, y, program);
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            e1.len().cmp(&e2.len())
+        }
+        (Val::Struct(s1, f1), Val::Struct(s2, f2)) => s1.cmp(s2).then_with(|| {
+            let order = program
+                .structs
+                .iter()
+                .find(|s| s.name == *s1)
+                .map(|s| s.fields.iter().map(|f| f.name.as_str()).collect());
+            cmp_fields(order, f1, f2)
+        }),
+        (Val::Ctor(e1, v1, a1), Val::Ctor(e2, v2, a2)) => e1
+            .cmp(e2)
+            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| v1.cmp(v2))
+            .then_with(|| cmp_slice(a1, a2)),
+        (Val::CtorStruct(e1, v1, f1), Val::CtorStruct(e2, v2, f2)) => e1
+            .cmp(e2)
+            .then_with(|| variant_rank(e1, v1).cmp(&variant_rank(e2, v2)))
+            .then_with(|| v1.cmp(v2))
+            .then_with(|| cmp_fields(variant_field_order(e1, v1), f1, f2)),
+        (
+            Val::Step {
+                machine: m1,
+                tapes: t1,
+                state: s1,
+                event: ev1,
+            },
+            Val::Step {
+                machine: m2,
+                tapes: t2,
+                state: s2,
+                event: ev2,
+            },
+        ) => m1
+            .cmp(m2)
+            .then_with(|| {
+                let order = program
+                    .machines
+                    .iter()
+                    .find(|m| m.name == *m1)
+                    .map(|m| m.tapes.iter().map(|t| t.name.as_str()).collect());
+                cmp_fields(order, t1, t2)
+            })
+            .then_with(|| cmp_val_decl_order(s1, s2, program))
+            .then_with(|| cmp_val_decl_order(ev1, ev2, program)),
+        _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+pub(crate) fn ordered_entries<'a>(
+    m: &'a BTreeMap<Val, Val>,
+    program: &CoreProgram,
+) -> Vec<(&'a Val, &'a Val)> {
+    let mut entries: Vec<(&Val, &Val)> = m.iter().collect();
+    entries.sort_by(|(k1, _), (k2, _)| cmp_val_decl_order(k1, k2, program));
+    entries
+}
+
+pub(crate) fn ordered_set_elements<'a>(
+    s: &'a BTreeSet<Val>,
+    program: &CoreProgram,
+) -> Vec<&'a Val> {
+    let mut elems: Vec<&Val> = s.iter().collect();
+    elems.sort_by(|a, b| cmp_val_decl_order(a, b, program));
+    elems
 }
 
 /// Runtime value in `core_eval`.
@@ -104,6 +307,11 @@ pub enum EvalOutcome {
     Finished(Val),
     /// Refused with canonical refusal reason.
     Refused(String),
+    /// Exhausted an explicit resource bound (step fuel or host call depth); never a semantic result.
+    Incomplete {
+        /// Diagnostic reason (e.g. `"fuel-exhausted:200000"`).
+        reason: String,
+    },
 }
 
 pub(super) enum EvalFlow {
@@ -111,6 +319,7 @@ pub(super) enum EvalFlow {
     PropNone,
     PropErr(Val),
     Refused(String),
+    Incomplete(String),
 }
 
 pub(super) struct StepResult {
@@ -123,11 +332,13 @@ pub(super) enum StepFlow {
     Stepped(Box<StepResult>),
     Stuck,
     Refused(String),
+    Incomplete(String),
 }
 
 #[derive(Default, Clone)]
 pub(super) struct Env {
     values: BTreeMap<u32, Val>,
+    node_ids: BTreeMap<u32, u64>,
     measure: Option<(String, kayo_native_rt::KayoInt)>,
 }
 impl Env {
@@ -136,12 +347,25 @@ impl Env {
     }
     fn extend(&mut self, other: Self) {
         self.values.extend(other.values);
+        self.node_ids.extend(other.node_ids);
     }
     fn get(&self, id: u32) -> Option<&Val> {
         self.values.get(&id)
     }
     fn insert(&mut self, id: u32, v: Val) {
         self.values.insert(id, v);
+        self.node_ids.remove(&id);
+    }
+    pub(super) fn get_node_id(&self, id: u32) -> Option<u64> {
+        self.node_ids.get(&id).copied()
+    }
+    pub(super) fn insert_with_node(&mut self, id: u32, v: Val, node_id: Option<u64>) {
+        self.values.insert(id, v);
+        if let Some(nid) = node_id {
+            self.node_ids.insert(id, nid);
+        } else {
+            self.node_ids.remove(&id);
+        }
     }
 }
 
@@ -173,14 +397,19 @@ pub(super) struct World<'a> {
     pub(super) grammar_hits: Rc<RefCell<BTreeMap<String, usize>>>,
     /// Lazily compiled `LALR(1)` parse tables keyed by grammar name.
     pub(super) lr_tables: Rc<RefCell<BTreeMap<String, Arc<LrTable>>>>,
-    /// Automatic AST-node `Span` provenance side-table populated by `G_parse_cst`.
-    pub(super) node_spans: Rc<RefCell<Vec<(Val, crate::lang::cst::NodeSpan)>>>,
+    /// Node-ID indexed CST provenance tree populated by `G_parse_cst`.
+    pub(super) cst_nodes: Rc<RefCell<BTreeMap<u64, crate::lang::cst::CstSpanNode>>>,
+    /// Monotonic allocator for CST node IDs within this evaluation world.
+    pub(super) next_cst_id: Rc<Cell<u64>>,
+    /// Side-channel CST node ID of the most recently evaluated variable/field/parse result.
+    pub(super) last_node_id: Rc<Cell<Option<u64>>>,
     /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
     pub(super) call_depth: Rc<Cell<u32>>,
 }
 
-/// Maximum nested function call depth in `core_eval` (fits comfortably inside 2 MiB Rust test threads and WASM stacks).
-pub(super) const MAX_CALL_DEPTH: u32 = 256;
+/// Host stack-safety guard on nested function call depth in `core_eval` (yields `Incomplete`,
+/// never a semantic `Refused`).
+pub(super) const MAX_CALL_DEPTH: u32 = 512;
 
 pub(super) struct CallDepthGuard(pub(super) Rc<Cell<u32>>);
 
@@ -285,7 +514,9 @@ pub(crate) fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), s
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
+        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
+        next_cst_id: Rc::new(Cell::new(1)),
+        last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
     };
     for c in &program.consts {
@@ -306,6 +537,16 @@ pub(crate) fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), s
                     super::Span::default(),
                     format!(
                         "constant `{}` propagated early exit during elaboration",
+                        c.name
+                    ),
+                ));
+            }
+            EvalFlow::Incomplete(reason) => {
+                return Err(super::LangError::refusal(
+                    "const-eval-refused",
+                    super::Span::default(),
+                    format!(
+                        "constant `{}` hit resource limit during elaboration: {reason}",
                         c.name
                     ),
                 ));
@@ -353,7 +594,9 @@ pub fn eval_program_all_tests_with_grammar_coverage(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
+        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
+        next_cst_id: Rc::new(Cell::new(1)),
+        last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -370,6 +613,30 @@ pub fn eval_program_all_tests_with_grammar_coverage(
                         .tests
                         .iter()
                         .map(|t| (t.name.clone(), EvalOutcome::Refused(r.clone())))
+                        .collect()
+                };
+                return (
+                    outcomes,
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::Incomplete(reason) => {
+                let outcomes = if program.tests.is_empty() {
+                    vec![(String::new(), EvalOutcome::Incomplete { reason })]
+                } else {
+                    program
+                        .tests
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.name.clone(),
+                                EvalOutcome::Incomplete {
+                                    reason: reason.clone(),
+                                },
+                            )
+                        })
                         .collect()
                 };
                 return (
@@ -444,6 +711,7 @@ pub fn eval_program_all_tests_with_grammar_coverage(
         let outcome = match eval_expr(&test.body, &world, &Env::new()) {
             EvalFlow::Ok(v) => EvalOutcome::Finished(v),
             EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+            EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
             EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
             EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
         };
@@ -465,6 +733,7 @@ pub fn eval_program_all_tests(program: &CoreProgram) -> Vec<(String, EvalOutcome
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
 /// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
 #[must_use]
+#[expect(clippy::too_many_lines, reason = "evaluates consts once and runs first test with full coverage")]
 pub fn eval_program_with_grammar_coverage(
     program: &CoreProgram,
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
@@ -496,7 +765,9 @@ pub fn eval_program_with_grammar_coverage(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
+        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
+        next_cst_id: Rc::new(Cell::new(1)),
+        last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -508,6 +779,14 @@ pub fn eval_program_with_grammar_coverage(
             EvalFlow::Refused(r) => {
                 return (
                     EvalOutcome::Refused(r),
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::Incomplete(reason) => {
+                return (
+                    EvalOutcome::Incomplete { reason },
                     world.rule_hits.borrow().clone(),
                     world.fn_hits.borrow().clone(),
                     world.grammar_hits.borrow().clone(),
@@ -558,6 +837,7 @@ pub fn eval_program_with_grammar_coverage(
     let outcome = match eval_expr(&test.body, &world, &Env::new()) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
         EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
         EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     };
@@ -603,7 +883,9 @@ pub fn eval_tests_batch_with_wasm_hooks(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
+        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
+        next_cst_id: Rc::new(Cell::new(1)),
+        last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
     };
 
@@ -613,6 +895,9 @@ pub fn eval_tests_batch_with_wasm_hooks(
                 world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
             }
             EvalFlow::Refused(r) => return vec![EvalOutcome::Refused(r); tests.len()],
+            EvalFlow::Incomplete(reason) => {
+                return vec![EvalOutcome::Incomplete { reason }; tests.len()];
+            }
             EvalFlow::PropNone => return vec![EvalOutcome::Finished(Val::None); tests.len()],
             EvalFlow::PropErr(e) => {
                 return vec![EvalOutcome::Finished(Val::Err(Box::new(e))); tests.len()];
@@ -634,6 +919,7 @@ pub fn eval_tests_batch_with_wasm_hooks(
         let res = match eval_expr(&test.body, &world, &Env::new()) {
             EvalFlow::Ok(v) => EvalOutcome::Finished(v),
             EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+            EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
             EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
             EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
         };
@@ -701,6 +987,13 @@ pub fn eval_fn_with_coverage(
                     world.fn_hits.borrow().clone(),
                 );
             }
+            EvalFlow::Incomplete(reason) => {
+                return (
+                    EvalOutcome::Incomplete { reason },
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                );
+            }
             EvalFlow::PropNone => {
                 return (
                     EvalOutcome::Finished(Val::None),
@@ -733,6 +1026,7 @@ pub fn eval_fn_with_coverage(
     let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
         EvalFlow::Ok(v) => EvalOutcome::Finished(v),
         EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
         EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
         EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     };
@@ -759,7 +1053,9 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         fn_hits: Rc::clone(&w.fn_hits),
         grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
-        node_spans: Rc::clone(&w.node_spans),
+        cst_nodes: Rc::clone(&w.cst_nodes),
+        next_cst_id: Rc::clone(&w.next_cst_id),
+        last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
     }
 }
@@ -781,7 +1077,9 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         fn_hits: Rc::clone(&w.fn_hits),
         grammar_hits: Rc::clone(&w.grammar_hits),
         lr_tables: Rc::clone(&w.lr_tables),
-        node_spans: Rc::clone(&w.node_spans),
+        cst_nodes: Rc::clone(&w.cst_nodes),
+        next_cst_id: Rc::clone(&w.next_cst_id),
+        last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
     }
 }
@@ -817,7 +1115,9 @@ fn function_world<'a>(
         fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
         grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
         lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
-        node_spans: Rc::new(RefCell::new(Vec::new())),
+        cst_nodes: Rc::new(RefCell::new(BTreeMap::new())),
+        next_cst_id: Rc::new(Cell::new(1)),
+        last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
     }
 }

@@ -327,6 +327,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
             Ok(c) => match eval_program(&c) {
                 EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
+                EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
             Err(e) => format!("err:{e}"),
@@ -342,6 +343,7 @@ fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
                 other => format!("err-raw:{other:?}"),
             },
             EvalOutcome::Refused(c) => format!("host-refused:{c}"),
+            EvalOutcome::Incomplete { reason } => format!("host-incomplete:{reason}"),
             other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
         };
         if got == expected {
@@ -537,6 +539,7 @@ fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on
             Ok(c) => match eval_program(&c) {
                 EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
                 EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
+                EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
             },
             Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
             Err(e) => format!("err:{e}"),

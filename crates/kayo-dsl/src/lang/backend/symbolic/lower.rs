@@ -1292,13 +1292,17 @@ impl<'a> Lowerer<'a> {
         st
     }
 
-    fn cap_alts(v: &mut Vec<(Alt, String)>) {
-        v.truncate(MAX_ALTS);
+    fn check_alts_budget(&mut self, len: usize) {
+        if len > MAX_ALTS && self.err.is_none() {
+            self.err = Some(format!(
+                "pattern-expansion-limit-exceeded: expanded {len} alternatives (max {MAX_ALTS})"
+            ));
+        }
     }
 
     /// Compile pattern `p` against one scrutinee position, threading `st`.
     pub fn pat(&mut self, p: &Pat, st: Alt, outer: &BTreeSet<String>) -> Vec<(Alt, String)> {
-        let mut out = match p {
+        let out = match p {
             Pat::Wild => {
                 let mut st = st;
                 let v = self.fresh_var(&mut st, "p", KSort::Val);
@@ -1511,7 +1515,7 @@ impl<'a> Lowerer<'a> {
                 .map(|(s, t)| (s, format!("VList({t})")))
                 .collect(),
         };
-        Self::cap_alts(&mut out);
+        self.check_alts_budget(out.len());
         out
     }
 
@@ -1596,7 +1600,10 @@ impl<'a> Lowerer<'a> {
                     }
                 }
             }
-            next.truncate(MAX_ALTS);
+            self.check_alts_budget(next.len());
+            if self.err.is_some() {
+                return Vec::new();
+            }
             acc = next;
         }
         acc.into_iter()
@@ -1638,7 +1645,10 @@ impl<'a> Lowerer<'a> {
                     next.push(s);
                 }
             }
-            next.truncate(MAX_ALTS);
+            self.check_alts_budget(next.len());
+            if self.err.is_some() {
+                return Vec::new();
+            }
             acc = next;
         }
         acc
@@ -2116,6 +2126,7 @@ impl<'a> Lowerer<'a> {
                 let v = self.ex(e, pcx);
                 let rest = self.clauses(cs, i + 1, then_br, pcx, cont, allc, cx, site);
                 self.sym(&k, &sig);
+                self.eq(&format!("{k}(Abr(x), {tail}) => Abr(x) @10"));
                 self.eq(&format!("{k}(VBool(true), {tail}) => {rest} @20"));
                 self.eq(&format!("{k}(v, {tail}) => {cont} @owise"));
                 format!("{k}({v}, {tail})")
@@ -2142,6 +2153,7 @@ impl<'a> Lowerer<'a> {
                 };
                 let rest = self.clauses(cs, i + 1, then_br, pcx, cont, allc, cx, site);
                 self.sym(&k, &sig);
+                self.eq(&format!("{k}(Abr(x), {tail}) => Abr(x) @10"));
                 self.eq(&format!("{k}(VBool(true), {tail}) => {rest} @20"));
                 self.eq(&format!("{k}(v, {tail}) => {cont} @owise"));
                 format!("{k}({v}, {tail})")
@@ -2165,7 +2177,7 @@ impl<'a> Lowerer<'a> {
                 sig2.extend(vec![KSort::Val; caps_all.len()]);
                 sig2.extend(Self::internals(cx).into_iter().map(|(_, s)| s));
                 self.sym(&name, &sig2);
-                self.eq(&format!("{name}(Abr(x), {tail2}) => {cont} @10"));
+                self.eq(&format!("{name}(Abr(x), {tail2}) => Abr(x) @10"));
                 let mut flat = Vec::new();
                 for a in &alts {
                     flat.push((a.clone(), Self::alt_body(a, &rest, &names)));
@@ -2260,6 +2272,58 @@ impl<'a> Lowerer<'a> {
         for c in &core.consts {
             self.sym(&Self::sym_name("Const", &c.name), &[]);
         }
+        self.emit_decl_order_tables();
+    }
+
+    fn emit_decl_order_tables(&mut self) {
+        let field_cmp_chain = |names: &[String]| -> String {
+            let mut acc = "0".to_owned();
+            for fname in names.iter().rev() {
+                let fl = lit_str(fname);
+                let term = format!("Cmp(FGet(a, {fl}), FGet(b, {fl}))");
+                acc = if acc == "0" {
+                    term
+                } else {
+                    format!("Lex({term}, {acc})")
+                };
+            }
+            acc
+        };
+        let structs = self.core.structs.clone();
+        for s in &structs {
+            let names: Vec<String> = s.fields.iter().map(|f| f.name.clone()).collect();
+            let rhs = field_cmp_chain(&names);
+            self.eq(&format!("FCmpFor({}, a, b) => {rhs} @20", lit_str(&s.name)));
+        }
+        let enums = self.core.enums.clone();
+        for e in &enums {
+            let el = lit_str(&e.name);
+            for (idx, v) in e.variants.iter().enumerate() {
+                let vl = lit_str(&v.name);
+                self.eq(&format!("VarRank({el}, {vl}) => {idx} @20"));
+                if let VariantKind::Struct(fs) = &v.kind {
+                    let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
+                    let rhs = field_cmp_chain(&names);
+                    self.eq(&format!("VCmpFor({el}, {vl}, a, b) => {rhs} @20"));
+                }
+            }
+        }
+        let machines = self.core.machines.clone();
+        for m in &machines {
+            let ml = lit_str(&m.name);
+            let tape_names: Vec<String> = m.tapes.iter().map(|t| t.name.clone()).collect();
+            let tape_rhs = field_cmp_chain(&tape_names);
+            self.eq(&format!("FCmpFor({ml}, a, b) => {tape_rhs} @20"));
+            for (idx, st) in m.states.iter().enumerate() {
+                let sl = lit_str(&st.name);
+                self.eq(&format!("VarRank({ml}, {sl}) => {idx} @20"));
+                if let VariantKind::Struct(fs) = &st.kind {
+                    let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
+                    let rhs = field_cmp_chain(&names);
+                    self.eq(&format!("VCmpFor({ml}, {sl}, a, b) => {rhs} @20"));
+                }
+            }
+        }
     }
 
     /// Lower a function declaration.
@@ -2287,15 +2351,6 @@ impl<'a> Lowerer<'a> {
         } else {
             format!(", {pv}")
         };
-        let depth_err = rf("call-depth-exceeded");
-        self.eq(&format!(
-            "{fname}(h, d{pv_c}) => {depth_err} @30 if IntGe(d, 256)"
-        ));
-        if has_dec {
-            self.eq(&format!(
-                "{fr}(h, d, pm{pv_c}) => {depth_err} @30 if IntGe(d, 256)"
-            ));
-        }
         let mut cx = Cx::new(0);
         cx.scope.clone_from(&params);
         let mut coerce = BTreeMap::new();
@@ -2416,12 +2471,10 @@ impl<'a> Lowerer<'a> {
             after_req
         };
         let plain = subst(&plain, &coerce);
-        self.eq(&format!(
-            "{fname}(h, d{pv_c}) => {plain} @40 if IntLt(d, 256)"
-        ));
+        self.eq(&format!("{fname}(h, d{pv_c}) => {plain} @40"));
         if let Some(p) = prev {
             let p = subst(&p, &coerce);
-            self.eq(&format!("{fr}(h, d, pm{pv_c}) => {p} @40 if IntLt(d, 256)"));
+            self.eq(&format!("{fr}(h, d, pm{pv_c}) => {p} @40"));
         }
     }
 

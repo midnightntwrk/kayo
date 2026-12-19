@@ -164,6 +164,9 @@ sym MCmp(V, V) : I fn
 sym SCmp(V, V) : I fn
 sym FCmp(V, V) : I fn
 sym BCmp(V, V) : I fn
+sym VarRank(T, T) : I fn
+sym FCmpFor(T, V, V) : I fn
+sym VCmpFor(T, T, V, V) : I fn
 
 sym UNot(V) : V fn
 sym UNeg(V) : V fn
@@ -416,11 +419,14 @@ fn equality_and_order(p: &mut P) {
     p.l("Cmp(VList(a), VList(b)) => LCmp(a, b) @20");
     p.l("Cmp(VMap(a), VMap(b)) => MCmp(a, b) @20");
     p.l("Cmp(VSet(a), VSet(b)) => SCmp(a, b) @20");
-    p.l("Cmp(VStruct(s1, a), VStruct(s2, b)) => Lex(CmpS(s1, s2), FCmp(a, b)) @20");
-    p.l("Cmp(VCtor(e1, v1, a), VCtor(e2, v2, b)) => Lex(CmpS(e1, e2), Lex(CmpS(v1, v2), LCmp(a, b))) @20");
-    p.l("Cmp(VCtorS(e1, v1, a), VCtorS(e2, v2, b)) => Lex(CmpS(e1, e2), Lex(CmpS(v1, v2), FCmp(a, b))) @20");
-    p.l("Cmp(VStep(m1, t1, s1, e1), VStep(m2, t2, s2, e2)) => Lex(CmpS(m1, m2), Lex(FCmp(t1, t2), Lex(Cmp(s1, s2), Cmp(e1, e2)))) @20");
+    p.l("Cmp(VStruct(s1, a), VStruct(s2, b)) => Lex(CmpS(s1, s2), FCmpFor(s1, a, b)) @20");
+    p.l("Cmp(VCtor(e1, v1, a), VCtor(e2, v2, b)) => Lex(CmpS(e1, e2), Lex(CmpI(VarRank(e1, v1), VarRank(e2, v2)), Lex(CmpS(v1, v2), LCmp(a, b)))) @20");
+    p.l("Cmp(VCtorS(e1, v1, a), VCtorS(e2, v2, b)) => Lex(CmpS(e1, e2), Lex(CmpI(VarRank(e1, v1), VarRank(e2, v2)), Lex(CmpS(v1, v2), VCmpFor(e1, v1, a, b)))) @20");
+    p.l("Cmp(VStep(m1, t1, s1, e1), VStep(m2, t2, s2, e2)) => Lex(CmpS(m1, m2), Lex(FCmpFor(m1, t1, t2), Lex(Cmp(s1, s2), Cmp(e1, e2)))) @20");
     p.l("Cmp(a, b) => CmpI(Rank(a), Rank(b)) @owise");
+    p.l("VarRank(e, v) => 0 @owise");
+    p.l("FCmpFor(s, a, b) => FCmp(a, b) @owise");
+    p.l("VCmpFor(e, v, a, b) => FCmp(a, b) @owise");
     for (f, nil, cons_a, cons_b, body) in [
         (
             "LCmp",

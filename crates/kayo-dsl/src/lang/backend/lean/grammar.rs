@@ -20,25 +20,59 @@ pub(super) fn emit_lean_grammar(out: &mut String, g: &CoreGrammar) {
 
 fn emit_lean_tok_matcher(out: &mut String, g: &CoreGrammar) {
     let gn = &g.name;
-    let _ = writeln!(
-        out,
-        "def __kayo_tok_match_{gn} (pat tok : String) : Bool :="
-    );
-    out.push_str("  let cs := tok.toList\n");
-    out.push_str("  if cs.isEmpty then false\n");
-    out.push_str("  else if pat.startsWith \"[0-9]\" then\n");
-    out.push_str("    match cs with\n");
-    out.push_str("    | c0 :: rest => c0.isDigit && rest.all (fun c => c.isDigit || c == '_')\n");
-    out.push_str("    | [] => false\n");
-    out.push_str("  else if pat.startsWith \"0x\" then\n");
-    out.push_str("    (tok.startsWith \"0x\" || tok.startsWith \"0X\") && cs.length > 2 && (cs.drop 2).all (fun c => c.isDigit || c == '_' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))\n");
-    out.push_str("  else if pat.startsWith \"//\" then tok.startsWith \"//\"\n");
-    out.push_str("  else if pat.startsWith \"\\\"\" then tok.startsWith \"\\\"\" && tok.endsWith \"\\\"\" && cs.length >= 2\n");
-    out.push_str("  else if pat.startsWith \"[a-zA-Z_]\" || pat.startsWith \"[a-z_]\" then\n");
-    out.push_str("    match cs with\n");
-    out.push_str("    | c0 :: rest => (c0.isAlpha || c0 == '_') && rest.all (fun c => c.isAlphanum || c == '_')\n");
-    out.push_str("    | [] => false\n");
-    out.push_str("  else pat == tok\n\n");
+    for (idx, spec) in g.tokens.iter().enumerate() {
+        let dfa = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
+        if let Some(dfa) = dfa {
+            let _ = writeln!(
+                out,
+                "def __kayo_tok_dfa_{gn}_{idx}_step (st : Nat) (b : UInt8) : Option Nat :="
+            );
+            out.push_str("  match st with\n");
+            for (sid, st) in dfa.states.iter().enumerate() {
+                if st.transitions.is_empty() {
+                    continue;
+                }
+                let mut rhs = "none".to_owned();
+                for &(lo, hi, next) in st.transitions.iter().rev() {
+                    let cond = if lo == hi {
+                        format!("b == {lo}")
+                    } else {
+                        format!("{lo} ≤ b && b ≤ {hi}")
+                    };
+                    rhs = format!("(if {cond} then some {next} else {rhs})");
+                }
+                let _ = writeln!(out, "  | {sid} => {rhs}");
+            }
+            out.push_str("  | _ => none\n\n");
+            let accepts: Vec<String> = dfa
+                .states
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.accept)
+                .map(|(i, _)| format!("st == {i}"))
+                .collect();
+            let accept_expr = if accepts.is_empty() {
+                "false".to_owned()
+            } else {
+                accepts.join(" || ")
+            };
+            let _ = writeln!(
+                out,
+                "def __kayo_tok_dfa_{gn}_{idx} (tok : String) : Bool :=\n  match tok.toUTF8.toList.foldlM __kayo_tok_dfa_{gn}_{idx}_step {} with\n  | some st => {accept_expr}\n  | none => false\n",
+                dfa.start
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "def __kayo_tok_dfa_{gn}_{idx} (tok : String) : Bool := tok == {}\n",
+                lean_str_lit(&spec.pattern)
+            );
+        }
+    }
 }
 
 fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
@@ -91,11 +125,10 @@ fn emit_lean_highlight_fn(out: &mut String, g: &CoreGrammar) {
             ps.join(", ")
         );
     }
-    for spec in &g.tokens {
+    for (idx, spec) in g.tokens.iter().enumerate() {
         let _ = writeln!(
             out,
-            "      else if __kayo_tok_match_{gn} {} t then {}",
-            lean_str_lit(&spec.pattern),
+            "      else if __kayo_tok_dfa_{gn}_{idx} t then {}",
             lean_str_lit(&spec.scope)
         );
     }
@@ -241,29 +274,22 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
         "def symbols := ([{syms}] : List String).map String.toList\ndef literals : List (String × Nat) := [{literals}]"
     );
     let mut tokens = vec![];
-    for spec in &g.tokens {
+    for (idx, spec) in g.tokens.iter().enumerate() {
         let Some(i) = cfg.tok_to_term.get(&spec.name) else {
             continue;
         };
         if spec.is_skip {
             continue;
         }
-        let pat = if spec.pattern.starts_with('"')
-            || spec.pattern.starts_with("0x")
-            || spec.pattern.starts_with("//")
-        {
-            spec.pattern.as_str()
-        } else if spec.ty == TypeExpr::Str {
-            "[a-zA-Z_]"
-        } else {
-            "[0-9]"
-        };
         let read = match spec.ty {
             TypeExpr::Str => format!("some (.t{i} t)"),
             TypeExpr::Unit => format!("some (.t{i} ())"),
             TypeExpr::Int => {
                 format!(r#"(kayoParseIntTok (t.replace "_" "")).map (fun n => .t{i} n)"#)
             }
+            TypeExpr::I64 => format!(
+                "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.t{i} n) else none)"
+            ),
             _ => {
                 let n = match spec.ty {
                     TypeExpr::U256 => "kayoIntToU256 n".to_owned(),
@@ -275,18 +301,16 @@ fn emit_tokens(out: &mut String, g: &CoreGrammar, cfg: &CfgGrammar) {
                     TypeExpr::U8 => "2^8",
                     TypeExpr::U16 => "2^16",
                     TypeExpr::U32 => "2^32",
-                    TypeExpr::I64 => "2^63",
                     _ => "2^64",
                 };
                 format!(
-                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if n < {bound} then some (.t{i} ({n})) else none)"
+                    "(kayoParseIntTok (t.replace \"_\" \"\")).bind (fun n => if 0 ≤ n && n < {bound} then some (.t{i} ({n})) else none)"
                 )
             }
         };
         tokens.push(format!(
-            "({i}, fun t => if __kayo_tok_match_{} {} t then {read} else none)",
-            g.name,
-            lean_str_lit(pat)
+            "({i}, fun t => if __kayo_tok_dfa_{}_{idx} t then {read} else none)",
+            g.name
         ));
     }
     let _ = writeln!(

@@ -67,6 +67,7 @@ fn check(core: &CoreProgram, m: &MappingDecl, p: Policy) -> Result<(), String> {
     {
         EvalOutcome::Finished(v) => Ok(v),
         EvalOutcome::Refused(e) => Err(format!("{suffix} refused ({e})")),
+        EvalOutcome::Incomplete { reason } => Err(format!("{suffix} incomplete ({reason})")),
     };
     let values = domain(core, &m.dst_ty, 0).ok_or("roundtrip unproved for destination domain")?;
     for x in values {

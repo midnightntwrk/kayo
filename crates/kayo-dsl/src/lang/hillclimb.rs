@@ -429,6 +429,8 @@ fn push_surface_mut(
     reason = "surface AST semantic mutation catalog"
 )]
 pub fn generate_surface_mutants(prog: &Program, cap: usize) -> Vec<(String, CoreProgram)> {
+    let desugared = super::desugar::desugar_program(prog).unwrap_or_else(|_| prog.clone());
+    let prog = &desugared;
     let mut out = Vec::new();
 
     for (idx, item) in prog.items.iter().enumerate() {
@@ -1091,5 +1093,6 @@ pub fn eval_outcome_to_canonical(outcome: EvalOutcome) -> CanonicalOutcome {
             code,
             phase: RefusalPhase::Runtime,
         },
+        EvalOutcome::Incomplete { reason } => CanonicalOutcome::Incomplete { reason },
     }
 }

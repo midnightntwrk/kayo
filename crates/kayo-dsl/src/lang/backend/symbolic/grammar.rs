@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 #![expect(
-    clippy::many_single_char_names,
     clippy::too_many_lines,
     reason = "grammar runtime is one literal equation table; bindings mirror the emitted DSL variables"
 )]
@@ -15,7 +14,7 @@
 use super::kdsl::KSort;
 use super::lower::{Cx, Lowerer, esc, lit_str, wl};
 use super::prelude::{MAX256, rf};
-use crate::lang::core_ir::{Assoc, GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{GrammarItem, GrammarRepeat, GrammarRhs, TypeExpr};
 use crate::lang::core_ir::{CoreGrammar, CoreTokenSpec, IntWidth};
 use crate::lang::grammar_lr::{CfgAction, LrAction, cached_lalr1_table};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,10 +86,13 @@ sym TkHexD(B, T, I) : V fn
 sym TkIntR(B, I, I) : V fn
 sym TkId(T, V) : V fn
 sym TkIdK(B, T) : V fn
-sym BrOk(V, I, I, I, T, T) : B fn
-sym BrOkK(B, B, V, I, I, I, T, T) : B fn
-sym BrOkC(B, V, I, I, I, T, T) : B fn
-sym PDep(V, I) : V fn
+sym TkIntStr(T, I) : V fn
+sym TkIntStrNeg(B, T, I) : V fn
+sym TkIntStrHex(B, T, I, B) : V fn
+sym TkIntStrC(T, I, I, B) : V fn
+sym TkIntStrD(B, T, I, I, B) : V fn
+sym TkIntNeg(B, I, I) : V fn
+sym TkDfaVal(B, T, I, B) : V fn
 sym OptOr(V, V) : V fn
 sym LRAcc(V) : V fn
 
@@ -196,25 +198,33 @@ TkIntR(false, n, w) => VNone() @20
 TkId(t, lits) => TkIdK(BoolAnd(IntGt(StrLen(t), 0), BoolAnd(IsIdS(ChOr(t, 0, StrLen(t))), BoolAnd(AllCls(1, t), BoolNot(StrIn(t, lits))))), t) @20
 TkIdK(true, t) => VSome(VStr(t)) @20
 TkIdK(false, t) => VNone() @20
-BrOk(LNil(), d, idx, n, o, cl) => true @20
-BrOk(LCons(VStr(t), r), d, idx, n, o, cl) => BrOkK(BoolAnd(StrEq(t, o), StrNe(o, cl)), StrEq(t, cl), r, d, idx, n, o, cl) @20
-BrOkK(true, x, r, d, idx, n, o, cl) => BrOk(r, IntAdd(d, 1), IntAdd(idx, 1), n, o, cl) @20
-BrOkK(false, true, r, d, idx, n, o, cl) => BrOkC(BoolAnd(IntEq(IntSub(d, 1), 0), IntLt(IntAdd(idx, 1), n)), r, IntSub(d, 1), idx, n, o, cl) @20
-BrOkK(false, false, r, d, idx, n, o, cl) => BrOk(r, d, IntAdd(idx, 1), n, o, cl) @20
-BrOkC(true, r, d, idx, n, o, cl) => false @20
-BrOkC(false, r, d, idx, n, o, cl) => BrOk(r, d, IntAdd(idx, 1), n, o, cl) @20
-PDep(LNil(), d) => LNil() @20
-PDep(LCons(VStr("("), r), d) => LCons(VInt(6, IntAdd(d, 1)), PDep(r, IntAdd(d, 1))) @20
-PDep(LCons(VStr(")"), r), d) => LCons(VInt(6, d), PDep(r, IntSub(d, 1))) @20
-PDep(LCons(x, r), d) => LCons(VInt(6, d), PDep(r, d)) @owise
+TkIntStr(t, w) => TkIntStrNeg(StrPre(t, "-"), t, w) @20
+TkIntStrNeg(true, t, w) => TkIntStrHex(BoolOr(StrPre(SafeSub(t, 1, StrLen(t)), "0x"), StrPre(SafeSub(t, 1, StrLen(t)), "0X")), SafeSub(t, 1, StrLen(t)), w, true) @20
+TkIntStrNeg(false, t, w) => TkIntStrHex(BoolOr(StrPre(t, "0x"), StrPre(t, "0X")), t, w, false) @20
+TkIntStrHex(true, t, w, neg) => TkIntStrC(StrReplaceAll(SafeSub(t, 2, StrLen(t)), "_", ""), 16, w, neg) @20
+TkIntStrHex(false, t, w, neg) => TkIntStrC(StrReplaceAll(t, "_", ""), 10, w, neg) @20
+TkIntStrC(c, base, w, neg) => TkIntStrD(IntGt(StrLen(c), 0), c, base, w, neg) @20
+TkIntStrD(true, c, base, w, neg) => TkIntNeg(neg, StrToBase(c, base), w) @20
+TkIntStrD(false, c, base, w, neg) => VNone() @20
+TkIntNeg(true, n, w) => TkInt(IntSub(0, n), w) @20
+TkIntNeg(false, n, w) => TkInt(n, w) @20
+TkDfaVal(false, t, w, isint) => VNone() @20
+TkDfaVal(true, t, w, true) => TkIntStr(t, w) @20
+TkDfaVal(true, t, w, false) => VSome(VStr(t)) @20
 OptOr(VSome(v), y) => VSome(v) @20
 OptOr(VNone(), y) => y @20
 LRAcc(LCons(x, r)) => VSome(x) @20
 LRAcc(LNil()) => VNone() @20
 "#,
     );
-    let _ = writeln!(s, "TkInt(n, 5) => TkIntR(IntLe(n, {MAX256}), n, 5) @10");
-    let _ = writeln!(s, "TkInt(n, w) => TkIntR(true, n, w) @20");
+    let _ = writeln!(s, "TkInt(n, 0) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 255)), n, 0) @10");
+    let _ = writeln!(s, "TkInt(n, 1) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 65535)), n, 1) @10");
+    let _ = writeln!(s, "TkInt(n, 2) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 4294967295)), n, 2) @10");
+    let _ = writeln!(s, "TkInt(n, 3) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, 18446744073709551615)), n, 3) @10");
+    let _ = writeln!(s, "TkInt(n, 4) => TkIntR(BoolAnd(IntGe(n, -9223372036854775808), IntLe(n, 9223372036854775807)), n, 4) @10");
+    let _ = writeln!(s, "TkInt(n, 5) => TkIntR(BoolAnd(IntGe(n, 0), IntLe(n, {MAX256})), n, 5) @10");
+    let _ = writeln!(s, "TkInt(n, 6) => TkIntR(true, n, 6) @10");
+    let _ = writeln!(s, "TkInt(n, w) => TkIntR(false, n, w) @20");
     s
 }
 
@@ -241,31 +251,6 @@ const fn is_int_ty(ty: &TypeExpr) -> bool {
             | TypeExpr::I64
             | TypeExpr::U256
     )
-}
-
-/// `match_token_spec` (`contextual = false`) or `match_token_spec_contextual` applied to `t`.
-fn token_match(spec: &CoreTokenSpec, t: &str, contextual: bool, glits: &str) -> String {
-    if spec.pattern.starts_with("//") {
-        return format!("TkCm({t})");
-    }
-    if spec.pattern.starts_with('"') {
-        return format!("TkSl({t})");
-    }
-    if spec.pattern.starts_with("0x") {
-        let as_str = contextual && matches!(spec.ty, TypeExpr::Str);
-        return format!(
-            "TkHex({t}, {}, {contextual}, {as_str})",
-            width_code(&spec.ty)
-        );
-    }
-    if is_int_ty(&spec.ty) {
-        return format!("TkNum({t}, {})", width_code(&spec.ty));
-    }
-    if contextual {
-        format!("TkId({t}, LNil())")
-    } else {
-        format!("TkId({t}, {glits})")
-    }
 }
 
 fn str_chain(items: &[String]) -> String {
@@ -440,18 +425,76 @@ impl Lowerer<'_> {
 
     /// Parser over a raw chain of `VStr` tokens, returning `VSome(ast)` or `VNone()`.
     fn grammar_parser(&mut self, g: &CoreGrammar) -> String {
-        if g.is_multi_nonterm() {
-            let lr = self.lr_parser(g);
-            let name = format!("GP'{}", esc(&g.name));
-            if self.gsym(&name, &[KSort::Val]) {
-                self.eq(&format!(
-                    "{name}(c) => {lr}(LCons(VInt(6, 0), LNil()), LNil(), c) @20"
-                ));
-            }
-            name
-        } else {
-            self.split_parser(g)
+        let lr = self.lr_parser(g);
+        let name = format!("GP'{}", esc(&g.name));
+        if self.gsym(&name, &[KSort::Val]) {
+            self.eq(&format!(
+                "{name}(c) => {lr}(LCons(VInt(6, 0), LNil()), LNil(), c) @20"
+            ));
         }
+        name
+    }
+
+    fn emit_token_dfa(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec) -> String {
+        let ge = esc(&g.name);
+        let entry = format!("TDfa'{ge}'{idx}");
+        if self.u.has(&entry) {
+            return entry;
+        }
+        let dfa = g
+            .token_dfas
+            .get(&spec.name)
+            .cloned()
+            .or_else(|| crate::lang::grammar_lr::compile_token_dfa(&spec.pattern).ok());
+        self.sym_ret(&entry, &[KSort::Str], KSort::Bool);
+        let Some(dfa) = dfa else {
+            self.eq(&format!("{entry}(s) => StrEq(s, {}) @20", lit_str(&spec.pattern)));
+            return entry;
+        };
+        let loop_sym = format!("{entry}'L");
+        let done_sym = format!("{entry}'D");
+        let acc_sym = format!("{entry}'A");
+        let step_sym = format!("{entry}'S");
+        let next_sym = format!("{entry}'N");
+        self.sym_ret(&loop_sym, &[KSort::Str, KSort::Int, KSort::Int, KSort::Int], KSort::Bool);
+        self.sym_ret(&done_sym, &[KSort::Bool, KSort::Str, KSort::Int, KSort::Int, KSort::Int], KSort::Bool);
+        self.sym_ret(&acc_sym, &[KSort::Int], KSort::Bool);
+        self.sym_ret(&step_sym, &[KSort::Int, KSort::Int], KSort::Int);
+        self.sym_ret(&next_sym, &[KSort::Int, KSort::Str, KSort::Int, KSort::Int], KSort::Bool);
+
+        self.eq(&format!("{entry}(s) => {loop_sym}(s, 0, StrLen(s), {}) @20", dfa.start));
+        self.eq(&format!("{loop_sym}(s, i, n, st) => {done_sym}(IntGe(i, n), s, i, n, st) @20"));
+        self.eq(&format!("{done_sym}(true, s, i, n, st) => {acc_sym}(st) @20"));
+        self.eq(&format!("{done_sym}(false, s, i, n, st) => {next_sym}({step_sym}(st, Ch(s, i)), s, IntAdd(i, 1), n) @20"));
+        self.eq(&format!("{next_sym}(-1, s, i, n) => false @20"));
+        self.eq(&format!("{next_sym}(st, s, i, n) => {loop_sym}(s, i, n, st) @owise"));
+
+        for (sid, st) in dfa.states.iter().enumerate() {
+            if st.accept {
+                self.eq(&format!("{acc_sym}({sid}) => true @20"));
+            }
+            for &(lo, hi, next) in &st.transitions {
+                if lo == hi {
+                    self.eq(&format!("{step_sym}({sid}, {lo}) => {next} @20"));
+                } else {
+                    self.eq(&format!(
+                        "{step_sym}({sid}, c) => {next} @20 if BoolAnd(IntGe(c, {lo}), IntLe(c, {hi}))"
+                    ));
+                }
+            }
+        }
+        self.eq(&format!("{acc_sym}(st) => false @owise"));
+        self.eq(&format!("{step_sym}(st, c) => -1 @owise"));
+        entry
+    }
+
+    fn token_match_dfa(&mut self, g: &CoreGrammar, idx: usize, spec: &CoreTokenSpec, var: &str) -> String {
+        let dfa_fn = self.emit_token_dfa(g, idx, spec);
+        format!(
+            "TkDfaVal({dfa_fn}({var}), {var}, {}, {})",
+            width_code(&spec.ty),
+            is_int_ty(&spec.ty)
+        )
     }
 
     fn grammar_highlighter(&mut self, g: &CoreGrammar) -> String {
@@ -475,347 +518,28 @@ impl Lowerer<'_> {
                 lit_scope(l)
             ));
         }
-        let specs: Vec<&CoreTokenSpec> = g.tokens.iter().filter(|t| !t.is_skip).collect();
-        let gl = str_chain(&glits);
+        let specs: Vec<(usize, &CoreTokenSpec)> = g
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_skip)
+            .collect();
         let step = |i: usize| format!("GHS'{ge}'{i}");
         for i in 0..=specs.len() {
             self.sym_ret(&step(i), &[KSort::Str], KSort::Str);
         }
         self.eq(&format!("{tok}(s) => {}(s) @owise", step(0)));
-        for (i, spec) in specs.iter().enumerate() {
+        for (i, &(tok_idx, spec)) in specs.iter().enumerate() {
             let si = step(i);
             let k = format!("{si}K");
+            let m = self.token_match_dfa(g, tok_idx, spec, "s");
             self.sym_ret(&k, &[KSort::Val, KSort::Str], KSort::Str);
-            self.eq(&format!(
-                "{si}(s) => {k}({}, s) @20",
-                token_match(spec, "s", false, &gl)
-            ));
+            self.eq(&format!("{si}(s) => {k}({m}, s) @20"));
             self.eq(&format!("{k}(VSome(v), s) => {} @20", lit_str(&spec.scope)));
             self.eq(&format!("{k}(VNone(), s) => {}(s) @20", step(i + 1)));
         }
         self.eq(&format!("{}(s) => \"unknown\" @20", step(specs.len())));
         list
-    }
-
-    /// `parse_tokens` / `parse_infix_group` / `match_grammar_rule` of `core_eval`.
-    fn split_parser(&mut self, g: &CoreGrammar) -> String {
-        let ge = esc(&g.name);
-        let pt = format!("PT'{ge}");
-        if !self.gsym(&pt, &[KSort::Val]) {
-            return pt;
-        }
-        let glits = str_chain(&grammar_lits(g));
-        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-        for (i, r) in g.rules.iter().enumerate() {
-            match groups.last_mut() {
-                Some((lvl, v)) if *lvl == r.level => v.push(i),
-                _ => groups.push((r.level, vec![i])),
-            }
-        }
-        let mut stages: Vec<String> = Vec::new();
-        for (gi, (lvl, idxs)) in groups.iter().enumerate() {
-            let ops: Vec<(usize, String)> = idxs
-                .iter()
-                .filter_map(|&i| match g.rules[i].items.as_slice() {
-                    [
-                        GrammarItem::NonTerm(_),
-                        GrammarItem::Lit(op),
-                        GrammarItem::NonTerm(_),
-                    ] => Some((i, op.clone())),
-                    _ => None,
-                })
-                .collect();
-            if !ops.is_empty() && *lvl > 0 {
-                let all_left = ops.iter().all(|&(i, _)| g.rules[i].assoc == Assoc::Left);
-                stages.push(self.infix_group(g, &pt, &format!("{ge}'{gi}"), &ops, all_left));
-            }
-            for &i in idxs {
-                if let Some(m) = self.match_rule(g, &pt, &format!("{ge}'{gi}'{i}"), i, &glits) {
-                    stages.push(m);
-                }
-            }
-        }
-        self.eq(&format!("{pt}(LNil()) => VNone() @20"));
-        let names: Vec<String> = (0..stages.len()).map(|i| format!("PTS'{ge}'{i}")).collect();
-        for n in &names {
-            self.sym(n, &[KSort::Val]);
-        }
-        match names.first() {
-            None => self.eq(&format!("{pt}(LCons(x, c)) => VNone() @20")),
-            Some(first) => {
-                self.eq(&format!("{pt}(LCons(x, c)) => {first}(LCons(x, c)) @20"));
-            }
-        }
-        for (i, st) in stages.iter().enumerate() {
-            let k = format!("{}K", names[i]);
-            self.sym(&k, &[KSort::Val, KSort::Val]);
-            self.eq(&format!("{}(c) => {k}({st}(c), c) @20", names[i]));
-            self.eq(&format!("{k}(VSome(v), c) => VSome(v) @20"));
-            let next = names
-                .get(i + 1)
-                .map_or_else(|| "VNone()".to_owned(), |n| format!("{n}(c)"));
-            self.eq(&format!("{k}(VNone(), c) => {next} @20"));
-        }
-        pt
-    }
-
-    fn infix_group(
-        &mut self,
-        g: &CoreGrammar,
-        pt: &str,
-        tag: &str,
-        ops: &[(usize, String)],
-        left: bool,
-    ) -> String {
-        let f = format!("IFX'{tag}");
-        let scan = format!("IFXS'{tag}");
-        let scank = format!("IFXSK'{tag}");
-        let at = format!("IFXT'{tag}");
-        self.sym(&f, &[KSort::Val]);
-        self.sym(&scan, &[KSort::Val, KSort::Val, KSort::Int]);
-        self.sym(&scank, &[KSort::Bool, KSort::Val, KSort::Val, KSort::Int]);
-        self.sym(
-            &at,
-            &[KSort::Val, KSort::Val, KSort::Val, KSort::Val, KSort::Int],
-        );
-        let opn = |j: usize| format!("IFXO'{tag}'{j}");
-        for j in 0..ops.len() {
-            let o = opn(j);
-            self.sym(&o, &[KSort::Str, KSort::Val, KSort::Val, KSort::Int]);
-            self.sym(
-                &format!("{o}K"),
-                &[KSort::Bool, KSort::Str, KSort::Val, KSort::Val, KSort::Int],
-            );
-            self.sym(
-                &format!("{o}P"),
-                &[
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Str,
-                    KSort::Val,
-                    KSort::Val,
-                    KSort::Int,
-                ],
-            );
-        }
-        let (start, step) = if left {
-            ("IntSub(LLen(c), 2)", "IntSub(i, 1)")
-        } else {
-            ("1", "IntAdd(i, 1)")
-        };
-        self.eq(&format!("{f}(c) => {scan}(c, PDep(c, 0), {start}) @20"));
-        self.eq(&format!(
-            "{scan}(c, ds, i) => {scank}(BoolAnd(IntGe(i, 1), IntLe(i, IntSub(LLen(c), 2))), c, ds, i) @20"
-        ));
-        self.eq(&format!("{scank}(false, c, ds, i) => VNone() @20"));
-        self.eq(&format!(
-            "{scank}(true, c, ds, i) => {at}(LGet(ds, i), LGet(c, i), c, ds, i) @20"
-        ));
-        self.eq(&format!(
-            "{at}(VSome(VInt(w, 0)), VSome(VStr(t)), c, ds, i) => {}(t, c, ds, i) @20",
-            opn(0)
-        ));
-        self.eq(&format!(
-            "{at}(a, b, c, ds, i) => {scan}(c, ds, {step}) @owise"
-        ));
-        for (j, (ri, op)) in ops.iter().enumerate() {
-            let o = opn(j);
-            let ok = format!("{o}K");
-            let op_p = format!("{o}P");
-            let next = if j + 1 < ops.len() {
-                format!("{}(t, c, ds, i)", opn(j + 1))
-            } else {
-                format!("{scan}(c, ds, {step})")
-            };
-            self.eq(&format!(
-                "{o}(t, c, ds, i) => {ok}(StrEq(t, {}), t, c, ds, i) @20",
-                lit_str(op)
-            ));
-            self.eq(&format!("{ok}(false, t, c, ds, i) => {next} @20"));
-            if let GrammarRhs::Ctor {
-                enum_name, variant, ..
-            } = &g.rules[*ri].rhs
-            {
-                self.eq(&format!(
-                        "{ok}(true, t, c, ds, i) => {op_p}({pt}(LTake(c, i)), {pt}(LDrop(c, IntAdd(i, 1))), t, c, ds, i) @20"
-                    ));
-                self.eq(&format!(
-                    "{op_p}(VSome(l), VSome(r), t, c, ds, i) => VSome({}) @20",
-                    ctor(enum_name, variant, &["l".to_owned(), "r".to_owned()])
-                ));
-                self.eq(&format!("{op_p}(a, b, t, c, ds, i) => {next} @owise"));
-            } else {
-                self.eq(&format!("{ok}(true, t, c, ds, i) => {next} @20"));
-                self.eq(&format!("{op_p}(a, b, t, c, ds, i) => {next} @20"));
-            }
-        }
-        f
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per `match_grammar_rule` shape"
-    )]
-    fn match_rule(
-        &mut self,
-        g: &CoreGrammar,
-        pt: &str,
-        tag: &str,
-        ri: usize,
-        glits: &str,
-    ) -> Option<String> {
-        let r = &g.rules[ri];
-        let m = format!("MR'{tag}");
-        match (r.items.as_slice(), &r.rhs) {
-            ([GrammarItem::Lit(lit)], GrammarRhs::UnitCtor { enum_name, variant }) => {
-                self.sym(&m, &[KSort::Val]);
-                self.eq(&format!(
-                    "{m}(LCons(VStr({}), LNil())) => VSome({}) @20",
-                    lit_str(lit),
-                    ctor(enum_name, variant, &[])
-                ));
-                self.eq(&format!("{m}(c) => VNone() @owise"));
-                Some(m)
-            }
-            (
-                [GrammarItem::TokCap { tok_name, .. }],
-                GrammarRhs::Ctor {
-                    enum_name, variant, ..
-                },
-            ) => {
-                self.sym(&m, &[KSort::Val]);
-                let spec = g.tokens.iter().find(|t| t.name == *tok_name && !t.is_skip);
-                match spec {
-                    Some(spec) => {
-                        let k = format!("{m}K");
-                        self.sym(&k, &[KSort::Val]);
-                        self.eq(&format!(
-                            "{m}(LCons(VStr(t), LNil())) => {k}({}) @20",
-                            token_match(spec, "t", false, glits)
-                        ));
-                        self.eq(&format!(
-                            "{k}(VSome(v)) => VSome({}) @20",
-                            ctor(enum_name, variant, &["v".to_owned()])
-                        ));
-                        self.eq(&format!("{k}(VNone()) => VNone() @20"));
-                        self.eq(&format!("{m}(c) => VNone() @owise"));
-                    }
-                    None => self.eq(&format!("{m}(c) => VNone() @20")),
-                }
-                Some(m)
-            }
-            (
-                [
-                    GrammarItem::Lit(open),
-                    GrammarItem::NonTerm(_),
-                    GrammarItem::Lit(close),
-                ],
-                GrammarRhs::BracketVar(_),
-            ) => {
-                let b = format!("{m}B");
-                let c2 = format!("{m}C");
-                self.sym(&m, &[KSort::Val]);
-                self.sym(&b, &[KSort::Bool, KSort::Val]);
-                self.sym(&c2, &[KSort::Bool, KSort::Val]);
-                let (o, cl) = (lit_str(open), lit_str(close));
-                self.eq(&format!(
-                    "{m}(c) => {b}(BoolAnd(IntGe(LLen(c), 3), BoolAnd(EqB(LGet(c, 0), VSome(VStr({o}))), EqB(LGet(c, IntSub(LLen(c), 1)), VSome(VStr({cl}))))), c) @20"
-                ));
-                self.eq(&format!("{b}(false, c) => VNone() @20"));
-                self.eq(&format!(
-                    "{b}(true, c) => {c2}(BrOk(c, 0, 0, LLen(c), {o}, {cl}), c) @20"
-                ));
-                self.eq(&format!("{c2}(false, c) => VNone() @20"));
-                self.eq(&format!(
-                    "{c2}(true, c) => {pt}(LTake(LDrop(c, 1), IntSub(LLen(c), 2))) @20"
-                ));
-                Some(m)
-            }
-            (
-                [GrammarItem::Lit(lit), GrammarItem::NonTerm(_)],
-                GrammarRhs::Ctor {
-                    enum_name, variant, ..
-                },
-            ) => {
-                let k = format!("{m}K");
-                self.sym(&m, &[KSort::Val]);
-                self.sym(&k, &[KSort::Val]);
-                self.eq(&format!(
-                    "{m}(LCons(VStr({}), LCons(x, r))) => {k}({pt}(LCons(x, r))) @20",
-                    lit_str(lit)
-                ));
-                self.eq(&format!("{m}(c) => VNone() @owise"));
-                self.eq(&format!(
-                    "{k}(VSome(v)) => VSome({}) @20",
-                    ctor(enum_name, variant, &["v".to_owned()])
-                ));
-                self.eq(&format!("{k}(VNone()) => VNone() @20"));
-                Some(m)
-            }
-            (
-                [
-                    GrammarItem::Lit(kw),
-                    GrammarItem::NonTerm(_),
-                    GrammarItem::Lit(sep),
-                    GrammarItem::NonTerm(_),
-                ],
-                GrammarRhs::Ctor {
-                    enum_name, variant, ..
-                },
-            ) => {
-                let scan = format!("{m}S");
-                let sk = format!("{m}SK");
-                let at = format!("{m}T");
-                let sp = format!("{m}P");
-                let hit = format!("{m}H");
-                self.sym(&m, &[KSort::Val]);
-                self.sym(&scan, &[KSort::Val, KSort::Int, KSort::Int]);
-                self.sym(&sk, &[KSort::Bool, KSort::Val, KSort::Int, KSort::Int]);
-                self.sym(&at, &[KSort::Val, KSort::Val, KSort::Int, KSort::Int]);
-                self.sym(
-                    &sp,
-                    &[KSort::Val, KSort::Val, KSort::Val, KSort::Int, KSort::Int],
-                );
-                self.sym(&hit, &[KSort::Bool, KSort::Val, KSort::Int, KSort::Int]);
-                self.eq(&format!(
-                    "{m}(LCons(VStr({}), LCons(a, LCons(b, LCons(x, r))))) => {scan}(LCons(a, LCons(b, LCons(x, r))), 1, 0) @20",
-                    lit_str(kw)
-                ));
-                self.eq(&format!("{m}(c) => VNone() @owise"));
-                self.eq(&format!(
-                    "{scan}(rs, i, d) => {sk}(IntLt(i, IntSub(LLen(rs), 1)), rs, i, d) @20"
-                ));
-                self.eq(&format!("{sk}(false, rs, i, d) => VNone() @20"));
-                self.eq(&format!(
-                    "{sk}(true, rs, i, d) => {at}(LGet(rs, i), rs, i, d) @20"
-                ));
-                self.eq(&format!(
-                    "{at}(VSome(VStr(\"(\")), rs, i, d) => {scan}(rs, IntAdd(i, 1), IntAdd(d, 1)) @20"
-                ));
-                self.eq(&format!(
-                    "{at}(VSome(VStr(\")\")), rs, i, d) => {scan}(rs, IntAdd(i, 1), IntSub(d, 1)) @20"
-                ));
-                self.eq(&format!(
-                    "{at}(t, rs, i, d) => {hit}(BoolAnd(IntEq(d, 0), EqB(t, VSome(VStr({})))), rs, i, d) @owise",
-                    lit_str(sep)
-                ));
-                self.eq(&format!(
-                    "{hit}(false, rs, i, d) => {scan}(rs, IntAdd(i, 1), d) @20"
-                ));
-                self.eq(&format!(
-                    "{hit}(true, rs, i, d) => {sp}({pt}(LTake(rs, i)), {pt}(LDrop(rs, IntAdd(i, 1))), rs, i, d) @20"
-                ));
-                self.eq(&format!(
-                    "{sp}(VSome(l), VSome(r), rs, i, d) => VSome({}) @20",
-                    ctor(enum_name, variant, &["l".to_owned(), "r".to_owned()])
-                ));
-                self.eq(&format!(
-                    "{sp}(a, b, rs, i, d) => {scan}(rs, IntAdd(i, 1), d) @owise"
-                ));
-                Some(m)
-            }
-            _ => None,
-        }
     }
 
     fn lr_split_tokens(
@@ -896,7 +620,12 @@ impl Lowerer<'_> {
         disp: &str,
         classes: &[String],
     ) {
-        let specs: Vec<&CoreTokenSpec> = g.tokens.iter().filter(|t| !t.is_skip).collect();
+        let specs: Vec<(usize, &CoreTokenSpec)> = g
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.is_skip)
+            .collect();
         let mut chains: BTreeMap<Vec<(usize, usize)>, String> = BTreeMap::new();
         for (state, acts) in table.actions.iter().enumerate() {
             let cls = &classes[state % classes.len()];
@@ -911,7 +640,7 @@ impl Lowerer<'_> {
             let active: Vec<(usize, usize)> = specs
                 .iter()
                 .enumerate()
-                .filter_map(|(si, spec)| {
+                .filter_map(|(si, (_, spec))| {
                     let tid = *table.cfg.tok_to_term.get(&spec.name)?;
                     acts.contains_key(&tid).then_some((si, tid))
                 })
@@ -931,11 +660,10 @@ impl Lowerer<'_> {
                 for (i, (si, tid)) in active.iter().enumerate() {
                     let st = step(i);
                     let k = format!("{st}K");
+                    let (tok_idx, spec) = specs[*si];
+                    let m = self.token_match_dfa(g, tok_idx, spec, "t");
                     self.sym(&k, &[KSort::Val, KSort::Str]);
-                    self.eq(&format!(
-                        "{st}(t) => {k}({}, t) @20",
-                        token_match(specs[*si], "t", true, "LNil()")
-                    ));
+                    self.eq(&format!("{st}(t) => {k}({m}, t) @20"));
                     self.eq(&format!(
                         "{k}(VSome(v), t) => VTuple(VInt(6, {tid}), v) @20"
                     ));

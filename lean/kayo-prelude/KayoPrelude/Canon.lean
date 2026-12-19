@@ -5,15 +5,25 @@ public import KayoPrelude.Effects
 @[expose] public section
 namespace KayoSpec
 
+def kayoCanonHexDigit (n : Nat) : Char :=
+  match n with
+  | 0 => '0' | 1 => '1' | 2 => '2' | 3 => '3' | 4 => '4'
+  | 5 => '5' | 6 => '6' | 7 => '7' | 8 => '8' | 9 => '9'
+  | 10 => 'a' | 11 => 'b' | 12 => 'c' | 13 => 'd' | 14 => 'e'
+  | _ => 'f'
+
 def kayoEscapeStr (s : String) : String :=
   String.ofList <| s.toList.foldr (fun c acc =>
-    match c with
-    | '\\' => '\\' :: '\\' :: acc
-    | '"'  => '\\' :: '"' :: acc
-    | '\n' => '\\' :: 'n' :: acc
-    | '\t' => '\\' :: 't' :: acc
-    | '\r' => '\\' :: 'r' :: acc
-    | _    => c :: acc) []
+    let n := c.toNat
+    if c == '\\' then '\\' :: '\\' :: acc
+    else if c == '"' then '\\' :: '"' :: acc
+    else if c == '\n' then '\\' :: 'n' :: acc
+    else if c == '\r' then '\\' :: 'r' :: acc
+    else if c == '\t' then '\\' :: 't' :: acc
+    else if n == 0 then '\\' :: '0' :: acc
+    else if n < 32 || n == 127 then
+      '\\' :: 'x' :: kayoCanonHexDigit (n / 16) :: kayoCanonHexDigit (n % 16) :: acc
+    else c :: acc) []
 
 class KayoCanon (α : Type) where
   kCanon : α → String

@@ -79,6 +79,8 @@ fn collect_prepass(program: &Program) -> PrePass {
     reason = "top-level single-pass elaborator dispatch"
 )]
 pub fn check_and_elaborate(program: &Program) -> Result<CoreProgram, LangError> {
+    let desugared = super::desugar::desugar_program(program)?;
+    let program = &desugared;
     let pre = collect_prepass(program);
     let (typed, unresolved) = super::typecheck::check_recovering(program)?;
     let decls = &typed.decls;
@@ -704,6 +706,17 @@ fn seal_grammar(
         (flat_rules, nonterms)
     };
 
+    for tok in &tokens {
+        crate::lang::grammar_lr::compile_token_dfa(&tok.pattern).map_err(|detail| {
+            LangError::parse(
+                g.span,
+                format!(
+                    "grammar `{}` token `{}` regex failed to compile: {detail}",
+                    g.name, tok.name
+                ),
+            )
+        })?;
+    }
     Ok(CoreGrammar {
         name: g.name.clone(),
         source_kind,
@@ -1433,6 +1446,11 @@ fn check_world1_expr(
     let check =
         |e: &Expr, sp: Span| check_world1_expr(e, world2_names, decl_hooks, allowed_hooks, sp);
     match expr {
+        Expr::Pipe { lhs, rhs, span } => {
+            check(lhs, *span)?;
+            check(rhs, *span)
+        }
+        Expr::TupleList(es, span) => es.iter().try_for_each(|e| check(e, *span)),
         Expr::MachineRun { span, .. } => Err(LangError::refusal(
             "machine-run-in-world1",
             *span,

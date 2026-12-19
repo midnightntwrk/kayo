@@ -4470,8 +4470,11 @@ fn persist_flow_gate_runs(
     let mut blobs = Vec::with_capacity(executed_misses.len());
     let mut keys = Vec::with_capacity(executed_misses.len());
     for (_, run_key, run) in executed_misses {
-        // Do not cache wall-clock timeouts (non-deterministic across host load).
-        if run.stop_reason == StopReason::DeadlineExceeded {
+        // Never persist non-deterministic host-limit / timeout / host-refusal outcomes.
+        if matches!(
+            run.stop_reason,
+            StopReason::DeadlineExceeded | StopReason::MemoryLimit | StopReason::HostRefused
+        ) {
             continue;
         }
         let bytes = postcard::to_allocvec(run)
@@ -4505,42 +4508,37 @@ pub fn flow_run_cache_key(
     smt_mode: SmtMode,
     engine_version: &str,
 ) -> ContentDigest {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(FLOW_RUN_KEY_DOMAIN);
-    hasher.update(&FLOW_CACHE_SCHEMA_VERSION.to_le_bytes());
-    let engine_len = u64::try_from(engine_version.len()).unwrap_or(u64::MAX);
-    hasher.update(&engine_len.to_le_bytes());
-    hasher.update(engine_version.as_bytes());
-    hasher.update(spec_digest.as_bytes());
+    let mut cfg = Vec::with_capacity(64);
     match fallback_grammar_digest {
         Some(digest) => {
-            hasher.update(&[1]);
-            hasher.update(digest.as_bytes());
+            cfg.push(1);
+            cfg.extend_from_slice(digest.as_bytes());
         }
-        None => {
-            hasher.update(&[0]);
-        }
+        None => cfg.push(0),
     }
-    hasher.update(inputs_digest.as_bytes());
-    hasher.update(&max_polls.unwrap_or(0).to_le_bytes());
-    hasher.update(&[u8::from(max_polls.is_some())]);
-    hasher.update(&max_depth.unwrap_or(0).to_le_bytes());
-    hasher.update(&[u8::from(max_depth.is_some())]);
-    hasher.update(&memory_mb.unwrap_or(0).to_le_bytes());
-    hasher.update(&[u8::from(memory_mb.is_some())]);
-    hasher.update(&[u8::from(track_coverage)]);
+    cfg.extend_from_slice(&max_polls.unwrap_or(0).to_le_bytes());
+    cfg.push(u8::from(max_polls.is_some()));
+    cfg.extend_from_slice(&max_depth.unwrap_or(0).to_le_bytes());
+    cfg.push(u8::from(max_depth.is_some()));
+    cfg.extend_from_slice(&memory_mb.unwrap_or(0).to_le_bytes());
+    cfg.push(u8::from(memory_mb.is_some()));
+    cfg.push(u8::from(track_coverage));
     match smt_mode {
-        SmtMode::Disabled => {
-            hasher.update(&[0]);
-        }
+        SmtMode::Disabled => cfg.push(0),
         SmtMode::Z3 { rlimit, timeout_ms } => {
-            hasher.update(&[1]);
-            hasher.update(&rlimit.to_le_bytes());
-            hasher.update(&timeout_ms.unwrap_or(0).to_le_bytes());
-            hasher.update(&[u8::from(timeout_ms.is_some())]);
+            cfg.push(1);
+            cfg.extend_from_slice(&rlimit.to_le_bytes());
+            cfg.extend_from_slice(&timeout_ms.unwrap_or(0).to_le_bytes());
+            cfg.push(u8::from(timeout_ms.is_some()));
         }
     }
-    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
+    crate::cas::CasCacheKey::new(
+        FLOW_RUN_KEY_DOMAIN,
+        u16::try_from(FLOW_CACHE_SCHEMA_VERSION).unwrap_or(u16::MAX),
+        engine_version,
+        &[spec_digest.as_bytes(), inputs_digest.as_bytes(), &cfg],
+    )
+    .digest()
 }
 
 /// Options controlling [`run_flow_gate`].

@@ -1173,7 +1173,7 @@ impl<'a> EmitCtx<'a> {
         self.locals = saved;
         let lbl = self.fresh("quant");
         let list_ref = if matches!(self.locals.get(list_id), Some(TypeExpr::Trace(_))) {
-            format!("&({}).steps", rust_ident(list_id))
+            format!("({}).steps()", rust_ident(list_id))
         } else {
             format!("&({})", rust_ident(list_id))
         };
@@ -1217,7 +1217,7 @@ impl<'a> EmitCtx<'a> {
         let b_expr = self.emit_expr(body, expected);
         self.locals = saved;
         let iter_src = if matches!(lty, Some(TypeExpr::Trace(_))) {
-            format!("({l_expr}).steps")
+            format!("({l_expr}).steps().to_vec()")
         } else {
             l_expr
         };
@@ -1290,7 +1290,7 @@ impl<'a> EmitCtx<'a> {
         self.locals = saved;
         let else_e = self.emit_expr(else_br, expected);
         let steps_init = if matches!(t_ty, Some(TypeExpr::Trace(_))) {
-            format!("({t_expr}).steps")
+            format!("({t_expr}).steps().to_vec()")
         } else {
             t_expr
         };

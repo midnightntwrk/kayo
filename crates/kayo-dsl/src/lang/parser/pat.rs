@@ -19,6 +19,10 @@ impl Parser {
     }
 
     pub(super) fn parse_pat_atom(&mut self) -> Result<Pat, LangError> {
+        self.with_depth(Self::parse_pat_atom_inner)
+    }
+
+    fn parse_pat_atom_inner(&mut self) -> Result<Pat, LangError> {
         let sp = self.span();
         match self.peek_kind().clone() {
             TokenKind::Underscore => {
@@ -32,10 +36,16 @@ impl Parser {
                     unreachable!()
                 };
                 let span = sp.merge(token.span);
-                let signed = format!("-{n}");
-                Ok(signed
-                    .parse()
-                    .map_or_else(|_| Pat::BigInt(signed, span), |v| Pat::Int(v, span)))
+                Ok(Pat::Neg(Box::new(Pat::BigInt(n, token.span)), span))
+            }
+            TokenKind::Minus if matches!(self.peek_at(1).kind, TokenKind::Int(_)) => {
+                self.bump();
+                let token = self.bump();
+                let TokenKind::Int(v) = token.kind else {
+                    unreachable!()
+                };
+                let span = sp.merge(token.span);
+                Ok(Pat::Neg(Box::new(Pat::Int(v, token.span)), span))
             }
             TokenKind::Int(_) | TokenKind::Minus => {
                 let (v, isp) = self.expect_int()?;
@@ -77,12 +87,7 @@ impl Parser {
                         elems.push(self.parse_pat()?);
                     }
                     let end = self.expect(&TokenKind::RParen, "`)`")?;
-                    let mut acc = elems.pop().expect("tuple pat has at least 2 elements");
-                    for (i, prev) in elems.into_iter().rev().enumerate() {
-                        let tsp = lhs_pat_span(&prev).merge(end);
-                        acc = Pat::Tuple(Box::new(prev), Box::new(acc), i != 0, tsp);
-                    }
-                    Ok(acc)
+                    Ok(Pat::TupleList(elems, sp.merge(end)))
                 } else {
                     self.expect(&TokenKind::RParen, "`)`")?;
                     Ok(p1)
@@ -322,6 +327,8 @@ pub(super) const fn lhs_pat_span(pat: &Pat) -> Span {
         | Pat::None(s)
         | Pat::Ok(_, s)
         | Pat::Err(_, s)
+        | Pat::Neg(_, s)
+        | Pat::TupleList(_, s)
         | Pat::Tuple(_, _, _, s)
         | Pat::Ctor { span: s, .. }
         | Pat::CtorStruct { span: s, .. }

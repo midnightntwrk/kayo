@@ -25,31 +25,47 @@ def __kayo_eq_KEvent (x y : KEvent) : Bool :=
   | .Rewrote a0, .Rewrote b0 => (a0 == b0)
   | _, _ => false
 instance : BEq KEvent := ⟨__kayo_eq_KEvent⟩
-def __kayo_tok_match_MiniK (pat tok : String) : Bool :=
-  let cs := tok.toList
-  if cs.isEmpty then false
-  else if pat.startsWith "[0-9]" then
-    match cs with
-    | c0 :: rest => c0.isDigit && rest.all (fun c => c.isDigit || c == '_')
-    | [] => false
-  else if pat.startsWith "0x" then
-    (tok.startsWith "0x" || tok.startsWith "0X") && cs.length > 2 && (cs.drop 2).all (fun c => c.isDigit || c == '_' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
-  else if pat.startsWith "//" then tok.startsWith "//"
-  else if pat.startsWith "\"" then tok.startsWith "\"" && tok.endsWith "\"" && cs.length >= 2
-  else if pat.startsWith "[a-zA-Z_]" || pat.startsWith "[a-z_]" then
-    match cs with
-    | c0 :: rest => (c0.isAlpha || c0 == '_') && rest.all (fun c => c.isAlphanum || c == '_')
-    | [] => false
-  else pat == tok
+def __kayo_tok_dfa_MiniK_0_step (st : Nat) (b : UInt8) : Option Nat :=
+  match st with
+  | 0 => (if 9 ≤ b && b ≤ 10 then some 1 else (if b == 13 then some 1 else (if b == 32 then some 1 else none)))
+  | 1 => (if 9 ≤ b && b ≤ 10 then some 1 else (if b == 13 then some 1 else (if b == 32 then some 1 else none)))
+  | _ => none
+
+def __kayo_tok_dfa_MiniK_0 (tok : String) : Bool :=
+  match tok.toUTF8.toList.foldlM __kayo_tok_dfa_MiniK_0_step 0 with
+  | some st => st == 1
+  | none => false
+
+def __kayo_tok_dfa_MiniK_1_step (st : Nat) (b : UInt8) : Option Nat :=
+  match st with
+  | 0 => (if 48 ≤ b && b ≤ 57 then some 1 else none)
+  | 1 => (if 48 ≤ b && b ≤ 57 then some 1 else none)
+  | _ => none
+
+def __kayo_tok_dfa_MiniK_1 (tok : String) : Bool :=
+  match tok.toUTF8.toList.foldlM __kayo_tok_dfa_MiniK_1_step 0 with
+  | some st => st == 1
+  | none => false
+
+def __kayo_tok_dfa_MiniK_2_step (st : Nat) (b : UInt8) : Option Nat :=
+  match st with
+  | 0 => (if 65 ≤ b && b ≤ 90 then some 1 else (if b == 95 then some 1 else (if 97 ≤ b && b ≤ 122 then some 1 else none)))
+  | 1 => (if 48 ≤ b && b ≤ 57 then some 1 else (if 65 ≤ b && b ≤ 90 then some 1 else (if b == 95 then some 1 else (if 97 ≤ b && b ≤ 122 then some 1 else none))))
+  | _ => none
+
+def __kayo_tok_dfa_MiniK_2 (tok : String) : Bool :=
+  match tok.toUTF8.toList.foldlM __kayo_tok_dfa_MiniK_2_step 0 with
+  | some st => st == 1
+  | none => false
 
 def __kayo_fn_MiniK_highlight (toks : List String) : List (String × String) :=
   toks.map (fun t =>
     let cls : String :=
       if (["rule"] : List String).contains t then "keyword"
       else if (["+", "=>"] : List String).contains t then "operator"
-      else if __kayo_tok_match_MiniK "[ \t\r\n]+" t then "whitespace"
-      else if __kayo_tok_match_MiniK "[0-9]+" t then "number"
-      else if __kayo_tok_match_MiniK "[a-zA-Z_][a-zA-Z0-9_]*" t then "ident"
+      else if __kayo_tok_dfa_MiniK_0 t then "whitespace"
+      else if __kayo_tok_dfa_MiniK_1 t then "number"
+      else if __kayo_tok_dfa_MiniK_2 t then "ident"
       else "unknown"
     (t, cls))
 
@@ -96,7 +112,7 @@ def termCount : Nat := 6
 def table : ByteArray := "0006000008100005000600000810000609000909000000001100111100000000010000160000000000001816000000000006000008100009000600000810001007000707000000000500051600000000".toUTF8
 def symbols := (["=>", "+"] : List String).map String.toList
 def literals : List (String × Nat) := [("+", 3), ("=>", 2), ("rule", 1)]
-def tokens : List (Nat × (String → Option Value)) := [(4, fun t => if __kayo_tok_match_MiniK "[0-9]" t then (kayoParseIntTok (t.replace "_" "")).map (fun n => .t4 n) else none), (5, fun t => if __kayo_tok_match_MiniK "[a-zA-Z_]" t then some (.t5 t) else none)]
+def tokens : List (Nat × (String → Option Value)) := [(4, fun t => if __kayo_tok_dfa_MiniK_1 t then (kayoParseIntTok (t.replace "_" "")).map (fun n => .t4 n) else none), (5, fun t => if __kayo_tok_dfa_MiniK_2 t then some (.t5 t) else none)]
 def reduce0 (xs : List Value) : Option Value := do
   xs.head?
 def reduce1 (xs : List Value) : Option Value := do
@@ -267,7 +283,7 @@ def MiniKCompiler_step_exec (hooks : __KayoHooks) (c : MiniKCompilerCfg) : Outco
   | .propNone => .ok none
 
 def MiniKCompiler_run_loop (__kayo_hooks : __KayoHooks) : Nat → List MiniKCompilerStepRec → (MiniKCompilerCfg → Outcome (Option (MiniKCompilerCfg × Option KEvent))) → Outcome (List MiniKCompilerStepRec)
-  | 0, tr, _ => .ok tr
+  | 0, _, _ => .timeout
   | n + 1, tr, handler => do
     let last ← KayoLift.kLift (kayoListLast tr)
     let cur : MiniKCompilerCfg := { tapes := last.tapes, state := last.state }

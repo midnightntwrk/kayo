@@ -1208,6 +1208,17 @@ impl CanonEncode for Pat {
                 sink.write_tag(11);
                 p.canon_encode(sink);
             }
+            Self::Neg(p, _) => {
+                sink.write_tag(30);
+                p.canon_encode(sink);
+            }
+            Self::TupleList(elems, _) => {
+                sink.write_tag(12);
+                sink.write_usize(elems.len());
+                for elem in elems {
+                    elem.canon_encode(sink);
+                }
+            }
             Self::Tuple(..) => {
                 sink.write_tag(12);
                 if let Some(elems) = flatten_pat_tuple(self) {
@@ -1392,6 +1403,18 @@ impl CanonEncode for Expr {
                     for elem in elems {
                         elem.canon_encode(sink);
                     }
+                }
+            }
+            Self::Pipe { lhs, rhs, span: _ } => {
+                sink.write_tag(37);
+                lhs.canon_encode(sink);
+                rhs.canon_encode(sink);
+            }
+            Self::TupleList(elems, _) => {
+                sink.write_tag(6);
+                sink.write_usize(elems.len());
+                for elem in elems {
+                    elem.canon_encode(sink);
                 }
             }
             Self::Forall {
