@@ -1917,26 +1917,62 @@ pub struct FlowSpecCoverage {
     pub grammar_prods: BTreeMap<String, usize>,
     /// Per-case dynamic + negative [`CaseDepSet`] witnesses for conic mutation filtering.
     pub case_dep_sets: BTreeMap<String, CaseDepSet>,
+    /// Merged dense depth-1 + depth-2 semantic coverage across all credited (`Holds`) cases.
+    pub rich: crate::lang::coverage::RichCaseCoverage,
+    /// Per-case dense semantic coverage (for witness reporting and coverage-guided fuzzing).
+    pub per_case_rich: BTreeMap<String, crate::lang::coverage::RichCaseCoverage>,
 }
 
-/// Accumulate dynamic machine rule hits, function call hits, grammar production hits, and
-/// per-case [`CaseDepSet`] witnesses of `base_core` (`[spec]`) across every prepared corpus
-/// vector in `loaded`.
+/// Accumulate dynamic machine rule hits, function call hits, grammar production hits, dense
+/// depth-1/depth-2 coverage, and per-case [`CaseDepSet`] witnesses of `base_core` (`[spec]`)
+/// across every prepared corpus vector in `loaded`.
 #[must_use]
 pub fn collect_flow_spec_coverage(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
 ) -> FlowSpecCoverage {
+    collect_flow_spec_coverage_for_holds(base_core, loaded, None)
+}
+
+/// Like [`collect_flow_spec_coverage`], but when `holds_case_ids` is `Some(set)`, credits
+/// coverage ONLY from cases whose check determination is `Holds` (Invariant I-4; preserves
+/// intentional `expect = "refused:*"` cases that returned their expected refusal).
+#[must_use]
+pub fn collect_flow_spec_coverage_for_holds(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    holds_case_ids: Option<&std::collections::BTreeSet<String>>,
+) -> FlowSpecCoverage {
     let mut cov = FlowSpecCoverage::default();
     let base_table = base_core.digest_table();
     for (_, vecs) in &loaded.vectors {
         for v in vecs {
+            if let Some(allowed) = holds_case_ids
+                && !allowed.contains(&v.id)
+            {
+                continue;
+            }
             if let Ok(core) = build_vector_core(loaded, base_core, v) {
-                let (_, r_hits, f_hits, g_hits) =
-                    crate::lang::core_eval::eval_program_with_grammar_coverage(
+                let (_, rich_cov) =
+                    crate::lang::core_eval::eval_program_with_rich_coverage(
                         &core,
                         &loaded.wasm_hooks,
                     );
+                let r_hits: BTreeMap<String, usize> = rich_cov
+                    .rule_fired
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
+                let f_hits: BTreeMap<String, usize> = rich_cov
+                    .fn_hits
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
+                let g_hits: BTreeMap<String, usize> = rich_cov
+                    .grammar_label_hits
+                    .iter()
+                    .map(|(k, &n)| (k.clone(), n as usize))
+                    .collect();
                 let dep_set = CaseDepSet::from_eval(&core, &base_table, &r_hits, &f_hits, &g_hits);
                 cov.case_dep_sets.insert(v.id.clone(), dep_set);
                 for (k, n) in r_hits {
@@ -1948,6 +1984,8 @@ pub fn collect_flow_spec_coverage(
                 for (k, n) in g_hits {
                     *cov.grammar_prods.entry(k).or_default() += n;
                 }
+                cov.rich.merge(&rich_cov);
+                cov.per_case_rich.insert(v.id.clone(), rich_cov);
             }
         }
     }
@@ -1961,17 +1999,18 @@ pub fn collect_flow_spec_coverage(
         } else {
             base_core.clone()
         };
-        let (_, r_hits, f_hits, g_hits) =
-            crate::lang::core_eval::eval_program_with_grammar_coverage(&core, &loaded.wasm_hooks);
-        for (k, n) in r_hits {
-            *cov.rules.entry(k).or_default() += n;
+        let (_, rich_cov) =
+            crate::lang::core_eval::eval_program_with_rich_coverage(&core, &loaded.wasm_hooks);
+        for (k, n) in &rich_cov.rule_fired {
+            *cov.rules.entry(k.clone()).or_default() += *n as usize;
         }
-        for (k, n) in f_hits {
-            *cov.fns.entry(k).or_default() += n;
+        for (k, n) in &rich_cov.fn_hits {
+            *cov.fns.entry(k.clone()).or_default() += *n as usize;
         }
-        for (k, n) in g_hits {
-            *cov.grammar_prods.entry(k).or_default() += n;
+        for (k, n) in &rich_cov.grammar_label_hits {
+            *cov.grammar_prods.entry(k.clone()).or_default() += *n as usize;
         }
+        cov.rich.merge(&rich_cov);
     }
     cov
 }
@@ -1983,6 +2022,19 @@ pub fn run_spec_ast_mutations_against_flow(
     base_core: &CoreProgram,
     loaded: &LoadedFlowSpec,
     baseline: &KayoFlowReport,
+    cap: usize,
+) -> MutationKillReport {
+    run_spec_ast_mutations_against_flow_with_coverage(base_core, loaded, baseline, None, cap)
+}
+
+/// Like [`run_spec_ast_mutations_against_flow`], using `spec_cov` for `CaseDepSet`-guided
+/// `unreached` pruning and "Coverage Lies" detection (`covered_sites ∩ surviving_mutants`).
+#[must_use]
+pub fn run_spec_ast_mutations_against_flow_with_coverage(
+    base_core: &CoreProgram,
+    loaded: &LoadedFlowSpec,
+    baseline: &KayoFlowReport,
+    spec_cov: Option<&FlowSpecCoverage>,
     cap: usize,
 ) -> MutationKillReport {
     let mut mutants = generate_surface_mutants(&loaded.base_program, cap);
@@ -2029,12 +2081,22 @@ pub fn run_spec_ast_mutations_against_flow(
         report.total += 1;
         let full_tag = format!("{spec_label}::{tag}");
         let mut killed_by_case: Option<String> = None;
+        let mut any_reached = false;
+        let mutated_table = spec_cov.map(|_| mutated_core.digest_table());
         for &(si, vi) in &candidates {
             let (_, vecs) = &loaded.vectors[si];
             let v = &vecs[vi];
             let Some(bc) = baseline_by_id.get(v.id.as_str()) else {
                 continue;
             };
+            if let (Some(sc), Some(mt)) = (spec_cov, mutated_table.as_ref())
+                && let Some(dep_set) = sc.case_dep_sets.get(&v.id)
+                && !dep_set.is_affected_by_world1(&mutated_core, mt)
+            {
+                // Sound conic pruning: mutant cannot affect this case's execution!
+                continue;
+            }
+            any_reached = true;
             let base_val = bc.legs.get("core-eval").or(bc.oracle.as_ref());
             let res = eval_single_vector(
                 loaded,
@@ -2056,7 +2118,14 @@ pub fn run_spec_ast_mutations_against_flow(
             report.killed_tags.push(full_tag);
             report.killed_by.push(Some(killer));
         } else {
-            report.survived.push(full_tag);
+            report.survived.push(full_tag.clone());
+            if spec_cov.is_some() {
+                if any_reached {
+                    report.coverage_lies.push(full_tag);
+                } else {
+                    report.unreached.push(full_tag);
+                }
+            }
         }
     }
     report

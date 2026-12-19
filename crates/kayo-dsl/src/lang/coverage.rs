@@ -1,0 +1,1492 @@
+#![forbid(unsafe_code)]
+//! Dense, opt-in semantic coverage schema and collector for `core_eval` and `kayo hillclimb`.
+//!
+//! Design invariants:
+//! - Zero overhead when disabled (`World::rich_cov == None`).
+//! - Shared static universe derived purely from sealed World-1 IR (never World-2 `query`/`test`/`format`/`law`).
+//! - Depth monotonicity: `obligations(depth = 1) ⊆ obligations(depth = 2)`.
+//! - Rollback purity: rolled-back `rule where` never records `fired`, `rule_windows`, or `effect_edges`.
+//! - Per-invocation `rule_windows`: tracked via a local variable per machine loop, never by machine name.
+//! - Deterministic `BTreeMap`/`BTreeSet` outputs for order-independent parallel merging.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::lang::core_ir::{
+    CalleeTarget, CoreMachine, CoreProgram, Expr, FnDecl, FnOrigin, GrammarItem, GrammarRhs, Pat,
+    QualTarget, StatePat, TypeExpr, WhereClause,
+};
+
+/// Controls whether intra-function `match` arms & `if` branches are advisory, strict, or disabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FnBranchMode {
+    /// Reported on the scorecard and `--next`, non-blocking for `--gate`.
+    #[default]
+    Advisory,
+    /// Blocks `--gate` when uncovered (unless waived).
+    Strict,
+    /// Disabled.
+    Off,
+}
+
+/// Per-family `[coverage.<family>]` settings in `hillclimb.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoverageFamilyConfig {
+    /// Override depth for this family (`None` inherits `[coverage].depth`).
+    pub depth: Option<u8>,
+    /// Optional allowlist of target names (machine/fn/grammar); empty means all World-1 items.
+    pub scope: Vec<String>,
+    /// Optional explicit budget cap on generated obligations for this family.
+    pub max_obligations: Option<usize>,
+}
+
+impl CoverageFamilyConfig {
+    /// Effective depth for this family given the global `[coverage].depth`.
+    #[must_use]
+    pub fn effective_depth(&self, global_depth: u8) -> u8 {
+        self.depth.unwrap_or(global_depth)
+    }
+
+    /// Returns `true` if `target` is included by `self.scope` (empty scope = include all).
+    #[must_use]
+    pub fn includes_target(&self, target: &str) -> bool {
+        self.scope.is_empty() || self.scope.iter().any(|s| s == target)
+    }
+}
+
+/// `[coverage]` manifest configuration in `hillclimb.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CoverageConfig {
+    /// Global coverage depth (`1` = default depth-1; `2` = enables depth-2 families).
+    pub depth: u8,
+    /// Policy for intra-function `match` arms & `if` branches.
+    pub fn_branches: FnBranchMode,
+    /// Consecutive machine rule pairs `(M::r1 -> M::r2)`.
+    pub rule_windows: CoverageFamilyConfig,
+    /// Inter-procedural function call edges `(caller -> callee)`.
+    pub call_edges: CoverageFamilyConfig,
+    /// Effect invocation edges `(caller_rule -> Eff::op)`.
+    pub effect_edges: CoverageFamilyConfig,
+    /// Depth-2 grammar nonterminal/production nesting `(G::parent -> G::child)`.
+    pub syntax_paths: CoverageFamilyConfig,
+    /// Co-occurring `bits!` decode/encode field obligations.
+    pub bits_pairs: CoverageFamilyConfig,
+}
+
+impl Default for CoverageConfig {
+    fn default() -> Self {
+        Self {
+            depth: 1,
+            fn_branches: FnBranchMode::Advisory,
+            rule_windows: CoverageFamilyConfig::default(),
+            call_edges: CoverageFamilyConfig::default(),
+            effect_edges: CoverageFamilyConfig::default(),
+            syntax_paths: CoverageFamilyConfig::default(),
+            bits_pairs: CoverageFamilyConfig::default(),
+        }
+    }
+}
+
+/// Dense static entry for one machine rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSchemaEntry {
+    /// Dense rule ID.
+    pub id: u32,
+    /// Owning machine name.
+    pub machine: String,
+    /// Rule name.
+    pub rule: String,
+    /// Legacy `Machine::rule` key.
+    pub key: String,
+    /// Uniform obligation ID (`rule::Machine::rule`).
+    pub obligation_id: String,
+    /// `true` if callable via input parameters.
+    pub is_callable: bool,
+    /// Required pre-state variant name, if constrained by typestate.
+    pub from_state: Option<String>,
+    /// Static target post-state variant names (`None` = unconstrained/dynamic).
+    pub to_states: Option<Vec<String>>,
+}
+
+/// Dense static entry for one World-1 function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnSchemaEntry {
+    /// Dense function ID.
+    pub id: u32,
+    /// Function name.
+    pub name: String,
+    /// Uniform obligation ID (`fn::name`).
+    pub obligation_id: String,
+    /// `true` if synthesized `mapping` decode function.
+    pub is_mapping_decode: bool,
+    /// `true` if synthesized `mapping` encode function.
+    pub is_mapping_encode: bool,
+}
+
+/// Kind of intra-function branch obligation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchKind {
+    /// `match` arm.
+    MatchArm,
+    /// `if` then-branch.
+    IfThen,
+    /// `if` else-branch.
+    IfElse,
+}
+
+/// Dense static entry for one intra-function `match` arm or `if` branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchSchemaEntry {
+    /// Dense branch ID.
+    pub id: u32,
+    /// Owning World-1 function name.
+    pub fn_name: String,
+    /// Branch kind.
+    pub kind: BranchKind,
+    /// Uniform obligation ID (`fn_arm::<fn>#<site>::<label>` or `fn_if::<fn>#<site>::then|else`).
+    pub obligation_id: String,
+}
+
+/// Dense static entry for one declared `effect` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectOpSchemaEntry {
+    /// Dense effect-op ID.
+    pub id: u32,
+    /// Effect name.
+    pub effect: String,
+    /// Operation name.
+    pub op: String,
+    /// Uniform obligation ID (`effect::Eff::op`).
+    pub obligation_id: String,
+}
+
+/// Pointer-indexed site dispatch table bound to a single borrowed [`CoreProgram`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExprSiteLookup {
+    /// Maps `(&Expr::If as *const Expr as usize)` -> `(then_branch_id, else_branch_id)`.
+    pub(crate) if_sites: BTreeMap<usize, (u32, u32)>,
+    /// Maps `(&Expr::Match as *const Expr as usize)` -> per-arm optional `BranchId` (`None` = skipped).
+    pub(crate) match_sites: BTreeMap<usize, Vec<Option<u32>>>,
+}
+
+/// Static World-1 coverage schema built once per sealed [`CoreProgram`].
+#[derive(Debug, Clone)]
+pub struct CoverageSchema {
+    /// Dense machine rules.
+    pub rules: Vec<RuleSchemaEntry>,
+    /// `(machine, rule)` -> dense `RuleId`.
+    pub rule_index: BTreeMap<(String, String), u32>,
+    /// Dense World-1 functions.
+    pub fns: Vec<FnSchemaEntry>,
+    /// `fn_name` -> dense `FnId`.
+    pub fn_index: BTreeMap<String, u32>,
+    /// Dense intra-function `match` arm and `if` branch obligations (skipping `?` and identity arms).
+    pub branches: Vec<BranchSchemaEntry>,
+    /// Dense `effect` operations.
+    pub effect_ops: Vec<EffectOpSchemaEntry>,
+    /// `(effect, op)` -> dense `EffectOpId`.
+    pub effect_op_index: BTreeMap<(String, String), u32>,
+    /// `Pool<M>` obligations (`pool::M::size_0`, `size_1`, `size_ge2`, `mixed_fate`).
+    pub pool_obligations: Vec<String>,
+    /// Static grammar production parse/unparse obligations (`grammar_parse::...`, `grammar_unparse::...`).
+    pub grammar_parse_obligations: Vec<String>,
+    /// Static depth-2 rule windows `(r1, r2)` where `r1` can transition into `r2`'s pre-state.
+    pub static_rule_windows: Vec<(u32, u32)>,
+    /// Static depth-2 World-1 function call edges `(caller_fn, callee_fn)`.
+    pub static_call_edges: Vec<(u32, u32)>,
+    /// Static depth-2 effect invocation edges `(caller_rule, effect_op)`.
+    pub static_effect_edges: Vec<(u32, u32)>,
+    /// Static depth-2 grammar nesting paths `(parent_prod, child_prod)`.
+    pub static_syntax_paths: Vec<(String, String)>,
+    /// Static `bits!` decode/encode field pattern obligations.
+    pub static_bits_pairs: Vec<String>,
+    /// Pointer-keyed site lookup valid while the source [`CoreProgram`] remains pinned.
+    pub(crate) site_lookup: ExprSiteLookup,
+}
+
+impl CoverageSchema {
+    /// Builds the deterministic World-1 coverage schema from a sealed [`CoreProgram`].
+    ///
+    /// Strictly excludes World-2 `queries`, `tests`, `laws`, and `CoreGrammar.format` (Invariant I-2).
+    #[must_use]
+    #[expect(clippy::too_many_lines, reason = "extracts all World-1 coverage families in one deterministic pass")]
+    pub fn from_program(program: &CoreProgram) -> Self {
+        let mut rules = Vec::new();
+        let mut rule_index = BTreeMap::new();
+        for m in &program.machines {
+            if m.name.contains("__") {
+                continue;
+            }
+            for r in &m.rules {
+                if r.name.contains("__") {
+                    continue;
+                }
+                let id = u32::try_from(rules.len()).unwrap_or(u32::MAX);
+                let from_state = r.state_trans.as_ref().map(|st| state_pat_name(&st.from));
+                let to_states = r
+                    .state_trans
+                    .as_ref()
+                    .map(|st| collect_state_expr_targets(&st.to))
+                    .or_else(|| from_state.as_ref().map(|s| vec![s.clone()]));
+                let key = format!("{}::{}", m.name, r.name);
+                let obligation_id = format!("rule::{key}");
+                rule_index.insert((m.name.clone(), r.name.clone()), id);
+                rules.push(RuleSchemaEntry {
+                    id,
+                    machine: m.name.clone(),
+                    rule: r.name.clone(),
+                    key,
+                    obligation_id,
+                    is_callable: r.has_input_parens || r.input.is_some(),
+                    from_state,
+                    to_states,
+                });
+            }
+        }
+
+        let mut fns = Vec::new();
+        let mut fn_index = BTreeMap::new();
+        let mut branches = Vec::new();
+        let mut site_lookup = ExprSiteLookup::default();
+        let mut bits_pairs_set = BTreeSet::new();
+
+        for f in &program.fns {
+            if is_excluded_fn(f) {
+                continue;
+            }
+            let id = u32::try_from(fns.len()).unwrap_or(u32::MAX);
+            let is_mapping_decode = f.origin == FnOrigin::Synthesized && f.name.ends_with("_decode");
+            let is_mapping_encode = f.origin == FnOrigin::Synthesized && f.name.ends_with("_encode");
+            fn_index.insert(f.name.clone(), id);
+            fns.push(FnSchemaEntry {
+                id,
+                name: f.name.clone(),
+                obligation_id: format!("fn::{}", f.name),
+                is_mapping_decode,
+                is_mapping_encode,
+            });
+            let mut site_counter = 0u32;
+            collect_fn_branches(
+                &f.name,
+                &f.body,
+                &mut site_counter,
+                &mut branches,
+                &mut site_lookup,
+                &mut bits_pairs_set,
+            );
+        }
+
+        let mut effect_ops = Vec::new();
+        let mut effect_op_index = BTreeMap::new();
+        for h in &program.hooks {
+            for op in &h.fns {
+                let id = u32::try_from(effect_ops.len()).unwrap_or(u32::MAX);
+                effect_op_index.insert((h.name.clone(), op.name.clone()), id);
+                effect_ops.push(EffectOpSchemaEntry {
+                    id,
+                    effect: h.name.clone(),
+                    op: op.name.clone(),
+                    obligation_id: format!("effect::{}::{}", h.name, op.name),
+                });
+            }
+        }
+
+        // Pool obligations for every machine referenced in `Pool<M>` in World-1 declarations.
+        let mut pool_machines = BTreeSet::new();
+        collect_pool_machines_in_program(program, &mut pool_machines);
+        let mut pool_obligations = Vec::new();
+        for m in pool_machines {
+            pool_obligations.push(format!("pool::{m}::size_0"));
+            pool_obligations.push(format!("pool::{m}::size_1"));
+            pool_obligations.push(format!("pool::{m}::size_ge2"));
+            pool_obligations.push(format!("pool::{m}::mixed_fate"));
+        }
+
+        // Static grammar production obligations & depth-2 syntax paths.
+        let mut grammar_parse_obligations = Vec::new();
+        let mut syntax_paths_set = BTreeSet::new();
+        for g in &program.grammars {
+            let mut nt_prods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for nt in &g.nonterms {
+                for r in &nt.rules {
+                    let prod = grammar_rule_key(&g.name, &nt.name, r);
+                    nt_prods.entry(nt.name.clone()).or_default().push(prod.clone());
+                    grammar_parse_obligations.push(format!("grammar_parse::{prod}"));
+                }
+            }
+            for nt in &g.nonterms {
+                for r in &nt.rules {
+                    let parent_prod = grammar_rule_key(&g.name, &nt.name, r);
+                    for item in &r.items {
+                        if let Some(child_nt) = grammar_item_nonterm(item, &nt.name)
+                            && let Some(children) = nt_prods.get(child_nt)
+                        {
+                            for child_prod in children {
+                                syntax_paths_set.insert((parent_prod.clone(), child_prod.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        grammar_parse_obligations.sort();
+        grammar_parse_obligations.dedup();
+
+        // Depth-2 static rule windows (state-transition compatible pairs within each machine).
+        let mut static_rule_windows = Vec::new();
+        for r1 in &rules {
+            for r2 in &rules {
+                if r1.machine != r2.machine {
+                    continue;
+                }
+                if rule_pair_state_compatible(r1, r2) {
+                    static_rule_windows.push((r1.id, r2.id));
+                }
+            }
+        }
+
+        // Depth-2 static World-1 call edges `(caller_fn, callee_fn)`.
+        let mut call_edges_set = BTreeSet::new();
+        for f in &program.fns {
+            if let Some(&caller_id) = fn_index.get(&f.name) {
+                let mut callees = BTreeSet::new();
+                collect_expr_callees(&f.body, &mut callees);
+                for callee_name in callees {
+                    if let Some(&callee_id) = fn_index.get(&callee_name) {
+                        call_edges_set.insert((caller_id, callee_id));
+                    }
+                }
+            }
+        }
+
+        // Precompute exact transitive `(effect, op)` hook sets per World-1 function.
+        let mut fn_hook_ops: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+        let mut fn_direct_callees: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for f in &program.fns {
+            let mut ops = BTreeSet::new();
+            let mut cs = BTreeSet::new();
+            collect_expr_hooks(&f.body, &mut ops);
+            collect_expr_callees(&f.body, &mut cs);
+            fn_hook_ops.insert(f.name.clone(), ops);
+            fn_direct_callees.insert(f.name.clone(), cs);
+        }
+        loop {
+            let mut changed = false;
+            for (fname, cs) in &fn_direct_callees {
+                let mut added = Vec::new();
+                for callee in cs {
+                    if let Some(cops) = fn_hook_ops.get(callee) {
+                        for op in cops {
+                            if !fn_hook_ops.get(fname).is_some_and(|s| s.contains(op)) {
+                                added.push(op.clone());
+                            }
+                        }
+                    }
+                }
+                if !added.is_empty() {
+                    changed = true;
+                    fn_hook_ops.entry(fname.clone()).or_default().extend(added);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Depth-2 static effect edges `(caller_rule, effect_op)`.
+        let mut effect_edges_set = BTreeSet::new();
+        for m in &program.machines {
+            for r in &m.rules {
+                if let Some(&rid) = rule_index.get(&(m.name.clone(), r.name.clone())) {
+                    let mut direct_ops = BTreeSet::new();
+                    let mut called_fns = BTreeSet::new();
+                    for wc in &r.where_clauses {
+                        match wc {
+                            WhereClause::Requires(e) | WhereClause::Let(_, e) | WhereClause::Emit(e) => {
+                                collect_expr_hooks(e, &mut direct_ops);
+                                collect_expr_callees(e, &mut called_fns);
+                            }
+                        }
+                    }
+                    for d in &r.diffs {
+                        if let Some(e) = &d.after {
+                            collect_expr_hooks(e, &mut direct_ops);
+                            collect_expr_callees(e, &mut called_fns);
+                        }
+                    }
+                    if let Some(st) = &r.state_trans {
+                        collect_expr_hooks(&st.to, &mut direct_ops);
+                        collect_expr_callees(&st.to, &mut called_fns);
+                    }
+                    for fn_name in called_fns {
+                        if let Some(ops) = fn_hook_ops.get(&fn_name) {
+                            direct_ops.extend(ops.iter().cloned());
+                        }
+                    }
+                    for (eff, op) in direct_ops {
+                        if let Some(&eop_id) = effect_op_index.get(&(eff, op)) {
+                            effect_edges_set.insert((rid, eop_id));
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            rules,
+            rule_index,
+            fns,
+            fn_index,
+            branches,
+            effect_ops,
+            effect_op_index,
+            pool_obligations,
+            grammar_parse_obligations,
+            static_rule_windows,
+            static_call_edges: call_edges_set.into_iter().collect(),
+            static_effect_edges: effect_edges_set.into_iter().collect(),
+            static_syntax_paths: syntax_paths_set.into_iter().collect(),
+            static_bits_pairs: bits_pairs_set.into_iter().collect(),
+            site_lookup,
+        }
+    }
+
+    /// Formats a depth-2 rule window obligation ID (`rule_win::M::r1->r2`).
+    #[must_use]
+    pub fn rule_window_id(&self, r1: u32, r2: u32) -> String {
+        let a = &self.rules[r1 as usize];
+        let b = &self.rules[r2 as usize];
+        format!("rule_win::{}::{}->{}", a.machine, a.rule, b.rule)
+    }
+
+    /// Formats a depth-2 call edge obligation ID (`call_edge::caller->callee`).
+    #[must_use]
+    pub fn call_edge_id(&self, src_fn: u32, dst_fn: u32) -> String {
+        format!(
+            "call_edge::{}->{}",
+            self.fns[src_fn as usize].name, self.fns[dst_fn as usize].name
+        )
+    }
+
+    /// Formats a depth-2 effect edge obligation ID (`effect_edge::M::r->Eff::op`).
+    #[must_use]
+    pub fn effect_edge_id(&self, rule_id: u32, effect_op_id: u32) -> String {
+        let r = &self.rules[rule_id as usize];
+        let e = &self.effect_ops[effect_op_id as usize];
+        format!("effect_edge::{}::{}->{}::{}", r.machine, r.rule, e.effect, e.op)
+    }
+
+    /// Formats a depth-2 syntax path obligation ID (`syntax_path::parent->child`).
+    #[must_use]
+    pub fn syntax_path_id(parent: &str, child: &str) -> String {
+        format!("syntax_path::{parent}->{child}")
+    }
+
+    /// Enumerates all active obligation IDs under `cfg` in deterministic order.
+    ///
+    /// Strictly obeys depth monotonicity (I-3): `obligations_for_config(d=1) ⊆ obligations_for_config(d=2)`.
+    #[must_use]
+    pub fn obligations_for_config(&self, cfg: &CoverageConfig) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for r in &self.rules {
+            out.insert(r.obligation_id.clone());
+        }
+        for f in &self.fns {
+            out.insert(f.obligation_id.clone());
+        }
+        if cfg.fn_branches != FnBranchMode::Off {
+            for b in &self.branches {
+                out.insert(b.obligation_id.clone());
+            }
+        }
+        for e in &self.effect_ops {
+            out.insert(e.obligation_id.clone());
+        }
+        for p in &self.pool_obligations {
+            out.insert(p.clone());
+        }
+        for gp in &self.grammar_parse_obligations {
+            out.insert(gp.clone());
+        }
+        if cfg.rule_windows.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for &(r1, r2) in &self.static_rule_windows {
+                let m = &self.rules[r1 as usize].machine;
+                if !cfg.rule_windows.includes_target(m) {
+                    continue;
+                }
+                if cfg.rule_windows.max_obligations.is_some_and(|cap| count >= cap) {
+                    break;
+                }
+                out.insert(self.rule_window_id(r1, r2));
+                count += 1;
+            }
+        }
+        if cfg.call_edges.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for &(c1, c2) in &self.static_call_edges {
+                let caller = &self.fns[c1 as usize].name;
+                if !cfg.call_edges.includes_target(caller) {
+                    continue;
+                }
+                if cfg.call_edges.max_obligations.is_some_and(|cap| count >= cap) {
+                    break;
+                }
+                out.insert(self.call_edge_id(c1, c2));
+                count += 1;
+            }
+        }
+        if cfg.effect_edges.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for &(rid, eid) in &self.static_effect_edges {
+                let m = &self.rules[rid as usize].machine;
+                if !cfg.effect_edges.includes_target(m) {
+                    continue;
+                }
+                if cfg.effect_edges.max_obligations.is_some_and(|cap| count >= cap) {
+                    break;
+                }
+                out.insert(self.effect_edge_id(rid, eid));
+                count += 1;
+            }
+        }
+        if cfg.syntax_paths.effective_depth(cfg.depth) >= 2 {
+            let mut count = 0usize;
+            for (parent, child) in &self.static_syntax_paths {
+                let gname = parent.split("::").next().unwrap_or(parent.as_str());
+                if !cfg.syntax_paths.includes_target(gname) {
+                    continue;
+                }
+                if cfg.syntax_paths.max_obligations.is_some_and(|cap| count >= cap) {
+                    break;
+                }
+                out.insert(Self::syntax_path_id(parent, child));
+                count += 1;
+            }
+        }
+        if cfg.bits_pairs.effective_depth(cfg.depth) >= 2 {
+            let iter = self.static_bits_pairs.iter();
+            let capped = match cfg.bits_pairs.max_obligations {
+                Some(cap) => iter.take(cap),
+                None => iter.take(usize::MAX),
+            };
+            for bp in capped {
+                out.insert(bp.clone());
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveRuleFrame {
+    rule_id: u32,
+    pending_effect_edges: Vec<(u32, u32)>,
+}
+
+/// Opt-in runtime dense coverage collector attached to `core_eval::World`.
+#[derive(Debug, Clone)]
+pub struct RichCoverageCollector {
+    pub(crate) schema: CoverageSchema,
+    pub(crate) rule_matched: Vec<u32>,
+    pub(crate) rule_fired: Vec<u32>,
+    pub(crate) fn_hits: Vec<u32>,
+    pub(crate) branch_hits: Vec<u32>,
+    pub(crate) effect_op_hits: Vec<u32>,
+    pub(crate) pool_hits: BTreeSet<String>,
+    pub(crate) grammar_parse_hits: BTreeMap<String, u32>,
+    pub(crate) grammar_unparse_hits: BTreeMap<String, u32>,
+    pub(crate) rule_windows_hit: BTreeSet<(u32, u32)>,
+    pub(crate) call_edges_hit: BTreeSet<(u32, u32)>,
+    pub(crate) effect_edges_hit: BTreeSet<(u32, u32)>,
+    pub(crate) syntax_paths_hit: BTreeSet<(String, String)>,
+    fn_stack: Vec<u32>,
+    rule_stack: Vec<ActiveRuleFrame>,
+}
+
+impl RichCoverageCollector {
+    /// Creates a new zeroed collector for `schema`.
+    #[must_use]
+    pub fn new(schema: CoverageSchema) -> Self {
+        let nr = schema.rules.len();
+        let nf = schema.fns.len();
+        let nb = schema.branches.len();
+        let ne = schema.effect_ops.len();
+        Self {
+            schema,
+            rule_matched: vec![0; nr],
+            rule_fired: vec![0; nr],
+            fn_hits: vec![0; nf],
+            branch_hits: vec![0; nb],
+            effect_op_hits: vec![0; ne],
+            pool_hits: BTreeSet::new(),
+            grammar_parse_hits: BTreeMap::new(),
+            grammar_unparse_hits: BTreeMap::new(),
+            rule_windows_hit: BTreeSet::new(),
+            call_edges_hit: BTreeSet::new(),
+            effect_edges_hit: BTreeSet::new(),
+            syntax_paths_hit: BTreeSet::new(),
+            fn_stack: Vec::with_capacity(16),
+            rule_stack: Vec::with_capacity(8),
+        }
+    }
+
+    /// Looks up the dense `RuleId` for `(machine, rule)`.
+    #[must_use]
+    pub fn rule_id(&self, machine: &str, rule: &str) -> Option<u32> {
+        self.schema
+            .rule_index
+            .get(&(machine.to_owned(), rule.to_owned()))
+            .copied()
+    }
+
+    /// Records that `(machine, rule)` matched its state + tape patterns and starts a tentative
+    /// frame (must be paired with either `commit_rule` or `abort_rule`).
+    pub fn begin_rule_match(&mut self, machine: &str, rule: &str) -> Option<u32> {
+        let rid = self.rule_id(machine, rule)?;
+        self.rule_matched[rid as usize] = self.rule_matched[rid as usize].saturating_add(1);
+        self.rule_stack.push(ActiveRuleFrame {
+            rule_id: rid,
+            pending_effect_edges: Vec::new(),
+        });
+        Some(rid)
+    }
+
+    /// Commits the active rule frame: increments `rule_fired` and flushes tentative effect edges.
+    pub fn commit_rule(&mut self, expected_rid: Option<u32>) -> Option<u32> {
+        let rid = expected_rid?;
+        let frame = self.rule_stack.pop()?;
+        debug_assert_eq!(frame.rule_id, rid);
+        self.rule_fired[rid as usize] = self.rule_fired[rid as usize].saturating_add(1);
+        for edge in frame.pending_effect_edges {
+            self.effect_edges_hit.insert(edge);
+        }
+        Some(rid)
+    }
+
+    /// Aborts a rolled-back rule frame (I-6 rollback purity: drops pending effect edges and does
+    /// NOT increment `rule_fired`).
+    pub fn abort_rule(&mut self, expected_rid: Option<u32>) {
+        if let Some(rid) = expected_rid
+            && let Some(frame) = self.rule_stack.pop()
+        {
+            debug_assert_eq!(frame.rule_id, rid);
+        }
+    }
+
+    /// Records a consecutive committed rule pair `(prev_rid, cur_rid)` within a single machine run.
+    pub fn record_rule_window(&mut self, prev_rid: u32, cur_rid: u32) {
+        self.rule_windows_hit.insert((prev_rid, cur_rid));
+    }
+
+    /// Enters a World-1 function call, recording `fn_hits` and `(caller, callee)` call edges.
+    pub fn enter_fn(&mut self, name: &str) -> Option<u32> {
+        let fid = self.schema.fn_index.get(name).copied()?;
+        self.fn_hits[fid as usize] = self.fn_hits[fid as usize].saturating_add(1);
+        if let Some(&caller) = self.fn_stack.last() {
+            self.call_edges_hit.insert((caller, fid));
+        }
+        self.fn_stack.push(fid);
+        Some(fid)
+    }
+
+    /// Exits a World-1 function call.
+    pub fn exit_fn(&mut self, fid: Option<u32>) {
+        if let Some(expected) = fid
+            && let Some(popped) = self.fn_stack.pop()
+        {
+            debug_assert_eq!(popped, expected);
+        }
+    }
+
+    /// Records an intra-function `if` branch execution (looked up by pinned `&Expr` pointer).
+    pub fn record_if_branch(&mut self, expr: &Expr, took_then: bool) {
+        let ptr = std::ptr::from_ref(expr) as usize;
+        if let Some(&(then_id, else_id)) = self.schema.site_lookup.if_sites.get(&ptr) {
+            let bid = if took_then { then_id } else { else_id };
+            self.branch_hits[bid as usize] = self.branch_hits[bid as usize].saturating_add(1);
+        }
+    }
+
+    /// Records an intra-function `match` arm execution (skipping `?` / pure forwarding arms).
+    pub fn record_match_arm(&mut self, expr: &Expr, arm_idx: usize) {
+        let ptr = std::ptr::from_ref(expr) as usize;
+        if let Some(arms) = self.schema.site_lookup.match_sites.get(&ptr)
+            && let Some(Some(bid)) = arms.get(arm_idx)
+        {
+            self.branch_hits[*bid as usize] = self.branch_hits[*bid as usize].saturating_add(1);
+        }
+    }
+
+    /// Records an `effect` operation invocation, buffering `(active_rule, eff_op)` inside the
+    /// active rule frame if called within a rule (flushed ONLY on commit — I-6!).
+    pub fn record_effect_op(&mut self, effect: &str, op: &str) {
+        if let Some(&eid) = self
+            .schema
+            .effect_op_index
+            .get(&(effect.to_owned(), op.to_owned()))
+        {
+            self.effect_op_hits[eid as usize] = self.effect_op_hits[eid as usize].saturating_add(1);
+            if let Some(frame) = self.rule_stack.last_mut() {
+                frame.pending_effect_edges.push((frame.rule_id, eid));
+            }
+        }
+    }
+
+    /// Records a `Pool<M>` cardinality or mixed-fate obligation hit.
+    pub fn record_pool_event(&mut self, machine: &str, event: &str) {
+        self.pool_hits.insert(format!("pool::{machine}::{event}"));
+    }
+
+    /// Records a grammar production parse hit.
+    pub fn record_grammar_parse(&mut self, prod_key: &str) {
+        *self
+            .grammar_parse_hits
+            .entry(prod_key.to_owned())
+            .or_default() += 1;
+    }
+
+    /// Records a grammar production unparse hit.
+    pub fn record_grammar_unparse(&mut self, prod_key: &str) {
+        *self
+            .grammar_unparse_hits
+            .entry(prod_key.to_owned())
+            .or_default() += 1;
+    }
+
+    /// Records a depth-2 grammar syntax path `(parent_prod, child_prod)`.
+    pub fn record_syntax_path(&mut self, parent_prod: String, child_prod: String) {
+        self.syntax_paths_hit.insert((parent_prod, child_prod));
+    }
+
+    /// Materializes a pure, `Send + Sync + Serialize + Deserialize` [`RichCaseCoverage`] snapshot.
+    #[must_use]
+    pub fn into_summary(&self) -> RichCaseCoverage {
+        let mut rule_matched = BTreeMap::new();
+        let mut rule_fired = BTreeMap::new();
+        for (idx, entry) in self.schema.rules.iter().enumerate() {
+            if self.rule_matched[idx] > 0 {
+                rule_matched.insert(entry.key.clone(), self.rule_matched[idx]);
+            }
+            if self.rule_fired[idx] > 0 {
+                rule_fired.insert(entry.key.clone(), self.rule_fired[idx]);
+            }
+        }
+
+        let mut fn_hits = BTreeMap::new();
+        for (idx, entry) in self.schema.fns.iter().enumerate() {
+            if self.fn_hits[idx] > 0 {
+                fn_hits.insert(entry.name.clone(), self.fn_hits[idx]);
+            }
+        }
+
+        let mut branch_hits = BTreeMap::new();
+        for (idx, entry) in self.schema.branches.iter().enumerate() {
+            if self.branch_hits[idx] > 0 {
+                branch_hits.insert(entry.obligation_id.clone(), self.branch_hits[idx]);
+            }
+        }
+
+        let mut effect_op_hits = BTreeMap::new();
+        for (idx, entry) in self.schema.effect_ops.iter().enumerate() {
+            if self.effect_op_hits[idx] > 0 {
+                effect_op_hits.insert(entry.obligation_id.clone(), self.effect_op_hits[idx]);
+            }
+        }
+
+        let rule_windows_hit: BTreeSet<String> = self
+            .rule_windows_hit
+            .iter()
+            .map(|&(r1, r2)| self.schema.rule_window_id(r1, r2))
+            .collect();
+        let call_edges_hit: BTreeSet<String> = self
+            .call_edges_hit
+            .iter()
+            .map(|&(c1, c2)| self.schema.call_edge_id(c1, c2))
+            .collect();
+        let effect_edges_hit: BTreeSet<String> = self
+            .effect_edges_hit
+            .iter()
+            .map(|&(rid, eid)| self.schema.effect_edge_id(rid, eid))
+            .collect();
+        let syntax_paths_hit: BTreeSet<String> = self
+            .syntax_paths_hit
+            .iter()
+            .map(|(p, c)| CoverageSchema::syntax_path_id(p, c))
+            .collect();
+
+        RichCaseCoverage {
+            rule_matched,
+            rule_fired,
+            fn_hits,
+            branch_hits,
+            effect_op_hits,
+            pool_hits: self.pool_hits.clone(),
+            grammar_parse_hits: self.grammar_parse_hits.clone(),
+            grammar_label_hits: BTreeMap::new(),
+            grammar_unparse_hits: self.grammar_unparse_hits.clone(),
+            rule_windows_hit,
+            call_edges_hit,
+            effect_edges_hit,
+            syntax_paths_hit,
+        }
+    }
+}
+
+/// Serializable, deterministic, `Send + Sync` per-case (or merged corpus) semantic coverage summary.
+///
+/// Serves both as the `CaseCoverage` CAS payload AND as the coverage-guided fuzzing feedback signal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RichCaseCoverage {
+    /// Machine rules whose state + tape patterns matched (`Machine::rule` -> count).
+    #[serde(default)]
+    pub rule_matched: BTreeMap<String, u32>,
+    /// Machine rules that fully committed (never incremented on `where` rollback).
+    #[serde(default)]
+    pub rule_fired: BTreeMap<String, u32>,
+    /// World-1 function hits (`fn_name` -> count).
+    #[serde(default)]
+    pub fn_hits: BTreeMap<String, u32>,
+    /// Intra-function branch hits (`fn_arm::...` / `fn_if::...` -> count).
+    #[serde(default)]
+    pub branch_hits: BTreeMap<String, u32>,
+    /// Effect operation hits (`effect::Eff::op` -> count).
+    #[serde(default)]
+    pub effect_op_hits: BTreeMap<String, u32>,
+    /// Pool cardinality & mixed-fate hits (`pool::M::size_0`, etc.).
+    #[serde(default)]
+    pub pool_hits: BTreeSet<String>,
+    /// Grammar parse production hits (`G::Enum::Variant` -> count).
+    #[serde(default)]
+    pub grammar_parse_hits: BTreeMap<String, u32>,
+    /// Legacy LR production label hits (`grammar::G::label` -> count).
+    #[serde(default)]
+    pub grammar_label_hits: BTreeMap<String, u32>,
+    /// Grammar unparse production hits.
+    #[serde(default)]
+    pub grammar_unparse_hits: BTreeMap<String, u32>,
+    /// Depth-2 consecutive rule windows (`rule_win::M::r1->r2`).
+    #[serde(default)]
+    pub rule_windows_hit: BTreeSet<String>,
+    /// Depth-2 World-1 function call edges (`call_edge::caller->callee`).
+    #[serde(default)]
+    pub call_edges_hit: BTreeSet<String>,
+    /// Depth-2 effect invocation edges (`effect_edge::M::r->Eff::op`).
+    #[serde(default)]
+    pub effect_edges_hit: BTreeSet<String>,
+    /// Depth-2 grammar nesting paths (`syntax_path::parent->child`).
+    #[serde(default)]
+    pub syntax_paths_hit: BTreeSet<String>,
+}
+
+impl RichCaseCoverage {
+    /// Commutative, associative deterministic merge (Invariant I-5: order-independent across workers).
+    pub fn merge(&mut self, other: &Self) {
+        for (k, &v) in &other.rule_matched {
+            *self.rule_matched.entry(k.clone()).or_default() =
+                self.rule_matched.get(k).copied().unwrap_or(0).saturating_add(v);
+        }
+        for (k, &v) in &other.rule_fired {
+            *self.rule_fired.entry(k.clone()).or_default() =
+                self.rule_fired.get(k).copied().unwrap_or(0).saturating_add(v);
+        }
+        for (k, &v) in &other.fn_hits {
+            *self.fn_hits.entry(k.clone()).or_default() =
+                self.fn_hits.get(k).copied().unwrap_or(0).saturating_add(v);
+        }
+        for (k, &v) in &other.branch_hits {
+            *self.branch_hits.entry(k.clone()).or_default() =
+                self.branch_hits.get(k).copied().unwrap_or(0).saturating_add(v);
+        }
+        for (k, &v) in &other.effect_op_hits {
+            *self.effect_op_hits.entry(k.clone()).or_default() =
+                self.effect_op_hits.get(k).copied().unwrap_or(0).saturating_add(v);
+        }
+        self.pool_hits.extend(other.pool_hits.iter().cloned());
+        for (k, &v) in &other.grammar_parse_hits {
+            *self.grammar_parse_hits.entry(k.clone()).or_default() = self
+                .grammar_parse_hits
+                .get(k)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(v);
+        }
+        for (k, &v) in &other.grammar_label_hits {
+            *self.grammar_label_hits.entry(k.clone()).or_default() = self
+                .grammar_label_hits
+                .get(k)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(v);
+        }
+        for (k, &v) in &other.grammar_unparse_hits {
+            *self.grammar_unparse_hits.entry(k.clone()).or_default() = self
+                .grammar_unparse_hits
+                .get(k)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(v);
+        }
+        self.rule_windows_hit
+            .extend(other.rule_windows_hit.iter().cloned());
+        self.call_edges_hit
+            .extend(other.call_edges_hit.iter().cloned());
+        self.effect_edges_hit
+            .extend(other.effect_edges_hit.iter().cloned());
+        self.syntax_paths_hit
+            .extend(other.syntax_paths_hit.iter().cloned());
+    }
+
+    /// Returns the uniform set of all obligation IDs hit in this coverage snapshot.
+    #[must_use]
+    pub fn hit_obligation_ids(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (k, &v) in &self.rule_fired {
+            if v > 0 {
+                out.insert(format!("rule::{k}"));
+            }
+        }
+        for (k, &v) in &self.fn_hits {
+            if v > 0 {
+                out.insert(format!("fn::{k}"));
+            }
+        }
+        for (k, &v) in &self.branch_hits {
+            if v > 0 {
+                out.insert(k.clone());
+            }
+        }
+        for (k, &v) in &self.effect_op_hits {
+            if v > 0 {
+                out.insert(k.clone());
+            }
+        }
+        out.extend(self.pool_hits.iter().cloned());
+        for (k, &v) in &self.grammar_parse_hits {
+            if v > 0 {
+                out.insert(format!("grammar_parse::{k}"));
+            }
+        }
+        for (k, &v) in &self.grammar_unparse_hits {
+            if v > 0 {
+                out.insert(format!("grammar_unparse::{k}"));
+            }
+        }
+        out.extend(self.rule_windows_hit.iter().cloned());
+        out.extend(self.call_edges_hit.iter().cloned());
+        out.extend(self.effect_edges_hit.iter().cloned());
+        out.extend(self.syntax_paths_hit.iter().cloned());
+        out
+    }
+
+    /// Coverage-guided fuzzing feedback hook: returns the deterministic list of active
+    /// obligations in `schema` (under `cfg`) that are NOT yet hit by this coverage snapshot.
+    #[must_use]
+    pub fn uncovered_obligations(
+        &self,
+        schema: &CoverageSchema,
+        cfg: &CoverageConfig,
+    ) -> Vec<String> {
+        let hits = self.hit_obligation_ids();
+        schema
+            .obligations_for_config(cfg)
+            .into_iter()
+            .filter(|id| !hits.contains(id))
+            .collect()
+    }
+}
+
+fn is_excluded_fn(f: &FnDecl) -> bool {
+    if f.name.contains("__") {
+        return true;
+    }
+    if f.origin == FnOrigin::Synthesized
+        && !f.name.ends_with("_decode")
+        && !f.name.ends_with("_encode")
+    {
+        return true;
+    }
+    false
+}
+
+fn state_pat_name(sp: &StatePat) -> String {
+    match sp {
+        StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.clone(),
+    }
+}
+
+fn collect_state_expr_targets(e: &Expr) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    collect_state_expr_targets_rec(e, &mut out);
+    out.into_iter().collect()
+}
+
+fn collect_state_expr_targets_rec(e: &Expr, out: &mut BTreeSet<String>) {
+    match e {
+        Expr::QualCall { op, .. } => {
+            out.insert(op.clone());
+        }
+        Expr::CtorStruct { variant, .. } => {
+            out.insert(variant.clone());
+        }
+        Expr::If {
+            then_br, else_br, ..
+        } => {
+            collect_state_expr_targets_rec(then_br, out);
+            collect_state_expr_targets_rec(else_br, out);
+        }
+        Expr::Match { arms, .. } => {
+            for (_, body) in arms {
+                collect_state_expr_targets_rec(body, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rule_pair_state_compatible(r1: &RuleSchemaEntry, r2: &RuleSchemaEntry) -> bool {
+    let Some(r2_from) = &r2.from_state else {
+        return true;
+    };
+    let Some(r1_tos) = &r1.to_states else {
+        return true;
+    };
+    r1_tos.is_empty() || r1_tos.iter().any(|s| s == r2_from)
+}
+
+/// Returns `true` if a `match` arm is a pure forwarding / identity wildcard (e.g. `other => other`,
+/// `_ => None`, `Err(e) => Err(e)`) that should be excluded from intra-fn branch obligations.
+fn is_forwarding_or_prop_arm(pat: &Pat, body: &Expr) -> bool {
+    match (pat, body) {
+        (Pat::Bind(v), Expr::Var(bv, _)) if v.id == bv.id => true,
+        (Pat::Wild | Pat::Bind(_) | Pat::None, Expr::None(_)) => true,
+        (Pat::Err(inner), Expr::Err(eb, _)) => match (inner.as_ref(), eb.as_ref()) {
+            (Pat::Bind(v), Expr::Var(bv, _)) => v.id == bv.id,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn pat_short_label(pat: &Pat, idx: usize) -> String {
+    match pat {
+        Pat::Wild => "wild".to_owned(),
+        Pat::Bind(v) => format!("bind_{}", v.name_hint),
+        Pat::Bool(b) => b.to_string(),
+        Pat::Int(n) => n.to_string(),
+        Pat::Str(_) => format!("str_{idx}"),
+        Pat::None => "None".to_owned(),
+        Pat::Some(_) => "Some".to_owned(),
+        Pat::Ok(_) => "Ok".to_owned(),
+        Pat::Err(_) => "Err".to_owned(),
+        Pat::Ctor { variant, .. } | Pat::CtorStruct { variant, .. } => variant.clone(),
+        Pat::ListEmpty => "empty".to_owned(),
+        Pat::ListSingle(_) => "single".to_owned(),
+        Pat::ListCons { .. } => "cons".to_owned(),
+        Pat::Bits(_) => format!("bits_{idx}"),
+        _ => format!("arm_{idx}"),
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "exhaustive Expr traversal for intra-fn branch obligations")]
+fn collect_fn_branches(
+    fn_name: &str,
+    expr: &Expr,
+    site_counter: &mut u32,
+    branches: &mut Vec<BranchSchemaEntry>,
+    lookup: &mut ExprSiteLookup,
+    bits_pairs: &mut BTreeSet<String>,
+) {
+    match expr {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            let site = *site_counter;
+            *site_counter += 1;
+            let then_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+            branches.push(BranchSchemaEntry {
+                id: then_id,
+                fn_name: fn_name.to_owned(),
+                kind: BranchKind::IfThen,
+                obligation_id: format!("fn_if::{fn_name}#{site}::then"),
+            });
+            let else_id = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+            branches.push(BranchSchemaEntry {
+                id: else_id,
+                fn_name: fn_name.to_owned(),
+                kind: BranchKind::IfElse,
+                obligation_id: format!("fn_if::{fn_name}#{site}::else"),
+            });
+            lookup
+                .if_sites
+                .insert(std::ptr::from_ref(expr) as usize, (then_id, else_id));
+            collect_fn_branches(fn_name, cond, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, then_br, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, else_br, site_counter, branches, lookup, bits_pairs);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let site = *site_counter;
+            *site_counter += 1;
+            let mut arm_ids = Vec::with_capacity(arms.len());
+            for (idx, (pat, body)) in arms.iter().enumerate() {
+                if let Pat::Bits(fields) = pat
+                    && fields.len() >= 2
+                {
+                    bits_pairs.insert(format!("bits::{fn_name}#{site}::arm_{idx}"));
+                }
+                if is_forwarding_or_prop_arm(pat, body) {
+                    arm_ids.push(None);
+                } else {
+                    let bid = u32::try_from(branches.len()).unwrap_or(u32::MAX);
+                    let lbl = pat_short_label(pat, idx);
+                    branches.push(BranchSchemaEntry {
+                        id: bid,
+                        fn_name: fn_name.to_owned(),
+                        kind: BranchKind::MatchArm,
+                        obligation_id: format!("fn_arm::{fn_name}#{site}::{idx}_{lbl}"),
+                    });
+                    arm_ids.push(Some(bid));
+                }
+            }
+            lookup
+                .match_sites
+                .insert(std::ptr::from_ref(expr) as usize, arm_ids);
+            collect_fn_branches(
+                fn_name,
+                scrutinee,
+                site_counter,
+                branches,
+                lookup,
+                bits_pairs,
+            );
+            for (_, body) in arms {
+                collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        // Traverse child expressions without treating `Expr::Try` as a branch site.
+        Expr::Let { value, body, .. } => {
+            collect_fn_branches(fn_name, value, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
+        }
+        Expr::Try(e, _, _)
+        | Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::Coerce { value: e, .. }
+        | Expr::IsPat { expr: e, .. } => {
+            collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
+        }
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            collect_fn_branches(fn_name, a, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, b, site_counter, branches, lookup, bits_pairs);
+        }
+        Expr::List(es, _) | Expr::Call { args: es, .. } | Expr::QualCall { args: Some(es), .. } => {
+            for e in es {
+                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        Expr::MethodCall { base, args, .. } => {
+            collect_fn_branches(fn_name, base, site_counter, branches, lookup, bits_pairs);
+            for e in args {
+                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                collect_fn_branches(fn_name, b, site_counter, branches, lookup, bits_pairs);
+            }
+            for (_, e) in fields {
+                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, e) in fields {
+                collect_fn_branches(fn_name, e, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            collect_fn_branches(fn_name, list, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, init, site_counter, branches, lookup, bits_pairs);
+            collect_fn_branches(fn_name, body, site_counter, branches, lookup, bits_pairs);
+        }
+        Expr::Assert { cond, rest, .. } => {
+            collect_fn_branches(fn_name, cond, site_counter, branches, lookup, bits_pairs);
+            if let Some(r) = rest {
+                collect_fn_branches(fn_name, r, site_counter, branches, lookup, bits_pairs);
+            }
+        }
+        Expr::Quantifier { pred, .. } => {
+            collect_fn_branches(fn_name, pred, site_counter, branches, lookup, bits_pairs);
+        }
+        _ => {}
+    }
+}
+
+fn collect_pool_machines_in_program(program: &CoreProgram, out: &mut BTreeSet<String>) {
+    for m in &program.machines {
+        for t in &m.tapes {
+            collect_pool_in_type(&t.ty, out);
+        }
+    }
+    for s in &program.structs {
+        for f in &s.fields {
+            collect_pool_in_type(&f.ty, out);
+        }
+    }
+    for f in &program.fns {
+        for p in &f.params {
+            collect_pool_in_type(&p.ty, out);
+        }
+        collect_pool_in_type(&f.ret_ty, out);
+    }
+}
+
+fn collect_pool_in_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    match ty {
+        TypeExpr::Pool(inner) => {
+            if let TypeExpr::Named(m, _) = inner.as_ref() {
+                out.insert(m.clone());
+            }
+            collect_pool_in_type(inner, out);
+        }
+        TypeExpr::Map(a, b) => {
+            if let TypeExpr::Named(s, _) = b.as_ref()
+                && let Some(m) = s.strip_suffix("__State")
+            {
+                out.insert(m.to_owned());
+            }
+            collect_pool_in_type(a, out);
+            collect_pool_in_type(b, out);
+        }
+        TypeExpr::Option(a) | TypeExpr::List(a) | TypeExpr::Set(a) => collect_pool_in_type(a, out),
+        TypeExpr::Result(a, b) | TypeExpr::Tuple(a, b, _) => {
+            collect_pool_in_type(a, out);
+            collect_pool_in_type(b, out);
+        }
+        _ => {}
+    }
+}
+
+fn grammar_rule_key(gname: &str, nt: &str, r: &crate::lang::core_ir::CoreGrammarRule) -> String {
+    match &r.rhs {
+        GrammarRhs::Ctor {
+            enum_name, variant, ..
+        }
+        | GrammarRhs::UnitCtor { enum_name, variant } => format!("{gname}::{enum_name}::{variant}"),
+        GrammarRhs::BracketVar(_) => format!("{gname}::{nt}::pass"),
+    }
+}
+
+fn grammar_item_nonterm<'a>(item: &'a GrammarItem, enclosing_nt: &'a str) -> Option<&'a str> {
+    match item {
+        GrammarItem::NonTerm(_) => Some(enclosing_nt),
+        GrammarItem::TypedNonTerm { nonterm, .. } => Some(nonterm.as_str()),
+        _ => None,
+    }
+}
+
+fn collect_expr_callees(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Call { target, args, .. } => {
+            match target {
+                CalleeTarget::Fn(name) => {
+                    out.insert(name.clone());
+                }
+                CalleeTarget::Mapping { mapping, dir } => {
+                    out.insert(format!("{mapping}{}", dir.suffix()));
+                }
+                _ => {}
+            }
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::Let { value, body, .. } => {
+            collect_expr_callees(value, out);
+            collect_expr_callees(body, out);
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            collect_expr_callees(cond, out);
+            collect_expr_callees(then_br, out);
+            collect_expr_callees(else_br, out);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_callees(scrutinee, out);
+            for (_, b) in arms {
+                collect_expr_callees(b, out);
+            }
+        }
+        Expr::Try(e, _, _)
+        | Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::Coerce { value: e, .. }
+        | Expr::IsPat { expr: e, .. } => collect_expr_callees(e, out),
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            collect_expr_callees(a, out);
+            collect_expr_callees(b, out);
+        }
+        Expr::List(es, _) | Expr::QualCall { args: Some(es), .. } => {
+            for e in es {
+                collect_expr_callees(e, out);
+            }
+        }
+        Expr::MethodCall { base, args, .. } => {
+            collect_expr_callees(base, out);
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                collect_expr_callees(b, out);
+            }
+            for (_, e) in fields {
+                collect_expr_callees(e, out);
+            }
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, e) in fields {
+                collect_expr_callees(e, out);
+            }
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            collect_expr_callees(list, out);
+            collect_expr_callees(init, out);
+            collect_expr_callees(body, out);
+        }
+        Expr::Assert { cond, rest, .. } => {
+            collect_expr_callees(cond, out);
+            if let Some(r) = rest {
+                collect_expr_callees(r, out);
+            }
+        }
+        Expr::Quantifier { pred, .. } => collect_expr_callees(pred, out),
+        _ => {}
+    }
+}
+
+fn collect_expr_hooks(expr: &Expr, out: &mut BTreeSet<(String, String)>) {
+    match expr {
+        Expr::QualCall { target, args, .. } => {
+            if let QualTarget::Hook { effect, op } = target {
+                out.insert((effect.clone(), op.clone()));
+            }
+            if let Some(es) = args {
+                for e in es {
+                    collect_expr_hooks(e, out);
+                }
+            }
+        }
+        Expr::Call { args, .. } | Expr::List(args, _) => {
+            for a in args {
+                collect_expr_hooks(a, out);
+            }
+        }
+        Expr::Let { value, body, .. } => {
+            collect_expr_hooks(value, out);
+            collect_expr_hooks(body, out);
+        }
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => {
+            collect_expr_hooks(cond, out);
+            collect_expr_hooks(then_br, out);
+            collect_expr_hooks(else_br, out);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_hooks(scrutinee, out);
+            for (_, b) in arms {
+                collect_expr_hooks(b, out);
+            }
+        }
+        Expr::Try(e, _, _)
+        | Expr::Some(e, _)
+        | Expr::Ok(e, _)
+        | Expr::Err(e, _)
+        | Expr::Unary { expr: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::Coerce { value: e, .. }
+        | Expr::IsPat { expr: e, .. } => collect_expr_hooks(e, out),
+        Expr::Tuple(a, b, _)
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::ListCons { head: a, tail: b, .. } => {
+            collect_expr_hooks(a, out);
+            collect_expr_hooks(b, out);
+        }
+        Expr::MethodCall { base, args, .. } => {
+            collect_expr_hooks(base, out);
+            for a in args {
+                collect_expr_hooks(a, out);
+            }
+        }
+        Expr::StructLit { base, fields, .. } => {
+            if let Some(b) = base {
+                collect_expr_hooks(b, out);
+            }
+            for (_, e) in fields {
+                collect_expr_hooks(e, out);
+            }
+        }
+        Expr::CtorStruct { fields, .. } => {
+            for (_, e) in fields {
+                collect_expr_hooks(e, out);
+            }
+        }
+        Expr::ListFold {
+            list, init, body, ..
+        } => {
+            collect_expr_hooks(list, out);
+            collect_expr_hooks(init, out);
+            collect_expr_hooks(body, out);
+        }
+        Expr::Assert { cond, rest, .. } => {
+            collect_expr_hooks(cond, out);
+            if let Some(r) = rest {
+                collect_expr_hooks(r, out);
+            }
+        }
+        Expr::Quantifier { pred, .. } => collect_expr_hooks(pred, out),
+        _ => {}
+    }
+}
+
+/// Checks whether a machine has any rule whose guards/updates touch non-scalar tapes, used by
+/// Z3 reachability pruning.
+#[must_use]
+pub fn machine_has_rule(m: &CoreMachine, rule_name: &str) -> bool {
+    m.rules.iter().any(|r| r.name == rule_name)
+}

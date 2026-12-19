@@ -52,9 +52,16 @@ pub(super) fn run_machine_loop(
     w: &World<'_>,
 ) -> EvalFlow {
     let rule_world = with_mode(w, 1);
+    let mut prev_rule_id: Option<u32> = None;
     for _ in 0..fuel {
         match try_auto_rules(m, &tapes, &cur_st, &rule_world) {
             StepFlow::Stepped(step) => {
+                if let Some(cur_rid) = step.fired_rule_id {
+                    if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
+                        rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+                    }
+                    prev_rule_id = Some(cur_rid);
+                }
                 tapes = step.tapes;
                 cur_st = step.state;
                 trace.push(Val::Step {
@@ -72,6 +79,12 @@ pub(super) fn run_machine_loop(
                 }
                 match try_handle_arms(handle_arms, m, &tapes, &cur_st, w) {
                     StepFlow::Stepped(step) => {
+                        if let Some(cur_rid) = step.fired_rule_id {
+                            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w.rich_cov) {
+                                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+                            }
+                            prev_rule_id = Some(cur_rid);
+                        }
                         tapes = step.tapes;
                         cur_st = step.state;
                         trace.push(Val::Step {
@@ -362,6 +375,48 @@ pub(super) fn eval_state_expr(
     }
 }
 
+struct RuleFrameGuard<'a> {
+    cov: Option<&'a std::rc::Rc<std::cell::RefCell<crate::lang::coverage::RichCoverageCollector>>>,
+    rid: Option<u32>,
+    committed: bool,
+}
+
+impl RuleFrameGuard<'_> {
+    fn commit(mut self) -> Option<u32> {
+        self.committed = true;
+        if let Some(rc) = self.cov {
+            rc.borrow_mut().commit_rule(self.rid)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for RuleFrameGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Some(rc) = self.cov
+        {
+            rc.borrow_mut().abort_rule(self.rid);
+        }
+    }
+}
+
+fn pool_machine_name(ty: &TypeExpr) -> Option<&str> {
+    match ty {
+        TypeExpr::Pool(inner) => match inner.as_ref() {
+            TypeExpr::Named(m, _) => Some(m.as_str()),
+            _ => None,
+        },
+        TypeExpr::Map(_, val_ty) => match val_ty.as_ref() {
+            TypeExpr::Named(s, _) => s.strip_suffix("__State"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "atomic rule match, where-clause, state/tape commit, and Pool coverage")]
 pub(super) fn try_one_rule(
     machine: &CoreMachine,
     rule: &RuleDecl,
@@ -391,6 +446,17 @@ pub(super) fn try_one_rule(
         };
         env = e2;
     }
+
+    // Begin rollback-pure rule coverage frame ONLY after state + tape patterns matched.
+    let frame_rid = world
+        .rich_cov
+        .as_ref()
+        .and_then(|rc| rc.borrow_mut().begin_rule_match(&machine.name, &rule.name));
+    let frame_guard = RuleFrameGuard {
+        cov: world.rich_cov.as_ref(),
+        rid: frame_rid,
+        committed: false,
+    };
 
     let mut scope = Env::new();
     for (n, v) in tapes {
@@ -468,9 +534,33 @@ pub(super) fn try_one_rule(
         .borrow_mut()
         .entry(format!("{}::{}", machine.name, rule.name))
         .or_default() += 1;
+    let fired_rule_id = frame_guard.commit();
+    if let Some(rc) = &world.rich_cov {
+        let mut cov = rc.borrow_mut();
+        for t in &machine.tapes {
+            if let Some(pm) = pool_machine_name(&t.ty)
+                && let (Some(Val::Map(pre_m)), Some(Val::Map(post_m))) =
+                    (tapes.get(&t.name), next_tapes.get(&t.name))
+            {
+                let pre_len = pre_m.len();
+                let post_len = post_m.len();
+                for len in [pre_len, post_len] {
+                    match len {
+                        0 => cov.record_pool_event(pm, "size_0"),
+                        1 => cov.record_pool_event(pm, "size_1"),
+                        _ => cov.record_pool_event(pm, "size_ge2"),
+                    }
+                }
+                if pre_len >= 2 && post_len > 0 && post_len < pre_len {
+                    cov.record_pool_event(pm, "mixed_fate");
+                }
+            }
+        }
+    }
     StepFlow::Stepped(Box::new(StepResult {
         tapes: next_tapes,
         state: next_st,
         event: emitted,
+        fired_rule_id,
     }))
 }

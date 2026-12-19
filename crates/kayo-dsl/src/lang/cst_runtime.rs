@@ -21,8 +21,8 @@ use crate::lang::core_ir::{CoreGrammar, GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::cst::{EbnfListKind, GrammarProdMeta, PrecArity};
 use crate::lang::fmt::generic::CompiledFormatPolicy;
 use crate::lang::grammar_lr::{
-    CfgAction, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, TokenDfa, cached_lalr1_table,
-    compile_token_dfa, parse_int_token_for_type,
+    CfgAction, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, ResolvedConflictKind, TokenDfa,
+    cached_lalr1_table, compile_token_dfa, parse_int_token_for_type,
 };
 use crate::lang::syntax_tree::{
     ARENA_FLAG_HAS_COMMENT, ARENA_FLAG_HAS_LEAD_BLANK, ARENA_FLAG_HAS_LEAD_COMMENT,
@@ -195,6 +195,10 @@ pub(crate) struct CompiledGrammarRuntime {
     pub(crate) prod_meta: Arc<Vec<GrammarProdMeta>>,
     pub(crate) merge_hazards: BTreeSet<String>,
     pub(crate) sync_terms: BTreeSet<usize>,
+    /// Canonical resolved precedence/associativity conflict keys `(key, kind)`.
+    pub(crate) resolved_conflict_keys: Vec<(String, ResolvedConflictKind)>,
+    /// Lookup from `(lr_state, lookahead_tid)` to index in `resolved_conflict_keys`.
+    pub(crate) resolved_conflict_map: BTreeMap<(u32, u16), usize>,
 }
 
 impl CompiledGrammarRuntime {
@@ -222,6 +226,8 @@ impl CompiledGrammarRuntime {
         let prod_meta = Arc::new(build_prod_meta(g, &table));
         let merge_hazards = build_merge_hazards(g, &table);
         let sync_terms = build_sync_terms(&table);
+        let (resolved_conflict_keys, resolved_conflict_map) =
+            build_resolved_conflict_index(&table, &prod_meta);
 
         Arc::new(Self {
             table,
@@ -240,6 +246,8 @@ impl CompiledGrammarRuntime {
             prod_meta,
             merge_hazards,
             sync_terms,
+            resolved_conflict_keys,
+            resolved_conflict_map,
         })
     }
 
@@ -311,6 +319,9 @@ impl CompiledGrammarRuntime {
             })
             .collect();
         let sync_terms = build_sync_terms(&table);
+        let prod_meta = Arc::new(prod_meta);
+        let (resolved_conflict_keys, resolved_conflict_map) =
+            build_resolved_conflict_index(&table, &prod_meta);
 
         Arc::new(Self {
             table,
@@ -326,10 +337,54 @@ impl CompiledGrammarRuntime {
             comment_skips,
             comment_start_bytes,
             token_val_kinds,
-            prod_meta: Arc::new(prod_meta),
+            prod_meta,
             merge_hazards,
             sync_terms,
+            resolved_conflict_keys,
+            resolved_conflict_map,
         })
+    }
+
+    /// Returns the resolved precedence/associativity conflict key triggered by `(state, tid)`, if any.
+    #[inline]
+    pub(crate) fn resolved_conflict_at(&self, state: usize, tid: usize) -> Option<&str> {
+        if self.resolved_conflict_map.is_empty() {
+            return None;
+        }
+        let s = u32::try_from(state).ok()?;
+        let t = u16::try_from(tid).ok()?;
+        let &idx = self.resolved_conflict_map.get(&(s, t))?;
+        self.resolved_conflict_keys
+            .get(idx)
+            .map(|(k, _)| k.as_str())
+    }
+
+    /// Returns all positive precedence/associativity conflict keys (excluding `NonAssocReject`,
+    /// which requires syntax-error refusal cases rather than valid parses).
+    #[must_use]
+    pub(crate) fn positive_resolved_conflict_keys(&self) -> Vec<String> {
+        self.resolved_conflict_keys
+            .iter()
+            .filter(|(_, kind)| *kind != ResolvedConflictKind::NonAssocReject)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Filters `merge_hazards` to multi-character non-alphanumeric punctuation tokens and comment
+    /// openers (excluding alphabetic keywords like `non_assoc` or `precedence` that cannot be
+    /// formed by concatenating adjacent non-word tokens).
+    #[must_use]
+    pub(crate) fn formable_merge_hazards(&self) -> Vec<String> {
+        self.merge_hazards
+            .iter()
+            .filter(|lit| {
+                lit.len() >= 2
+                    && !lit
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .cloned()
+            .collect()
     }
 
     #[inline]
@@ -1186,6 +1241,42 @@ fn build_merge_hazards(g: &CoreGrammar, table: &LrTable) -> BTreeSet<String> {
         }
     }
     hazards
+}
+
+type ResolvedConflictIndex = (
+    Vec<(String, ResolvedConflictKind)>,
+    BTreeMap<(u32, u16), usize>,
+);
+
+fn build_resolved_conflict_index(
+    table: &LrTable,
+    prod_meta: &[GrammarProdMeta],
+) -> ResolvedConflictIndex {
+    let mut keys: Vec<(String, ResolvedConflictKind)> = Vec::new();
+    let mut key_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut cell_map: BTreeMap<(u32, u16), usize> = BTreeMap::new();
+
+    for &cell in &table.resolved_conflicts {
+        let meta_label = prod_meta
+            .get(cell.reduce_prod)
+            .map(|m| m.label.as_str())
+            .filter(|s| !s.is_empty());
+        let Some(key) = table.resolved_conflict_key(cell, meta_label) else {
+            continue;
+        };
+        let idx = if let Some(&existing) = key_to_idx.get(&key) {
+            existing
+        } else {
+            let next = keys.len();
+            key_to_idx.insert(key.clone(), next);
+            keys.push((key, cell.kind));
+            next
+        };
+        if let (Ok(s), Ok(t)) = (u32::try_from(cell.state), u16::try_from(cell.lookahead_term)) {
+            cell_map.insert((s, t), idx);
+        }
+    }
+    (keys, cell_map)
 }
 
 fn build_sync_terms(table: &LrTable) -> BTreeSet<usize> {

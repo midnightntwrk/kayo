@@ -398,12 +398,21 @@ pub(super) fn finalize_audit_report(
         ));
         for s in &mutations.survived {
             let (cid, mtag) = s.split_once("::").unwrap_or((s.as_str(), ""));
+            let is_lie = mutations.coverage_lies.contains(s);
             gaps.push(GapItem {
                 severity: GapSeverity::Mutation,
-                axis: "mutations".to_owned(),
+                axis: if is_lie {
+                    "coverage-lies".to_owned()
+                } else {
+                    "mutations".to_owned()
+                },
                 id: s.clone(),
                 file: cases.iter().find(|c| c.id == cid).map(|c| c.path.clone()),
-                summary: format!("Surviving mutant `{mtag}` in `{cid}`"),
+                summary: if is_lie {
+                    format!("Coverage lie: `{mtag}` in `{cid}` was reached yet mutant survived")
+                } else {
+                    format!("Surviving mutant `{mtag}` in `{cid}`")
+                },
                 action: format!("Strengthen assertions in `{cid}` to kill `{mtag}`"),
             });
         }

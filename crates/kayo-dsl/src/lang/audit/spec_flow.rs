@@ -24,9 +24,9 @@ use crate::lang::compare::{
 use crate::lang::core_eval::eval_program_with_grammar_coverage;
 use crate::lang::grammar_lr::cached_lalr1_table;
 use crate::lang::flow::{
-    KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage,
+    KayoFlowCaseReport, KayoFlowManifest, LoadedFlowSpec, collect_flow_spec_coverage_for_holds,
     find_sibling_mutations_toml, load_mutations_toml, resolve_legs, resolve_spec_root_dir,
-    run_cached, run_spec_ast_mutations_against_flow,
+    run_cached, run_spec_ast_mutations_against_flow_with_coverage,
 };
 use crate::lang::hillclimb::{MutationKillReport, mutate_program};
 use crate::lang::project::KayoManifest;
@@ -291,6 +291,9 @@ pub(super) fn run_kayo_corpus_audit(
         obligations,
         static_refusal_codes: static_refusals,
         runtime_refusal_codes: runtime_refusals,
+        rich: None,
+        waivers: Vec::new(),
+        obligation_leg_matrix: Vec::new(),
     };
 
     let target_rel = rel_display(target, repo_root);
@@ -541,9 +544,17 @@ pub(super) fn run_external_driver_audit(
                 continue;
             };
             let mut dirty_cases: Vec<(String, String)> = Vec::new();
+            let mut valid_sources: Vec<String> = Vec::new();
             let mut prods_hit_dirty: BTreeSet<String> = BTreeSet::new();
             let mut dirs_hit: BTreeSet<String> = BTreeSet::new();
-            let mut pairs_hit: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut term_pairs_hit: BTreeSet<(u16, u16)> = BTreeSet::new();
+            let mut trivia_shapes_hit: BTreeSet<crate::lang::fmt::FmtTriviaShape> = BTreeSet::new();
+            let mut directive_trivia_hits: BTreeSet<(
+                crate::lang::fmt::FmtDirectiveKind,
+                crate::lang::fmt::FmtTriviaShape,
+            )> = BTreeSet::new();
+            let mut lr_conflicts_hit: BTreeSet<String> = BTreeSet::new();
+            let mut merge_hazards_hit: BTreeSet<String> = BTreeSet::new();
             let mut pos_lint = false;
             let mut neg_lint = false;
 
@@ -554,6 +565,7 @@ pub(super) fn run_external_driver_audit(
                 {
                     continue;
                 }
+                let mut case_lr_hits = BTreeSet::new();
                 let parsed = crate::lang::cst::parse_grammar_cst_resilient(grammar, &case.source);
                 if !parsed.is_ok() {
                     case.legs.insert(
@@ -565,8 +577,17 @@ pub(super) fn run_external_driver_audit(
                     );
                     continue;
                 }
-                match crate::lang::cst::format_grammar_source_detailed(grammar, &case.source) {
+                match crate::lang::cst::format_grammar_source_detailed_with_lr_hits(
+                    grammar,
+                    &case.source,
+                    &mut case_lr_hits,
+                ) {
                     Ok(det) => {
+                        valid_sources.push(case.source.clone());
+                        for k in case_lr_hits {
+                            fmt_fired_rules.insert(format!("fmt_lr_conflict::{k}"));
+                            lr_conflicts_hit.insert(k);
+                        }
                         for p in &det.coverage.prods_hit {
                             fmt_fired_rules.insert(format!("fmt_prod::{p}"));
                             if !det.unchanged {
@@ -577,8 +598,19 @@ pub(super) fn run_external_driver_audit(
                             fmt_fired_rules.insert(format!("fmt_dir::{d}"));
                             dirs_hit.insert(d.clone());
                         }
-                        for pair in &det.coverage.token_pairs_hit {
-                            pairs_hit.insert(pair.clone());
+                        term_pairs_hit.extend(det.coverage.token_term_pairs_hit.iter().copied());
+                        for &sh in &det.coverage.trivia_shapes_hit {
+                            fmt_fired_rules.insert(format!("fmt_trivia::{}", sh.name()));
+                            trivia_shapes_hit.insert(sh);
+                        }
+                        for &(dk, sh) in &det.coverage.directive_trivia_hits {
+                            fmt_fired_rules
+                                .insert(format!("fmt_2d::{}::{}", dk.name(), sh.name()));
+                            directive_trivia_hits.insert((dk, sh));
+                        }
+                        for mh in &det.coverage.merge_hazards_hit {
+                            fmt_fired_rules.insert(format!("fmt_hazard::{mh}"));
+                            merge_hazards_hit.insert(mh.clone());
                         }
                         if !det.lints.is_empty() {
                             pos_lint = true;
@@ -630,29 +662,29 @@ pub(super) fn run_external_driver_audit(
                 .filter(|d| !dirs_hit.contains(*d))
                 .cloned()
                 .collect();
-            let all_pairs = crate::lang::cst::reachable_terminal_pairs(grammar);
-            let known_lits: BTreeSet<&str> = all_pairs
-                .iter()
-                .flat_map(|(a, b)| [a.as_str(), b.as_str()])
-                .filter_map(|s| s.strip_prefix("lit:"))
-                .collect();
-            let missing_pairs: Vec<String> = all_pairs
-                .iter()
-                .filter(|(a, b)| {
-                    let matches_side = |spec: &str, actual: &str| -> bool {
-                        if let Some(lit) = spec.strip_prefix("lit:") {
-                            actual == lit
-                        } else {
-                            // `tok:*` terminal class matches any non-literal token text.
-                            !known_lits.contains(actual)
-                        }
-                    };
-                    !pairs_hit
-                        .iter()
-                        .any(|(pa, pb)| matches_side(a, pa) && matches_side(b, pb))
-                })
-                .map(|(a, b)| format!("{a} -> {b}"))
-                .collect();
+            let all_exact_pairs = crate::lang::cst::reachable_terminal_pairs(grammar);
+            let (pairs_total, missing_pairs) = if all_exact_pairs.len() <= 250 {
+                let observed =
+                    crate::lang::cst::grammar_observed_terminal_pairs(grammar, &term_pairs_hit);
+                let missing: Vec<String> = all_exact_pairs
+                    .iter()
+                    .filter(|pair| !observed.contains(*pair))
+                    .map(|(a, b)| format!("{a} -> {b}"))
+                    .collect();
+                (all_exact_pairs.len(), missing)
+            } else {
+                let boundaries = crate::lang::cst::grammar_lr_spacing_boundaries(grammar);
+                let observed = crate::lang::cst::grammar_observed_spacing_boundaries(
+                    grammar,
+                    &term_pairs_hit,
+                );
+                let missing: Vec<String> = boundaries
+                    .iter()
+                    .filter(|pair| !observed.contains(*pair))
+                    .map(|(a, b)| format!("{a} -> {b}"))
+                    .collect();
+                (boundaries.len(), missing)
+            };
             let mut missing_lint_checks = Vec::new();
             if !pos_lint {
                 missing_lint_checks.push("positive:smashed-line".to_owned());
@@ -672,6 +704,32 @@ pub(super) fn run_external_driver_audit(
                     survived_mutants.push(m.id().to_owned());
                 }
             }
+            let all_trivia_shapes = crate::lang::fmt::FmtTriviaShape::ALL;
+            let missing_trivia_shapes: Vec<String> = all_trivia_shapes
+                .iter()
+                .filter(|sh| !trivia_shapes_hit.contains(sh))
+                .map(|sh| sh.name().to_owned())
+                .collect();
+            let all_dir_trivia = crate::lang::cst::grammar_directive_trivia_pairs(grammar);
+            let missing_directive_trivia: Vec<String> = all_dir_trivia
+                .iter()
+                .filter(|pair| !directive_trivia_hits.contains(pair))
+                .map(|(dk, sh)| format!("fmt_2d::{}::{}", dk.name(), sh.name()))
+                .collect();
+            let all_lr_conflicts = crate::lang::cst::grammar_positive_resolved_conflicts(grammar);
+            let missing_lr_conflicts: Vec<String> = all_lr_conflicts
+                .iter()
+                .filter(|k| !lr_conflicts_hit.contains(*k))
+                .cloned()
+                .collect();
+            let all_merge_hazards = crate::lang::cst::grammar_formable_merge_hazards(grammar);
+            let missing_merge_hazards: Vec<String> = all_merge_hazards
+                .iter()
+                .filter(|h| !merge_hazards_hit.contains(*h))
+                .cloned()
+                .collect();
+            let meta_suite =
+                crate::lang::fmt::run_grammar_metamorphic_suite(grammar, &valid_sources);
             fmt_completeness = Some(super::FmtCompletenessSummary {
                 mode: format!("grammar:{grammar_name}"),
                 dirty_transform_cases: dirty_cases.len(),
@@ -681,8 +739,8 @@ pub(super) fn run_external_driver_audit(
                 slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
                 slots_total: all_dirs.len(),
                 missing_slots,
-                pairs_hit: all_pairs.len().saturating_sub(missing_pairs.len()),
-                pairs_total: all_pairs.len(),
+                pairs_hit: pairs_total.saturating_sub(missing_pairs.len()),
+                pairs_total,
                 missing_pairs,
                 lint_checks_passed: 2 - missing_lint_checks.len(),
                 lint_checks_total: 2,
@@ -692,19 +750,50 @@ pub(super) fn run_external_driver_audit(
                     .saturating_sub(survived_mutants.len()),
                 mutants_total: crate::lang::cst::GenericFmtMutantKind::ALL.len(),
                 survived_mutants,
+                trivia_shapes_hit: all_trivia_shapes
+                    .len()
+                    .saturating_sub(missing_trivia_shapes.len()),
+                trivia_shapes_total: all_trivia_shapes.len(),
+                missing_trivia_shapes,
+                directive_trivia_hit: all_dir_trivia
+                    .len()
+                    .saturating_sub(missing_directive_trivia.len()),
+                directive_trivia_total: all_dir_trivia.len(),
+                missing_directive_trivia,
+                lr_conflicts_hit: all_lr_conflicts
+                    .len()
+                    .saturating_sub(missing_lr_conflicts.len()),
+                lr_conflicts_total: all_lr_conflicts.len(),
+                missing_lr_conflicts,
+                merge_hazards_hit: all_merge_hazards
+                    .len()
+                    .saturating_sub(missing_merge_hazards.len()),
+                merge_hazards_total: all_merge_hazards.len(),
+                missing_merge_hazards,
+                metamorphic_passed: meta_suite.passed(),
+                metamorphic_total: meta_suite.total(),
+                metamorphic_failures: meta_suite.failures(),
             });
             continue;
         }
 
         // Unified `kayo-lang` CST formatter (`oracle = "kayo-dsl-fmt"`, powered by compiled
-        // `syntax.kayo` static tables — exact same 5-axis `FMT-2` completeness model as user DSLs!).
+        // `syntax.kayo` static tables).
         let leg_key = format!("{}:kayo-dsl-fmt", proj.name);
         let mut prods_hit_any: BTreeSet<String> = BTreeSet::new();
         let mut dirs_hit: BTreeSet<String> = BTreeSet::new();
-        let mut pairs_hit: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut term_pairs_hit: BTreeSet<(u16, u16)> = BTreeSet::new();
+        let mut trivia_shapes_hit: BTreeSet<crate::lang::fmt::FmtTriviaShape> = BTreeSet::new();
+        let mut directive_trivia_hits: BTreeSet<(
+            crate::lang::fmt::FmtDirectiveKind,
+            crate::lang::fmt::FmtTriviaShape,
+        )> = BTreeSet::new();
+        let mut lr_conflicts_hit: BTreeSet<String> = BTreeSet::new();
+        let mut merge_hazards_hit: BTreeSet<String> = BTreeSet::new();
         let mut lint_pos_rules: BTreeSet<String> = BTreeSet::new();
         let mut lint_neg_exemptions: BTreeSet<String> = BTreeSet::new();
         let mut fmt_mutant_corpus: Vec<(String, String)> = Vec::new();
+        let mut valid_sources: Vec<String> = Vec::new();
         let mut dirty_transform_cases = 0usize;
 
         for case in &mut case_entries {
@@ -714,7 +803,9 @@ pub(super) fn run_external_driver_audit(
             {
                 continue;
             }
-            let parsed = crate::lang::fmt::parse_kayo_cst(&case.source);
+            let mut case_lr_hits = BTreeSet::new();
+            let parsed =
+                crate::lang::fmt::parse_kayo_cst_with_lr_hits(&case.source, &mut case_lr_hits);
             if !parsed.is_ok() {
                 case.legs.insert(
                     leg_key.clone(),
@@ -727,6 +818,11 @@ pub(super) fn run_external_driver_audit(
             }
             match crate::lang::fmt::format_parsed_detailed(&case.source, &parsed, true) {
                 Ok(det) => {
+                    valid_sources.push(case.source.clone());
+                    for k in case_lr_hits {
+                        fmt_fired_rules.insert(format!("fmt_lr_conflict::{k}"));
+                        lr_conflicts_hit.insert(k);
+                    }
                     let is_dirty = !det.unchanged;
                     if is_dirty {
                         dirty_transform_cases += 1;
@@ -739,8 +835,18 @@ pub(super) fn run_external_driver_audit(
                         fmt_fired_rules.insert(format!("fmt_dir::{d}"));
                         dirs_hit.insert(d.clone());
                     }
-                    for pair in &det.coverage.token_pairs_hit {
-                        pairs_hit.insert(pair.clone());
+                    term_pairs_hit.extend(det.coverage.token_term_pairs_hit.iter().copied());
+                    for &sh in &det.coverage.trivia_shapes_hit {
+                        fmt_fired_rules.insert(format!("fmt_trivia::{}", sh.name()));
+                        trivia_shapes_hit.insert(sh);
+                    }
+                    for &(dk, sh) in &det.coverage.directive_trivia_hits {
+                        fmt_fired_rules.insert(format!("fmt_2d::{}::{}", dk.name(), sh.name()));
+                        directive_trivia_hits.insert((dk, sh));
+                    }
+                    for mh in &det.coverage.merge_hazards_hit {
+                        fmt_fired_rules.insert(format!("fmt_hazard::{mh}"));
+                        merge_hazards_hit.insert(mh.clone());
                     }
                     if !det.lints.is_empty() {
                         let code = crate::lang::fmt::LintRule::SmashedLine.code().to_owned();
@@ -786,7 +892,7 @@ pub(super) fn run_external_driver_audit(
         }
 
         // Also fold the spec's own `.kayo` files (e.g. `spec/syntax.kayo`) into production,
-        // directive, and token-pair coverage since `kayo hillclimb` checks them directly.
+        // directive, 2D trivia, LR conflict, merge hazard, and token-pair coverage.
         let fmt_spec_root = resolve_spec_root_dir(target, &manifest);
         if let Ok(entries) = std::fs::read_dir(&fmt_spec_root) {
             let mut spec_paths: Vec<_> = entries
@@ -800,10 +906,16 @@ pub(super) fn run_external_driver_audit(
             spec_paths.sort();
             for sp in spec_paths {
                 if let Ok(src) = std::fs::read_to_string(&sp) {
-                    let parsed = crate::lang::fmt::parse_kayo_cst(&src);
+                    let mut sp_lr_hits = BTreeSet::new();
+                    let parsed =
+                        crate::lang::fmt::parse_kayo_cst_with_lr_hits(&src, &mut sp_lr_hits);
                     if parsed.is_ok()
                         && let Ok(det) = crate::lang::fmt::format_parsed_detailed(&src, &parsed, true)
                     {
+                        for k in sp_lr_hits {
+                            fmt_fired_rules.insert(format!("fmt_lr_conflict::{k}"));
+                            lr_conflicts_hit.insert(k);
+                        }
                         for p in &det.coverage.prods_hit {
                             fmt_fired_rules.insert(format!("fmt::{p}"));
                             prods_hit_any.insert(p.clone());
@@ -812,8 +924,19 @@ pub(super) fn run_external_driver_audit(
                             fmt_fired_rules.insert(format!("fmt_dir::{d}"));
                             dirs_hit.insert(d.clone());
                         }
-                        for pair in &det.coverage.token_pairs_hit {
-                            pairs_hit.insert(pair.clone());
+                        term_pairs_hit.extend(det.coverage.token_term_pairs_hit.iter().copied());
+                        for &sh in &det.coverage.trivia_shapes_hit {
+                            fmt_fired_rules.insert(format!("fmt_trivia::{}", sh.name()));
+                            trivia_shapes_hit.insert(sh);
+                        }
+                        for &(dk, sh) in &det.coverage.directive_trivia_hits {
+                            fmt_fired_rules
+                                .insert(format!("fmt_2d::{}::{}", dk.name(), sh.name()));
+                            directive_trivia_hits.insert((dk, sh));
+                        }
+                        for mh in &det.coverage.merge_hazards_hit {
+                            fmt_fired_rules.insert(format!("fmt_hazard::{mh}"));
+                            merge_hazards_hit.insert(mh.clone());
                         }
                     }
                 }
@@ -832,30 +955,13 @@ pub(super) fn run_external_driver_audit(
             .filter(|d| !dirs_hit.contains(*d))
             .cloned()
             .collect();
-        // Verify every spacing-directive literal declared in `syntax.kayo` participated in at
-        // least one adjacent token boundary during `fmt` corpus execution.
-        let spacing_lits: Vec<String> = all_dirs
+        let lr_boundaries = crate::lang::fmt::kayo_lang_lr_spacing_boundaries();
+        let observed_boundaries =
+            crate::lang::fmt::kayo_lang_observed_spacing_boundaries(&term_pairs_hit);
+        let missing_pairs: Vec<String> = lr_boundaries
             .iter()
-            .filter_map(|k| {
-                let tail = k.rsplit_once(':')?.1;
-                if k.contains("tight_before:")
-                    || k.contains("tight_after:")
-                    || k.contains("tight_around:")
-                    || k.contains("space_before:")
-                    || k.contains("space_after:")
-                {
-                    Some(tail.to_owned())
-                } else {
-                    None
-                }
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let missing_pairs: Vec<String> = spacing_lits
-            .iter()
-            .filter(|lit| !pairs_hit.iter().any(|(a, b)| a == *lit || b == *lit))
-            .map(|lit| format!("boundary:{lit}"))
+            .filter(|pair| !observed_boundaries.contains(*pair))
+            .map(|(a, b)| format!("{a} -> {b}"))
             .collect();
         let all_lints = crate::lang::fmt::LintRule::ALL;
         let mut missing_lint_checks = Vec::new();
@@ -880,6 +986,31 @@ pub(super) fn run_external_driver_audit(
                 survived_mutants.push(m.id().to_owned());
             }
         }
+        let all_trivia_shapes = crate::lang::fmt::FmtTriviaShape::ALL;
+        let missing_trivia_shapes: Vec<String> = all_trivia_shapes
+            .iter()
+            .filter(|sh| !trivia_shapes_hit.contains(sh))
+            .map(|sh| sh.name().to_owned())
+            .collect();
+        let all_dir_trivia = crate::lang::fmt::kayo_lang_directive_trivia_pairs();
+        let missing_directive_trivia: Vec<String> = all_dir_trivia
+            .iter()
+            .filter(|pair| !directive_trivia_hits.contains(pair))
+            .map(|(dk, sh)| format!("fmt_2d::{}::{}", dk.name(), sh.name()))
+            .collect();
+        let all_lr_conflicts = crate::lang::fmt::kayo_lang_positive_resolved_conflicts();
+        let missing_lr_conflicts: Vec<String> = all_lr_conflicts
+            .iter()
+            .filter(|k| !lr_conflicts_hit.contains(*k))
+            .cloned()
+            .collect();
+        let all_merge_hazards = crate::lang::fmt::kayo_lang_formable_merge_hazards();
+        let missing_merge_hazards: Vec<String> = all_merge_hazards
+            .iter()
+            .filter(|h| !merge_hazards_hit.contains(*h))
+            .cloned()
+            .collect();
+        let meta_suite = crate::lang::fmt::run_kayo_metamorphic_suite(&valid_sources);
         fmt_completeness = Some(super::FmtCompletenessSummary {
             mode: "kayo-dsl-fmt".to_owned(),
             dirty_transform_cases,
@@ -889,8 +1020,8 @@ pub(super) fn run_external_driver_audit(
             slots_hit: all_dirs.len().saturating_sub(missing_slots.len()),
             slots_total: all_dirs.len(),
             missing_slots,
-            pairs_hit: spacing_lits.len().saturating_sub(missing_pairs.len()),
-            pairs_total: spacing_lits.len(),
+            pairs_hit: lr_boundaries.len().saturating_sub(missing_pairs.len()),
+            pairs_total: lr_boundaries.len(),
             missing_pairs,
             lint_checks_passed: (all_lints.len() * 2).saturating_sub(missing_lint_checks.len()),
             lint_checks_total: all_lints.len() * 2,
@@ -898,6 +1029,29 @@ pub(super) fn run_external_driver_audit(
             mutants_killed: all_mutants.len().saturating_sub(survived_mutants.len()),
             mutants_total: all_mutants.len(),
             survived_mutants,
+            trivia_shapes_hit: all_trivia_shapes
+                .len()
+                .saturating_sub(missing_trivia_shapes.len()),
+            trivia_shapes_total: all_trivia_shapes.len(),
+            missing_trivia_shapes,
+            directive_trivia_hit: all_dir_trivia
+                .len()
+                .saturating_sub(missing_directive_trivia.len()),
+            directive_trivia_total: all_dir_trivia.len(),
+            missing_directive_trivia,
+            lr_conflicts_hit: all_lr_conflicts
+                .len()
+                .saturating_sub(missing_lr_conflicts.len()),
+            lr_conflicts_total: all_lr_conflicts.len(),
+            missing_lr_conflicts,
+            merge_hazards_hit: all_merge_hazards
+                .len()
+                .saturating_sub(missing_merge_hazards.len()),
+            merge_hazards_total: all_merge_hazards.len(),
+            missing_merge_hazards,
+            metamorphic_passed: meta_suite.passed(),
+            metamorphic_total: meta_suite.total(),
+            metamorphic_failures: meta_suite.failures(),
         });
     }
 
@@ -909,11 +1063,29 @@ pub(super) fn run_external_driver_audit(
         opts.run_prove,
     )?;
     let corpus_len = case_entries.len();
-    // Dynamic rule, function & grammar-production coverage of `[spec]` accumulated across ALL corpus vectors
+    // Dynamic rule, function, depth-2 & grammar-production coverage of `[spec]` accumulated
+    // ONLY from `Holds` corpus vectors (Invariant I-4; preserves intentional `expect = "refused:*"`!).
     let mut rule_rows = Vec::new();
     let mut grammar_prod_rows = Vec::new();
     let mut fired_rules = fmt_fired_rules;
-    let spec_cov = collect_flow_spec_coverage(&base_core, &loaded);
+    let failing_base_ids: BTreeSet<&str> = case_entries
+        .iter()
+        .filter(|c| !c.parity_ok || c.outcome_kind == "waived")
+        .map(|c| c.id.as_str())
+        .collect();
+    let holds_case_ids: BTreeSet<String> = flow_report
+        .cases
+        .iter()
+        .filter(|fc| {
+            let base = fc.id.split("::").next().unwrap_or(fc.id.as_str());
+            fc.holds && !fc.waived && !failing_base_ids.contains(base)
+        })
+        .map(|fc| fc.id.clone())
+        .collect();
+    let spec_cov = collect_flow_spec_coverage_for_holds(&base_core, &loaded, Some(&holds_case_ids));
+    for oid in spec_cov.rich.hit_obligation_ids() {
+        fired_rules.insert(oid);
+    }
     for m in &base_core.machines {
         for r in &m.rules {
             if m.name.contains("__") || r.name.contains("__") {
@@ -1011,8 +1183,15 @@ pub(super) fn run_external_driver_audit(
     }
 
     // Automatic surface-AST + Core-IR mutations of `[spec]` checked against the corpus
+    // with `CaseDepSet`-guided `unreached` pruning & "Coverage Lies" detection.
     let mutations = if opts.run_mutations {
-        run_spec_ast_mutations_against_flow(&base_core, &loaded, &flow_report, opts.mutation_cap)
+        run_spec_ast_mutations_against_flow_with_coverage(
+            &base_core,
+            &loaded,
+            &flow_report,
+            Some(&spec_cov),
+            opts.mutation_cap,
+        )
     } else {
         MutationKillReport::default()
     };
@@ -1115,19 +1294,134 @@ pub(super) fn run_external_driver_audit(
     }
     case_entries.extend(spec_self_tests(&base_core, &loaded, ledger, repo_root));
 
-    let obligations = evaluate_obligations(
+    // Evaluate host-side `[[fmt_pattern]]` obligations directly over parsed `SyntaxArena`s.
+    let mut fmt_pattern_hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !flow_meta.fmt_pattern.is_empty() {
+        for pat in &flow_meta.fmt_pattern {
+            let mut matched_cases = Vec::new();
+            let target_grammar = pat
+                .grammar
+                .as_deref()
+                .and_then(|gn| base_core.grammars.iter().find(|g| g.name == gn));
+            for c in &case_entries {
+                if !c.parity_ok || c.outcome_kind == "waived" || c.source.trim().is_empty() {
+                    continue;
+                }
+                let hit = if let Some(g) = target_grammar {
+                    let cst = crate::lang::cst::parse_grammar_cst_resilient(g, &c.source);
+                    if cst.is_ok() {
+                        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+                        super::patterns::match_fmt_pattern_in_cst(&cst, &policy, pat)
+                    } else {
+                        false
+                    }
+                } else {
+                    let cst = crate::lang::fmt::parse_kayo_cst(&c.source);
+                    if cst.is_ok() {
+                        super::patterns::match_fmt_pattern_in_cst(
+                            &cst,
+                            crate::lang::fmt::kayo_lang_policy(),
+                            pat,
+                        )
+                    } else {
+                        false
+                    }
+                };
+                if hit {
+                    matched_cases.push(c.id.clone());
+                }
+            }
+            matched_cases.sort();
+            fmt_pattern_hits.insert(pat.id.clone(), matched_cases);
+        }
+    }
+
+    // Statically validate harness-bound World-2 `[[obligation]] query` declarations against driver.
+    for spec in &flow_meta.obligation {
+        if let Some(qname) = spec.query.as_deref()
+            && let Err(msg) = super::patterns::validate_obligation_query_for_driver(
+                &base_core,
+                qname,
+                &flow_report.driver,
+            )
+        {
+            return Err(LangError::Io {
+                context: format!("invalid [[obligation]] `{}` in {}", spec.id, target.display()),
+                detail: msg,
+            });
+        }
+    }
+
+    let mut obligations = evaluate_obligations_extended(
         &flow_meta.obligation,
         &case_entries,
         &static_refusals,
         &runtime_refusals,
         &fired_rules,
+        &fmt_pattern_hits,
+        &base_core,
+        &loaded.wasm_hooks,
     );
+    // Also emit standalone `[[fmt_pattern]]` rows not already bound by an explicit `[[obligation]]`.
+    for pat in &flow_meta.fmt_pattern {
+        if flow_meta
+            .obligation
+            .iter()
+            .any(|o| o.fmt_pattern.as_deref() == Some(pat.id.as_str()))
+        {
+            continue;
+        }
+        let hits = fmt_pattern_hits.get(&pat.id).cloned().unwrap_or_default();
+        let min_req = pat.min_hits.unwrap_or(1).max(1);
+        let reached = hits.len() >= min_req;
+        obligations.push(ObligationRow {
+            id: pat.id.clone(),
+            category: "Formatter Patterns".to_owned(),
+            description: pat.description.clone(),
+            reached,
+            matched: hits
+                .iter()
+                .map(|cid| format!("fmt_pattern:{}@{cid}", pat.id))
+                .collect(),
+            missing: if reached {
+                Vec::new()
+            } else {
+                vec![format!("fmt_pattern:{} ({}/{min_req} hits)", pat.id, hits.len())]
+            },
+        });
+    }
+
+    // Reconcile unified `[[waiver]]` entries against the active `[coverage]` universe.
+    let cov_schema = crate::lang::coverage::CoverageSchema::from_program(&base_core);
+    let active_universe = cov_schema.obligations_for_config(&flow_meta.coverage);
+    let rich_hits = spec_cov.rich.hit_obligation_ids();
+    let (waived_obligation_ids, waiver_rows, waiver_gate_failures) =
+        super::patterns::reconcile_waivers(
+            &base_core,
+            &flow_meta.waiver,
+            &active_universe,
+            &rich_hits,
+            &proofs.laws,
+            &proofs.lean_theorems,
+        );
+
+    let leg_names: Vec<String> = eff.iter().map(|l| l.as_str().to_owned()).collect();
+    let obligation_leg_matrix = super::patterns::build_obligation_leg_matrix(
+        &obligations,
+        &spec_cov.per_case_rich,
+        &case_entries,
+        &leg_names,
+    );
+
     let coverage = SpecCoverageReport {
         rules: rule_rows,
         grammar_productions: grammar_prod_rows,
         obligations,
         static_refusal_codes: static_refusals,
         runtime_refusal_codes: runtime_refusals,
+        rich: Some(Box::new(spec_cov.rich.clone())),
+        waivers: waiver_rows,
+        obligation_leg_matrix,
     };
 
     let target_rel = rel_display(target, repo_root);
@@ -1170,6 +1464,45 @@ pub(super) fn run_external_driver_audit(
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
+
+    // Attach 4-bucket Depth-1/Depth-2 semantic coverage & unified `[[waiver]]` scorecard row
+    // (Invariant I-1: waived obligations stay in `waived` and NEVER shrink `total`).
+    if flow_meta.coverage.depth >= 2 || !flow_meta.waiver.is_empty() {
+        let total = active_universe.len();
+        let passed = active_universe
+            .iter()
+            .filter(|id| rich_hits.contains(*id))
+            .count();
+        let waived = active_universe
+            .iter()
+            .filter(|id| !rich_hits.contains(*id) && waived_obligation_ids.contains(*id))
+            .count();
+        let uncovered = total.saturating_sub(passed + waived);
+        report.axes.push(super::AxisScore::build(
+            "coverage",
+            "semantic-depth-coverage",
+            format!("Semantic Coverage (depth={})", flow_meta.coverage.depth),
+            false,
+            passed,
+            0,
+            waived,
+            uncovered,
+            "coverage",
+        ));
+    }
+    for wf in waiver_gate_failures {
+        report.gate_ok = false;
+        report.gate_failures.push(wf.clone());
+        report.gaps.push(super::GapItem {
+            severity: super::GapSeverity::Hygiene,
+            axis: "waivers".to_owned(),
+            id: "waiver-audit".to_owned(),
+            file: Some(rel_display(target, repo_root)),
+            summary: wf,
+            action: "Update or remove the stale/auto-lapsed `[[waiver]]` in hillclimb.toml"
+                .to_owned(),
+        });
+    }
 
     // Deterministic seeded Generated Differential Fuzzing axis (1,024 generated well-typed,
     // mutation-corrupted, and alpha-renamed programs across spec-Native + Rust core/native/lean).
@@ -1365,6 +1698,101 @@ pub(super) fn run_external_driver_audit(
                 ));
             }
         }
+        // 2D Formatter & Grammar Completeness axis (trivia shapes, directive x trivia,
+        // positive resolved LR(1) conflict cells, and formable merge hazards).
+        let total_2d = fc.trivia_shapes_total
+            + fc.directive_trivia_total
+            + fc.lr_conflicts_total
+            + fc.merge_hazards_total;
+        let passed_2d = fc.trivia_shapes_hit
+            + fc.directive_trivia_hit
+            + fc.lr_conflicts_hit
+            + fc.merge_hazards_hit;
+        let uncovered_2d = total_2d.saturating_sub(passed_2d);
+        if total_2d > 0 {
+            report.axes.push(super::AxisScore::build(
+                "coverage",
+                "fmt-2d",
+                format!("Formatter & Grammar 2D ({})", fc.mode),
+                false,
+                passed_2d,
+                0,
+                0,
+                uncovered_2d,
+                "coverage",
+            ));
+            for sh in &fc.missing_trivia_shapes {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-2d".to_owned(),
+                    id: format!("fmt-trivia:{sh}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Trivia shape `{sh}` has 0 formatter corpus hits"),
+                    action: format!("Add a corpus case exercising trivia shape `{sh}`"),
+                });
+            }
+            for dt in &fc.missing_directive_trivia {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-2d".to_owned(),
+                    id: dt.clone(),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("2D formatter cell `{dt}` has 0 corpus hits"),
+                    action: format!("Add a corpus case exercising `{dt}`"),
+                });
+            }
+            for lr in &fc.missing_lr_conflicts {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-2d".to_owned(),
+                    id: format!("fmt-lr:{lr}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Resolved LR(1) conflict `{lr}` has 0 corpus hits"),
+                    action: format!("Add a corpus case exercising precedence/associativity `{lr}`"),
+                });
+            }
+            for mh in &fc.missing_merge_hazards {
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Coverage,
+                    axis: "fmt-2d".to_owned(),
+                    id: format!("fmt-hazard:{mh}"),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: format!("Token merge hazard `{mh}` has 0 formatter corpus hits"),
+                    action: format!("Add a corpus case exercising multi-char hazard `{mh}`"),
+                });
+            }
+        }
+
+        // Strict Soundness axis for the 5 Universal Metamorphic Formatter Operators.
+        if fc.metamorphic_total > 0 {
+            let meta_failed = fc.metamorphic_total.saturating_sub(fc.metamorphic_passed);
+            report.axes.push(super::AxisScore::build(
+                "checks",
+                "fmt-metamorphic",
+                format!("Universal Metamorphic Formatter Operators ({})", fc.mode),
+                true,
+                fc.metamorphic_passed,
+                meta_failed,
+                0,
+                0,
+                "overview",
+            ));
+            for fail in &fc.metamorphic_failures {
+                report.soundness_ok = false;
+                report.gate_ok = false;
+                report.soundness_failures.push(fail.clone());
+                report.gate_failures.push(fail.clone());
+                report.gaps.push(super::GapItem {
+                    severity: super::GapSeverity::Soundness,
+                    axis: "fmt-metamorphic".to_owned(),
+                    id: "fmt-metamorphic".to_owned(),
+                    file: Some(rel_display(target, repo_root)),
+                    summary: fail.clone(),
+                    action: "Fix universal metamorphic formatter invariant regression".to_owned(),
+                });
+            }
+        }
+
         report.fmt_completeness = Some(Box::new(fc));
     }
     report.gaps.sort_by(|a, b| {
@@ -2280,6 +2708,95 @@ fn spec_self_tests(
             }
         })
         .collect()
+}
+
+#[expect(clippy::too_many_arguments, reason = "evaluates classic + query + fmt_pattern obligations")]
+pub(super) fn evaluate_obligations_extended(
+    specs: &[ObligationSpec],
+    cases: &[CaseAuditEntry],
+    static_refusals: &BTreeMap<String, Vec<String>>,
+    runtime_refusals: &BTreeMap<String, Vec<String>>,
+    fired_rules: &BTreeSet<String>,
+    fmt_pattern_hits: &BTreeMap<String, Vec<String>>,
+    base_core: &crate::lang::core_ir::CoreProgram,
+    wasm_hooks: &BTreeMap<String, std::sync::Arc<kayo_hooks::WasmHookRuntime>>,
+) -> Vec<ObligationRow> {
+    let holding_cases: BTreeSet<&str> = cases
+        .iter()
+        .filter(|c| c.parity_ok)
+        .map(|c| c.id.as_str())
+        .collect();
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let mut matched = Vec::new();
+        let mut missing = Vec::new();
+
+        if let Some(qname) = spec.query.as_deref() {
+            let (_, q_matched, q_missing) = super::patterns::evaluate_query_obligation(
+                base_core,
+                qname,
+                &spec.cases,
+                spec.min_hits.unwrap_or(1),
+                cases,
+                wasm_hooks,
+            );
+            matched.extend(q_matched);
+            missing.extend(q_missing);
+        } else {
+            for cid in &spec.cases {
+                if holding_cases.contains(cid.as_str()) {
+                    matched.push(format!("case:{cid}"));
+                } else {
+                    missing.push(format!("case:{cid}"));
+                }
+            }
+        }
+        if let Some(fp_id) = spec.fmt_pattern.as_deref() {
+            let min_req = spec.min_hits.unwrap_or(1).max(1);
+            let hits = fmt_pattern_hits.get(fp_id).cloned().unwrap_or_default();
+            if hits.len() >= min_req {
+                for cid in hits {
+                    matched.push(format!("fmt_pattern:{fp_id}@{cid}"));
+                }
+            } else {
+                missing.push(format!(
+                    "fmt_pattern:{fp_id} ({}/{min_req} hits)",
+                    hits.len()
+                ));
+            }
+        }
+        for code in &spec.refusals {
+            if let Some(list) = static_refusals
+                .get(code)
+                .or_else(|| runtime_refusals.get(code))
+                && !list.is_empty()
+            {
+                matched.push(format!("refusal:{code} ({})", list[0]));
+            } else {
+                missing.push(format!("refusal:{code}"));
+            }
+        }
+        for rule in &spec.rules {
+            if fired_rules.contains(rule) {
+                matched.push(format!("rule:{rule}"));
+            } else {
+                missing.push(format!("rule:{rule}"));
+            }
+        }
+        let reached = missing.is_empty() && !matched.is_empty();
+        if matched.is_empty() && missing.is_empty() {
+            missing.push("no criteria declared".to_owned());
+        }
+        out.push(ObligationRow {
+            id: spec.id.clone(),
+            category: spec.category.clone(),
+            description: spec.description.clone(),
+            reached,
+            matched,
+            missing,
+        });
+    }
+    out
 }
 
 pub(super) fn evaluate_obligations(

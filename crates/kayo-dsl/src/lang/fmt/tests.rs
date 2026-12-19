@@ -574,3 +574,65 @@ grammar MergeG: MLex <-> M {
         "maximal-munch guard must prevent `|` + `|` merging into `||`, got: {out_m:?}"
     );
 }
+
+#[test]
+fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
+    use std::collections::BTreeSet;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/kayo-lang");
+    let mut sources = Vec::new();
+    for dir in [root.join("corpus"), root.join("corpus/fmt"), root.join("spec")] {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().is_some_and(|e| e == "kayo")
+                    && let Ok(src) = std::fs::read_to_string(&p)
+                {
+                    sources.push(src);
+                }
+            }
+        }
+    }
+    let mut term_pairs_hit = BTreeSet::new();
+    let mut trivia_hit = BTreeSet::new();
+    let mut dir_trivia_hit = BTreeSet::new();
+    let mut lr_hits = BTreeSet::new();
+    let mut hazards_hit = BTreeSet::new();
+    let mut valid_sources = Vec::new();
+    for src in &sources {
+        let mut c_lr = BTreeSet::new();
+        let parsed = super::parse_kayo_cst_with_lr_hits(src, &mut c_lr);
+        if parsed.is_ok()
+            && let Ok(det) = super::format_parsed_detailed(src, &parsed, true)
+        {
+            valid_sources.push(src.clone());
+            lr_hits.extend(c_lr);
+            term_pairs_hit.extend(det.coverage.token_term_pairs_hit.iter().copied());
+            trivia_hit.extend(det.coverage.trivia_shapes_hit.iter().copied());
+            dir_trivia_hit.extend(det.coverage.directive_trivia_hits.iter().copied());
+            hazards_hit.extend(det.coverage.merge_hazards_hit.iter().cloned());
+        }
+    }
+    let lr_bounds = super::kayo_lang_lr_spacing_boundaries();
+    let obs_bounds = super::kayo_lang_observed_spacing_boundaries(&term_pairs_hit);
+    let miss_bounds: Vec<_> = lr_bounds.iter().filter(|b| !obs_bounds.contains(*b)).collect();
+    let all_trivia = super::FmtTriviaShape::ALL;
+    let miss_trivia: Vec<_> = all_trivia.iter().filter(|s| !trivia_hit.contains(s)).collect();
+    let all_dt = super::kayo_lang_directive_trivia_pairs();
+    let miss_dt: Vec<_> = all_dt.iter().filter(|p| !dir_trivia_hit.contains(p)).collect();
+    let all_lr = super::kayo_lang_positive_resolved_conflicts();
+    let miss_lr: Vec<_> = all_lr.iter().filter(|k| !lr_hits.contains(*k)).collect();
+    let all_mh = super::kayo_lang_formable_merge_hazards();
+    let miss_mh: Vec<_> = all_mh.iter().filter(|h| !hazards_hit.contains(*h)).collect();
+    let meta = super::run_kayo_metamorphic_suite(&valid_sources);
+    eprintln!(
+        "2D summary: bounds={}/{} (miss={:?})\ntrivia={}/{} (miss={:?})\ndir_trivia={}/{} (miss={:?})\nlr_conflicts={}/{} (miss_first10={:?})\nhazards={}/{} (miss={:?})\nmetamorphic={}/{} (fails={:?})",
+        lr_bounds.len() - miss_bounds.len(), lr_bounds.len(), &miss_bounds[..miss_bounds.len().min(10)],
+        all_trivia.len() - miss_trivia.len(), all_trivia.len(), miss_trivia,
+        all_dt.len() - miss_dt.len(), all_dt.len(), miss_dt,
+        all_lr.len() - miss_lr.len(), all_lr.len(), &miss_lr[..miss_lr.len().min(10)],
+        all_mh.len() - miss_mh.len(), all_mh.len(), miss_mh,
+        meta.passed(), meta.total(), meta.failures(),
+    );
+    assert_eq!(meta.passed(), meta.total(), "metamorphic failures: {:?}", meta.failures());
+}

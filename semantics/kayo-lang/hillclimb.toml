@@ -1620,6 +1620,16 @@ id = "fmt-lint-smashed-and-exemptions-out"
 file = "corpus/fmt/lint-smashed-and-exemptions.out.kayo"
 expect = "ok:tuple(int(1000000000), bool(true))"
 
+[[program]]
+id = "fmt-2d-trivia-and-boundaries-in"
+file = "corpus/fmt/2d-trivia-and-boundaries.in.kayo"
+expect = "ok:some(int(15))"
+
+[[program]]
+id = "fmt-2d-trivia-and-boundaries-out"
+file = "corpus/fmt/2d-trivia-and-boundaries.out.kayo"
+expect = "ok:some(int(15))"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1725,6 +1735,7 @@ cases = [
   "fmt-machines-grammars-laws-out",
   "fmt-grammar-format-and-fmt-off-out",
   "fmt-lint-smashed-and-exemptions-out",
+  "fmt-2d-trivia-and-boundaries-out",
 ]
 
 [[property]]
@@ -1796,6 +1807,20 @@ description = "Messy smashed-line trigger and U256 exemption pair converges cano
 projection = "fmt"
 relation = "equivalent_outputs"
 cases = ["fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
+
+[[property]]
+name = "fmt-converges-2d-trivia-and-boundaries"
+description = "Messy 2D trivia (newline block comments, trailing fmt: off, pipe-chain comments) and LR spacing boundaries converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
+
+[[property]]
+name = "fmt-eval-equiv-2d-trivia-and-boundaries"
+description = "Messy and formatted 2D trivia/boundary programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
 
 [[property]]
 name = "fmt-eval-equiv-lint-smashed-and-exemptions"
@@ -2282,13 +2307,13 @@ rules = ["fmt::KExpr::HexLit", "fmt::KExpr::Pipe", "fmt::KType::Generic", "fmt::
 [[obligation]]
 id = "fmt:comments-and-surface"
 category = "CST Formatter"
-description = "Formatter preserves Roslyn/Biome leading, trailing, inline block, EOF comments, blank lines, and grammar/machine surface"
-cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
-rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law", "fmt::KGrammarSym::TypedSep1", "fmt_dir::block:KTopItem::Grammar", "fmt_dir::blank_line:KProgram::Program.items"]
+description = "Formatter preserves Roslyn/Biome leading, trailing, inline & newline block, EOF comments, blank lines, and grammar/machine surface"
+cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
+rules = ["fmt::KTopItem::Grammar", "fmt::KTopItem::Machine", "fmt::KTopItem::Law", "fmt::KGrammarSym::TypedSep1", "fmt_dir::block:KTopItem::Grammar", "fmt_dir::blank_line:KProgram::Program.items", "fmt_trivia::own_line_comment", "fmt_trivia::trailing_line_comment", "fmt_trivia::inline_block_comment", "fmt_trivia::newline_block_comment", "fmt_trivia::blank_line", "fmt_trivia::eof_comment", "fmt_2d::block::newline_block_comment", "fmt_2d::chain::own_line_comment", "fmt_2d::chain::trailing_line_comment"]
 
 [[obligation]]
 id = "fmt:grammar-format-fmt-off-and-lints"
 category = "CST Formatter"
-description = "Formatter covers co-located grammar format { ... }, // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
-cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out"]
-rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line"]
+description = "Formatter covers co-located grammar format { ... }, own-line & trailing // kayo-fmt: off regions, line-comment steering, block trailing commas, and two-sided smashed-line lints"
+cases = ["fmt-grammar-format-and-fmt-off-in", "fmt-grammar-format-and-fmt-off-out", "fmt-lint-smashed-and-exemptions-in", "fmt-lint-smashed-and-exemptions-out", "fmt-2d-trivia-and-boundaries-in", "fmt-2d-trivia-and-boundaries-out"]
+rules = ["fmt::KGrammarItemDecl::Format", "fmt_dir::block:KTopItem::Struct", "fmt_dir::steerable:KFieldDeclList", "fmt_lint::smashed-line", "fmt_trivia::fmt_off_own_line", "fmt_trivia::fmt_off_trailing", "fmt_2d::block::fmt_off_own_line", "fmt_2d::block::fmt_off_trailing"]

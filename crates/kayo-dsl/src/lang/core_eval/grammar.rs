@@ -213,6 +213,10 @@ pub(super) fn reduce_lr_prod(
                     children.get(slot)?.clone()
                 }
                 GrammarRhs::UnitCtor { enum_name, variant } => {
+                    if let Some(rc) = &w.rich_cov {
+                        let parent_key = format!("{}::{enum_name}::{variant}", g.name);
+                        rc.borrow_mut().record_grammar_parse(&parent_key);
+                    }
                     Val::Ctor(enum_name.clone(), variant.clone(), Vec::new())
                 }
                 GrammarRhs::Ctor {
@@ -222,6 +226,33 @@ pub(super) fn reduce_lr_prod(
                         .iter()
                         .filter_map(|&slot| children.get(slot).cloned())
                         .collect();
+                    if let Some(rc) = &w.rich_cov {
+                        let parent_key = format!("{}::{enum_name}::{variant}", g.name);
+                        let mut cov = rc.borrow_mut();
+                        cov.record_grammar_parse(&parent_key);
+                        for arg in &args {
+                            match arg {
+                                Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) => {
+                                    cov.record_syntax_path(
+                                        parent_key.clone(),
+                                        format!("{}::{ce}::{cv}", g.name),
+                                    );
+                                }
+                                Val::List(vs) => {
+                                    for v in vs {
+                                        if let Val::Ctor(ce, cv, _) | Val::CtorStruct(ce, cv, _) = v
+                                        {
+                                            cov.record_syntax_path(
+                                                parent_key.clone(),
+                                                format!("{}::{ce}::{cv}", g.name),
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     Val::Ctor(enum_name.clone(), variant.clone(), args)
                 }
             }

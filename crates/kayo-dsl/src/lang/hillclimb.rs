@@ -51,6 +51,12 @@ pub struct MutationKillReport {
     pub killed_by: Vec<Option<String>>,
     /// Mutants that survived (potential corpus coverage blind spots).
     pub survived: Vec<String>,
+    /// Subset of surviving mutants provably unreached by any `Holds` corpus case (`CaseDepSet`-pruned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<String>,
+    /// Subset of surviving mutants whose mutated site WAS covered dynamically ("Coverage Lies").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage_lies: Vec<String>,
 }
 
 /// Summary of differential anti-hardcoding mutants run against every agreeing backend leg.

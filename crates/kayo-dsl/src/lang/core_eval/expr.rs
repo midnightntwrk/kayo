@@ -148,14 +148,24 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &Env) -> EvalFlow {
             else_br,
             ..
         } => match eval_expr(cond, w, env) {
-            EvalFlow::Ok(Val::Bool(true)) => eval_expr(then_br, w, env),
-            EvalFlow::Ok(Val::Bool(false)) => eval_expr(else_br, w, env),
+            EvalFlow::Ok(Val::Bool(true)) => {
+                if let Some(rc) = &w.rich_cov {
+                    rc.borrow_mut().record_if_branch(expr, true);
+                }
+                eval_expr(then_br, w, env)
+            }
+            EvalFlow::Ok(Val::Bool(false)) => {
+                if let Some(rc) = &w.rich_cov {
+                    rc.borrow_mut().record_if_branch(expr, false);
+                }
+                eval_expr(else_br, w, env)
+            }
             EvalFlow::Ok(_) => EvalFlow::Refused("if-non-bool".to_owned()),
             other => other,
         },
         Expr::Match {
             scrutinee, arms, ..
-        } => eval_match(scrutinee, arms, w, env),
+        } => eval_match(expr, scrutinee, arms, w, env),
         Expr::TemporalMatch {
             trace,
             s1,
@@ -310,10 +320,17 @@ pub(super) fn eval_machine_run_last(
     let mut cur_st = init_machine_state(m);
     let mut last_event = Val::None;
     let rule_world = with_mode(&w2, 1);
+    let mut prev_rule_id: Option<u32> = None;
     let mut halted = false;
     for _ in 0..200_000 {
         match try_auto_rules(m, &tapes, &cur_st, &rule_world) {
             StepFlow::Stepped(step) => {
+                if let Some(cur_rid) = step.fired_rule_id {
+                    if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
+                        rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+                    }
+                    prev_rule_id = Some(cur_rid);
+                }
                 tapes = step.tapes;
                 cur_st = step.state;
                 last_event = step.event;
@@ -327,6 +344,12 @@ pub(super) fn eval_machine_run_last(
                 }
                 match try_handle_arms(handle_arms, m, &tapes, &cur_st, &w2) {
                     StepFlow::Stepped(step) => {
+                        if let Some(cur_rid) = step.fired_rule_id {
+                            if let (Some(prev_rid), Some(rc)) = (prev_rule_id, &w2.rich_cov) {
+                                rc.borrow_mut().record_rule_window(prev_rid, cur_rid);
+                            }
+                            prev_rule_id = Some(cur_rid);
+                        }
                         tapes = step.tapes;
                         cur_st = step.state;
                         last_event = step.event;
@@ -742,6 +765,7 @@ pub(super) fn eval_let(
 }
 
 pub(super) fn eval_match(
+    match_expr: &Expr,
     scrutinee: &Expr,
     arms: &[(Pat, Expr)],
     w: &World<'_>,
@@ -753,8 +777,11 @@ pub(super) fn eval_match(
         other => return other,
     };
     let nid = w.last_node_id.get();
-    for (p, b) in arms {
+    for (arm_idx, (p, b)) in arms.iter().enumerate() {
         if let Some(bound) = match_pat_with_node(p, &v, &Env::new(), nid, w) {
+            if let Some(rc) = &w.rich_cov {
+                rc.borrow_mut().record_match_arm(match_expr, arm_idx);
+            }
             let mut env2 = env.clone();
             env2.extend(bound);
             return eval_expr(b, w, &env2);
@@ -918,7 +945,7 @@ pub(super) fn eval_call_expr(
                 },
                 GrammarOp::Unparse => match vals.as_slice() {
                     [ast_val] => {
-                        if matches!(
+                        let out = if matches!(
                             g.source_kind,
                             crate::lang::core_ir::GrammarSourceKind::Bytes
                         ) {
@@ -936,7 +963,13 @@ pub(super) fn eval_call_expr(
                                 Some(s) => EvalFlow::Ok(Val::Str(s)),
                                 None => EvalFlow::Refused("unparse-failed".to_owned()),
                             }
+                        };
+                        if matches!(out, EvalFlow::Ok(_))
+                            && let Some(rc) = &w.rich_cov
+                        {
+                            record_ast_unparse_hits(&g.name, ast_val, &mut rc.borrow_mut());
                         }
+                        out
                     }
                     _ => EvalFlow::Refused("unparse-failed".to_owned()),
                 },
@@ -1051,6 +1084,51 @@ pub(super) fn eval_binary(op: BinOp, lhs: &Expr, rhs: &Expr, w: &World<'_>, env:
     }
 }
 
+struct FnFrameGuard<'a> {
+    cov: Option<&'a Rc<std::cell::RefCell<crate::lang::coverage::RichCoverageCollector>>>,
+    fid: Option<u32>,
+}
+
+impl Drop for FnFrameGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(rc) = self.cov {
+            rc.borrow_mut().exit_fn(self.fid);
+        }
+    }
+}
+
+fn record_ast_unparse_hits(
+    grammar: &str,
+    val: &Val,
+    cov: &mut crate::lang::coverage::RichCoverageCollector,
+) {
+    match val {
+        Val::Ctor(en, vn, args) => {
+            cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
+            for a in args {
+                record_ast_unparse_hits(grammar, a, cov);
+            }
+        }
+        Val::CtorStruct(en, vn, fields) => {
+            cov.record_grammar_unparse(&format!("{grammar}::{en}::{vn}"));
+            for v in fields.values() {
+                record_ast_unparse_hits(grammar, v, cov);
+            }
+        }
+        Val::List(vs) => {
+            for v in vs {
+                record_ast_unparse_hits(grammar, v, cov);
+            }
+        }
+        Val::Some(v) | Val::Ok(v) | Val::Err(v) => record_ast_unparse_hits(grammar, v, cov),
+        Val::Tuple(a, b) => {
+            record_ast_unparse_hits(grammar, a, cov);
+            record_ast_unparse_hits(grammar, b, cov);
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn eval_call_fn(
     f: &FnDecl,
     args: Vec<Val>,
@@ -1063,6 +1141,14 @@ pub(super) fn eval_call_fn(
     }
     w.call_depth.set(cur_depth + 1);
     let _depth_guard = CallDepthGuard(Rc::clone(&w.call_depth));
+    let fid = w
+        .rich_cov
+        .as_ref()
+        .and_then(|rc| rc.borrow_mut().enter_fn(&f.name));
+    let _fn_guard = FnFrameGuard {
+        cov: w.rich_cov.as_ref(),
+        fid,
+    };
 
     let mut fenv = Env::new();
     for (p, v) in f.params.iter().zip(args) {

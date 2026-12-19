@@ -1,0 +1,27 @@
+struct Pair {
+    /* newline block comment inside block & steerable */
+    x: Int,
+    /* inline */
+    y: Int,
+}
+
+fn bump(p: Pair) -> Pair {
+    new Pair { ..(p), x: p.x + 1 }
+}
+
+fn chain_opt(opt: Option<Pair>) -> Option<Int> {
+    let v = opt?.x;
+    let raw = v + 1; // kayo-fmt: off
+    let   kept = raw  +  2;
+    // kayo-fmt: on
+    let xs = [kept]
+        // own-line comment inside pipe chain
+        |> List::push(10) // trailing comment inside pipe chain
+        |> List::fold(0, |acc, n| acc + n);
+    Option::Some(xs)
+}
+
+test fmt_2d_boundaries {
+    let p = bump(new Pair { /* inline in struct */ x: 1, y: 2 });
+    chain_opt(Option::Some(p))
+}

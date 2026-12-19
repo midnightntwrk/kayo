@@ -19,6 +19,11 @@ mod object;
 pub use object::ObjectOptions;
 pub mod grammar_analysis;
 pub mod html;
+pub mod patterns;
+pub use patterns::{
+    FmtPatternSpec, FmtTokenMatcher, HubEdges, ObligationLegRow, WaiverAuditRow, WaiverScope,
+    WaiverSpec, WaiverStanding,
+};
 mod proofs;
 mod properties;
 pub use properties::*;
@@ -210,6 +215,15 @@ pub struct FlowAuditMetadata {
     /// Optional user-declared metamorphic `[[property]]` checks across cases.
     #[serde(default)]
     pub property: Vec<FlowPropertySpec>,
+    /// Optional `[coverage]` depth-1/depth-2 & intra-fn branch policy.
+    #[serde(default)]
+    pub coverage: crate::lang::coverage::CoverageConfig,
+    /// Optional unified `[[waiver]]` entries (single-item and hub-scoped).
+    #[serde(default)]
+    pub waiver: Vec<patterns::WaiverSpec>,
+    /// Optional host-side `[[fmt_pattern]]` obligations over `SyntaxArena`.
+    #[serde(default)]
+    pub fmt_pattern: Vec<patterns::FmtPatternSpec>,
 }
 
 /// Optional case-grouping rule declared via `[[group]]` in `FLOW.toml`.
@@ -252,6 +266,18 @@ pub struct ObligationSpec {
     /// Reached if listed `"Machine::rule"` / `"Compose::step"` obligations fire dynamically.
     #[serde(default)]
     pub rules: Vec<String>,
+    /// Optional harness-bound World-2 `query` name (`query(source) -> Bool` or `query(Trace<M>) -> Bool`).
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Optional projection name for `query` obligations.
+    #[serde(default)]
+    pub projection: Option<String>,
+    /// Minimum distinct `Holds` cases matching `query` or `fmt_pattern` (default `1`).
+    #[serde(default)]
+    pub min_hits: Option<usize>,
+    /// Optional reference to a declared `[[fmt_pattern]]` ID.
+    #[serde(default)]
+    pub fmt_pattern: Option<String>,
 }
 
 /// Which selection takes precedence over the flow manifest.
@@ -627,6 +653,15 @@ pub struct SpecCoverageReport {
     pub static_refusal_codes: BTreeMap<String, Vec<String>>,
     /// Runtime refusal codes observed across the corpus (`code -> case IDs`).
     pub runtime_refusal_codes: BTreeMap<String, Vec<String>>,
+    /// Dense depth-1 + depth-2 semantic coverage summary (also feeds coverage-guided fuzzing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<Box<crate::lang::coverage::RichCaseCoverage>>,
+    /// Reconciled unified `[[waiver]]` rows (single-item + hub-scoped).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waivers: Vec<patterns::WaiverAuditRow>,
+    /// `Obligation × Leg` differential coverage parity matrix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obligation_leg_matrix: Vec<patterns::ObligationLegRow>,
 }
 
 /// Single law proof row in [`ProofAuditSummary`].
@@ -959,6 +994,51 @@ pub struct FmtCompletenessSummary {
     /// Surviving formatter mutant IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub survived_mutants: Vec<String>,
+    /// 2D Axis 6: Roslyn/Biome trivia shapes exercised (`FmtTriviaShape::ALL`).
+    #[serde(default)]
+    pub trivia_shapes_hit: usize,
+    /// 2D Axis 6 denominator.
+    #[serde(default)]
+    pub trivia_shapes_total: usize,
+    /// Uncovered trivia shape names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_trivia_shapes: Vec<String>,
+    /// 2D Axis 7: Applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D cells exercised.
+    #[serde(default)]
+    pub directive_trivia_hit: usize,
+    /// 2D Axis 7 denominator.
+    #[serde(default)]
+    pub directive_trivia_total: usize,
+    /// Uncovered `fmt_2d::<dir>::<shape>` cells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_directive_trivia: Vec<String>,
+    /// 2D Axis 8: Positive resolved `LR(1)` precedence/associativity conflict cells hit.
+    #[serde(default)]
+    pub lr_conflicts_hit: usize,
+    /// 2D Axis 8 denominator.
+    #[serde(default)]
+    pub lr_conflicts_total: usize,
+    /// Uncovered positive resolved `LR(1)` conflict keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_lr_conflicts: Vec<String>,
+    /// 2D Axis 9: Formable multi-character token merge hazards exercised.
+    #[serde(default)]
+    pub merge_hazards_hit: usize,
+    /// 2D Axis 9 denominator.
+    #[serde(default)]
+    pub merge_hazards_total: usize,
+    /// Uncovered merge hazard tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_merge_hazards: Vec<String>,
+    /// Axis 10: Universal metamorphic formatter operators passed.
+    #[serde(default)]
+    pub metamorphic_passed: usize,
+    /// Axis 10 denominator (5 universal operators).
+    #[serde(default)]
+    pub metamorphic_total: usize,
+    /// Failing metamorphic operator diagnostics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metamorphic_failures: Vec<String>,
 }
 
 /// Run a complete zero-lies hillclimb check on any `hillclimb.toml`, `FLOW.toml`, project
@@ -974,6 +1054,10 @@ pub fn run_audit(target: &Path, opts: &AuditOptions) -> Result<AuditReport, Lang
 ///
 /// # Errors
 /// Propagates input, backend and cache errors.
+#[expect(
+    clippy::large_stack_frames,
+    reason = "top-level audit dispatch constructs AuditReport from external or corpus audit"
+)]
 pub fn run_audit_with_objects(
     target: &Path,
     opts: &AuditOptions,
@@ -981,12 +1065,12 @@ pub fn run_audit_with_objects(
 ) -> Result<AuditReport, LangError> {
     let resolved = resolve_hillclimb_manifest(target);
     let target = resolved.as_path();
-    let flow_meta = load_flow_audit_metadata(target)?;
+    let flow_meta = Box::new(load_flow_audit_metadata(target)?);
     let mut effective = opts.clone();
     effective.run_prove |= flow_meta.audit.needs_proofs();
     let opts = &effective;
     let ledger_path = review_ledger_path(target);
-    let ledger = load_review_ledger(&ledger_path)?;
+    let ledger = Box::new(load_review_ledger(&ledger_path)?);
     let repo_root = find_git_root(target);
     let git_head = git_rev_short("HEAD", repo_root.as_deref());
     let curated = inspect_sibling_mutations_toml(target, repo_root.as_deref());

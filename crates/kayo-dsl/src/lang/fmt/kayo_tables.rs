@@ -20,10 +20,10 @@ use crate::lang::cst_runtime::CompiledGrammarRuntime;
 use crate::lang::grammar_lr::compile_token_dfa;
 use crate::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgNonTerm, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
-    TokenDfa, TokenDfaState,
+    ResolvedConflictCell, ResolvedConflictKind, TokenDfa, TokenDfaState,
 };
 
-const MAGIC: &[u8; 4] = b"KLT1";
+const MAGIC: &[u8; 4] = b"KLT2";
 
 /// Embedded precompiled binary tables generated directly from `semantics/kayo-lang/spec/syntax.kayo`.
 pub(crate) static KAYO_LANG_TABLES_BIN: &[u8] = include_bytes!("kayo_lang_tables.bin");
@@ -272,6 +272,15 @@ pub(crate) fn encode_kayo_lang_tables(g: &CoreGrammar) -> Vec<u8> {
         write_varu32(&mut out, u32::from(tb));
     }
 
+    // 13. Resolved precedence/associativity conflict cells (`KLT2`)
+    write_u32(&mut out, table.resolved_conflicts.len());
+    for cell in &table.resolved_conflicts {
+        write_varu32(&mut out, u32::try_from(cell.state).unwrap_or(0));
+        write_varu32(&mut out, u32::try_from(cell.lookahead_term).unwrap_or(0));
+        write_varu32(&mut out, u32::try_from(cell.reduce_prod).unwrap_or(0));
+        out.push(cell.kind.to_u8());
+    }
+
     out
 }
 
@@ -472,6 +481,24 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         reachable_pairs.push((term_class(ta), term_class(tb)));
     }
 
+    // 13. Resolved precedence/associativity conflict cells (`KLT2`)
+    let rc_cnt = r.read_u32()?;
+    let mut resolved_conflicts = Vec::with_capacity(rc_cnt);
+    for _ in 0..rc_cnt {
+        let state = r.read_varu32()? as usize;
+        let lookahead_term = r.read_varu32()? as usize;
+        let reduce_prod = r.read_varu32()? as usize;
+        let kind_tag = r.read_u8()?;
+        let kind = ResolvedConflictKind::from_u8(kind_tag)
+            .ok_or_else(|| format!("invalid ResolvedConflictKind tag {kind_tag}"))?;
+        resolved_conflicts.push(ResolvedConflictCell {
+            state,
+            lookahead_term,
+            reduce_prod,
+            kind,
+        });
+    }
+
     let lr_table = Arc::new(LrTable {
         cfg: CfgGrammar {
             nonterms,
@@ -487,6 +514,7 @@ pub(crate) fn decode_kayo_lang_tables(bytes: &[u8]) -> Result<KayoLangEngine, St
         actions,
         gotos,
         conflicts: Vec::new(),
+        resolved_conflicts,
         lexical_clashes: Vec::new(),
         is_ll1: false,
         state_limit_exceeded: false,

@@ -821,6 +821,150 @@ fn run_z3(smt: &str) -> Result<Z3Outcome, LangError> {
     }
 }
 
+/// Z3 reachability verdict for a depth-2 consecutive machine rule window `(rule_a -> rule_b)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleWindowProofStatus {
+    /// Provably unreachable (`unsat` under sound scalar-tape frame projection & priority shadowing).
+    Unreachable,
+    /// Unabstracted `sat` model suggesting reachability (advisory hint, never treated as proof).
+    ReachableHint,
+    /// Outside SMT fragment, UF-abstracted `sat`, or solver returned `unknown` / unavailable.
+    Unknown,
+}
+
+/// Checks whether consecutive rule window `(rule_a -> rule_b)` in `machine` is provably
+/// unreachable using sound scalar-tape frame projection, `WhereClause::Emit` ignoring, and
+/// higher-priority rule shadowing (Invariant I-8).
+#[must_use]
+pub fn check_rule_window_reachability(
+    core: &CoreProgram,
+    machine: &str,
+    rule_a: &str,
+    rule_b: &str,
+) -> (RuleWindowProofStatus, String) {
+    let schema = crate::lang::coverage::CoverageSchema::from_program(core);
+    let (Some(&id_a), Some(&id_b)) = (
+        schema.rule_index.get(&(machine.to_owned(), rule_a.to_owned())),
+        schema.rule_index.get(&(machine.to_owned(), rule_b.to_owned())),
+    ) else {
+        return (
+            RuleWindowProofStatus::Unknown,
+            format!("unknown rule in `{machine}`: `{rule_a}` or `{rule_b}`"),
+        );
+    };
+    if !schema.static_rule_windows.contains(&(id_a, id_b)) {
+        return (
+            RuleWindowProofStatus::Unreachable,
+            "statically incompatible machine typestates".to_owned(),
+        );
+    }
+    let Some((query, abstracted)) =
+        super::smt_ir::lower_rule_window(core, machine, rule_a, rule_b)
+    else {
+        return (
+            RuleWindowProofStatus::Unknown,
+            "rule window outside scalar-projected SMT fragment".to_owned(),
+        );
+    };
+    if query.contradictory() {
+        return (
+            RuleWindowProofStatus::Unreachable,
+            "contradictory scalar guards".to_owned(),
+        );
+    }
+    let Some(script) = query.premises_only_script() else {
+        return (
+            RuleWindowProofStatus::Unknown,
+            "no SMT guards generated for rule window".to_owned(),
+        );
+    };
+    if !z3_available() {
+        return (
+            RuleWindowProofStatus::Unknown,
+            "z3 binary not available on PATH".to_owned(),
+        );
+    }
+    match run_z3(&script) {
+        Ok(Z3Outcome::Unsat) => (
+            RuleWindowProofStatus::Unreachable,
+            if abstracted {
+                "proved unreachable by Z3 (sound scalar-tape projection)".to_owned()
+            } else {
+                "proved unreachable by Z3".to_owned()
+            },
+        ),
+        Ok(Z3Outcome::Sat(model)) => {
+            if abstracted {
+                // Invariant I-8: UF-abstracted or scalar-projected SAT models are NEVER verified
+                // witnesses — return Unknown so downstream never trusts a spurious UF model!
+                (
+                    RuleWindowProofStatus::Unknown,
+                    "UF/projected SAT model rejected (not a verified witness)".to_owned(),
+                )
+            } else {
+                (
+                    RuleWindowProofStatus::ReachableHint,
+                    format!("reachable hint: {model}"),
+                )
+            }
+        }
+        Ok(Z3Outcome::Unknown(msg)) => (RuleWindowProofStatus::Unknown, format!("z3 unknown: {msg}")),
+        Ok(Z3Outcome::ToolError(msg)) => {
+            (RuleWindowProofStatus::Unknown, format!("z3 tool error: {msg}"))
+        }
+        Err(err) => (RuleWindowProofStatus::Unknown, format!("z3 failed: {err}")),
+    }
+}
+
+/// Checks whether `law_name` qualifies for `standing = "proved"` on a `[[waiver]]` (Invariant I-8).
+///
+/// Strictly requires EITHER:
+/// - A kernel-verified zero-`sorry` Lean theorem (`status == "proved" && zero_sorry`), OR
+/// - A non-vacuous Z3 `status == "proved"` verdict AND, for inductive `LawBody::Steps` laws,
+///   verification that the machine's initial state satisfies the invariant (or non-Steps universal law).
+///
+/// NEVER accepts `QuickCheck` PBT (`obligations::Check::Passed`).
+#[must_use]
+pub fn is_law_proved_for_waiver(
+    core: &CoreProgram,
+    law_name: &str,
+    z3_laws: &[crate::lang::audit::ProofLawRow],
+    lean_theorems: &[crate::lang::audit::ProofLeanRow],
+) -> bool {
+    // 1. Kernel-verified Lean theorem (`zero_sorry == true`, `status == "proved"`).
+    if lean_theorems
+        .iter()
+        .any(|t| t.theorem_name == law_name && t.status == "proved" && t.zero_sorry)
+    {
+        return true;
+    }
+
+    // 2. Non-vacuous Z3 `status == "proved"` row (must NOT be an ungrounded `Steps` invariant).
+    let z3_proved = z3_laws
+        .iter()
+        .any(|l| l.law_name == law_name && l.status == "proved");
+    if !z3_proved {
+        return false;
+    }
+    let Some(law) = core.laws.iter().find(|l| l.name == law_name) else {
+        return false;
+    };
+    match &law.body {
+        LawBody::Expr(_) | LawBody::ForallVal { .. } => true,
+        LawBody::Steps { .. } => {
+            // Invariant I-8: A 1-step `M::steps` law proves transition preservation only;
+            // to grant `standing = "proved"` for unreachability, it must also be backed by a
+            // separate base-case law (`<law_name>_init` or `<law_name>_base`) proved by Z3!
+            let init_names = [format!("{law_name}_init"), format!("{law_name}_base")];
+            z3_laws
+                .iter()
+                .any(|l| init_names.contains(&l.law_name) && l.status == "proved")
+        }
+        LawBody::Runs { .. } => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

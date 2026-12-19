@@ -14,7 +14,8 @@ mod cleanups;
 mod corpus_exclude;
 pub mod generic;
 pub(crate) mod kayo_tables;
-mod lint;
+pub(crate) mod lint;
+pub mod metamorphic;
 mod metrics;
 mod oracle;
 mod trivia_emit;
@@ -27,25 +28,34 @@ use thiserror::Error;
 pub use cleanups::{expand_smashed_lines, sort_imports};
 pub use corpus_exclude::{SourceCorpusExclusionCache, is_source_corpus_excluded};
 pub use generic::{
-    GenericFmtCoverage, GenericFmtMutantKind, GenericFormatDetailed, expand_grammar_smashed_lines,
-    format_grammar_range, format_grammar_resilient, format_grammar_source,
-    format_grammar_source_detailed, format_grammar_source_with_lints,
-    format_grammar_source_with_mutant, grammar_format_directive_keys, grammar_production_labels,
-    reachable_terminal_pairs,
+    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
+    GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,
+    format_grammar_resilient, format_grammar_source, format_grammar_source_detailed,
+    format_grammar_source_detailed_with_lr_hits, format_grammar_source_with_lints,
+    format_grammar_source_with_mutant, grammar_directive_trivia_pairs,
+    grammar_formable_merge_hazards, grammar_format_directive_keys, grammar_lr_spacing_boundaries,
+    grammar_observed_spacing_boundaries, grammar_observed_terminal_pairs,
+    grammar_positive_resolved_conflicts, grammar_production_labels, reachable_terminal_pairs,
 };
 pub use lint::{LintTextEdit, SmashedLineLint};
+pub use metamorphic::{MetamorphicOpResult, MetamorphicSuiteResult};
 pub use metrics::LintRule;
 pub use oracle::{synthesize_crlf, synthesize_crlf_from_arena};
 
 use generic::{
-    format_grammar_cst_once, format_range_from_parsed, format_resilient_from_parsed,
+    applicable_directive_trivia_pairs, format_grammar_cst_once, format_range_from_parsed,
+    format_resilient_from_parsed, observed_spacing_boundaries, reachable_lr_spacing_boundaries,
 };
 use kayo_tables::kayo_lang_engine;
 use oracle::{
     check_comment_attachment_fidelity_arena, check_token_spelling_fidelity_arena, first_diff_line,
 };
 
-use crate::lang::cst::{GrammarCstResult, parse_grammar_cst_with_runtime};
+use std::collections::BTreeSet;
+
+use crate::lang::cst::{
+    GrammarCstResult, parse_grammar_cst_with_runtime, parse_grammar_cst_with_runtime_and_lr_hits,
+};
 use crate::lang::hash::canon_surface;
 use crate::lang::parser::parse_program;
 use crate::lang::span::{LangError, Span};
@@ -56,6 +66,71 @@ use crate::lang::span::{LangError, Span};
 pub fn parse_kayo_cst(src: &str) -> GrammarCstResult {
     let eng = kayo_lang_engine();
     parse_grammar_cst_with_runtime(&eng.runtime, src, false)
+}
+
+/// Parses a `.kayo` source string while recording any resolved `LR(1)` precedence/associativity
+/// conflict cells exercised during parsing into `lr_hits`.
+#[must_use]
+pub fn parse_kayo_cst_with_lr_hits(
+    src: &str,
+    lr_hits: &mut BTreeSet<String>,
+) -> GrammarCstResult {
+    let eng = kayo_lang_engine();
+    parse_grammar_cst_with_runtime_and_lr_hits(&eng.runtime, src, false, Some(lr_hits))
+}
+
+/// Returns all positive (Shift/Reduce, excluding `non_assoc`) resolved `LR(1)` conflict keys
+/// in `syntax.kayo`.
+#[must_use]
+pub fn kayo_lang_positive_resolved_conflicts() -> Vec<String> {
+    kayo_lang_engine().runtime.positive_resolved_conflict_keys()
+}
+
+/// Returns all formable multi-character token merge hazards in `syntax.kayo`.
+#[must_use]
+pub fn kayo_lang_formable_merge_hazards() -> Vec<String> {
+    kayo_lang_engine().runtime.formable_merge_hazards()
+}
+
+/// Returns all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `syntax.kayo`.
+#[must_use]
+pub fn kayo_lang_directive_trivia_pairs() -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
+    applicable_directive_trivia_pairs(&kayo_lang_engine().declared_directive_keys)
+}
+
+/// Returns `LR(1)`-reachable 2D spacing boundary pairs for `syntax.kayo`'s spacing directives.
+#[must_use]
+pub fn kayo_lang_lr_spacing_boundaries() -> Vec<(String, String)> {
+    let eng = kayo_lang_engine();
+    reachable_lr_spacing_boundaries(&eng.runtime, &eng.declared_directive_keys)
+}
+
+/// Maps observed `(prev_tid, next_tid)` terminal-ID pairs from `syntax.kayo` formatting into 2D
+/// spacing boundary pairs.
+#[must_use]
+pub fn kayo_lang_observed_spacing_boundaries(
+    term_pairs: &BTreeSet<(u16, u16)>,
+) -> BTreeSet<(String, String)> {
+    let eng = kayo_lang_engine();
+    observed_spacing_boundaries(&eng.runtime, term_pairs, &eng.declared_directive_keys)
+}
+
+/// Runs all 5 universal metamorphic formatter operators over `syntax.kayo` and `corpus_sources`.
+#[must_use]
+pub fn run_kayo_metamorphic_suite(corpus_sources: &[String]) -> MetamorphicSuiteResult {
+    let eng = kayo_lang_engine();
+    metamorphic::run_metamorphic_suite(&eng.runtime, &eng.policy, corpus_sources)
+}
+
+/// Runs all 5 universal metamorphic formatter operators over any user-defined `CoreGrammar`.
+#[must_use]
+pub fn run_grammar_metamorphic_suite(
+    g: &crate::lang::core_ir::CoreGrammar,
+    corpus_sources: &[String],
+) -> MetamorphicSuiteResult {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = generic::cached_format_policy_for(g);
+    metamorphic::run_metamorphic_suite(&rt, &policy, corpus_sources)
 }
 
 /// Computes the deterministic World-2 BLAKE3 policy digest of `syntax.kayo`'s active formatting
@@ -81,6 +156,12 @@ pub fn kayo_lang_production_labels() -> &'static [String] {
 #[must_use]
 pub fn kayo_lang_directive_keys() -> &'static [String] {
     &kayo_lang_engine().declared_directive_keys
+}
+
+/// Returns the precompiled `syntax.kayo` formatting policy (used by host `[[fmt_pattern]]`).
+#[must_use]
+pub(crate) fn kayo_lang_policy() -> &'static generic::CompiledFormatPolicy {
+    &kayo_lang_engine().policy
 }
 
 /// Returns all reachable adjacent terminal-class pairs in `syntax.kayo`.

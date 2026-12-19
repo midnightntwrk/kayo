@@ -29,10 +29,14 @@ use crate::lang::syntax_tree::{
 };
 
 pub use crate::lang::fmt::generic::{
-    GenericFmtCoverage, GenericFmtMutantKind, GenericFormatDetailed, expand_grammar_smashed_lines,
-    format_grammar_source, format_grammar_source_detailed, format_grammar_source_with_lints,
-    format_grammar_source_with_mutant, grammar_format_directive_keys, grammar_production_labels,
-    reachable_terminal_pairs,
+    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
+    GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_source,
+    format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
+    format_grammar_source_with_lints, format_grammar_source_with_mutant,
+    grammar_directive_trivia_pairs, grammar_formable_merge_hazards, grammar_format_directive_keys,
+    grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
+    grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts,
+    grammar_production_labels, reachable_terminal_pairs,
 };
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
@@ -1121,14 +1125,23 @@ pub fn parse_grammar_cst_with_options(
 /// Core compiled shift-reduce parser building a flat index-based [`SyntaxArena`] directly
 /// (4 `Vec` allocations total per file, zero `Arc`/`Box<str>` per node/token, strict LR stack
 /// lockstep `child_stack.len() + 1 == state_stack.len()`, and FIRST-set declaration-sync fallback).
-#[expect(
-    clippy::too_many_lines,
-    reason = "shift-reduce flat-arena CST builder with lookahead cache, CPCT+ recovery, and FIRST-set sync"
-)]
 pub(crate) fn parse_grammar_cst_with_runtime(
     rt: &CompiledGrammarRuntime,
     src: &str,
     build_ast: bool,
+) -> GrammarCstResult {
+    parse_grammar_cst_with_runtime_and_lr_hits(rt, src, build_ast, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "shift-reduce flat-arena CST builder with lookahead cache, CPCT+ recovery, and FIRST-set sync"
+)]
+pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
+    rt: &CompiledGrammarRuntime,
+    src: &str,
+    build_ast: bool,
+    mut lr_conflict_hits: Option<&mut std::collections::BTreeSet<String>>,
 ) -> GrammarCstResult {
     let prod_meta = Arc::clone(&rt.prod_meta);
     let mut arena = SyntaxArena::with_capacity_for(src);
@@ -1165,6 +1178,11 @@ pub(crate) fn parse_grammar_cst_with_runtime(
         };
 
         let action = tok_res.map_or(PackedAction::Error, |(tid, _)| rt.action(state, tid));
+        if let (Some(hits), Some((tid, _))) = (&mut lr_conflict_hits, tok_res)
+            && let Some(key) = rt.resolved_conflict_at(state, tid)
+        {
+            hits.insert(key.to_owned());
+        }
 
         match (tok_res, action) {
             (Some((tid, next_pos)), PackedAction::Shift(next_state)) => {

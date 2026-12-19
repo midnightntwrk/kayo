@@ -334,6 +334,7 @@ pub(super) struct StepResult {
     pub(super) tapes: BTreeMap<String, Val>,
     pub(super) state: Val,
     pub(super) event: Val,
+    pub(super) fired_rule_id: Option<u32>,
 }
 
 pub(super) enum StepFlow {
@@ -413,6 +414,8 @@ pub(super) struct World<'a> {
     pub(super) last_node_id: Rc<Cell<Option<u64>>>,
     /// Active function call recursion depth guard (prevents native stack overflow on non-terminating mutants).
     pub(super) call_depth: Rc<Cell<u32>>,
+    /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
+    pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
 }
 
 /// Host stack-safety guard on nested function call depth in `core_eval` (yields `Incomplete`,
@@ -526,6 +529,7 @@ pub(crate) fn eval_consts_for_elaboration(program: &CoreProgram) -> Result<(), s
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        rich_cov: None,
     };
     for c in &program.consts {
         match eval_expr(&c.value, &world, &Env::new()) {
@@ -606,6 +610,7 @@ pub fn eval_program_all_tests_with_grammar_coverage(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        rich_cov: None,
     };
 
     for c in &program.consts {
@@ -777,6 +782,7 @@ pub fn eval_program_with_grammar_coverage(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        rich_cov: None,
     };
 
     for c in &program.consts {
@@ -895,6 +901,7 @@ pub fn eval_tests_batch_with_wasm_hooks(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        rich_cov: None,
     };
 
     for c in &program.consts {
@@ -1065,6 +1072,7 @@ pub(super) fn with_mode<'a>(w: &World<'a>, mode: u8) -> World<'a> {
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
+        rich_cov: w.rich_cov.as_ref().map(Rc::clone),
     }
 }
 
@@ -1089,6 +1097,7 @@ pub(super) fn with_hooks<'a>(w: &World<'a>, mut extra: Vec<HookEntry>) -> World<
         next_cst_id: Rc::clone(&w.next_cst_id),
         last_node_id: Rc::clone(&w.last_node_id),
         call_depth: Rc::clone(&w.call_depth),
+        rich_cov: w.rich_cov.as_ref().map(Rc::clone),
     }
 }
 
@@ -1127,6 +1136,166 @@ fn function_world<'a>(
         next_cst_id: Rc::new(Cell::new(1)),
         last_node_id: Rc::new(Cell::new(None)),
         call_depth: Rc::new(Cell::new(0)),
+        rich_cov: None,
+    }
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] with dense opt-in
+/// [`crate::lang::coverage::RichCaseCoverage`] collection (depth-1 + depth-2).
+#[must_use]
+pub fn eval_program_with_rich_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
+    let collector = Rc::new(RefCell::new(
+        crate::lang::coverage::RichCoverageCollector::new(schema),
+    ));
+    let mut world = function_world(program, wasm_hooks);
+    world.rich_cov = Some(Rc::clone(&collector));
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Refused(r), cov);
+            }
+            EvalFlow::Incomplete(reason) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Incomplete { reason }, cov);
+            }
+            EvalFlow::PropNone => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Finished(Val::None), cov);
+            }
+            EvalFlow::PropErr(e) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Finished(Val::Err(Box::new(e))), cov);
+            }
+        }
+    }
+    let Some(test) = program.tests.first() else {
+        let cov = collector.borrow().into_summary();
+        return (EvalOutcome::Finished(Val::Unit), cov);
+    };
+    world.mode = 2;
+    let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
+        Ok(h) => h,
+        Err(r) => {
+            let cov = collector.borrow().into_summary();
+            return (EvalOutcome::Refused(r), cov);
+        }
+    };
+    world.hooks = hooks;
+    let outcome = match eval_expr(&test.body, &world, &Env::new()) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+    };
+    let mut cov = collector.borrow().into_summary();
+    for (k, v) in world.grammar_hits.borrow().iter() {
+        cov.grammar_label_hits
+            .insert(k.clone(), u32::try_from(*v).unwrap_or(u32::MAX));
+    }
+    (outcome, cov)
+}
+
+/// Evaluate a named World-1 function `fn_name(args...)` with dense opt-in
+/// [`crate::lang::coverage::RichCaseCoverage`] collection.
+#[must_use]
+pub fn eval_fn_with_rich_coverage(
+    program: &CoreProgram,
+    fn_name: &str,
+    args: Vec<Val>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> (EvalOutcome, crate::lang::coverage::RichCaseCoverage) {
+    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
+    let collector = Rc::new(RefCell::new(
+        crate::lang::coverage::RichCoverageCollector::new(schema),
+    ));
+    let mut world = function_world(program, wasm_hooks);
+    world.rich_cov = Some(Rc::clone(&collector));
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Refused(r), cov);
+            }
+            EvalFlow::Incomplete(reason) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Incomplete { reason }, cov);
+            }
+            EvalFlow::PropNone => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Finished(Val::None), cov);
+            }
+            EvalFlow::PropErr(e) => {
+                let cov = collector.borrow().into_summary();
+                return (EvalOutcome::Finished(Val::Err(Box::new(e))), cov);
+            }
+        }
+    }
+    let Some(&func) = world.fns.get(fn_name) else {
+        let cov = collector.borrow().into_summary();
+        return (EvalOutcome::Refused(format!("unknown-entry-fn:{fn_name}")), cov);
+    };
+    *world
+        .fn_hits
+        .borrow_mut()
+        .entry(fn_name.to_owned())
+        .or_default() += 1;
+    let outcome = match eval_call_fn(func, args, &Env::new(), &world) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+    };
+    let cov = collector.borrow().into_summary();
+    (outcome, cov)
+}
+
+/// Evaluate a named World-2 `query` declaration `query_name(args...)` against a sealed
+/// [`CoreProgram`] (used by harness-bound `[[obligation]] query = "..."` checks).
+#[must_use]
+pub fn eval_query_by_name(
+    program: &CoreProgram,
+    query_name: &str,
+    args: Vec<Val>,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> EvalOutcome {
+    let mut world = function_world(program, wasm_hooks);
+    if let Err(reason) = initialize_constants(&mut world) {
+        return EvalOutcome::Refused(reason);
+    }
+    world.mode = 2;
+    let Some(&q) = world.queries.get(query_name) else {
+        return EvalOutcome::Refused(format!("unknown-query:{query_name}"));
+    };
+    if q.params.len() != args.len() {
+        return EvalOutcome::Refused(format!(
+            "query-arity-mismatch:{query_name}:expected-{}:got-{}",
+            q.params.len(),
+            args.len()
+        ));
+    }
+    let mut qenv = Env::new();
+    for (p, v) in q.params.iter().zip(args) {
+        qenv.insert(p.id, coerce_type(&p.ty, v));
+    }
+    match eval_expr(&q.body, &world, &qenv) {
+        EvalFlow::Ok(v) => EvalOutcome::Finished(coerce_type(&q.ret_ty, v)),
+        EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+        EvalFlow::Incomplete(reason) => EvalOutcome::Incomplete { reason },
+        EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+        EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
     }
 }
 

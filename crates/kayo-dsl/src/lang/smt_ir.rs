@@ -360,6 +360,7 @@ struct Lower<'a> {
     fuel: usize,
     shared: Option<BTreeMap<String, E>>,
     projected_pattern: bool,
+    ignore_emit: bool,
     observations: Option<Observations<'a>>,
 }
 
@@ -373,6 +374,7 @@ impl<'a> Lower<'a> {
             observations: None,
             shared: None,
             projected_pattern: false,
+            ignore_emit: false,
         }
     }
     fn fresh(&mut self) -> SmtVarId {
@@ -1013,7 +1015,11 @@ impl<'a> Lower<'a> {
                     self.pattern(p, &Binding::Scalar(bound), &mut bindings)?;
                     scope.extend(bindings);
                 }
-                WhereClause::Emit(..) => return None,
+                WhereClause::Emit(..) => {
+                    if !self.ignore_emit {
+                        return None;
+                    }
+                }
             }
         }
         Some(scope)
@@ -1133,7 +1139,7 @@ impl<'a> Lower<'a> {
 }
 
 impl Query {
-    fn contradictory(&self) -> bool {
+    pub(crate) fn contradictory(&self) -> bool {
         use SmtCmpOp::{Eq, Ge, Gt, Le, Lt, Ne};
         self.guards.iter().enumerate().any(|(i, a)| {
             let E::Cmp(op, lhs, rhs) = a else {
@@ -1309,4 +1315,182 @@ impl Plan {
         }
         (plan, overlaps)
     }
+}
+
+/// Lowers a depth-2 consecutive machine rule window `(rule_a -> rule_b)` using sound scalar-tape
+/// frame projection, ignoring `WhereClause::Emit`, and negating lowerable higher-priority
+/// same-state rules.
+///
+/// Returns `Some((query, abstracted))` where `query.premises_only_script()` is `Unsat` ONLY if
+/// `rule_b` is provably unreachable immediately after `rule_a` (100% sound over-approximation for
+/// `Unsat`; `Sat` models when `abstracted == true` MUST NOT be treated as verified witnesses).
+#[expect(clippy::too_many_lines, reason = "lowers priority shadowing, rule_a transition, scalar frame, and rule_b enabledness")]
+pub(crate) fn lower_rule_window(
+    core: &CoreProgram,
+    machine_name: &str,
+    first_rule: &str,
+    second_rule: &str,
+) -> Option<(Query, bool)> {
+    let m = core.machines.iter().find(|m| m.name == machine_name)?;
+    let (idx_a, r_a) = m
+        .rules
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.name == first_rule)?;
+    let r_b = m.rules.iter().find(|r| r.name == second_rule)?;
+
+    let mut c = Lower::new(core);
+    c.ignore_emit = true;
+    c.observations = Some(Observations {
+        effects: &core.fn_effects,
+    });
+
+    // Scalar-tape frame projection: model all scalar tapes concretely, non-scalar tapes as framed.
+    let mut pre = Tapes::new();
+    let mut has_non_scalar_tape = false;
+    for t in &m.tapes {
+        if let Some(v) = c.input(&t.ty) {
+            pre.insert(t.name.clone(), Binding::Scalar(v));
+        } else {
+            has_non_scalar_tape = true;
+            pre.insert(t.name.clone(), Binding::Tape(t.name.clone()));
+        }
+    }
+
+    // Priority shadowing: negate earlier autonomous rules in the same machine/state whose guards
+    // lower cleanly without projection or UF (omitting non-lowerable earlier rules is a sound
+    // over-approximation for `Unsat`).
+    let a_from = r_a.state_trans.as_ref().map(|st| match &st.from {
+        StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
+    });
+    for earlier in &m.rules[..idx_a] {
+        if earlier.input.is_some() || earlier.has_input_parens {
+            continue;
+        }
+        let e_from = earlier.state_trans.as_ref().map(|st| match &st.from {
+            StatePat::Unit(s) | StatePat::Tuple(s, _) | StatePat::Struct(s, _) => s.as_str(),
+        });
+        if e_from != a_from {
+            continue;
+        }
+        let saved_guards_len = c.query.guards.len();
+        let saved_funcs_len = c.query.functions.len();
+        let saved_proj = c.projected_pattern;
+        let saved_obs = c.observations.take();
+        let lowered_earlier = c.guards(m, earlier, &pre).is_some()
+            && !c.projected_pattern
+            && c.query.functions.len() == saved_funcs_len;
+        c.observations = saved_obs;
+        c.projected_pattern = saved_proj;
+        let added: Vec<E> = c.query.guards.drain(saved_guards_len..).collect();
+        if lowered_earlier && !added.is_empty() {
+            let mut conj = added[0].clone();
+            for g in added.into_iter().skip(1) {
+                conj = E::BoolBin(SmtBoolOp::And, Box::new(conj), Box::new(g));
+            }
+            c.query.guards.push(E::Not(Box::new(conj)));
+        }
+    }
+
+    // Lower rule_a's enabledness on `pre` (best-effort per-clause so non-scalar guards don't abort).
+    let env_a = c.head(m, r_a, &pre)?;
+    let mut scope_a = env_a;
+    let mut dropped_guard = false;
+    for wc in &r_a.where_clauses {
+        match wc {
+            WhereClause::Requires(e) => {
+                if let Some(g) = c.lower_to_smt_ir(e, &scope_a, 0) {
+                    c.query.guards.push(g);
+                } else {
+                    dropped_guard = true;
+                }
+            }
+            WhereClause::Let(p, e) => {
+                if let Some(val) = c.lower_to_smt_ir(e, &scope_a, 0) {
+                    let mut bindings = Scope::new();
+                    let id = c.fresh();
+                    c.query.inputs.push((id, val.sort()));
+                    let var = E::variable(id, val.sort());
+                    c.query.guards.push(var.clone().equal(val));
+                    if c.pattern(p, &Binding::Scalar(var), &mut bindings).is_some() {
+                        scope_a.extend(bindings);
+                    } else {
+                        dropped_guard = true;
+                    }
+                } else {
+                    dropped_guard = true;
+                }
+            }
+            WhereClause::Emit(_) => {}
+        }
+    }
+
+    // Compute scalar-projected post-tapes `post` after rule_a.
+    let mut post = Tapes::new();
+    for t in &m.tapes {
+        let Some(pre_b) = pre.get(&t.name) else {
+            continue;
+        };
+        if let Binding::Scalar(pre_e) = pre_b {
+            if let Some(after_expr) = r_a
+                .diffs
+                .iter()
+                .find(|d| d.tape == t.name)
+                .and_then(|d| d.after.as_ref())
+            {
+                let post_var = c.input(&t.ty)?;
+                if let Some(val) = c
+                    .lower_to_smt_ir(after_expr, &scope_a, 0)
+                    .and_then(|v| v.coerce(&t.ty))
+                {
+                    c.query.updates.push((Some(post_var.clone()), val));
+                } else {
+                    // Unconstrained scalar post-var (sound over-approximation for Unsat).
+                    dropped_guard = true;
+                }
+                post.insert(t.name.clone(), Binding::Scalar(post_var));
+            } else {
+                // Frame condition: untouched scalar tape stays equal to pre_e.
+                post.insert(t.name.clone(), Binding::Scalar(pre_e.clone()));
+            }
+        } else {
+            post.insert(t.name.clone(), Binding::Tape(t.name.clone()));
+        }
+    }
+
+    // Lower rule_b's enabledness on `post`.
+    let env_b = c.head(m, r_b, &post)?;
+    let mut scope_b = env_b;
+    for wc in &r_b.where_clauses {
+        match wc {
+            WhereClause::Requires(e) => {
+                if let Some(g) = c.lower_to_smt_ir(e, &scope_b, 0) {
+                    c.query.guards.push(g);
+                } else {
+                    dropped_guard = true;
+                }
+            }
+            WhereClause::Let(p, e) => {
+                if let Some(val) = c.lower_to_smt_ir(e, &scope_b, 0) {
+                    let mut bindings = Scope::new();
+                    let id = c.fresh();
+                    c.query.inputs.push((id, val.sort()));
+                    let var = E::variable(id, val.sort());
+                    c.query.guards.push(var.clone().equal(val));
+                    if c.pattern(p, &Binding::Scalar(var), &mut bindings).is_some() {
+                        scope_b.extend(bindings);
+                    } else {
+                        dropped_guard = true;
+                    }
+                } else {
+                    dropped_guard = true;
+                }
+            }
+            WhereClause::Emit(_) => {}
+        }
+    }
+
+    let abstracted =
+        has_non_scalar_tape || dropped_guard || c.projected_pattern || !c.query.functions.is_empty();
+    Some((c.query, abstracted))
 }

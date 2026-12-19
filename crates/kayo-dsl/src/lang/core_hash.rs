@@ -3197,6 +3197,133 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
     }
 }
 
+/// Computes a deterministic 1-hop child-interface BLAKE3 digest for a hub-scoped `[[waiver]]`
+/// (`scope = "hub"`), strictly separated from World-1 [`DefDigest`] so hub-waiver tracking never
+/// perturbs World-1 cache keys (Invariant I-7).
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "covers all four hub-waiver families in one deterministic pass")]
+pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"kayo-hub-interface-digest:v1\0");
+    h.update(family.as_bytes());
+    h.update(b"\0");
+    h.update(target.as_bytes());
+    h.update(b"\0");
+
+    let schema = crate::lang::coverage::CoverageSchema::from_program(program);
+    let table = program.digest_table();
+    match family {
+        "syntax_paths" => {
+            // Target may be `"Grammar::NonTerm"` or `"NonTerm"`.
+            let (g_filter, nt_filter) = target
+                .split_once("::")
+                .map_or((None, target), |(g, nt)| (Some(g), nt));
+            for g in &program.grammars {
+                if g_filter.is_some_and(|gf| gf != g.name) {
+                    continue;
+                }
+                let mut child_nts = BTreeSet::new();
+                for nt in &g.nonterms {
+                    if nt.name != nt_filter {
+                        continue;
+                    }
+                    h.update(b"nt:");
+                    h.update(g.name.as_bytes());
+                    h.update(b"::");
+                    h.update(nt.name.as_bytes());
+                    h.update(b"\0");
+                    for r in &nt.rules {
+                        let key = match &r.rhs {
+                            GrammarRhs::Ctor {
+                                enum_name, variant, ..
+                            }
+                            | GrammarRhs::UnitCtor { enum_name, variant } => {
+                                format!("{enum_name}::{variant}")
+                            }
+                            GrammarRhs::BracketVar(_) => "pass".to_owned(),
+                        };
+                        h.update(key.as_bytes());
+                        h.update(b";");
+                        for item in &r.items {
+                            match item {
+                                GrammarItem::TypedNonTerm { nonterm, .. } => {
+                                    child_nts.insert(nonterm.clone());
+                                }
+                                GrammarItem::NonTerm(_) => {
+                                    child_nts.insert(nt.name.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                // 1-hop child nonterminal production signatures.
+                for child_nt in child_nts {
+                    if let Some(nt) = g.nonterms.iter().find(|n| n.name == child_nt) {
+                        h.update(b"child:");
+                        h.update(nt.name.as_bytes());
+                        h.update(b":");
+                        for r in &nt.rules {
+                            let key = match &r.rhs {
+                                GrammarRhs::Ctor {
+                                    enum_name, variant, ..
+                                }
+                                | GrammarRhs::UnitCtor { enum_name, variant } => {
+                                    format!("{enum_name}::{variant}")
+                                }
+                                GrammarRhs::BracketVar(_) => "pass".to_owned(),
+                            };
+                            h.update(key.as_bytes());
+                            h.update(b",");
+                        }
+                        h.update(b"\0");
+                    }
+                }
+            }
+        }
+        "call_edges" => {
+            if let Some(d) = table.defs.get(&(DeclNamespace::Value, target.to_owned())) {
+                h.update(d.semantic.as_bytes());
+            }
+            for &(c1, c2) in &schema.static_call_edges {
+                let src_fn = &schema.fns[c1 as usize].name;
+                let dst_fn = &schema.fns[c2 as usize].name;
+                if src_fn == target || dst_fn == target {
+                    h.update(src_fn.as_bytes());
+                    h.update(b"->");
+                    h.update(dst_fn.as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
+        "rule_windows" => {
+            if let Some(d) = table.defs.get(&(DeclNamespace::Machine, target.to_owned())) {
+                h.update(d.semantic.as_bytes());
+            }
+            for &(r1, r2) in &schema.static_rule_windows {
+                let a = &schema.rules[r1 as usize];
+                if a.machine == target {
+                    h.update(schema.rule_window_id(r1, r2).as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
+        "effect_edges" => {
+            for &(rid, eid) in &schema.static_effect_edges {
+                let r = &schema.rules[rid as usize];
+                let e = &schema.effect_ops[eid as usize];
+                if r.machine == target || e.effect == target {
+                    h.update(schema.effect_edge_id(rid, eid).as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
+        _ => {}
+    }
+
+    format!("blake3:{}", h.finalize().to_hex())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

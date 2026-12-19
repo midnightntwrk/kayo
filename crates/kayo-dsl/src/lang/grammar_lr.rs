@@ -420,6 +420,73 @@ pub enum LrAction {
     NonAssocError,
 }
 
+/// Classification of a shift/reduce conflict resolved by `precedence { ... }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum ResolvedConflictKind {
+    /// Tighter shift precedence level won over reduce production.
+    ShiftWins,
+    /// Tighter reduce precedence level won over shift lookahead.
+    ReduceWins,
+    /// Equal precedence level resolved to reduce via `left` associativity.
+    LeftAssocReduce,
+    /// Equal precedence level resolved to shift via `right` associativity.
+    RightAssocShift,
+    /// Equal precedence level resolved to syntax error via `non_assoc`.
+    NonAssocReject,
+}
+
+impl ResolvedConflictKind {
+    /// Stable short tag for coverage obligation identifiers.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::ShiftWins => "shift",
+            Self::ReduceWins => "reduce",
+            Self::LeftAssocReduce => "left",
+            Self::RightAssocShift => "right",
+            Self::NonAssocReject => "non_assoc",
+        }
+    }
+
+    /// Compact binary discriminant for `KLT2` static tables.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::ShiftWins => 0,
+            Self::ReduceWins => 1,
+            Self::LeftAssocReduce => 2,
+            Self::RightAssocShift => 3,
+            Self::NonAssocReject => 4,
+        }
+    }
+
+    /// Decodes a `KLT2` binary discriminant.
+    #[must_use]
+    pub const fn from_u8(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::ShiftWins),
+            1 => Some(Self::ReduceWins),
+            2 => Some(Self::LeftAssocReduce),
+            3 => Some(Self::RightAssocShift),
+            4 => Some(Self::NonAssocReject),
+            _ => None,
+        }
+    }
+}
+
+/// One shift/reduce automaton cell resolved by explicit `precedence { ... }` rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct ResolvedConflictCell {
+    /// `LALR(1)` state index.
+    pub state: usize,
+    /// Lookahead terminal index.
+    pub lookahead_term: usize,
+    /// Competing reduction production index.
+    pub reduce_prod: usize,
+    /// Resolution outcome chosen by precedence/associativity.
+    pub kind: ResolvedConflictKind,
+}
+
 /// Compiled `LALR(1)` automaton and parse table for a [`CfgGrammar`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LrTable {
@@ -433,6 +500,8 @@ pub struct LrTable {
     pub gotos: Vec<BTreeMap<usize, usize>>,
     /// Unresolved shift/reduce and reduce/reduce conflicts.
     pub conflicts: Vec<String>,
+    /// Shift/reduce conflict cells resolved by explicit `precedence { ... }` rules.
+    pub resolved_conflicts: Vec<ResolvedConflictCell>,
     /// Per-state lexical determinism clashes (Van Wyk GPCE '07).
     pub lexical_clashes: Vec<String>,
     /// Whether the grammar satisfies `LL(1)`.
@@ -452,6 +521,66 @@ impl LrTable {
             .filter(|(_, p)| matches!(p.action, CfgAction::UserRule { .. }))
             .map(|(idx, p)| (idx, format!("grammar::{grammar_name}::{}", p.label)))
             .collect()
+    }
+
+    /// Canonical key for a terminal ID (`"lit:<text>"` or `"tok:<name>"`), `None` for `Eof`.
+    #[must_use]
+    pub fn term_class(&self, tid: usize) -> Option<String> {
+        match self.cfg.terms.get(tid)? {
+            CfgTerm::Eof => None,
+            CfgTerm::Lit(s) => Some(format!("lit:{s}")),
+            CfgTerm::Tok(n) => Some(format!("tok:{n}")),
+        }
+    }
+
+    /// Exact `LALR(1)`-reachable adjacent terminal pairs `(prev, next)`:
+    /// after shifting `prev` into state `s1`, every non-`Eof`, non-`NonAssocError` lookahead
+    /// terminal `next` in `actions[s1]` can legally follow `prev` (covering `Term -> Term`,
+    /// `Term -> FIRST(NT)`, `LAST(NT) -> Term`, and `LAST(NT1) -> FIRST(NT2)` while respecting
+    /// `precedence` and `non_assoc`).
+    #[must_use]
+    pub fn lr_reachable_terminal_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = BTreeSet::new();
+        for row in &self.actions {
+            for (&a_tid, &act) in row {
+                let LrAction::Shift(s1) = act else {
+                    continue;
+                };
+                let Some(a_cls) = self.term_class(a_tid) else {
+                    continue;
+                };
+                if let Some(next_row) = self.actions.get(s1) {
+                    for (&b_tid, &next_act) in next_row {
+                        if matches!(next_act, LrAction::NonAssocError | LrAction::Accept) {
+                            continue;
+                        }
+                        if let Some(b_cls) = self.term_class(b_tid) {
+                            pairs.insert((a_cls.clone(), b_cls));
+                        }
+                    }
+                }
+            }
+        }
+        pairs.into_iter().collect()
+    }
+
+    /// Canonical coverage key for a resolved precedence/associativity conflict cell,
+    /// grouped by `(reduce_prod_label, lookahead_class, kind)` so duplicate parser contexts
+    /// for the same operator pair collapse to one obligation.
+    #[must_use]
+    pub fn resolved_conflict_key(
+        &self,
+        cell: ResolvedConflictCell,
+        prod_label_override: Option<&str>,
+    ) -> Option<String> {
+        let la = self.term_class(cell.lookahead_term)?;
+        let prod_label = prod_label_override
+            .or_else(|| self.cfg.prods.get(cell.reduce_prod).map(|p| p.label.as_str()))
+            .filter(|s| !s.is_empty())?;
+        Some(format!(
+            "lr_conflict::{prod_label}::{la}::{}",
+            cell.kind.tag()
+        ))
     }
 }
 
@@ -1224,6 +1353,7 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
     let mut gotos: Vec<BTreeMap<usize, usize>> = vec![BTreeMap::new(); states.len()];
     let mut conflicts = Vec::new();
     let mut seen_conflicts = BTreeSet::new();
+    let mut resolved_conflicts = Vec::new();
 
     for sid in 0..states.len() {
         // Fill shifts and gotos
@@ -1283,22 +1413,52 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
                             std::cmp::Ordering::Less => {
                                 // Tighter reduce level wins
                                 actions[sid].insert(la, LrAction::Reduce(rp));
+                                resolved_conflicts.push(ResolvedConflictCell {
+                                    state: sid,
+                                    lookahead_term: la,
+                                    reduce_prod: rp,
+                                    kind: ResolvedConflictKind::ReduceWins,
+                                });
                             }
                             std::cmp::Ordering::Greater => {
                                 // Tighter shift level wins
                                 actions[sid].insert(la, LrAction::Shift(shift_target));
+                                resolved_conflicts.push(ResolvedConflictCell {
+                                    state: sid,
+                                    lookahead_term: la,
+                                    reduce_prod: rp,
+                                    kind: ResolvedConflictKind::ShiftWins,
+                                });
                             }
                             std::cmp::Ordering::Equal => {
                                 // Equal precedence level: resolve by associativity
                                 match r_assoc {
                                     Assoc::Left => {
                                         actions[sid].insert(la, LrAction::Reduce(rp));
+                                        resolved_conflicts.push(ResolvedConflictCell {
+                                            state: sid,
+                                            lookahead_term: la,
+                                            reduce_prod: rp,
+                                            kind: ResolvedConflictKind::LeftAssocReduce,
+                                        });
                                     }
                                     Assoc::Right => {
                                         actions[sid].insert(la, LrAction::Shift(shift_target));
+                                        resolved_conflicts.push(ResolvedConflictCell {
+                                            state: sid,
+                                            lookahead_term: la,
+                                            reduce_prod: rp,
+                                            kind: ResolvedConflictKind::RightAssocShift,
+                                        });
                                     }
                                     Assoc::NonAssoc => {
                                         actions[sid].insert(la, LrAction::NonAssocError);
+                                        resolved_conflicts.push(ResolvedConflictCell {
+                                            state: sid,
+                                            lookahead_term: la,
+                                            reduce_prod: rp,
+                                            kind: ResolvedConflictKind::NonAssocReject,
+                                        });
                                     }
                                 }
                             }
@@ -1320,6 +1480,8 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         }
     }
 
+    resolved_conflicts.sort_unstable();
+    resolved_conflicts.dedup();
     let lexical_clashes = check_state_lexical_determinism(grammar, &cfg, &actions);
 
     LrTable {
@@ -1328,6 +1490,7 @@ pub fn build_lalr1_table(grammar: &CoreGrammar) -> LrTable {
         actions,
         gotos,
         conflicts,
+        resolved_conflicts,
         lexical_clashes,
         is_ll1,
         state_limit_exceeded,

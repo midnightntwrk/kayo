@@ -24,11 +24,420 @@ use crate::lang::cst::{
     PrecArity, parse_grammar_cst_resilient, parse_grammar_cst_with_options,
 };
 use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
+use crate::lang::grammar_lr::{CfgAction, CfgTerm};
 use crate::lang::syntax_tree::{
     ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, SyntaxKind, TokenId, offset_to_line_col,
 };
 use crate::lang::trivia::TriviaKind;
+
+/// High-level declarative `format { ... }` directive category for 2D formatter coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FmtDirectiveKind {
+    /// `block` multi-line brace layout.
+    Block,
+    /// `inline` single-line brace layout.
+    Inline,
+    /// `line` one-item-per-line vertical layout.
+    Line,
+    /// `soft_line` author-steered trailing newline.
+    SoftLine,
+    /// `blank_line` vertical list separated by blank lines.
+    BlankLine,
+    /// `chain` flat-indented infix operator chain.
+    Chain,
+    /// `group` adjacent declaration grouping.
+    Group,
+    /// `steerable` trailing-sep / newline-steered list.
+    Steerable,
+    /// `tight` zero-space production/group layout.
+    Tight,
+}
+
+impl FmtDirectiveKind {
+    /// Stable lowercase identifier for coverage keys (`fmt_2d::<dir>::<trivia>`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Inline => "inline",
+            Self::Line => "line",
+            Self::SoftLine => "soft_line",
+            Self::BlankLine => "blank_line",
+            Self::Chain => "chain",
+            Self::Group => "group",
+            Self::Steerable => "steerable",
+            Self::Tight => "tight",
+        }
+    }
+}
+
+/// Concrete Roslyn/Biome trivia and structural shape classification for 2D formatter coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FmtTriviaShape {
+    /// Leading `//` comment on its own line.
+    OwnLineComment,
+    /// Trailing `//` comment on the same line as a token.
+    TrailingLineComment,
+    /// Inline `/* ... */` comment on the same line before a following token.
+    InlineBlockComment,
+    /// Leading `/* ... */` comment occurring after a newline (e.g. `\n /* c */ ;`).
+    NewlineBlockComment,
+    /// Own-line `// kayo-fmt: off` directive in leading trivia.
+    FmtOffOwnLine,
+    /// Trailing `// kayo-fmt: off` directive on the same line as code.
+    FmtOffTrailing,
+    /// Preserved blank line in leading trivia.
+    BlankLine,
+    /// Comment attached to the synthetic `Eof` token.
+    EofComment,
+    /// Empty container/list (0 elements).
+    Empty,
+    /// Single-element container/list.
+    SingleElem,
+    /// Multi-line container/chain/list.
+    MultiLine,
+}
+
+impl FmtTriviaShape {
+    /// Exhaustive list of all trivia & container shapes.
+    pub const ALL: &'static [Self] = &[
+        Self::OwnLineComment,
+        Self::TrailingLineComment,
+        Self::InlineBlockComment,
+        Self::NewlineBlockComment,
+        Self::FmtOffOwnLine,
+        Self::FmtOffTrailing,
+        Self::BlankLine,
+        Self::EofComment,
+        Self::Empty,
+        Self::SingleElem,
+        Self::MultiLine,
+    ];
+
+    /// Stable `snake_case` identifier for coverage keys.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OwnLineComment => "own_line_comment",
+            Self::TrailingLineComment => "trailing_line_comment",
+            Self::InlineBlockComment => "inline_block_comment",
+            Self::NewlineBlockComment => "newline_block_comment",
+            Self::FmtOffOwnLine => "fmt_off_own_line",
+            Self::FmtOffTrailing => "fmt_off_trailing",
+            Self::BlankLine => "blank_line",
+            Self::EofComment => "eof_comment",
+            Self::Empty => "empty",
+            Self::SingleElem => "single_elem",
+            Self::MultiLine => "multi_line",
+        }
+    }
+}
+
+/// Enumerates genuinely achievable `(FmtDirectiveKind, FmtTriviaShape)` 2D coverage cells for a
+/// grammar based strictly on the directive kinds declared in its `format { ... }` block.
+#[must_use]
+#[expect(clippy::too_many_lines, reason = "maps declared format directives to applicable 2D trivia shapes")]
+pub fn applicable_directive_trivia_pairs(
+    declared_keys: &[String],
+) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
+    let mut kinds = BTreeSet::new();
+    for k in declared_keys {
+        let bare = k.rsplit_once(':').map_or(k.as_str(), |(lhs, _)| {
+            lhs.rsplit_once(':').map_or(lhs, |(_, verb)| verb)
+        });
+        let verb = k
+            .strip_prefix("in:")
+            .and_then(|rest| rest.split_once(':'))
+            .map_or(k.as_str(), |(_, tail)| tail)
+            .split(':')
+            .next()
+            .unwrap_or(bare);
+        match verb {
+            "block" => {
+                kinds.insert(FmtDirectiveKind::Block);
+            }
+            "inline" => {
+                kinds.insert(FmtDirectiveKind::Inline);
+            }
+            "line" => {
+                kinds.insert(FmtDirectiveKind::Line);
+            }
+            "soft_line" => {
+                kinds.insert(FmtDirectiveKind::SoftLine);
+            }
+            "blank_line" => {
+                kinds.insert(FmtDirectiveKind::BlankLine);
+            }
+            "chain" => {
+                kinds.insert(FmtDirectiveKind::Chain);
+            }
+            "group" => {
+                kinds.insert(FmtDirectiveKind::Group);
+            }
+            "steerable" => {
+                kinds.insert(FmtDirectiveKind::Steerable);
+            }
+            "tight" => {
+                kinds.insert(FmtDirectiveKind::Tight);
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for kind in kinds {
+        let shapes: &[FmtTriviaShape] = match kind {
+            FmtDirectiveKind::Block => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::InlineBlockComment,
+                FmtTriviaShape::NewlineBlockComment,
+                FmtTriviaShape::FmtOffOwnLine,
+                FmtTriviaShape::BlankLine,
+                FmtTriviaShape::Empty,
+                FmtTriviaShape::MultiLine,
+            ],
+            FmtDirectiveKind::Steerable => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::InlineBlockComment,
+                FmtTriviaShape::NewlineBlockComment,
+                FmtTriviaShape::FmtOffOwnLine,
+                FmtTriviaShape::Empty,
+                FmtTriviaShape::SingleElem,
+                FmtTriviaShape::MultiLine,
+            ],
+            FmtDirectiveKind::Inline => &[
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::InlineBlockComment,
+                FmtTriviaShape::Empty,
+                FmtTriviaShape::SingleElem,
+            ],
+            FmtDirectiveKind::Line | FmtDirectiveKind::BlankLine => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::BlankLine,
+                FmtTriviaShape::FmtOffOwnLine,
+            ],
+            FmtDirectiveKind::Chain => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::MultiLine,
+            ],
+            FmtDirectiveKind::Group => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::BlankLine,
+            ],
+            FmtDirectiveKind::Tight => &[
+                FmtTriviaShape::TrailingLineComment,
+                FmtTriviaShape::InlineBlockComment,
+            ],
+            FmtDirectiveKind::SoftLine => &[
+                FmtTriviaShape::OwnLineComment,
+                FmtTriviaShape::TrailingLineComment,
+            ],
+        };
+        for &shape in shapes {
+            out.push((kind, shape));
+        }
+    }
+    out
+}
+
+/// Coarse terminal role used for bounded 2D LR-reachable spacing-boundary coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpacingTokenRole {
+    /// Identifier, keyword, or scalar literal atom (identical spacing behavior).
+    Atom,
+    /// Opening delimiter (`(`, `[`, `{`).
+    OpenDelim,
+    /// Closing delimiter (`)`, `]`, `}`).
+    CloseDelim,
+    /// Operator or punctuation token.
+    Punct,
+}
+
+impl SpacingTokenRole {
+    /// Classifies a `CfgTerm` into its coarse spacing role (`None` for `Eof`).
+    #[must_use]
+    pub fn of_term(term: &CfgTerm) -> Option<Self> {
+        match term {
+            CfgTerm::Eof => None,
+            CfgTerm::Tok(_) => Some(Self::Atom),
+            CfgTerm::Lit(s) => match s.as_str() {
+                "(" | "[" | "{" => Some(Self::OpenDelim),
+                ")" | "]" | "}" => Some(Self::CloseDelim),
+                _ if s
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') =>
+                {
+                    Some(Self::Atom)
+                }
+                _ => Some(Self::Punct),
+            },
+        }
+    }
+
+    /// Stable short role tag.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Atom => "atom",
+            Self::OpenDelim => "open",
+            Self::CloseDelim => "close",
+            Self::Punct => "punct",
+        }
+    }
+}
+
+fn collect_directional_spacing_lits(declared_keys: &[String]) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    let mut check_before = BTreeSet::new();
+    let mut check_after = BTreeSet::new();
+    for include_scoped in [false, true] {
+        for k in declared_keys {
+            if !include_scoped && k.starts_with("in:") {
+                continue;
+            }
+            if let Some((_, tail)) = k.rsplit_once(':') {
+                if k.contains("tight_before:") || k.contains("space_before:") {
+                    check_before.insert(tail);
+                }
+                if k.contains("tight_after:") || k.contains("space_after:") {
+                    check_after.insert(tail);
+                }
+                if k.contains("tight_around:") {
+                    check_before.insert(tail);
+                    check_after.insert(tail);
+                }
+            }
+        }
+        if !check_before.is_empty() || !check_after.is_empty() {
+            break;
+        }
+    }
+    (check_before, check_after)
+}
+
+/// Computes exact `LR(1)`-reachable 2D spacing boundary obligations for every spacing-directive
+/// literal `L` declared in `format { ... }`, respecting directive direction:
+/// - `tight_before` / `space_before` -> `(prev_role -> lit:L)`
+/// - `tight_after` / `space_after` -> `(lit:L -> next_role)`
+/// - `tight_around` -> both directions
+#[must_use]
+pub(crate) fn reachable_lr_spacing_boundaries(
+    rt: &CompiledGrammarRuntime,
+    declared_keys: &[String],
+) -> Vec<(String, String)> {
+    let (check_before, check_after) = collect_directional_spacing_lits(declared_keys);
+    if check_before.is_empty() && check_after.is_empty() {
+        return Vec::new();
+    }
+
+    let table = &rt.table;
+    let mut out = BTreeSet::new();
+    for row in &table.actions {
+        for (&a_tid, &act) in row {
+            let crate::lang::grammar_lr::LrAction::Shift(s1) = act else {
+                continue;
+            };
+            let Some(a_term) = table.cfg.terms.get(a_tid) else {
+                continue;
+            };
+            let Some(a_role) = SpacingTokenRole::of_term(a_term) else {
+                continue;
+            };
+            let a_after = matches!(a_term, CfgTerm::Lit(s) if check_after.contains(s.as_str()));
+            let Some(next_row) = table.actions.get(s1) else {
+                continue;
+            };
+            for (&b_tid, &next_act) in next_row {
+                if matches!(
+                    next_act,
+                    crate::lang::grammar_lr::LrAction::NonAssocError
+                        | crate::lang::grammar_lr::LrAction::Accept
+                ) {
+                    continue;
+                }
+                let Some(b_term) = table.cfg.terms.get(b_tid) else {
+                    continue;
+                };
+                let Some(b_role) = SpacingTokenRole::of_term(b_term) else {
+                    continue;
+                };
+                if a_after && let CfgTerm::Lit(a_lit) = a_term {
+                    out.insert((format!("lit:{a_lit}"), format!("role:{}", b_role.name())));
+                }
+                if let CfgTerm::Lit(b_lit) = b_term
+                    && check_before.contains(b_lit.as_str())
+                {
+                    out.insert((format!("role:{}", a_role.name()), format!("lit:{b_lit}")));
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Computes exact observed adjacent terminal-class pairs `(prev, next)` from raw terminal-ID
+/// pairs recorded during formatting (eliminates `tok:*` conflation).
+#[must_use]
+pub(crate) fn observed_terminal_pairs(
+    rt: &CompiledGrammarRuntime,
+    term_pairs: &BTreeSet<(u16, u16)>,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for &(a_tid, b_tid) in term_pairs {
+        if let (Some(a), Some(b)) = (
+            rt.table.term_class(usize::from(a_tid)),
+            rt.table.term_class(usize::from(b_tid)),
+        ) {
+            out.insert((a, b));
+        }
+    }
+    out
+}
+
+/// Computes observed 2D spacing boundary pairs `(prev_role -> lit:L)` and `(lit:L -> next_role)`
+/// from exact terminal-ID pairs recorded during formatting.
+#[must_use]
+pub(crate) fn observed_spacing_boundaries(
+    rt: &CompiledGrammarRuntime,
+    term_pairs: &BTreeSet<(u16, u16)>,
+    declared_keys: &[String],
+) -> BTreeSet<(String, String)> {
+    let (check_before, check_after) = collect_directional_spacing_lits(declared_keys);
+    if check_before.is_empty() && check_after.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut out = BTreeSet::new();
+    for &(a_tid, b_tid) in term_pairs {
+        let Some(a_term) = rt.table.cfg.terms.get(usize::from(a_tid)) else {
+            continue;
+        };
+        let Some(b_term) = rt.table.cfg.terms.get(usize::from(b_tid)) else {
+            continue;
+        };
+        let Some(a_role) = SpacingTokenRole::of_term(a_term) else {
+            continue;
+        };
+        let Some(b_role) = SpacingTokenRole::of_term(b_term) else {
+            continue;
+        };
+        if let CfgTerm::Lit(a_lit) = a_term
+            && check_after.contains(a_lit.as_str())
+        {
+            out.insert((format!("lit:{a_lit}"), format!("role:{}", b_role.name())));
+        }
+        if let CfgTerm::Lit(b_lit) = b_term
+            && check_before.contains(b_lit.as_str())
+        {
+            out.insert((format!("role:{}", a_role.name()), format!("lit:{b_lit}")));
+        }
+    }
+    out
+}
 
 /// Coverage & lint summary produced by formatting any user-defined [`CoreGrammar`] (`FMT-1`/`FMT-2`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,8 +446,16 @@ pub struct GenericFmtCoverage {
     pub prods_hit: BTreeSet<String>,
     /// Declared `format { ... }` directive keys exercised during formatting.
     pub directives_hit: BTreeSet<String>,
-    /// Adjacent terminal-class pairs `(prev, next)` formatted.
+    /// Adjacent formatted token-text pairs `(prev, next)`.
     pub token_pairs_hit: BTreeSet<(String, String)>,
+    /// Exact adjacent `CfgTerm` ID pairs `(prev_tid, next_tid)` (eliminates `tok:*` conflation).
+    pub token_term_pairs_hit: BTreeSet<(u16, u16)>,
+    /// 1D trivia & container shapes observed across formatted CSTs.
+    pub trivia_shapes_hit: BTreeSet<FmtTriviaShape>,
+    /// 2D `(FmtDirectiveKind, FmtTriviaShape)` interactions observed across formatted CSTs.
+    pub directive_trivia_hits: BTreeSet<(FmtDirectiveKind, FmtTriviaShape)>,
+    /// Formable multi-char punctuation / comment `merge_hazards` observed during formatting.
+    pub merge_hazards_hit: BTreeSet<String>,
 }
 
 impl GenericFmtCoverage {
@@ -49,6 +466,14 @@ impl GenericFmtCoverage {
             .extend(other.directives_hit.iter().cloned());
         self.token_pairs_hit
             .extend(other.token_pairs_hit.iter().cloned());
+        self.token_term_pairs_hit
+            .extend(other.token_term_pairs_hit.iter().copied());
+        self.trivia_shapes_hit
+            .extend(other.trivia_shapes_hit.iter().copied());
+        self.directive_trivia_hits
+            .extend(other.directive_trivia_hits.iter().copied());
+        self.merge_hazards_hit
+            .extend(other.merge_hazards_hit.iter().cloned());
     }
 }
 
@@ -125,40 +550,87 @@ pub fn grammar_format_directive_keys(g: &CoreGrammar) -> Vec<String> {
     cached_format_policy(g).declared_keys.clone()
 }
 
-/// Enumerates reachable adjacent terminal-class pairs `(prev, next)` directly from `g`'s
-/// `LR(1)` automaton / `FIRST` + `FOLLOW` sets (for `FMT-2` generic token-boundary completeness).
+/// Enumerates exact `LALR(1)`-reachable adjacent terminal-class pairs `(prev, next)` directly from
+/// `g`'s compiled automaton (covering `Term -> Term`, `Term -> FIRST(NT)`, `LAST(NT) -> Term`,
+/// and `LAST(NT1) -> FIRST(NT2)` while respecting `precedence` and `non_assoc`).
 #[must_use]
 pub fn reachable_terminal_pairs(g: &CoreGrammar) -> Vec<(String, String)> {
     let rt = g.runtime_cache.runtime(g);
-    let table = &rt.table;
-    let mut pairs = BTreeSet::new();
-    let term_class = |tid: usize| -> Option<String> {
-        match &table.cfg.terms[tid] {
-            CfgTerm::Eof => None,
-            CfgTerm::Lit(s) => Some(format!("lit:{s}")),
-            CfgTerm::Tok(name) => Some(format!("tok:{name}")),
-        }
-    };
-    for prod in &table.cfg.prods {
-        for i in 0..prod.rhs.len().saturating_sub(1) {
-            let left_terms: Vec<usize> = match prod.rhs[i] {
-                CfgSym::Term(t) => vec![t],
-                CfgSym::NonTerm(_) => continue,
-            };
-            let right_terms: Vec<usize> = match prod.rhs[i + 1] {
-                CfgSym::Term(t) => vec![t],
-                CfgSym::NonTerm(nt) => table.cfg.first[nt].iter().copied().collect(),
-            };
-            for &lt in &left_terms {
-                for &rt in &right_terms {
-                    if let (Some(a), Some(b)) = (term_class(lt), term_class(rt)) {
-                        pairs.insert((a, b));
-                    }
-                }
-            }
-        }
-    }
-    pairs.into_iter().collect()
+    rt.table.lr_reachable_terminal_pairs()
+}
+
+/// Enumerates all positive (Shift/Reduce, excluding `non_assoc`) resolved `LR(1)` conflict keys
+/// in `g`'s compiled automaton.
+#[must_use]
+pub fn grammar_positive_resolved_conflicts(g: &CoreGrammar) -> Vec<String> {
+    let rt = g.runtime_cache.runtime(g);
+    rt.positive_resolved_conflict_keys()
+}
+
+/// Enumerates all formable multi-character token merge hazards in `g`.
+#[must_use]
+pub fn grammar_formable_merge_hazards(g: &CoreGrammar) -> Vec<String> {
+    let rt = g.runtime_cache.runtime(g);
+    rt.formable_merge_hazards()
+}
+
+/// Enumerates all applicable `(FmtDirectiveKind, FmtTriviaShape)` 2D obligations for `g`.
+#[must_use]
+pub fn grammar_directive_trivia_pairs(g: &CoreGrammar) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
+    let policy = cached_format_policy(g);
+    applicable_directive_trivia_pairs(&policy.declared_keys)
+}
+
+/// Enumerates `LR(1)`-reachable 2D spacing boundaries for every spacing-directive literal in `g`.
+#[must_use]
+pub fn grammar_lr_spacing_boundaries(g: &CoreGrammar) -> Vec<(String, String)> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    reachable_lr_spacing_boundaries(&rt, &policy.declared_keys)
+}
+
+pub(crate) fn cached_format_policy_for(g: &CoreGrammar) -> Arc<CompiledFormatPolicy> {
+    cached_format_policy(g)
+}
+
+/// Maps raw `(prev_tid, next_tid)` terminal-ID pairs observed while formatting `g` into exact
+/// terminal-class pairs `(prev_class, next_class)`.
+#[must_use]
+pub fn grammar_observed_terminal_pairs(
+    g: &CoreGrammar,
+    term_pairs: &BTreeSet<(u16, u16)>,
+) -> BTreeSet<(String, String)> {
+    let rt = g.runtime_cache.runtime(g);
+    observed_terminal_pairs(&rt, term_pairs)
+}
+
+/// Maps raw `(prev_tid, next_tid)` terminal-ID pairs observed while formatting `g` into 2D spacing
+/// boundary pairs.
+#[must_use]
+pub fn grammar_observed_spacing_boundaries(
+    g: &CoreGrammar,
+    term_pairs: &BTreeSet<(u16, u16)>,
+) -> BTreeSet<(String, String)> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    observed_spacing_boundaries(&rt, term_pairs, &policy.declared_keys)
+}
+
+/// Formats `src` under `g` while recording both detailed formatter coverage and any resolved
+/// `LR(1)` precedence/associativity conflict cells exercised during parsing.
+///
+/// # Errors
+/// Returns an error message if `src` fails to parse or fails any preservation/idempotence check.
+pub fn format_grammar_source_detailed_with_lr_hits(
+    g: &CoreGrammar,
+    src: &str,
+    lr_hits: &mut BTreeSet<String>,
+) -> Result<GenericFormatDetailed, String> {
+    let rt = g.runtime_cache.runtime(g);
+    let policy = cached_format_policy(g);
+    let parsed =
+        crate::lang::cst::parse_grammar_cst_with_runtime_and_lr_hits(&rt, src, false, Some(lr_hits));
+    format_parsed_with_runtime(&rt, &policy, src, &parsed, None, true)
 }
 
 /// Topiary-inspired generic self-checking CST formatter for any user-defined [`CoreGrammar`]
@@ -547,17 +1019,17 @@ const TF_SPACE_INSIDE_OPEN: u8 = 1 << 5;
 const TF_DEFAULT_NO_SPACE_BEFORE: u8 = 1 << 6;
 const TF_DEFAULT_NO_SPACE_AFTER: u8 = 1 << 7;
 
-const PF_TIGHT: u16 = 1 << 0;
-const PF_BLOCK: u16 = 1 << 1;
-const PF_INLINE: u16 = 1 << 2;
-const PF_LINE_NT: u16 = 1 << 3;
-const PF_SOFT_LINE: u16 = 1 << 4;
+pub(crate) const PF_TIGHT: u16 = 1 << 0;
+pub(crate) const PF_BLOCK: u16 = 1 << 1;
+pub(crate) const PF_INLINE: u16 = 1 << 2;
+pub(crate) const PF_LINE_NT: u16 = 1 << 3;
+pub(crate) const PF_SOFT_LINE: u16 = 1 << 4;
 const PF_VERBATIM: u16 = 1 << 5;
-const PF_CHAIN: u16 = 1 << 6;
+pub(crate) const PF_CHAIN: u16 = 1 << 6;
 const PF_RECURSIVE_LIST: u16 = 1 << 7;
-const PF_STEERABLE: u16 = 1 << 8;
+pub(crate) const PF_STEERABLE: u16 = 1 << 8;
 const PF_STEERABLE_NO_TRAIL: u16 = 1 << 9;
-const PF_EBNF_SEP: u16 = 1 << 10;
+pub(crate) const PF_EBNF_SEP: u16 = 1 << 10;
 
 const NO_SCOPE: u16 = u16::MAX;
 
@@ -591,12 +1063,12 @@ enum ChildBindingAction {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ProdFormatInfo {
-    flags: u16,
+pub(crate) struct ProdFormatInfo {
+    pub(crate) flags: u16,
     scope_ids: [u16; 2],
     /// Bitmask of `group` equivalence families (bit `k` set iff member of family `k`; up to 64
     /// families, falling back to `group_families` if > 64).
-    group_mask: u64,
+    pub(crate) group_mask: u64,
     group_key: Option<String>,
     /// Index into `prod_steerable_seps` (or `u16::MAX` for default `","`).
     sep_str: Option<String>,
@@ -1132,7 +1604,7 @@ impl CompiledFormatPolicy {
     }
 
     #[inline]
-    fn prod_info_for(&self, kind: SyntaxKind) -> Option<(usize, &ProdFormatInfo)> {
+    pub(crate) fn prod_info_for(&self, kind: SyntaxKind) -> Option<(usize, &ProdFormatInfo)> {
         if kind.0 < GRAMMAR_NT_BASE {
             return None;
         }
@@ -1203,7 +1675,279 @@ pub(crate) fn format_grammar_cst_once<'a>(
     if !f.buf.out.is_empty() && !f.buf.out.ends_with('\n') {
         f.buf.out.push('\n');
     }
+    if collect_coverage {
+        collect_arena_2d_coverage(&cst.arena, policy, &mut f.coverage);
+    }
     (f.buf.out, f.coverage, f.lints)
+}
+
+fn collect_arena_2d_coverage(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    cov: &mut GenericFmtCoverage,
+) {
+    let mut prev_tid = u16::MAX;
+    for tok in &arena.tokens {
+        if tok.kind == GRAMMAR_EOF_KIND || tok.text_len == 0 {
+            continue;
+        }
+        if prev_tid != u16::MAX && tok.term_id != u16::MAX {
+            cov.token_term_pairs_hit.insert((prev_tid, tok.term_id));
+        }
+        prev_tid = tok.term_id;
+    }
+    let mut active_dirs: Vec<FmtDirectiveKind> = Vec::with_capacity(16);
+    walk_arena_2d_coverage(arena, policy, arena.root, &mut active_dirs, cov);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single pure post-walk pass over SyntaxArena classifying exact 1D/2D trivia, directive, and hazard coverage"
+)]
+fn walk_arena_2d_coverage(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    node: NodeId,
+    active_dirs: &mut Vec<FmtDirectiveKind>,
+    cov: &mut GenericFmtCoverage,
+) {
+    let n = *arena.node(node);
+    let saved_len = active_dirs.len();
+
+    if let Some((_, pf)) = policy.prod_info_for(n.kind) {
+        let flags = pf.flags;
+        if (flags & PF_BLOCK) != 0 {
+            active_dirs.push(FmtDirectiveKind::Block);
+            if n.has_any_newline() {
+                cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
+                cov.directive_trivia_hits
+                    .insert((FmtDirectiveKind::Block, FmtTriviaShape::MultiLine));
+            }
+            // Detect empty `{ }` block directly from direct children.
+            let children = arena.node_children(node);
+            let mut saw_open = false;
+            let mut inner_non_empty = false;
+            for &ch in children {
+                if let Some(tid) = ch.as_token() {
+                    let txt = arena.token_text(tid);
+                    if txt == "{" {
+                        saw_open = true;
+                    } else if txt == "}" && saw_open {
+                        if !inner_non_empty {
+                            cov.trivia_shapes_hit.insert(FmtTriviaShape::Empty);
+                            cov.directive_trivia_hits
+                                .insert((FmtDirectiveKind::Block, FmtTriviaShape::Empty));
+                        }
+                        break;
+                    } else if saw_open {
+                        inner_non_empty = true;
+                    }
+                } else if saw_open
+                    && let Some(cid) = ch.as_node()
+                    && arena.first_token(cid).is_some()
+                {
+                    inner_non_empty = true;
+                }
+            }
+        }
+        if (flags & PF_INLINE) != 0 {
+            active_dirs.push(FmtDirectiveKind::Inline);
+        }
+        if (flags & PF_LINE_NT) != 0 {
+            active_dirs.push(FmtDirectiveKind::Line);
+        }
+        if (flags & PF_SOFT_LINE) != 0 {
+            active_dirs.push(FmtDirectiveKind::SoftLine);
+        }
+        if (flags & PF_CHAIN) != 0 {
+            active_dirs.push(FmtDirectiveKind::Chain);
+            if n.has_any_newline() {
+                cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
+                cov.directive_trivia_hits
+                    .insert((FmtDirectiveKind::Chain, FmtTriviaShape::MultiLine));
+            }
+        }
+        if pf.group_mask != 0 {
+            active_dirs.push(FmtDirectiveKind::Group);
+        }
+        if (flags & PF_TIGHT) != 0 {
+            active_dirs.push(FmtDirectiveKind::Tight);
+        }
+        if (flags & (PF_STEERABLE | PF_EBNF_SEP)) != 0 {
+            active_dirs.push(FmtDirectiveKind::Steerable);
+            let sep = pf.sep_str.as_deref().unwrap_or(",");
+            let mut items = Vec::new();
+            let mut seps = Vec::new();
+            collect_separated_items_fast(arena, policy, node, sep, &mut items, &mut seps);
+            let shape = match items.len() {
+                0 => Some(FmtTriviaShape::Empty),
+                1 => Some(FmtTriviaShape::SingleElem),
+                _ => None,
+            };
+            if let Some(sh) = shape {
+                cov.trivia_shapes_hit.insert(sh);
+                for &d in active_dirs.iter() {
+                    cov.directive_trivia_hits.insert((d, sh));
+                }
+            }
+            if n.has_any_newline() && !items.is_empty() {
+                cov.trivia_shapes_hit.insert(FmtTriviaShape::MultiLine);
+                cov.directive_trivia_hits
+                    .insert((FmtDirectiveKind::Steerable, FmtTriviaShape::MultiLine));
+            }
+        }
+        // Check child-level `line` / `blank_line` binding actions (e.g. `KProgram::Program.items`).
+        let prod_idx = usize::from(n.kind.0.saturating_sub(GRAMMAR_NT_BASE));
+        if let Some(child_acts) = policy.prod_child_actions.get(prod_idx) {
+            let children = arena.node_children(node);
+            for (ci, &ch) in children.iter().enumerate() {
+                let extra_dir = child_acts.get(ci).and_then(|(act, _)| match act {
+                    ChildBindingAction::Line => Some(FmtDirectiveKind::Line),
+                    ChildBindingAction::BlankLine => Some(FmtDirectiveKind::BlankLine),
+                    ChildBindingAction::Indent => Some(FmtDirectiveKind::Block),
+                    ChildBindingAction::None => None,
+                });
+                if let Some(ed) = extra_dir {
+                    active_dirs.push(ed);
+                }
+                if let Some(cid) = ch.as_node() {
+                    walk_arena_2d_coverage(arena, policy, cid, active_dirs, cov);
+                } else if let Some(tid) = ch.as_token() {
+                    record_token_2d_coverage(arena, policy, tid, active_dirs, cov);
+                }
+                if extra_dir.is_some() {
+                    active_dirs.pop();
+                }
+            }
+            active_dirs.truncate(saved_len);
+            return;
+        }
+    }
+
+    let children = arena.node_children(node);
+    for &ch in children {
+        if let Some(cid) = ch.as_node() {
+            walk_arena_2d_coverage(arena, policy, cid, active_dirs, cov);
+        } else if let Some(tid) = ch.as_token() {
+            record_token_2d_coverage(arena, policy, tid, active_dirs, cov);
+        }
+    }
+    active_dirs.truncate(saved_len);
+}
+
+fn record_token_2d_coverage(
+    arena: &SyntaxArena,
+    policy: &CompiledFormatPolicy,
+    tok: TokenId,
+    active_dirs: &[FmtDirectiveKind],
+    cov: &mut GenericFmtCoverage,
+) {
+    let t = *arena.token(tok);
+    let text = arena.token_text(tok);
+    if !text.is_empty()
+        && policy.merge_hazards.contains(text)
+        && !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        cov.merge_hazards_hit.insert(text.to_owned());
+    }
+
+    // Fast path: skip tokens with no comments, no newlines, and not Eof.
+    if !t.has_comments() && !t.has_any_newline() && t.kind != GRAMMAR_EOF_KIND {
+        return;
+    }
+
+    let mut record = |shape: FmtTriviaShape| {
+        cov.trivia_shapes_hit.insert(shape);
+        for &d in active_dirs {
+            cov.directive_trivia_hits.insert((d, shape));
+        }
+    };
+
+    if t.kind == GRAMMAR_EOF_KIND {
+        let mut saw_comment = false;
+        for tr in arena.token_leading(tok) {
+            if tr.is_comment() {
+                saw_comment = true;
+                let tr_text = arena.trivia_text(*tr);
+                if tr_text.starts_with("//") && policy.merge_hazards.contains("//") {
+                    cov.merge_hazards_hit.insert("//".to_owned());
+                } else if tr_text.starts_with("/*") && policy.merge_hazards.contains("/*") {
+                    cov.merge_hazards_hit.insert("/*".to_owned());
+                }
+            }
+        }
+        if saw_comment {
+            record(FmtTriviaShape::EofComment);
+        }
+        if arena_token_leading_fmt_toggle(arena, tok) == Some(true) {
+            record(FmtTriviaShape::FmtOffOwnLine);
+        }
+        return;
+    }
+
+    if t.has_leading_blank_line() {
+        record(FmtTriviaShape::BlankLine);
+    }
+
+    if t.has_leading_comment() {
+        let is_fmt_off = arena_token_leading_fmt_toggle(arena, tok) == Some(true);
+        if is_fmt_off {
+            record(FmtTriviaShape::FmtOffOwnLine);
+        }
+        for tr in arena.token_leading(tok) {
+            match tr.kind {
+                TriviaKind::LineComment => {
+                    record(FmtTriviaShape::OwnLineComment);
+                    if arena.trivia_text(*tr).starts_with("//")
+                        && policy.merge_hazards.contains("//")
+                    {
+                        cov.merge_hazards_hit.insert("//".to_owned());
+                    }
+                }
+                TriviaKind::BlockComment => {
+                    // Leading trivia always starts after the preceding token's terminating `\n`,
+                    // so any leading BlockComment is a NewlineBlockComment!
+                    record(FmtTriviaShape::NewlineBlockComment);
+                    if arena.trivia_text(*tr).starts_with("/*")
+                        && policy.merge_hazards.contains("/*")
+                    {
+                        cov.merge_hazards_hit.insert("/*".to_owned());
+                    }
+                }
+                TriviaKind::Whitespace | TriviaKind::Newline => {}
+            }
+        }
+    }
+
+    if t.has_trailing_comment() {
+        let is_fmt_off = arena_token_trailing_fmt_toggle(arena, tok) == Some(true);
+        if is_fmt_off {
+            record(FmtTriviaShape::FmtOffTrailing);
+        }
+        for tr in arena.token_trailing(tok) {
+            match tr.kind {
+                TriviaKind::LineComment => {
+                    record(FmtTriviaShape::TrailingLineComment);
+                    if arena.trivia_text(*tr).starts_with("//")
+                        && policy.merge_hazards.contains("//")
+                    {
+                        cov.merge_hazards_hit.insert("//".to_owned());
+                    }
+                }
+                TriviaKind::BlockComment => {
+                    record(FmtTriviaShape::InlineBlockComment);
+                    if arena.trivia_text(*tr).starts_with("/*")
+                        && policy.merge_hazards.contains("/*")
+                    {
+                        cov.merge_hazards_hit.insert("/*".to_owned());
+                    }
+                }
+                TriviaKind::Whitespace | TriviaKind::Newline => {}
+            }
+        }
+    }
 }
 
 struct GenericCstFormatter<'a> {
@@ -1999,7 +2743,10 @@ impl<'a> GenericCstFormatter<'a> {
 
         while idx < child_len {
             let el = self.arena.children[child_start + idx];
-            if inside_block_braces && self.try_emit_fmt_off_child(el) {
+            if inside_block_braces
+                && brace_info.block_close(idx).is_none()
+                && self.try_emit_fmt_off_child(el)
+            {
                 idx += 1;
                 continue;
             }
@@ -2670,7 +3417,51 @@ impl<'a> GenericCstFormatter<'a> {
         self.finish_trailing_comments(tok, tid, text, None);
     }
 
+    fn try_emit_token_verbatim(&mut self, tok: TokenId) -> bool {
+        let t = self.arena.token(tok);
+        if t.kind == GRAMMAR_EOF_KIND {
+            return false;
+        }
+        if t.has_leading_comment()
+            && let Some(toggle) = arena_token_leading_fmt_toggle(self.arena, tok)
+        {
+            self.fmt_toggle = if toggle {
+                GenericFmtToggle::VerbatimOff
+            } else {
+                GenericFmtToggle::Active
+            };
+        }
+        if self.fmt_toggle != GenericFmtToggle::VerbatimOff {
+            return false;
+        }
+        let raw = self.arena.token_full_text(tok);
+        let slice = if self.buf.out.ends_with('\n') {
+            raw.strip_prefix("\r\n")
+                .or_else(|| raw.strip_prefix('\n'))
+                .unwrap_or(raw)
+        } else {
+            raw
+        };
+        self.buf.push_verbatim(slice);
+        self.prev_text = None;
+        self.prev_tid = u16::MAX;
+        self.prev_space_after = None;
+        if t.has_trailing_comment()
+            && let Some(toggle) = arena_token_trailing_fmt_toggle(self.arena, tok)
+        {
+            self.fmt_toggle = if toggle {
+                GenericFmtToggle::VerbatimOff
+            } else {
+                GenericFmtToggle::Active
+            };
+        }
+        true
+    }
+
     fn emit_token_plain(&mut self, tok: TokenId) {
+        if self.try_emit_token_verbatim(tok) {
+            return;
+        }
         let t = *self.arena.token(tok);
         let res = self.buf.emit_leading_comments_arena(
             self.arena,
@@ -2692,6 +3483,11 @@ impl<'a> GenericCstFormatter<'a> {
                 self.coverage
                     .token_pairs_hit
                     .insert((prev.to_owned(), text.to_owned()));
+                if self.prev_tid != u16::MAX && t.term_id != u16::MAX {
+                    self.coverage
+                        .token_term_pairs_hit
+                        .insert((self.prev_tid, t.term_id));
+                }
             }
             if self.decide_space(self.prev_tid, t.term_id, prev, text, adjacent_raw, false) {
                 self.buf.out.push(' ');
@@ -2707,6 +3503,9 @@ impl<'a> GenericCstFormatter<'a> {
     }
 
     fn emit_token_in_node(&mut self, tok: TokenId, at_first_child: bool, has_more_siblings: bool) {
+        if self.try_emit_token_verbatim(tok) {
+            return;
+        }
         let t = *self.arena.token(tok);
         if t.kind == GRAMMAR_EOF_KIND {
             self.buf
@@ -2742,6 +3541,11 @@ impl<'a> GenericCstFormatter<'a> {
                 self.coverage
                     .token_pairs_hit
                     .insert((prev.to_owned(), text.to_owned()));
+                if self.prev_tid != u16::MAX && t.term_id != u16::MAX {
+                    self.coverage
+                        .token_term_pairs_hit
+                        .insert((self.prev_tid, t.term_id));
+                }
             }
             if self.decide_space(
                 self.prev_tid,

@@ -66,6 +66,9 @@ pub(super) fn eval_qual_call(
             EvalFlow::Refused("invalid-builtin-arguments".into())
         }
         QualTarget::Hook { effect: ns, op } => {
+            if let Some(rc) = &w.rich_cov {
+                rc.borrow_mut().record_effect_op(ns, op);
+            }
             if let Some(entry) = w.hooks.iter().find(|h| {
                 h.hook == *ns
                     && h.op == *op

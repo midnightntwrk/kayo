@@ -34,6 +34,12 @@ use crate::lang::hash::{CanonEncode as _, CanonSink};
 /// Named ref-table namespace storing [`CaseOutcomeWitness`] pointers.
 pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
 
+/// Named ref-table namespace storing [`CaseRichCoverageWitness`] pointers (`CaseDepSet`-validated).
+pub const CASE_COVERAGE_REF_NAMESPACE: &str = "case-rich-coverage";
+
+/// Named ref-table namespace storing [`Fmt2dCacheEntry`] pointers (`fmt_policy_blake3`-keyed).
+pub const FMT_2D_REF_NAMESPACE: &str = "fmt-2d-coverage";
+
 /// Named ref-table namespace storing [`MutantKillWitness`] pointers.
 pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
 
@@ -44,11 +50,19 @@ pub const CASE_DEPSET_SCHEMA: u16 = 2;
 /// (`CacheArtifactKind::OutcomeRecord`).
 pub const CASE_WITNESS_SCHEMA: u16 = 2;
 
+/// Blob schema version for serialized [`CaseRichCoverageWitness`] blobs
+/// (`CacheArtifactKind::CaseCoverage`).
+pub const CASE_COVERAGE_SCHEMA: u16 = 1;
+
+/// Blob schema version for serialized [`Fmt2dCacheEntry`] blobs (`CacheArtifactKind::CaseCoverage`).
+pub const FMT_2D_CACHE_SCHEMA: u16 = 2;
+
 /// Blob schema version for serialized [`MutantKillWitness`] blobs
 /// (`CacheArtifactKind::MutantKillWitness`).
 pub const MUTANT_KILL_SCHEMA: u16 = 1;
 
 const DOMAIN_CASE_ID: &[u8] = b"kayo-dsl:v1:case-id\0";
+const DOMAIN_FMT_2D_KEY: &[u8] = b"kayo-dsl:v1:fmt-2d-key\0";
 const DOMAIN_CONSTS_SNAPSHOT: &[u8] = b"kayo-dsl:v1:consts-snapshot\0";
 const DOMAIN_MUTANT_KILL_KEY: &[u8] = b"kayo-dsl:v1:mutant-kill-key\0";
 
@@ -621,6 +635,224 @@ pub fn eval_program_cached(
         dep_set_digest,
         outcome_digest,
     })
+}
+
+/// Persisted per-case dense semantic coverage witness linked to its [`CaseDepSet`] via CAS `refs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseRichCoverageWitness {
+    /// Content digest of the companion [`CaseDepSet`] blob.
+    pub dep_set_digest: ContentDigest,
+    /// Deterministic formatted summary of the [`EvalOutcome`].
+    pub outcome_summary: String,
+    /// Rich depth-1 + depth-2 semantic coverage summary.
+    pub coverage: crate::lang::coverage::RichCaseCoverage,
+}
+
+impl CaseRichCoverageWitness {
+    /// Builds the content-addressed [`CacheKey`] for looking up a rich coverage witness by `case_id`.
+    #[must_use]
+    pub fn cache_key(toolchain: ToolchainId, case_id: &str) -> CacheKey {
+        CacheKey::from_parts(
+            CASE_COVERAGE_REF_NAMESPACE,
+            CASE_COVERAGE_SCHEMA,
+            toolchain,
+            &[DOMAIN_CASE_ID, case_id.as_bytes()],
+        )
+    }
+}
+
+/// Evaluates `program` with dense [`crate::lang::coverage::RichCaseCoverage`], reusing a cached
+/// [`CaseRichCoverageWitness`] whenever its [`CaseDepSet`] remains valid against `program`
+/// (preserving early cutoff when unrelated World-1 functions or World-2 `format` policies change!).
+///
+/// # Errors
+/// Returns [`CacheError`] on storage, integrity, or serialization failure.
+pub fn eval_program_rich_coverage_cached(
+    program: &CoreProgram,
+    cache: &dyn ArtifactCache,
+    toolchain: &ToolchainId,
+    case_id: &str,
+) -> Result<(CaseRichCoverageWitness, bool), CacheError> {
+    let table = program.digest_table();
+    let key = CaseRichCoverageWitness::cache_key(toolchain.clone(), case_id);
+
+    if let Some(cov_digest) = cache.get_ref(CASE_COVERAGE_REF_NAMESPACE, &key)?
+        && let Some(cov_blob) = cache.get_blob(&cov_digest)?
+        && cov_blob.kind == CacheArtifactKind::CaseCoverage
+        && cov_blob.schema == CASE_COVERAGE_SCHEMA
+        && let Ok(witness) = serde_json::from_slice::<CaseRichCoverageWitness>(&cov_blob.payload)
+        && let Some(dep_blob) = cache.get_blob(&witness.dep_set_digest)?
+        && dep_blob.kind == CacheArtifactKind::DepSet
+        && dep_blob.schema == CASE_DEPSET_SCHEMA
+        && let Ok(dep_set) = serde_json::from_slice::<CaseDepSet>(&dep_blob.payload)
+        && dep_set.is_valid_against(program, &table)
+    {
+        return Ok((witness, true));
+    }
+
+    let (outcome, coverage) =
+        crate::lang::core_eval::eval_program_with_rich_coverage(program, &BTreeMap::new());
+    let rule_hits_usize: BTreeMap<String, usize> = coverage
+        .rule_fired
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    let fn_hits_usize: BTreeMap<String, usize> = coverage
+        .fn_hits
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    let grammar_hits_usize: BTreeMap<String, usize> = coverage
+        .grammar_parse_hits
+        .iter()
+        .map(|(k, &v)| (k.clone(), v as usize))
+        .collect();
+    let dep_set = CaseDepSet::from_eval(
+        program,
+        &table,
+        &rule_hits_usize,
+        &fn_hits_usize,
+        &grammar_hits_usize,
+    );
+    let dep_bytes =
+        serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
+
+    let lease = cache.acquire_lease(CASE_COVERAGE_REF_NAMESPACE)?;
+    let dep_set_digest = cache.put_blob(
+        CacheArtifactKind::DepSet,
+        CASE_DEPSET_SCHEMA,
+        &[],
+        &dep_bytes,
+    )?;
+    let witness = CaseRichCoverageWitness {
+        dep_set_digest,
+        outcome_summary: format_outcome_summary(&outcome),
+        coverage,
+    };
+    let witness_bytes =
+        serde_json::to_vec(&witness).map_err(|e| CacheError::Serialization(e.to_string()))?;
+    let cov_digest = cache.put_blob(
+        CacheArtifactKind::CaseCoverage,
+        CASE_COVERAGE_SCHEMA,
+        &[dep_set_digest],
+        &witness_bytes,
+    )?;
+    cache.put_ref(CASE_COVERAGE_REF_NAMESPACE, &key, cov_digest)?;
+    drop(lease);
+    Ok((witness, false))
+}
+
+/// Formatter 2D coverage CAS entry keyed explicitly by `(toolchain, case_id, source_blake3,
+/// fmt_policy_blake3)` — strictly stratified from World-1 `world1_digest` (Invariant I-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fmt2dCacheEntry {
+    /// Policy digest of the active `format { ... }` specification.
+    pub fmt_policy_blake3: String,
+    /// BLAKE3 hex digest of the formatted output.
+    pub formatted_blake3: String,
+    /// `true` if the input was already canonical.
+    pub unchanged: bool,
+    /// Production labels hit.
+    pub prods_hit: BTreeSet<String>,
+    /// Directive keys hit.
+    pub directives_hit: BTreeSet<String>,
+    /// Trivia shape names hit.
+    pub trivia_shapes_hit: BTreeSet<String>,
+    /// `fmt_2d::<dir>::<shape>` keys hit.
+    pub directive_trivia_hits: BTreeSet<String>,
+    /// Positive resolved LR(1) conflict keys hit.
+    pub lr_conflicts_hit: BTreeSet<String>,
+    /// Merge hazard tokens hit.
+    pub merge_hazards_hit: BTreeSet<String>,
+}
+
+impl Fmt2dCacheEntry {
+    /// Builds the stratified [`CacheKey`] incorporating `fmt_policy_blake3` and `source_blake3`.
+    #[must_use]
+    pub fn cache_key(
+        toolchain: ToolchainId,
+        case_id: &str,
+        source_blake3: &str,
+        fmt_policy_blake3: &str,
+    ) -> CacheKey {
+        CacheKey::from_parts(
+            FMT_2D_REF_NAMESPACE,
+            FMT_2D_CACHE_SCHEMA,
+            toolchain,
+            &[
+                DOMAIN_FMT_2D_KEY,
+                case_id.as_bytes(),
+                source_blake3.as_bytes(),
+                fmt_policy_blake3.as_bytes(),
+            ],
+        )
+    }
+
+    /// Looks up a cached [`Fmt2dCacheEntry`] for `(case_id, source_blake3, fmt_policy_blake3)`.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage or serialization failure.
+    pub fn lookup(
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        case_id: &str,
+        source_blake3: &str,
+        fmt_policy_blake3: &str,
+    ) -> Result<Option<Self>, CacheError> {
+        let key = Self::cache_key(
+            toolchain.clone(),
+            case_id,
+            source_blake3,
+            fmt_policy_blake3,
+        );
+        let Some(digest) = cache.get_ref(FMT_2D_REF_NAMESPACE, &key)? else {
+            return Ok(None);
+        };
+        let Some(blob) = cache.get_blob(&digest)? else {
+            return Ok(None);
+        };
+        if blob.kind != CacheArtifactKind::CaseCoverage || blob.schema != FMT_2D_CACHE_SCHEMA {
+            return Ok(None);
+        }
+        let entry = serde_json::from_slice::<Self>(&blob.payload)
+            .map_err(|e| CacheError::Serialization(e.to_string()))?;
+        if entry.fmt_policy_blake3 == fmt_policy_blake3 {
+            Ok(Some(entry))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Persists this [`Fmt2dCacheEntry`] in `cache` keyed by `fmt_policy_blake3`.
+    ///
+    /// # Errors
+    /// Returns [`CacheError`] on storage or serialization failure.
+    pub fn store(
+        &self,
+        cache: &dyn ArtifactCache,
+        toolchain: &ToolchainId,
+        case_id: &str,
+        source_blake3: &str,
+    ) -> Result<ContentDigest, CacheError> {
+        let key = Self::cache_key(
+            toolchain.clone(),
+            case_id,
+            source_blake3,
+            &self.fmt_policy_blake3,
+        );
+        let bytes =
+            serde_json::to_vec(self).map_err(|e| CacheError::Serialization(e.to_string()))?;
+        let lease = cache.acquire_lease(FMT_2D_REF_NAMESPACE)?;
+        let digest = cache.put_blob(
+            CacheArtifactKind::CaseCoverage,
+            FMT_2D_CACHE_SCHEMA,
+            &[],
+            &bytes,
+        )?;
+        cache.put_ref(FMT_2D_REF_NAMESPACE, &key, digest)?;
+        drop(lease);
+        Ok(digest)
+    }
 }
 
 fn classify_dep_refs(

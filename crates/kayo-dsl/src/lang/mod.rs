@@ -15,6 +15,7 @@ pub mod core_dump;
 pub mod core_eval;
 pub mod core_hash;
 pub mod core_ir;
+pub mod coverage;
 mod stage;
 mod core_nodes;
 mod lower;
