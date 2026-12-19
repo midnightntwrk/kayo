@@ -13,8 +13,7 @@ use kayo_bundle::{
 };
 use kayo_check::{
     ActiveKeySource, ArtifactKind, ArtifactStore, CasStore, CaseId, DiscoveryRule, EvaluatorId,
-    PreparationTarget, RunArtifact, SpecId, discover_corpus_cases, prepare_haskell_definition,
-    prepare_llvm_definition,
+    RunArtifact, SpecId, discover_corpus_cases,
 };
 use kayo_dsl::lang::backend::Backend as _;
 use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
@@ -90,20 +89,6 @@ fn verify_roundtrip_and_prepare(path: &Path, source: &str) -> bool {
                 digest_definition(&reparsed),
                 "printed KORE digest mismatch for {}",
                 path.display()
-            );
-
-            let llvm_prepared = prepare_llvm_definition(&from_kast);
-            assert_eq!(llvm_prepared.target, PreparationTarget::LlvmDirect);
-            assert_eq!(
-                llvm_prepared.digest,
-                digest_definition(&llvm_prepared.definition)
-            );
-
-            let haskell_prepared = prepare_haskell_definition(&from_kast);
-            assert_eq!(haskell_prepared.target, PreparationTarget::HaskellDirect);
-            assert_eq!(
-                haskell_prepared.digest,
-                digest_definition(&haskell_prepared.definition)
             );
             true
         }
@@ -531,17 +516,6 @@ fn generic_multi_sort_stateful_semantics_lowers_checks_and_mutates() {
         .expect("save and verify DSL bundle");
     let loaded_bundle = CompiledBundle::load(bundle_dir.path()).expect("reload DSL bundle");
     assert_eq!(loaded_bundle.manifest, saved_manifest);
-
-    let llvm_prepared = prepare_llvm_definition(&def);
-    let haskell_prepared = prepare_haskell_definition(&def);
-    assert_eq!(
-        llvm_prepared.digest,
-        digest_definition(&llvm_prepared.definition)
-    );
-    assert_eq!(
-        haskell_prepared.digest,
-        digest_definition(&haskell_prepared.definition)
-    );
 
     let mutants = generate_core_mutants(&compiled.core, 32);
     assert!(!mutants.is_empty(), "expected generated Core-IR mutants");

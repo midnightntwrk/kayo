@@ -45,7 +45,7 @@ use crate::cas::{ArtifactKind, CasStore, current_exe_digest};
 use crate::lockfile::HintsFile;
 use crate::model::{CaseId, CheckError};
 use crate::mutation::{MutationCatalog, MutationExpectation, MutationSpec};
-use crate::runner::CHECK_WORKER_STACK_BYTES;
+use crate::model::CHECK_WORKER_STACK_BYTES;
 
 /// Default RAM headroom kept free when sizing parallel worker threads (20 GiB).
 pub const DEFAULT_RESERVE_RAM_GIB: u64 = 20;

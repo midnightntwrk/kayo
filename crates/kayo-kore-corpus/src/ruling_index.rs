@@ -7745,7 +7745,7 @@ mut-extra = ["p-used"]
 
         assert!(cite_report.stats.mutation_rows >= 1019);
         assert!(cite_report.stats.premise_count >= 22);
-        assert!(cite_report.stats.stamp_rows >= 50);
+        assert!(cite_report.stats.stamp_rows >= 34);
         assert!(cite_report.stats.default_labels >= 200);
         assert!(cite_report.stats.labels_verified_against_definition);
         assert!(

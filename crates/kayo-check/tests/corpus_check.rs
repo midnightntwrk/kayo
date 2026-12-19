@@ -1,87 +1,24 @@
 #![forbid(unsafe_code)]
-//! Real-corpus integration tests validating `MUTATIONS.toml`, `CorpusManifest` (`kayo.toml`),
-//! Tier-0 packed `SnapshotArchive` / `SnapshotEvaluator`, `MutationCampaign` killer-first
-//! `HintsFile` scheduling, `CasStore` warm hit rate, `BatchRunner`, and `CoverageModel`
-//! `--deny-assumed` policy enforcement.
+//! Real-corpus integration tests validating `MUTATIONS.toml`, `CorpusManifest`,
+//! `FlowConfig` resolution, `CoverageModel` `--deny-assumed` policy enforcement,
+//! and crate hygiene boundaries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use kayo_bundle::CollectingTelemetrySink;
 use kayo_check::{
-    AdapterEvaluator, AdapterResponse, AnswerLane, AssumptionViolationKind, BatchRunner,
-    CaseEvaluator, CaseHint, CaseId, CasStore, CheckDefinition, CheckError, CitationConfig,
-    CorpusManifest, CorpusSection, CoverageModel, DelegationPolicy, DirectEvaluator,
-    DiscoveryRule, EvaluatorId, FnMutationPatcher, HintsFile, JudgeMode, JudgePolicy,
-    ManifestCheck, ManifestJudgeMode, ManifestJudgePolicy, ManifestProjection,
-    ManifestProjectionKind, ManifestProperty, MetamorphicRelation, MutantPatchDecision,
-    MutationCampaign, MutationCampaignConfig, MutationCatalog, MutationExpectation, MutationKind,
-    MutationOutcome, MutationOutcomeKind, MutationPatcher, ProjectedValue, ProjectionKind,
-    RuleKind, RuleMetadata, SnapshotArchive, SnapshotEvaluator, SnapshotOracle, SpecId,
-    SpecSection,
-};
-use kayo_kore::{Identifier, Pattern, Sort, digest_bytes};
-use kayo_symbolic::{
-    CoverageConfig, EvalTrace, RunOutcome, RunRequest, RuntimeConfig, ScriptedSymbolicEngine,
-    StopReason,
+    AssumptionViolationKind, CaseId, CitationConfig, CorpusManifest, CorpusSection, CoverageModel,
+    DelegationPolicy, DiscoveryRule, JudgeMode, ManifestCheck, ManifestJudgeMode,
+    ManifestJudgePolicy, ManifestProjection, ManifestProjectionKind, ManifestProperty,
+    MetamorphicRelation, MutationCatalog, MutationExpectation, MutationKind, ProjectionKind,
+    RuleKind, RuleMetadata, SpecSection,
 };
 use tempfile::tempdir;
 
 fn real_corpus_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kore")
-}
-
-fn int_dv(value: &str) -> Pattern {
-    Pattern::DomainValue {
-        sort: Sort::Actual {
-            name: Identifier::new("SortInt"),
-            args: Box::new([]),
-        },
-        value: value.to_owned(),
-    }
-}
-
-fn answer_cell(value: &str) -> Pattern {
-    Pattern::Application {
-        symbol: Identifier::new("answer"),
-        sort_args: Box::new([]),
-        args: Box::new([int_dv(value)]),
-    }
-}
-
-fn collect_lane_requests(oracle: &SnapshotOracle, lane: AnswerLane) -> BTreeSet<String> {
-    oracle
-        .archive()
-        .entries
-        .iter()
-        .filter(|e| e.lane == lane)
-        .filter_map(|e| e.indexed.as_ref().map(|m| m.request_sha256.clone()))
-        .filter(|sha| !sha.is_empty())
-        .collect()
-}
-
-fn select_lane_final_requests(
-    oracle: &SnapshotOracle,
-    lane: AnswerLane,
-    requests: &BTreeSet<String>,
-    limit: usize,
-) -> Vec<String> {
-    requests
-        .iter()
-        .filter(|req| {
-            oracle
-                .lookup_request_in_lane(req, lane)
-                .and_then(|e| e.indexed.as_ref())
-                .and_then(|m| m.end_state.as_deref())
-                == Some("final")
-        })
-        .take(limit)
-        .cloned()
-        .collect()
 }
 
 fn collect_flow_policies(waivers_list: &[toml::Value]) -> BTreeMap<String, ManifestJudgePolicy> {
@@ -234,145 +171,6 @@ fn build_flow_translated_manifest(flow_val: &toml::Value) -> CorpusManifest {
     }
 }
 
-fn baseline_text_for_case(case: &str) -> String {
-    match case {
-        "c-alpha" => r#"\dv{SortInt{}}("10")"#.to_owned(),
-        "c-beta" => r#"\dv{SortInt{}}("20")"#.to_owned(),
-        "c-gamma" => r#"\dv{SortInt{}}("30")"#.to_owned(),
-        _ => r#"\dv{SortInt{}}("40")"#.to_owned(),
-    }
-}
-
-type CampaignCase = (CaseId, RunRequest, JudgePolicy);
-
-struct CampaignFixture {
-    baseline: Arc<dyn CaseEvaluator>,
-    cases: Vec<CampaignCase>,
-    hints: HintsFile,
-}
-
-fn build_campaign_baseline_and_cases(cas: &Arc<CasStore>) -> CampaignFixture {
-    let config = RuntimeConfig::new().into_arc();
-    let case_names = ["c-alpha", "c-beta", "c-gamma", "c-delta"];
-    let mut engine =
-        ScriptedSymbolicEngine::new(digest_bytes(b"real-corpus-baseline"), Arc::clone(&config));
-    let mut cases = Vec::with_capacity(case_names.len());
-    let mut hints = HintsFile::default();
-
-    for (idx, name) in case_names.iter().enumerate() {
-        let case_id = CaseId((*name).to_owned());
-        let polls = u64::try_from((idx + 1) * 100).unwrap_or(100);
-        let req = RunRequest::single_path(int_dv(&idx.to_string()))
-            .with_coverage(CoverageConfig::rule_hits_only());
-        let outcome = RunOutcome {
-            states: vec![answer_cell(&format!("{}", (idx + 1) * 10))],
-            stop_reason: StopReason::Finished,
-            stop_detail: None,
-            steps: 3,
-            polls,
-            trace: Some(EvalTrace {
-                hit_rules: vec![u32::try_from(idx).unwrap_or(0)],
-                consulted_buckets: Vec::new(),
-                retained_states: Vec::new(),
-                poll_profile: None,
-            }),
-        };
-        engine = engine.with_response_for(&req, outcome);
-        let policy = if idx == 2 {
-            JudgePolicy::non_incomplete()
-        } else {
-            JudgePolicy::baseline_agreement()
-        };
-        hints.record_case_hint(
-            case_id.clone(),
-            CaseHint {
-                polls: Some(polls),
-                steps: Some(3),
-            },
-        );
-        cases.push((case_id, req, policy));
-    }
-
-    let baseline: Arc<dyn CaseEvaluator> = Arc::new(DirectEvaluator::new(
-        EvaluatorId::Baseline(SpecId("kore".to_owned())),
-        Arc::new(engine),
-        Arc::clone(cas),
-    ));
-    CampaignFixture {
-        baseline,
-        cases,
-        hints,
-    }
-}
-
-fn build_campaign_patcher(live_evals: Arc<AtomicUsize>) -> impl MutationPatcher {
-    FnMutationPatcher::new(move |spec| {
-        let eval_id = EvaluatorId::Mutant {
-            spec: SpecId("kore".to_owned()),
-            mutation: spec.id.clone(),
-        };
-        match spec.id.as_str() {
-            "validity-unchecked" => {
-                let counter = Arc::clone(&live_evals);
-                let leg: Arc<dyn CaseEvaluator> =
-                    Arc::new(AdapterEvaluator::new(eval_id, move |req| {
-                        counter.fetch_add(1, Ordering::Relaxed);
-                        let value = if req.case.0 == "c-delta" {
-                            r#"\dv{SortInt{}}("999")"#.to_owned()
-                        } else {
-                            baseline_text_for_case(&req.case.0)
-                        };
-                        Ok(AdapterResponse::ok(req.id, ProjectedValue::Text(value), 1, 1))
-                    }));
-                MutantPatchDecision::Evaluate(leg)
-            }
-            "validity-1b-count-unchecked" => {
-                let counter = Arc::clone(&live_evals);
-                let leg: Arc<dyn CaseEvaluator> =
-                    Arc::new(AdapterEvaluator::new(eval_id, move |req| {
-                        counter.fetch_add(1, Ordering::Relaxed);
-                        if req.case.0 == "c-gamma" {
-                            return Ok(AdapterResponse::incomplete(req.id, "owed program ticketed"));
-                        }
-                        Ok(AdapterResponse::ok(
-                            req.id,
-                            ProjectedValue::Text(baseline_text_for_case(&req.case.0)),
-                            1,
-                            1,
-                        ))
-                    }));
-                MutantPatchDecision::Evaluate(leg)
-            }
-            "t401-idem-unit-in-scope" => {
-                let counter = Arc::clone(&live_evals);
-                let leg: Arc<dyn CaseEvaluator> =
-                    Arc::new(AdapterEvaluator::new(eval_id, move |req| {
-                        counter.fetch_add(1, Ordering::Relaxed);
-                        if req.case.0 == "c-beta" {
-                            return Ok(AdapterResponse::incomplete(req.id, "poll budget exceeded"));
-                        }
-                        Ok(AdapterResponse::ok(
-                            req.id,
-                            ProjectedValue::Text(baseline_text_for_case(&req.case.0)),
-                            1,
-                            1,
-                        ))
-                    }));
-                MutantPatchDecision::Evaluate(leg)
-            }
-            "t691-one-operand-alias-applied-taken" => MutantPatchDecision::Pruned {
-                reason: "declared equivalent mutant".to_owned(),
-            },
-            "t770-exhaustive-cut-taken" => MutantPatchDecision::BuildError {
-                reason: "module insert requires full rebuild".to_owned(),
-            },
-            _ => MutantPatchDecision::BuildError {
-                reason: "waived mutant should not be built".to_owned(),
-            },
-        }
-    })
-}
-
 fn build_campaign_coverage_model() -> CoverageModel {
     let normal = ["r-alpha", "r-beta", "r-gamma", "r-delta"];
     let mut rules: Vec<RuleMetadata> = normal
@@ -491,104 +289,6 @@ fn real_mutations_toml_parses_all_1019_entries_and_patches_kore_k() {
 }
 
 #[test]
-fn real_packed_snapshot_loads_and_queries_under_50ms_with_blake3_and_batch_runner() {
-    let corpus = real_corpus_path();
-    let archive_path = corpus.join("snapshots/ref-k-7.1.337.zst");
-    assert!(
-        archive_path.is_file(),
-        "in-repo Tier-0 snapshot archive must exist at {}",
-        archive_path.display()
-    );
-    let dir = tempdir().expect("create tempdir");
-
-    let load_start = Instant::now();
-    let oracle = Arc::new(SnapshotOracle::load(&archive_path).expect("load and verify archive"));
-    let haskell_requests = collect_lane_requests(&oracle, AnswerLane::ReferenceKHaskell);
-    assert!(!haskell_requests.is_empty(), "snapshot must hold Reference-K lane entries");
-
-    let sample_size = haskell_requests.len().min(100);
-    let matched = haskell_requests
-        .iter()
-        .take(sample_size)
-        .filter(|req| {
-            oracle
-                .lookup_request_in_lane(req, AnswerLane::ReferenceKHaskell)
-                .is_some()
-        })
-        .count();
-    let total_ms = load_start.elapsed().as_millis();
-    assert_eq!(matched, sample_size);
-    assert!(
-        total_ms < 250,
-        "Tier-0 snapshot load+verify+{sample_size} queries must stay under 250 ms in debug mode (got {total_ms} ms)"
-    );
-
-    let finals = select_lane_final_requests(
-        &oracle,
-        AnswerLane::ReferenceKHaskell,
-        &haskell_requests,
-        8,
-    );
-    assert!(!finals.is_empty());
-
-    let ref_id = EvaluatorId::Baseline(SpecId("ref-k".to_owned()));
-    let peer_id = EvaluatorId::Adapter("ref-k-peer".to_owned());
-    let case_map: Vec<(CaseId, String)> = finals
-        .iter()
-        .enumerate()
-        .map(|(i, req)| (CaseId(format!("final-{i:02}")), req.clone()))
-        .collect();
-
-    let ref_leg: Arc<dyn CaseEvaluator> = Arc::new(
-        SnapshotEvaluator::new(ref_id.clone(), Arc::clone(&oracle))
-            .with_lane(AnswerLane::ReferenceKHaskell)
-            .with_case_map(case_map.clone()),
-    );
-    let peer_leg: Arc<dyn CaseEvaluator> = Arc::new(
-        SnapshotEvaluator::new(peer_id.clone(), Arc::clone(&oracle))
-            .with_lane(AnswerLane::ReferenceKHaskell)
-            .with_case_map(case_map.clone()),
-    );
-    let check = CheckDefinition {
-        name: "tier0-refk-self-consistency".to_owned(),
-        projection: ProjectionKind::Cell {
-            name: "answer".to_owned(),
-        },
-        evaluators: vec![ref_id, peer_id],
-    };
-    let batch_cases: Vec<(CaseId, RunRequest, JudgePolicy)> = case_map
-        .iter()
-        .enumerate()
-        .map(|(i, (case_id, _))| {
-            (
-                case_id.clone(),
-                RunRequest::single_path(int_dv(&i.to_string())),
-                JudgePolicy::baseline_agreement(),
-            )
-        })
-        .collect();
-
-    let telemetry = CollectingTelemetrySink::new();
-    let output = BatchRunner::new(&telemetry)
-        .run_check_batch(&check, &[ref_leg, peer_leg], &batch_cases, None)
-        .expect("Tier-0 snapshot batch run succeeds");
-    assert_eq!(output.verdicts.len(), finals.len());
-    assert_eq!(output.cache_hits, finals.len() * 2);
-    assert_eq!(output.cache_misses, 0);
-    assert!(output.verdicts.iter().all(|v| !v.verdict.is_inconclusive()));
-
-    let mut raw_bytes = fs::read(&archive_path).expect("read archive bytes");
-    let last = raw_bytes.len() - 1;
-    raw_bytes[last] ^= 0x55;
-    let corrupt_path = dir.path().join("corrupt.zst");
-    fs::write(&corrupt_path, &raw_bytes).expect("write corrupt archive");
-    assert!(matches!(
-        SnapshotArchive::load(&corrupt_path),
-        Err(CheckError::StoreIntegrity(_))
-    ));
-}
-
-#[test]
 fn corpus_manifest_validates_real_flow_structure_and_discovers_zero_sidecar_cases() {
     let corpus = real_corpus_path();
     let flow_text = fs::read_to_string(corpus.join("FLOW.toml")).expect("read real FLOW.toml");
@@ -697,122 +397,12 @@ fn assert_coverage_deny_assumed(coverage: &CoverageModel) {
     );
 }
 
-fn select_real_mutants(ids: &[&str]) -> MutationCatalog {
-    let full = MutationCatalog::load(&real_corpus_path().join("MUTATIONS.toml"))
-        .expect("load real MUTATIONS.toml");
-    MutationCatalog {
-        mutation: ids
-            .iter()
-            .map(|id| {
-                full.get(id)
-                    .unwrap_or_else(|| panic!("expected real mutant `{id}`"))
-                    .clone()
-            })
-            .collect(),
-    }
-}
-
 #[test]
-fn mutation_campaign_exercises_hints_ordering_batch_runner_cas_and_deny_assumed() {
-    let catalog = select_real_mutants(&[
-        "validity-unchecked",
-        "validity-1b-count-unchecked",
-        "t401-idem-unit-in-scope",
-        "t691-one-operand-alias-applied-taken",
-        "t770-exhaustive-cut-taken",
-        "k224b-kept-head-ctor-only",
-    ]);
-
-    let dir = tempdir().expect("create tempdir");
-    let cas = Arc::new(CasStore::open(dir.path().join("cas")).expect("open cas"));
-    let hints_path = dir.path().join(".kayo").join("hints.json");
-    let CampaignFixture {
-        baseline,
-        cases,
-        mut hints,
-    } = build_campaign_baseline_and_cases(&cas);
-    let live_mutant_evals = Arc::new(AtomicUsize::new(0));
-    let patcher = build_campaign_patcher(Arc::clone(&live_mutant_evals));
+fn coverage_model_enforces_deny_assumed_policy() {
     let mut coverage = build_campaign_coverage_model();
-
-    let cfg = MutationCampaignConfig::new(
-        SpecId("kore".to_owned()),
-        ProjectionKind::Cell {
-            name: "answer".to_owned(),
-        },
-    )
-    .with_waiver("k224b-kept-head-ctor-only", "deferred rule-scoped waiver");
-
-    let telemetry = CollectingTelemetrySink::new();
-    let campaign = MutationCampaign::with_telemetry(cfg, &telemetry).with_cas(&cas);
-
-    let cold = campaign
-        .run(
-            &catalog,
-            &baseline,
-            &patcher,
-            &cases,
-            &mut hints,
-            Some(&mut coverage),
-        )
-        .expect("cold mutation campaign succeeds");
-
-    assert_eq!(cold.total, 6);
-    assert_eq!(cold.killed, 2);
-    assert_eq!(cold.equivalent_survived, 1);
-    assert_eq!(cold.survived, 0);
-    assert_eq!(cold.waived, 1);
-    assert_eq!(cold.inconclusive, 1);
-    assert_eq!(cold.build_errors, 1);
-    assert!(!cold.is_clean());
-    assert_eq!(cold.results[0].outcome.kind(), MutationOutcomeKind::Killed);
-    assert_eq!(
-        cold.results[1].outcome.killer(),
-        Some(&CaseId("c-gamma".to_owned()))
-    );
-    assert_eq!(
-        cold.results[2].outcome.kind(),
-        MutationOutcomeKind::Inconclusive
-    );
-    assert!(matches!(
-        cold.results[3].outcome,
-        MutationOutcome::Survived {
-            tried_cases: 0,
-            expected_survive: true,
-        }
-    ));
-    assert_eq!(
-        cold.results[4].outcome.kind(),
-        MutationOutcomeKind::BuildError
-    );
-    assert_eq!(cold.results[5].outcome.kind(), MutationOutcomeKind::Waived);
-    assert!(live_mutant_evals.load(Ordering::Relaxed) > 0);
-
-    hints.save_atomic(&hints_path).expect("save hints");
-    let mut reloaded_hints = HintsFile::load(&hints_path).expect("reload hints");
-
-    live_mutant_evals.store(0, Ordering::Relaxed);
-    let warm = campaign
-        .run(&catalog, &baseline, &patcher, &cases, &mut reloaded_hints, None)
-        .expect("warm mutation campaign succeeds");
-
-    assert_eq!(warm.killed, 2);
-    assert_eq!(
-        warm.results[0].evaluated_cases,
-        vec![CaseId("c-delta".to_owned())]
-    );
-    assert_eq!(
-        warm.results[1].evaluated_cases,
-        vec![CaseId("c-gamma".to_owned())]
-    );
-    assert!(warm.cache_hits > 0);
-    assert_eq!(warm.cache_misses, 0);
-    assert_eq!(live_mutant_evals.load(Ordering::Relaxed), 0);
-    assert!(
-        warm.summary_json()
-            .expect("render campaign JSON")
-            .contains("\"kayo-mutation-campaign\"")
-    );
+    for rule_idx in 0..4 {
+        coverage.record_hit(rule_idx);
+    }
     assert_coverage_deny_assumed(&coverage);
 }
 

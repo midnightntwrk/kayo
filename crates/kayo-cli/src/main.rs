@@ -1,21 +1,16 @@
 #![forbid(unsafe_code)]
-//! Unified Kayo CLI (`compile`, `dsl`, `kore`, `run`, `check`, `mutate`, `compare`, `coverage`,
-//! `fuzz`, `gc`, `render`, `daemon`, `bench`, `oracle`, `migrate-corpus`, `boundary`,
-//! `coherence`, `rulings`, `measure`, and `climb`).
+//! Unified Kayo CLI (`core`, `certify`, `lean`, `hillclimb`, `review`, `check`, `explain`,
+//! `fmt`, `lsp`, `inspect`, `diff`, `run`, `build`, `kore`, and `dsl`).
 
 pub mod audit_cmd;
-mod bench;
 pub mod cache_adapter;
 pub mod certify_cmd;
 pub mod corpus_tools;
-pub mod daemon;
 pub mod diff_cmd;
 pub mod explain_cmd;
 pub mod fmt_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
-pub mod migrate;
-pub mod oracle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -28,20 +23,14 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kayo_bundle::{
-    BundleError, BundleWriteOptions, CollectingTelemetrySink, CompiledBundle, NullTelemetrySink,
-    StageTimer, TelemetryEvent,
+    BundleError, CollectingTelemetrySink, CompiledBundle, NullTelemetrySink, StageTimer,
 };
 use kayo_check::{
-    ActiveKeySource, AnswerLane, BatchRunner, CasStore, CaseEvaluator, CaseId, CheckDefinition,
-    CheckError, CompiledFlowSpec, CorpusManifest, CoverageModel, DEFAULT_PER_WORKER_MIB,
-    DEFAULT_RESERVE_RAM_GIB, DelegationPolicy, DirectEvaluator, DiscoveredCase, EvaluatorId,
-    FlowConfig, FlowGateOptions, FlowGateReport, FnMutationPatcher, GcOptions, HintsFile,
-    JudgePolicy, Lockfile, MutantPatchDecision, MutationCampaign, MutationCampaignConfig,
-    MutationCampaignReport, MutationCatalog, MutationCatalogStats, MutationGateOptions,
-    MutationGateReport, MutationParseReport, MutationResolutionReport, MutationSpec,
-    ProjectionKind, RuleKind, RuleMetadata, SnapshotEvaluator, SnapshotOracle, SpecId,
-    VerdictKind, parse_check_flow_mutations, resolve_flow_mutations, resolve_profile_case,
-    resolve_worker_count, run_flow_gate, run_flow_mutations,
+    CasStore, CheckError, CompiledFlowSpec, CorpusManifest, DEFAULT_PER_WORKER_MIB,
+    DEFAULT_RESERVE_RAM_GIB, FlowConfig, FlowGateOptions, FlowGateReport, HintsFile, Lockfile,
+    MutationCatalog, MutationGateOptions, MutationGateReport, MutationParseReport,
+    MutationResolutionReport, MutationSpec, parse_check_flow_mutations, resolve_flow_mutations,
+    resolve_profile_case, resolve_worker_count, run_flow_gate, run_flow_mutations,
 };
 use kayo_dsl::lang::compare::{
     AdapterFrameRequest, CanonicalOutcome, CompareLeg, compare_cases,
@@ -61,14 +50,12 @@ use kayo_dsl::lang::{
     LangError, build_spec_component_bytes, compile_project_or_path, elaborate_project_or_path,
     emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
 };
-use kayo_frontend::{
-    CompileOptions, CompiledWorkspace, FrontendError, SourceFile, load_sources_from_disk,
-};
+use kayo_frontend::FrontendError;
 use kayo_hooks::EntryIndex;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{GuestHookDispatch, GuestPoolConfig, WasmGuestDispatcher};
 use kayo_kore::{
-    KastBridgeError, KastTerm, KoreError, Pattern, SentenceKind, SentenceSelector,
+    Attributes, KastBridgeError, KastTerm, KoreError, Pattern, SentenceKind, SentenceSelector,
     decode_kore_label, digest_definition, digest_pattern, digest_pattern_alpha_invariant,
     free_variables, kast_first_difference, kore_sentences_equal_str_modulo, parse_definition,
     parse_definition_to_kast, parse_pattern, parse_pattern_to_kast, replace_kore_attributes,
@@ -76,7 +63,7 @@ use kayo_kore::{
 };
 use kayo_kore_corpus::{
     CorpusCommandError, RulingIndexError, end_shape_violation, end_shape_violation_kore,
-    kompile_boundary, load_kore_flow, load_kore_flow_with_cas, stated_fact_axioms,
+    kompile_boundary, load_kore_flow_with_cas, stated_fact_axioms,
 };
 #[cfg(feature = "wasm-hooks")]
 use kayo_symbolic::ExternalHookRegistry;
@@ -87,21 +74,9 @@ use kayo_symbolic::{
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::bench::{
-    BenchError, BenchmarkEngine, BenchmarkRunner, SemanticsAllowlist, filter_benchmarks,
-    kore_benchmark_registry, render_measurements_json, render_measurements_markdown,
-    render_registry_json, render_registry_markdown,
-};
 use crate::corpus_tools::{
     BoundaryArgs, CoherenceArgs, ExpectArgs, RulingsArgs, run_boundary, run_coherence, run_expect,
     run_kore_census, run_kore_transform, run_rulings,
-};
-use crate::daemon::{DaemonError, WorkspaceDaemon, parse_kore_attributes_str};
-use crate::migrate::{MigrateError, MigrateOptions, migrate_corpus};
-use crate::oracle::{
-    CachedOracle, FrozenDefinitionSnapshot, InvocationSummary, LegacyReferenceCacheIndex,
-    OracleError, OracleReport, OracleSession, OracleTier, ReferenceCacheStore, ReferenceKRequest,
-    default_legacy_krust_cache_dir, default_reference_cache_dir,
 };
 
 /// Errors returned by unified CLI subcommands.
@@ -137,21 +112,9 @@ pub enum CliError {
     /// Standalone Kayo specification language compilation error.
     #[error("Kayo language error: {0}")]
     Lang(Box<LangError>),
-    /// Warm JSONL daemon error.
-    #[error("daemon error: {0}")]
-    Daemon(Box<DaemonError>),
-    /// Benchmark harness error.
-    #[error("bench error: {0}")]
-    Bench(Box<BenchError>),
-    /// Differential oracle error.
-    #[error("oracle error: {0}")]
-    Oracle(Box<OracleError>),
     /// Native symbolic execution error.
     #[error("symbolic error: {0}")]
     Symbolic(Box<SymbolicError>),
-    /// Legacy corpus migration error.
-    #[error("migration error: {0}")]
-    Migrate(Box<MigrateError>),
     /// Invalid CLI flag value or unsupported optional feature request.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
@@ -208,33 +171,9 @@ impl From<LangError> for CliError {
     }
 }
 
-impl From<DaemonError> for CliError {
-    fn from(err: DaemonError) -> Self {
-        Self::Daemon(Box::new(err))
-    }
-}
-
-impl From<BenchError> for CliError {
-    fn from(err: BenchError) -> Self {
-        Self::Bench(Box::new(err))
-    }
-}
-
-impl From<OracleError> for CliError {
-    fn from(err: OracleError) -> Self {
-        Self::Oracle(Box::new(err))
-    }
-}
-
 impl From<SymbolicError> for CliError {
     fn from(err: SymbolicError) -> Self {
         Self::Symbolic(Box::new(err))
-    }
-}
-
-impl From<MigrateError> for CliError {
-    fn from(err: MigrateError) -> Self {
-        Self::Migrate(Box::new(err))
     }
 }
 
@@ -343,67 +282,6 @@ impl From<SearchModeArg> for SearchMode {
             SearchModeArg::AllStates => Self::AllStates,
         }
     }
-}
-
-/// Output format for `kayo render`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub enum RenderFormat {
-    /// Human-readable Markdown report.
-    #[default]
-    Markdown,
-    /// Canonical pretty-printed JSON report.
-    Json,
-}
-
-/// Output format for `kayo mutate`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub enum MutateFormat {
-    /// Human-readable text summary.
-    #[default]
-    Text,
-    /// Canonical pretty-printed JSON report.
-    Json,
-}
-
-/// Engine mode selected for `kayo bench`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub enum BenchEngineKind {
-    /// Measure a `kayo` binary directly.
-    #[default]
-    Kayo,
-    /// Measure an arbitrary external command (for example pinned `k-rust` for A/B comparisons).
-    Command,
-}
-
-/// Command-line arguments for `kayo compile`.
-#[derive(Debug, Args)]
-pub struct CompileArgs {
-    /// Entry `.k` or `.kayo` source file.
-    pub file: PathBuf,
-    /// Main semantic module name (required for `.k` files; optional override for `.kayo`).
-    #[arg(long)]
-    pub main_module: Option<String>,
-    /// Optional syntax module name.
-    #[arg(long)]
-    pub syntax_module: Option<String>,
-    /// Additional include directories searched for `requires` directives (repeatable).
-    #[arg(short = 'I', long = "include")]
-    pub include_dirs: Vec<PathBuf>,
-    /// Output path: `.kore` file for `.kayo` sources, or compiled bundle directory.
-    #[arg(long, short = 'o')]
-    pub out: Option<PathBuf>,
-    /// Output directory where the compiled bundle (`manifest.json`, `bundle.ir.zst`, etc.) is saved.
-    #[arg(long)]
-    pub bundle: Option<PathBuf>,
-    /// Allow compiling `.kayo` theories even when overlap, unreachability, or exhaustiveness issues exist.
-    #[arg(long)]
-    pub allow_incomplete: bool,
-    /// Emit standard textual `definition.kore` alongside the binary bundle.
-    #[arg(long)]
-    pub emit_standard_kore: bool,
-    /// Perform a decode/digest round-trip shadow verification check.
-    #[arg(long)]
-    pub verify: bool,
 }
 
 /// Subverbs for `kayo dsl`.
@@ -767,10 +645,6 @@ pub enum KoreAction {
     Rulings(Box<RulingsArgs>),
     /// Regenerate or check KORE-in-K control `kore-k*.toml` documents.
     Expect(Box<ExpectArgs>),
-    /// Migrate a legacy `k-rust` KORE corpus into Kayo's zero-sidecar layout with packed snapshots.
-    MigrateCorpus(Box<MigrateCorpusArgs>),
-    /// Run the three-tier KORE differential equivalence oracle.
-    Oracle(Box<OracleArgs>),
 }
 
 /// Command-line arguments for `kayo hillclimb`.
@@ -927,9 +801,6 @@ pub struct CheckArgs {
     /// Optional canonical `kayo.lock` path to load and verify.
     #[arg(long)]
     pub lockfile: Option<PathBuf>,
-    /// Optional packed `.zst` Tier-0 snapshot archive attached as a zero-subprocess lane evaluator.
-    #[arg(long)]
-    pub snapshot: Option<PathBuf>,
     /// Optional `MUTATIONS.toml` catalog to resolve and run through the mutation gate.
     #[arg(long)]
     pub mutations: Option<PathBuf>,
@@ -988,232 +859,6 @@ pub struct CheckArgs {
     pub timeout: Option<Duration>,
 }
 
-/// Command-line arguments for `kayo mutate`.
-#[derive(Debug, Args)]
-pub struct MutateArgs {
-    /// Path to `MUTATIONS.toml` catalog file.
-    #[arg(long, default_value = "MUTATIONS.toml")]
-    pub catalog: PathBuf,
-    /// Path to corpus manifest (`kayo.toml`).
-    #[arg(long, default_value = "kayo.toml")]
-    pub manifest: PathBuf,
-    /// Optional mutable search hints file (`.kayo/hints.json`) for killer-first ordering.
-    #[arg(long)]
-    pub hints: Option<PathBuf>,
-    /// Optional packed `.zst` Tier-0 snapshot archive for dry-run verification or oracle comparison.
-    #[arg(long)]
-    pub snapshot: Option<PathBuf>,
-    /// Optional case-insensitive substring filter applied to mutation IDs and misunderstandings.
-    #[arg(long)]
-    pub filter: Option<String>,
-    /// Optional maximum number of mutations to include after filtering.
-    #[arg(long)]
-    pub limit: Option<usize>,
-    /// Parse catalog, validate entries, verify on-disk source patching, and print stats without running cases.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Output format (`text` or `json`).
-    #[arg(long, value_enum, default_value_t = MutateFormat::Text)]
-    pub format: MutateFormat,
-    /// Optional serialized DSL `SemanticTheory` JSON file to enumerate pre-guard mutations.
-    #[arg(long)]
-    pub theory: Option<PathBuf>,
-    /// Optional unified CAS directory path for warm mutant projection caching.
-    #[arg(long)]
-    pub cache_dir: Option<PathBuf>,
-    /// Branch exploration mode (`single-path`, `final-states`, `all-states`).
-    #[arg(long, value_enum, default_value_t = SearchModeArg::SinglePath)]
-    pub search: SearchModeArg,
-    /// Observational wall-clock deadline (for example `500ms`, `10s`, `2m`).
-    #[arg(long, value_parser = parse_human_duration)]
-    pub timeout: Option<Duration>,
-    /// Fail if any reachable assumed-total or underspecified rules are present.
-    #[arg(long)]
-    pub deny_assumed: bool,
-}
-
-/// Command-line arguments for `kayo compare`.
-#[derive(Debug, Args)]
-pub struct CompareArgs {
-    /// Path to corpus flow manifest.
-    pub manifest: PathBuf,
-    /// Optional unified CAS directory path.
-    #[arg(long)]
-    pub cache_dir: Option<PathBuf>,
-    /// Branch exploration mode (`single-path`, `final-states`, `all-states`).
-    #[arg(long, value_enum, default_value_t = SearchModeArg::SinglePath)]
-    pub search: SearchModeArg,
-    /// Observational wall-clock deadline (for example `500ms`, `10s`, `2m`).
-    #[arg(long, value_parser = parse_human_duration)]
-    pub timeout: Option<Duration>,
-    /// Fail if any reachable assumed-total or underspecified rules are present.
-    #[arg(long)]
-    pub deny_assumed: bool,
-}
-
-/// Command-line arguments for `kayo coverage`.
-#[derive(Debug, Args)]
-pub struct CoverageArgs {
-    /// Path to corpus flow manifest.
-    pub manifest: PathBuf,
-    /// Optional canonical `kayo.lock` path providing recorded assumption counts.
-    #[arg(long)]
-    pub lockfile: Option<PathBuf>,
-    /// Dependency package names whose coverage is delegated (repeatable).
-    #[arg(long = "delegate-package")]
-    pub delegate_packages: Vec<String>,
-    /// Dependency module names whose coverage is delegated (repeatable).
-    #[arg(long = "delegate-module")]
-    pub delegate_modules: Vec<String>,
-    /// Fail if any reachable assumed-total or underspecified rules are present.
-    #[arg(long)]
-    pub deny_assumed: bool,
-}
-
-/// Command-line arguments for `kayo fuzz`.
-#[derive(Debug, Args)]
-pub struct FuzzArgs {
-    /// Path to compiled bundle directory.
-    pub bundle: PathBuf,
-    /// Deterministic PRNG seed for differential fuzzing.
-    #[arg(long, default_value_t = 0)]
-    pub seed: u64,
-    /// Maximum number of fuzzing iterations.
-    #[arg(long, default_value_t = 100)]
-    pub iterations: u64,
-    /// Branch exploration mode (`single-path`, `final-states`, `all-states`).
-    #[arg(long, value_enum, default_value_t = SearchModeArg::SinglePath)]
-    pub search: SearchModeArg,
-    /// Observational wall-clock deadline (for example `500ms`, `10s`, `2m`).
-    #[arg(long, value_parser = parse_human_duration)]
-    pub timeout: Option<Duration>,
-}
-
-/// Command-line arguments for `kayo gc`.
-#[derive(Debug, Args)]
-pub struct GcArgs {
-    /// Path to the unified CAS directory to garbage-collect.
-    #[arg(long)]
-    pub cache_dir: PathBuf,
-    /// Active `kayo.lock` files whose referenced artifact digests must be retained (repeatable).
-    #[arg(long = "active-lockfile")]
-    pub active_lockfiles: Vec<PathBuf>,
-    /// Active JSON digest-list files whose digests must be retained (repeatable).
-    #[arg(long = "active-digest-list")]
-    pub active_digest_lists: Vec<PathBuf>,
-    /// Compute and report reclaimable entries without deleting blobs or modifying the store.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Explicitly allow sweeping when no active roots, ref tables, or GC roots exist.
-    #[arg(long)]
-    pub all: bool,
-}
-
-/// Command-line arguments for `kayo render`.
-#[derive(Debug, Args)]
-pub struct RenderArgs {
-    /// Path to corpus flow manifest.
-    pub manifest: PathBuf,
-    /// Optional canonical `kayo.lock` path to include in the rendered summary.
-    #[arg(long)]
-    pub lockfile: Option<PathBuf>,
-    /// Output rendering format (`markdown` or `json`).
-    #[arg(long, value_enum, default_value_t = RenderFormat::Markdown)]
-    pub format: RenderFormat,
-}
-
-/// Command-line arguments for `kayo daemon`.
-#[derive(Debug, Args)]
-pub struct DaemonArgs {
-    /// Optional default unified CAS directory for daemon `gc` requests.
-    #[arg(long)]
-    pub cache_dir: Option<PathBuf>,
-}
-
-/// Command-line arguments for `kayo bench`.
-#[derive(Debug, Args)]
-pub struct BenchArgs {
-    /// Optional case-insensitive substring filter matching benchmark code, id, or operation.
-    #[arg(long)]
-    pub filter: Option<String>,
-    /// List registered benchmarks and targets without executing any engine.
-    #[arg(long)]
-    pub list: bool,
-    /// Explicit semantics name filter (validated against the benchmark allowlist).
-    #[arg(long)]
-    pub semantics: Option<String>,
-    /// Engine mode used when executing benchmarks (`kayo` or `command`).
-    #[arg(long, value_enum, default_value_t = BenchEngineKind::Kayo)]
-    pub engine: BenchEngineKind,
-    /// Executable binary path to measure (when omitted, displays the filtered registry).
-    #[arg(long)]
-    pub binary: Option<PathBuf>,
-    /// Extra arguments passed to the benchmarked executable (repeatable).
-    #[arg(long = "arg")]
-    pub extra_args: Vec<String>,
-    /// Digest representing the benchmark input corpus for prepared-key hashing.
-    #[arg(long, default_value = "none")]
-    pub input_digest: String,
-}
-
-/// Command-line arguments for `kayo oracle`.
-#[derive(Debug, Args)]
-pub struct OracleArgs {
-    /// Oracle tier (`cached` default; live Reference-K requires explicit `ref-k-live`).
-    #[arg(long, value_enum, default_value_t = OracleTier::Cached)]
-    pub tier: OracleTier,
-    /// Path to a native corpus directory containing `answers*`, pin files, `kink.lock`, or `snapshots/`.
-    #[arg(long)]
-    pub corpus: Option<PathBuf>,
-    /// Optional packed `.zst` Tier-0 snapshot archive (for example `snapshots/ref-k-7.1.337.zst`).
-    #[arg(long)]
-    pub snapshot: Option<PathBuf>,
-    /// Path to Kayo's permanent no-TTL Reference-K cache directory.
-    #[arg(long)]
-    pub cache_dir: Option<PathBuf>,
-    /// Optional read-only path to a legacy `k-rust` `reference-outputs/v1` cache directory.
-    #[arg(long)]
-    pub legacy_cache_dir: Option<PathBuf>,
-    /// Optional frozen `definition.kore` file to digest and verify.
-    #[arg(long)]
-    pub frozen_definition: Option<PathBuf>,
-    /// Optional expected BLAKE3 hex digest for `--frozen-definition`.
-    #[arg(long)]
-    pub expected_definition_digest: Option<String>,
-    /// Optional `request_sha256` to look up inside the loaded Tier-0 corpus snapshot.
-    #[arg(long)]
-    pub request: Option<String>,
-    /// Optional Reference-K tool (`kompile`, `krun`, `kprove`, `kore-exec`) to resolve via cache.
-    #[arg(long)]
-    pub tool: Option<String>,
-    /// Executable path for `--tool` (only spawned when `--tier ref-k-live` is active).
-    #[arg(long)]
-    pub tool_program: Option<PathBuf>,
-    /// Pinned Reference-K version included in permanent cache keys.
-    #[arg(long, default_value = "7.1.337")]
-    pub ref_k_version: String,
-    /// Input content digest included in permanent cache keys for `--tool`.
-    #[arg(long, default_value = "none")]
-    pub input_digest: String,
-    /// Canonical arguments passed to `--tool` (repeatable).
-    #[arg(long = "arg")]
-    pub tool_args: Vec<String>,
-}
-
-/// Command-line arguments for `kayo kore migrate-corpus`.
-#[derive(Debug, Args)]
-pub struct MigrateCorpusArgs {
-    /// Legacy `k-rust` native corpus directory (for example `k-rust/krs/semantics/kore/native`).
-    #[arg(long)]
-    pub source: PathBuf,
-    /// Destination Kayo semantics directory (for example `kayo/semantics/kore`).
-    #[arg(long)]
-    pub dest: PathBuf,
-    /// Report file counts, skipped sidecars, and snapshot compression without writing anything.
-    #[arg(long)]
-    pub dry_run: bool,
-}
-
 /// Pure Core IR inspection.
 #[derive(Debug, Subcommand)]
 pub enum CoreCommand {
@@ -1255,60 +900,10 @@ pub enum Command {
     Run(Box<RunArgs>),
     /// Build specification artifacts (`--target all|wit|editor|wasm-component`).
     Build(Box<BuildArgs>),
-    /// KORE & KORE-in-K corpus tools (`parse`, `validate`, `transform`, `census`, `corpus-boundary`, `coherence`, `rulings`, `expect`, `migrate-corpus`, …).
+    /// KORE & KORE-in-K corpus tools (`parse`, `validate`, `transform`, `census`, `corpus-boundary`, `coherence`, `rulings`, `expect`, …).
     Kore(Box<KoreArgs>),
     /// Direct `.kayo` language commands (`prove`, `compare`, `adapter`, `componentize`, `run-component`, …).
     Dsl(Box<DslArgs>),
-    /// Compile a `.k` or `.kayo` definition into a unified binary bundle and/or standard KORE.
-    #[command(hide = true)]
-    Compile(Box<CompileArgs>),
-    /// Run mutation testing campaigns.
-    #[command(hide = true)]
-    Mutate(Box<MutateArgs>),
-    /// Compare evaluators across a corpus using named projections.
-    #[command(hide = true)]
-    Compare(Box<CompareArgs>),
-    /// Inspect rule coverage and coverage delegation reports.
-    #[command(hide = true)]
-    Coverage(Box<CoverageArgs>),
-    /// Run differential fuzzing against a compiled specification.
-    #[command(hide = true)]
-    Fuzz(Box<FuzzArgs>),
-    /// Garbage-collect unreachable entries from the unified artifact store (locked, fail-closed).
-    #[command(hide = true)]
-    Gc(Box<GcArgs>),
-    /// Render reports or coverage summaries.
-    #[command(hide = true)]
-    Render(Box<RenderArgs>),
-    /// Start the persistent warm JSONL workspace daemon over stdin/stdout.
-    #[command(hide = true)]
-    Daemon(Box<DaemonArgs>),
-    /// Run the `kbench` wall-time, peak-RSS, and binary-size benchmark harness.
-    #[command(hide = true)]
-    Bench(Box<BenchArgs>),
-    /// Run the three-tier differential equivalence oracle (alias for `kayo kore oracle`).
-    #[command(hide = true)]
-    Oracle(Box<OracleArgs>),
-}
-
-#[derive(Debug, Serialize)]
-struct CompileSummaryReport {
-    main_module: String,
-    definition_digest: String,
-    sentence_count: u32,
-    module_count: usize,
-    used_hooks: usize,
-    bundle_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kore_output: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    theory_digest: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    warnings: Vec<String>,
-    emit_standard_kore: bool,
-    verified: bool,
-    total_micros: u64,
-    stages: Vec<TelemetryEvent>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1380,22 +975,6 @@ struct RunSummaryReport {
 }
 
 #[derive(Debug, Serialize)]
-struct SnapshotCheckSummary {
-    archive_path: PathBuf,
-    checksum: String,
-    archive_entries: usize,
-    unique_requests: usize,
-    checks_evaluated: usize,
-    total_cases: usize,
-    passed: usize,
-    failed: usize,
-    waived: usize,
-    inconclusive: usize,
-    cache_hits: usize,
-    cache_misses: usize,
-}
-
-#[derive(Debug, Serialize)]
 struct FlowCheckCommandReport {
     manifest: PathBuf,
     wall_ms: u64,
@@ -1424,91 +1003,6 @@ struct CheckCommandReport {
     reachable_underspecified: u64,
     deny_assumed: bool,
     timeout_millis: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    snapshot: Option<SnapshotCheckSummary>,
-}
-
-#[derive(Debug, Serialize)]
-struct MutantPatchFailure {
-    mutation_id: String,
-    file: PathBuf,
-    reason: String,
-}
-
-#[derive(Debug, Serialize)]
-struct MutateDryRunReport {
-    catalog: PathBuf,
-    manifest: PathBuf,
-    dry_run: bool,
-    total_catalog_mutations: usize,
-    selected_mutations: usize,
-    stats: MutationCatalogStats,
-    patch_verified: usize,
-    patch_failures: Vec<MutantPatchFailure>,
-    discovered_cases: Option<usize>,
-    snapshot_entries: Option<usize>,
-    hints_loaded: bool,
-    theory_mutations: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct MutateCampaignOutput {
-    catalog: PathBuf,
-    manifest: PathBuf,
-    dry_run: bool,
-    total_catalog_mutations: usize,
-    selected_mutations: usize,
-    stats: MutationCatalogStats,
-    discovered_cases: usize,
-    snapshot_entries: Option<usize>,
-    hints_path: Option<PathBuf>,
-    cache_entries: Option<usize>,
-    theory_mutations: Vec<String>,
-    search_mode: SearchModeArg,
-    deny_assumed: bool,
-    timeout_millis: Option<u64>,
-    campaign: MutationCampaignReport,
-}
-
-#[derive(Debug, Serialize)]
-struct CompareCommandReport {
-    manifest: PathBuf,
-    discovered_cases: usize,
-    projections: Vec<String>,
-    checks: Vec<String>,
-    properties: Vec<String>,
-    cache_entries: Option<usize>,
-    search_mode: SearchModeArg,
-    deny_assumed: bool,
-    timeout_millis: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-struct FuzzCommandReport {
-    bundle_dir: PathBuf,
-    main_module: String,
-    definition_digest: String,
-    sentence_count: u32,
-    seed: u64,
-    iterations: u64,
-    search_mode: SearchModeArg,
-    timeout_millis: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-struct RenderSummaryReport {
-    manifest: PathBuf,
-    spec_main_module: Option<String>,
-    discovered_cases: usize,
-    checks: usize,
-    properties: usize,
-    lockfile_loaded: bool,
-    lock_run_entries: usize,
-    lock_coverage_entries: usize,
-    lock_compare_entries: usize,
-    lock_query_entries: usize,
-    reachable_assumed_totals: u64,
-    reachable_underspecified: u64,
 }
 
 fn main() -> ExitCode {
@@ -1535,7 +1029,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per top-level command")]
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
         Command::Core(CoreCommand::Dump { file }) => {
@@ -1578,11 +1071,6 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             let (clean, rendered) = run_build(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
-        }
-        Command::Compile(args) => {
-            let rendered = run_compile(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
         }
         Command::Dsl(args) => {
             let (clean, rendered) = run_dsl(args, cli.json)?;
@@ -1633,45 +1121,6 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Mutate(args) => {
-            let (clean, rendered) = run_mutate(args, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Compare(args) => {
-            let rendered = run_compare(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
-        }
-        Command::Coverage(args) => {
-            let rendered = run_coverage(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
-        }
-        Command::Fuzz(args) => {
-            let rendered = run_fuzz(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
-        }
-        Command::Gc(args) => {
-            let rendered = run_gc(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
-        }
-        Command::Render(args) => {
-            let rendered = run_render(args, cli.json)?;
-            print!("{rendered}");
-            Ok(true)
-        }
-        Command::Daemon(args) => {
-            run_daemon(args)?;
-            Ok(true)
-        }
-        Command::Bench(args) => Ok(run_bench(args, cli.json)?),
-        Command::Oracle(args) => {
-            run_oracle(args, cli.json)?;
-            Ok(true)
-        }
     }
 }
 
@@ -1715,82 +1164,6 @@ fn has_kore_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("kore"))
-}
-
-fn resolve_kayo_outputs(args: &CompileArgs) -> (Option<PathBuf>, Option<PathBuf>) {
-    let kore_output = args
-        .out
-        .as_ref()
-        .filter(|path| has_kore_extension(path) || args.bundle.is_some())
-        .cloned();
-    let bundle_dir = args.bundle.clone().or_else(|| {
-        args.out
-            .as_ref()
-            .filter(|path| !has_kore_extension(path))
-            .cloned()
-    });
-    (kore_output, bundle_dir)
-}
-
-fn run_compile(args: &CompileArgs, json_output: bool) -> Result<String, CliError> {
-    if is_kayo_source(&args.file) {
-        return run_compile_kayo(args, json_output);
-    }
-    if has_kore_extension(&args.file) {
-        return run_compile_kore(args, json_output);
-    }
-
-    let Some(main_module) = args.main_module.clone() else {
-        return Err(CliError::PolicyViolation(
-            "--main-module is required when compiling `.k` files".to_owned(),
-        ));
-    };
-    let options = CompileOptions {
-        main_file: args.file.clone(),
-        main_module,
-        syntax_module: args.syntax_module.clone(),
-        include_dirs: args.include_dirs.clone(),
-        emit_standard_kore: args.emit_standard_kore,
-    };
-    let telemetry = CollectingTelemetrySink::new();
-    let workspace = CompiledWorkspace::compile_from_disk(&options, &telemetry)?;
-    let bundle_dir = args.bundle.clone().or_else(|| args.out.clone());
-
-    let manifest = if let Some(out_dir) = &bundle_dir {
-        let write_opts = BundleWriteOptions {
-            emit_standard_kore: args.emit_standard_kore,
-            verify_roundtrip: args.verify,
-            ..BundleWriteOptions::default()
-        };
-        workspace.bundle().save_with_telemetry(
-            out_dir,
-            Some(workspace.cold_provenance()),
-            write_opts,
-            &telemetry,
-        )?
-    } else {
-        if args.verify {
-            workspace.bundle().verify_roundtrip()?;
-        }
-        workspace.bundle().manifest.clone()
-    };
-
-    let report = CompileSummaryReport {
-        main_module: manifest.main_module,
-        definition_digest: manifest.definition_digest.to_string(),
-        sentence_count: manifest.sentence_count,
-        module_count: workspace.definition().modules.len(),
-        used_hooks: manifest.used_hooks.len(),
-        bundle_dir,
-        kore_output: None,
-        theory_digest: None,
-        warnings: Vec::new(),
-        emit_standard_kore: manifest.has_standard_kore,
-        verified: args.verify,
-        total_micros: telemetry.total_micros(),
-        stages: telemetry.snapshot(),
-    };
-    render_compile_report(&report, json_output)
 }
 
 fn resolve_kore_main_module(
@@ -1840,162 +1213,6 @@ fn load_bundle_from_kore_file(
     let bundle = CompiledBundle::build(main_module, definition, Vec::new(), Vec::new(), Vec::new())?;
     let _ = build_timer.finish();
     Ok(bundle)
-}
-
-fn run_compile_kore(args: &CompileArgs, json_output: bool) -> Result<String, CliError> {
-    let telemetry = CollectingTelemetrySink::new();
-    let bundle = load_bundle_from_kore_file(&args.file, args.main_module.as_deref(), &telemetry)?;
-    let bundle_dir = args.bundle.clone().or_else(|| args.out.clone());
-    let module_count = bundle.payload.definition.modules.len();
-
-    let manifest = if let Some(out_dir) = &bundle_dir {
-        let write_opts = BundleWriteOptions {
-            emit_standard_kore: args.emit_standard_kore,
-            verify_roundtrip: args.verify,
-            ..BundleWriteOptions::default()
-        };
-        bundle.save_with_telemetry(out_dir, None, write_opts, &telemetry)?
-    } else {
-        if args.verify {
-            bundle.verify_roundtrip()?;
-        }
-        bundle.manifest.clone()
-    };
-
-    let report = CompileSummaryReport {
-        main_module: manifest.main_module,
-        definition_digest: manifest.definition_digest.to_string(),
-        sentence_count: manifest.sentence_count,
-        module_count,
-        used_hooks: manifest.used_hooks.len(),
-        bundle_dir,
-        kore_output: None,
-        theory_digest: None,
-        warnings: Vec::new(),
-        emit_standard_kore: manifest.has_standard_kore,
-        verified: args.verify,
-        total_micros: telemetry.total_micros(),
-        stages: telemetry.snapshot(),
-    };
-    render_compile_report(&report, json_output)
-}
-
-fn run_compile_kayo(args: &CompileArgs, json_output: bool) -> Result<String, CliError> {
-    let telemetry = CollectingTelemetrySink::new();
-
-    let compile_timer = StageTimer::start(&telemetry, "dsl.compile");
-    let compiled = compile_project_or_path(&args.file)?;
-    let _ = compile_timer.finish();
-
-    let warnings = compiled.core.overlaps.check(args.allow_incomplete)?;
-
-    let kore_file = compiled
-        .symbolic
-        .files
-        .iter()
-        .find(|f| f.path == "definition.kore")
-        .ok_or_else(|| {
-            CliError::InvalidArgument("SymbolicBackend did not emit definition.kore".to_owned())
-        })?;
-
-    let validate_timer = StageTimer::start(&telemetry, "kore.validate");
-    let definition = parse_definition(&kore_file.contents)?;
-    validate_definition(&definition)?;
-    let _ = validate_timer.finish();
-
-    let main_module = resolve_kore_main_module(&definition, args.main_module.as_deref())?;
-    let module_count = definition.modules.len();
-
-    let bundle_timer = StageTimer::start(&telemetry, "bundle.build");
-    let bundle = CompiledBundle::build(main_module, definition, Vec::new(), Vec::new(), Vec::new())?;
-    let _ = bundle_timer.finish();
-
-    let (kore_output, bundle_dir) = resolve_kayo_outputs(args);
-    if let Some(kore_path) = &kore_output {
-        if let Some(parent) = kore_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(kore_path, &kore_file.contents)?;
-    }
-
-    let manifest = if let Some(out_dir) = &bundle_dir {
-        let write_opts = BundleWriteOptions {
-            emit_standard_kore: args.emit_standard_kore,
-            verify_roundtrip: args.verify,
-            ..BundleWriteOptions::default()
-        };
-        bundle.save_with_telemetry(out_dir, None, write_opts, &telemetry)?
-    } else {
-        if args.verify {
-            bundle.verify_roundtrip()?;
-        }
-        bundle.manifest.clone()
-    };
-
-    let report = CompileSummaryReport {
-        main_module: manifest.main_module,
-        definition_digest: manifest.definition_digest.to_string(),
-        sentence_count: manifest.sentence_count,
-        module_count,
-        used_hooks: manifest.used_hooks.len(),
-        bundle_dir,
-        kore_output,
-        theory_digest: Some(compiled.core.semantic_digest),
-        warnings,
-        emit_standard_kore: manifest.has_standard_kore,
-        verified: args.verify,
-        total_micros: telemetry.total_micros(),
-        stages: telemetry.snapshot(),
-    };
-    render_compile_report(&report, json_output)
-}
-
-fn render_compile_report(
-    report: &CompileSummaryReport,
-    json_output: bool,
-) -> Result<String, CliError> {
-    if json_output {
-        let mut out = serde_json::to_string_pretty(report)?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "compiled {} ({} modules, {} sentences, digest {}) in {} us",
-        report.main_module,
-        report.module_count,
-        report.sentence_count,
-        report.definition_digest,
-        report.total_micros
-    );
-    if let Some(kore_path) = &report.kore_output {
-        let _ = writeln!(out, "kore: {}", kore_path.display());
-    }
-    if let Some(dir) = &report.bundle_dir {
-        let _ = writeln!(out, "bundle: {}", dir.display());
-    }
-    for warning in &report.warnings {
-        let _ = writeln!(out, "warning: {warning}");
-    }
-    for stage in &report.stages {
-        match stage.count {
-            Some(count) => {
-                let _ = writeln!(
-                    out,
-                    "  stage {}: {} us (count={count})",
-                    stage.stage, stage.duration_micros
-                );
-            }
-            None => {
-                let _ = writeln!(out, "  stage {}: {} us", stage.stage, stage.duration_micros);
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2667,11 +1884,6 @@ fn dispatch_kore(args: &KoreArgs, json_output: bool) -> Result<(bool, String), C
         KoreAction::Coherence(a) => run_coherence(a, json_output),
         KoreAction::Rulings(a) => run_rulings(a, json_output),
         KoreAction::Expect(a) => run_expect(a, json_output),
-        KoreAction::MigrateCorpus(a) => Ok((true, run_migrate_corpus(a, json_output)?)),
-        KoreAction::Oracle(a) => {
-            run_oracle(a, json_output)?;
-            Ok((true, String::new()))
-        }
         _ => Ok((true, run_kore(args, json_output)?)),
     }
 }
@@ -2740,9 +1952,7 @@ fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
         KoreAction::CorpusBoundary(_)
         | KoreAction::Coherence(_)
         | KoreAction::Rulings(_)
-        | KoreAction::Expect(_)
-        | KoreAction::MigrateCorpus(_)
-        | KoreAction::Oracle(_) => unreachable!("handled in dispatch_kore"),
+        | KoreAction::Expect(_) => unreachable!("handled in dispatch_kore"),
     }
 }
 
@@ -2775,6 +1985,18 @@ fn run_kore_sentences_equal(
         return Ok(out);
     }
     Ok(format!("{}\n", if equal { "equal" } else { "different" }))
+}
+
+/// Parses a KORE attribute list literal (`[...]` or comma-separated attribute patterns) using the
+/// canonical `kayo-kore` parser.
+fn parse_kore_attributes_str(raw: &str) -> Result<Attributes, KoreError> {
+    let trimmed = raw.trim();
+    let wrapped = if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        format!("{trimmed} module M endmodule []")
+    } else {
+        format!("[{trimmed}] module M endmodule []")
+    };
+    Ok(parse_definition(&wrapped)?.attributes)
 }
 
 #[expect(
@@ -4048,7 +3270,6 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
     Ok((clean, text))
 }
 
-#[expect(clippy::too_many_lines)]
 fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let resolved_manifest = resolve_hillclimb_manifest(&args.manifest);
     if resolved_manifest != args.manifest {
@@ -4056,10 +3277,10 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
         resolved_args.manifest = resolved_manifest;
         return run_check(&resolved_args, json_output);
     }
-    if args.snapshot.is_none() && is_kayo_flow_manifest(&args.manifest) {
+    if is_kayo_flow_manifest(&args.manifest) {
         return run_kayo_flow_check(args, json_output);
     }
-    if args.snapshot.is_none() && manifest_has_spec_section(&args.manifest) {
+    if manifest_has_spec_section(&args.manifest) {
         return run_flow_check(args, json_output);
     }
 
@@ -4095,18 +3316,7 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
             (false, 0, 0, 0)
         };
 
-    let snapshot_summary = match &args.snapshot {
-        Some(snapshot_path) => Some(run_check_with_snapshot(
-            snapshot_path,
-            &manifest,
-            &cases,
-            &checks,
-        )?),
-        None => None,
-    };
-    let clean = snapshot_summary
-        .as_ref()
-        .is_none_or(|snap| snap.failed == 0);
+    let clean = true;
 
     let report = CheckCommandReport {
         manifest: args.manifest.clone(),
@@ -4121,7 +3331,6 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
         reachable_underspecified: underspecified,
         deny_assumed: args.deny_assumed,
         timeout_millis: args.timeout.map(duration_millis_u64),
-        snapshot: snapshot_summary,
     };
 
     if json_output {
@@ -4147,211 +3356,7 @@ fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliE
             report.lockfile_entries, report.reachable_assumed_totals, report.reachable_underspecified
         );
     }
-    if let Some(snap) = &report.snapshot {
-        let _ = writeln!(
-            out,
-            "snapshot {}: {} entries ({} requests), {} check(s) over {} case(s) [passed={}, failed={}, waived={}, inconclusive={}, hits={}, misses={}]",
-            snap.archive_path.display(),
-            snap.archive_entries,
-            snap.unique_requests,
-            snap.checks_evaluated,
-            snap.total_cases,
-            snap.passed,
-            snap.failed,
-            snap.waived,
-            snap.inconclusive,
-            snap.cache_hits,
-            snap.cache_misses
-        );
-    }
     Ok((clean, out))
-}
-
-fn run_check_with_snapshot(
-    snapshot_path: &Path,
-    manifest: &CorpusManifest,
-    cases: &[DiscoveredCase],
-    checks: &[CheckDefinition],
-) -> Result<SnapshotCheckSummary, CliError> {
-    let oracle = Arc::new(SnapshotOracle::load(snapshot_path)?);
-    let case_map = build_snapshot_case_map(&oracle, cases);
-    let batch_cases = build_batch_cases(manifest, cases, SearchMode::SinglePath, None)?;
-
-    let effective_checks: Vec<CheckDefinition> = if checks.is_empty() {
-        vec![CheckDefinition {
-            name: "snapshot".to_owned(),
-            projection: ProjectionKind::CanonicalOutput,
-            evaluators: vec![EvaluatorId::Adapter("snapshot".to_owned())],
-        }]
-    } else {
-        checks.to_vec()
-    };
-
-    let mut unique_evaluators: BTreeSet<EvaluatorId> = BTreeSet::new();
-    for check in &effective_checks {
-        for eval_id in &check.evaluators {
-            unique_evaluators.insert(eval_id.clone());
-        }
-    }
-
-    let evaluators: Vec<Arc<dyn CaseEvaluator>> = unique_evaluators
-        .into_iter()
-        .map(|eval_id| build_snapshot_evaluator(eval_id, Arc::clone(&oracle), case_map.clone()))
-        .collect();
-
-    let telemetry = CollectingTelemetrySink::new();
-    let runner = BatchRunner::new(&telemetry);
-    let mut passed = 0_usize;
-    let mut failed = 0_usize;
-    let mut waived = 0_usize;
-    let mut inconclusive = 0_usize;
-    let mut cache_hits = 0_usize;
-    let mut cache_misses = 0_usize;
-
-    for check in &effective_checks {
-        let output = runner.run_check_batch(check, &evaluators, &batch_cases, None)?;
-        cache_hits += output.cache_hits;
-        cache_misses += output.cache_misses;
-        for entry in &output.verdicts {
-            match entry.verdict.kind() {
-                VerdictKind::Pass => passed += 1,
-                VerdictKind::Fail => failed += 1,
-                VerdictKind::Waived => waived += 1,
-                VerdictKind::Inconclusive => inconclusive += 1,
-            }
-        }
-    }
-
-    Ok(SnapshotCheckSummary {
-        archive_path: snapshot_path.to_path_buf(),
-        checksum: oracle.archive().checksum.clone(),
-        archive_entries: oracle.archive().entry_count(),
-        unique_requests: oracle.unique_request_count(),
-        checks_evaluated: effective_checks.len(),
-        total_cases: batch_cases.len(),
-        passed,
-        failed,
-        waived,
-        inconclusive,
-        cache_hits,
-        cache_misses,
-    })
-}
-
-fn build_snapshot_evaluator(
-    eval_id: EvaluatorId,
-    oracle: Arc<SnapshotOracle>,
-    case_map: Vec<(CaseId, String)>,
-) -> Arc<dyn CaseEvaluator> {
-    let lane = infer_answer_lane(&eval_id);
-    let mut evaluator = SnapshotEvaluator::new(eval_id, oracle).with_case_map(case_map);
-    if let Some(pinned) = lane {
-        evaluator = evaluator.with_lane(pinned);
-    }
-    Arc::new(evaluator)
-}
-
-fn infer_answer_lane(eval_id: &EvaluatorId) -> Option<AnswerLane> {
-    let name = match eval_id {
-        EvaluatorId::Adapter(name) => name.to_ascii_lowercase(),
-        EvaluatorId::Baseline(_) | EvaluatorId::Mutant { .. } => return None,
-    };
-    if name.contains("llvm") {
-        Some(AnswerLane::ReferenceKLlvm)
-    } else if name.contains("krust") {
-        Some(AnswerLane::KrustDirect)
-    } else if name.contains("l2") {
-        Some(AnswerLane::ReferenceKL2)
-    } else if name.contains("reference-k") || name.contains("ref-k") || name.contains("haskell") {
-        Some(AnswerLane::ReferenceKHaskell)
-    } else {
-        None
-    }
-}
-
-fn build_snapshot_case_map(
-    oracle: &SnapshotOracle,
-    cases: &[DiscoveredCase],
-) -> Vec<(CaseId, String)> {
-    let mut mappings = Vec::new();
-    for case in cases {
-        if oracle.resolve(&case.id.0, None).is_some() {
-            continue;
-        }
-        if let Some(stem) = case.program_path.file_stem().and_then(|s| s.to_str())
-            && oracle.resolve(stem, None).is_some()
-        {
-            mappings.push((case.id.clone(), stem.to_owned()));
-            continue;
-        }
-        if let Some(parent_name) = case
-            .program_path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|s| s.to_str())
-            && oracle.resolve(parent_name, None).is_some()
-        {
-            mappings.push((case.id.clone(), parent_name.to_owned()));
-        }
-    }
-    mappings
-}
-
-fn build_batch_cases(
-    manifest: &CorpusManifest,
-    cases: &[DiscoveredCase],
-    search_mode: SearchMode,
-    timeout: Option<Duration>,
-) -> Result<Vec<(CaseId, RunRequest, JudgePolicy)>, CliError> {
-    let mut budget = ExecutionBudget::unbounded();
-    if let Some(deadline) = timeout {
-        budget = budget.with_wall_deadline(deadline);
-    }
-
-    let mut out = Vec::with_capacity(cases.len());
-    for case in cases {
-        let pattern = fs::read_to_string(&case.program_path)
-            .ok()
-            .and_then(|raw| parse_pattern(&raw).ok())
-            .unwrap_or_else(|| Pattern::StringLiteral(case.id.0.clone()));
-        let request = RunRequest::single_path(pattern)
-            .with_search_mode(search_mode)
-            .with_budget(budget);
-        let policy = manifest.judge_policy_for(&case.id)?;
-        out.push((case.id.clone(), request, policy));
-    }
-    Ok(out)
-}
-
-fn run_mutate(args: &MutateArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    let use_json = json_output || args.format == MutateFormat::Json;
-    let full_catalog = MutationCatalog::load(&args.catalog)?;
-    full_catalog.validate()?;
-    let selected_catalog =
-        filter_mutation_catalog(&full_catalog, args.filter.as_deref(), args.limit);
-    let stats = selected_catalog.stats();
-
-    let theory_mutations = load_theory_mutations(args.theory.as_deref())?;
-
-    if args.dry_run {
-        return run_mutate_dry_run(
-            args,
-            full_catalog.len(),
-            &selected_catalog,
-            stats,
-            theory_mutations,
-            use_json,
-        );
-    }
-
-    run_mutate_campaign(
-        args,
-        full_catalog.len(),
-        &selected_catalog,
-        stats,
-        theory_mutations,
-        use_json,
-    )
 }
 
 fn filter_mutation_catalog(
@@ -4371,1038 +3376,6 @@ fn filter_mutation_catalog(
         None => iter.cloned().collect(),
     };
     MutationCatalog { mutation: selected }
-}
-
-fn load_theory_mutations(theory_path: Option<&Path>) -> Result<Vec<String>, CliError> {
-    let Some(path) = theory_path else {
-        return Ok(Vec::new());
-    };
-    let core = elaborate_project_or_path(path)?;
-    Ok(generate_core_mutants(&core, 256)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect())
-}
-
-fn collect_source_roots(catalog_path: &Path, manifest_path: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let catalog_dir = manifest_parent(catalog_path).to_path_buf();
-    roots.push(catalog_dir.clone());
-    let manifest_dir = manifest_parent(manifest_path).to_path_buf();
-    if manifest_dir != catalog_dir {
-        roots.push(manifest_dir);
-    }
-    roots
-}
-
-fn verify_catalog_source_patching(
-    catalog: &MutationCatalog,
-    source_roots: &[PathBuf],
-) -> (usize, Vec<MutantPatchFailure>) {
-    let mut source_cache: BTreeMap<PathBuf, Result<String, String>> = BTreeMap::new();
-    let mut verified = 0_usize;
-    let mut failures = Vec::new();
-
-    for spec in &catalog.mutation {
-        let mut mutant_ok = true;
-        for target_file in spec.target_files() {
-            let source_res = source_cache
-                .entry(target_file.to_path_buf())
-                .or_insert_with(|| read_target_source(target_file, source_roots));
-            match source_res {
-                Ok(source) => {
-                    if let Err(err) = spec.apply_to_source(target_file, source) {
-                        mutant_ok = false;
-                        failures.push(MutantPatchFailure {
-                            mutation_id: spec.id.clone(),
-                            file: target_file.to_path_buf(),
-                            reason: err.to_string(),
-                        });
-                    }
-                }
-                Err(reason) => {
-                    mutant_ok = false;
-                    failures.push(MutantPatchFailure {
-                        mutation_id: spec.id.clone(),
-                        file: target_file.to_path_buf(),
-                        reason: reason.clone(),
-                    });
-                }
-            }
-        }
-        if mutant_ok {
-            verified += 1;
-        }
-    }
-
-    (verified, failures)
-}
-
-fn read_target_source(target_file: &Path, source_roots: &[PathBuf]) -> Result<String, String> {
-    if target_file.is_absolute() && target_file.is_file() {
-        return fs::read_to_string(target_file)
-            .map_err(|err| format!("failed to read `{}`: {err}", target_file.display()));
-    }
-    for root in source_roots {
-        let candidate = root.join(target_file);
-        if candidate.is_file() {
-            return fs::read_to_string(&candidate)
-                .map_err(|err| format!("failed to read `{}`: {err}", candidate.display()));
-        }
-    }
-    Err(format!(
-        "target source file `{}` not found under [{}]",
-        target_file.display(),
-        source_roots
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
-}
-
-fn find_flow_manifest_for_mutate(catalog: &Path, manifest: &Path) -> Option<PathBuf> {
-    if manifest.is_file() && manifest_has_spec_section(manifest) {
-        return Some(manifest.to_path_buf());
-    }
-    let catalog_dir = manifest_parent(catalog);
-    for candidate_name in ["kayo.toml", "FLOW.toml"] {
-        let candidate = catalog_dir.join(candidate_name);
-        if candidate.is_file() && manifest_has_spec_section(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn run_mutate_dry_run(
-    args: &MutateArgs,
-    total_catalog_mutations: usize,
-    selected_catalog: &MutationCatalog,
-    stats: MutationCatalogStats,
-    theory_mutations: Vec<String>,
-    use_json: bool,
-) -> Result<(bool, String), CliError> {
-    let (patch_verified, patch_failures) =
-        if let Some(flow_manifest) = find_flow_manifest_for_mutate(&args.catalog, &args.manifest) {
-            let flow = load_kore_flow(&flow_manifest)?;
-            if flow.spec.entry.is_file() {
-                let resolution = resolve_flow_mutations(&flow, selected_catalog)?;
-                let failures: Vec<MutantPatchFailure> = resolution
-                    .entries
-                    .into_iter()
-                    .filter_map(|e| {
-                        e.error.map(|reason| MutantPatchFailure {
-                            mutation_id: e.id,
-                            file: flow.spec.entry_relative.clone(),
-                            reason,
-                        })
-                    })
-                    .collect();
-                (resolution.resolved, failures)
-            } else {
-                let source_roots = collect_source_roots(&args.catalog, &args.manifest);
-                verify_catalog_source_patching(selected_catalog, &source_roots)
-            }
-        } else {
-            let source_roots = collect_source_roots(&args.catalog, &args.manifest);
-            verify_catalog_source_patching(selected_catalog, &source_roots)
-        };
-
-    let discovered_cases = if args.manifest.is_file() {
-        let manifest = CorpusManifest::load(&args.manifest)?;
-        let manifest_dir = manifest_parent(&args.manifest);
-        Some(manifest.discover_cases(manifest_dir)?.len())
-    } else {
-        None
-    };
-
-    let snapshot_entries = match &args.snapshot {
-        Some(path) => Some(SnapshotOracle::load(path)?.archive().entry_count()),
-        None => None,
-    };
-
-    let hints_loaded = match &args.hints {
-        Some(path) if path.is_file() => {
-            let _ = HintsFile::load(path)?;
-            true
-        }
-        _ => false,
-    };
-
-    let clean = patch_failures.is_empty();
-    let report = MutateDryRunReport {
-        catalog: args.catalog.clone(),
-        manifest: args.manifest.clone(),
-        dry_run: true,
-        total_catalog_mutations,
-        selected_mutations: selected_catalog.len(),
-        stats,
-        patch_verified,
-        patch_failures,
-        discovered_cases,
-        snapshot_entries,
-        hints_loaded,
-        theory_mutations,
-    };
-
-    if use_json {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok((clean, out));
-    }
-
-    Ok((clean, render_mutate_dry_run_text(&report)))
-}
-
-fn render_mutate_dry_run_text(report: &MutateDryRunReport) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "mutate (dry-run) {}: selected {}/{} mutations",
-        report.catalog.display(),
-        report.selected_mutations,
-        report.total_catalog_mutations
-    );
-    let _ = writeln!(
-        out,
-        "  stats: edits={} (deletions={}, rule_anchored={}), inserts={}, target_files={}",
-        report.stats.total_edits,
-        report.stats.deletion_edits,
-        report.stats.rule_anchored_edits,
-        report.stats.total_inserts,
-        report.stats.target_files.len()
-    );
-    if !report.stats.by_kind.is_empty() {
-        let kinds = report
-            .stats
-            .by_kind
-            .iter()
-            .map(|(kind, count)| format!("{kind:?}={count}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(out, "  by_kind: {kinds}");
-    }
-    let _ = writeln!(
-        out,
-        "  source_patching: verified={}/{}, failures={}",
-        report.patch_verified,
-        report.selected_mutations,
-        report.patch_failures.len()
-    );
-    if let Some(cases) = report.discovered_cases {
-        let _ = writeln!(out, "  discovered_cases: {cases}");
-    }
-    if let Some(entries) = report.snapshot_entries {
-        let _ = writeln!(out, "  snapshot_entries: {entries}");
-    }
-    for failure in &report.patch_failures {
-        let _ = writeln!(
-            out,
-            "  patch_error [{}] {}: {}",
-            failure.mutation_id,
-            failure.file.display(),
-            failure.reason
-        );
-    }
-    out
-}
-
-struct CompiledMutationContext {
-    spec_id: SpecId,
-    compile_options: CompileOptions,
-    baseline_sources: Vec<SourceFile>,
-    runtime_config: Arc<RuntimeConfig>,
-    cas: Arc<CasStore>,
-}
-
-struct CompiledBaseline {
-    context: CompiledMutationContext,
-    evaluator: Arc<dyn CaseEvaluator>,
-}
-
-fn prepare_compiled_mutation_context(
-    manifest: &CorpusManifest,
-    manifest_dir: &Path,
-    spec_id: &SpecId,
-    timeout: Option<Duration>,
-    cas: Option<Arc<CasStore>>,
-    telemetry: &CollectingTelemetrySink,
-) -> Result<Option<CompiledBaseline>, CliError> {
-    let Some(spec_section) = &manifest.spec else {
-        return Ok(None);
-    };
-    let entry_path = if spec_section.entry.is_absolute() {
-        spec_section.entry.clone()
-    } else {
-        manifest_dir.join(&spec_section.entry)
-    };
-    if !entry_path.is_file() {
-        return Ok(None);
-    }
-
-    let compile_options = CompileOptions {
-        main_file: entry_path,
-        main_module: spec_section.main_module.clone(),
-        syntax_module: spec_section.syntax_module.clone(),
-        include_dirs: vec![manifest_dir.to_path_buf()],
-        emit_standard_kore: false,
-    };
-    let baseline_sources = load_sources_from_disk(&compile_options)?;
-    let baseline_ws =
-        CompiledWorkspace::compile_from_sources(&baseline_sources, &compile_options, telemetry)?;
-
-    let mut budget = ExecutionBudget::unbounded();
-    if let Some(deadline) = timeout {
-        budget = budget.with_wall_deadline(deadline);
-    }
-    let runtime_config = Arc::new(RuntimeConfig::new().with_budget(budget));
-    let engine = NativeSymbolicEngine::from_kore_definition(
-        baseline_ws.definition(),
-        &spec_section.main_module,
-        Arc::clone(&runtime_config),
-    )?;
-
-    let cas_store = match cas {
-        Some(existing) => existing,
-        None => Arc::new(CasStore::open(manifest_dir.join(".kayo").join("cas"))?),
-    };
-    let evaluator: Arc<dyn CaseEvaluator> = Arc::new(DirectEvaluator::new(
-        EvaluatorId::Baseline(spec_id.clone()),
-        Arc::new(engine),
-        Arc::clone(&cas_store),
-    ));
-
-    let context = CompiledMutationContext {
-        spec_id: spec_id.clone(),
-        compile_options,
-        baseline_sources,
-        runtime_config,
-        cas: cas_store,
-    };
-    Ok(Some(CompiledBaseline { context, evaluator }))
-}
-
-fn patch_compiled_mutant(
-    ctx: &CompiledMutationContext,
-    mutation: &MutationSpec,
-) -> MutantPatchDecision {
-    let mut patched_sources = ctx.baseline_sources.clone();
-    for target_file in mutation.target_files() {
-        let Some(entry) = patched_sources.iter_mut().find(|sf| {
-            sf.path == target_file
-                || sf.path.ends_with(target_file)
-                || sf.path.file_name() == target_file.file_name()
-        }) else {
-            return MutantPatchDecision::BuildError {
-                reason: format!(
-                    "target source `{}` not present in compiled workspace sources",
-                    target_file.display()
-                ),
-            };
-        };
-        match mutation.apply_to_source(target_file, &entry.contents) {
-            Ok(updated) => entry.contents = updated,
-            Err(err) => {
-                return MutantPatchDecision::BuildError {
-                    reason: err.to_string(),
-                };
-            }
-        }
-    }
-
-    let workspace = match CompiledWorkspace::compile_from_sources(
-        &patched_sources,
-        &ctx.compile_options,
-        &NullTelemetrySink,
-    ) {
-        Ok(ws) => ws,
-        Err(err) => {
-            return MutantPatchDecision::BuildError {
-                reason: format!("mutant compilation failed: {err}"),
-            };
-        }
-    };
-
-    let engine = match NativeSymbolicEngine::from_kore_definition(
-        workspace.definition(),
-        &ctx.compile_options.main_module,
-        Arc::clone(&ctx.runtime_config),
-    ) {
-        Ok(engine) => engine,
-        Err(err) => {
-            return MutantPatchDecision::BuildError {
-                reason: format!("mutant engine build failed: {err}"),
-            };
-        }
-    };
-
-    let eval_id = EvaluatorId::Mutant {
-        spec: ctx.spec_id.clone(),
-        mutation: mutation.id.clone(),
-    };
-    MutantPatchDecision::Evaluate(Arc::new(DirectEvaluator::new(
-        eval_id,
-        Arc::new(engine),
-        Arc::clone(&ctx.cas),
-    )))
-}
-
-struct CampaignBaseline {
-    evaluator: Arc<dyn CaseEvaluator>,
-    compiled_context: Option<Arc<CompiledMutationContext>>,
-}
-
-fn select_campaign_baseline(
-    spec_id: &SpecId,
-    cases: &[DiscoveredCase],
-    snapshot_oracle: Option<&Arc<SnapshotOracle>>,
-    compiled: Option<CompiledBaseline>,
-) -> Result<CampaignBaseline, CliError> {
-    match (snapshot_oracle, compiled) {
-        (Some(oracle), Some(built)) => {
-            let case_map = build_snapshot_case_map(oracle, cases);
-            let evaluator = build_snapshot_evaluator(
-                EvaluatorId::Baseline(spec_id.clone()),
-                Arc::clone(oracle),
-                case_map,
-            );
-            Ok(CampaignBaseline {
-                evaluator,
-                compiled_context: Some(Arc::new(built.context)),
-            })
-        }
-        (Some(oracle), None) => {
-            let case_map = build_snapshot_case_map(oracle, cases);
-            let evaluator = build_snapshot_evaluator(
-                EvaluatorId::Baseline(spec_id.clone()),
-                Arc::clone(oracle),
-                case_map,
-            );
-            Ok(CampaignBaseline {
-                evaluator,
-                compiled_context: None,
-            })
-        }
-        (None, Some(built)) => Ok(CampaignBaseline {
-            evaluator: built.evaluator,
-            compiled_context: Some(Arc::new(built.context)),
-        }),
-        (None, None) => Err(CliError::PolicyViolation(
-            "kayo mutate requires either a compilable [spec] in manifest or `--snapshot <path.zst>` (or pass `--dry-run`)"
-                .to_owned(),
-        )),
-    }
-}
-
-fn prepare_mutant_decision(
-    compiled_ctx: Option<&Arc<CompiledMutationContext>>,
-    source_roots: &[PathBuf],
-    mutation: &MutationSpec,
-) -> MutantPatchDecision {
-    if let Some(ctx) = compiled_ctx {
-        return patch_compiled_mutant(ctx, mutation);
-    }
-    for target_file in mutation.target_files() {
-        match read_target_source(target_file, source_roots) {
-            Ok(source) => {
-                if let Err(err) = mutation.apply_to_source(target_file, &source) {
-                    return MutantPatchDecision::BuildError {
-                        reason: err.to_string(),
-                    };
-                }
-            }
-            Err(reason) => return MutantPatchDecision::BuildError { reason },
-        }
-    }
-    MutantPatchDecision::Pruned {
-        reason: "no compilable [spec] configured for live mutant execution".to_owned(),
-    }
-}
-
-fn render_mutate_campaign_output(
-    output: &MutateCampaignOutput,
-    use_json: bool,
-) -> Result<String, CliError> {
-    if use_json {
-        let mut out = serde_json::to_string_pretty(output)?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "mutate {}: {}/{} mutants over {} cases [killed={}, survived={}, equivalent={}, waived={}, inconclusive={}, build_errors={}, cache_hits={}, cache_misses={}]",
-        output.catalog.display(),
-        output.selected_mutations,
-        output.total_catalog_mutations,
-        output.discovered_cases,
-        output.campaign.killed,
-        output.campaign.survived,
-        output.campaign.equivalent_survived,
-        output.campaign.waived,
-        output.campaign.inconclusive,
-        output.campaign.build_errors,
-        output.campaign.cache_hits,
-        output.campaign.cache_misses
-    );
-    Ok(out)
-}
-
-fn run_mutate_campaign(
-    args: &MutateArgs,
-    total_catalog_mutations: usize,
-    selected_catalog: &MutationCatalog,
-    stats: MutationCatalogStats,
-    theory_mutations: Vec<String>,
-    use_json: bool,
-) -> Result<(bool, String), CliError> {
-    let manifest = CorpusManifest::load(&args.manifest)?;
-    let manifest_dir = manifest_parent(&args.manifest);
-    let cases = manifest.discover_cases(manifest_dir)?;
-
-    let mut hints = match &args.hints {
-        Some(path) if path.is_file() => HintsFile::load(path)?,
-        _ => HintsFile::default(),
-    };
-    let explicit_cas = match &args.cache_dir {
-        Some(dir) => Some(Arc::new(CasStore::open(dir)?)),
-        None => None,
-    };
-
-    let spec_id = manifest.spec.as_ref().map_or_else(
-        || SpecId("default".to_owned()),
-        |spec| SpecId(spec.main_module.to_ascii_lowercase()),
-    );
-    let resolved_projections = manifest.resolve_projections()?;
-    let projection = resolved_projections
-        .get("answer")
-        .or_else(|| resolved_projections.values().next())
-        .cloned()
-        .unwrap_or(ProjectionKind::CanonicalOutput);
-
-    let snapshot_oracle = match &args.snapshot {
-        Some(path) => Some(Arc::new(SnapshotOracle::load(path)?)),
-        None => None,
-    };
-    let snapshot_entries = snapshot_oracle
-        .as_ref()
-        .map(|oracle| oracle.archive().entry_count());
-
-    let telemetry = CollectingTelemetrySink::new();
-    let compiled = prepare_compiled_mutation_context(
-        &manifest,
-        manifest_dir,
-        &spec_id,
-        args.timeout,
-        explicit_cas.clone(),
-        &telemetry,
-    )?;
-    let CampaignBaseline {
-        evaluator: baseline,
-        compiled_context,
-    } = select_campaign_baseline(&spec_id, &cases, snapshot_oracle.as_ref(), compiled)?;
-
-    let source_roots = collect_source_roots(&args.catalog, &args.manifest);
-    let patcher = FnMutationPatcher::new(move |mutation: &MutationSpec| {
-        prepare_mutant_decision(compiled_context.as_ref(), &source_roots, mutation)
-    });
-
-    let campaign_cases =
-        build_batch_cases(&manifest, &cases, SearchMode::from(args.search), args.timeout)?;
-    let config = MutationCampaignConfig::new(spec_id, projection);
-    let mut campaign = MutationCampaign::with_telemetry(config, &telemetry);
-    if let Some(cas) = explicit_cas.as_deref() {
-        campaign = campaign.with_cas(cas);
-    }
-    let campaign_report = campaign.run(
-        selected_catalog,
-        &baseline,
-        &patcher,
-        &campaign_cases,
-        &mut hints,
-        None,
-    )?;
-
-    if let Some(hints_path) = &args.hints {
-        hints.save_atomic(hints_path)?;
-    }
-
-    let cache_entries = match explicit_cas.as_deref() {
-        Some(store) => Some(store.entry_count()?),
-        None => None,
-    };
-    let clean = campaign_report.is_clean();
-
-    let output = MutateCampaignOutput {
-        catalog: args.catalog.clone(),
-        manifest: args.manifest.clone(),
-        dry_run: false,
-        total_catalog_mutations,
-        selected_mutations: selected_catalog.len(),
-        stats,
-        discovered_cases: cases.len(),
-        snapshot_entries,
-        hints_path: args.hints.clone(),
-        cache_entries,
-        theory_mutations,
-        search_mode: args.search,
-        deny_assumed: args.deny_assumed,
-        timeout_millis: args.timeout.map(duration_millis_u64),
-        campaign: campaign_report,
-    };
-    let rendered = render_mutate_campaign_output(&output, use_json)?;
-    Ok((clean, rendered))
-}
-
-fn run_compare(args: &CompareArgs, json_output: bool) -> Result<String, CliError> {
-    let manifest = CorpusManifest::load(&args.manifest)?;
-    let manifest_dir = manifest_parent(&args.manifest);
-    let cases = manifest.discover_cases(manifest_dir)?;
-    let projections = manifest.resolve_projections()?;
-    let checks = manifest.check_definitions()?;
-    let properties = manifest.property_checks()?;
-    let cache_entries = match &args.cache_dir {
-        Some(dir) => Some(CasStore::open(dir)?.entry_count()?),
-        None => None,
-    };
-
-    let report = CompareCommandReport {
-        manifest: args.manifest.clone(),
-        discovered_cases: cases.len(),
-        projections: projections.keys().cloned().collect(),
-        checks: checks.into_iter().map(|c| c.name).collect(),
-        properties: properties.into_iter().map(|p| p.name).collect(),
-        cache_entries,
-        search_mode: args.search,
-        deny_assumed: args.deny_assumed,
-        timeout_millis: args.timeout.map(duration_millis_u64),
-    };
-
-    if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "compare {}: {} cases, {} projections, {} checks, {} properties",
-        report.manifest.display(),
-        report.discovered_cases,
-        report.projections.len(),
-        report.checks.len(),
-        report.properties.len()
-    );
-    Ok(out)
-}
-
-fn run_coverage(args: &CoverageArgs, json_output: bool) -> Result<String, CliError> {
-    let manifest = CorpusManifest::load(&args.manifest)?;
-    let manifest_dir = manifest_parent(&args.manifest);
-    let _cases = manifest.discover_cases(manifest_dir)?;
-
-    let main_module = manifest
-        .spec
-        .as_ref()
-        .map_or_else(|| "MAIN".to_owned(), |spec| spec.main_module.clone());
-    let mut rules = Vec::new();
-    let mut next_index = 0_u32;
-
-    if let Some(lock_path) = &args.lockfile {
-        let lock = Lockfile::load(lock_path)?;
-        let (assumed, underspec) = aggregate_lock_assumptions(&lock);
-        for _ in 0..assumed {
-            rules.push(RuleMetadata {
-                rule_index: next_index,
-                package: "workspace".to_owned(),
-                module: main_module.clone(),
-                label: None,
-                kind: RuleKind::AssumedTotal,
-                reachable: true,
-            });
-            next_index = next_index.saturating_add(1);
-        }
-        for _ in 0..underspec {
-            rules.push(RuleMetadata {
-                rule_index: next_index,
-                package: "workspace".to_owned(),
-                module: main_module.clone(),
-                label: None,
-                kind: RuleKind::Underspecified,
-                reachable: true,
-            });
-            next_index = next_index.saturating_add(1);
-        }
-    }
-
-    let delegation = DelegationPolicy {
-        delegate_packages: args.delegate_packages.iter().cloned().collect(),
-        delegate_modules: args.delegate_modules.iter().cloned().collect(),
-    };
-    let model = CoverageModel::new(rules);
-    let report = model.report(&delegation);
-
-    if let Err(violations) = report.enforce_policy(args.deny_assumed) {
-        return Err(CliError::PolicyViolation(format!(
-            "--deny-assumed failed with {} reachable assumption violation(s)",
-            violations.len()
-        )));
-    }
-
-    if json_output {
-        let mut out = report.summary_json()?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "coverage {}: total={}, covered={}, uncovered={}, delegated={}, assumed_totals={}, underspecified={}",
-        args.manifest.display(),
-        report.total_rules,
-        report.covered_rules,
-        report.uncovered_rules,
-        report.delegated_rules,
-        report.reachable_assumed_totals,
-        report.reachable_underspecified
-    );
-    Ok(out)
-}
-
-fn run_fuzz(args: &FuzzArgs, json_output: bool) -> Result<String, CliError> {
-    let bundle = CompiledBundle::load(&args.bundle)?;
-    let report = FuzzCommandReport {
-        bundle_dir: args.bundle.clone(),
-        main_module: bundle.manifest.main_module,
-        definition_digest: bundle.manifest.definition_digest.to_string(),
-        sentence_count: bundle.manifest.sentence_count,
-        seed: args.seed,
-        iterations: args.iterations,
-        search_mode: args.search,
-        timeout_millis: args.timeout.map(duration_millis_u64),
-    };
-
-    if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "fuzz {} (digest {}, seed={}, iterations={}, search={:?})",
-        report.main_module,
-        report.definition_digest,
-        report.seed,
-        report.iterations,
-        report.search_mode
-    );
-    Ok(out)
-}
-
-fn run_gc(args: &GcArgs, json_output: bool) -> Result<String, CliError> {
-    let store = CasStore::open(&args.cache_dir)?;
-    let mut sources =
-        Vec::with_capacity(args.active_lockfiles.len() + args.active_digest_lists.len());
-    for lockfile in &args.active_lockfiles {
-        sources.push(ActiveKeySource::Lockfile(lockfile.clone()));
-    }
-    for digest_list in &args.active_digest_lists {
-        sources.push(ActiveKeySource::DigestListFile(digest_list.clone()));
-    }
-    let report = store.gc_with_config(
-        &sources,
-        GcOptions {
-            dry_run: args.dry_run,
-            allow_empty_roots: args.all,
-            ..GcOptions::default()
-        },
-    )?;
-
-    if json_output {
-        let mut out = report.summary_json()?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let mode = if report.dry_run { "dry-run" } else { "swept" };
-    let _ = writeln!(
-        out,
-        "gc ({mode}): total={}, kept={} ({} B), swept={} ({} B) in {} us",
-        report.total_before,
-        report.kept_entries,
-        report.kept_bytes,
-        report.swept_entries,
-        report.swept_bytes,
-        report.elapsed_micros
-    );
-    Ok(out)
-}
-
-fn run_render(args: &RenderArgs, json_output: bool) -> Result<String, CliError> {
-    let manifest = CorpusManifest::load(&args.manifest)?;
-    let manifest_dir = manifest_parent(&args.manifest);
-    let cases = manifest.discover_cases(manifest_dir)?;
-
-    let (lock_loaded, lock_run, lock_cov, lock_cmp, lock_qry, assumed, underspec) =
-        if let Some(lock_path) = &args.lockfile {
-            let lock = Lockfile::load(lock_path)?;
-            let (a, u) = aggregate_lock_assumptions(&lock);
-            (
-                true,
-                lock.run.len(),
-                lock.coverage.len(),
-                lock.compare.len(),
-                lock.query.len(),
-                a,
-                u,
-            )
-        } else {
-            (false, 0, 0, 0, 0, 0, 0)
-        };
-
-    let report = RenderSummaryReport {
-        manifest: args.manifest.clone(),
-        spec_main_module: manifest.spec.as_ref().map(|s| s.main_module.clone()),
-        discovered_cases: cases.len(),
-        checks: manifest.check.len(),
-        properties: manifest.property.len(),
-        lockfile_loaded: lock_loaded,
-        lock_run_entries: lock_run,
-        lock_coverage_entries: lock_cov,
-        lock_compare_entries: lock_cmp,
-        lock_query_entries: lock_qry,
-        reachable_assumed_totals: assumed,
-        reachable_underspecified: underspec,
-    };
-
-    if json_output || args.format == RenderFormat::Json {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok(out);
-    }
-
-    let mut out = String::new();
-    let _ = writeln!(out, "# Kayo Corpus Report\n");
-    let _ = writeln!(out, "- Manifest: `{}`", report.manifest.display());
-    if let Some(module) = &report.spec_main_module {
-        let _ = writeln!(out, "- Main module: `{module}`");
-    }
-    let _ = writeln!(out, "- Discovered cases: {}", report.discovered_cases);
-    let _ = writeln!(out, "- Checks: {}", report.checks);
-    let _ = writeln!(out, "- Properties: {}", report.properties);
-    if report.lockfile_loaded {
-        let _ = writeln!(
-            out,
-            "- Lockfile sections: run={}, coverage={}, compare={}, query={}",
-            report.lock_run_entries,
-            report.lock_coverage_entries,
-            report.lock_compare_entries,
-            report.lock_query_entries
-        );
-        let _ = writeln!(
-            out,
-            "- Reachable assumptions: assumed_totals={}, underspecified={}",
-            report.reachable_assumed_totals, report.reachable_underspecified
-        );
-    }
-    Ok(out)
-}
-
-fn run_daemon(args: &DaemonArgs) -> Result<(), CliError> {
-    let mut daemon = WorkspaceDaemon::with_cache_dir(args.cache_dir.clone())?;
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let _handled = daemon.serve_jsonl(stdin.lock(), stdout.lock())?;
-    Ok(())
-}
-
-fn run_bench(args: &BenchArgs, json_output: bool) -> Result<bool, BenchError> {
-    let allowlist = SemanticsAllowlist::default_registry();
-    if let Some(semantics) = &args.semantics {
-        allowlist.validate(semantics)?;
-    }
-
-    let registry = kore_benchmark_registry();
-    let selected = filter_benchmarks(&registry, args.semantics.as_deref(), args.filter.as_deref());
-
-    if args.list || args.binary.is_none() {
-        let rendered = if json_output {
-            render_registry_json(&selected)?
-        } else {
-            render_registry_markdown(&selected)
-        };
-        print!("{rendered}");
-        if json_output {
-            println!();
-        }
-        return Ok(true);
-    }
-
-    let Some(binary) = args.binary.clone() else {
-        return Ok(true);
-    };
-    let engine = match args.engine {
-        BenchEngineKind::Kayo => BenchmarkEngine::Kayo {
-            binary,
-            args: args.extra_args.clone(),
-        },
-        BenchEngineKind::Command => BenchmarkEngine::Command {
-            program: binary,
-            args: args.extra_args.clone(),
-        },
-    };
-    let runner = BenchmarkRunner::new(allowlist, engine);
-    let mut measurements = Vec::with_capacity(selected.len());
-    for spec in selected {
-        let measurement = runner.run_spec(spec, &args.input_digest, &[])?;
-        measurements.push(measurement);
-    }
-
-    let all_passed = measurements.iter().all(|m| m.passed);
-    let rendered = if json_output {
-        render_measurements_json(&measurements)?
-    } else {
-        render_measurements_markdown(&measurements)
-    };
-    print!("{rendered}");
-    if json_output {
-        println!();
-    }
-    Ok(all_passed)
-}
-
-fn query_cached_oracle(
-    cached: &CachedOracle,
-    request: Option<&str>,
-    matched: &mut Vec<crate::oracle::IndexedAnswer>,
-) {
-    let Some(req) = request else {
-        return;
-    };
-    let mut hits = cached.lookup_by_request(req);
-    if hits.is_empty()
-        && let Some(resolved) = cached.resolve(req, None)
-    {
-        hits.push(resolved);
-    }
-    for hit in hits {
-        if !matched.contains(&hit) {
-            matched.push(hit);
-        }
-    }
-}
-
-fn run_oracle(args: &OracleArgs, json_output: bool) -> Result<(), OracleError> {
-    let cache_dir = args
-        .cache_dir
-        .clone()
-        .unwrap_or_else(default_reference_cache_dir);
-    let cache_store = ReferenceCacheStore::new(cache_dir);
-
-    let mut corpus_summary = None;
-    let mut snapshot_summary = None;
-    let mut matched_answers = Vec::new();
-
-    if let Some(snapshot_path) = &args.snapshot {
-        let cached = CachedOracle::from_snapshot_file(snapshot_path)?;
-        snapshot_summary = cached.packed_summary();
-        query_cached_oracle(&cached, args.request.as_deref(), &mut matched_answers);
-    }
-
-    if let Some(corpus_dir) = &args.corpus {
-        let cached = CachedOracle::from_corpus_dir(corpus_dir)?;
-        corpus_summary = cached.corpus_summary();
-        if snapshot_summary.is_none() {
-            snapshot_summary = cached.packed_summary();
-        }
-        query_cached_oracle(&cached, args.request.as_deref(), &mut matched_answers);
-    }
-
-    let legacy_cache = if let Some(legacy_dir) = &args.legacy_cache_dir {
-        LegacyReferenceCacheIndex::scan(legacy_dir)?
-    } else if let Some(default_legacy) = default_legacy_krust_cache_dir() {
-        LegacyReferenceCacheIndex::scan(&default_legacy)?
-    } else {
-        None
-    };
-
-    let frozen_definition = if let Some(def_path) = &args.frozen_definition {
-        let snapshot = FrozenDefinitionSnapshot::from_file(def_path)?;
-        if let Some(expected) = &args.expected_definition_digest {
-            snapshot.verify_digest(expected)?;
-        }
-        Some(snapshot)
-    } else {
-        None
-    };
-
-    let invocation = if let Some(tool) = &args.tool {
-        let program = args
-            .tool_program
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(tool));
-        let session = OracleSession::new(args.tier, cache_store.clone());
-        let outcome = session.run_reference_k(&ReferenceKRequest {
-            ref_k_version: args.ref_k_version.clone(),
-            tool: tool.clone(),
-            program,
-            input_digest: args.input_digest.clone(),
-            canonical_args: args.tool_args.clone(),
-        })?;
-        Some(InvocationSummary {
-            tool: tool.clone(),
-            cache_key: outcome.entry.key.digest,
-            source: outcome.source,
-            exit_code: outcome.entry.exit_code,
-            stdout_bytes: outcome.entry.stdout.len(),
-            stderr_bytes: outcome.entry.stderr.len(),
-        })
-    } else {
-        None
-    };
-
-    let report = OracleReport {
-        tier: args.tier,
-        corpus: corpus_summary,
-        snapshot: snapshot_summary,
-        permanent_cache_dir: cache_store.root().to_path_buf(),
-        permanent_cache_entries: cache_store.count_entries()?,
-        legacy_cache,
-        frozen_definition,
-        invocation,
-        matched_answers,
-    };
-
-    let rendered = if json_output {
-        report.render_json()?
-    } else {
-        report.render_markdown()
-    };
-    print!("{rendered}");
-    if json_output {
-        println!();
-    }
-    Ok(())
-}
-
-fn run_migrate_corpus(args: &MigrateCorpusArgs, json_output: bool) -> Result<String, CliError> {
-    let report = migrate_corpus(&MigrateOptions {
-        source: args.source.clone(),
-        dest: args.dest.clone(),
-        dry_run: args.dry_run,
-    })?;
-    if json_output {
-        Ok(report.render_json()?)
-    } else {
-        Ok(report.render_text())
-    }
 }
 
 fn manifest_parent(path: &Path) -> &Path {
@@ -5453,32 +3426,17 @@ mod tests {
     use std::time::Duration;
 
     use clap::Parser;
-    use kayo_bundle::{
-        BundleWriteOptions, CompiledBundle, MANIFEST_FILE_NAME, STANDARD_KORE_FILE_NAME,
-    };
-    use kayo_check::{ArtifactKind, CasStore, Lockfile, ReachableAssumptions};
+    use kayo_bundle::{BundleWriteOptions, CompiledBundle};
+    use kayo_check::{CasStore, Lockfile, ReachableAssumptions};
     use kayo_hooks::EntryIndex;
-    use kayo_kore::{digest_definition, parse_definition, parse_pattern, validate_definition};
+    use kayo_kore::{parse_definition, parse_pattern};
     use tempfile::tempdir;
 
     use super::{
-        BenchEngineKind, CheckArgs, Cli, CliError, Command, CompileArgs, DslAction, DslArgs,
-        GcArgs, KoreAction, KoreArgs, MutateArgs, MutateFormat, RunArgs, SearchModeArg,
-        parse_human_duration, parse_wasm_hook_spec, run_check, run_compile, run_dsl, run_gc,
-        run_kore, run_mutate, run_symbolic,
+        CheckArgs, Cli, CliError, Command, DslAction, DslArgs, KoreAction, KoreArgs, RunArgs,
+        SearchModeArg, parse_human_duration, parse_wasm_hook_spec, run_check, run_dsl, run_kore,
+        run_symbolic,
     };
-    use crate::oracle::OracleTier;
-
-    const SAMPLE_K: &str = r#"
-        module MINI
-          syntax Bool ::= "true" [token] | "false" [token]
-          syntax Bool [hook(BOOL.Bool)]
-          syntax Int ::= r"[0-9]+" [token]
-          syntax Int [hook(INT.Int)]
-          syntax Exp ::= Int | "id" "(" Int ")" [function, klabel(id)]
-          rule [id-int]: id(X:Int) => X
-        endmodule
-    "#;
 
     const SAMPLE_KORE: &str = r"
         []
@@ -5572,47 +3530,6 @@ mod tests {
     }
 
     #[test]
-    fn compile_subcommand_parses_all_flags() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "--json",
-            "compile",
-            "spec.k",
-            "--main-module",
-            "SPEC",
-            "--syntax-module",
-            "SPEC-SYNTAX",
-            "-I",
-            "include/a",
-            "-I",
-            "include/b",
-            "--out",
-            "build/bundle",
-            "--emit-standard-kore",
-            "--verify",
-        ])
-        .expect("parse kayo compile");
-        assert!(parsed.json);
-        match parsed.command {
-            Command::Compile(args) => {
-                assert_eq!(args.file, PathBuf::from("spec.k"));
-                assert_eq!(args.main_module.as_deref(), Some("SPEC"));
-                assert_eq!(args.syntax_module.as_deref(), Some("SPEC-SYNTAX"));
-                assert_eq!(
-                    args.include_dirs,
-                    vec![PathBuf::from("include/a"), PathBuf::from("include/b")]
-                );
-                assert_eq!(args.out, Some(PathBuf::from("build/bundle")));
-                assert!(args.bundle.is_none());
-                assert!(!args.allow_incomplete);
-                assert!(args.emit_standard_kore);
-                assert!(args.verify);
-            }
-            other => panic!("expected Command::Compile, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn kore_digest_and_other_subverbs_parse() {
         let parsed = Cli::try_parse_from(["kayo", "kore", "digest", "definition.kore"])
             .expect("parse kayo kore digest");
@@ -5636,49 +3553,6 @@ mod tests {
             let sub = Cli::try_parse_from(["kayo", "kore", verb, "definition.kore"])
                 .expect("parse kayo kore subverb");
             assert!(matches!(sub.command, Command::Kore(_)));
-        }
-    }
-
-    #[test]
-    fn gc_dry_run_parses_with_active_lockfiles() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "gc",
-            "--cache-dir",
-            "/tmp/kayo-cas",
-            "--active-lockfile",
-            "a/kayo.lock",
-            "--active-lockfile",
-            "b/kayo.lock",
-            "--dry-run",
-        ])
-        .expect("parse kayo gc --dry-run");
-        match parsed.command {
-            Command::Gc(args) => {
-                assert_eq!(args.cache_dir, PathBuf::from("/tmp/kayo-cas"));
-                assert_eq!(
-                    args.active_lockfiles,
-                    vec![PathBuf::from("a/kayo.lock"), PathBuf::from("b/kayo.lock")]
-                );
-                assert!(args.dry_run);
-            }
-            other => panic!("expected Command::Gc, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn daemon_parses_with_optional_cache_dir() {
-        let default_daemon = Cli::try_parse_from(["kayo", "daemon"]).expect("parse kayo daemon");
-        match default_daemon.command {
-            Command::Daemon(args) => assert!(args.cache_dir.is_none()),
-            other => panic!("expected Command::Daemon, got {other:?}"),
-        }
-
-        let with_cache = Cli::try_parse_from(["kayo", "daemon", "--cache-dir", "/tmp/cas"])
-            .expect("parse kayo daemon --cache-dir");
-        match with_cache.command {
-            Command::Daemon(args) => assert_eq!(args.cache_dir, Some(PathBuf::from("/tmp/cas"))),
-            other => panic!("expected Command::Daemon, got {other:?}"),
         }
     }
 
@@ -5730,53 +3604,11 @@ mod tests {
             other => panic!("expected Command::Run, got {other:?}"),
         }
 
-        let compare_cli = Cli::try_parse_from([
-            "kayo",
-            "compare",
-            "FLOW.toml",
-            "--search",
-            "all-states",
-            "--timeout",
-            "10s",
-            "--deny-assumed",
-        ])
-        .expect("parse kayo compare");
-        match compare_cli.command {
-            Command::Compare(args) => {
-                assert_eq!(args.search, SearchModeArg::AllStates);
-                assert_eq!(args.timeout, Some(Duration::from_secs(10)));
-                assert!(args.deny_assumed);
-            }
-            other => panic!("expected Command::Compare, got {other:?}"),
-        }
     }
 
     #[test]
-    fn end_to_end_compile_and_kore_execute_cleanly() {
+    fn end_to_end_kore_tools_execute_cleanly() {
         let dir = tempdir().expect("create tempdir");
-        let k_file = dir.path().join("mini.k");
-        fs::write(&k_file, SAMPLE_K).expect("write mini.k");
-        let bundle_dir = dir.path().join("bundle");
-
-        let compile_json = run_compile(
-            &CompileArgs {
-                file: k_file,
-                main_module: Some("MINI".to_owned()),
-                syntax_module: None,
-                include_dirs: Vec::new(),
-                out: Some(bundle_dir.clone()),
-                bundle: None,
-                allow_incomplete: false,
-                emit_standard_kore: true,
-                verify: true,
-            },
-            true,
-        )
-        .expect("compile succeeds");
-        assert!(compile_json.contains("\"main_module\": \"MINI\""));
-        assert!(bundle_dir.join(MANIFEST_FILE_NAME).is_file());
-        assert!(bundle_dir.join(STANDARD_KORE_FILE_NAME).is_file());
-
         let kore_file = dir.path().join("sample.kore");
         fs::write(&kore_file, SAMPLE_KORE).expect("write sample.kore");
         let digest_out = run_kore(
@@ -5818,39 +3650,10 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_gc_and_check_deny_assumed_execute_cleanly() {
+    fn end_to_end_check_deny_assumed_rejects_lockfile() {
         let dir = tempdir().expect("create tempdir");
         let cas_dir = dir.path().join("cas");
-        let cas = CasStore::open(&cas_dir).expect("open cas");
-        let _ = cas
-            .put_blob(ArtifactKind::ProjectionValue, b"unreferenced")
-            .expect("put blob");
-        let refused = run_gc(
-            &GcArgs {
-                cache_dir: cas_dir.clone(),
-                active_lockfiles: Vec::new(),
-                active_digest_lists: Vec::new(),
-                dry_run: true,
-                all: false,
-            },
-            true,
-        );
-        assert!(
-            refused.is_err(),
-            "gc must refuse an empty root set unless --all is passed"
-        );
-        let gc_out = run_gc(
-            &GcArgs {
-                cache_dir: cas_dir.clone(),
-                active_lockfiles: Vec::new(),
-                active_digest_lists: Vec::new(),
-                dry_run: true,
-                all: true,
-            },
-            true,
-        )
-        .expect("gc dry-run with --all succeeds");
-        assert!(gc_out.contains("\"swept_entries\": 1"));
+        let _cas = CasStore::open(&cas_dir).expect("open cas");
 
         let manifest_path = dir.path().join("FLOW.toml");
         fs::write(&manifest_path, "").expect("write empty manifest");
@@ -5869,7 +3672,6 @@ mod tests {
                 manifest: manifest_path,
                 cache_dir: Some(cas_dir),
                 lockfile: Some(lock_path),
-                snapshot: None,
                 mutations: None,
                 resolve_only: false,
                 parse: false,
@@ -5892,131 +3694,6 @@ mod tests {
             true,
         );
         assert!(matches!(denied, Err(CliError::PolicyViolation(_))));
-    }
-
-    #[test]
-    fn oracle_defaults_to_cached_tier() {
-        let parsed = Cli::try_parse_from(["kayo", "oracle"]).expect("parse kayo oracle");
-        match parsed.command {
-            Command::Oracle(args) => {
-                assert_eq!(args.tier, OracleTier::Cached);
-                assert!(args.corpus.is_none());
-                assert!(args.cache_dir.is_none());
-                assert!(args.frozen_definition.is_none());
-            }
-            other => panic!("expected Command::Oracle, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn oracle_accepts_explicit_ref_k_live_tier_and_options() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "--json",
-            "oracle",
-            "--tier",
-            "ref-k-live",
-            "--corpus",
-            "/tmp/native",
-            "--cache-dir",
-            "/tmp/cache",
-            "--frozen-definition",
-            "/tmp/definition.kore",
-        ])
-        .expect("parse kayo oracle with flags");
-        assert!(parsed.json);
-        match parsed.command {
-            Command::Oracle(args) => {
-                assert_eq!(args.tier, OracleTier::RefKLive);
-                assert_eq!(args.corpus, Some(PathBuf::from("/tmp/native")));
-                assert_eq!(args.cache_dir, Some(PathBuf::from("/tmp/cache")));
-                assert_eq!(
-                    args.frozen_definition,
-                    Some(PathBuf::from("/tmp/definition.kore"))
-                );
-            }
-            other => panic!("expected Command::Oracle, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bench_list_parses_with_filter_and_semantics() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "bench",
-            "--list",
-            "--semantics",
-            "kore",
-            "--filter",
-            "B-01",
-        ])
-        .expect("parse kayo bench --list");
-        match parsed.command {
-            Command::Bench(args) => {
-                assert!(args.list);
-                assert_eq!(args.semantics.as_deref(), Some("kore"));
-                assert_eq!(args.filter.as_deref(), Some("B-01"));
-                assert_eq!(args.engine, BenchEngineKind::Kayo);
-            }
-            other => panic!("expected Command::Bench, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bench_command_engine_parses_for_ab_comparison() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "--json",
-            "bench",
-            "--engine",
-            "command",
-            "--binary",
-            "/usr/local/bin/krust",
-            "--semantics",
-            "kore",
-        ])
-        .expect("parse kayo bench command engine");
-        assert!(parsed.json);
-        match parsed.command {
-            Command::Bench(args) => {
-                assert!(!args.list);
-                assert_eq!(args.engine, BenchEngineKind::Command);
-                assert_eq!(args.binary, Some(PathBuf::from("/usr/local/bin/krust")));
-                assert_eq!(args.semantics.as_deref(), Some("kore"));
-            }
-            other => panic!("expected Command::Bench, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn migrate_corpus_subcommand_parses_source_dest_and_dry_run() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "--json",
-            "kore",
-            "migrate-corpus",
-            "--source",
-            "/tmp/k-rust/krs/semantics/kore/native",
-            "--dest",
-            "/tmp/kayo/semantics/kore",
-            "--dry-run",
-        ])
-        .expect("parse kayo migrate-corpus");
-        assert!(parsed.json);
-        let Command::Kore(kore_args) = parsed.command else {
-            panic!("expected Command::Kore");
-        };
-        match kore_args.action {
-            KoreAction::MigrateCorpus(args) => {
-                assert_eq!(
-                    args.source,
-                    PathBuf::from("/tmp/k-rust/krs/semantics/kore/native")
-                );
-                assert_eq!(args.dest, PathBuf::from("/tmp/kayo/semantics/kore"));
-                assert!(args.dry_run);
-            }
-            other => panic!("expected KoreAction::MigrateCorpus, got {other:?}"),
-        }
     }
 
     #[test]
@@ -6222,371 +3899,6 @@ endmodule []
         }
     }
 
-    #[test]
-    fn check_with_snapshot_flag_evaluates_zero_subprocess_snapshot_lane() {
-        use kayo_check::{AnswerLane, AnswerRecordKind, IndexedAnswer, PinBundle, SnapshotArchive, SnapshotEntry};
-
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "check",
-            "kayo.toml",
-            "--snapshot",
-            "snapshots/ref-k-7.1.337.zst",
-        ])
-        .expect("parse kayo check --snapshot");
-        match parsed.command {
-            Command::Check(args) => {
-                assert_eq!(args.manifest, PathBuf::from("kayo.toml"));
-                assert_eq!(
-                    args.snapshot,
-                    Some(PathBuf::from("snapshots/ref-k-7.1.337.zst"))
-                );
-            }
-            other => panic!("expected Command::Check, got {other:?}"),
-        }
-
-        let dir = tempdir().expect("create tempdir");
-        let case_dir = dir.path().join("controls/c1");
-        fs::create_dir_all(&case_dir).expect("mkdir case");
-        fs::write(case_dir.join("definition.kore"), SAMPLE_KORE).expect("write def");
-        fs::write(case_dir.join("start.kore"), r#"f{}(\dv{SortInt{}}("1"))"#)
-            .expect("write start.kore");
-
-        let manifest_path = dir.path().join("kayo.toml");
-        fs::write(
-            &manifest_path,
-            r#"
-[corpus]
-root = "."
-
-[default_policy]
-mode = "baseline_agreement"
-reference = "adapter:reference-k"
-
-[[projection]]
-name = "answer"
-kind = "cell"
-target = "answer"
-
-[[check]]
-name = "ref-vs-krust"
-projection = "answer"
-evaluators = ["adapter:reference-k", "adapter:krust"]
-
-[[discover]]
-pattern = "controls/*"
-"#,
-        )
-        .expect("write kayo.toml");
-
-        let payload = br#"{"version":"kink-flow/implementation-answer/v1","request_sha256":"c1","identity_sha256":"id-1","answer":"{\"end\":\"final\",\"cells\":{\"answer\":\"done(1)\"}}"}"#.to_vec();
-        let entries = vec![
-            SnapshotEntry {
-                lane: AnswerLane::ReferenceKHaskell,
-                file_stem: "ref-c1".to_owned(),
-                payload: payload.clone(),
-                indexed: Some(IndexedAnswer {
-                    lane: AnswerLane::ReferenceKHaskell,
-                    file_stem: "ref-c1".to_owned(),
-                    kind: AnswerRecordKind::ImplementationAnswer,
-                    request_sha256: "c1".to_owned(),
-                    identity_sha256: "id-1".to_owned(),
-                    end_state: Some("final".to_owned()),
-                    answer_cell: Some("done(1)".to_owned()),
-                    call_count: 0,
-                }),
-            },
-            SnapshotEntry {
-                lane: AnswerLane::KrustDirect,
-                file_stem: "krust-c1".to_owned(),
-                payload,
-                indexed: Some(IndexedAnswer {
-                    lane: AnswerLane::KrustDirect,
-                    file_stem: "krust-c1".to_owned(),
-                    kind: AnswerRecordKind::ImplementationAnswer,
-                    request_sha256: "c1".to_owned(),
-                    identity_sha256: "id-2".to_owned(),
-                    end_state: Some("final".to_owned()),
-                    answer_cell: Some("done(1)".to_owned()),
-                    call_count: 0,
-                }),
-            },
-        ];
-        let archive = SnapshotArchive::from_parts(PinBundle::default(), None, entries)
-            .expect("build snapshot archive");
-        let snapshot_path = dir.path().join("snapshots/ref-k-7.1.337.zst");
-        archive.save_atomic(&snapshot_path).expect("save snapshot");
-
-        let (clean, json_out) = run_check(
-            &CheckArgs {
-                manifest: manifest_path,
-                cache_dir: None,
-                lockfile: None,
-                snapshot: Some(snapshot_path),
-                mutations: None,
-                resolve_only: false,
-                parse: false,
-                profile: None,
-                mutation_filter: None,
-                mutation_ids: None,
-                mutation_limit: None,
-                workers: None,
-                reserve_ram_gib: super::DEFAULT_RESERVE_RAM_GIB,
-                max_polls: None,
-                work_factor: None,
-                hints: None,
-                full: false,
-                report_html: None,
-                deny_assumed: false,
-                legs: None,
-                oracle: None,
-                timeout: None,
-            },
-            true,
-        )
-        .expect("check --snapshot succeeds");
-        assert!(clean);
-        let parsed_json: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse check JSON");
-        assert_eq!(parsed_json["snapshot"]["archive_entries"], 2);
-        assert_eq!(parsed_json["snapshot"]["checks_evaluated"], 1);
-        assert_eq!(parsed_json["snapshot"]["passed"], 1);
-        assert_eq!(parsed_json["snapshot"]["failed"], 0);
-        assert_eq!(parsed_json["snapshot"]["cache_hits"], 2);
-    }
-
-    #[test]
-    fn mutate_subcommand_parses_all_flags() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "mutate",
-            "--catalog",
-            "MUTATIONS.toml",
-            "--manifest",
-            "kayo.toml",
-            "--hints",
-            ".kayo/hints.json",
-            "--snapshot",
-            "snapshots/ref-k-7.1.337.zst",
-            "--filter",
-            "id-rule",
-            "--limit",
-            "5",
-            "--dry-run",
-            "--format",
-            "json",
-        ])
-        .expect("parse kayo mutate --dry-run");
-        match parsed.command {
-            Command::Mutate(args) => {
-                assert_eq!(args.catalog, PathBuf::from("MUTATIONS.toml"));
-                assert_eq!(args.manifest, PathBuf::from("kayo.toml"));
-                assert_eq!(args.hints, Some(PathBuf::from(".kayo/hints.json")));
-                assert_eq!(
-                    args.snapshot,
-                    Some(PathBuf::from("snapshots/ref-k-7.1.337.zst"))
-                );
-                assert_eq!(args.filter.as_deref(), Some("id-rule"));
-                assert_eq!(args.limit, Some(5));
-                assert!(args.dry_run);
-                assert_eq!(args.format, MutateFormat::Json);
-            }
-            other => panic!("expected Command::Mutate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn mutate_dry_run_parses_catalog_verifies_patching_and_renders_json_stats() {
-        let dir = tempdir().expect("create tempdir");
-        fs::write(dir.path().join("mini.k"), SAMPLE_K).expect("write mini.k");
-        let catalog_path = dir.path().join("MUTATIONS.toml");
-        fs::write(
-            &catalog_path,
-            r#"
-[[mutation]]
-id = "id-rule-wrong-rhs"
-misunderstanding = "return constant 0 instead of X"
-[[mutation.edit]]
-file = "mini.k"
-rule = "id-int"
-find = "=> X"
-replace = "=> 0"
-
-[[mutation]]
-id = "extra-rule-insert"
-misunderstanding = "insert extra comment rule"
-expect = "survive"
-[[mutation.insert]]
-file = "mini.k"
-module = "MINI"
-text = "  // equivalent marker"
-"#,
-        )
-        .expect("write MUTATIONS.toml");
-
-        let (clean, json_out) = run_mutate(
-            &MutateArgs {
-                catalog: catalog_path.clone(),
-                manifest: dir.path().join("kayo.toml"),
-                hints: None,
-                snapshot: None,
-                filter: None,
-                limit: None,
-                dry_run: true,
-                format: MutateFormat::Json,
-                theory: None,
-                cache_dir: None,
-                search: SearchModeArg::SinglePath,
-                timeout: None,
-                deny_assumed: false,
-            },
-            false,
-        )
-        .expect("mutate --dry-run succeeds");
-        assert!(clean);
-        let parsed_json: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse mutate dry-run JSON");
-        assert_eq!(parsed_json["dry_run"], true);
-        assert_eq!(parsed_json["total_catalog_mutations"], 2);
-        assert_eq!(parsed_json["selected_mutations"], 2);
-        assert_eq!(parsed_json["patch_verified"], 2);
-        assert_eq!(parsed_json["patch_failures"], serde_json::json!([]));
-        assert_eq!(parsed_json["stats"]["total_mutations"], 2);
-        assert_eq!(parsed_json["stats"]["total_edits"], 1);
-        assert_eq!(parsed_json["stats"]["rule_anchored_edits"], 1);
-        assert_eq!(parsed_json["stats"]["total_inserts"], 1);
-
-        let (clean_filtered, text_out) = run_mutate(
-            &MutateArgs {
-                catalog: catalog_path,
-                manifest: dir.path().join("kayo.toml"),
-                hints: None,
-                snapshot: None,
-                filter: Some("id-rule".to_owned()),
-                limit: Some(1),
-                dry_run: true,
-                format: MutateFormat::Text,
-                theory: None,
-                cache_dir: None,
-                search: SearchModeArg::SinglePath,
-                timeout: None,
-                deny_assumed: false,
-            },
-            false,
-        )
-        .expect("filtered mutate --dry-run succeeds");
-        assert!(clean_filtered);
-        assert!(text_out.contains("selected 1/2 mutations"));
-        assert!(text_out.contains("verified=1/1, failures=0"));
-    }
-
-    #[test]
-    fn mutate_campaign_runs_with_hints_and_cas_end_to_end() {
-        use kayo_check::HintsFile;
-
-        let dir = tempdir().expect("create tempdir");
-        fs::write(dir.path().join("mini.k"), SAMPLE_K).expect("write mini.k");
-        let case_dir = dir.path().join("cases/c1");
-        fs::create_dir_all(&case_dir).expect("mkdir case");
-        fs::write(case_dir.join("definition.kore"), SAMPLE_KORE).expect("write def");
-        fs::write(case_dir.join("start.kore"), r#"Lblid{}(\dv{SortInt{}}("7"))"#)
-            .expect("write start.kore");
-
-        let manifest_path = dir.path().join("kayo.toml");
-        fs::write(
-            &manifest_path,
-            r#"
-[spec]
-entry = "mini.k"
-main_module = "MINI"
-
-[corpus]
-root = "."
-
-[[discover]]
-pattern = "cases/*"
-"#,
-        )
-        .expect("write kayo.toml");
-
-        let catalog_path = dir.path().join("MUTATIONS.toml");
-        fs::write(
-            &catalog_path,
-            r#"
-[[mutation]]
-id = "id-returns-zero"
-misunderstanding = "return 0 instead of argument"
-[[mutation.edit]]
-file = "mini.k"
-rule = "id-int"
-find = "=> X"
-replace = "=> 0"
-"#,
-        )
-        .expect("write MUTATIONS.toml");
-
-        let hints_path = dir.path().join(".kayo/hints.json");
-        let store_dir = dir.path().join(".kayo/cas");
-
-        let (clean, json_out) = run_mutate(
-            &MutateArgs {
-                catalog: catalog_path,
-                manifest: manifest_path,
-                hints: Some(hints_path.clone()),
-                snapshot: None,
-                filter: None,
-                limit: None,
-                dry_run: false,
-                format: MutateFormat::Json,
-                theory: None,
-                cache_dir: Some(store_dir),
-                search: SearchModeArg::SinglePath,
-                timeout: None,
-                deny_assumed: false,
-            },
-            false,
-        )
-        .expect("live mutate campaign succeeds");
-        assert!(clean);
-        let parsed_json: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse mutate campaign JSON");
-        assert_eq!(parsed_json["campaign"]["total"], 1);
-        assert_eq!(parsed_json["campaign"]["killed"], 1);
-        assert_eq!(parsed_json["campaign"]["survived"], 0);
-
-        let saved_hints = HintsFile::load(&hints_path).expect("hints saved atomically");
-        assert_eq!(
-            saved_hints.fastest_killers.get("id-returns-zero"),
-            Some(&vec![kayo_check::CaseId("c1".to_owned())])
-        );
-    }
-
-    #[test]
-    fn oracle_accepts_snapshot_flag() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "--json",
-            "oracle",
-            "--snapshot",
-            "snapshots/ref-k-7.1.337.zst",
-            "--request",
-            "req-001",
-        ])
-        .expect("parse kayo oracle --snapshot");
-        assert!(parsed.json);
-        match parsed.command {
-            Command::Oracle(args) => {
-                assert_eq!(
-                    args.snapshot,
-                    Some(PathBuf::from("snapshots/ref-k-7.1.337.zst"))
-                );
-                assert_eq!(args.request.as_deref(), Some("req-001"));
-                assert_eq!(args.tier, OracleTier::Cached);
-            }
-            other => panic!("expected Command::Oracle, got {other:?}"),
-        }
-    }
-
     const SAMPLE_KAYO_CLEAN: &str = r"
         enum Bit { Zero, One }
 
@@ -6629,115 +3941,6 @@ replace = "=> 0"
             rule b { x: n => n + 2 }
         }
     ";
-
-    fn kayo_compile_args(
-        file: PathBuf,
-        out: Option<PathBuf>,
-        bundle: Option<PathBuf>,
-        allow_incomplete: bool,
-        emit_standard_kore: bool,
-        verify: bool,
-    ) -> CompileArgs {
-        CompileArgs {
-            file,
-            main_module: None,
-            syntax_module: None,
-            include_dirs: Vec::new(),
-            out,
-            bundle,
-            allow_incomplete,
-            emit_standard_kore,
-            verify,
-        }
-    }
-
-    #[test]
-    fn compile_kayo_source_emits_valid_kore_and_bundle() {
-        let parsed = Cli::try_parse_from([
-            "kayo",
-            "compile",
-            "sample.KAYO",
-            "-o",
-            "out.kore",
-            "--bundle",
-            "build/bundle",
-            "--emit-standard-kore",
-            "--verify",
-        ])
-        .expect("parse kayo compile .kayo");
-        match parsed.command {
-            Command::Compile(args) => {
-                assert_eq!(args.file, PathBuf::from("sample.KAYO"));
-                assert!(args.main_module.is_none());
-                assert_eq!(args.out, Some(PathBuf::from("out.kore")));
-                assert_eq!(args.bundle, Some(PathBuf::from("build/bundle")));
-                assert!(!args.allow_incomplete);
-                assert!(args.emit_standard_kore);
-                assert!(args.verify);
-            }
-            other => panic!("expected Command::Compile, got {other:?}"),
-        }
-
-        let dir = tempdir().expect("create tempdir");
-        let kayo_file = dir.path().join("sample.KAYO");
-        fs::write(&kayo_file, SAMPLE_KAYO_CLEAN).expect("write sample.KAYO");
-        let kore_out = dir.path().join("emitted/sample.kore");
-        let bundle_dir = dir.path().join("bundle");
-
-        let json_out = run_compile(
-            &kayo_compile_args(
-                kayo_file,
-                Some(kore_out.clone()),
-                Some(bundle_dir.clone()),
-                false,
-                true,
-                true,
-            ),
-            true,
-        )
-        .expect("compile .kayo succeeds");
-
-        let report: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse compile JSON");
-        assert_eq!(report["main_module"], "KAYO-SPEC");
-        assert_eq!(report["verified"], true);
-        assert!(report["theory_digest"].as_str().is_some_and(|d| d.len() == 64));
-
-        let emitted_kore = fs::read_to_string(&kore_out).expect("read emitted .kore");
-        let def = parse_definition(&emitted_kore).expect("parse emitted .kore");
-        validate_definition(&def).expect("validate emitted .kore");
-        assert_eq!(
-            report["definition_digest"].as_str(),
-            Some(digest_definition(&def).to_string().as_str())
-        );
-
-        assert!(bundle_dir.join(MANIFEST_FILE_NAME).is_file());
-        assert!(bundle_dir.join(STANDARD_KORE_FILE_NAME).is_file());
-        let loaded = CompiledBundle::load(&bundle_dir).expect("load compiled .kayo bundle");
-        assert_eq!(loaded.manifest.main_module, "KAYO-SPEC");
-        assert_eq!(loaded.manifest.definition_digest, digest_definition(&def));
-
-        let overlap_file = dir.path().join("overlap.kayo");
-        fs::write(&overlap_file, SAMPLE_KAYO_OVERLAP).expect("write overlap.kayo");
-        let rejected = run_compile(
-            &kayo_compile_args(overlap_file.clone(), None, None, false, false, false),
-            false,
-        );
-        assert!(matches!(rejected, Err(CliError::Lang(_))));
-
-        let allowed_json = run_compile(
-            &kayo_compile_args(overlap_file, None, None, true, false, false),
-            true,
-        )
-        .expect("compile .kayo with --allow-incomplete succeeds");
-        let allowed_report: serde_json::Value =
-            serde_json::from_str(&allowed_json).expect("parse allowed JSON");
-        assert!(
-            allowed_report["warnings"]
-                .as_array()
-                .is_some_and(|w| !w.is_empty())
-        );
-    }
 
     #[test]
     fn dsl_check_reports_clean_and_overlapping_kayo_specs() {
