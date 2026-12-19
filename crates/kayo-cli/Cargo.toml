@@ -18,7 +18,7 @@ embedded-k-prelude = [
   "kayo-check/embedded-k-prelude",
   "kayo-kore-corpus/embedded-k-prelude",
 ]
-wasm-hooks = ["kayo-hooks/wasm-hooks", "kayo-symbolic/wasm-hooks"]
+wasm-hooks = ["kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks", "kayo-dsl/wasm-hooks"]
 
 [dependencies]
 blake3 = { workspace = true }
@@ -27,7 +27,7 @@ kayo-bundle = { workspace = true }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
 kayo-k-frontend = { workspace = true }
-kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
+kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-kore-corpus = { workspace = true, default-features = false }
 kayo-process = { workspace = true }

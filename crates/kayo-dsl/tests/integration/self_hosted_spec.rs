@@ -1,0 +1,557 @@
+//! Self-hosted `kayo-lang` formal specification verification tests (`semantics/kayo-lang/spec/`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use kayo_dsl::lang::audit::grammar_analysis::{
+    GrammarClass, GrammarClassRequirement, analyze_grammar,
+};
+use kayo_dsl::lang::check::check_and_elaborate;
+use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_fn_with_coverage};
+use kayo_dsl::lang::project::load_project_with_overrides;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/")
+        .parent()
+        .expect("repo root")
+        .to_path_buf()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "proves LR(1) unambiguity and lossless CST + canonical AST roundtrip across all declared files"
+)]
+fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files() {
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj = load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+    assert!(!core.grammars.is_empty(), "expected KayoLang grammar");
+
+    let proof = analyze_grammar("kayo-lang", &core.grammars[0], GrammarClassRequirement::Lr1);
+    eprintln!(
+        "KayoLang grammar: class={:?} states={} rules={} conflicts={} witness={:?}",
+        proof.class,
+        proof.lr1_states,
+        proof.rule_count,
+        proof.conflicts.len(),
+        proof.ambiguity_witness
+    );
+    for (i, c) in proof.conflicts.iter().enumerate().take(40) {
+        eprintln!("  conflict {}: {c}", i + 1);
+    }
+
+    // Parse all corpus `.kayo` files using the self-hosted `KayoLang` grammar!
+    let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
+    let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read corpus dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    files.sort();
+    let lang = corpus_dir.parent().expect("language directory");
+    let declared = kayo_dsl::lang::flow::source_corpus_files(lang).expect("source corpus");
+    assert_eq!(
+        files,
+        declared
+            .into_iter()
+            .filter(|p| p.parent() == Some(corpus_dir.as_path()))
+            .collect::<Vec<_>>()
+    );
+
+    // Also verify true metacircular self-parsing: KayoLang parses all of its own spec files!
+    let spec_dir = repo_root().join("semantics/kayo-lang/spec");
+    let mut spec_files: Vec<PathBuf> = fs::read_dir(&spec_dir)
+        .expect("read spec dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    spec_files.sort();
+    assert_eq!(spec_files.len(), 7, "expected 7 self-hosted spec .kayo files");
+    files.extend(spec_files);
+
+    let mut parsed_ok = 0usize;
+    let mut failed = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read corpus file");
+        let name = path
+            .file_name()
+            .expect("filename")
+            .to_string_lossy()
+            .into_owned();
+        let (out, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::Str(src.clone())], &BTreeMap::new());
+        if matches!(out, EvalOutcome::Finished(Val::Bool(true))) {
+            parsed_ok += 1;
+        } else {
+            // Find the first top-level item that fails to parse for clear diagnostics.
+            let mut detail = format!("{out:?}");
+            let mut cur = String::new();
+            let mut first_line = 1usize;
+            for (li, line) in src.lines().enumerate() {
+                if (line.starts_with("fn ") || line.starts_with("struct ") || line.starts_with("enum ")) && !cur.trim().is_empty() {
+                    let (r, _, _) = eval_fn_with_coverage(&core, "parse_kayo_ok", vec![Val::Str(cur.clone())], &BTreeMap::new());
+                    if !matches!(r, EvalOutcome::Finished(Val::Bool(true))) {
+                        detail = format!("{out:?} (first failing item at line {first_line}: {})", cur.lines().next().unwrap_or(""));
+                        break;
+                    }
+                    cur.clear();
+                    first_line = li + 1;
+                }
+                cur.push_str(line);
+                cur.push('\n');
+            }
+            failed.push((name, detail));
+        }
+    }
+    eprintln!("Self-hosted KayoLang parsed {parsed_ok}/{} corpus files", files.len());
+    for (f, err) in &failed {
+        eprintln!("  PARSE FAIL: {f} -> {err}");
+    }
+
+    assert_eq!(
+        proof.class,
+        GrammarClass::Lr1,
+        "KayoLang grammar must be proved LR(1) unambiguous (conflicts={})",
+        proof.conflicts.len()
+    );
+    assert!(failed.is_empty(), "failed to parse {} corpus files", failed.len());
+
+    // Bidirectional Roundtrip Laws on all corpus + spec files:
+    // 1. Lossless CST: `unparse_cst(parse_cst(src)) == src` byte-for-byte
+    // 2. Canonical AST: `parse_cst(unparse(ast)).ast == ast`
+    let g = &core.grammars[0];
+    let mut cst_ok = 0usize;
+    let mut ast_rt_ok = 0usize;
+    let mut rt_failures = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read file");
+        let name = path
+            .file_name()
+            .expect("filename")
+            .to_string_lossy()
+            .into_owned();
+        let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(g, &src) else {
+            rt_failures.push(format!("{name}: parse_cst_lr returned None"));
+            continue;
+        };
+        let reconstructed = kayo_dsl::lang::cst::unparse_cst(&tree);
+        if reconstructed == src {
+            cst_ok += 1;
+        } else {
+            rt_failures.push(format!("{name}: lossless CST mismatch"));
+            continue;
+        }
+        let Some(unparsed) = kayo_dsl::lang::cst::unparse_ast(g, &tree.ast) else {
+            rt_failures.push(format!("{name}: unparse_ast returned None"));
+            continue;
+        };
+        match kayo_dsl::lang::cst::parse_cst_lr(g, &unparsed) {
+            Some(tree2) if tree2.ast == tree.ast => ast_rt_ok += 1,
+            Some(_) => rt_failures.push(format!("{name}: AST mismatch after parse(unparse(ast))")),
+            None => {
+                let mut detail = format!(
+                    "{name}: parse_cst_lr(unparse(ast)) returned None (len={})",
+                    unparsed.len()
+                );
+                if let Val::Ctor(_, _, ref args) = tree.ast
+                    && let Some(Val::List(items)) = args.first()
+                {
+                    for (idx, it) in items.iter().enumerate() {
+                        let single = Val::Ctor(
+                            "KProgram".to_owned(),
+                            "Program".to_owned(),
+                            vec![Val::List(vec![it.clone()]), Val::List(Vec::new())],
+                        );
+                        if let Some(u) = kayo_dsl::lang::cst::unparse_ast(g, &single)
+                            && kayo_dsl::lang::cst::parse_cst_lr(g, &u).is_none()
+                        {
+                            detail = format!("{name}: item #{idx} failed reparse: {u}");
+                            break;
+                        }
+                    }
+                }
+                rt_failures.push(detail);
+            }
+        }
+    }
+    eprintln!(
+        "Bidirectional Laws: lossless CST {cst_ok}/{}, canonical AST roundtrip {ast_rt_ok}/{}",
+        files.len(),
+        files.len()
+    );
+    for f in &rt_failures {
+        eprintln!("  RT FAIL: {f}");
+    }
+    assert!(
+        rt_failures.is_empty(),
+        "{} roundtrip failures out of {} files",
+        rt_failures.len(),
+        files.len()
+    );
+}
+
+#[test]
+fn self_hosted_static_checker_matches_rust_oracle_on_all_corpus_files() {
+    use kayo_dsl::lang::parser::parse_program;
+    use kayo_dsl::lang::LangError;
+
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj = load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+
+    let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
+    let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read corpus dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    files.sort();
+
+    let mut matched = 0usize;
+    let mut mismatches = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read corpus file");
+        let name = path
+            .file_name()
+            .expect("filename")
+            .to_string_lossy()
+            .into_owned();
+        let expected_static: Option<String> = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
+            Ok(_) => None,
+            Err(LangError::Refusal { code, .. }) => Some(code.to_owned()),
+            Err(e) => Some(format!("other:{e}")),
+        };
+        let (out, _, _) = eval_fn_with_coverage(&core, "check_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
+        let got_static: Option<String> = match out {
+            EvalOutcome::Finished(Val::Ok(_)) => None,
+            EvalOutcome::Finished(Val::Err(b)) => match *b {
+                Val::Str(s) => Some(s),
+                other => Some(format!("{other:?}")),
+            },
+            other => Some(format!("eval-err:{other:?}")),
+        };
+        if got_static == expected_static {
+            matched += 1;
+        } else {
+            mismatches.push(format!("{name}: expected={expected_static:?} got={got_static:?}"));
+        }
+    }
+    eprintln!("Self-hosted static checker matched {matched}/{} corpus files", files.len());
+    for m in &mismatches {
+        eprintln!("  MISMATCH: {m}");
+    }
+    assert!(mismatches.is_empty(), "{} static checker mismatches", mismatches.len());
+}
+
+#[test]
+fn flat_grammar_recursive_lists_agree_with_the_self_hosted_evaluator() {
+    use kayo_dsl::lang::{core_eval::eval_program, elaborate_spec};
+
+    let spec = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let project = load_project_with_overrides(&spec, &BTreeMap::new()).expect("load spec");
+    let hosted = check_and_elaborate(&project.program).expect("elaborate spec");
+    for (repeat, tokens, expected) in [
+        ("+", r#""[", "1", ",", "[", "2", ",", "3", "]", "]""#, true),
+        ("+", r#""[", "]""#, false),
+        ("*", r#""[", "]""#, true),
+        ("*", r#""[", "1", ",", "]""#, false),
+        ("+", r#""[", "[", "1", "]""#, false),
+    ] {
+        let src = format!(
+            r#"enum Tree {{ Leaf(Int), Branch(List<Tree>) }}
+tokens Lex {{ Num: Int = "[0-9]+", }}
+grammar Parse : Lex <-> Tree {{
+    Num(n) <-> Tree::Leaf(n);
+    "[" xs:{{Tree ","}}{repeat} "]" <-> Tree::Branch(xs);
+}}
+test t {{ Parse_parse([{tokens}]) is Option::Some(_) }}"#
+        );
+        let core = elaborate_spec(&src).expect("elaborate grammar");
+        assert_eq!(
+            eval_program(&core),
+            EvalOutcome::Finished(Val::Bool(expected)),
+            "{src}"
+        );
+        let got = eval_fn_with_coverage(
+            &hosted,
+            "eval_kayo_source",
+            vec![Val::Str(src.clone())],
+            &BTreeMap::new(),
+        )
+        .0;
+        assert_eq!(
+            got,
+            EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(format!("bool({expected})"))))),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn self_hosted_evaluator_matches_rust_oracle_on_all_corpus_files() {
+    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::core_eval::eval_program;
+    use kayo_dsl::lang::parser::parse_program;
+    use kayo_dsl::lang::LangError;
+
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj = load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+
+    let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
+    let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read corpus dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    files.sort();
+
+    let mut matched = 0usize;
+    let mut mismatches = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read corpus file");
+        let name = path
+            .file_name()
+            .expect("filename")
+            .to_string_lossy()
+            .into_owned();
+        let expected: String = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
+            Ok(c) => match eval_program(&c) {
+                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
+                EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
+                EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            },
+            Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
+            Err(e) => format!("err:{e}"),
+        };
+        let (out, _, _) = eval_fn_with_coverage(&core, "eval_kayo_source", vec![Val::Str(src)], &BTreeMap::new());
+        let got: String = match out {
+            EvalOutcome::Finished(Val::Ok(b)) => match *b {
+                Val::Str(s) => format!("ok:{s}"),
+                other => format!("ok-raw:{other:?}"),
+            },
+            EvalOutcome::Finished(Val::Err(b)) => match *b {
+                Val::Str(s) => format!("refused:{s}"),
+                other => format!("err-raw:{other:?}"),
+            },
+            EvalOutcome::Refused(c) => format!("host-refused:{c}"),
+            EvalOutcome::Incomplete { reason } => format!("host-incomplete:{reason}"),
+            other @ EvalOutcome::Finished(_) => format!("host-other:{other:?}"),
+        };
+        if got == expected {
+            matched += 1;
+        } else {
+            mismatches.push(format!("{name}:\n    expected: {expected}\n    got:      {got}"));
+        }
+    }
+    eprintln!("Self-hosted evaluator matched {matched}/{} corpus files", files.len());
+    for m in &mismatches {
+        eprintln!("  MISMATCH {m}");
+    }
+    assert!(mismatches.is_empty(), "{} evaluator mismatches", mismatches.len());
+}
+
+fn run_native_bootstrap_driver(lib_rs_contents: &str, corpus_dir: &std::path::Path) -> BTreeMap<String, String> {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "kayo-self-hosted-native-bootstrap-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("mkdir bootstrap tmp");
+    let lib_path = tmp_dir.join("lib.rs");
+    let rlib_path = tmp_dir.join("libkayo_spec.rlib");
+    let driver_rs = tmp_dir.join("driver.rs");
+    let driver_bin = tmp_dir.join("driver");
+    fs::write(&lib_path, lib_rs_contents).expect("write lib.rs");
+
+    let rustc_lib = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+        .expect("runtime")
+        .args([
+            "--edition",
+            "2021",
+            "-O",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "kayo_spec",
+        ])
+        .arg(&lib_path)
+        .arg("-o")
+        .arg(&rlib_path)
+        .run()
+        .expect("run rustc on self-hosted lib.rs");
+    assert!(
+        rustc_lib.success(),
+        "rustc failed on self-hosted NativeBackend lib.rs:\n{}",
+        rustc_lib.stderr_lossy()
+    );
+
+    let driver_src = r#"
+extern crate kayo_spec;
+use std::fs;
+use std::path::PathBuf;
+
+fn main() {
+    let dir = std::env::args().nth(1).expect("corpus dir");
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("kayo"))
+        .collect();
+    files.sort();
+    for p in &files {
+        let src = fs::read_to_string(p).unwrap();
+        let name = p.file_name().unwrap().to_str().unwrap();
+        match kayo_spec::eval_kayo_source(src) {
+            Ok(v) => println!("{name}\tok:{v}"),
+            Err(e) => println!("{name}\trefused:{e}"),
+        }
+    }
+}
+"#;
+    fs::write(&driver_rs, driver_src).expect("write driver.rs");
+    let rustc_drv = kayo_dsl::lang::compare::native_rustc(&tmp_dir)
+        .expect("runtime")
+        .args(["--edition", "2021", "-O"])
+        .arg(&driver_rs)
+        .arg("--extern")
+        .arg(format!("kayo_spec={}", rlib_path.display()))
+        .arg("-o")
+        .arg(&driver_bin)
+        .run()
+        .expect("run rustc on bootstrap driver");
+    assert!(
+        rustc_drv.success(),
+        "rustc failed on bootstrap driver:\n{}",
+        rustc_drv.stderr_lossy()
+    );
+
+    let run = kayo_process::ProcessSpec::new(&driver_bin)
+        .arg(corpus_dir)
+        .run()
+        .expect("execute native self-hosted driver");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    assert!(
+        run.status.success(),
+        "native bootstrap driver failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut got_map = BTreeMap::new();
+    for line in stdout.lines() {
+        if let Some((k, v)) = line.split_once('\t') {
+            got_map.insert(k.to_owned(), v.to_owned());
+        }
+    }
+    got_map
+}
+
+#[test]
+fn self_hosted_spec_bootstraps_all_four_backends_and_native_matches_core_eval_on_all_corpus_files() {
+    use kayo_dsl::lang::backend::lean::LeanBackend;
+    use kayo_dsl::lang::backend::native::NativeBackend;
+    use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
+    use kayo_dsl::lang::backend::tooling::ToolingBackend;
+    use kayo_dsl::lang::backend::Backend;
+    use kayo_dsl::lang::compare::canonicalize_val;
+    use kayo_dsl::lang::core_eval::eval_program;
+    use kayo_dsl::lang::parser::parse_program;
+    use kayo_dsl::lang::LangError;
+
+    let spec_toml = repo_root().join("semantics/kayo-lang/spec/kayo.toml");
+    let proj =
+        load_project_with_overrides(&spec_toml, &BTreeMap::new()).expect("load spec/kayo.toml");
+    let core = check_and_elaborate(&proj.program).expect("elaborate self-hosted spec");
+
+    // 1. SymbolicLayer: emits valid KORE passing `parse_definition` + `validate_definition`.
+    let sym = SymbolicBackend
+        .emit(&core)
+        .expect("SymbolicBackend emits valid KORE for self-hosted spec");
+    let kore = sym
+        .files
+        .iter()
+        .find(|f| f.path == "definition.kore")
+        .expect("definition.kore");
+    assert!(kore.contents.len() > 1_000_000, "expected >1MB self-hosted KORE");
+
+    // 2. LeanLayer: emits O(N)-size, zero-sorry/zero-axiom/zero-native_decide Lean 4 with mutual SCCs.
+    let lean = LeanBackend
+        .emit(&core)
+        .expect("LeanBackend emits clean Lean 4 for self-hosted spec");
+    let spec_lean = lean
+        .files
+        .iter()
+        .find(|f| f.path == "Spec.lean")
+        .expect("Spec.lean");
+    assert!(
+        spec_lean.contents.len() < 4_000_000,
+        "Spec.lean must stay O(N) linear (guard against O(2^N) grammar blowup)"
+    );
+    assert!(!spec_lean.contents.contains("sorry"));
+    assert!(!spec_lean.contents.contains("\naxiom "));
+    assert!(!spec_lean.contents.contains("native_decide"));
+    assert!(spec_lean.contents.contains("mutual\ninductive KBlock"));
+    assert!(spec_lean.contents.contains("inductive KExpr"));
+
+    // 3. ToolingLayer: emits TextMate + Tree-sitter bundle.
+    let tooling = ToolingBackend
+        .emit(&core)
+        .expect("ToolingBackend emits editor artifacts for self-hosted spec");
+    assert!(tooling.files.iter().any(|f| f.path.ends_with("grammar.js")));
+
+    // 4. NativeLayer: compiles `#![no_std]` Rust with `rustc -O` and executes `eval_kayo_source`
+    //    across ALL 101 corpus files with 100% character-for-character parity against CoreEval!
+    let native = NativeBackend
+        .emit(&core)
+        .expect("NativeBackend emits Rust for self-hosted spec");
+    let lib_rs = native
+        .files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .expect("src/lib.rs");
+
+    let corpus_dir = repo_root().join("semantics/kayo-lang/corpus");
+    let got_map = run_native_bootstrap_driver(&lib_rs.contents, &corpus_dir);
+
+    let mut files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read corpus dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kayo"))
+        .collect();
+    files.sort();
+    assert_eq!(got_map.len(), files.len(), "native driver must output every corpus file");
+
+    let mut mismatches = Vec::new();
+    for path in &files {
+        let src = fs::read_to_string(path).expect("read corpus file");
+        let name = path.file_name().expect("filename").to_string_lossy().into_owned();
+        let expected: String = match parse_program(&src).and_then(|p| check_and_elaborate(&p)) {
+            Ok(c) => match eval_program(&c) {
+                EvalOutcome::Finished(v) => format!("ok:{}", canonicalize_val(&v)),
+                EvalOutcome::Refused(refusal) => format!("refused:{refusal}"),
+                EvalOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+            },
+            Err(LangError::Refusal { code, .. }) => format!("refused:{code}"),
+            Err(e) => format!("err:{e}"),
+        };
+        let got = got_map.get(&name).cloned().unwrap_or_default();
+        if got != expected {
+            mismatches.push(format!("{name}:\n    expected: {expected}\n    got:      {got}"));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "native self-hosted bootstrap mismatches ({}):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}

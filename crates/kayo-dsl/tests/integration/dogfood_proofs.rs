@@ -1,0 +1,193 @@
+//! Regenerate and audit the frozen language and machine proofs with the pinned toolchain.
+
+use kayo_process::ProcessSpec;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+fn checked(spec: &ProcessSpec) -> String {
+    let start = Instant::now();
+    let output = kayo_process::run(spec).expect("launch proof tool");
+    let log = format!("{}{}", output.stdout_lossy(), output.stderr_lossy());
+    eprintln!("{spec:?} took {:?}", start.elapsed());
+    assert!(
+        output.success() && !log.contains("warning:") && !log.contains("error:"),
+        "{spec:?}\n{log}"
+    );
+    log
+}
+
+fn cli() -> PathBuf {
+    let messages = checked(
+        &ProcessSpec::new(env!("CARGO")).args([
+            "build",
+            "-p",
+            "kayo-cli",
+            "--message-format=json",
+        ]),
+    );
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|msg| {
+            if msg["target"]["name"] == "kayo" {
+                msg["executable"].as_str().map(PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .expect("kayo executable")
+}
+
+fn check_imports(dir: &Path) {
+    for item in fs::read_dir(dir).expect("read Lean project") {
+        let path = item.expect("read entry").path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != ".lake") {
+                check_imports(&path);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "lean") {
+            let src = fs::read_to_string(&path).expect("read Lean source");
+            assert!(
+                !src.contains("KoreLean"),
+                "unexpected dependency in {}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn package_path(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics")
+        .join(path)
+}
+
+#[test]
+fn dogfood_proofs() {
+    let kayo = cli();
+    for (path, specs) in [
+        ("kayo-lang/lean", 1),
+        ("kayo-lang-ir/lean", 1),
+        ("k-in-kayo/lean", 1),
+        ("kayo-lang/examples-lean", 2),
+    ] {
+        check_package(&kayo, &package_path(path), specs);
+    }
+}
+
+fn check_package(kayo: &Path, package: &Path, specs: usize) {
+    let generate = || {
+        checked(
+            &ProcessSpec::new("./generate.sh")
+                .current_dir(package)
+                .env("KAYO", kayo.to_string_lossy().into_owned()),
+        )
+    };
+    let build = || checked(&ProcessSpec::new("lake").current_dir(package).arg("build"));
+    let lean = |args: &[&str]| {
+        checked(
+            &ProcessSpec::new(kayo)
+                .current_dir(package)
+                .arg("lean")
+                .args(args),
+        )
+    };
+
+    assert_eq!(
+        fs::read_to_string(package.join("lean-toolchain"))
+            .expect("Lean pin")
+            .trim(),
+        "leanprover/lean4:v4.37.0"
+    );
+    let version = checked(&ProcessSpec::new("lean").current_dir(package).arg("--version"));
+    assert!(version.contains("version 4.37.0,"), "{version}");
+    generate();
+    check_imports(package);
+    build();
+    let unchanged = generate();
+    assert_eq!(
+        unchanged.matches("Wrote 0 changed files").count(),
+        specs,
+        "{unchanged}"
+    );
+    let replay = build();
+    assert!(!replay.contains("Built "), "{replay}");
+    let audit = lean(&["audit", "."]);
+    assert!(
+        audit.contains("lake check accepted"),
+        "{audit}"
+    );
+}
+
+#[test]
+fn workspace_clippy() {
+    checked(&ProcessSpec::new(env!("CARGO")).args([
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+}
+
+#[test]
+fn benchmark_covers_frozen_proofs() {
+    check_benchmark(
+        "kayo-lang/lean",
+        "KayoLangProofs.",
+        &[
+            "match_useful_sound",
+            "match_coverage_sound",
+            "ctor_payload_refines_variant",
+            "tuple_matrix_completeness",
+            "u256_checked_bounds",
+            "u256_ne_negative",
+        ],
+    );
+    check_benchmark(
+        "kayo-lang-ir/lean",
+        "CoreIrProofs.",
+        &[
+            "residue_bounds",
+            "euclidean_reconstruction",
+            "u256_add_overflow",
+            "eval_fuel_mono",
+        ],
+    );
+}
+
+fn check_benchmark(path: &str, _namespace: &str, required: &[&str]) {
+    let package = package_path(path);
+    let report: toml::Table = fs::read_to_string(package.join("BENCHMARK.toml"))
+        .expect("read proof measurements")
+        .parse()
+        .expect("parse benchmark TOML");
+    let current = &report["current"];
+    let measured = current["raw_heartbeats"].as_table().expect("theorem costs");
+    for &name in required {
+        assert!(measured.contains_key(name), "missing benchmarked theorem {name}");
+    }
+    let mut rows = vec![current];
+    if path == "kayo-lang/lean" {
+        let iterations = report["iteration"].as_array().expect("measurements");
+        assert_eq!(iterations.len(), 4);
+        rows.extend(iterations);
+        rows.push(&report["rejected"]);
+    }
+    for row in rows {
+        let costs = row["raw_heartbeats"].as_table().expect("theorem costs");
+        assert_eq!(
+            row["theorems"].as_integer(),
+            i64::try_from(costs.len()).ok()
+        );
+        let mut total = 0;
+        for cost in costs.values() {
+            total += cost.as_integer().expect("raw heartbeats");
+        }
+        assert_eq!(row["heartbeats"].as_integer(), Some(total));
+    }
+}

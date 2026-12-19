@@ -7,19 +7,22 @@ rust-version.workspace = true
 repository.workspace = true
 description = "kayo-lang executable semantics compiler with CoreEval, Native, Symbolic KORE, Lean 4, and Tooling backends"
 
+[features]
+default = []
+wasm-hooks = ["kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks"]
+
 [dependencies]
 kayo-native-rt.workspace = true
 annotate-snippets = { workspace = true }
 blake3 = { workspace = true }
 kayo-bundle = { workspace = true }
-kayo-hooks = { workspace = true, features = ["wasm-hooks", "wasm-components"] }
+kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 regex-automata = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2.workspace = true
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }

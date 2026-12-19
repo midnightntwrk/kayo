@@ -690,6 +690,11 @@ fn compute_hooks_digest(
     let mut h = blake3::Hasher::new();
     for (name, rt) in wasm_hooks {
         crate::lang::cache::update_len_prefixed(&mut h, name.as_bytes());
+        crate::lang::cache::update_len_prefixed(&mut h, rt.engine_identity().as_bytes());
+        let cfg = rt.pool_config();
+        h.update(&cfg.fuel_per_call.to_le_bytes());
+        let mem = u64::try_from(cfg.max_memory_bytes).unwrap_or(u64::MAX);
+        h.update(&mem.to_le_bytes());
         crate::lang::cache::update_len_prefixed(&mut h, rt.wasm_bytes());
     }
     h.finalize().to_hex().to_string()

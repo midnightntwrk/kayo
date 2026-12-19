@@ -10,6 +10,8 @@ pub mod registry;
 pub mod small_int;
 #[cfg(feature = "wasm-components")]
 pub mod wasm_component;
+#[cfg(not(feature = "wasm-components"))]
+pub mod wasm_disabled;
 #[cfg(feature = "wasm-components")]
 pub mod wast_oracle;
 #[cfg(feature = "wasm-hooks")]
@@ -44,8 +46,18 @@ pub use wasm_component::{
 };
 #[cfg(feature = "wasm-components")]
 pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
+#[cfg(not(feature = "wasm-components"))]
+pub use wasm_disabled::{
+    CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, WastActionOutcome, WastOracleVal,
+    componentize_core_module, run_core_wasm_export, run_core_wasm_sequence,
+    run_wast_script_oracle, validate_wit_document,
+};
 #[cfg(feature = "wasm-hooks")]
 pub use wasm_guest::{
+    GUEST_ALLOC_EXPORT, GUEST_HOOK_CALL_EXPORT, GUEST_MEMORY_EXPORT, WasmGuestDispatcher,
+};
+#[cfg(not(feature = "wasm-hooks"))]
+pub use wasm_disabled::{
     GUEST_ALLOC_EXPORT, GUEST_HOOK_CALL_EXPORT, GUEST_MEMORY_EXPORT, WasmGuestDispatcher,
 };
 
