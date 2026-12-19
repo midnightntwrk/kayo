@@ -1716,6 +1716,21 @@ impl<'a> Declarations<'a> {
             .get(sup)
             .is_some_and(|below| below.contains(sub))
     }
+
+    /// Returns `true` iff `a` and `b` share any common lower sort `D` (including `D = a` or
+    /// `D = b`, i.e., `a == b || a < b || b < a || exists D. D < a && D < b`).
+    fn shares_lower_bound(&self, a: &Sort, b: &Sort) -> bool {
+        if a == b || self.below(a, b) || self.below(b, a) {
+            return true;
+        }
+        let map = self
+            .subsorts
+            .get_or_init(|| subsort_closure(self.definition, self.subsort_scope.as_ref()));
+        match (map.get(a), map.get(b)) {
+            (Some(below_a), Some(below_b)) => below_a.iter().any(|d| below_b.contains(d)),
+            _ => false,
+        }
+    }
 }
 
 fn all_symbol_decls(definition: &Definition) -> impl Iterator<Item = SymbolDeclInfo<'_>> {
@@ -1943,7 +1958,7 @@ fn cell_collection_instance_sort<'a>(definition: &'a Definition, name: &str) -> 
     cell_collection_parts(definition, name)?.instance_sort()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnitShape {
     NoUnit,
     Law,
@@ -2021,7 +2036,7 @@ fn unit_shape(declarations: &Declarations<'_>, symbol: &str) -> Option<UnitShape
     };
     let two_places = |unit: Option<&Sort>| {
         decl.arg_sorts.iter().enumerate().any(|(i, op_place)| {
-            place(op_place, Some(decl.result_sort))
+            declarations.shares_lower_bound(op_place, decl.result_sort)
                 && decl
                     .arg_sorts
                     .iter()
@@ -6671,5 +6686,30 @@ endmodule []
                     form: "rewrites".to_owned(),
                 }
         }));
+    }
+
+    #[test]
+    fn unit_shape_reads_common_lower_sort_as_other_not_void() {
+        // Common lower sort D < A and D < R: operand sort A shares lower bound D with result
+        // sort R, so `op : A x A -> R [unit(e)]` with `e : A` is UnitShape::Other (not Void).
+        let src = r"[]
+module M
+  sort SortD{} []
+  sort SortA{} []
+  sort SortR{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  axiom{S} \equals{SortA{}, S}(inj{SortD{}, SortA{}}(X:SortD{}), inj{SortD{}, SortA{}}(X:SortD{})) [subsort{SortD{}, SortA{}}()]
+  axiom{S} \equals{SortR{}, S}(inj{SortD{}, SortR{}}(X:SortD{}), inj{SortD{}, SortR{}}(X:SortD{})) [subsort{SortD{}, SortR{}}()]
+  symbol e{}() : SortA{} [functional{}(), constructor{}()]
+  symbol op{}(SortA{}, SortA{}) : SortR{} [unit{}(e{}())]
+endmodule []
+";
+        let def = parse_definition(src).expect("common-lower-sort def parses");
+        let decls = Declarations::indexed(&def);
+        assert_eq!(
+            unit_shape(&decls, "op"),
+            Some(UnitShape::Other),
+            "common lower sort D < A, D < R must classify as UnitShape::Other, not Void"
+        );
     }
 }

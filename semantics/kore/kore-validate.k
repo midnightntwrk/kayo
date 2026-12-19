@@ -1021,7 +1021,7 @@ module KORE-NATIVE-VALIDATE
                        \nu { } ( `kore'SetVar`(Y:KoreSetVarId, T) , Q:KorePattern ))
     => alphaEq(BL ListItem(`kore'SetVar`(X, T)), BR ListItem(`kore'SetVar`(Y, T)), P, Q)
   rule alphaEq(BL, BR, P:KorePattern, Q:KorePattern)
-    => varAt(P) ==K notVar andBool varAt(Q) ==K notVar
+    => (varAt(P) ==K notVar andBool varAt(Q) ==K notVar)
        andThenBool alphaShellOk(alphaShell(P)) andThenBool alphaShell(P) ==K alphaShell(Q)
        andThenBool alphaEqAll(BL, BR, subPatterns(P), subPatterns(Q)) [owise]
   rule alphaEqAll(_, _, .List, .List) => true

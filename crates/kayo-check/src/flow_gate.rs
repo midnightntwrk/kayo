@@ -59,7 +59,7 @@ pub const DEFAULT_WORK_FACTOR: u64 = 5;
 const FLOW_RUN_KEY_DOMAIN: &[u8] = b"kayo-check:v2:flow-gate-case-run\0";
 const FLOW_INPUTS_DIGEST_DOMAIN: &[u8] = b"kayo-check:v1:flow-gate-case-inputs\0";
 const FLOW_CACHE_NAMESPACE: &str = "flow-gate";
-const FLOW_CACHE_SCHEMA_VERSION: u32 = 5;
+const FLOW_CACHE_SCHEMA_VERSION: u32 = 6;
 
 static NULL_TELEMETRY: NullTelemetrySink = NullTelemetrySink;
 
@@ -3762,6 +3762,8 @@ pub struct CompiledFlowSpec {
     known_kast_labels: FxHashSet<String>,
     /// Optional fallback syntax-module grammar + lexer for non-standard/malformed inputs.
     syntax_fallback: Option<SyntaxFallbackParser>,
+    /// Deterministic BLAKE3 digest of the fallback grammar closure (if configured).
+    fallback_grammar_digest: Option<ContentDigest>,
 }
 
 struct SyntaxFallbackParser {
@@ -3796,6 +3798,9 @@ impl CompiledFlowSpec {
         let kore_to_kast = build_kore_to_kast_label_map(def);
         let known_kast_labels = collect_known_kast_labels(def);
         let syntax_fallback = build_syntax_fallback(&workspace, syntax_module);
+        let fallback_grammar_digest = syntax_fallback
+            .as_ref()
+            .map(|fb| compute_fallback_grammar_digest(syntax_module.unwrap_or(""), &fb.grammar));
 
         Ok(Self {
             workspace,
@@ -3805,6 +3810,7 @@ impl CompiledFlowSpec {
             kore_to_kast,
             known_kast_labels,
             syntax_fallback,
+            fallback_grammar_digest,
         })
     }
 
@@ -3912,6 +3918,35 @@ impl CompiledFlowSpec {
 
 /// Parses KORE definition or pattern text into a [`KastTerm`] via the `kayo-kore` fast path,
 /// transparently falling back to an Earley `syntax_module` parser
+/// Parse a KORE definition or pattern directly via the compiled `syntax_module` Earley grammar
+/// and convert its parse tree to KAST (used both as the fallback parser and for fast-path vs
+/// Earley parser parity verification).
+///
+/// # Errors
+/// Returns [`CheckError::Serialization`] if lexing, Earley parsing, or KAST conversion fails.
+pub fn parse_kore_via_earley_to_kast(
+    source: &str,
+    is_definition: bool,
+    grammar: &Grammar,
+    lexer: &CombinedLexer,
+) -> Result<KastTerm, CheckError> {
+    let start_sort_name = if is_definition {
+        "KoreDefinition"
+    } else {
+        "KorePattern"
+    };
+    let start_sort = grammar.sort_dag.get(start_sort_name).ok_or_else(|| {
+        CheckError::Serialization(format!(
+            "syntax_module grammar missing start sort `{start_sort_name}`"
+        ))
+    })?;
+    let mut cache = lexer.create_cache();
+    let tokens = lexer.tokenize(source, &mut cache)?;
+    let tree = parse_tokens::<NoSpan>(grammar, &tokens, source, start_sort)?;
+    parse_tree_to_kast(grammar, &tree, &tokens, source, tree.root)
+}
+
+/// Parses a KORE definition or pattern to KAST via the fast path, falling back to `syntax_module`
 /// when `KastBridgeError::RequiresFallbackParser` fires.
 ///
 /// # Errors
@@ -3934,20 +3969,7 @@ pub fn parse_kore_with_syntax_fallback(
                     "KORE fast-path requires fallback parser ({fast_err}), but none was supplied"
                 ))
             })?;
-            let start_sort_name = if is_definition {
-                "KoreDefinition"
-            } else {
-                "KorePattern"
-            };
-            let start_sort = grammar.sort_dag.get(start_sort_name).ok_or_else(|| {
-                CheckError::Serialization(format!(
-                    "syntax_module grammar missing start sort `{start_sort_name}`"
-                ))
-            })?;
-            let mut cache = lexer.create_cache();
-            let tokens = lexer.tokenize(source, &mut cache)?;
-            let tree = parse_tokens::<NoSpan>(grammar, &tokens, source, start_sort)?;
-            parse_tree_to_kast(grammar, &tree, &tokens, source, tree.root).map_err(|fb_err| {
+            parse_kore_via_earley_to_kast(source, is_definition, grammar, lexer).map_err(|fb_err| {
                 CheckError::Serialization(format!(
                     "KORE fast-path ({fast_err}) and syntax fallback ({fb_err}) both failed"
                 ))
@@ -3957,6 +3979,82 @@ pub fn parse_kore_with_syntax_fallback(
             "KORE KAST bridge error: {other}"
         ))),
     }
+}
+
+fn compute_fallback_grammar_digest(syntax_module: &str, grammar: &Grammar) -> ContentDigest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kayo-check:v1:fallback-grammar\0");
+    hasher.update(&(syntax_module.len() as u64).to_le_bytes());
+    hasher.update(syntax_module.as_bytes());
+    hasher.update(&(grammar.custom_layout.len() as u64).to_le_bytes());
+    for lay in &grammar.custom_layout {
+        hasher.update(&(lay.len() as u64).to_le_bytes());
+        hasher.update(lay.as_bytes());
+    }
+    hasher.update(&(grammar.tokens.len() as u64).to_le_bytes());
+    for tok in &grammar.tokens {
+        hasher.update(&tok.id.0.to_le_bytes());
+        hasher.update(&tok.precedence.to_le_bytes());
+        hasher.update(&[u8::from(tok.is_token_sort)]);
+        match &tok.pattern {
+            kayo_frontend::TokenPattern::Literal(s) => {
+                hasher.update(&[0]);
+                hasher.update(&(s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+            kayo_frontend::TokenPattern::Regex(s) => {
+                hasher.update(&[1]);
+                hasher.update(&(s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+        }
+    }
+    hasher.update(&(grammar.productions.len() as u64).to_le_bytes());
+    for prod in &grammar.productions {
+        let lhs = grammar.sort_dag.name(prod.lhs);
+        hasher.update(&(lhs.len() as u64).to_le_bytes());
+        hasher.update(lhs.as_bytes());
+        if let Some(lbl) = &prod.label {
+            hasher.update(&[1]);
+            hasher.update(&(lbl.len() as u64).to_le_bytes());
+            hasher.update(lbl.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        hasher.update(&prod.arity.to_le_bytes());
+        hasher.update(&(prod.items.len() as u64).to_le_bytes());
+        for item in &prod.items {
+            match item {
+                kayo_frontend::GrammarItem::Terminal(t) => {
+                    hasher.update(&[0]);
+                    hasher.update(&t.0.to_le_bytes());
+                }
+                kayo_frontend::GrammarItem::NonTerminal(s) => {
+                    let sname = grammar.sort_dag.name(*s);
+                    hasher.update(&[1]);
+                    hasher.update(&(sname.len() as u64).to_le_bytes());
+                    hasher.update(sname.as_bytes());
+                }
+            }
+        }
+    }
+    hasher.update(&(grammar.user_lists.len() as u64).to_le_bytes());
+    for ul in &grammar.user_lists {
+        let ls = grammar.sort_dag.name(ul.list_sort);
+        let es = grammar.sort_dag.name(ul.elem_sort);
+        hasher.update(&(ls.len() as u64).to_le_bytes());
+        hasher.update(ls.as_bytes());
+        hasher.update(&(es.len() as u64).to_le_bytes());
+        hasher.update(es.as_bytes());
+        hasher.update(&(ul.separator.len() as u64).to_le_bytes());
+        hasher.update(ul.separator.as_bytes());
+        hasher.update(&[u8::from(ul.non_empty)]);
+        hasher.update(&(ul.cons_label.len() as u64).to_le_bytes());
+        hasher.update(ul.cons_label.as_bytes());
+        hasher.update(&(ul.nil_label.len() as u64).to_le_bytes());
+        hasher.update(ul.nil_label.as_bytes());
+    }
+    ContentDigest::from_bytes(*hasher.finalize().as_bytes())
 }
 
 fn build_syntax_fallback(
@@ -4398,6 +4496,7 @@ fn persist_flow_gate_runs(
 )]
 pub fn flow_run_cache_key(
     spec_digest: ContentDigest,
+    fallback_grammar_digest: Option<ContentDigest>,
     inputs_digest: ContentDigest,
     max_polls: Option<u64>,
     max_depth: Option<u64>,
@@ -4413,6 +4512,15 @@ pub fn flow_run_cache_key(
     hasher.update(&engine_len.to_le_bytes());
     hasher.update(engine_version.as_bytes());
     hasher.update(spec_digest.as_bytes());
+    match fallback_grammar_digest {
+        Some(digest) => {
+            hasher.update(&[1]);
+            hasher.update(digest.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
     hasher.update(inputs_digest.as_bytes());
     hasher.update(&max_polls.unwrap_or(0).to_le_bytes());
     hasher.update(&[u8::from(max_polls.is_some())]);
@@ -4920,6 +5028,7 @@ pub fn run_flow_gate(
         let inputs_digest = compute_case_inputs_digest(case)?;
         let run_key = flow_run_cache_key(
             compiled.definition_digest,
+            compiled.fallback_grammar_digest,
             inputs_digest,
             max_polls,
             max_depth,
@@ -5584,6 +5693,58 @@ struct PatchedSources {
     sources: Vec<SourceFile>,
     modified_indices: Vec<usize>,
     rule_patches: Option<Vec<RulePatch>>,
+}
+
+/// Verifies that applying `spec` via incremental rule patching (`patch_rules_to_workspace`)
+/// produces the exact same compiled KORE `Definition` and `definition_digest()` as a fresh
+/// `compile_from_sources` build from the patched `.k` files.
+///
+/// Returns `Ok(true)` when incremental rule patching was eligible and matched fresh compile
+/// bit-for-bit, or `Ok(false)` when the mutation fell back to fresh compile only.
+///
+/// # Errors
+/// Returns [`CheckError`] if applying the mutation, compiling, or verifying parity fails.
+pub fn verify_mutation_patch_parity(
+    opts: &CompileOptions,
+    default_entry: &Path,
+    spec: &MutationSpec,
+    base_ws: &CompiledWorkspace,
+) -> Result<bool, CheckError> {
+    let sources = load_sources_from_disk(opts)?;
+    let patched = apply_mutation_to_closure(spec, &sources, default_entry, Some(base_ws))?;
+    let fresh_ws = CompiledWorkspace::compile_from_sources(
+        &patched.sources,
+        opts,
+        &kayo_bundle::NullTelemetrySink,
+    )?;
+    if let Err(err) = kayo_kore::validate_definition(fresh_ws.definition()) {
+        return Err(CheckError::Serialization(format!(
+            "fresh compile invalid KORE for `{}`: {err}",
+            spec.id
+        )));
+    }
+    if let Some(rule_patches) = &patched.rule_patches {
+        let (_outcome, patched_opt) =
+            base_ws.patch_rules_to_workspace(rule_patches, &kayo_bundle::NullTelemetrySink)?;
+        let Some(patched_ws) = patched_opt else {
+            return Err(CheckError::Serialization(format!(
+                "incremental patch returned None for `{}`",
+                spec.id
+            )));
+        };
+        if patched_ws.definition_digest() != fresh_ws.definition_digest()
+            || patched_ws.definition() != fresh_ws.definition()
+        {
+            return Err(CheckError::Serialization(format!(
+                "patch-vs-fresh-compile mismatch for `{}` (patch={} vs fresh={})",
+                spec.id,
+                patched_ws.definition_digest(),
+                fresh_ws.definition_digest()
+            )));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Resolves every mutation in `catalog` against `flow`'s `.k` specification source closure.
@@ -9854,11 +10015,14 @@ misunderstanding = "spells overflow float as written instead of canonically"
     }
 
     #[test]
-    fn flow_run_cache_key_isolates_coverage_memory_and_engine_version() {
+    fn flow_run_cache_key_isolates_coverage_memory_fallback_and_engine_version() {
         let spec = digest_bytes(b"spec-v1");
+        let fb_a = Some(digest_bytes(b"fallback-grammar-a"));
+        let fb_b = Some(digest_bytes(b"fallback-grammar-b"));
         let inputs = digest_bytes(b"inputs-v1");
         let base = flow_run_cache_key(
             spec,
+            fb_a,
             inputs,
             Some(1000),
             Some(64),
@@ -9869,6 +10033,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         );
         let with_cov = flow_run_cache_key(
             spec,
+            fb_a,
             inputs,
             Some(1000),
             Some(64),
@@ -9879,6 +10044,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         );
         let diff_mem = flow_run_cache_key(
             spec,
+            fb_a,
             inputs,
             Some(1000),
             Some(64),
@@ -9889,6 +10055,7 @@ misunderstanding = "spells overflow float as written instead of canonically"
         );
         let diff_engine = flow_run_cache_key(
             spec,
+            fb_a,
             inputs,
             Some(1000),
             Some(64),
@@ -9897,8 +10064,38 @@ misunderstanding = "spells overflow float as written instead of canonically"
             SmtMode::Disabled,
             "engine-b",
         );
+        let diff_fallback = flow_run_cache_key(
+            spec,
+            fb_b,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(512),
+            false,
+            SmtMode::Disabled,
+            "engine-a",
+        );
+        let no_fallback = flow_run_cache_key(
+            spec,
+            None,
+            inputs,
+            Some(1000),
+            Some(64),
+            Some(512),
+            false,
+            SmtMode::Disabled,
+            "engine-a",
+        );
         assert_ne!(base, with_cov, "track_coverage must isolate cache keys");
         assert_ne!(base, diff_mem, "memory_mb must isolate cache keys");
         assert_ne!(base, diff_engine, "engine_version must isolate cache keys");
+        assert_ne!(
+            base, diff_fallback,
+            "fallback_grammar_digest must isolate cache keys"
+        );
+        assert_ne!(
+            base, no_fallback,
+            "presence of fallback_grammar_digest must isolate cache keys"
+        );
     }
 }

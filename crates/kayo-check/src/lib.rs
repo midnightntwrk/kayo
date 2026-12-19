@@ -42,12 +42,14 @@ pub use flow_gate::{
     classify_mutant_kill_with_context, compare_answer_terms, compare_answer_terms_with_hooks,
     compute_worker_count, digest_flow_gate_report, flow_run_cache_key, is_conditioned_answer,
     is_residual_answer, judge_answer_against_ruling, judge_answer_against_ruling_with_hooks,
-    normalize_answer_term, parse_ground_answer, parse_kore_with_syntax_fallback,
+    normalize_answer_term, parse_ground_answer, parse_kore_via_earley_to_kast,
+    parse_kore_with_syntax_fallback,
     parse_proc_meminfo_available_mib, parse_ruling_pattern, parse_ruling_predicate,
     read_linux_mem_available_mib, resolve_flow_mutations, resolve_profile_case,
     resolve_worker_count, resolve_worker_count_from_inputs, run_flow_gate, run_flow_mutations,
     same_theory_answers_agree, same_theory_answers_agree_with_hooks,
     same_theory_answers_agree_with_mode, same_theory_answers_agree_with_options,
+    verify_mutation_patch_parity,
 };
 pub use lockfile::{
     CaseHint, HINTS_SCHEMA_VERSION, HintsFile, LOCKFILE_SCHEMA_VERSION, LockDiff, LockSectionDiff,

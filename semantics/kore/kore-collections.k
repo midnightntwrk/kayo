@@ -295,7 +295,7 @@ module KORE-NATIVE-COLLECTIONS
   rule cellSymKind(_, _, _, _, _) => false [owise]
   rule cellSig(Sy, At, sym(.KoreSortVars, .KoreSorts, S:KoreSort, _), roleUnit, K) => cellSort(Sy, At, S, K)
   rule cellSig(Sy, At, sym(.KoreSortVars, `kore'Sorts`(A:KoreSort, `kore'Sorts`(B:KoreSort, .KoreSorts)), S:KoreSort, _), roleConcat, K)
-    => A ==K S andBool B ==K S andThenBool cellSort(Sy, At, S, K)   // andThenBool: c1Sig's comment states why
+    => (A ==K S andBool B ==K S) andThenBool cellSort(Sy, At, S, K)   // andThenBool: c1Sig's comment states why
   rule cellSig(Sy, At, sym(.KoreSortVars, As:KoreSorts, `kore'Sort'App`(N:KoreId, .KoreSorts), _), roleElem, K)
     => cellSort(Sy, At, `kore'Sort'App`(N, .KoreSorts), K) andThenBool cellElemAt(Sy, elemOf(attrsAt(At, N), noElem), As)
     requires N in_keys(At)

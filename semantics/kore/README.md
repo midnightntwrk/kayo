@@ -1,6 +1,6 @@
-# KORE Specification Corpus & Frozen Stage-1 Oracle (`semantics/kore/`)
+# KORE Specification Corpus & KORE-in-K Oracle (`semantics/kore/`)
 
-This directory holds the normative KORE ruling catalogue, open-point parameter registry, unsupported-ticket registry, differential verification corpus, and frozen Stage-1 KORE-in-K oracle (`kore*.k`) for Kayo and KORE-in-Lean.
+This directory holds the normative KORE ruling catalogue, open-point parameter registry, unsupported-ticket registry, differential verification corpus, and live KORE-in-K oracle (`kore*.k`) for Kayo and KORE-in-Lean.
 
 For the full mathematical and operational specification, see [docs/kore-spec/SPEC-OVERVIEW.md](../../docs/kore-spec/SPEC-OVERVIEW.md).
 For a family-grouped index of all 166 decided semantic parameters, see [docs/kore-spec/DECISION-INDEX.md](../../docs/kore-spec/DECISION-INDEX.md).
@@ -13,8 +13,8 @@ For the manifest and file schema, see [docs/kore-spec/CORPUS-SCHEMA.md](../../do
    - The 166 decided semantic parameters in [`open-points.toml`](open-points.toml).
    - The argued expected ends in [`controls/*/end.toml`](controls/INDEX.md), [`cases/*/entry.toml`](cases/), and [`malformed/*/end.toml`](malformed/).
    - The machine-checked Lean 4 semantics and soundness proofs in [`kore-in-lean/`](../../kore-in-lean/README.md).
-2. **Frozen Stage-1 empirical oracle:**
-   - The 13 `.k` files (`kore.k`, `kore-syntax.k`, `kore-*.k`) and [`MUTATIONS.toml`](MUTATIONS.toml) remain frozen at git tag `stage1-kore-in-k-freeze` (`0375d0a0`), with only mechanical clean-ticket renaming and explicit partial-reason ranking applied on `main`.
+2. **Empirical KORE-in-K oracle:**
+   - The 13 `.k` files (`kore.k`, `kore-syntax.k`, `kore-*.k`) and [`MUTATIONS.toml`](MUTATIONS.toml) are live, editable specifications checked against Reference-K 7.1.337 `kompile` and the shared `FLOW.toml` corpus (git tag `stage1-kore-in-k-freeze` / `0375d0a0` is kept purely as historical provenance).
    - `kore-in-lean` and `kayo` must match all unwaived expected ends across `FLOW.toml` and `LEGACY-FLOW.toml`.
    - `kore-in-lean` is expected to be strictly faster and more precise than `kore.k` on cases waived in `FLOW.toml`.
 
@@ -32,7 +32,7 @@ For the manifest and file schema, see [docs/kore-spec/CORPUS-SCHEMA.md](../../do
 | [`FLOW.toml`](FLOW.toml) / [`LEGACY-FLOW.toml`](LEGACY-FLOW.toml) | Differential check manifests (2,846 `FLOW` + 71 `LEGACY` cases) | Live verification gates |
 | [`kayo.toml`](kayo.toml) | Kayo-native manifest with per-control policy declarations | Live manifest |
 | [`READINGS.toml`](READINGS.toml) / [`coherence-policy.toml`](coherence-policy.toml) | Reading admissibility and expected-end coherence rules | Live corpus lint config |
-| `kore*.k`, [`MUTATIONS.toml`](MUTATIONS.toml), [`DEFAULTS.toml`](DEFAULTS.toml), [`PREMISES.toml`](PREMISES.toml), [`STAMPS.toml`](STAMPS.toml) | Frozen Stage-1 KORE-in-K specification and mutation evidence | Frozen Stage-1 oracle |
+| `kore*.k`, [`MUTATIONS.toml`](MUTATIONS.toml), [`DEFAULTS.toml`](DEFAULTS.toml), [`PREMISES.toml`](PREMISES.toml), [`STAMPS.toml`](STAMPS.toml) | KORE-in-K specification and mutation evidence | Live empirical oracle |
 | [`specs/SPECS.toml`](specs/SPECS.toml) | SHA-256 provenance index of external reference specifications (MPFR, WG14 C) | Frozen provenance archive |
 
 ## Common Verification Commands
@@ -46,7 +46,7 @@ python3 tools/scorecard.py --suite legacy --budget 200 --timeout 2.0
 python3 tools/scorecard.py --suite flow --budget 200 --timeout 2.0
 ```
 
-### Stage-1 Frozen KORE-in-K Oracle & Corpus Linters (`kayo`)
+### KORE-in-K Oracle & Corpus Linters (`kayo`)
 ```sh
 kayo check semantics/kore/LEGACY-FLOW.toml
 kayo check semantics/kore/FLOW.toml

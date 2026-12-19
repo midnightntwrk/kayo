@@ -28,8 +28,17 @@ use crate::boundary::{
     BoundaryVerdict as CoreBoundaryVerdict, StatedFact, kompile_boundary, stated_fact_axioms,
 };
 
-const BOUNDARY_CACHE_DOMAIN: &[u8] = b"kayo-check:v1:boundary-index-entry";
+const BOUNDARY_CACHE_DOMAIN: &[u8] = b"kayo-check:v2:boundary-index-entry";
+const BOUNDARY_CACHE_SCHEMA_VERSION: u32 = 2;
 const BOUNDARY_CACHE_DIR: &str = "boundary-cache";
+
+fn boundary_checker_identity() -> String {
+    format!(
+        "v{BOUNDARY_CACHE_SCHEMA_VERSION}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        kayo_check::current_exe_digest()
+    )
+}
 const STRICT_DOCUMENT_NAME: &str = "kore-k.toml";
 const CASE_HASKELL_TEXT_FILE: &str = "definition.kompile-7.1.337-haskell.kore";
 const START_PATTERN_FILE: &str = "start.kore";
@@ -1398,13 +1407,18 @@ fn evaluate_targets_parallel(
     targets: &[DiscoveredProgramTarget],
     cas_dir: Option<&Path>,
 ) -> Result<Vec<CachedBoundaryOutcome>, CheckError> {
+    let checker_identity = boundary_checker_identity();
     let loaded: Vec<LoadedTarget> = targets
         .par_iter()
         .map(|target| -> Result<LoadedTarget, CheckError> {
             let definition_text = fs::read_to_string(&target.text_path)?;
             let start_text = fs::read_to_string(&target.start_path)?;
-            let cache_key =
-                compute_boundary_cache_key(&definition_text, &target.module, &start_text);
+            let cache_key = compute_boundary_cache_key(
+                &definition_text,
+                &target.module,
+                &start_text,
+                &checker_identity,
+            );
             Ok(LoadedTarget {
                 definition_text,
                 module: target.module.clone(),
@@ -1467,9 +1481,13 @@ fn compute_boundary_cache_key(
     definition_text: &str,
     module: &str,
     start_text: &str,
+    checker_identity: &str,
 ) -> ContentDigest {
     let mut hasher = blake3::Hasher::new();
     hasher.update(BOUNDARY_CACHE_DOMAIN);
+    hasher.update(&BOUNDARY_CACHE_SCHEMA_VERSION.to_le_bytes());
+    hasher.update(&(checker_identity.len() as u64).to_le_bytes());
+    hasher.update(checker_identity.as_bytes());
     hasher.update(&(definition_text.len() as u64).to_le_bytes());
     hasher.update(definition_text.as_bytes());
     hasher.update(&(module.len() as u64).to_le_bytes());
@@ -2580,6 +2598,18 @@ mod tests {
                     why: RuledReason::ProofBackedNoModel,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn boundary_cache_key_isolates_checker_identity() {
+        let def = "[] module M endmodule []";
+        let start = "LblFoo{}()";
+        let key_a = super::compute_boundary_cache_key(def, "M", start, "v2:0.1.0:digest-a");
+        let key_b = super::compute_boundary_cache_key(def, "M", start, "v2:0.1.0:digest-b");
+        assert_ne!(
+            key_a, key_b,
+            "recompiling the boundary checker must invalidate cached boundary entries"
         );
     }
 

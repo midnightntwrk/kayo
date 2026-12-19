@@ -1752,6 +1752,7 @@ fn run_single_case(case: &DirectControlCase, config: &Arc<RuntimeConfig>) -> Cas
             ExecutionBudget::unbounded()
                 .with_max_steps(256)
                 .with_max_polls(250_000)
+                .with_max_memory_bytes(64 * 1024 * 1024)
                 .with_wall_deadline(Duration::from_secs(3)),
         );
     let sink = NullTelemetrySink;
@@ -1860,10 +1861,9 @@ fn run_single_case(case: &DirectControlCase, config: &Arc<RuntimeConfig>) -> Cas
 }
 
 #[test]
-#[ignore = "runs all 2,075 KORE-in-K controls directly on NativeSymbolicEngine"]
 #[expect(
     clippy::too_many_lines,
-    reason = "full 2,075-control direct-leg parity runner and breakdown reporter"
+    reason = "full KORE-in-K direct-leg parity runner, breakdown reporter, and ratchet assertion"
 )]
 fn direct_leg_all_controls_parity() {
     let filter = std::env::var("KAYO_DIRECT_FILTER").ok();
@@ -1918,8 +1918,8 @@ fn direct_leg_all_controls_parity() {
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
-                .map_or(4, std::num::NonZeroUsize::get)
-                .min(16)
+                .map_or(2, std::num::NonZeroUsize::get)
+                .min(4)
         });
 
     let start = Instant::now();
@@ -2095,6 +2095,87 @@ fn direct_leg_all_controls_parity() {
                 println!("         - {sample}");
             }
         }
+    }
+
+    // Hard ratchet ledger: separates known Wave-3/Wave-4 float & symbolic gaps from regressions.
+    // Every failing control MUST be listed in the checked-in ledger; fixing a control MUST shrink
+    // the ledger monotonically.
+    let ledger_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/kore_direct_leg_divergences.tsv");
+    let current_failures: BTreeMap<String, (&'static str, String)> = reports
+        .iter()
+        .filter(|r| r.status == "fail")
+        .map(|r| (r.name.clone(), (r.category, classify_failure_bucket(&r.reason))))
+        .collect();
+
+    if std::env::var("KAYO_DIRECT_UPDATE_LEDGER").is_ok()
+        && filter.is_none()
+        && limit.is_none()
+    {
+        use std::fmt::Write as _;
+        let mut out = String::from(
+            "# Checked-in expected-divergence ratchet ledger for `direct_leg_all_controls_parity`.\n\
+             # Format: <control_name>\\t<category>\\t<failure_bucket>\n\
+             # Regenerate ONLY when intentionally shrinking known Wave-3/4 gaps via:\n\
+             #   KAYO_DIRECT_UPDATE_LEDGER=1 cargo test -p kayo-symbolic --test kore_direct_leg\n",
+        );
+        for (name, (cat, bucket)) in &current_failures {
+            let _ = writeln!(out, "{name}\t{cat}\t{bucket}");
+        }
+        std::fs::write(&ledger_path, out).expect("write divergence ratchet ledger");
+        return;
+    }
+
+    let ledger_raw = std::fs::read_to_string(&ledger_path).unwrap_or_else(|e| {
+        panic!(
+            "missing ratchet ledger at {} ({e}); run with KAYO_DIRECT_UPDATE_LEDGER=1 to initialize",
+            ledger_path.display()
+        )
+    });
+    let mut expected_failures: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for line in ledger_raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(3, '\t');
+        let name = parts.next().expect("ledger control name").to_owned();
+        let cat = parts.next().expect("ledger category").to_owned();
+        let bucket = parts.next().expect("ledger bucket").to_owned();
+        expected_failures.insert(name, (cat, bucket));
+    }
+
+    let regressions: Vec<String> = current_failures
+        .iter()
+        .filter(|(name, _)| !expected_failures.contains_key(*name))
+        .map(|(name, (cat, bucket))| format!("{name} [{cat}] -> {bucket}"))
+        .collect();
+    assert!(
+        regressions.is_empty(),
+        "direct_leg_all_controls_parity REGRESSIONS ({} new failures not in ratchet ledger):\n{}",
+        regressions.len(),
+        regressions.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+
+    if filter.is_none() && limit.is_none() {
+        let report_names: std::collections::BTreeSet<&str> =
+            reports.iter().map(|r| r.name.as_str()).collect();
+        let newly_passing: Vec<&String> = expected_failures
+            .keys()
+            .filter(|name| !current_failures.contains_key(*name) && report_names.contains(name.as_str()))
+            .collect();
+        let disappeared: Vec<&String> = expected_failures
+            .keys()
+            .filter(|name| !report_names.contains(name.as_str()))
+            .collect();
+        assert!(
+            newly_passing.is_empty() && disappeared.is_empty(),
+            "ratchet ledger is stale: {} controls now PASS (remove them to tighten ratchet!) and {} controls disappeared.\nnewly_passing sample: {:?}\ndisappeared sample: {:?}",
+            newly_passing.len(),
+            disappeared.len(),
+            newly_passing.iter().take(20).collect::<Vec<_>>(),
+            disappeared.iter().take(20).collect::<Vec<_>>()
+        );
     }
 }
 

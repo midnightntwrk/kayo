@@ -178,13 +178,39 @@ impl NativeRunOutcome {
     ) -> Result<RunOutcome, ExternalizeError> {
         let mut states = Vec::with_capacity(self.states.len());
         for state in &self.states {
-            states.push(state_to_kore_pattern_with_vars(
-                state,
-                table,
-                extra_var_names,
-            )?);
+            match state_to_kore_pattern_with_vars(state, table, extra_var_names) {
+                Ok(pat) => states.push(pat),
+                Err(ExternalizeError::NodeBudgetExceeded { max_nodes }) => {
+                    return Ok(RunOutcome {
+                        states: Vec::new(),
+                        stop_reason: StopReason::MemoryLimit,
+                        stop_detail: Some(format!(
+                            "KORE externalization exceeded node budget ({max_nodes} nodes)"
+                        )),
+                        steps: self.steps,
+                        polls: self.polls,
+                        trace: None,
+                    });
+                }
+                Err(err) => return Err(err),
+            }
         }
-        let trace = self.to_eval_trace(table)?;
+        let trace = match self.to_eval_trace(table) {
+            Ok(trace) => trace,
+            Err(ExternalizeError::NodeBudgetExceeded { max_nodes }) => {
+                return Ok(RunOutcome {
+                    states: Vec::new(),
+                    stop_reason: StopReason::MemoryLimit,
+                    stop_detail: Some(format!(
+                        "KORE trace externalization exceeded node budget ({max_nodes} nodes)"
+                    )),
+                    steps: self.steps,
+                    polls: self.polls,
+                    trace: None,
+                });
+            }
+            Err(err) => return Err(err),
+        };
         Ok(RunOutcome {
             states,
             stop_reason: self.stop_reason,

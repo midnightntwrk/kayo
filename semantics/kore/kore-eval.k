@@ -3311,7 +3311,7 @@ module KORE-NATIVE-EVAL
   rule lowUnitHolds(Sy, At, sym(.KoreSortVars, `kore'Sorts`(A1:KoreSort, `kore'Sorts`(A2:KoreSort, .KoreSorts)), R:KoreSort, _),
                     ListItem(`kore'App`(_:KoreSymbolId, .KoreSorts, `kore'Patterns`(`kore'App`(E:KoreSymbolId, .KoreSorts, .KorePatterns), .KorePatterns))),
                     X:KorePattern, Y:KorePattern)
-    => A1 ==K A2 andBool notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy) andThenBool
+    => (A1 ==K A2 andBool notBool schemaAny in theoryClosure(At) andBool E in_keys(Sy)) andThenBool
        ((Y ==K `kore'App`(E, .KoreSorts, .KorePatterns) andBool unitSortOf(Sy:Map [ E ] orDefault E) ==K someSort(A2) andBool lowOperand(Sy, At, A1, R, X))
         orBool (X ==K `kore'App`(E, .KoreSorts, .KorePatterns) andBool unitSortOf(Sy:Map [ E ] orDefault E) ==K someSort(A1) andBool lowOperand(Sy, At, A2, R, Y)))
   rule lowUnitHolds(_, _, _, _, _, _) => false [owise]

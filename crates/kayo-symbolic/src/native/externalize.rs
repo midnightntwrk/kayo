@@ -14,6 +14,13 @@ use crate::native::predicate::{PatternState, Predicate, PredicateKind};
 use crate::native::symbol::{CollectionSymbols, SortId, SortRef, SymbolTable};
 use crate::native::term::{Term, TermKind};
 
+/// Hard upper bound on emitted KORE pattern nodes during a single externalization pass.
+///
+/// Prevents DAG-shared native [`Term`] trees (for example, a doubling rewrite rule
+/// `c(X) => c(d(X, X))` representing `2^256` leaves in 256 `Arc` nodes) from unrolling into
+/// unbounded host memory when converted to an unshared [`kayo_kore::Pattern`] tree.
+pub const DEFAULT_MAX_EXTERNALIZE_NODES: usize = 500_000;
+
 /// Errors produced while externalizing native symbolic terms, predicates, or states to KORE.
 #[derive(Debug, Error)]
 pub enum ExternalizeError {
@@ -26,6 +33,12 @@ pub enum ExternalizeError {
     /// Sink received an unbalanced or unexpected pattern event sequence.
     #[error("malformed KORE pattern event stream: {0}")]
     MalformedEventStream(&'static str),
+    /// Externalizing a DAG-shared term exceeded the unshared pattern node budget.
+    #[error("KORE externalization exceeded node budget ({max_nodes} nodes)")]
+    NodeBudgetExceeded {
+        /// Maximum number of emitted pattern nodes permitted.
+        max_nodes: usize,
+    },
 }
 
 /// Streaming KORE pattern event consumed by [`KoreSink`].
@@ -854,7 +867,16 @@ fn run_emit_stack(
     extra_var_names: Option<&FxHashMap<u32, String>>,
     sink: &mut dyn KoreSink,
 ) -> Result<(), ExternalizeError> {
+    let mut emitted_nodes = 0usize;
     while let Some(op) = stack.pop() {
+        if !matches!(op, EmitOp::End) {
+            emitted_nodes += 1;
+            if emitted_nodes > DEFAULT_MAX_EXTERNALIZE_NODES {
+                return Err(ExternalizeError::NodeBudgetExceeded {
+                    max_nodes: DEFAULT_MAX_EXTERNALIZE_NODES,
+                });
+            }
+        }
         match op {
             EmitOp::End => sink.emit_pattern(KorePatternEvent::End)?,
             EmitOp::BeginOwnedApp { symbol, arity } => {
@@ -1321,5 +1343,37 @@ fn resolve_variable_name<'a>(
         Cow::Owned(format!("@V{id}"))
     } else {
         Cow::Owned(format!("V{id}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::symbol::{DefinitionEpoch, SymbolFlags};
+
+    #[test]
+    fn exponential_doubling_dag_hits_node_budget_instead_of_oom() {
+        let mut table = SymbolTable::new(DefinitionEpoch::new(1));
+        let sort_s = table.intern_sort("SortS").id();
+        let leaf_sym = table.intern_symbol("leaf", &[], sort_s, SymbolFlags::CONSTRUCTOR, None);
+        let pair_sym = table.intern_symbol(
+            "pair",
+            &[sort_s, sort_s],
+            sort_s,
+            SymbolFlags::CONSTRUCTOR,
+            None,
+        );
+
+        let mut term = Term::application(leaf_sym, Vec::new());
+        for _ in 0..60 {
+            term = Term::application(pair_sym.clone(), vec![term.clone(), term]);
+        }
+
+        let err = term_to_kore_pattern(&term, &table)
+            .expect_err("60-deep doubling DAG must fail with NodeBudgetExceeded");
+        assert!(
+            matches!(err, ExternalizeError::NodeBudgetExceeded { .. }),
+            "expected NodeBudgetExceeded, got {err:?}"
+        );
     }
 }

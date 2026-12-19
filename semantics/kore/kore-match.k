@@ -263,7 +263,7 @@ module KORE-NATIVE-MATCH
   // denotes {fin} in every model, and every text that reaches commOther is Unjudged (LawOnConstructor).
   rule commOther(Fa, `kore'App`(F:KoreSymbolId, Ss:KoreSorts, Ps:KorePatterns), `kore'Patterns`(A:KorePattern, `kore'Patterns`(B:KorePattern, .KorePatterns)), M)
     => commPick(M, sameHeadMatch(Fa, `kore'App`(F, Ss, Ps), `kore'Patterns`(B, `kore'Patterns`(A, .KorePatterns))))
-    requires notBool commMatched(M) andBool A =/=K B andThenBool commEquated(Fa, F)
+    requires (notBool commMatched(M) andBool A =/=K B) andThenBool commEquated(Fa, F)
   rule commOther(_, _, _, M) => M [owise]
   rule commMatched(matched(_)) => true
   rule commMatched(matchedAll(_)) => true
