@@ -307,7 +307,7 @@ def run_worker(bin_path: Path, cases: list[dict], budget: int, timeout_s: float)
         nonlocal proc
         if proc is None or proc.poll() is not None:
             proc = subprocess.Popen(
-                [str(bin_path)],
+                [str(bin_path), "corpus"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -446,9 +446,9 @@ def main():
     lean_dir = Path(__file__).resolve().parent.parent
     kayo_root = lean_dir.parent
     kore_root = kayo_root / "semantics" / "kore"
-    bin_path = lean_dir / ".lake" / "build" / "bin" / "kore-lean-corpus"
+    bin_path = lean_dir / ".lake" / "build" / "bin" / "kore-lean"
     if not bin_path.exists():
-        print(f"Missing binary {bin_path}; run `lake build kore-lean-corpus` first.", file=sys.stderr)
+        print(f"Missing binary {bin_path}; run `lake build kore-lean` first.", file=sys.stderr)
         sys.exit(2)
 
     t0 = time.monotonic()

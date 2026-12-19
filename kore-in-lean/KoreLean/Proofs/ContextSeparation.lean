@@ -10,7 +10,7 @@ private theorem injection_origin {ctx : Context} {a b : Head}
       u ∈ lower ctx.info.subsorts t ∧ ctx.commonLower s u = some [] := by
   unfold injectionApart at check
   split at check <;> subst_vars
-  · simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, List.contains_iff_mem] at check
+  · simp only [isDescendant, descendants, Bool.and_eq_true, bne_iff_ne, beq_iff_eq, List.contains_iff_mem] at check
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨unique, eq⟩, ns⟩, nu⟩, left⟩, right⟩, ls⟩, lu⟩, disjoint⟩ := check
     cases eq
     exact ⟨unique, _, _, _, rfl, rfl, ns, nu, left, right, ls, lu, disjoint⟩
@@ -91,7 +91,7 @@ theorem castConstructor_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
       (defaultConstructor_sound valid hw right ctor).2.2 ?_
     · intro bad
       have mem := (lower_iff valid fixed).mpr bad
-      rw [descendants, List.contains_iff_mem.mpr mem] at rev
+      rw [isDescendant, descendants, List.contains_iff_mem.mpr mem] at rev
       contradiction
     · obtain ⟨d, hit, ok⟩ := (Option.any_eq_true _ _).mp term
       exact ⟨d, plain_declared valid right hit, ok⟩
@@ -116,7 +116,7 @@ theorem castMember_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
       refine ⟨unique, s, t, strictlyBelow_sound valid path, ?_, top, op⟩
       intro bad
       have mem := (lower_iff valid fixed).mpr bad
-      rw [descendants, List.contains_iff_mem.mpr mem] at rev
+      rw [isDescendant, descendants, List.contains_iff_mem.mpr mem] at rev
       contradiction
     have attr := hw.2.2.2.text.attributes
     rw [hw.2.1] at attr
@@ -144,7 +144,7 @@ theorem castScoped_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
       refine ⟨unique, s, t, strictlyBelow_sound valid path, ?_, top, op⟩
       intro bad
       have mem := (lower_iff valid fixed).mpr bad
-      rw [descendants, List.contains_iff_mem.mpr mem] at rev
+      rw [isDescendant, descendants, List.contains_iff_mem.mpr mem] at rev
       contradiction
     have plain : PlainCast x.signature b a := ⟨⟨d, plain_declared valid right hit, ok⟩, strict⟩
     have attr := hw.2.2.2.text.attributes

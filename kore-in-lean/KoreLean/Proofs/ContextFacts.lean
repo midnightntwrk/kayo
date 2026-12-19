@@ -69,7 +69,7 @@ theorem lower_iff (valid : P1.Answerable x) (fixed : GroundEdges (make x host)) 
 
 theorem strictlyBelow_sound (valid : P1.Answerable x)
     (yes : (make x host).strictlyBelow a b = true) : Below x.signature a b := by
-  simp only [strictlyBelow, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne,
+  simp only [strictlyBelow, isDescendant, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne,
     Std.HashSet.contains_iff_mem, List.contains_iff_mem] at yes
   rcases yes with ⟨ground, edge | ⟨ne, path⟩⟩
   · exact .edge ((edge_iff (host := host) (a := a) (b := b) valid ground).mp (List.contains_iff_mem.mp
@@ -168,10 +168,11 @@ theorem commonLower_sound (valid : P1.Answerable x) {ss : List KSort}
   obtain ⟨all, result⟩ := Written.after_guard found
   have fixed : GroundEdges (make x host) := all
   refine ⟨fixed, ?_⟩
-  have eq : (lower (make x host).info.subsorts a).filter
-      (lower (make x host).info.subsorts b).contains = ss := Option.some.inj result
+  have eq : ((make x host).info.belowTable.list a).filter
+      ((make x host).isDescendant b) = ss := Option.some.inj result
   intro t
-  rw [← eq, List.mem_filter, List.contains_iff_mem, lower_iff valid fixed, lower_iff valid fixed]
+  rw [← eq, List.mem_filter, Reach.ReachTable.mem_list_iff, isDescendant, descendants,
+    List.contains_iff_mem, lower_iff valid fixed, lower_iff valid fixed]
 
 end KoreLean.Exec.Context
 

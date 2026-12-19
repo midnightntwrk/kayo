@@ -1,4 +1,4 @@
-"""Check the module graph, KoreLean.Logic isolation, and kernel soundness via `lake check --json`."""
+"""Check the module graph, KoreLean.Logic isolation, and paranoid kernel soundness via `lake check --paranoid --json`."""
 from functools import cache
 import json
 import os
@@ -6,6 +6,15 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+
+REQUIRED_PARANOID_CHECKERS = {
+    "nanoda",
+    "lean4lean",
+    "con-ron",
+    "con-leche",
+    "Lean paranoid",
+    "Lean default",
+}
 
 files = [*Path("KoreLean").rglob("*.lean"), *Path(".").glob("*.lean"), *Path("tools").glob("*.lean")]
 imports = {}
@@ -29,11 +38,12 @@ for name in logic:
 longest = max(depth(name) for name in imports if not name.startswith("tools."))
 print(f"Import depth {longest}, Logic closure {len(logic)} modules")
 if longest >= 55:
-    raise SystemExit("Excessive import depth")
+    raise SystemExit(f"Excessive import depth: {longest} >= 55")
 
 subprocess.run(["lake", "build"], check=True)
 no_sandbox = os.environ.get("KAYO_LEAN_NO_SANDBOX", "").lower() in ("1", "true")
-# Check KoreLean and every executable root individually because each executable defines `main`.
+fast_mode = os.environ.get("KAYO_LEAN_FAST_CHECK", "").lower() in ("1", "true")
+# Check KoreLean and the unified executable root Main.
 roots = ["KoreLean", *[p.stem for p in sorted(Path(".").glob("*.lean")) if p.stem != "KoreLean"]]
 with tempfile.TemporaryDirectory() as td:
     for root in roots:
@@ -43,6 +53,8 @@ with tempfile.TemporaryDirectory() as td:
             if exp.returncode != 0:
                 raise SystemExit(f"leanexport {root} failed:\n{exp.stderr}")
         cmd = ["lake", "check", "--from-export", str(exp_path), "--json"]
+        if not fast_mode:
+            cmd.insert(2, "--paranoid")
         if no_sandbox:
             cmd.insert(2, "--inadvisably-no-sandbox")
         proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -51,4 +63,10 @@ with tempfile.TemporaryDirectory() as td:
         report = json.loads(proc.stdout)
         if report.get("judgement") != "accepted":
             raise SystemExit(f"lake check rejected {root}: {report}")
-        print(f"lake check accepted {root} (sandboxed={report.get('sandboxed')}): {report['report']['check_axioms']['output']}")
+        if not fast_mode:
+            krep = report.get("report", {}).get("kernel_reports", {})
+            missing = REQUIRED_PARANOID_CHECKERS - set(krep.keys())
+            failed = [k for k in REQUIRED_PARANOID_CHECKERS if krep.get(k, {}).get("judgement") != "success"]
+            if missing or failed:
+                raise SystemExit(f"paranoid kernel_reports incomplete for {root}: missing={missing} failed={failed}")
+        print(f"lake check accepted {root} (paranoid={not fast_mode}, sandboxed={report.get('sandboxed')}): {report['report']['check_axioms']['output']}")

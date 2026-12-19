@@ -70,11 +70,18 @@ def schematic (sig : Signature) : List Pat :=
     else []
   distinctQueries raw
 
-def assignments (pool : KSort → List Pat) : List Var → List (List (Var × Pat))
+private def assignmentsAux (pool : KSort → List Pat) : List Var → List (List (Var × Pat))
   | [] => [[]]
   | v :: vs =>
-    let rest := assignments pool vs
-    (pool v.ty).flatMap fun t => rest.map fun r => (v, t) :: r
+    match pool v.ty with
+    | [] => []
+    | ts =>
+      let rest := assignmentsAux pool vs
+      ts.flatMap fun t => rest.map fun r => (v, t) :: r
+
+def assignments (pool : KSort → List Pat) (vs : List Var) : List (List (Var × Pat)) :=
+  if vs.any fun v => (pool v.ty).isEmpty then []
+  else assignmentsAux pool vs
 
 def instances (pool : KSort → List Pat) (p : Pat) : List Pat :=
   (assignments pool p.freeVars.eraseDups).map fun chosen =>

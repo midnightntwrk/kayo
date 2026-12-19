@@ -1,5 +1,6 @@
 import KoreLean.Rewriting
 import KoreLean.Interpreter.Equations
+import KoreLean.Interpreter.Reach
 import KoreLean.Builtins
 import KoreLean.Builtins.MInt.Width
 
@@ -202,8 +203,8 @@ def build [LawfulBEq α] (xs : List α) (f : α → β) : Memo f where
 
 end Memo
 
-def closure (edges : List (KSort × KSort)) : Memo (lower edges) :=
-  Memo.build (edges.flatMap fun e => [e.1,e.2]).eraseDups (lower edges)
+def closure (edges : List (KSort × KSort)) : Reach.ReachTable edges :=
+  Reach.ReachTable.build edges
 
 structure Facts where
   evalMode : EvalMode := .auto
@@ -212,7 +213,7 @@ structure Facts where
   apart : Std.HashSet (Head × Head)
   covers : List (KSort × List Head)
   subsorts : List (KSort × KSort)
-  belowTable : Memo (lower subsorts) := closure subsorts
+  belowTable : Reach.ReachTable subsorts := closure subsorts
   direct : Std.HashSet (KSort × KSort)
   groundEdges : Bool
   uniqueCast : Bool
@@ -359,15 +360,17 @@ def paired (ctx : Context) (h : Head) : Bool :=
 
 def descendants (ctx : Context) := lower ctx.info.subsorts
 
-def indexedDescendants (ctx : Context) := ctx.info.belowTable.get
+def isDescendant (ctx : Context) (t s : KSort) : Bool := (ctx.descendants t).contains s
 
-@[csimp] theorem descendants_eq_indexed : @descendants = @indexedDescendants := by
-  funext ctx
-  exact ctx.info.belowTable.get_eq.symm
+def indexedIsDescendant (ctx : Context) (t s : KSort) : Bool := ctx.info.belowTable.contains t s
+
+@[csimp] theorem isDescendant_eq_indexed : @isDescendant = @indexedIsDescendant := by
+  funext ctx t s
+  exact (ctx.info.belowTable.contains_eq_lower t s).symm
 
 def strictlyBelow (ctx : Context) (s t : KSort) : Bool :=
   ctx.info.groundEdges && (ctx.info.direct.contains (s,t) ||
-    (s != t && (ctx.descendants t).contains s))
+    (s != t && ctx.isDescendant t s))
 
 /-- A ground subsort edge fixes both the arity and the head instance.
     An unrelated symbol with the same name supplies no evidence. -/
@@ -507,8 +510,7 @@ def overloadMeet? (ctx : Context) (heads : List String) : Option String := do
 
 def commonLower (ctx : Context) (a b : KSort) : Option (List KSort) := do
   guard ctx.info.groundEdges
-  let bs := ctx.descendants b
-  return (ctx.descendants a).filter bs.contains
+  return (ctx.info.belowTable.list a).filter (ctx.isDescendant b)
 
 /-- Injection laws govern the unary operation from the first head sort
     to the second. A matching symbol name alone does not fix that profile.
@@ -516,10 +518,9 @@ def commonLower (ctx : Context) (a b : KSort) : Option (List KSort) := do
 def injectionApart (ctx : Context) (a b : Head) : Bool :=
   match a, b with
   | ⟨"inj", [s,t]⟩, ⟨"inj", [u,v]⟩ =>
-    let below := ctx.descendants t
     ctx.info.uniqueCast && t == v && s != t && u != t &&
       ctx.sig.profile? a == some ([s], t) && ctx.sig.profile? b == some ([u], v) &&
-      below.contains s && below.contains u &&
+      ctx.isDescendant t s && ctx.isDescendant t u &&
       ctx.commonLower s u == some []
   | _, _ => false
 
@@ -528,7 +529,7 @@ def castConstructor (ctx : Context) (a b : Head) : Bool :=
   | ⟨"inj", [s,t]⟩ =>
     ctx.directInjection a && ctx.defaultConstructor b &&
       (ctx.info.plain[b.name]?).any constructorTerm &&
-      !(ctx.descendants s).contains t
+      !ctx.isDescendant s t
   | _ => false
 
 /-- t407 (5). No term of a family member lies in a strictly lower image. -/
@@ -536,7 +537,7 @@ def castMember (ctx : Context) (a b : Head) : Bool :=
   match a with
   | ⟨"inj", [s,t]⟩ =>
     ctx.directInjection a && ctx.familyMember b &&
-      t != .app "SortK" [] && !(ctx.descendants s).contains t
+      t != .app "SortK" [] && !ctx.isDescendant s t
   | _ => false
 
 /-- t401 (1). No term of a scoped production lies in a strictly lower image. -/
@@ -544,7 +545,7 @@ def castScoped (ctx : Context) (a b : Head) : Bool :=
   match a with
   | ⟨"inj", [s,t]⟩ =>
     ctx.directInjection a && ctx.info.scopedCasts &&
-      t != .app "SortK" [] && !(ctx.descendants s).contains t &&
+      t != .app "SortK" [] && !ctx.isDescendant s t &&
       ctx.declaredWith b (castScope ctx.info.overloads)
   | _ => false
 

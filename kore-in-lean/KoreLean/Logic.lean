@@ -1,6 +1,7 @@
 import KoreLean.Semantics.Aliases
 /- Model and client API. This import has no dependency on the parser,
     executable host, normalizer, matcher or search procedure. -/
+import KoreLean.Semantics.BinarySpec
 import KoreLean.Semantics.Written
 import KoreLean.Semantics.Applications
 import KoreLean.Theory

@@ -9,18 +9,6 @@ name = "KoreLean"
 name = "kore-lean"
 root = "Main"
 
-[[lean_exe]]
-name = "kore-lean-model"
-root = "CheckModel"
-
-[[lean_exe]]
-name = "kore-lean-corpus"
-root = "Corpus"
-
 [[lean_lib]]
 name = "tools"
 globs = ["tools.+"]
-
-[[lean_exe]]
-name = "kore-lean-compare"
-root = "Compare"

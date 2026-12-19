@@ -1,3 +1,4 @@
+import KoreLean.Bridge.Client
 import KoreLean.Bridge.Finals
 import KoreLean.Bridge.Execution
 import KoreLean.Proofs.Ground.Reach
@@ -50,6 +51,18 @@ theorem reflects (h : Ready x s) (hw : w.Realizes std x) (sorted : ρ.Sorted w.s
     (view x s).ReflectsFinal w ρ terminal := by
   intro a z hz
   exact terminal_iff.symm.trans (h.no_candidate hw sorted (h.source a.property) hz)
+
+/-- Verified client adapter for ground-supported requests, discharging
+    `Covers`, `Lifts`, `Fills`, and `ReflectsFinal`. -/
+theorem client (ok : supports x s = true) :
+    Client (view x s) std x (initial x) terminal :=
+  let h := ready ok
+  { start := rfl
+    typed := h.sort
+    covers := fun _ hw _ sorted => covers h hw sorted
+    lifts := fun _ hw _ sorted => lifts h hw sorted
+    fills := fun _ hw _ sorted => fills h hw sorted
+    reflects := fun _ hw _ sorted => reflects h hw sorted }
 
 /-- A handwritten invariant on the finite syntax transfers to every
     element of the printed answer in any realizing frame. -/

@@ -58,7 +58,7 @@ def isolated(binary, args, lines, deadline):
         if remaining <= 0:
             return json.dumps({"id": line.split("\t", 1)[0], "liftError": "suite timeout"}) + "\n"
         try:
-            child = subprocess.run([binary, args.definition], input=line + "\n", text=True,
+            child = subprocess.run([binary, "compare", args.definition], input=line + "\n", text=True,
                                    stdout=subprocess.PIPE, timeout=min(remaining, args.case_ms / 1000))
             if child.returncode == 0:
                 return child.stdout
@@ -82,7 +82,7 @@ def main():
     args = parser.parse_args()
     if args.jobs < 0 or args.case_ms <= 0 or args.timeout <= 0:
         parser.error("jobs must be nonnegative and deadlines must be positive")
-    binary = ROOT / ".lake/build/bin/kore-lean-compare"
+    binary = ROOT / ".lake/build/bin/kore-lean"
     data = "".join(line + "\n" for line in rows(args.budget))
     started = time.monotonic()
     failed = False
@@ -90,7 +90,7 @@ def main():
         output = isolated(binary, args, data.splitlines(), started + args.timeout)
     else:
         try:
-            run = subprocess.run([binary, args.definition, "--batch-ms", str(args.case_ms)],
+            run = subprocess.run([binary, "compare", args.definition, "--batch-ms", str(args.case_ms)],
                                  input=data, text=True, stdout=subprocess.PIPE, timeout=args.timeout)
             output = run.stdout
             failed = run.returncode != 0
