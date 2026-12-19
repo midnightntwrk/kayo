@@ -1,0 +1,3 @@
+fn f() -> Bool {
+    Str::contains("foo", "o")
+}

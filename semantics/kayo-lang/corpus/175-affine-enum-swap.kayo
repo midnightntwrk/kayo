@@ -1,0 +1,26 @@
+affine struct Ticket {
+    id: Int,
+}
+
+enum E {
+    A(Ticket),
+}
+
+machine Tickets {
+    tapes {
+        a: Ticket,
+        b: Ticket,
+    }
+
+    rule change() {
+        a: a => b,
+        b: b => t,
+    } where {
+        let E::A(t) = E::A(a);
+    }
+}
+
+test t {
+    let tr = Tickets::init({ a: new Ticket { id: 1 }, b: new Ticket { id: 2 } }).change();
+    (tr.last.tapes.a.id, tr.last.tapes.b.id)
+}

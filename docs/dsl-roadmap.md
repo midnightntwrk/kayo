@@ -5,8 +5,8 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 ## Completed Milestones
 
 ### Self-Hosted `kayo-lang` Specification & Hill-Climbed Corpus *(Shipped)*
-- [semantics/kayo-lang/spec/](../semantics/kayo-lang/spec/kayo.toml) (`ast.kayo`, `syntax.kayo`, `helpers.kayo`, `check.kayo`, `eval_base.kayo`, `eval.kayo`, `main.kayo`): full `LR(1)`-unambiguous metacircular `KayoLang` grammar (360 rules, 0 conflicts, parses all 101 corpus files + all 7 of its own spec files), static checker (all 38 refusal codes), and operational evaluator matching `crates/kayo-dsl` 101/101 across all 5 subjects (`core-eval`, `native`, `symbolic`, `lean` 4.37.0, `tooling`), with 99.3% dynamic spec coverage (284/286) and full 4-backend self-hosted bootstrap (`NativeLayer` 101/101 in 377 ms, validated 4.1 MB `SymbolicLayer` KORE, zero-`sorry` `LeanLayer` `Spec.lean` type-checked live by Lean 4.37.0).
-- [semantics/kayo-lang/corpus/](../semantics/kayo-lang/corpus) (101 positive + negative refusal `.kayo` cases covering every construct), `hillclimb.toml` (spec-driven `driver = "source"`, `oracle = "kayo-dsl"`, `grammar_class = "lr1"`, 51/51 obligations), and `MUTATIONS.toml` (47/47 spec misunderstandings killed).
+- [The seven-module surface specification](../semantics/kayo-lang/spec/kayo.toml) defines the LR(1) grammar, static checker and evaluator.
+- [The corpus](../semantics/kayo-lang/corpus/) pins both successful results and refusals. Single files exercise evaluation and static checking. Module graphs exercise import and visibility rules.
 - Unified verification and reporting via `kayo hillclimb <dir>` (`--next`, `--gate`, `--html`, `--serve`), content-hashed sign-offs via `kayo review <dir>`, and single-compile batch differential comparison via `kayo dsl compare`.
 - Compiler & architecture hardening: single-compile batch `[spec]` execution in `run_kayo_flow`, preserved `: Type` annotations on `Expr::Let` / `ComposeStmt::Let`, `PartialInferred` `Result` branch unification in `TypeCtx`, and modular decomposition of `parser/`, `core_eval/`, `compose/`, and `audit/`.
 
@@ -15,7 +15,7 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 - **Four Sibling Backends (`CoreEval == Native == Symbolic == Lean`)**:
   - **CoreEval** (`core_eval/`): Direct Core-IR reference interpreter with checked fixed-width arithmetic, `extern hook` Wasm Component dispatch, `query` streaming, and `mapping`/`grammar` execution.
   - **NativeLayer** (`backend/native/`): Zero-interpreter Rust/WASM AOT codegen emitting stateful `step(&mut state, &hooks)` machines, session-typed `states { ... }` coroutine APIs, `O(1)` streaming queries, and composable Wasm Components (`kayo dsl build-component`, `kayo dsl compose-components`).
-  - **SymbolicLayer** (`backend/symbolic/`): Standard KORE lowering executed natively by `kayo-symbolic`, emitting `[simplification]` axioms for terminating orientable pure `law`s and supporting live Wasm Component hook dispatch (`wasmtime 51` + WIT + `pulley32` on `wasm32-unknown-unknown`).
+  - **SymbolicLayer** (`backend/symbolic/`): Standard KORE lowering executed natively by `kayo-symbolic`, keeping source laws separate from executable simplification rules and supporting live Wasm Component hook dispatch (`wasmtime 51` + WIT + `pulley32` on `wasm32-unknown-unknown`).
   - **LeanLayer** (`backend/lean/`): Deterministic, zero-`sorry`, zero-`axiom`, zero-`native_decide` Lean 4.37.0 extraction emitting computable `step?`, inductive `Step`, `step_sound`, `mapping <->` roundtrip theorems, `#[decreases]` termination proofs, and `law` obligations verified live by `lean`.
 - **Generic Language Tooling (`ToolingLayer`, `kayo dsl editor-bundle`)**: Any language with a `tokens`/`grammar` block generates TextMate (`.tmLanguage.json`), Tree-sitter (`grammar.js` + `queries/highlights.scm`), lossless `unparse` tables, WIT packages (`kayo dsl wit`), and ready-to-install VS Code (`vscode/<lang>/`) + Neovim (`nvim/<lang>/`) extension bundles. (Checked-in `.kayo` extension in [editors/vscode/kayo-lang/](../editors/vscode/kayo-lang).)
 - **Live Z3 SMT Verification (`kayo dsl prove`)**:
@@ -40,6 +40,26 @@ This roadmap tracks the implementation and verification of `kayo-lang` as specif
 - **Exact `Int = ℤ`, Sealed Span-Free `CoreProgram` IR & 5 Canonical Legs**: Exact mathematical `Int = ℤ` (`kayo-native-rt`), homogeneous `Map`/`Set`, sealed structurally verified span-free `CoreProgram` with per-declaration `fresh_counter = 0` as the sole backend boundary, `kayo core dump`, and the independent pure-core oracle (`semantics/kayo-lang-ir/`) verified across all 5 legs (`CoreEval == NativeLayer == SymbolicLayer == KoreLean == LeanLayer`).
 - **Stage 3 Proof Bridge (`lean/kayo-bridge/`) & `lean/kayo-plausible/`**: Connects `LeanLayer` to `KoreLean.Bridge.Presentation` without leaking `KoreLean` into user proof packages under `semantics/`, plus zero-dependency randomized pre-proof falsification.
 - **Compiler-Owned Diagnostics (`kayo explain`) & Hillclimb 2.0**: Canonical `KY####` refusal registry cross-checked against `refusal-matrix.toml`, multi-module `modules-check`, seeded differential fuzzing, and exact coverage, mutation, and obligation counts with `kayo hillclimb --next` listing remaining gaps.
+
+### Stage 6 — Declarative specification checks and Lean proofs *(Shipped)*
+
+The [nine assertion families](dsl-design.md#specification-assertions-in-hillclimbtoml) cover `determinism`, `progress`, `totality`, `step_complexity`, `codec_policy`, `allowed_effects`, `bounds`, proof verification (`lean_proofs` and `laws`) and `noninterference` with `secret_tapes`.
+Each failed requirement has its own evidence in the gate report.
+
+| Live gate | Required evidence |
+| --- | --- |
+| `kayo hillclimb semantics/kayo-lang --gate` | LR(1), AST and lossless CST roundtrips per positive source file, no external effects, verified Lean proofs and full compiler diagnostic coverage. |
+| `kayo hillclimb semantics/kayo-lang-ir --gate` | LR(1), roundtrips, no external effects, verified Lean proofs, all laws proved and pinned Core IR outcomes on all five canonical legs. |
+
+The corpus includes negative initial recursion measures, fixed-width overflow, exact integer arithmetic, resource transfers and module visibility.
+Pure inputs have matching serialized Core IR cases.
+The compiler tests retain checks on internal representations, prover behavior and backend emission.
+
+Shared libraries live in [lean/](../lean/).
+The [surface](../semantics/kayo-lang/lean/), [Core IR](../semantics/kayo-lang-ir/lean/) and [MiniK](../semantics/k-in-kayo/lean/) packages own their generated declarations, proofs and freezes under `semantics/<spec>/lean/`.
+Lean 4.37.0 checks [generated codec and preservation theorems](dsl-design.md#generated-lean-statements) including `*_encode_decode_canonical`, `*_decode_encode_roundtrip`, `*_readonly_step` and `*_readonly_star`.
+Refinement declarations specialize the shared `KayoRefinement` simulation obligation.
+User proofs have no `KoreLean` imports.
 
 ### Content-Addressable Kayo & Formatter (`CA-01..CA-36`, `kayo fmt`) *(Shipped)*
 - **Stratified Canonical Hashing & `kayo fmt`**: Exhaustive `CanonSink` (`#[deny(clippy::wildcard_enum_match_arm)]`, `Span: !CanonEncode`), `canon_surface` powering self-checking `kayo fmt [--check]` (applied across all 11 spec `.kayo` files and `MUTATIONS.toml`, excluding `driver = "source"` corpora), nominal alpha-invariant Tarjan-SCC `DefDigest { interface, semantic, transitive }`, order-independent World-1 project digest, and sidecar `manifest.json` + write-if-changed emission (stripping `kayoDigest` and embedded digests from emitted KORE, Cargo, and Lake outputs).

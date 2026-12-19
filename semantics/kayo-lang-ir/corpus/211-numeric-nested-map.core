@@ -1,0 +1,2 @@
+core1
+test t (Bool let (bind 0) U8 (U8 num 2) (Bool binary Eq Comparison ([Map U8 [List [Set U8]]] builtin MapInsert ([Map U8 [List [Set U8]]] builtin MapEmpty) (U8 var 0) ([List [Set U8]] list ([Set U8] builtin SetInsert ([Set U8] builtin SetEmpty) (U8 var 0)))) ([Map U8 [List [Set U8]]] builtin MapInsert ([Map U8 [List [Set U8]]] builtin MapEmpty) (U8 num 2) ([List [Set U8]] list ([Set U8] builtin SetInsert ([Set U8] builtin SetEmpty) (U8 num 2))))))

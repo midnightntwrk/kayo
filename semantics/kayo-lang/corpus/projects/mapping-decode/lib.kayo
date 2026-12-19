@@ -1,0 +1,15 @@
+pub fn visible() -> Int {
+    1
+}
+
+enum Op {
+    Stop,
+}
+
+mapping wire: U8 <-> Op {
+    0 <-> Op::Stop,
+}
+
+grammar Hidden: Str <-> Op {
+    "stop" <-> Op::Stop;
+}

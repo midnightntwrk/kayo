@@ -1,0 +1,23 @@
+machine M {
+    tapes {
+        x: Int,
+    }
+
+    states {
+        Start,
+        Ready { v: U8 },
+        terminal Done,
+    }
+
+    rule begin(): Start -> Ready { v: 255 } {
+        x: _ => 0,
+    }
+
+    rule set(): Ready { v } -> Done {
+        x: _ => U8::to_int(v),
+    }
+}
+
+test t {
+    M::init({ x: 0 }).begin().set().last.tapes.x
+}

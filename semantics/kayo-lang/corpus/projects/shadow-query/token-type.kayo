@@ -1,0 +1,5 @@
+import lib::{visible};
+
+tokens Lex {
+    Num: Secret = "[0-9]+",
+}

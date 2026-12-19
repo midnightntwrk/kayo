@@ -1,0 +1,2 @@
+core1
+test t (Bool let (bind 0) U256 (U256 num 2) (Bool binary Eq Comparison ([Map U256 Int] builtin MapInsert ([Map U256 Int] builtin MapEmpty) (U256 var 0) (Int num 1)) ([Map U256 Int] builtin MapInsert ([Map U256 Int] builtin MapEmpty) (U256 num 2) (Int num 1))))

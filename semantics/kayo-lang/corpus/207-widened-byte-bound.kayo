@@ -1,0 +1,5 @@
+law bound: forall x: U8. U8::to_int(x) < 256;
+
+test t {
+    bound(0)
+}

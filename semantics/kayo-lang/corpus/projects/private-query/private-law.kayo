@@ -1,0 +1,3 @@
+import lib::{visible};
+
+law bad: forall [s, t] in Hidden::steps. t.tapes.x == 2;

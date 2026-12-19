@@ -1,0 +1,8 @@
+test t {
+    let x: U8 = 255;
+    let m = Map::insert(Map::empty(), x, 1);
+    match Map::entries(m) {
+        [(k, v)] => k + 1,
+        _ => 0,
+    }
+}

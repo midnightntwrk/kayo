@@ -1,0 +1,13 @@
+machine M {
+    tapes {
+        x: Int,
+    }
+
+    rule go(v: Int) {
+        x: __kayo_arg_v => v,
+    }
+}
+
+test t {
+    M::init({ x: 3 }).go(7).last.tapes.x
+}

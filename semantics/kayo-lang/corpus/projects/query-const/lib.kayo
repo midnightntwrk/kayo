@@ -1,0 +1,9 @@
+pub fn visible() -> Int {
+    1
+}
+
+query make() -> Int {
+    11
+}
+
+const make: Int = 3;

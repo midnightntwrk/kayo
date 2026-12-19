@@ -1,0 +1,5 @@
+import lib::{visible};
+
+const Hidden: Int = 3;
+
+law l: forall [s, t] in Hidden::steps. t.tapes.x == 2;

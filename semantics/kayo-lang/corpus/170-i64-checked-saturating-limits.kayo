@@ -1,0 +1,4 @@
+test limits {
+    let min: I64 = 0 - 9223372036854775807 - 1;
+    ((I64::checked_sub(min, 1), I64::saturating_sub(min, 1)), (I64::checked_mul(min, (-1)), I64::saturating_mul(min, (-1))))
+}

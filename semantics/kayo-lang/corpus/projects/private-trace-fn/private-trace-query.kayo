@@ -1,0 +1,5 @@
+import lib::{visible};
+
+query q(t: Trace<Hidden>) -> Int {
+    1
+}

@@ -1,0 +1,22 @@
+linear struct Ticket {
+    id: Int,
+}
+
+machine Tickets {
+    tapes {
+        a: Ticket,
+        b: Ticket,
+    }
+
+    rule swap() {
+        a: a => b,
+        b: b => t,
+    } where {
+        let [t] = List::fold([a], [], |acc, t| List::concat(acc, [t]));
+    }
+}
+
+test t {
+    let tr = Tickets::init({ a: new Ticket { id: 1 }, b: new Ticket { id: 2 } }).swap();
+    (tr.last.tapes.a.id, tr.last.tapes.b.id)
+}

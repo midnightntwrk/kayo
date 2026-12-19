@@ -1,0 +1,3 @@
+core1
+fn f false [] [(0 Int)] Int _ (Int binary Add Int (Int var 0) (Int num 0)) (Int if (Bool binary Lt Comparison (Int var 0) (Int num 1)) (Int num 42) (Int call f (Int binary Sub Int (Int var 0) (Int num 1))))
+test t (Int call f (Int num -1))

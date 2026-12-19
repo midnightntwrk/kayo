@@ -1,0 +1,5 @@
+import lib::{visible};
+
+fn f(t: Option<Trace<Hidden>>) -> Int {
+    1
+}

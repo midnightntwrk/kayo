@@ -1,0 +1,6 @@
+import lib::{visible};
+
+test t {
+    let make = 3;
+    make()
+}

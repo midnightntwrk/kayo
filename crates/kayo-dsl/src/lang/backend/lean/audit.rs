@@ -257,7 +257,9 @@ pub fn run(dir: &Path, mode: Mode, cache: Option<&dyn ArtifactCache>) -> io::Res
     }
     let mut log = checked(&build.arg("build").output()?)?;
     if !matches!(mode, Mode::Build(_)) {
-        log.push_str(&audit(dir, mode, &modules)?);
+        let report = audit(dir, mode, &modules)
+            .map_err(|err| Error::new(err.kind(), format!("{log}{err}")))?;
+        log.push_str(&report);
     }
     if let Some((path, expected)) = receipt {
         let (digest, after, _) = compute_lean_receipt_inputs(dir, path, &modules)?;

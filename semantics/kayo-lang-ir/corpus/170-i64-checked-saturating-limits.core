@@ -1,0 +1,2 @@
+core1
+test limits ([Pair [Pair [Option I64] I64] [Pair [Option I64] I64]] let (bind 0) I64 (I64 binary Sub I64 (I64 binary Sub I64 (I64 num 0) (I64 num 9223372036854775807)) (I64 num 1)) ([Pair [Pair [Option I64] I64] [Pair [Option I64] I64]] pair ([Pair [Option I64] I64] pair ([Option I64] builtin IntCheckedSub I64 (I64 var 0) (I64 num 1)) (I64 builtin IntSaturatingSub I64 (I64 var 0) (I64 num 1))) ([Pair [Option I64] I64] pair ([Option I64] builtin IntCheckedMul I64 (I64 var 0) (I64 num -1)) (I64 builtin IntSaturatingMul I64 (I64 var 0) (I64 num -1)))))

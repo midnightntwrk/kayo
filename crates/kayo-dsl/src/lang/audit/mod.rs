@@ -10,6 +10,8 @@
 //! Zero language-specific strings live in this module. Project-owned `[[obligation]]`,
 //! `[[group]]`, `[[projection]]`, and `[audit]` settings live directly in `FLOW.toml`.
 
+mod compiler_cases;
+pub use compiler_cases::CompilerCase;
 mod finalize;
 mod object;
 pub use object::ObjectOptions;
@@ -111,6 +113,9 @@ pub struct AuditSettings {
     /// least one corpus case in this `hillclimb.toml`.
     #[serde(default)]
     pub require_compiler_diagnostics: bool,
+    /// Pinned refusals at compiler boundaries outside the source evaluator.
+    #[serde(default)]
+    pub compiler_cases: Vec<CompilerCase>,
 }
 
 /// Metamorphic relation for user-declared `[[property]]` entries in `FLOW.toml`.

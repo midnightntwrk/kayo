@@ -1,0 +1,7 @@
+import lib::{visible};
+
+const make: Int = 3;
+
+test t {
+    make()
+}

@@ -282,6 +282,37 @@ pub struct OverlapSummary {
     pub proven_disjoint: usize,
 }
 
+impl OverlapSummary {
+    /// Report unresolved pairs as warnings when incomplete compilation is enabled.
+    ///
+    /// # Errors
+    /// Strict compilation refuses any structurally unresolved pair.
+    pub fn check(&self, allow_incomplete: bool) -> Result<Vec<String>, super::LangError> {
+        use super::{LangError, Span};
+        let warnings: Vec<String> = self
+            .unresolved
+            .iter()
+            .map(|ov| format!("unresolved rule overlap: {ov}"))
+            .collect();
+        if !warnings.is_empty() && !allow_incomplete {
+            let mut err = LangError::refusal(
+                "unresolved-rule-overlap",
+                Span::new(0, 0, 1, 1),
+                format!(
+                    "spec failed static overlap checks ({}; pass `--allow-incomplete` to compile anyway)",
+                    warnings.join("; ")
+                ),
+            );
+            for w in &warnings {
+                err = err.with_note(w.clone());
+            }
+            return Err(err);
+        }
+
+        Ok(warnings)
+    }
+}
+
 /// Sealed source module metadata and BLAKE3 content digest in Core-IR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreModule {

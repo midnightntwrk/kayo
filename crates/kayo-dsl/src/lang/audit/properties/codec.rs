@@ -1,7 +1,4 @@
-use super::{
-    AuditSettings, BTreeMap, CaseAuditEntry, CodecPolicyRequirement as Policy, CoreProgram,
-    SpecProperty,
-};
+use super::{AuditSettings, BTreeMap, CodecPolicyRequirement as Policy, CoreProgram, SpecProperty};
 use crate::lang::{
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage, grammar_roundtrip},
     core_ir::{BitField, IntWidth, MappingDecl, Pat, TypeExpr as T, VariantKind},
@@ -12,7 +9,7 @@ pub(super) fn inspect(
     id: &str,
     core: &CoreProgram,
     s: &AuditSettings,
-    cases: &[CaseAuditEntry],
+    sources: &[(String, String)],
 ) {
     let policy = |name: &str| {
         *s.codec_policy_overrides
@@ -37,16 +34,15 @@ pub(super) fn inspect(
             continue;
         }
         let mut failures = vec![];
-        let mut count = 0;
-        for case in cases.iter().filter(|c| c.outcome_kind == "finished") {
-            count += 1;
-            if let Err(err) = grammar_roundtrip(core, g, &case.source) {
-                failures.push(format!("{} {err}", case.id));
+        for (case, source) in sources {
+            if let Err(err) = grammar_roundtrip(core, g, source) {
+                failures.push(format!("{case} {err}"));
             }
         }
+        let count = sources.len();
         let mut row = SpecProperty::new("codec_policy", p, &format!("{id}::{}", g.name), failures);
         row.evidence.push(format!(
-            "AST and lossless CST roundtrips on {count} positive source case(s)"
+            "AST and lossless CST roundtrips on {count} positive source file(s)"
         ));
         rows.push(row);
     }

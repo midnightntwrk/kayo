@@ -1,0 +1,7 @@
+pub fn visible() -> Int {
+    0
+}
+
+pub tapes Private {
+    x: Int,
+}

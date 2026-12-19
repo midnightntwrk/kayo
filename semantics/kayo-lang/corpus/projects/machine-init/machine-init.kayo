@@ -1,0 +1,5 @@
+import lib::{visible};
+
+test t {
+    Hidden::init({ x: 1 })
+}

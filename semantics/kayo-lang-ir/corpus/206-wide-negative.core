@@ -1,0 +1,2 @@
+core1
+test t (Int let (bind 0) Int (Int unary Neg (Int num 170141183460469231731687303715884105729)) (Int var 0))

@@ -8,11 +8,10 @@ use kayo_dsl::lang::{
         decode::{Decoded, decode_final},
         emit_kore,
     },
-    check::check_and_elaborate,
     compare::{CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_leg, resolve_kore_lean_binary},
     core_eval::{EvalOutcome, Val, eval_fn_with_coverage},
     core_ir::CoreProgram,
-    elaborate_spec, eval_spec, load_program_with_overrides,
+    elaborate_spec, eval_spec,
     project::load_project,
     prove::{LawProofStatus, prove_core_laws_with_z3, z3_available},
 };
@@ -156,34 +155,6 @@ fn invalid_sealed_diff() {
     assert!(emit_kore(&core, KoreProfile::Default).is_err());
 }
 
-fn check_modules(lib: &str, main: &str, expected: Option<&str>) {
-    let files = BTreeMap::from([
-        ("main.kayo".into(), main.into()),
-        ("lib.kayo".into(), lib.into()),
-    ]);
-    let rust = refusal(
-        load_program_with_overrides(Path::new("main.kayo"), &files)
-            .and_then(|p| check_and_elaborate(&p)),
-    );
-    let modules = [("lib", lib), ("main", main)]
-        .into_iter()
-        .map(|(name, src)| {
-            Val::Tuple(
-                Box::new(Val::Str(name.into())),
-                Box::new(Val::Str(src.into())),
-            )
-        })
-        .collect();
-    let kayo = self_check("check_kayo_modules", Val::List(modules));
-    assert_eq!((rust, kayo.as_deref()), (expected, expected), "{main}");
-}
-
-#[test]
-fn neg_min() {
-    let src = format!("test t {{ -(0 - {} - 1) }}", i128::MAX);
-    all_evaluators(&src, Ok("int(170141183460469231731687303715884105728)"));
-}
-
 #[test]
 fn invalid_sorts() {
     for term in [
@@ -265,30 +236,6 @@ fn round2_step_law_scopes() {
 }
 
 #[test]
-fn round2_private_machines() {
-    check_modules(
-        "pub fn visible() -> Int { 1 } machine Hidden { tapes { x: Int } rule r { x: _ => 1 } }",
-        "import lib::{visible}; test t { Hidden::init({x: 1}) }",
-        Some("private-import"),
-    );
-}
-
-#[test]
-fn round2_private_generated_functions() {
-    let lib = r#"pub fn visible() -> Int { 1 }
-        enum Op { Stop }
-        mapping wire : U8 <-> Op { 0 <-> Op::Stop, }
-        grammar Hidden : Str <-> Op { "stop" <-> Op::Stop; }"#;
-    for body in ["wire_decode(0)", "Hidden_parse_str(\"stop\")"] {
-        check_modules(
-            lib,
-            &format!("import lib::{{visible}}; test t {{ {body} }}"),
-            Some("private-import"),
-        );
-    }
-}
-
-#[test]
 fn round3_mutable_tape_precedes_constant() {
     if !z3_available() {
         return;
@@ -312,28 +259,6 @@ fn round3_mutable_tape_precedes_constant() {
         );
         let rep = prove_core_laws_with_z3(&elaborate_spec(&src).expect("machine")).expect("prove");
         assert_eq!(rep.laws[0].status, LawProofStatus::Refuted, "{src}");
-    }
-}
-
-#[test]
-fn round3_query_and_law_visibility() {
-    let machine = "machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } }";
-    let query = "query make() -> Trace<Hidden> { Hidden::init({x: 1}) }";
-    for use_site in [
-        "test t { make().r().last.tapes.x }",
-        "law bad: forall [s,t] in Hidden::steps. t.tapes.x == 2;",
-    ] {
-        let main = format!("import lib::{{visible}}; {use_site}");
-        check_modules(
-            &format!("pub fn visible() -> Int {{ 1 }} {machine} {query}"),
-            &main,
-            Some("private-import"),
-        );
-        check_modules(
-            &format!("pub fn visible() -> Int {{ 1 }} pub {machine} pub {query}"),
-            &main,
-            None,
-        );
     }
 }
 
@@ -388,193 +313,6 @@ fn round4_smt_rebinding() {
             );
         }
     }
-}
-
-#[test]
-fn round4_resource_bindings() {
-    for kind in ["linear", "affine"] {
-        let fixture = |body: &str| {
-            format!(
-                "{kind} struct Ticket {{ id: Int }}
-            enum E {{ A(Ticket) }} struct Boxed {{ item: Ticket }}
-            fn pass(x: Ticket) -> Ticket {{ x }}
-            machine Tickets emits Ticket {{ tapes {{ a: Ticket, b: Ticket }}
-            rule change() {{ a: a => a2, b: b => b2 }} where {{ {body} }} }}"
-            )
-        };
-        for (pat, value) in [
-            ("E::A(whole @ t)", "E::A(a)"),
-            ("[whole @ t]", "List::concat([a], [])"),
-            ("[whole @ t]", "List::concat([], [a])"),
-            ("[whole @ t]", "List::reverse([a])"),
-            ("[whole @ t]", "List::push([], a)"),
-            ("[whole @ t]", "List::map([a], |v| v)"),
-            ("Option::Some(whole @ t)", "List::get([a], 0)"),
-            ("Option::Some(whole @ t)", "List::first([a])"),
-            ("Option::Some(whole @ t)", "List::last([a])"),
-            (
-                "Option::Some(whole @ t)",
-                "Map::get(Map::insert(Map::empty(), 1, a), 1)",
-            ),
-            ("Result::Ok(whole @ t)", "Result::Ok(a)"),
-            ("{ item: whole @ t }", "new Boxed { item: a }"),
-            ("Boxed { item: whole @ t }", "new Boxed { item: a }"),
-            ("(whole @ t, _)", "(a, 1)"),
-            ("whole @ t", "pass(a)"),
-            ("whole @ t", "List::unresolved([a])"),
-        ] {
-            both_check(
-                &fixture(&format!(
-                    "emit b; let {pat} = {value}; let a2 = whole; let b2 = t;"
-                )),
-                Some("linear-at-alias"),
-            );
-        }
-        for (expr, arms) in [
-            (
-                "List::get([a], 0)",
-                "Option::Some(whole @ t) => (whole, t), Option::None => (new Ticket { id: 0 }, new Ticket { id: 0 })",
-            ),
-            (
-                "List::concat([a], [])",
-                "[whole @ t] => (whole, t), _ => (new Ticket { id: 0 }, new Ticket { id: 0 })",
-            ),
-            ("E::A(a)", "E::A(whole @ t) | E::A(whole @ t) => (whole, t)"),
-        ] {
-            both_check(
-                &fixture(&format!(
-                    "emit b; let (a2, b2) = match ({expr}) {{ {arms} }};"
-                )),
-                Some("linear-at-alias"),
-            );
-        }
-        both_check(
-            &fixture("let [(a2, b2)] = List::map([a], |v| (v, v));"),
-            Some("linear-already-consumed"),
-        );
-        both_check(
-            &format!(
-                "{kind} struct T {{ id: Int }} test t {{ let [a @ b] = List::concat([new T {{id: 1}}], []); (a,b) }}"
-            ),
-            Some("linear-at-alias"),
-        );
-        both_check(
-            &fixture("emit b; let [t] = List::concat([a], []); let a2 = t; let b2 = t;"),
-            Some("linear-already-consumed"),
-        );
-        both_check(
-            &fixture("let [t] = List::concat([a], []); let a2 = b; let b2 = t;"),
-            None,
-        );
-    }
-}
-
-#[test]
-fn round4_private_namespaces() {
-    let lib = "pub fn visible() -> Int { 1 } query make() -> Int { 11 } fn hidden() -> Int { 2 }
-               machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } } struct Secret { x: Int }";
-    for body in [
-        "const make: Int = 3; test t { make() }",
-        "pub const hidden: Int = 3; test t { hidden() }",
-        "const Hidden: Int = 3; test t { Hidden::init({x: 0}) }",
-        "const Hidden: Int = 3; law l: forall [s,t] in Hidden::steps. t.tapes.x == 2;",
-        "tapes Group { x: List<Secret> }",
-        r#"tokens Lex { Num : Secret = "[0-9]+", }"#,
-        "machine M { tapes { x: Secret } }",
-    ] {
-        check_modules(
-            lib,
-            &format!("import lib::{{visible}}; {body}"),
-            Some("private-import"),
-        );
-    }
-}
-
-#[test]
-fn round4_signed_products() {
-    let min = format!("(0 - {} - 1)", i128::MAX);
-    for (a, b, width, result) in [
-        (
-            i128::MAX.to_string(),
-            -2,
-            "Int",
-            "-340282366920938463463374607431768211454",
-        ),
-        (
-            i128::MAX.to_string(),
-            -2,
-            "I64",
-            "-340282366920938463463374607431768211454",
-        ),
-        (
-            (1_i128 << 126).to_string(),
-            -2,
-            "Int",
-            "-170141183460469231731687303715884105728",
-        ),
-        (
-            min.clone(),
-            1,
-            "Int",
-            "-170141183460469231731687303715884105728",
-        ),
-        (
-            min.clone(),
-            -1,
-            "Int",
-            "170141183460469231731687303715884105728",
-        ),
-        (
-            min.clone(),
-            2,
-            "Int",
-            "-340282366920938463463374607431768211456",
-        ),
-        (min, 0, "Int", "0"),
-        (
-            i128::MAX.to_string(),
-            2,
-            "Int",
-            "340282366920938463463374607431768211454",
-        ),
-        (
-            (-(1_i128 << 126)).to_string(),
-            2,
-            "Int",
-            "-170141183460469231731687303715884105728",
-        ),
-    ] {
-        let operand = if width == "Int" {
-            "y"
-        } else {
-            "I64::to_int(y)"
-        };
-        let src =
-            format!("fn f(x: Int, y: {width}) -> Int {{ x * {operand} }} test t {{ f({a}, {b}) }}");
-        all_evaluators(&src, Ok(&format!("int({result})")));
-    }
-}
-
-fn round5_run(src: &str, value: &str) {
-    both_check(src, None);
-    let expected = CanonicalOutcome::Finished {
-        value: value.into(),
-    };
-    for leg in [CompareLeg::CoreEval, CompareLeg::Symbolic] {
-        assert_eq!(evaluate_leg(leg, src), expected, "{leg:?}: {src}");
-    }
-    let hosted = eval_fn_with_coverage(
-        spec(),
-        "eval_kayo_source",
-        vec![Val::Str(src.into())],
-        &BTreeMap::new(),
-    )
-    .0;
-    assert_eq!(
-        hosted,
-        EvalOutcome::Finished(Val::Ok(Box::new(Val::Str(value.into())))),
-        "{src}"
-    );
 }
 
 #[test]
@@ -662,168 +400,7 @@ fn round6_state_payload_width() {
 }
 
 #[test]
-fn round5_callbacks() {
-    for kind in ["linear", "affine"] {
-        let decl = format!("{kind} struct Ticket {{id:Int}}");
-        for (init, body, pat) in [
-            ("[]", "List::concat(acc,[t,t])", "[x,y]"),
-            ("[]", "List::push(List::push(acc,t),t)", "[x,y]"),
-            ("[]", "[t,t]", "[x,y]"),
-            ("Option::None", "Option::Some((t,t))", "Option::Some((x,y))"),
-            ("([],[])", "([t],[t])", "([x],[y])"),
-        ] {
-            both_check(
-                &format!(
-                    "{decl} machine Tickets emits Ticket {{
-                tapes {{ a: Ticket, b: Ticket }} rule change() {{ a: a => x, b: b => y }} where {{ emit b;
-                let {pat} = List::fold([a], {init}, |acc,t| {body}); }} }}"
-                ),
-                Some("linear-already-consumed"),
-            );
-        }
-        for expr in [
-            "List::fold([1],[a],|acc,t| List::concat(acc,acc))",
-            "List::fold([1],[],|acc,t| List::push(acc,a))",
-            "List::fold([a],[],|acc,t| List::concat(List::concat(acc,acc),[t]))",
-            "List::map([a], |t| (t,t))",
-            "List::filter_map([a], |t| Option::Some((t,t)))",
-            "List::flat_map([a], |t| [t,t])",
-            "List::filter([a], |t| t == t)",
-            "List::any([a], |t| t == t)",
-            "List::all([a], |t| t == t)",
-            "List::find([a], |t| t == t)",
-            "List::sort_by([a], |t,u| t == t)",
-            "Option::map(Option::Some(a), |t| (t,t))",
-            "Option::and_then(Option::Some(a), |t| Option::Some((t,t)))",
-            "Result::map(Result::Ok(a), |t| (t,t))",
-            "Result::and_then(Result::Ok(a), |t| Result::Ok((t,t)))",
-            "Map::map_step(Map::insert(Map::empty(), 1, a), |k,t| (t,t))",
-            "List::map([1], |i| a.id)",
-        ] {
-            both_check(
-                &format!("{decl} test t {{ let a = new Ticket {{id:1}}; {expr} }}"),
-                Some("linear-already-consumed"),
-            );
-        }
-        both_check(
-            &format!("{decl} fn f(a:Ticket) -> Int {{ List::fold([a],0,|acc,t| acc) }}"),
-            Some(&format!("{kind}-unconsumed")),
-        );
-        both_check(
-            &format!("{decl} fn f(a:Ticket) -> List<Ticket> {{ List::fold([a],[],|acc,t| [t]) }}"),
-            Some(&format!("{kind}-unconsumed")),
-        );
-        both_check(
-            &format!(
-                "{decl} fn f(a:Ticket) -> List<Ticket> {{ List::fold([a],[],|acc,t| {{let w @ x = t; [w,x]}}) }}"
-            ),
-            Some("linear-at-alias"),
-        );
-        round5_run(&format!("{decl} machine Tickets {{ tapes {{ a:Ticket, b:Ticket }}
-            rule swap() {{ a: a => b, b: b => t }} where {{ let [t] = List::fold([a], [], |acc,t| List::concat(acc,[t])); }} }}
-            test t {{let tr=Tickets::init({{a:new Ticket {{id:1}}, b:new Ticket {{id:2}}}}).swap();
-            (tr.last.tapes.a.id, tr.last.tapes.b.id)}}"),"tuple(int(2), int(1))");
-    }
-}
-
-#[test]
-fn round5_private_namespaces() {
-    for (name, decl, call) in [
-        ("make", "query make() -> Int {11}", "make()"),
-        ("make", "fn make() -> Int {11}", "make()"),
-        (
-            "Hidden",
-            "machine Hidden {tapes {x:Int} rule r() {x:_=>2}}",
-            "Hidden::init({x:0})",
-        ),
-    ] {
-        let constant = format!("const {name}: Int = 3;");
-        for items in [format!("{constant} {decl}"), format!("{decl} {constant}")] {
-            check_modules(
-                &format!("pub fn visible()->Int {{1}} {items}"),
-                &format!("import lib::{{visible}}; test t {{let {name}=3; {call} }}"),
-                Some("private-import"),
-            );
-        }
-    }
-}
-
-#[test]
-fn round6_trace_visibility() {
-    for decl in ["machine Hidden { tapes { x: Int } rule r() { x: _ => 2 } }"] {
-        for item in [
-            "fn f(t: Trace<Hidden>) -> Int { 1 }",
-            "query q(t: Trace<Hidden>) -> Int { 1 }",
-            "tapes Group { t: Trace<Hidden> }",
-            "fn f(t: Option<Trace<Hidden>>) -> Int { 1 }",
-            "tapes Group { t: Pool<Hidden> }",
-        ] {
-            let main = format!("import lib::{{visible}}; {item}");
-            for (visibility, expected) in [("", Some("private-import")), ("pub ", None)] {
-                let lib = format!("pub fn visible() -> Int {{ 1 }} {visibility}{decl}");
-                check_modules(&lib, &main, expected);
-            }
-        }
-    }
-}
-
-#[test]
-fn round5_compose_queries() {
-    round5_run(
-        "fn f() -> Int {3} machine C { tapes {x:Int} rule go() { x: _ => f() } } test t {C::init({x:0}).go().last.tapes.x}",
-        "int(3)",
-    );
-    for body in [
-        "x: _ => f()",
-        "x: _ => y } where { let y = f();",
-        "x: _ => if true { f() } else { 0 }",
-        "x: _ => match true { true => f(), false => 0 }",
-        "x: _ => List::fold([1], 0, |acc, t| f())",
-    ] {
-        let src =
-            format!("query f() -> Int {{3}} machine C {{tapes {{x:Int}} rule go() {{{body}}} }}");
-        both_check(&src, Some("query-in-where"));
-        both_check(&src.replace("query", "fn"), None);
-    }
-}
-
-fn all_evaluators(src: &str, expected: Result<&str, &str>) {
-    let (canonical, hosted) = match expected {
-        Ok(value) => (
-            CanonicalOutcome::Finished {
-                value: value.into(),
-            },
-            Val::Ok(Box::new(Val::Str(value.into()))),
-        ),
-        Err(code) => (
-            CanonicalOutcome::Refused {
-                phase: RefusalPhase::Runtime,
-                code: code.into(),
-            },
-            Val::Err(Box::new(Val::Str(code.into()))),
-        ),
-    };
-    for leg in CompareLeg::CANONICAL {
-        if leg == CompareLeg::KoreLean && resolve_kore_lean_binary().is_none() {
-            continue;
-        }
-        assert_eq!(evaluate_leg(leg, src), canonical, "{leg:?}: {src}");
-    }
-    assert_eq!(
-        eval_fn_with_coverage(
-            spec(),
-            "eval_kayo_source",
-            vec![Val::Str(src.into())],
-            &BTreeMap::new()
-        )
-        .0,
-        EvalOutcome::Finished(hosted),
-        "{src}"
-    );
-}
-
-#[test]
-fn payload_width_all_evaluators() {
+fn state_payload_preserves_runtime_width() {
     let machine = "machine M {
         tapes { x: Int }
         states { Start, Ready { v: U8 }, terminal Done }
@@ -845,9 +422,6 @@ fn payload_width_all_evaluators() {
         fields["v"],
         Val::Int(kayo_dsl::lang::core_ir::IntWidth::U8, 255)
     );
-    let src = format!("{machine} test t {{ M::init({{x: 0}}).begin().set().last.tapes.x }}");
-    all_evaluators(&src, Err("int-overflow"));
-    all_evaluators(&src.replace("v + 1", "v"), Ok("int(255)"));
 }
 
 #[test]
@@ -889,121 +463,6 @@ fn typed_table_tracks_callback_width_and_shadowed_tuple() {
         panic!("callback")
     };
     assert_eq!(types.pat(&params[0]), Some(&width));
-}
-
-#[test]
-fn visibility_of_groups_and_effects() {
-    for (decl, use_site) in [
-        ("tapes Private { x: Int }", "tapes Nested { ..Private }"),
-        (
-            "tokens Private { Word = \"abc\" }",
-            "tokens Nested { ..Private }",
-        ),
-        (
-            "effect Private { fn read() -> Int; }",
-            "machine Client[Private] { tapes { x: Int } rule read() { x: _ => Private::read() } }",
-        ),
-    ] {
-        for (vis, expected) in [("", Some("private-import")), ("pub ", None)] {
-            check_modules(
-                &format!("pub fn visible() -> Int {{ 0 }} {vis}{decl}"),
-                &format!("import lib::{{visible}}; {use_site}"),
-                expected,
-            );
-        }
-    }
-}
-
-#[test]
-fn public_constant_does_not_export_private_function() {
-    check_modules(
-        "pub const x: Int = 7; fn x() -> Int { 3 }",
-        "import lib::{x}; test t { x() }",
-        Some("private-import"),
-    );
-    check_modules(
-        "pub const x: Int = 7; fn x() -> Int { 3 }",
-        "import lib::{x}; test t { x }",
-        None,
-    );
-}
-
-#[test]
-fn reject_unknown_expression_names() {
-    for expr in ["missing", "List::bogus(1)", "missing()"] {
-        assert!(elaborate_spec(&format!("fn f() -> Bool {{ {expr} }}")).is_err());
-    }
-}
-
-#[test]
-fn exact_int_across_evaluators() {
-    for source in [
-        "law bad: forall x: Int. x <= 170141183460469231731687303715884105727;
-         test t { bad(170141183460469231731687303715884105728) }",
-        "machine M { tapes { x: Int } rule put(n: Int) { x: _ => n } }
-         test t { M::init({x: 0}).put(170141183460469231731687303715884105728).last.tapes.x <= 170141183460469231731687303715884105727 }",
-    ] {
-        all_evaluators(source, Ok("bool(false)"));
-    }
-    all_evaluators(
-        "test t { U256::to_int(U256::from_int(0 - 1)) }",
-        Ok("int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"),
-    );
-}
-
-#[test]
-fn audit_r2_declarations_and_methods() {
-    both_check(
-        "fn f() -> Bool { base(1) } law base: forall x: Int. false;",
-        Some("query-in-where"),
-    );
-    check_modules(
-        "pub fn x() -> Bool { true } query x() -> Bool { false }",
-        "import lib::{x}; test t { x() }",
-        Some("duplicate-declaration"),
-    );
-    for (ty, expr) in [
-        ("U16", "U8::to_u16(1)"),
-        ("U8", "U8::from_int(1)"),
-        ("List<Int>", "List::empty()"),
-        ("Str", "U8::to_hex(1)"),
-        ("Bool", "1.bogus()"),
-        ("Bool", "Str::contains(\"foo\",\"o\")"),
-    ] {
-        assert!(
-            elaborate_spec(&format!("fn f() -> {ty} {{ {expr} }}")).is_err(),
-            "{expr}"
-        );
-    }
-    assert!(
-        elaborate_spec("machine M { tapes { x: Int } } test t { M::init({x: 1}).bogus() }")
-            .is_err()
-    );
-}
-
-#[test]
-fn audit_r2_hygienic_input() {
-    all_evaluators(
-        "machine M { tapes { x: Int } rule go(v: Int) { x: __kayo_arg_v => v } }
-        test t { M::init({x: 3}).go(7).last.tapes.x }",
-        Ok("int(7)"),
-    );
-}
-
-#[test]
-fn audit_r2_wide_positive() {
-    all_evaluators(
-        "test t { 170141183460469231731687303715884105728 > 0 }",
-        Ok("bool(true)"),
-    );
-}
-
-#[test]
-fn audit_r2_wide_negative() {
-    all_evaluators(
-        "test t { let x: Int = -170141183460469231731687303715884105729; x }",
-        Ok("int(-170141183460469231731687303715884105729)"),
-    );
 }
 
 const GENERIC_U8: &str = "
@@ -1050,51 +509,16 @@ fn audit_r3_generic_u8() {
 
 #[test]
 fn audit_r3_comparison_bounds() {
-    for (ty, bound) in [("U8", "256"), ("I64", "9223372036854775808")] {
-        let src = format!("law bound: forall x: {ty}. x < {bound}; test t {{ bound(0) }}");
-        both_check(&src, Some("type-mismatch"));
-        let src = src.replace("x <", &format!("{ty}::to_int(x) <"));
-        if z3_available() {
-            let core = elaborate_spec(&src).expect("bound");
-            assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 1);
-        }
-        all_evaluators(&src, Ok("bool(true)"));
+    if !z3_available() {
+        return;
     }
-}
-
-fn numeric_maps(width: &str) -> String {
-    format!(
-        "test t {{ let x: {width} = 2;
-        Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1) }}"
-    )
-}
-
-#[test]
-fn audit_r3_numeric_containers() {
-    for width in ["U256", "U8"] {
-        all_evaluators(&numeric_maps(width), Ok("bool(true)"));
+    for src in [
+        include_str!("../../../semantics/kayo-lang/corpus/207-widened-byte-bound.kayo"),
+        include_str!("../../../semantics/kayo-lang/corpus/208-widened-signed-bound.kayo"),
+    ] {
+        let core = elaborate_spec(src).expect("bound");
+        assert_eq!(prove_core_laws_with_z3(&core).expect("Z3").proved, 1);
     }
-    all_evaluators(
-        "test t { let x: U8 = 2;
-         Map::insert(Map::empty(), x, [Set::insert(Set::empty(), x)]) ==
-         Map::insert(Map::empty(), 2, [Set::insert(Set::empty(), 2)]) }",
-        Ok("bool(true)"),
-    );
-}
-
-#[test]
-fn audit_r3_mixed_comparison_operators() {
-    all_evaluators(
-        "test t {
-            let b: U8 = 0; let h: U16 = 0; let w: U32 = 0; let d: U64 = 0; let i: I64 = 0;
-            let b = U8::to_int(b); let h = U16::to_int(h); let w = U32::to_int(w);
-            let d = U64::to_int(d); let i = I64::to_int(i);
-            b != 256 && !(256 == b) && h < 65536 && !(65536 <= h) &&
-            4294967296 > w && !(w >= 4294967296) && d < 18446744073709551616 &&
-            b > -1 && i > -9223372036854775809
-        }",
-        Ok("bool(true)"),
-    );
 }
 
 #[test]
@@ -1110,62 +534,6 @@ fn audit_r3_lean_rechecks_world2_order() {
 }
 
 #[test]
-fn strict_numbers_and_homogeneous_collections() {
-    for op in ["&", "|", "^", "<<", ">>"] {
-        both_check(
-            &format!("fn f(n: Int) -> Int {{ n {op} 1 }}"),
-            Some("type-mismatch"),
-        );
-    }
-    for source in [
-        "fn g(m: Map<U64, Bool>) -> Bool { true } fn f(m: Map<U8, Bool>) -> Bool { g(m) }",
-        "fn f() -> Set<U8> { Set::insert(Set::empty(), 256) }",
-        "fn f() -> List<U8> { [256] }",
-        "fn f() -> U8 { if true { 256 } else { 0 } }",
-        "fn f() -> U8 { let x = 256; x }",
-        "fn f(x: U64, y: I64) -> Bool { x == y }",
-        "fn g(x: Int) -> Int { x } fn f(x: U8) -> Int { g(x) }",
-        "fn f(x: U8) -> U8 { x + (256 + 1) }",
-        "fn f(x: U8) -> Bool { match x { 256 => true, _ => false } }",
-        "fn f() -> U8 { 256 }",
-        "fn f(i: Int) -> U8 { List::get_or([1], i, 0) }",
-        "fn f(i: U64) -> Bytes { Bytes::from_u8(i) }",
-        "fn f(i: Int) -> Bool { let s: Set<U8> = Set::empty(); Set::contains(s, i) }",
-        "fn f(i: U64) -> Bool { let m: Map<U8, Bool> = Map::empty(); Map::contains(m, i) }",
-    ] {
-        both_check(source, Some("type-mismatch"));
-    }
-    both_check("fn f(x: U8) -> U8 { x + 1 }", None);
-    all_evaluators(
-        "test t { let n: U64 = 1; let i: I64 = -8; (n << 128, (n << 64, i >> 2)) }",
-        Ok("tuple(int(0), tuple(int(0), int(-2)))"),
-    );
-}
-
-#[test]
-fn exact_division_and_constants_beyond_u256() {
-    let spec = "const huge: Int = 115792089237316195423570985008687907853269984665640564039457584007913129639936;
-      test t { let n = 0 - huge - 1; (n % huge, (n / huge, (Int::trunc_rem(n, huge), Int::trunc_div(n, huge)))) }";
-    all_evaluators(
-        spec,
-        Ok(
-            "tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))",
-        ),
-    );
-}
-
-#[test]
-fn contextual_literal_arithmetic_uses_the_declared_width() {
-    let body = "test t { let x: U8 = 1 << 8; x }";
-    both_check(body, None);
-    all_evaluators(body, Ok("int(0)"));
-    all_evaluators(
-        "fn f() -> U8 { 255 + 1 } test t { f() }",
-        Err("int-overflow"),
-    );
-}
-
-#[test]
 fn smt_accepts_integers_above_u256() {
     if !z3_available() {
         return;
@@ -1176,18 +544,6 @@ fn smt_accepts_integers_above_u256() {
         law unbounded: forall x: Int. x <= 115792089237316195423570985008687907853269984665640564039457584007913129639936;";
     let report = prove_core_laws_with_z3(&elaborate_spec(source).expect("large laws")).expect("Z3");
     assert_eq!((report.proved, report.refuted), (2, 1));
-}
-
-#[test]
-fn map_projections_keep_fixed_width_arithmetic() {
-    for src in [
-        "test t { let x: U8 = 255; let m = Map::insert(Map::empty(), x, 1);
-         match Map::entries(m) { [(k, v)] => k + 1, _ => 0 } }",
-        "test t { let x: U8 = 200; let m: Map<U8, U8> = Map::insert(Map::empty(), 200, 255);
-         Map::get_or(m, x, 0) + 1 }",
-    ] {
-        all_evaluators(src, Err("int-overflow"));
-    }
 }
 
 #[test]

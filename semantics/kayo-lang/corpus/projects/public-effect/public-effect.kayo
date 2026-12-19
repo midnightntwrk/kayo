@@ -1,0 +1,11 @@
+import lib::{visible};
+
+machine Client[Private] {
+    tapes {
+        x: Int,
+    }
+
+    rule read() {
+        x: _ => Private::read(),
+    }
+}

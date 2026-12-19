@@ -1,0 +1,2 @@
+core1
+test t (U8 let (bind 0) U8 (U8 num 255) (U8 let (bind 1) Unknown ([Map U8 Int] builtin MapInsert ([Map U8 Int] builtin MapEmpty) (U8 var 0) (Int num 1)) (U8 match ([List [Pair U8 Int]] builtin MapEntries ([Map U8 Int] var 1)) (single (pair (bind 2) (bind 3))) (U8 binary Add U8 (U8 var 2) (U8 num 1)) (wild) (U8 num 0))))

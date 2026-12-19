@@ -56,7 +56,7 @@ use kayo_dsl::lang::hillclimb::{
 use kayo_dsl::lang::project::load_project;
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
-    LangError, Span, build_spec_component_bytes, compile_project_or_path,
+    LangError, build_spec_component_bytes, compile_project_or_path,
     emit_editor_bundles_for_path, emit_spec_path_to_dir, emit_wit_for_path, render_lang_error,
 };
 use kayo_frontend::{
@@ -1865,27 +1865,7 @@ fn run_compile_kayo(args: &CompileArgs, json_output: bool) -> Result<String, Cli
     let compiled = compile_project_or_path(&args.file)?;
     let _ = compile_timer.finish();
 
-    let warnings: Vec<String> = compiled
-        .core
-        .overlaps
-        .unresolved
-        .iter()
-        .map(|ov| format!("unresolved rule overlap: {ov}"))
-        .collect();
-    if !warnings.is_empty() && !args.allow_incomplete {
-        let mut err = LangError::refusal(
-            "unresolved-rule-overlap",
-            Span::new(0, 0, 1, 1),
-            format!(
-                "spec failed static overlap checks ({}; pass `--allow-incomplete` to compile anyway)",
-                warnings.join("; ")
-            ),
-        );
-        for w in &warnings {
-            err = err.with_note(w.clone());
-        }
-        return Err(err.into());
-    }
+    let warnings = compiled.core.overlaps.check(args.allow_incomplete)?;
 
     let kore_file = compiled
         .symbolic

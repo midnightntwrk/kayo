@@ -1,0 +1,2 @@
+core1
+test t ([Pair U64 [Pair U64 I64]] let (bind 0) U64 (U64 num 1) ([Pair U64 [Pair U64 I64]] let (bind 1) I64 (I64 num -8) ([Pair U64 [Pair U64 I64]] pair (U64 binary Shl U64 (U64 var 0) (U64 num 128)) ([Pair U64 I64] pair (U64 binary Shl U64 (U64 var 0) (U64 num 64)) (I64 binary Shr I64 (I64 var 1) (I64 num 2))))))

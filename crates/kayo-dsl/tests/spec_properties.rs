@@ -424,3 +424,62 @@ fn guard_bindings_and_observable_constructors() {
         "witness",
     );
 }
+
+#[test]
+fn module_codec_checks_each_positive_member_independently() {
+    let dir = tempdir().expect("scratch");
+    let base = dir.path();
+    fs::write(
+        base.join("spec.kayo"),
+        r#"
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Num : Int = "[0-9]+", }
+enum Term { Lit(Int) }
+grammar Text : Lex <-> Term { Term { Num(n) <-> Term::Lit(n); } }
+fn check_files(files: List<(Str, Str)>) -> Result<Str, Str> { Result::Ok("ok") }
+"#,
+    )
+    .expect("spec");
+    fs::write(
+        base.join("hillclimb.toml"),
+        r#"
+[spec]
+entry = "spec.kayo"
+driver = "source"
+eval = "check_files"
+[[projection]]
+name = "files"
+applies_to = "modules"
+[oracle]
+kind = "expected"
+[hillclimb]
+codec_policy = "roundtrip"
+[[program]]
+id = "bundle"
+files = ["main.kayo", "dep.kayo"]
+expect = "ok:ok"
+"#,
+    )
+    .expect("manifest");
+    fs::write(base.join("main.kayo"), "1\n").expect("entry");
+    let audit = |dep| {
+        fs::write(base.join("dep.kayo"), dep).expect("dependency");
+        run_audit(
+            base,
+            &AuditOptions {
+                run_mutations: false,
+                run_prove: false,
+                gate: true,
+                ..AuditOptions::default()
+            },
+        )
+        .expect("module audit")
+    };
+    let report = audit(" 2 ");
+    pass(&report);
+    assert!(report.spec_properties[0].evidence[0].contains("2 positive"));
+    fail(
+        &audit("?"),
+        "codec_policy",
+        "bundle::dep.kayo AST parse refused",
+    );
+}

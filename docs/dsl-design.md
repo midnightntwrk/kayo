@@ -417,20 +417,47 @@ machine SigmaProtocol {
 ```
 
 1. **Self-Hosted Surface Spec + Independent Narrow Core IR Oracle (Zero K Compiler Bloat)**: `kayo-lang` specifies its surface syntax, static checker, and operational semantics in `semantics/kayo-lang/spec/` (`kayo.toml` + `ast.kayo`, `syntax.kayo`, `helpers.kayo`, `check.kayo`, `eval_base.kayo`, `eval.kayo`, `main.kayo`) with a strictly `LR(1)` grammar — zero `.k` dependency. In parallel, `semantics/kayo-lang-ir/` is a small, independent pure-core oracle that parses and executes serialized `kayo core dump` output across all 5 canonical legs, catching compiler/lowering blind spots without duplicating the full surface language.
-2. **The Corpus *Is* the Contract (Hillclimb 2.0, Witness-Backed CAS & Mutation/Bisection Tooling)**: `semantics/kayo-lang/corpus/` contains small, readable `.kayo` programs (positive cases, `refusal-matrix.toml` negative cases verified for compiler + self-hosted checker parity via `static-check` and cross-linked to the compiler-owned `kayo explain` diagnostic registry, and multi-module cases via `modules-check`) paired with curated `MUTATIONS.toml` misunderstandings (with loud manifest validation via `deny_unknown_fields`), `[[obligation]]` / `[[property]]` checks, and Z3 law proofs. Every language, checker, or backend bug defaults to a corpus entry (and a `.core` entry when pure-core) rather than an isolated Rust unit test.
+2. **Corpus contracts** live in [the surface manifest](../semantics/kayo-lang/hillclimb.toml) and [the Core IR manifest](../semantics/kayo-lang-ir/hillclimb.toml).
+   Each surface program pins a result or refusal code.
+   The `static-check` and `modules-check` projections compare the self-hosted checker with the Rust compiler for single files and module graphs respectively.
+   The Rust matrix runner also checks both implementations against each entry of [refusal-matrix.toml](../semantics/kayo-lang/corpus/refusal-matrix.toml).
+   For pure programs, add the matching `kayo core dump` output to the Core IR corpus under the same case ID.
+   A differential test regenerates every dump and checks both interpreters against the original program.
+   The independent IR gate executes those dumps on `core-eval`, `native`, `symbolic`, `kore-lean` and `lean`.
    - **Witness-backed `ArtifactCache` & `ToolchainId`**: `kayo-dsl` stays `wasm32-unknown-unknown`-clean by programming against a storage-agnostic `ArtifactCache` trait, which `kayo-cli` backs with `kayo-check`'s $O(1)$ content-addressed blob store (ref-table GC roots, RAII eviction leases, and mandatory `ToolchainId` scoping).
    - **Sound dependency cones, Spec-EMI, conic mutation filtering & 1-eval re-verification**: `CaseDepSet` tracks positive declaration dependencies plus *negative* machine-rule dependencies (guard-failing rules whose edits can alter execution), validated via Spec-EMI dead-branch verification. Mutation testing filters unaffected cases by each mutant's dependency cone, persists `MutantKillWitness` records for deterministic 1-eval re-verification (sorting killers deterministically without wall-clock `wall_ms` nondeterminism), and binds `REVIEW.toml` v2 approvals/waivers to `outcome_blake3` + `semantic_blake3` with orphan detection and atomic saves. When a semantic diff breaks a case, in-memory `ddmin` semantic bisection (`audit::bisect`) isolates the minimal culpable declaration subset in one shot without `git bisect`, and `TransformAuditSummary` records transform-stability accounting in CLI/HTML audit reports.
    - **Hardened Z3 prover & Z3 CAS**: `kayo dsl prove` lowers strictly through closed `SmtIr` with `smt.random_seed 0`, deterministic `rlimit`, explicit `LawProofStatus::ToolError` separation, premises-only vacuity detection (refusing vacuously true laws), and `core_eval` counterexample model replay; Z3 CAS keys include `z3_version()` and cache strictly `Proved` and replayed `Refuted` verdicts (never `Unknown` or `ToolError`).
    - External language specifications use the exact same `hillclimb.toml` + `MUTATIONS.toml` workflow against live reference oracles (`wasmtime`, `rustc`, Ethereum JSON state tests, or any JSONL `--oracle` command).
-3. **Layered Lean 4 Proof Stack, Modular Emission & `ARCHITECTURE.md` `C-01` / `C-06`**: `kayo-symbolic` remains strictly symbolic; in-repo tests check general language invariants and public specifications. Certified KORE semantics lives in `kore-in-lean/` (Stage 2), `lean/kayo-bridge/` connects `LeanLayer` to `KoreLean.Bridge.Presentation` (Stage 3) with a generic $O(1)$ `KayoBridge.Trace.replayTrace_steps` lemma (replacing $O(n)$ per-step `Fin.cases` proof scripts) so user proof packages under `semantics/` never import `KoreLean`, and `lean/kayo-plausible/` provides zero-dependency randomized pre-proof falsification. Modular `LeanLayer` emission splits types by owning `.kayo` module (`Spec/<Module>.lean`) so leaf type edits re-check only affected modules, and `kayo lean freeze-check` computes per-root Kosaraju dependency closures and caches verified `LeanFreezeReceipt` skip keys in CAS.
-   `kayo hillclimb` discovers [language proofs](../semantics/kayo-lang/lean/) and [Core IR proofs](../semantics/kayo-lang-ir/lean/) in each specification’s `lean/` directory.
-   [MiniK](../semantics/k-in-kayo/lean/) and the [SM83 and EVM examples](../semantics/kayo-lang/examples-lean/) have independent Lake packages and theorem freezes.
+3. **Lean packages** separate shared libraries under [lean/](../lean/) from the generated modules, proofs and `freeze.txt` owned by each `semantics/<spec>/lean/` package.
+   The shared prelude defines machine relations and proof combinators.
+   `lean/kayo-plausible/` supplies randomized falsification.
+   Only the shared `lean/kayo-bridge/` adapter connects generated code to `KoreLean.Bridge.Presentation` and supplies `KayoBridge.Trace.replayTrace_steps`.
+   User proof packages must not import `KoreLean`.
+   Run Lake and Lean from the package containing its `lean-toolchain`, pinned to `leanprover/lean4:v4.37.0`.
+   The audit permits only `propext`, `Classical.choice` and `Quot.sound` as axioms.
+   The emitter splits declarations into `Spec/<Module>.lean` by source owner.
+   `kayo lean freeze-check` checks per-root dependency closures and caches verified receipts.
 
----
+### Generated Lean statements
+
+| Generated name | Contract |
+| --- | --- |
+| `*_encode_decode_canonical` | If decoding `raw` returns `some val`, encoding `val` recovers exactly `raw`. |
+| `*_decode_encode_roundtrip` | Decoding the encoding of `val` returns `some val`. A packed byte layout can require a `*_well_formed val` hypothesis proving the fields fit. |
+| `*_readonly_step` | One successful transition preserves the tuple of readonly tapes. |
+| `*_readonly_star` | Every finite sequence of transitions, including zero steps, preserves those tapes. |
+| `<child>_refines_<base>` | The generated abbreviation instantiates `KayoRefinement` with the two step relations and a user-supplied relation between configurations. |
+
+The emitter generates codec theorems for supported pure mapping shapes and preservation theorems for machines with readonly tapes.
+For refinement, the proof author must show that each child step from related configurations has a matching sequence of zero or more base steps ending in related configurations.
+`KayoRefinement.star` extends that proof to finite executions.
+Emission alone does not establish that Lean checked a declaration.
 
 ### Specification assertions in `hillclimb.toml`
 
-Each assertion applies independently to the sealed specification.
+The nine assertion families below apply independently to the sealed specification.
+The proof family has two independent settings for the Lean package and law discharge.
+`grammar_class` constrains parser construction separately from codec behavior.
 The JSON report lists effective requirements, subjects, witnesses and waivers under `spec_properties`.
 The dashboard shows these rows under **Formal Proofs → Spec Property Assertions**.
 Failed assertions appear in `--next` and fail `--gate`.
@@ -464,12 +491,24 @@ The default is `any` except for `lean_proofs` (`advisory`), `laws` (`no_refutati
 | `progress` | `no_dead_rules` checks structural reachability from the first declared state and satisfiability of each rule's patterns and guards. `deadlock_free` additionally requires guard coverage of every nonterminal state, including the implicit state of a stateless machine. A callable rule can cover a configuration when some well-typed argument enables it. |
 | `totality` | `total_fns` excludes every declared partial function. |
 | `step_complexity` | `o1` excludes cycles in the functions called by a rule and collection folds, combinators and quantifiers anywhere along those calls. |
-| `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. Both check AST equality after unparsing and reparsing, and exact CST text recovery for each positive source case. |
+| `codec_policy` | `roundtrip` requires decoding each encoded value to recover that value. `bijective` also requires canonical encoding of each accepted raw input. For grammars both policies require AST equality after unparsing and reparsing, and byte-for-byte CST recovery of every file in each positive source case. |
 | `allowed_effects` | Every external hook namespace must appear in the list. An empty list requires a self-contained specification. |
 | `bounds` | `strict` or the legacy `fail_on_bounds_warnings = true` rejects checked-arithmetic warnings. |
-| `lean_proofs` | `verified` requires a pinned Lean 4.37.0 package with a successful declaration and axiom audit, no forbidden tokens or KoreLean imports, and a matching `freeze.txt`. A cached receipt can satisfy an unchanged check. |
-| `laws` | Refutations always fail. Under `all_proved`, an unknown law needs a verified frozen theorem named `law_<name>` or an explicit law waiver. |
+| `lean_proofs`, `laws` | `verified` requires a live declaration and axiom audit and a matching theorem freeze. An unchanged package can reuse a verified receipt. Refuted laws fail. Under `all_proved`, a Z3 unknown needs a verified frozen theorem named `law_<name>` or an explicit law waiver. |
 | `noninterference` | `strict` compares two copies of each configured rule with shared public tapes, state and arguments. Independent secrets must preserve enablement, successful execution, public updates, emitted events and control state. |
+
+For multi-file inputs the codec checks each member separately.
+Only the review ledger uses the concatenated bundle with file headers.
+The surface and IR manifests both require LR(1), roundtrips, an empty effect allowlist and verified Lean packages.
+The IR manifest also requires `laws = "all_proved"`.
+
+`require_compiler_diagnostics = true` requires evidence for every static code in the compiler catalog.
+The surface manifest supplements program outcomes with `compiler_cases` for compiler operations outside the self-hosted evaluator.
+Each entry pins a relative `file` and an exact `expect` code.
+The default action elaborates the file with imports.
+`strict_compile` checks unresolved overlaps and `rename_missing` requests a nonexistent function from the alpha-renamer.
+`duplicate_function` and `mistype_integer` inject a defect into a valid in-memory core and invoke the core verifier.
+Success or a different refusal fails the check.
 
 The relational check covers one step of the specification.
 The solver reports unsupported expressions as inconclusive and fails the required progress or noninterference assertion.
@@ -521,7 +560,7 @@ Preserved so future contributors and agents understand **what we drew from** and
 - **Merkle edge-deduplication in `kayo certify` and $O(n)$ per-step `Fin.cases` proof scripts**: Terminating deterministic traces have pairwise distinct configurations (0% dedup hits), while per-step `Fin.cases` scaled linearly in trace length; replaced by one generic $O(1)$ `KayoBridge.Trace.replayTrace_steps` lemma.
 - **Treating Z3 unsat cores as standalone proof certificates or caching `Unknown`/`ToolError`**: Unsat cores are kept strictly for premises-only vacuity detection (refusing vacuously true laws), and Z3 CAS caches only `Proved` and `core_eval`-replayed `Refuted` verdicts — never `Unknown` or `ToolError`.
 - **Monolithic `Spec/Types.lean` in modular Lean emission**: Any leaf struct/enum edit invalidated every generated Lean module; split by owning `.kayo` module into `Spec/<Module>.lean`.
-- **Arbitrary percentage threshold knobs (`min_*_pct`) in `hillclimb.toml`**: Magic-number gates (`min_mutation_kill_pct`, `min_rule_coverage_pct`, `min_grammar_coverage_pct`, `min_obligation_coverage_pct`) invite Goodharting and arbitrary cutoffs instead of first-principles hill-climbing. `kayo hillclimb` reports exact coverage, mutation, and obligation metrics plus `--next` gaps while gating strictly on soundness, multi-leg parity, proof expectations, grammar class, and reviewed sign-offs.
+- **Percentage cutoffs** obscure which obligation failed. Gates use concrete expectations, solver evidence and explicit review decisions. The report lists exact counts and `--next` identifies uncovered cases.
 - **Checked `i128` `Int`, implicit cross-width coercion & heterogeneous numeric `Map`/`Set` keys**: Neither Rust, Lean, nor K supports heterogeneous numeric map keys or silent mixed-width arithmetic, and `i128` broke mathematical `ℤ` parity between Lean/Z3 and runtime execution; replaced by exact `Int = ℤ` (`kayo-native-rt`), explicit width conversions, and strictly homogeneous `Map`/`Set`.
 - **Surface-AST side-tables (`CodegenTypes`) & duplicated backend AST walking**: Re-inferring types or walking raw `ast::Expr` independently in each backend caused recurring multi-leg drift; replaced by one sealed, span-free, structurally verified `CoreProgram` IR (`verify_core`) consumed by all 5 legs.
 - **Raw AST fallback in Z3 `prove.rs`**: Translating unlowered AST expressions directly in the prover diverged from lowered backend semantics; Z3 proving lowers exclusively through closed `SmtIr` derived from `CoreProgram`.

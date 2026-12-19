@@ -1,0 +1,2 @@
+core1
+test t (Int coerce U256 (U256 coerce Int (Int binary Sub Int (Int num 0) (Int num 1))))

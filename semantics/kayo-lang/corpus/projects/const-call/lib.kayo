@@ -1,0 +1,5 @@
+pub const x: Int = 7;
+
+fn x() -> Int {
+    3
+}

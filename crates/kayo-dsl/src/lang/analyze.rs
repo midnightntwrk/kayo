@@ -831,7 +831,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn analyzes_self_hosted_kayo_lang_modules_effects_and_recursion() {
+    fn analyzes_module_ownership_digests_and_structural_recursion() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../semantics/kayo-lang/spec/main.kayo");
         let prog = load_program_with_imports(&entry).expect("load kayo-lang/spec");
@@ -867,9 +867,20 @@ mod tests {
             "type_list_vec must classify as Structural, got {:?}",
             core.fn_recursion.get("type_list_vec")
         );
-        assert!(
-            core.fn_effects.values().all(|e| !e.uses_hooks),
-            "kayo-lang/spec declares 0 hooks so no fn should transitively use hooks"
-        );
+        assert!(core.fns.iter().all(|f| core.fn_effects.contains_key(&f.name)));
+    }
+
+    #[test]
+    fn propagates_hook_effects_only_to_callers() {
+        let core = crate::lang::elaborate_spec(
+            "effect Input { fn read() -> Int; }
+             fn pure(x: Int) -> Int { x }
+             fn direct() -> Int { pure(Input::read()) }
+             fn indirect() -> Int { direct() }",
+        )
+        .expect("effectful program");
+        assert!(!core.fn_effects["pure"].uses_hooks);
+        assert!(core.fn_effects["direct"].uses_hooks);
+        assert!(core.fn_effects["indirect"].uses_hooks);
     }
 }

@@ -1,0 +1,9 @@
+machine M {
+    tapes {
+        x: Int,
+    }
+}
+
+test t {
+    M::init({ x: 1 }).bogus()
+}

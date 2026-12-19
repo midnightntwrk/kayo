@@ -300,3 +300,45 @@ file = \"corpus/01-readonly.kayo\"
         "gaps should include actionable kayo explain hints"
     );
 }
+
+#[test]
+fn compiler_fixtures_require_the_actual_refusal() {
+    let dir = tempfile::tempdir().expect("scratch");
+    let path = dir.path();
+    std::fs::write(path.join("input.kayo"), "test t { 1 }").expect("input");
+    std::fs::write(
+        path.join("hillclimb.toml"),
+        r#"
+[hillclimb]
+compiler_cases = [{ file = "bad.kayo", expect = "unresolved-name" }]
+[[program]]
+id = "input"
+file = "input.kayo"
+"#,
+    )
+    .expect("manifest");
+    let audit = |src| {
+        std::fs::write(path.join("bad.kayo"), src).expect("fixture");
+        run_audit(
+            path,
+            &AuditOptions {
+                legs: vec![CompareLeg::CoreEval],
+                run_mutations: false,
+                run_prove: false,
+                ..AuditOptions::default()
+            },
+        )
+    };
+    let report = audit("test t { missing }").expect("matching diagnostic");
+    assert_eq!(
+        report.coverage.static_refusal_codes["unresolved-name"].len(),
+        1
+    );
+    for src in ["test t { 1 }", "test t { U8::unknown(1) }"] {
+        let err = audit(src).expect_err("wrong or missing diagnostic");
+        assert!(
+            err.to_string().contains("expected unresolved-name"),
+            "{err}"
+        );
+    }
+}

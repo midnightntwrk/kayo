@@ -2,8 +2,7 @@
 mod codec;
 mod structure;
 use super::{
-    AuditSettings, AxisScore, CaseAuditEntry, GapItem, GapSeverity, ProofAuditSummary,
-    review::ReviewLedger,
+    AuditSettings, AxisScore, GapItem, GapSeverity, ProofAuditSummary, review::ReviewLedger,
 };
 use crate::lang::{
     backend::lean::audit,
@@ -111,7 +110,7 @@ impl Assertions {
         core: &CoreProgram,
         s: &AuditSettings,
         proofs: &ProofAuditSummary,
-        cases: &[CaseAuditEntry],
+        sources: &[(String, String)],
     ) {
         if s.totality == TotalityRequirement::TotalFns {
             let failures = core
@@ -166,7 +165,7 @@ impl Assertions {
                 vec!["Z3 law report unavailable".into()],
             ));
         }
-        codec::inspect(&mut self.rows, id, core, s, cases);
+        codec::inspect(&mut self.rows, id, core, s, sources);
         self.machine_assertions(id, core, s, proofs);
     }
 

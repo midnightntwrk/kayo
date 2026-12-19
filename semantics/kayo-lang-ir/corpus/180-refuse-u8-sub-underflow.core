@@ -1,0 +1,3 @@
+core1
+fn f false [] [(0 U8) (1 U8)] U8 _ _ (U8 binary Sub U8 (U8 var 1) (U8 var 0))
+test t (U8 call f (U8 num 255) (U8 num 1))

@@ -1,0 +1,7 @@
+import lib::{visible};
+
+pub const hidden: Int = 3;
+
+test t {
+    hidden()
+}

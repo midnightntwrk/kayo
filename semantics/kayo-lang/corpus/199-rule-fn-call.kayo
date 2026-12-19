@@ -1,0 +1,17 @@
+fn f() -> Int {
+    3
+}
+
+machine C {
+    tapes {
+        x: Int,
+    }
+
+    rule go() {
+        x: _ => f(),
+    }
+}
+
+test t {
+    C::init({ x: 0 }).go().last.tapes.x
+}

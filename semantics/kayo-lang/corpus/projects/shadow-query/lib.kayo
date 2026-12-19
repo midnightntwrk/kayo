@@ -1,0 +1,25 @@
+pub fn visible() -> Int {
+    1
+}
+
+query make() -> Int {
+    11
+}
+
+fn hidden() -> Int {
+    2
+}
+
+machine Hidden {
+    tapes {
+        x: Int,
+    }
+
+    rule r() {
+        x: _ => 2,
+    }
+}
+
+struct Secret {
+    x: Int,
+}

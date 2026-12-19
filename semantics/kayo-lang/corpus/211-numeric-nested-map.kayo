@@ -1,0 +1,4 @@
+test t {
+    let x: U8 = 2;
+    Map::insert(Map::empty(), x, [Set::insert(Set::empty(), x)]) == Map::insert(Map::empty(), 2, [Set::insert(Set::empty(), 2)])
+}

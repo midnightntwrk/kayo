@@ -1,0 +1,20 @@
+linear struct Ticket {
+    id: U64,
+}
+
+machine Tickets {
+    tapes {
+        a: Ticket,
+        b: Ticket,
+    }
+
+    rule duplicate() {
+        a: a => b,
+        b: b => a,
+    }
+}
+
+test swap {
+    let tr = Tickets::init({ a: new Ticket { id: 1 }, b: new Ticket { id: 2 } }).duplicate();
+    (tr.last.tapes.a.id, tr.last.tapes.b.id)
+}

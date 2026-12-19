@@ -1,0 +1,7 @@
+import lib::{visible};
+
+const Hidden: Int = 3;
+
+test t {
+    Hidden::init({ x: 0 })
+}

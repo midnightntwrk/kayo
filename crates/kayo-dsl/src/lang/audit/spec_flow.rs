@@ -73,7 +73,7 @@ pub(super) fn run_kayo_corpus_audit(
     // Dynamic rule/step & grammar-production execution coverage + observed refusal codes
     let mut rule_rows = Vec::new();
     let mut grammar_prod_rows = Vec::new();
-    let mut static_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut static_refusals = super::compiler_cases::check(target, &flow_meta.audit.compiler_cases)?;
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut fired_rule_names: BTreeSet<String> = BTreeSet::new();
 
@@ -368,9 +368,13 @@ pub(super) fn run_external_driver_audit(
 
     let base_dir = target.parent().unwrap_or_else(|| Path::new("."));
     let mut case_entries: Vec<CaseAuditEntry> = Vec::with_capacity(flow_report.cases.len());
-    let mut static_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut static_refusals = super::compiler_cases::check(target, &flow_meta.audit.compiler_cases)?;
     let mut runtime_refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
+    let mut sources = Vec::new();
+    let check_sources = manifest.spec.driver == "source"
+        && (flow_meta.audit.codec_policy != super::CodecPolicyRequirement::Any
+            || !flow_meta.audit.codec_policy_overrides.is_empty());
     let vectors = loaded
         .vectors
         .iter()
@@ -383,8 +387,11 @@ pub(super) fn run_external_driver_audit(
         } else {
             eff.clone()
         };
+        let mut members = BTreeMap::new();
         let (abs_path, src) = if manifest.spec.driver == "source" {
-            entry.review_source(base_dir)?
+            let input = entry.review_input(base_dir)?;
+            members = input.members;
+            (input.root, input.text)
         } else {
             let path = base_dir.join(&entry.file);
             let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -470,6 +477,16 @@ pub(super) fn run_external_driver_audit(
         } else {
             "finished".to_owned()
         };
+        if check_sources && outcome_kind == "finished" {
+            if entry.modules() {
+                for (path, text) in members {
+                    let member = path.strip_prefix(base_dir).unwrap_or(&path);
+                    sources.push((format!("{}::{}", fc.id, member.display()), text));
+                }
+            } else {
+                sources.push((fc.id.clone(), src.clone()));
+            }
+        }
         case_entries.push(CaseAuditEntry {
             id: fc.id.clone(),
             path: rel_display(&abs_path, repo_root),
@@ -712,12 +729,7 @@ pub(super) fn run_external_driver_audit(
     let properties = evaluate_flow_properties(&flow_meta.property, &case_entries, &projection_label);
 
     let mut assertions = Assertions::default();
-    let sources = if flow_report.driver == "source" {
-        &case_entries[..corpus_len]
-    } else {
-        &[]
-    };
-    assertions.inspect(&spec_label, &base_core, &flow_meta.audit, &proofs, sources);
+    assertions.inspect(&spec_label, &base_core, &flow_meta.audit, &proofs, &sources);
     let dir = super::proofs::package_dir(target, manifest.spec.lean_proofs_dir.as_deref());
     let mut report = finalize_audit_report(
         title,

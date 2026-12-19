@@ -1,0 +1,3 @@
+core1
+const huge Int (Int num 115792089237316195423570985008687907853269984665640564039457584007913129639936)
+test t ([Pair Int [Pair Int [Pair Int Int]]] let (bind 0) Unknown (Int binary Sub Int (Int binary Sub Int (Int num 0) (Int const huge)) (Int num 1)) ([Pair Int [Pair Int [Pair Int Int]]] pair (Int binary Rem Int (Int var 0) (Int const huge)) ([Pair Int [Pair Int Int]] pair (Int binary Div Int (Int var 0) (Int const huge)) ([Pair Int Int] pair (Int builtin IntTruncRem Int (Int var 0) (Int const huge)) (Int builtin IntTruncDiv Int (Int var 0) (Int const huge))))))

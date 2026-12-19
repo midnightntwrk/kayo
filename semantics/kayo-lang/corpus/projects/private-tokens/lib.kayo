@@ -1,0 +1,7 @@
+pub fn visible() -> Int {
+    0
+}
+
+tokens Private {
+    Word = "abc",
+}

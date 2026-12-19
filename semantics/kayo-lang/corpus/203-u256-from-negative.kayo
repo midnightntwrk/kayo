@@ -1,0 +1,3 @@
+test t {
+    U256::to_int(U256::from_int(0 - 1))
+}

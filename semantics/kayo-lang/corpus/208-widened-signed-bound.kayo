@@ -1,0 +1,5 @@
+law bound: forall x: I64. I64::to_int(x) < 9223372036854775808;
+
+test t {
+    bound(0)
+}

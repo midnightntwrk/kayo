@@ -1,0 +1,3 @@
+core1
+fn f false [] [(0 U16) (1 U16)] U16 _ _ (U16 binary Add U16 (U16 var 0) (U16 var 1))
+test t (U16 call f (U16 num 65535) (U16 num 1))

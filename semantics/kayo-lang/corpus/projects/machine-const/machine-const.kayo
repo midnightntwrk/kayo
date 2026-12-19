@@ -1,0 +1,6 @@
+import lib::{visible};
+
+test t {
+    let Hidden = 3;
+    Hidden::init({ x: 0 })
+}

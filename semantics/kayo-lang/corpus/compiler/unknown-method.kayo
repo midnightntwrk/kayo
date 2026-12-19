@@ -1,0 +1,3 @@
+fn f() -> Bool {
+    1.bogus()
+}

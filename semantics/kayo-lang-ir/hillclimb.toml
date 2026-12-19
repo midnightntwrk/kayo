@@ -17,6 +17,10 @@ compare = ["result"]
 [hillclimb]
 title = "Pure Core IR"
 grammar_class = "lr1"
+allowed_effects = []
+lean_proofs = "verified"
+codec_policy = "roundtrip"
+laws = "all_proved"
 require_signed_off = false
 fail_on_bounds_warnings = false
 
@@ -290,6 +294,196 @@ id = "bit-widths"
 file = "corpus/bit-widths.core"
 expect = "ok:tuple(int(-4), tuple(int(2), int(0)))"
 
+[[program]]
+id = "168-refuse-negative-measure-expression"
+file = "corpus/168-refuse-negative-measure-expression.core"
+expect = "refused:decreases-negative"
+
+[[program]]
+id = "170-i64-checked-saturating-limits"
+file = "corpus/170-i64-checked-saturating-limits.core"
+expect = "ok:tuple(tuple(none, int(-9223372036854775808)), tuple(none, int(9223372036854775807)))"
+
+[[program]]
+id = "172-exact-add-one"
+file = "corpus/172-exact-add-one.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "173-exact-negate-min"
+file = "corpus/173-exact-negate-min.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "176-refuse-i64-sub-overflow"
+file = "corpus/176-refuse-i64-sub-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "177-exact-sub-negative"
+file = "corpus/177-exact-sub-negative.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "178-exact-add-negative"
+file = "corpus/178-exact-add-negative.core"
+expect = "ok:int(-170141183460469231731687303715884105729)"
+
+[[program]]
+id = "179-exact-multiply-negative"
+file = "corpus/179-exact-multiply-negative.core"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "180-refuse-u8-sub-underflow"
+file = "corpus/180-refuse-u8-sub-underflow.core"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "181-refuse-i64-mul-underflow"
+file = "corpus/181-refuse-i64-mul-underflow.core"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "182-refuse-u16-add-overflow"
+file = "corpus/182-refuse-u16-add-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "183-refuse-u32-sub-underflow"
+file = "corpus/183-refuse-u32-sub-underflow.core"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "184-refuse-u64-mul-overflow"
+file = "corpus/184-refuse-u64-mul-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "185-refuse-i64-min-div"
+file = "corpus/185-refuse-i64-min-div.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "186-exact-negate-sub"
+file = "corpus/186-exact-negate-sub.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "187-exact-negate-literal"
+file = "corpus/187-exact-negate-literal.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "188-product-max-negative"
+file = "corpus/188-product-max-negative.core"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "189-product-mixed-i64"
+file = "corpus/189-product-mixed-i64.core"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "190-product-min-boundary"
+file = "corpus/190-product-min-boundary.core"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "191-product-min-identity"
+file = "corpus/191-product-min-identity.core"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "192-product-min-negate"
+file = "corpus/192-product-min-negate.core"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "193-product-min-double"
+file = "corpus/193-product-min-double.core"
+expect = "ok:int(-340282366920938463463374607431768211456)"
+
+[[program]]
+id = "194-product-min-zero"
+file = "corpus/194-product-min-zero.core"
+expect = "ok:int(0)"
+
+[[program]]
+id = "195-product-max-double"
+file = "corpus/195-product-max-double.core"
+expect = "ok:int(340282366920938463463374607431768211454)"
+
+[[program]]
+id = "196-product-negative-double"
+file = "corpus/196-product-negative-double.core"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "203-u256-from-negative"
+file = "corpus/203-u256-from-negative.core"
+expect = "ok:int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"
+
+[[program]]
+id = "205-wide-positive"
+file = "corpus/205-wide-positive.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "206-wide-negative"
+file = "corpus/206-wide-negative.core"
+expect = "ok:int(-170141183460469231731687303715884105729)"
+
+[[program]]
+id = "209-numeric-map-u256"
+file = "corpus/209-numeric-map-u256.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "210-numeric-map-u8"
+file = "corpus/210-numeric-map-u8.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "211-numeric-nested-map"
+file = "corpus/211-numeric-nested-map.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "212-mixed-comparisons"
+file = "corpus/212-mixed-comparisons.core"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "213-fixed-shifts"
+file = "corpus/213-fixed-shifts.core"
+expect = "ok:tuple(int(0), tuple(int(0), int(-2)))"
+
+[[program]]
+id = "214-exact-division"
+file = "corpus/214-exact-division.core"
+expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))"
+
+[[program]]
+id = "215-contextual-shift"
+file = "corpus/215-contextual-shift.core"
+expect = "ok:int(0)"
+
+[[program]]
+id = "216-refuse-contextual-sum"
+file = "corpus/216-refuse-contextual-sum.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "217-refuse-map-entry-overflow"
+file = "corpus/217-refuse-map-entry-overflow.core"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "218-refuse-map-get-or-overflow"
+file = "corpus/218-refuse-map-get-or-overflow.core"
+expect = "refused:int-overflow"
+
 [[property]]
 name = "zero-divisors"
 projection = "result"
@@ -325,6 +519,12 @@ name = "decreases-refusals-distinct"
 projection = "result"
 relation = "distinct_outputs"
 cases = ["158-refuse-negative-measure", "29-refuse-decreases-violation"]
+
+[[property]]
+name = "negative-initial-measures"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["158-refuse-negative-measure", "168-refuse-negative-measure-expression"]
 
 [[obligation]]
 id = "binders"
@@ -368,7 +568,7 @@ rules = ["fn::eval", "fn::modulus", "fn::checked"]
 id = "calls"
 category = "Functions"
 description = "Handle early returns in the current frame and enforce nonnegative, strictly decreasing measures"
-cases = ["05-try-option-result-fn", "06-decreases-recursion", "29-refuse-decreases-violation", "158-refuse-negative-measure"]
+cases = ["05-try-option-result-fn", "06-decreases-recursion", "29-refuse-decreases-violation", "158-refuse-negative-measure", "168-refuse-negative-measure-expression"]
 refusals = ["decreases-negative", "decreases-not-decreasing"]
 rules = ["fn::invoke", "fn::params", "fn::finish"]
 

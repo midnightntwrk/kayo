@@ -93,32 +93,3 @@ fn pinned_dumps_are_live() {
         );
     }
 }
-
-#[test]
-fn negative_initial_measure_is_refused_before_the_base_case() {
-    use kayo_dsl::lang::compare::{CanonicalOutcome, RefusalPhase, evaluate_core_leg};
-
-    let (ir, surface) = oracles();
-    let src = include_str!("../../../semantics/kayo-lang/corpus/158-refuse-negative-measure.kayo");
-    let expected = CanonicalOutcome::Refused {
-        phase: RefusalPhase::Runtime,
-        code: "decreases-negative".into(),
-    };
-    for measure in ["x", "x + 0"] {
-        let program = src.replace("decreases(x)", &format!("decreases({measure})"));
-        let core = elaborate_spec(&program).expect("measured recursion");
-        for leg in [
-            CompareLeg::CoreEval,
-            CompareLeg::Native,
-            CompareLeg::Symbolic,
-            CompareLeg::Lean,
-        ] {
-            assert_eq!(
-                evaluate_core_leg(leg, &core),
-                expected,
-                "{leg:?}: {program}"
-            );
-        }
-        compare(&ir, &surface, &program);
-    }
-}

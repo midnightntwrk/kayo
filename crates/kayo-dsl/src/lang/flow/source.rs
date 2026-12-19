@@ -61,6 +61,12 @@ impl KayoFlowManifest {
     }
 }
 
+pub(crate) struct ReviewInput {
+    pub root: PathBuf,
+    pub text: String,
+    pub members: BTreeMap<PathBuf, String>,
+}
+
 impl KayoFlowProgramEntry {
     /// Whether the input is a module graph.
     #[must_use]
@@ -128,13 +134,22 @@ impl KayoFlowProgramEntry {
     /// # Errors
     /// Fails if an input file cannot be loaded.
     pub fn review_source(&self, base: &Path) -> Result<(PathBuf, String), LangError> {
-        let (root, sources) = self.sources(base)?;
-        let src = if self.modules() {
-            crate::lang::audit::review::multi_file_text(base, &root, &sources)
+        let input = self.review_input(base)?;
+        Ok((input.root, input.text))
+    }
+
+    pub(crate) fn review_input(&self, base: &Path) -> Result<ReviewInput, LangError> {
+        let (root, mut members) = self.sources(base)?;
+        let text = if self.modules() {
+            crate::lang::audit::review::multi_file_text(base, &root, &members)
         } else {
-            sources[&root].clone()
+            members.remove(&root).expect("validated source entry")
         };
-        Ok((root, src))
+        Ok(ReviewInput {
+            root,
+            text,
+            members,
+        })
     }
 }
 

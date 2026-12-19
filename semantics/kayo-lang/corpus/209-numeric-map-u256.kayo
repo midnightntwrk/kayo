@@ -1,0 +1,4 @@
+test t {
+    let x: U256 = 2;
+    Map::insert(Map::empty(), x, 1) == Map::insert(Map::empty(), 2, 1)
+}

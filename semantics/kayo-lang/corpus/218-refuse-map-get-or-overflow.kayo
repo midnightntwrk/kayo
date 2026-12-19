@@ -1,0 +1,5 @@
+test t {
+    let x: U8 = 200;
+    let m: Map<U8, U8> = Map::insert(Map::empty(), 200, 255);
+    Map::get_or(m, x, 0) + 1
+}

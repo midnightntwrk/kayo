@@ -1,0 +1,7 @@
+pub fn x() -> Bool {
+    true
+}
+
+query x() -> Bool {
+    false
+}

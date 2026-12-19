@@ -954,6 +954,498 @@ file = "corpus/167-generic-ctor-and-struct-literals.kayo"
 expect = "ok:tuple(int(3), tuple(bool(true), tuple(bool(true), tuple(int(255), tuple(int(256), bool(true))))))"
 
 [[program]]
+id = "168-refuse-negative-measure-expression"
+file = "corpus/168-refuse-negative-measure-expression.kayo"
+expect = "refused:decreases-negative"
+
+[[program]]
+id = "169-linear-tape-swap"
+file = "corpus/169-linear-tape-swap.kayo"
+expect = "ok:tuple(int(2), int(1))"
+
+[[program]]
+id = "170-i64-checked-saturating-limits"
+file = "corpus/170-i64-checked-saturating-limits.kayo"
+expect = "ok:tuple(tuple(none, int(-9223372036854775808)), tuple(none, int(9223372036854775807)))"
+
+[[program]]
+id = "171-refuse-unknown-width"
+file = "corpus/171-refuse-unknown-width.kayo"
+expect = "refused:unknown-width-op"
+
+[[program]]
+id = "172-exact-add-one"
+file = "corpus/172-exact-add-one.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "173-exact-negate-min"
+file = "corpus/173-exact-negate-min.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "174-linear-enum-swap"
+file = "corpus/174-linear-enum-swap.kayo"
+expect = "ok:tuple(int(2), int(1))"
+
+[[program]]
+id = "175-affine-enum-swap"
+file = "corpus/175-affine-enum-swap.kayo"
+expect = "ok:tuple(int(2), int(1))"
+
+[[program]]
+id = "176-refuse-i64-sub-overflow"
+file = "corpus/176-refuse-i64-sub-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "177-exact-sub-negative"
+file = "corpus/177-exact-sub-negative.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "178-exact-add-negative"
+file = "corpus/178-exact-add-negative.kayo"
+expect = "ok:int(-170141183460469231731687303715884105729)"
+
+[[program]]
+id = "179-exact-multiply-negative"
+file = "corpus/179-exact-multiply-negative.kayo"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "180-refuse-u8-sub-underflow"
+file = "corpus/180-refuse-u8-sub-underflow.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "181-refuse-i64-mul-underflow"
+file = "corpus/181-refuse-i64-mul-underflow.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "182-refuse-u16-add-overflow"
+file = "corpus/182-refuse-u16-add-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "183-refuse-u32-sub-underflow"
+file = "corpus/183-refuse-u32-sub-underflow.kayo"
+expect = "refused:int-underflow"
+
+[[program]]
+id = "184-refuse-u64-mul-overflow"
+file = "corpus/184-refuse-u64-mul-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "185-refuse-i64-min-div"
+file = "corpus/185-refuse-i64-min-div.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "186-exact-negate-sub"
+file = "corpus/186-exact-negate-sub.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "187-exact-negate-literal"
+file = "corpus/187-exact-negate-literal.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "188-product-max-negative"
+file = "corpus/188-product-max-negative.kayo"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "189-product-mixed-i64"
+file = "corpus/189-product-mixed-i64.kayo"
+expect = "ok:int(-340282366920938463463374607431768211454)"
+
+[[program]]
+id = "190-product-min-boundary"
+file = "corpus/190-product-min-boundary.kayo"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "191-product-min-identity"
+file = "corpus/191-product-min-identity.kayo"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "192-product-min-negate"
+file = "corpus/192-product-min-negate.kayo"
+expect = "ok:int(170141183460469231731687303715884105728)"
+
+[[program]]
+id = "193-product-min-double"
+file = "corpus/193-product-min-double.kayo"
+expect = "ok:int(-340282366920938463463374607431768211456)"
+
+[[program]]
+id = "194-product-min-zero"
+file = "corpus/194-product-min-zero.kayo"
+expect = "ok:int(0)"
+
+[[program]]
+id = "195-product-max-double"
+file = "corpus/195-product-max-double.kayo"
+expect = "ok:int(340282366920938463463374607431768211454)"
+
+[[program]]
+id = "196-product-negative-double"
+file = "corpus/196-product-negative-double.kayo"
+expect = "ok:int(-170141183460469231731687303715884105728)"
+
+[[program]]
+id = "197-linear-fold-swap"
+file = "corpus/197-linear-fold-swap.kayo"
+expect = "ok:tuple(int(2), int(1))"
+
+[[program]]
+id = "198-affine-fold-swap"
+file = "corpus/198-affine-fold-swap.kayo"
+expect = "ok:tuple(int(2), int(1))"
+
+[[program]]
+id = "199-rule-fn-call"
+file = "corpus/199-rule-fn-call.kayo"
+expect = "ok:int(3)"
+
+[[program]]
+id = "200-state-payload-read"
+file = "corpus/200-state-payload-read.kayo"
+expect = "ok:int(255)"
+
+[[program]]
+id = "201-exact-law-bound"
+file = "corpus/201-exact-law-bound.kayo"
+expected_laws = { bad = "refuted" }
+expect = "ok:bool(false)"
+
+[[program]]
+id = "202-exact-rule-input"
+file = "corpus/202-exact-rule-input.kayo"
+expect = "ok:bool(false)"
+
+[[program]]
+id = "203-u256-from-negative"
+file = "corpus/203-u256-from-negative.kayo"
+expect = "ok:int(115792089237316195423570985008687907853269984665640564039457584007913129639935)"
+
+[[program]]
+id = "204-hygienic-rule-input"
+file = "corpus/204-hygienic-rule-input.kayo"
+expect = "ok:int(7)"
+
+[[program]]
+id = "205-wide-positive"
+file = "corpus/205-wide-positive.kayo"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "206-wide-negative"
+file = "corpus/206-wide-negative.kayo"
+expect = "ok:int(-170141183460469231731687303715884105729)"
+
+[[program]]
+id = "207-widened-byte-bound"
+file = "corpus/207-widened-byte-bound.kayo"
+expected_laws = { bound = "proved" }
+expect = "ok:bool(true)"
+
+[[program]]
+id = "208-widened-signed-bound"
+file = "corpus/208-widened-signed-bound.kayo"
+expected_laws = { bound = "proved" }
+expect = "ok:bool(true)"
+
+[[program]]
+id = "209-numeric-map-u256"
+file = "corpus/209-numeric-map-u256.kayo"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "210-numeric-map-u8"
+file = "corpus/210-numeric-map-u8.kayo"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "211-numeric-nested-map"
+file = "corpus/211-numeric-nested-map.kayo"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "212-mixed-comparisons"
+file = "corpus/212-mixed-comparisons.kayo"
+expect = "ok:bool(true)"
+
+[[program]]
+id = "213-fixed-shifts"
+file = "corpus/213-fixed-shifts.kayo"
+expect = "ok:tuple(int(0), tuple(int(0), int(-2)))"
+
+[[program]]
+id = "214-exact-division"
+file = "corpus/214-exact-division.kayo"
+expect = "ok:tuple(int(115792089237316195423570985008687907853269984665640564039457584007913129639935), tuple(int(-2), tuple(int(-1), int(-1))))"
+
+[[program]]
+id = "215-contextual-shift"
+file = "corpus/215-contextual-shift.kayo"
+expect = "ok:int(0)"
+
+[[program]]
+id = "216-refuse-contextual-sum"
+file = "corpus/216-refuse-contextual-sum.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "217-refuse-map-entry-overflow"
+file = "corpus/217-refuse-map-entry-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "218-refuse-map-get-or-overflow"
+file = "corpus/218-refuse-map-get-or-overflow.kayo"
+expect = "refused:int-overflow"
+
+[[program]]
+id = "visibility-machine-init"
+files = ["corpus/projects/machine-init/lib.kayo", "corpus/projects/machine-init/machine-init.kayo"]
+entry = "machine-init.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-mapping-decode"
+files = ["corpus/projects/mapping-decode/lib.kayo", "corpus/projects/mapping-decode/mapping-decode.kayo"]
+entry = "mapping-decode.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-grammar-parse"
+files = ["corpus/projects/mapping-decode/lib.kayo", "corpus/projects/mapping-decode/grammar-parse.kayo"]
+entry = "grammar-parse.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-private-query"
+files = ["corpus/projects/private-query/lib.kayo", "corpus/projects/private-query/private-query.kayo"]
+entry = "private-query.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-query"
+files = ["corpus/projects/public-query/lib.kayo", "corpus/projects/public-query/public-query.kayo"]
+entry = "public-query.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-law"
+files = ["corpus/projects/private-query/lib.kayo", "corpus/projects/private-query/private-law.kayo"]
+entry = "private-law.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-law"
+files = ["corpus/projects/public-query/lib.kayo", "corpus/projects/public-query/public-law.kayo"]
+entry = "public-law.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-shadow-query"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-query.kayo"]
+entry = "shadow-query.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-shadow-fn"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-fn.kayo"]
+entry = "shadow-fn.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-shadow-init"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-init.kayo"]
+entry = "shadow-init.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-shadow-law"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/shadow-law.kayo"]
+entry = "shadow-law.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-group-type"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/group-type.kayo"]
+entry = "group-type.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-token-type"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/token-type.kayo"]
+entry = "token-type.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-tape-type"
+files = ["corpus/projects/shadow-query/lib.kayo", "corpus/projects/shadow-query/tape-type.kayo"]
+entry = "tape-type.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-const-query"
+files = ["corpus/projects/const-query/lib.kayo", "corpus/projects/const-query/const-query.kayo"]
+entry = "const-query.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-query-const"
+files = ["corpus/projects/query-const/lib.kayo", "corpus/projects/query-const/query-const.kayo"]
+entry = "query-const.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-const-fn"
+files = ["corpus/projects/const-fn/lib.kayo", "corpus/projects/const-fn/const-fn.kayo"]
+entry = "const-fn.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-fn-const"
+files = ["corpus/projects/fn-const/lib.kayo", "corpus/projects/fn-const/fn-const.kayo"]
+entry = "fn-const.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-const-machine"
+files = ["corpus/projects/const-machine/lib.kayo", "corpus/projects/const-machine/const-machine.kayo"]
+entry = "const-machine.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-machine-const"
+files = ["corpus/projects/machine-const/lib.kayo", "corpus/projects/machine-const/machine-const.kayo"]
+entry = "machine-const.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-private-trace-fn"
+files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-fn.kayo"]
+entry = "private-trace-fn.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-trace-fn"
+files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-fn.kayo"]
+entry = "public-trace-fn.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-trace-query"
+files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-query.kayo"]
+entry = "private-trace-query.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-trace-query"
+files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-query.kayo"]
+entry = "public-trace-query.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-trace-tapes"
+files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-trace-tapes.kayo"]
+entry = "private-trace-tapes.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-trace-tapes"
+files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-trace-tapes.kayo"]
+entry = "public-trace-tapes.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-option-trace"
+files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-option-trace.kayo"]
+entry = "private-option-trace.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-option-trace"
+files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-option-trace.kayo"]
+entry = "public-option-trace.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-pool"
+files = ["corpus/projects/private-trace-fn/lib.kayo", "corpus/projects/private-trace-fn/private-pool.kayo"]
+entry = "private-pool.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-pool"
+files = ["corpus/projects/public-trace-fn/lib.kayo", "corpus/projects/public-trace-fn/public-pool.kayo"]
+entry = "public-pool.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-tapes"
+files = ["corpus/projects/private-tapes/lib.kayo", "corpus/projects/private-tapes/private-tapes.kayo"]
+entry = "private-tapes.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-tapes"
+files = ["corpus/projects/public-tapes/lib.kayo", "corpus/projects/public-tapes/public-tapes.kayo"]
+entry = "public-tapes.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-tokens"
+files = ["corpus/projects/private-tokens/lib.kayo", "corpus/projects/private-tokens/private-tokens.kayo"]
+entry = "private-tokens.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-tokens"
+files = ["corpus/projects/public-tokens/lib.kayo", "corpus/projects/public-tokens/public-tokens.kayo"]
+entry = "public-tokens.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-private-effect"
+files = ["corpus/projects/private-effect/lib.kayo", "corpus/projects/private-effect/private-effect.kayo"]
+entry = "private-effect.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-public-effect"
+files = ["corpus/projects/public-effect/lib.kayo", "corpus/projects/public-effect/public-effect.kayo"]
+entry = "public-effect.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-const-call"
+files = ["corpus/projects/const-call/lib.kayo", "corpus/projects/const-call/const-call.kayo"]
+entry = "const-call.kayo"
+expect = "refused:private-import"
+
+[[program]]
+id = "visibility-const-read"
+files = ["corpus/projects/const-call/lib.kayo", "corpus/projects/const-call/const-read.kayo"]
+entry = "const-read.kayo"
+expect = "ok:ok"
+
+[[program]]
+id = "visibility-duplicate-callable"
+files = ["corpus/projects/duplicate-callable/lib.kayo", "corpus/projects/duplicate-callable/duplicate-callable.kayo"]
+entry = "duplicate-callable.kayo"
+expect = "refused:duplicate-declaration"
+
+[[program]]
 id = "z3-arithmetic"
 file = "corpus/z3-laws/arithmetic.kayo"
 expected_laws = { "abs_nonneg" = "proved", "abs_in_range" = "proved", "max_ge_lhs" = "proved", "u8_wrap_comm" = "proved", "false_claim" = "refuted" }
@@ -1046,6 +1538,32 @@ title = "kayo-lang Self-Hosted Specification"
 require_signed_off = false
 fail_on_bounds_warnings = false
 grammar_class = "lr1"
+allowed_effects = []
+lean_proofs = "verified"
+codec_policy = "roundtrip"
+require_compiler_diagnostics = true
+compiler_cases = [
+    { file = "corpus/compiler/unresolved-variable.kayo", expect = "unresolved-name" },
+    { file = "corpus/compiler/unknown-list-op.kayo", expect = "type-mismatch" },
+    { file = "corpus/compiler/missing-call.kayo", expect = "type-mismatch" },
+    { file = "corpus/compiler/unknown-conversion.kayo", expect = "unknown-width-op" },
+    { file = "corpus/compiler/unknown-from-int.kayo", expect = "unknown-width-op" },
+    { file = "corpus/compiler/empty-list-op.kayo", expect = "type-mismatch" },
+    { file = "corpus/compiler/unknown-to-hex.kayo", expect = "unknown-width-op" },
+    { file = "corpus/compiler/unknown-method.kayo", expect = "type-mismatch" },
+    { file = "corpus/compiler/unknown-str-op.kayo", expect = "type-mismatch" },
+    { file = "corpus/compiler/unknown-trace-method.kayo", expect = "type-mismatch" },
+    { file = "compiler-refusals/invalid-scanner-machine.kayo", expect = "invalid-scanner-machine" },
+    { file = "compiler-refusals/linear-shadowing.kayo", expect = "linear-shadowing" },
+    { file = "corpus/compiler/unbound-quantifier-list.kayo", expect = "unbound-quantifier-list" },
+    { file = "corpus/compiler/unlowered-expression.kayo", expect = "unlowered-expression" },
+    { file = "corpus/compiler/world2-cycle.kayo", expect = "world2-cycle" },
+    { file = "corpus/compiler/cycle.kayo", expect = "import-cycle" },
+    { file = "corpus/z3-laws/guards.kayo", action = "strict_compile", expect = "unresolved-rule-overlap" },
+    { file = "corpus/compiler/verifier.kayo", action = "rename_missing", expect = "transform-unknown-fn" },
+    { file = "corpus/compiler/verifier.kayo", action = "duplicate_function", expect = "duplicate-core-function" },
+    { file = "corpus/compiler/verifier.kayo", action = "mistype_integer", expect = "invalid-core" },
+]
 
 # User-declared cross-case metamorphic properties (same schema as kayo-check [[property]])
 [[property]]
@@ -1091,12 +1609,18 @@ cases = ["private-2","private-3","private-4","private-5","private-6","private-8"
 name = "runtime-faults-pass-check"
 projection = "static-check"
 relation = "equivalent_outputs"
-cases = ["133-refuse-wide-fn-overflow", "137-refuse-let-pattern-mismatch", "139-refuse-state-payload-overflow"]
+cases = [
+  "133-refuse-wide-fn-overflow", "137-refuse-let-pattern-mismatch", "139-refuse-state-payload-overflow",
+  "158-refuse-negative-measure", "168-refuse-negative-measure-expression", "176-refuse-i64-sub-overflow",
+  "180-refuse-u8-sub-underflow", "181-refuse-i64-mul-underflow", "182-refuse-u16-add-overflow",
+  "183-refuse-u32-sub-underflow", "184-refuse-u64-mul-overflow", "185-refuse-i64-min-div",
+  "216-refuse-contextual-sum", "217-refuse-map-entry-overflow", "218-refuse-map-get-or-overflow",
+]
 
 [[group]]
 key = "modules"
 label = "Import visibility"
-prefixes = ["private-", "diamond-"]
+prefixes = ["private-", "diamond-", "visibility-"]
 
 [[group]]
 key = "z3"

@@ -1,0 +1,5 @@
+import lib::{visible};
+
+test t {
+    make().r().last.tapes.x
+}

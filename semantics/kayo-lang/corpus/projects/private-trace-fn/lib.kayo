@@ -1,0 +1,13 @@
+pub fn visible() -> Int {
+    1
+}
+
+machine Hidden {
+    tapes {
+        x: Int,
+    }
+
+    rule r() {
+        x: _ => 2,
+    }
+}

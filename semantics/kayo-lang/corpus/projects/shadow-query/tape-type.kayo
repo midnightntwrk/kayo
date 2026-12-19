@@ -1,0 +1,7 @@
+import lib::{visible};
+
+machine M {
+    tapes {
+        x: Secret,
+    }
+}
