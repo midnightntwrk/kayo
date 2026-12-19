@@ -1,0 +1,26 @@
+// File header comment line 1.
+// File header comment line 2.
+
+
+
+// Leading comment above enum.
+enum   Tag{
+    A, // trailing on variant A
+    B(Int), // trailing on variant B
+}
+
+
+
+fn   score(t:Tag)->Int{
+    // leading inside fn
+    let   base=/* inline block */10; // trailing on let
+
+    match   t{
+        Tag::A=>base+1, // trailing on arm A
+        Tag::B(n)=>base+n, // trailing on arm B
+    }
+}
+test   fmt_comments{
+    score(Tag::A)+score(Tag::B(5))
+}
+// trailing EOF comment

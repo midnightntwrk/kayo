@@ -72,7 +72,21 @@ struct EvalWorld {
 }
 
 fn empty_eval_world() -> EvalWorld {
-    new EvalWorld { consts: Map::empty(), fns: Map::empty(), queries: Map::empty(), laws: Map::empty(), mappings: Map::empty(), grammars: Map::empty(), machines: Map::empty(), struct_fields: Map::empty(), tapes_groups: Map::empty(), tokens_groups: Map::empty(), hook_binds: [], prev_measures: Map::empty(), in_rule_mode: false }
+    new EvalWorld {
+        consts: Map::empty(),
+        fns: Map::empty(),
+        queries: Map::empty(),
+        laws: Map::empty(),
+        mappings: Map::empty(),
+        grammars: Map::empty(),
+        machines: Map::empty(),
+        struct_fields: Map::empty(),
+        tapes_groups: Map::empty(),
+        tokens_groups: Map::empty(),
+        hook_binds: [],
+        prev_measures: Map::empty(),
+        in_rule_mode: false,
+    }
 }
 
 fn find_decreases_attr(attrs: List<KAttr>) -> Option<KExpr> {
@@ -848,7 +862,7 @@ fn collection_insert<V>(m: Map<KVal, V>, k: KVal, value: V) -> Map<KVal, V> {
         if x == p.0 {
             acc
         } else {
-            Map::insert(Map::remove(acc, p.0), x, p.1)
+            Map::insert(Map::remove (acc, p.0), x, p.1)
         }
     });
     Map::insert(refined, key, value)
@@ -875,7 +889,7 @@ fn eval_collection_qual(ns: Str, op: Str, args: List<KVal>, w: EvalWorld) -> Opt
         })),
         ("Map", "get_or", [KVal::Map(m), k, def]) => Option::Some(EvalFlow::Ok(Map::get_or(m, collection_key(m, k), def))),
         ("Map", "contains", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Bool(Map::contains(m, collection_key(m, k))))),
-        ("Map", "remove", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::remove(m, collection_key(m, k))))),
+        ("Map", "remove", [KVal::Map(m), k]) => Option::Some(EvalFlow::Ok(KVal::Map(Map::remove (m, collection_key(m, k))))),
         ("Map", "entries", [KVal::Map(m)]) => {
             let pairs = List::map(ordered_entries(m), |p| match p {
                 (k, v) => KVal::Tuple(k, v),

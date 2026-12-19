@@ -87,10 +87,8 @@ impl TriviaTable {
         after_byte: usize,
         limit_byte: usize,
     ) -> Option<&TriviaPiece> {
-        for piece in &self.pieces {
-            if piece.span.end <= after_byte {
-                continue;
-            }
+        let start_idx = self.pieces.partition_point(|p| p.span.end <= after_byte);
+        for piece in &self.pieces[start_idx..] {
             if piece.span.start >= limit_byte {
                 break;
             }
@@ -107,11 +105,9 @@ impl TriviaTable {
     /// Returns `true` if two or more newline pieces occur in `[start_byte, end_byte)`.
     #[must_use]
     pub fn has_blank_line_between(&self, start_byte: usize, end_byte: usize) -> bool {
+        let start_idx = self.pieces.partition_point(|p| p.span.end <= start_byte);
         let mut newlines = 0usize;
-        for piece in &self.pieces {
-            if piece.span.end <= start_byte {
-                continue;
-            }
+        for piece in &self.pieces[start_idx..] {
             if piece.span.start >= end_byte {
                 break;
             }

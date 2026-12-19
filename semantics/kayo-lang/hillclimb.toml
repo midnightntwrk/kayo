@@ -57,6 +57,13 @@ applies_to = "modules"
 legs = ["core-eval"]
 compare = ["result"]
 
+[[projection]]
+name = "fmt"
+kind = "fmt"
+oracle = "kayo-dsl-fmt"
+applies_to = "single"
+compare = ["result"]
+
 # --- Part I: Core Data, Functions, Patterns, Termination & Codecs ---
 
 [[program]]
@@ -1541,6 +1548,40 @@ id = "diamond-import"
 project = "corpus/projects/diamond-import"
 expect = "ok:ok"
 
+# --- Part VIII: CST Formatter Dual Corpus (Messy -> Canonical Convergence & Fixed Points) ---
+
+[[program]]
+id = "fmt-hex-and-pipes-in"
+file = "corpus/fmt/hex-and-pipes.in.kayo"
+
+[[program]]
+id = "fmt-hex-and-pipes-out"
+file = "corpus/fmt/hex-and-pipes.out.kayo"
+
+[[program]]
+id = "fmt-trailing-comma-structs-in"
+file = "corpus/fmt/trailing-comma-and-structs.in.kayo"
+
+[[program]]
+id = "fmt-trailing-comma-structs-out"
+file = "corpus/fmt/trailing-comma-and-structs.out.kayo"
+
+[[program]]
+id = "fmt-comments-attachments-in"
+file = "corpus/fmt/comments-and-attachments.in.kayo"
+
+[[program]]
+id = "fmt-comments-attachments-out"
+file = "corpus/fmt/comments-and-attachments.out.kayo"
+
+[[program]]
+id = "fmt-machines-grammars-laws-in"
+file = "corpus/fmt/machines-grammars-laws.in.kayo"
+
+[[program]]
+id = "fmt-machines-grammars-laws-out"
+file = "corpus/fmt/machines-grammars-laws.out.kayo"
+
 # --- Hillclimb Metadata, Case Groups & Declared Obligations ---
 
 [hillclimb]
@@ -1552,6 +1593,7 @@ allowed_effects = []
 lean_proofs = "verified"
 codec_policy = "roundtrip"
 require_compiler_diagnostics = true
+require_fmt = true
 compiler_cases = [
     { file = "corpus/compiler/unresolved-variable.kayo", expect = "unresolved-name" },
     { file = "corpus/compiler/unknown-list-op.kayo", expect = "type-mismatch" },
@@ -1626,6 +1668,72 @@ cases = [
   "183-refuse-u32-sub-underflow", "184-refuse-u64-mul-overflow", "185-refuse-i64-min-div",
   "216-refuse-contextual-sum", "217-refuse-map-entry-overflow", "218-refuse-map-get-or-overflow",
 ]
+
+[[property]]
+name = "fmt-canonical-fixed-points"
+description = "Canonical `corpus/fmt/*.out.kayo` files must be byte-for-byte formatting fixed points"
+projection = "fmt"
+relation = "fixed_point"
+cases = [
+  "fmt-hex-and-pipes-out",
+  "fmt-trailing-comma-structs-out",
+  "fmt-comments-attachments-out",
+  "fmt-machines-grammars-laws-out",
+]
+
+[[property]]
+name = "fmt-converges-hex-and-pipes"
+description = "Messy hex/pipe/generic/bits input converges byte-for-byte to its canonical partner"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out"]
+
+[[property]]
+name = "fmt-eval-equiv-hex-and-pipes"
+description = "Messy and formatted hex/pipe programs execute identically across legs"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out"]
+
+[[property]]
+name = "fmt-converges-trailing-comma-structs"
+description = "Messy steerable struct literals converge byte-for-byte to their canonical partner"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
+
+[[property]]
+name = "fmt-eval-equiv-trailing-comma-structs"
+description = "Messy and formatted steerable struct programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
+
+[[property]]
+name = "fmt-converges-comments-attachments"
+description = "Messy comments (leading, trailing, inline block, EOF, blank lines) converge without teleportation"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out"]
+
+[[property]]
+name = "fmt-converges-machines-grammars-laws"
+description = "Messy machine, grammar sep-list, quantifier law, and fold query converge canonically"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
+
+[[property]]
+name = "fmt-eval-equiv-machines-grammars-laws"
+description = "Messy and formatted machine/grammar/law/query programs execute identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
+
+[[group]]
+key = "fmt"
+label = "CST Formatter"
+prefixes = ["fmt-"]
 
 [[group]]
 key = "modules"
@@ -2089,3 +2197,17 @@ cases = ["z3-arithmetic", "z3-guards", "z3-steps", "z3-uf"]
 id = "regression:runtime"
 category = "Differential regression"
 cases = ["130-patterns-resources-guard-shadow", "131-trace-receivers-and-folds", "132-lexical-let-and-conversions", "133-refuse-wide-fn-overflow", "134-refuse-wide-query-overflow", "135-refuse-wide-machine-call-overflow", "136-refuse-handle-wrong-state", "137-refuse-let-pattern-mismatch", "138-refuse-let-pattern-mismatch", "139-refuse-state-payload-overflow", "129-widths-bytes-wide-calls"]
+
+[[obligation]]
+id = "fmt:token-spelling-and-steering"
+category = "CST Formatter"
+description = "Formatter preserves raw hex literals, pipe chains, nested generics, right-shifts, bits!, and steerable trailing-comma / newline structs"
+cases = ["fmt-hex-and-pipes-in", "fmt-hex-and-pipes-out", "fmt-trailing-comma-structs-in", "fmt-trailing-comma-structs-out"]
+rules = ["fmt_slot::hex_literal", "fmt_slot::pipe_op", "fmt_slot::nested_generics", "fmt_slot::shr_op", "fmt_slot::bits_macro", "fmt_slot::trailing_comma_multiline", "fmt_slot::newline_steered_multiline", "fmt_slot::inline_brace_lit"]
+
+[[obligation]]
+id = "fmt:comments-and-surface"
+category = "CST Formatter"
+description = "Formatter preserves Roslyn/Biome leading, trailing, inline block, EOF comments, blank lines, and grammar/machine surface"
+cases = ["fmt-comments-attachments-in", "fmt-comments-attachments-out", "fmt-machines-grammars-laws-in", "fmt-machines-grammars-laws-out"]
+rules = ["fmt_slot::leading_comment", "fmt_slot::trailing_comment", "fmt_slot::block_comment_inline", "fmt_slot::blank_line_preserved", "fmt_slot::eof_comment", "fmt_slot::grammar_rule", "fmt_slot::grammar_sep_list"]

@@ -1,0 +1,25 @@
+// Steerable single-line vs multi-line struct literals (trailing comma & non-destructive newline steering).
+struct   Point{x:U64,y:U64}
+struct   Env{a:U64,b:U64,c:U64}
+fn   make_point()->Point{new   Point{x:1,y:2}}
+fn   make_env_trailing()->Env{new   Env{a:10,b:20,c:30,}}
+fn   make_env_newline()->Env{
+new   Env{
+a:10,
+b:20,
+c:30
+}
+}
+fn   bump_env(e:Env)->Env{
+new   Env{
+..e,
+a:e.a+1,
+}
+}
+test   fmt_structs{
+let   p=make_point();
+let   e1=make_env_trailing();
+let   e2=make_env_newline();
+let   e3=bump_env(e1);
+(p.x+p.y,e2.a+e2.b+e2.c,e3.a)
+}

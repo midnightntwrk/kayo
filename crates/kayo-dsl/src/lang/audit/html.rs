@@ -293,6 +293,7 @@ fn render_scorecard_table(out: &mut String, report: &AuditReport) {
                     let rel_lbl = match prop.relation {
                         PropertyRelation::EquivalentOutputs => "equivalent_outputs",
                         PropertyRelation::DistinctOutputs => "distinct_outputs",
+                        PropertyRelation::FixedPoint => "fixed_point",
                     };
                     let deficit = if prop.holds {
                         format!(
@@ -1080,6 +1081,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                 let rel = match p.relation {
                     PropertyRelation::EquivalentOutputs => "equivalent_outputs",
                     PropertyRelation::DistinctOutputs => "distinct_outputs",
+                    PropertyRelation::FixedPoint => "fixed_point",
                 };
                 let _ = writeln!(
                     out,
@@ -1100,6 +1102,7 @@ fn render_mutations_panel(out: &mut String, report: &AuditReport) {
                 let rel = match p.relation {
                     PropertyRelation::EquivalentOutputs => "equivalent_outputs",
                     PropertyRelation::DistinctOutputs => "distinct_outputs",
+                    PropertyRelation::FixedPoint => "fixed_point",
                 };
                 let _ = writeln!(
                     tbl,

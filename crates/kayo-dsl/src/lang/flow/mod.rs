@@ -1682,6 +1682,10 @@ struct MutationEditToml {
 /// # Errors
 ///
 /// Returns [`LangError`] on I/O, TOML parse, or invalid/ambiguous `find` pattern errors.
+#[expect(
+    clippy::too_many_lines,
+    reason = "loads and strictly validates MUTATIONS.toml with raw and token-sequence matching"
+)]
 pub fn load_mutations_toml(
     mut_path: &Path,
     spec_root: &Path,
@@ -1736,25 +1740,56 @@ pub fn load_mutations_toml(
                 })?
             };
             let match_count = cur.matches(&ed.find).count();
-            if match_count == 0 {
-                return Err(LangError::Backend {
-                    backend: "mutations",
-                    detail: format!(
-                        "mutation `{}` find pattern not found in `{}`",
-                        entry.id, ed.file
-                    ),
-                });
+            match match_count.cmp(&1) {
+                std::cmp::Ordering::Equal => {
+                    by_file.insert(ed.file.clone(), cur.replacen(&ed.find, &ed.replace, 1));
+                }
+                std::cmp::Ordering::Greater => {
+                    return Err(LangError::Backend {
+                        backend: "mutations",
+                        detail: format!(
+                            "mutation `{}` find pattern matched {match_count} times in `{}` (must be unique)",
+                            entry.id, ed.file
+                        ),
+                    });
+                }
+                std::cmp::Ordering::Less => {
+                    // Whitespace-insensitive token-sequence fallback: formatting changes never
+                    // break curated `MUTATIONS.toml` edits while still enforcing strict uniqueness.
+                    let token_matches = find_token_sequence_matches(&cur, &ed.find);
+                    match token_matches.as_slice() {
+                        [(start, end)] => {
+                            let mut patched = String::with_capacity(
+                                cur.len().saturating_sub(end - start) + ed.replace.len(),
+                            );
+                            patched.push_str(&cur[..*start]);
+                            patched.push_str(&ed.replace);
+                            patched.push_str(&cur[*end..]);
+                            by_file.insert(ed.file.clone(), patched);
+                        }
+                        [] => {
+                            return Err(LangError::Backend {
+                                backend: "mutations",
+                                detail: format!(
+                                    "mutation `{}` find pattern not found in `{}`",
+                                    entry.id, ed.file
+                                ),
+                            });
+                        }
+                        many => {
+                            return Err(LangError::Backend {
+                                backend: "mutations",
+                                detail: format!(
+                                    "mutation `{}` token-sequence find pattern matched {} times in `{}` (must be unique)",
+                                    entry.id,
+                                    many.len(),
+                                    ed.file
+                                ),
+                            });
+                        }
+                    }
+                }
             }
-            if match_count > 1 {
-                return Err(LangError::Backend {
-                    backend: "mutations",
-                    detail: format!(
-                        "mutation `{}` find pattern matched {match_count} times in `{}` (must be unique)",
-                        entry.id, ed.file
-                    ),
-                });
-            }
-            by_file.insert(ed.file.clone(), cur.replacen(&ed.find, &ed.replace, 1));
         }
         let mut overrides = BTreeMap::new();
         for (rel, patched) in by_file {
@@ -1775,6 +1810,45 @@ pub fn load_mutations_toml(
         });
     }
     Ok(out)
+}
+
+/// Finds every contiguous non-trivia token-sequence occurrence of `needle` inside `haystack`,
+/// returning exact `(start_byte, end_byte)` ranges in `haystack`.
+///
+/// Whitespace, indentation, line breaks, and comments between tokens are ignored so formatting
+/// changes never break curated `MUTATIONS.toml` edits, while token spelling stays exact.
+fn find_token_sequence_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let (Ok(hay_toks), Ok(nee_toks)) = (
+        crate::lang::token::lex(haystack),
+        crate::lang::token::lex(needle),
+    ) else {
+        return Vec::new();
+    };
+    let hay: Vec<_> = hay_toks
+        .into_iter()
+        .filter(|t| !matches!(t.kind, crate::lang::token::TokenKind::Eof))
+        .collect();
+    let nee: Vec<&str> = nee_toks
+        .iter()
+        .filter(|t| !matches!(t.kind, crate::lang::token::TokenKind::Eof))
+        .filter_map(|t| needle.get(t.span.start..t.span.end))
+        .collect();
+    if nee.is_empty() || nee.len() > hay.len() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for i in 0..=(hay.len() - nee.len()) {
+        let ok = nee.iter().enumerate().all(|(j, want)| {
+            let sp = hay[i + j].span;
+            haystack.get(sp.start..sp.end) == Some(*want)
+        });
+        if ok {
+            let start = hay[i].span.start;
+            let end = hay[i + nee.len() - 1].span.end;
+            matches.push((start, end));
+        }
+    }
+    matches
 }
 
 /// Dynamic coverage accumulated across all corpus vectors in a flow.

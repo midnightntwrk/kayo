@@ -322,7 +322,7 @@ fn builtin(op: BuiltinOp, args: List<CoreVal>) -> Result<CoreVal, Exit> {
         (BuiltinOp::MapGet, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Opt(Map::get(m, k))),
         (BuiltinOp::MapGetOr, [CoreVal::Dict(m), k, d]) => Result::Ok(Map::get_or(m, k, d)),
         (BuiltinOp::MapContains, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Bool(Map::contains(m, k))),
-        (BuiltinOp::MapRemove, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Dict(Map::remove(m, k))),
+        (BuiltinOp::MapRemove, [CoreVal::Dict(m), k]) => Result::Ok(CoreVal::Dict(Map::remove (m, k))),
         (BuiltinOp::MapEntries, [CoreVal::Dict(m)]) => Result::Ok(CoreVal::Seq(entry_pairs(m))),
         (BuiltinOp::SetEmpty, []) => Result::Ok(CoreVal::Keys(Map::empty())),
         (BuiltinOp::SetInsert, [CoreVal::Keys(m), k]) => Result::Ok(CoreVal::Keys(Map::insert(m, k, CoreVal::Unit))),

@@ -27,11 +27,13 @@ grammar KayoLang: KayoLex <-> KProgram {
     KProgram {
         items:KTopItem* tests:KTestDecl* <-> KProgram::Program(items, tests);
     }
+
     KTopItem {
         "import" Ident(m) "::" "{" ids:KIdList "}" ";" <-> KTopItem::Import(m, ids);
         "pub" d:KPubDecl <-> KTopItem::Pub(d);
         d:KPubDecl <-> d;
     }
+
     // Declarations that may carry `pub`, exactly as in the Rust parser.
     KPubDecl -> KTopItem {
         "tapes" Ident(n) "{" ts:KTapeDeclList "}" <-> KTopItem::TapesGroup(n, ts);
@@ -49,15 +51,18 @@ grammar KayoLang: KayoLex <-> KProgram {
         "mapping" Ident(n) ":" a:KType "<->" b:KType "{" arms:KMappingArmList "}" <-> KTopItem::Mapping(n, a, b, arms);
         "grammar" Ident(n) ":" Ident(src) "<->" Ident(ast) "{" ds:KGrammarItemDecl* "}" <-> KTopItem::Grammar(n, src, ast, ds);
     }
+
     KOptTypeParams {
         <-> KOptTypeParams::None;
         "<" ids:KIdList ">" <-> KOptTypeParams::Some(ids);
     }
+
     KAttr {
         "#" "[" Ident(k) "]" <-> KAttr::Flag(k);
         "#" "[" Ident(k) "(" Ident(v) ")" "]" <-> KAttr::Arg(k, v);
         "#" "[" "decreases" "(" e:KExpr ")" "]" <-> KAttr::Decreases(e);
     }
+
     // 2. Types
     KType {
         "Unit" <-> KType::Unit;
@@ -75,9 +80,11 @@ grammar KayoLang: KayoLex <-> KProgram {
         Ident(n) "<" ts:KTypeList ">" <-> KType::Generic(n, ts);
         "(" a:KType "," rest:KTypeList ")" <-> KType::Tuple(a, rest);
     }
+
     KFieldDecl {
         Ident(n) ":" ty:KType <-> KFieldDecl::Field(n, ty);
     }
+
     KVariantDecl {
         Ident(n) <-> KVariantDecl::Unit(n);
         Ident(n) "(" ts:KTypeList ")" <-> KVariantDecl::Tuple(n, ts);
@@ -86,54 +93,68 @@ grammar KayoLang: KayoLex <-> KProgram {
         "terminal" Ident(n) "(" ts:KTypeList ")" <-> KVariantDecl::TermTuple(n, ts);
         "terminal" Ident(n) "{" fs:KFieldDeclList "}" <-> KVariantDecl::TermStruct(n, fs);
     }
+
     KParam {
         Ident(n) ":" ty:KType <-> KParam::Param(n, ty);
     }
+
     // 3. Functions
     KFnDecl {
         attrs:KAttr* "fn" Ident(n) tps:KOptTypeParams "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::Fn(attrs, n, tps, ps, ret, req, body);
         attrs:KAttr* "partial" "fn" Ident(n) tps:KOptTypeParams "(" ps:KParamList ")" "->" ret:KType req:KOptRequires? "{" body:KBlock "}" <-> KFnDecl::PartialFn(attrs, n, tps, ps, ret, req, body);
     }
+
     KOptRequires -> KExpr {
         "requires" e:KNoBraceExpr <-> e;
     }
+
     // 4. Tapes, Machines, and Compose
     KTapeDecl {
         Ident(n) ":" ty:KType <-> KTapeDecl::Rw(n, ty);
         "readonly" Ident(n) ":" ty:KType <-> KTapeDecl::Ro(n, ty);
         ".." Ident(g) <-> KTapeDecl::Spread(g);
     }
+
     KOptRefines -> Str {
         "refines" Ident(base) <-> base;
     }
+
     KOptHooks -> KIdList {
         "[" hs:KIdList "]" <-> hs;
     }
+
     KOptEmits -> Str {
         "emits" Ident(ev) <-> ev;
     }
+
     KMachineDecl {
         "machine" Ident(n) hs:KOptHooks? rf:KOptRefines? em:KOptEmits? "{" items:KMachineItem* "}" <-> KMachineDecl::Machine(n, hs, rf, em, items);
     }
+
     KMachineItem {
         "tapes" "{" ts:KTapeDeclList "}" <-> KMachineItem::Tapes(ts);
         "states" "{" vs:KVariantList "}" <-> KMachineItem::States(vs);
         r:KRuleDecl <-> KMachineItem::Rule(r);
         "remove" "rule" Ident(n) ";" <-> KMachineItem::RemoveRule(n);
     }
+
     KOptRuleParams -> KParamList {
         "(" ps:KParamList ")" <-> ps;
     }
+
     KOptRetTy -> KType {
         "->" ty:KType <-> ty;
     }
+
     KOptWhere -> KBlock {
         "where" "{" b:KBlock "}" <-> b;
     }
+
     KRuleDecl {
         "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptWhere? <-> KRuleDecl::Rule(n, ps, ret, body, wh);
         "override" "rule" Ident(n) ps:KOptRuleParams? ret:KOptRetTy? body:KRuleBody wh:KOptWhere? <-> KRuleDecl::OverrideRule(n, ps, ret, body, wh);
     }
+
     KRuleBody {
         "{" ds:KTapeDiffList "}" <-> KRuleBody::Plain(ds);
         ":" from:KStatePat "->" Ident(to) "(" args:KExprList ")" "{" ds:KTapeDiffList "}" <-> KRuleBody::TransTuple(from, to, args, ds);
@@ -141,26 +162,31 @@ grammar KayoLang: KayoLex <-> KProgram {
         ":" from:KStatePat "->" "match" scr:KCondExpr "{" arms:KStateMatchArmList "}" "{" ds:KTapeDiffList "}" <-> KRuleBody::TransMatch(from, scr, arms, ds);
         ":" from:KStatePat "->" Ident(to) "{" first:KTapeOrInitList "}" tail:KRuleSecondBrace <-> KRuleBody::TransBrace(from, to, first, tail);
     }
+
     KRuleSecondBrace {
         <-> KRuleSecondBrace::None;
         "{" ds:KTapeDiffList "}" <-> KRuleSecondBrace::Diffs(ds);
     }
+
     KTapeOrInit {
         Ident(n) ":" e:KExpr <-> KTapeOrInit::ReadOrInit(n, e);
         Ident(n) ":" "_" <-> KTapeOrInit::ReadWild(n);
         Ident(n) ":" e:KExpr "=>" rhs:KExpr <-> KTapeOrInit::WriteExpr(n, e, rhs);
         Ident(n) ":" "_" "=>" rhs:KExpr <-> KTapeOrInit::WriteWild(n, rhs);
     }
+
     KTapeOrInitList {
         <-> KTapeOrInitList::Nil;
         x:KTapeOrInit <-> KTapeOrInitList::Single(x);
         x:KTapeOrInit "," rest:KTapeOrInitList <-> KTapeOrInitList::Cons(x, rest);
     }
+
     KStatePat {
         Ident(n) <-> KStatePat::Unit(n);
         Ident(n) "(" ps:KPatList ")" <-> KStatePat::Tuple(n, ps);
         Ident(n) "{" fs:KFieldPatList "}" <-> KStatePat::Struct(n, fs);
     }
+
     KStateExpr {
         Ident(n) <-> KStateExpr::Unit(n);
         Ident(n) "(" args:KExprList ")" <-> KStateExpr::Tuple(n, args);
@@ -168,52 +194,65 @@ grammar KayoLang: KayoLex <-> KProgram {
         "if" c:KCondExpr "{" t:KStateExpr "}" "else" "{" f:KStateExpr "}" <-> KStateExpr::If(c, t, f);
         "match" scr:KCondExpr "{" arms:KStateMatchArmList "}" <-> KStateExpr::Match(scr, arms);
     }
+
     KStateMatchArm {
         p:KPat "=>" st:KStateExpr <-> KStateMatchArm::Arm(p, st);
     }
+
     KStateMatchArmList {
         a:KStateMatchArm <-> KStateMatchArmList::Single(a);
         a:KStateMatchArm "," rest:KStateMatchArmList <-> KStateMatchArmList::Cons(a, rest);
     }
+
     KTapeDiff {
         Ident(n) ":" p:KPat <-> KTapeDiff::Read(n, p);
         Ident(n) ":" p:KPat "=>" rhs:KExpr <-> KTapeDiff::Write(n, p, rhs);
     }
+
     // 5. Effects, Laws, Codecs, Tokens, Grammars, Tests
     KEffectBind {
         Ident(eff) "=>" Ident(h) <-> KEffectBind::Bind(eff, h);
     }
+
     KEffectBindList {
         <-> KEffectBindList::Nil;
         b:KEffectBind <-> KEffectBindList::Single(b);
         b:KEffectBind "," rest:KEffectBindList <-> KEffectBindList::Cons(b, rest);
     }
+
     KHandleEffectBinds -> KEffectBindList {
         Ident(eff) "=>" Ident(h) <-> KEffectBindList::One(eff, h);
         "{" bs:KEffectBindList "}" <-> bs;
     }
+
     KHookItem {
         "fn" Ident(n) "(" ps:KParamList ")" "->" ret:KType ";" <-> KHookItem::FnSig(n, ps, ret);
         l:KLawDecl <-> KHookItem::Law(l);
     }
+
     KLawDecl {
         "law" Ident(n) ":" body:KLawBody ";" <-> KLawDecl::Law(n, body);
     }
+
     KLawBody {
         pred:KArmExpr <-> KLawBody::Expr(pred);
         "forall" "[" es:KListPatElemList "]" "in" Ident(m) "::" Ident(dom) "." pred:KArmExpr <-> KLawBody::ForallSlice(es, m, dom, pred);
         "forall" ps:KParamList "." pred:KArmExpr <-> KLawBody::ForallVals(ps, pred);
     }
+
     KMappingArm {
         lhs:KPat "<->" rhs:KPat <-> KMappingArm::Arm(lhs, rhs);
     }
+
     KTokenDecl {
         ".." Ident(g) <-> KTokenDecl::Spread(g);
         attrs:KAttr* Ident(n) ty:KOptTypeAnn? "=" StrLit(pat) <-> KTokenDecl::Token(attrs, n, ty, pat);
     }
+
     KOptTypeAnn -> KType {
         ":" ty:KType <-> ty;
     }
+
     KGrammarItemDecl {
         attrs:KAttr* "token" Ident(n) ty:KOptTypeAnn? "=" StrLit(pat) ";" <-> KGrammarItemDecl::InlineToken(attrs, n, ty, pat);
         "precedence" "{" lvls:KPrecLevel* "}" <-> KGrammarItemDecl::Precedence(lvls);
@@ -221,9 +260,11 @@ grammar KayoLang: KayoLex <-> KProgram {
         s:KGrammarLitSym syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarItemDecl::RuleLead(s, syms, rhs);
         Ident(id) tail:KGrammarIdentTail <-> KGrammarItemDecl::IdentRule(id, tail);
     }
+
     KGrammarLitSym -> KGrammarSym {
         StrLit(s) <-> KGrammarSym::Lit(s);
     }
+
     KGrammarIdentTail {
         "->" Ident(ast) "{" ds:KGrammarItemDecl* "}" <-> KGrammarIdentTail::NonTermBlock(ast, ds);
         "{" ds:KGrammarItemDecl* "}" <-> KGrammarIdentTail::NonTermBlockSelf(ds);
@@ -236,19 +277,23 @@ grammar KayoLang: KayoLex <-> KProgram {
         ":" "{" Ident(nt) StrLit(sep) "}" "+" syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::TypedSep1Rule(nt, sep, syms, rhs);
         syms:KGrammarSym* "<->" rhs:KGrammarRhs ";" <-> KGrammarIdentTail::NonTermRule(syms, rhs);
     }
+
     KPrecLevel {
         "left" cs:KQualCtorList ";" <-> KPrecLevel::Left(cs);
         "right" cs:KQualCtorList ";" <-> KPrecLevel::Right(cs);
         "non_assoc" cs:KQualCtorList ";" <-> KPrecLevel::NonAssoc(cs);
         cs:KQualCtorList ";" <-> KPrecLevel::Default(cs);
     }
+
     KQualCtor {
         Ident(e) "::" Ident(v) <-> KQualCtor::Ctor(e, v);
     }
+
     KQualCtorList {
         c:KQualCtor <-> KQualCtorList::Single(c);
         c:KQualCtor "," rest:KQualCtorList <-> KQualCtorList::Cons(c, rest);
     }
+
     KGrammarSym {
         StrLit(s) <-> KGrammarSym::Lit(s);
         Ident(tok) "(" Ident(v) ")" <-> KGrammarSym::TokCap(tok, v);
@@ -260,25 +305,31 @@ grammar KayoLang: KayoLex <-> KProgram {
         Ident(v) ":" "{" Ident(nt) StrLit(sep) "}" "*" <-> KGrammarSym::TypedSep0(v, nt, sep);
         Ident(v) ":" "{" Ident(nt) StrLit(sep) "}" "+" <-> KGrammarSym::TypedSep1(v, nt, sep);
     }
+
     KGrammarRhs {
         Ident(e) "::" Ident(v) "(" args:KIdList ")" <-> KGrammarRhs::Ctor(e, v, args);
         Ident(e) "::" Ident(v) <-> KGrammarRhs::UnitCtor(e, v);
         Ident(v) <-> KGrammarRhs::BracketVar(v);
     }
+
     KOptWith -> KHookBindList {
         "with" "{" bs:KHookBindList "}" <-> bs;
     }
+
     KTestDecl {
         "test" Ident(n) wh:KOptWith? "{" body:KBlock "}" <-> KTestDecl::Test(n, wh, body);
     }
+
     KHookBind {
         Ident(h) "::" Ident(op) "(" args:KExprList ")" "=>" res:KExpr <-> KHookBind::Bind(h, op, args, res);
     }
+
     // 6. Patterns
     KPat {
         a:KPatAtom <-> a;
         l:KPat "|" r:KPatAtom <-> KPat::Or(l, r);
     }
+
     KPatAtom -> KPat {
         "_" <-> KPat::Wild;
         Ident(x) <-> KPat::Var(x);
@@ -298,6 +349,7 @@ grammar KayoLang: KayoLex <-> KProgram {
         Ident(e) "::" Ident(v) "{" fs:KFieldPatList "}" <-> KPat::CtorStruct(e, v, fs);
         Ident(s) "{" fs:KFieldPatList "}" <-> KPat::Struct(s, fs);
     }
+
     // Pattern after `is` (omits bare struct `{ ... }` so `if x is M::Done { ... }` has 0 conflicts!)
     KIsPat -> KPat {
         "_" <-> KPat::Wild;
@@ -313,20 +365,24 @@ grammar KayoLang: KayoLex <-> KProgram {
         Ident(e) "::" Ident(v) <-> KPat::CtorUnit(e, v);
         Ident(e) "::" Ident(v) "(" ps:KPatList ")" <-> KPat::CtorTuple(e, v, ps);
     }
+
     KListPatElem {
         ".." <-> KListPatElem::RestWild;
         Ident(x) "@" ".." <-> KListPatElem::RestBind(x);
         p:KPat <-> KListPatElem::Elem(p);
     }
+
     KFieldPat {
         Ident(n) <-> KFieldPat::Shorthand(n);
         Ident(n) ":" p:KPat <-> KFieldPat::Field(n, p);
     }
+
     KBitField {
         NumLit(v) ":" NumLit(w) <-> KBitField::Lit(v, w);
         HexLit(v) ":" NumLit(w) <-> KBitField::HexLit(v, w);
         Ident(x) ":" NumLit(w) <-> KBitField::Var(x, w);
     }
+
     // 7. Blocks, Statements, Match & Handle Arms
     KBlock {
         <-> KBlock::Empty;
@@ -334,47 +390,58 @@ grammar KayoLang: KayoLex <-> KProgram {
         e:KExpr ";" rest:KBlock <-> KBlock::ExprSeq(e, rest);
         s:KStmt rest:KBlock <-> KBlock::StmtSeq(s, rest);
     }
+
     KStmt {
         "let" p:KPat ty:KOptTypeAnn? "=" val:KExpr ";" <-> KStmt::Let(p, ty, val);
         "requires" e:KExpr ";" <-> KStmt::Requires(e);
         "emit" e:KExpr ";" <-> KStmt::Emit(e);
         "discard" e:KExpr ";" <-> KStmt::Discard(e);
     }
+
     KArmExpr -> KExpr {
         e:KExpr <-> e;
         "let" p:KPat ty:KOptTypeAnn? "=" val:KExpr ";" body:KArmExpr <-> KExpr::Let(p, ty, val, body);
     }
+
     KMatchArm {
         p:KPat wh:KOptWhere? "=>" rhs:KArmExpr <-> KMatchArm::Arm(p, wh, rhs);
     }
+
     KHandleArm {
         sp:KStatePat "=>" rhs:KArmExpr <-> KHandleArm::Arm(sp, rhs);
     }
+
     KFieldInit {
         Ident(n) <-> KFieldInit::Shorthand(n);
         Ident(n) ":" e:KExpr <-> KFieldInit::Init(n, e);
         ".." e:KExpr <-> KFieldInit::Spread(e);
     }
+
     KListElem {
         e:KExpr <-> KListElem::Expr(e);
         Ident(r) "@" ".." <-> KListElem::Spread(r);
     }
+
     KListElemList {
         <-> KListElemList::Nil;
         e:KListElem <-> KListElemList::Single(e);
         e:KListElem "," rest:KListElemList <-> KListElemList::Cons(e, rest);
     }
+
     KOptElse -> KExpr {
         "else" "{" b:KBlock "}" <-> KExpr::Block(b);
         "else" e:KIfExpr <-> e;
     }
+
     KIfExpr -> KExpr {
         "if" c:KCondExpr "{" t:KBlock "}" el:KOptElse? <-> KExpr::If(c, t, el);
     }
+
     // Condition/scrutinee expression (omits bare `Enum::Variant { ... }` before `{`!)
     KCondExpr {
         e:KNoBraceExpr <-> KCondExpr::Wrap(e);
     }
+
     KNoBraceExpr -> KExpr {
         "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
@@ -417,21 +484,38 @@ grammar KayoLang: KayoLex <-> KProgram {
         a "&&" b <-> KExpr::And(a, b);
         a "||" b <-> KExpr::Or(a, b);
         a "==>" b <-> KExpr::Implies(a, b);
+
         precedence {
-            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try;
-            right KExpr::Neg, KExpr::Not;
-            left KExpr::Mul, KExpr::Div, KExpr::Rem;
-            left KExpr::Add, KExpr::Sub, KExpr::Concat;
-            left KExpr::Shl, KExpr::Shr;
+            left KExpr::Field,
+            KExpr::Index,
+            KExpr::MethodCall,
+            KExpr::Try;
+            right KExpr::Neg,
+            KExpr::Not;
+            left KExpr::Mul,
+            KExpr::Div,
+            KExpr::Rem;
+            left KExpr::Add,
+            KExpr::Sub,
+            KExpr::Concat;
+            left KExpr::Shl,
+            KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
             left KExpr::BitOr;
-            non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
+            non_assoc KExpr::IsPat,
+            KExpr::Eq,
+            KExpr::Ne,
+            KExpr::Lt,
+            KExpr::Le,
+            KExpr::Gt,
+            KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
             right KExpr::Implies;
         }
     }
+
     // 8. Full Expressions with explicit operator precedence (tightest -> loosest)
     KExpr {
         "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
@@ -490,115 +574,153 @@ grammar KayoLang: KayoLex <-> KProgram {
         a "||" b <-> KExpr::Or(a, b);
         a "==>" b <-> KExpr::Implies(a, b);
         a "|>" b <-> KExpr::Pipe(a, b);
+
         precedence {
-            left KExpr::Field, KExpr::Index, KExpr::MethodCall, KExpr::Try, KExpr::Handle;
-            right KExpr::Neg, KExpr::Not;
-            left KExpr::Mul, KExpr::Div, KExpr::Rem;
-            left KExpr::Add, KExpr::Sub, KExpr::Concat;
-            left KExpr::Shl, KExpr::Shr;
+            left KExpr::Field,
+            KExpr::Index,
+            KExpr::MethodCall,
+            KExpr::Try,
+            KExpr::Handle;
+            right KExpr::Neg,
+            KExpr::Not;
+            left KExpr::Mul,
+            KExpr::Div,
+            KExpr::Rem;
+            left KExpr::Add,
+            KExpr::Sub,
+            KExpr::Concat;
+            left KExpr::Shl,
+            KExpr::Shr;
             left KExpr::BitAnd;
             left KExpr::BitXor;
             left KExpr::BitOr;
-            non_assoc KExpr::IsPat, KExpr::Eq, KExpr::Ne, KExpr::Lt, KExpr::Le, KExpr::Gt, KExpr::Ge;
+            non_assoc KExpr::IsPat,
+            KExpr::Eq,
+            KExpr::Ne,
+            KExpr::Lt,
+            KExpr::Le,
+            KExpr::Gt,
+            KExpr::Ge;
             left KExpr::And;
             left KExpr::Or;
             right KExpr::Implies;
             left KExpr::Pipe;
-            right KExpr::Lambda, KExpr::Forall, KExpr::Exists;
+            right KExpr::Lambda,
+            KExpr::Forall,
+            KExpr::Exists;
         }
     }
+
     // 9. Strict LALR(1) Optional-Trailing-Comma Sequence Helpers
     KIdList {
         <-> KIdList::Nil;
         Ident(x) <-> KIdList::Single(x);
         Ident(x) "," rest:KIdList <-> KIdList::Cons(x, rest);
     }
+
     KTypeList {
         <-> KTypeList::Nil;
         t:KType <-> KTypeList::Single(t);
         t:KType "," rest:KTypeList <-> KTypeList::Cons(t, rest);
     }
+
     KFieldDeclList {
         <-> KFieldDeclList::Nil;
         f:KFieldDecl <-> KFieldDeclList::Single(f);
         f:KFieldDecl "," rest:KFieldDeclList <-> KFieldDeclList::Cons(f, rest);
     }
+
     KVariantList {
         <-> KVariantList::Nil;
         v:KVariantDecl <-> KVariantList::Single(v);
         v:KVariantDecl "," rest:KVariantList <-> KVariantList::Cons(v, rest);
     }
+
     KParamList {
         <-> KParamList::Nil;
         p:KParam <-> KParamList::Single(p);
         p:KParam "," rest:KParamList <-> KParamList::Cons(p, rest);
     }
+
     KTapeDeclList {
         <-> KTapeDeclList::Nil;
         t:KTapeDecl <-> KTapeDeclList::Single(t);
         t:KTapeDecl "," rest:KTapeDeclList <-> KTapeDeclList::Cons(t, rest);
     }
+
     KTapeDiffList {
         <-> KTapeDiffList::Nil;
         d:KTapeDiff <-> KTapeDiffList::Single(d);
         d:KTapeDiff "," rest:KTapeDiffList <-> KTapeDiffList::Cons(d, rest);
     }
+
     KMappingArmList {
         <-> KMappingArmList::Nil;
         a:KMappingArm <-> KMappingArmList::Single(a);
         a:KMappingArm "," rest:KMappingArmList <-> KMappingArmList::Cons(a, rest);
     }
+
     KTokenDeclList {
         <-> KTokenDeclList::Nil;
         t:KTokenDecl <-> KTokenDeclList::Single(t);
         t:KTokenDecl "," rest:KTokenDeclList <-> KTokenDeclList::Cons(t, rest);
     }
+
     KHookBindList {
         <-> KHookBindList::Nil;
         b:KHookBind <-> KHookBindList::Single(b);
         b:KHookBind "," rest:KHookBindList <-> KHookBindList::Cons(b, rest);
     }
+
     KPatList {
         <-> KPatList::Nil;
         p:KPat <-> KPatList::Single(p);
         p:KPat "," rest:KPatList <-> KPatList::Cons(p, rest);
     }
+
     KLambdaPatList -> KPatList {
         <-> KPatList::Nil;
         p:KPatAtom <-> KPatList::Single(p);
         p:KPatAtom "," rest:KLambdaPatList <-> KPatList::Cons(p, rest);
     }
+
     KListPatElemList {
         <-> KListPatElemList::Nil;
         e:KListPatElem <-> KListPatElemList::Single(e);
         e:KListPatElem "," rest:KListPatElemList <-> KListPatElemList::Cons(e, rest);
     }
+
     KFieldPatList {
         <-> KFieldPatList::Nil;
         ".." <-> KFieldPatList::Rest;
         f:KFieldPat <-> KFieldPatList::Single(f);
         f:KFieldPat "," rest:KFieldPatList <-> KFieldPatList::Cons(f, rest);
     }
+
     KBitFieldList {
         <-> KBitFieldList::Nil;
         b:KBitField <-> KBitFieldList::Single(b);
         b:KBitField "," rest:KBitFieldList <-> KBitFieldList::Cons(b, rest);
     }
+
     KFieldInitList {
         <-> KFieldInitList::Nil;
         f:KFieldInit <-> KFieldInitList::Single(f);
         f:KFieldInit "," rest:KFieldInitList <-> KFieldInitList::Cons(f, rest);
     }
+
     KExprList {
         <-> KExprList::Nil;
         e:KExpr <-> KExprList::Single(e);
         e:KExpr "," rest:KExprList <-> KExprList::Cons(e, rest);
     }
+
     KMatchArmList {
         <-> KMatchArmList::Nil;
         a:KMatchArm <-> KMatchArmList::Single(a);
         a:KMatchArm "," rest:KMatchArmList <-> KMatchArmList::Cons(a, rest);
     }
+
     KHandleArmList {
         <-> KHandleArmList::Nil;
         a:KHandleArm <-> KHandleArmList::Single(a);

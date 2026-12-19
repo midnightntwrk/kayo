@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 //! Recursive-descent + Pratt parser for finalized `kayo-lang`.
 
+pub mod cst;
 mod decl;
 mod expr;
 mod grammar;
 mod pat;
+
+pub use cst::{CstParseResult, KayoSyntaxKind, parse_cst};
 
 use crate::lang::ast::{Program, TopItem, TypeExpr};
 use crate::lang::span::{LangError, Span};
@@ -17,6 +20,15 @@ use crate::lang::token::{Token, TokenKind, lex};
 /// Returns [`LangError::Parse`] on any lexical or syntax error.
 pub fn parse_program(src: &str) -> Result<Program, LangError> {
     let tokens = lex(src)?;
+    parse_tokens(tokens)
+}
+
+/// Parse an already-lexed [`Token`] stream (terminated by [`TokenKind::Eof`]) into a [`Program`].
+///
+/// # Errors
+///
+/// Returns [`LangError::Parse`] on any syntax error.
+pub fn parse_tokens(tokens: Vec<Token>) -> Result<Program, LangError> {
     let mut parser = Parser::new(tokens);
     parser.parse_program()
 }
@@ -24,8 +36,6 @@ pub fn parse_program(src: &str) -> Result<Program, LangError> {
 pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) pos: usize,
-    /// Pending second `>` when splitting a `>>` token while closing nested generic types.
-    pub(super) pending_gt: Option<Span>,
     /// Disables `Enum::Variant { ... }` brace parsing inside unparenthesized `if`/`match` headers.
     pub(super) no_struct_brace: bool,
 }
@@ -35,7 +45,6 @@ impl Parser {
         Self {
             tokens,
             pos: 0,
-            pending_gt: None,
             no_struct_brace: false,
         }
     }
@@ -90,21 +99,7 @@ impl Parser {
     }
 
     fn expect_gt(&mut self) -> Result<Span, LangError> {
-        if let Some(sp) = self.pending_gt.take() {
-            return Ok(sp);
-        }
-        match self.peek_kind() {
-            TokenKind::Gt => Ok(self.bump().span),
-            TokenKind::Shr => {
-                let sp = self.bump().span;
-                self.pending_gt = Some(Span::new(sp.start + 1, sp.end, sp.line, sp.col + 1));
-                Ok(Span::new(sp.start, sp.start + 1, sp.line, sp.col))
-            }
-            other => Err(LangError::parse(
-                self.span(),
-                format!("expected `>`, found `{other:?}`"),
-            )),
-        }
+        self.expect(&TokenKind::Gt, "`>`")
     }
 
     fn expect_ident(&mut self) -> Result<(String, Span), LangError> {
@@ -328,8 +323,7 @@ impl Parser {
             _ => {
                 let mut args = Vec::new();
                 if self.eat(&TokenKind::Lt) {
-                    while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Shr
-                    {
+                    while *self.peek_kind() != TokenKind::Gt {
                         args.push(self.parse_type()?);
                         if !self.eat(&TokenKind::Comma) {
                             break;

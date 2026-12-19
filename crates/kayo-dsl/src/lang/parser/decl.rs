@@ -54,7 +54,7 @@ impl Parser {
     pub(super) fn parse_opt_type_params(&mut self) -> Result<Vec<String>, LangError> {
         let mut params = Vec::new();
         if self.eat(&TokenKind::Lt) {
-            while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Shr {
+            while *self.peek_kind() != TokenKind::Gt {
                 let (tp, _) = self.expect_ident()?;
                 params.push(tp);
                 if !self.eat(&TokenKind::Comma) {

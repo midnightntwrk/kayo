@@ -45,6 +45,10 @@ use spec_flow::{rel_display, run_external_driver_audit, run_kayo_corpus_audit};
 /// Optional `[audit]` settings read directly from `FLOW.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML manifest boolean flags in [hillclimb] / [audit]"
+)]
 pub struct AuditSettings {
     /// Required determinism policy.
     #[serde(default)]
@@ -109,6 +113,9 @@ pub struct AuditSettings {
     /// permitting specific named Tier C or GLR grammars.
     #[serde(default)]
     pub grammar_class_overrides: BTreeMap<String, GrammarClassRequirement>,
+    /// Require every `[spec]` `.kayo` file to be canonically formatted (`kayo fmt --check`).
+    #[serde(default)]
+    pub require_fmt: bool,
     /// Require every static refusal code registered in `DIAGNOSTIC_CATALOG` to be exercised by at
     /// least one corpus case in this `hillclimb.toml`.
     #[serde(default)]
@@ -126,6 +133,8 @@ pub enum PropertyRelation {
     EquivalentOutputs,
     /// Every pair of listed cases must produce pairwise distinct projected results.
     DistinctOutputs,
+    /// Every listed case must be a formatting fixed point (`blake3(fmt(src)) == blake3(src)`).
+    FixedPoint,
 }
 
 /// User-declared cross-case metamorphic `[[property]]` in `FLOW.toml`.

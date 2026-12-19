@@ -1,18 +1,26 @@
-//! `kayo fmt` command: deterministic, self-checking formatter for `.kayo` files.
+//! `kayo fmt` command: deterministic, self-checking CST-native formatter for `.kayo` files and
+//! user-defined `grammar` DSLs.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use clap::Args;
 use kayo_check::atomic_write;
-use kayo_dsl::lang::fmt::{format_source, is_source_corpus_excluded};
+use kayo_dsl::lang::fmt::{
+    FormatOptions, SmashedLineLint, SourceCorpusExclusionCache, format_source_detailed,
+};
 use serde::Serialize;
 
 use crate::CliError;
 
 /// Command-line arguments for `kayo fmt`.
 #[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap CLI flags for --check, --stdout, --include-source-corpus, --staged, --changed"
+)]
 pub struct FmtArgs {
     /// `.kayo` files or directories to format (defaults to current directory `.`).
     pub paths: Vec<PathBuf>,
@@ -25,6 +33,15 @@ pub struct FmtArgs {
     /// Include `driver = "source"` corpus files declared in `hillclimb.toml` (excluded by default).
     #[arg(long)]
     pub include_source_corpus: bool,
+    /// Format only git-staged `.kayo` files (`git diff --cached --name-only`).
+    #[arg(long)]
+    pub staged: bool,
+    /// Format only git-changed `.kayo` files (`git diff --name-only HEAD`).
+    #[arg(long)]
+    pub changed: bool,
+    /// Optional `.kayo` specification defining a `grammar` to format files of that user DSL.
+    #[arg(long)]
+    pub spec: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,7 +52,14 @@ struct FmtReport {
     unchanged: usize,
     skipped_source_corpus: usize,
     would_change: Vec<String>,
+    lints: Vec<FmtLintEntry>,
     errors: Vec<FmtFileError>,
+}
+
+#[derive(Debug, Serialize)]
+struct FmtLintEntry {
+    path: String,
+    lint: SmashedLineLint,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,12 +68,25 @@ struct FmtFileError {
     error: String,
 }
 
+enum FileOutcome {
+    Unchanged(Vec<SmashedLineLint>),
+    WouldChange(Vec<SmashedLineLint>),
+    Formatted(Vec<SmashedLineLint>),
+    Error(String),
+}
+
 /// Executes `kayo fmt` and returns `(clean_exit, rendered_output)`.
 ///
 /// # Errors
 /// Returns [`CliError`] on invalid CLI arguments, I/O errors, or JSON serialization failure.
 pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    let inputs = if args.paths.is_empty() {
+    if let Some(spec_path) = &args.spec {
+        return run_generic_dsl_fmt(spec_path, args, json_output);
+    }
+
+    let inputs = if args.staged || args.changed {
+        collect_git_kayo_targets(args.staged)?
+    } else if args.paths.is_empty() {
         vec![PathBuf::from(".")]
     } else {
         args.paths.clone()
@@ -62,9 +99,9 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
             ));
         }
         let src = fs::read_to_string(&inputs[0])?;
-        let formatted = format_source(&src)
+        let det = format_source_detailed(&src, FormatOptions::default())
             .map_err(|err| CliError::InvalidArgument(format!("{}: {err}", inputs[0].display())))?;
-        return Ok((true, formatted));
+        return Ok((true, det.formatted));
     }
 
     let mut files = Vec::new();
@@ -80,6 +117,163 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
     files.sort();
     files.dedup();
 
+    // Pre-filter `driver = "source"` corpus files using a cached manifest lookup (O(1) per file).
+    let mut skipped_source_corpus = 0usize;
+    let mut active_files = Vec::with_capacity(files.len());
+    if args.include_source_corpus {
+        active_files = files;
+    } else {
+        let mut excl_cache = SourceCorpusExclusionCache::new();
+        for path in files {
+            if excl_cache.is_excluded(&path) {
+                skipped_source_corpus += 1;
+            } else {
+                active_files.push(path);
+            }
+        }
+    }
+
+    let check_mode = args.check;
+    let per_file: Vec<(PathBuf, FileOutcome)> = format_files_parallel(&active_files, check_mode);
+
+    let mut report = FmtReport {
+        check_mode,
+        checked: active_files.len(),
+        formatted: 0,
+        unchanged: 0,
+        skipped_source_corpus,
+        would_change: Vec::new(),
+        lints: Vec::new(),
+        errors: Vec::new(),
+    };
+
+    for (path, outcome) in per_file {
+        let path_str = path.display().to_string();
+        match outcome {
+            FileOutcome::Unchanged(lints) => {
+                report.unchanged += 1;
+                for lint in lints {
+                    report.lints.push(FmtLintEntry {
+                        path: path_str.clone(),
+                        lint,
+                    });
+                }
+            }
+            FileOutcome::WouldChange(lints) => {
+                report.would_change.push(path_str.clone());
+                for lint in lints {
+                    report.lints.push(FmtLintEntry {
+                        path: path_str.clone(),
+                        lint,
+                    });
+                }
+            }
+            FileOutcome::Formatted(lints) => {
+                report.formatted += 1;
+                for lint in lints {
+                    report.lints.push(FmtLintEntry {
+                        path: path_str.clone(),
+                        lint,
+                    });
+                }
+            }
+            FileOutcome::Error(error) => {
+                report.errors.push(FmtFileError {
+                    path: path_str,
+                    error,
+                });
+            }
+        }
+    }
+
+    render_report(&report, json_output)
+}
+
+fn format_files_parallel(files: &[PathBuf], check_mode: bool) -> Vec<(PathBuf, FileOutcome)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8);
+    if files.len() <= 4 || workers <= 1 {
+        return files
+            .iter()
+            .map(|p| (p.clone(), process_single_file(p, check_mode)))
+            .collect();
+    }
+
+    let chunk_size = files.len().div_ceil(workers);
+    let mut results = Vec::with_capacity(files.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in files.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .map(|p| (p.clone(), process_single_file(p, check_mode)))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        for handle in handles {
+            if let Ok(part) = handle.join() {
+                results.extend(part);
+            }
+        }
+    });
+    results
+}
+
+fn process_single_file(path: &Path, check_mode: bool) -> FileOutcome {
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => return FileOutcome::Error(e.to_string()),
+    };
+    match format_source_detailed(&src, FormatOptions::default()) {
+        Ok(det) => {
+            if det.unchanged {
+                FileOutcome::Unchanged(det.lints)
+            } else if check_mode {
+                FileOutcome::WouldChange(det.lints)
+            } else if let Err(e) = atomic_write(path, det.formatted.as_bytes()) {
+                FileOutcome::Error(e.to_string())
+            } else {
+                FileOutcome::Formatted(det.lints)
+            }
+        }
+        Err(err) => FileOutcome::Error(err.to_string()),
+    }
+}
+
+fn run_generic_dsl_fmt(
+    spec_path: &Path,
+    args: &FmtArgs,
+    json_output: bool,
+) -> Result<(bool, String), CliError> {
+    let (_, core) = kayo_dsl::lang::load_and_elaborate_with_overrides(
+        spec_path,
+        &std::collections::BTreeMap::new(),
+    )
+    .map_err(|e| CliError::InvalidArgument(format!("spec `{}`: {e}", spec_path.display())))?;
+    let Some(grammar) = core.grammars.first() else {
+        return Err(CliError::InvalidArgument(format!(
+            "spec `{}` defines no `grammar` declarations",
+            spec_path.display()
+        )));
+    };
+    if args.paths.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "`kayo fmt --spec <spec>` requires at least one target file path".to_owned(),
+        ));
+    }
+    if args.stdout {
+        if args.paths.len() != 1 || !args.paths[0].is_file() {
+            return Err(CliError::InvalidArgument(
+                "`kayo fmt --spec <spec> --stdout` requires exactly one target file".to_owned(),
+            ));
+        }
+        let src = fs::read_to_string(&args.paths[0])?;
+        let formatted = kayo_dsl::lang::cst::format_grammar_source(grammar, &src)
+            .map_err(|e| CliError::InvalidArgument(format!("{}: {e}", args.paths[0].display())))?;
+        return Ok((true, formatted));
+    }
     let mut report = FmtReport {
         check_mode: args.check,
         checked: 0,
@@ -87,17 +281,13 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
         unchanged: 0,
         skipped_source_corpus: 0,
         would_change: Vec::new(),
+        lints: Vec::new(),
         errors: Vec::new(),
     };
-
-    for path in &files {
-        if !args.include_source_corpus && is_source_corpus_excluded(path) {
-            report.skipped_source_corpus += 1;
-            continue;
-        }
+    for path in &args.paths {
         report.checked += 1;
         let src = fs::read_to_string(path)?;
-        match format_source(&src) {
+        match kayo_dsl::lang::cst::format_grammar_source(grammar, &src) {
             Ok(formatted) => {
                 if formatted == src {
                     report.unchanged += 1;
@@ -108,16 +298,17 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
                     report.formatted += 1;
                 }
             }
-            Err(err) => {
-                report.errors.push(FmtFileError {
-                    path: path.display().to_string(),
-                    error: err.to_string(),
-                });
-            }
+            Err(err) => report.errors.push(FmtFileError {
+                path: path.display().to_string(),
+                error: err,
+            }),
         }
     }
+    render_report(&report, json_output)
+}
 
-    let clean = report.errors.is_empty() && (!args.check || report.would_change.is_empty());
+fn render_report(report: &FmtReport, json_output: bool) -> Result<(bool, String), CliError> {
+    let clean = report.errors.is_empty() && (!report.check_mode || report.would_change.is_empty());
 
     if json_output {
         let mut out = serde_json::to_string_pretty(&report)
@@ -130,19 +321,58 @@ pub fn run(args: &FmtArgs, json_output: bool) -> Result<(bool, String), CliError
     for path in &report.would_change {
         let _ = writeln!(out, "would format: {path}");
     }
+    for entry in &report.lints {
+        let _ = writeln!(
+            out,
+            "lint[smashed-line]: {}:{}:{}: {}",
+            entry.path, entry.lint.line, entry.lint.col, entry.lint.message
+        );
+    }
     for err in &report.errors {
         let _ = writeln!(out, "error: {}: {}", err.path, err.error);
     }
     let _ = writeln!(
         out,
-        "fmt: checked={}, formatted={}, unchanged={}, skipped_source_corpus={}, errors={}",
+        "fmt: checked={}, formatted={}, unchanged={}, skipped_source_corpus={}, lints={}, errors={}",
         report.checked,
         report.formatted,
         report.unchanged,
         report.skipped_source_corpus,
+        report.lints.len(),
         report.errors.len()
     );
     Ok((clean, out))
+}
+
+fn collect_git_kayo_targets(staged_only: bool) -> Result<Vec<PathBuf>, CliError> {
+    let mut cmd = Command::new("git");
+    cmd.arg("diff").arg("--name-only").arg("--diff-filter=ACMR");
+    if staged_only {
+        cmd.arg("--cached");
+    } else {
+        cmd.arg("HEAD");
+    }
+    let out = cmd.output().map_err(|e| {
+        CliError::InvalidArgument(format!("failed to query git changed files: {e}"))
+    })?;
+    if !out.status.success() {
+        return Err(CliError::InvalidArgument(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let paths = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            Path::new(line)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kayo"))
+        })
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .collect();
+    Ok(paths)
 }
 
 fn collect_kayo_targets(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), CliError> {
@@ -204,6 +434,9 @@ mod tests {
                 check: true,
                 stdout: false,
                 include_source_corpus: false,
+                staged: false,
+                changed: false,
+                spec: None,
             },
             false,
         )
@@ -222,6 +455,9 @@ mod tests {
                 check: false,
                 stdout: false,
                 include_source_corpus: false,
+                staged: false,
+                changed: false,
+                spec: None,
             },
             false,
         )
@@ -245,6 +481,9 @@ mod tests {
                 check: true,
                 stdout: false,
                 include_source_corpus: false,
+                staged: false,
+                changed: false,
+                spec: None,
             },
             false,
         )
