@@ -2,15 +2,9 @@
 //! with single-pass bitfield attribute synthesis, DAG-safe predicates, and unified streaming
 //! `KoreSink` externalization.
 
-#[expect(
-    dead_code,
-    reason = "superseded by float_exact for all formats; retained for its unit tests"
-)]
-pub(crate) mod big_float;
 pub mod confluence;
 pub mod definedness;
 pub mod externalize;
-pub(crate) mod float_exact;
 pub(crate) mod hooks_eval;
 pub(crate) mod hooks_extra;
 pub mod index;

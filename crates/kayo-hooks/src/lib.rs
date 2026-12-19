@@ -2,6 +2,7 @@
 //! Single-source builtin hook registry, domain value math, and guest-hook runtime contracts.
 
 pub mod bytes_string;
+pub mod float_exact;
 pub mod float_format;
 pub mod guest;
 pub mod mint;
@@ -17,6 +18,10 @@ pub mod wasm_guest;
 use thiserror::Error;
 
 pub use bytes_string::{ByteEncoding, Endianness, Signedness};
+pub use float_exact::{
+    ExactFloat, ExactFloatError, ExactFloatKind, ExactResult, MAX_EXACT_EXPONENT_BITS,
+    MAX_EXACT_PRECISION, MAX_PAYNE_HANEK_EXP, MAX_TRANSCENDENTAL_PRECISION, RationalRound,
+};
 pub use float_format::{
     FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
 };

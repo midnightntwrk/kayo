@@ -4,10 +4,10 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use kayo_hooks::{FloatFormat, HookId, MIntValue, SmallInt, descriptor};
+use kayo_hooks::{ExactFloat, ExactFloatError, HookId, MIntValue, SmallInt, descriptor};
 
 use crate::native::definedness::Apartness;
-use crate::native::hooks_eval::{HookEval, charge_hook_memory, parse_float_term};
+use crate::native::hooks_eval::{HookEval, charge_hook_memory};
 use crate::native::simplify::PollTracker;
 use crate::native::symbol::{SortId, SortRef, Symbol, SymbolTable};
 use crate::native::term::{Term, TermKind, cmp_term};
@@ -147,97 +147,30 @@ pub(crate) fn eval_string_float_format(
     float_term: &Term,
     fmt_term: &Term,
 ) -> HookEval {
-    let (Some((val, fmt)), TermKind::String(spec)) = (parse_float_term(float_term), fmt_term.kind())
+    let (TermKind::DomainValue { value, .. }, TermKind::String(spec)) =
+        (float_term.kind(), fmt_term.kind())
     else {
         return HookEval::Symbolic;
     };
+    let val = match ExactFloat::parse(value) {
+        Ok(Some(f)) => f,
+        Ok(None) => return HookEval::Symbolic,
+        Err(ExactFloatError::HostRefused(msg)) => return HookEval::HostRefused(msg),
+    };
     let spec_str = spec.as_ref();
-    let Some(conv) = spec_str.strip_prefix("%R") else {
-        return HookEval::Symbolic;
-    };
-    if conv.len() != 1 {
-        return HookEval::Symbolic;
-    }
-    let ch = conv.as_bytes()[0];
-    if ch == b'b' || ch == b'B' {
-        return HookEval::Symbolic;
-    }
-    let upper = ch.is_ascii_uppercase();
-    if val.is_nan() {
-        return HookEval::Result(Term::string_literal(
-            result_sort,
-            if upper { "NAN" } else { "nan" },
-        ));
-    }
-    if val.is_infinite() {
-        let s = match (val.is_sign_negative(), upper) {
-            (true, true) => "-INF",
-            (true, false) => "-inf",
-            (false, true) => "INF",
-            (false, false) => "inf",
-        };
-        return HookEval::Result(Term::string_literal(result_sort, s));
-    }
-    match ch {
-        b'a' | b'A' => {
-            if val == 0.0 {
-                let s = match (val.is_sign_negative(), upper) {
-                    (true, true) => "-0X0P+0",
-                    (true, false) => "-0x0p+0",
-                    (false, true) => "0X0P+0",
-                    (false, false) => "0x0p+0",
-                };
-                return HookEval::Result(Term::string_literal(result_sort, s));
-            }
-            HookEval::Symbolic
-        }
-        b'e' | b'E' => {
-            let digits = if fmt.is_binary32() { 8 } else { 16 };
-            let formatted = format_scientific_mpfr(val, fmt, digits, upper);
-            HookEval::Result(Term::string_literal(result_sort, formatted))
-        }
-        b'f' | b'F' => {
-            let digits = if fmt.is_binary32() { 8 } else { 16 };
-            let formatted = if val == 0.0 && val.is_sign_negative() {
-                format!("-{:.digits$}", 0.0_f64)
-            } else {
-                format!("{val:.digits$}")
-            };
-            HookEval::Result(Term::string_literal(result_sort, formatted))
-        }
-        b'g' | b'G' => {
-            let formatted = format!("{val}");
-            let out = if upper {
-                formatted.replace('e', "E")
-            } else {
-                formatted
-            };
-            HookEval::Result(Term::string_literal(result_sort, out))
-        }
-        _ => HookEval::Symbolic,
-    }
-}
-
-fn format_scientific_mpfr(val: f64, fmt: FloatFormat, digits: usize, upper: bool) -> String {
-    let e_ch = if upper { 'E' } else { 'e' };
-    if val == 0.0 {
-        let sign = if val.is_sign_negative() { "-" } else { "" };
-        let zeros = "0".repeat(digits);
-        return format!("{sign}0.{zeros}{e_ch}+00");
-    }
-    let raw = if fmt.is_binary32() {
-        #[expect(clippy::cast_possible_truncation, reason = "explicit binary32 formatting")]
-        let v32 = val as f32;
-        format!("{v32:.digits$e}")
-    } else {
-        format!("{val:.digits$e}")
-    };
-    if let Some((mant, exp_str)) = raw.split_once('e')
-        && let Ok(exp) = exp_str.parse::<i32>()
+    // Under KORE strict reading (`t797`), hex `%Ra`/`%RA` on finite nonzero floats leaves the
+    // leading hex digit implementation-chosen (`floatformat-hex-leading-digit = "rest"`).
+    if matches!(spec_str, "%Ra" | "%RA")
+        && !val.is_nan()
+        && !val.is_infinite()
+        && !val.is_zero()
+        && !crate::native::tls::ExecutionTls::reading_policy().allow_implementation_choice
     {
-        format!("{mant}{e_ch}{exp:+03}")
-    } else {
-        raw
+        return HookEval::Symbolic;
+    }
+    match val.format_mpfr(spec_str) {
+        Some(formatted) => HookEval::Result(Term::string_literal(result_sort, formatted)),
+        None => HookEval::Symbolic,
     }
 }
 

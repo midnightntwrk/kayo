@@ -14,16 +14,14 @@ use kayo_hooks::bytes_string::{
     string_rfind_char, string_substr, string_to_bytes_latin1,
 };
 use kayo_hooks::{
-    Endianness, FloatFormat, FloatLiteral, FloatValueKind, HookDomain, HookError, HookId,
+    Endianness, ExactFloat, ExactFloatError, ExactResult, FloatFormat, FloatLiteral,
+    FloatValueKind, HookDomain, HookError, HookId, MAX_EXACT_EXPONENT_BITS, MAX_EXACT_PRECISION,
     MIntValue, Signedness, SmallInt, descriptor,
 };
 
 use crate::native::definedness::{
     Apartness, FloatValueClass, check_terms_apart_with_table, contains_held_invalid_domain_value,
     infer_float_class,
-};
-use crate::native::float_exact::{
-    ExactFloat, ExactFloatError, ExactResult, MAX_EXACT_EXPONENT_BITS, MAX_EXACT_PRECISION,
 };
 use crate::native::hooks_extra::{
     eval_buffer_hook, eval_id_hook, eval_json_hook, eval_kreflection_hook, eval_rangemap_hook,
@@ -33,6 +31,7 @@ use crate::native::predicate::Predicate;
 use crate::native::simplify::PollTracker;
 use crate::native::symbol::{SortId, Symbol, SymbolTable};
 use crate::native::term::{Term, TermFlags, TermKind, cmp_term};
+use crate::native::tls::ExecutionTls;
 use crate::request::ReadingPolicy;
 
 const MAX_LIST_MAKE_LEN: usize = 10_000_000;
@@ -947,7 +946,10 @@ fn eval_string_unary(
             }
         }
         ("STRING.string2float", TermKind::String(s)) => match FloatLiteral::parse(s) {
-            Ok(lit) => HookEval::Result(Term::domain_value(result_sort, lit.format_exact_decimal())),
+            Ok(lit) => HookEval::Result(Term::domain_value(
+                result_sort,
+                lit.format_exact_decimal_preserving(s),
+            )),
             Err(_) => domain_err_or_symbolic(symbol, result_sort),
         },
         _ => HookEval::Symbolic,
@@ -2725,31 +2727,31 @@ fn eval_mint_hook(name: &str, result_sort: SortId, args: &[Term], table: &Symbol
     }
 }
 
-pub(crate) fn parse_float_term(term: &Term) -> Option<(f64, FloatFormat)> {
-    let TermKind::DomainValue { value, .. } = term.kind() else {
-        return None;
-    };
-    let lit = FloatLiteral::parse(value).ok()?;
-    let val = match lit.kind {
-        FloatValueKind::NaN => f64::NAN,
-        FloatValueKind::Infinity { negative: true } => f64::NEG_INFINITY,
-        FloatValueKind::Infinity { negative: false } => f64::INFINITY,
-        FloatValueKind::Zero { negative: true } => -0.0_f64,
-        FloatValueKind::Zero { negative: false } => 0.0_f64,
-        FloatValueKind::Finite(body) => body.parse::<f64>().ok()?,
-    };
-    Some((val, lit.format))
+enum FormatArgResult {
+    Valid(FloatFormat),
+    HostRefused(String),
+    DomainError,
 }
 
-fn parse_float_format_args(prec: &Term, exp: &Term) -> Option<Result<FloatFormat, ()>> {
+fn parse_float_format_args(prec: &Term, exp: &Term, op: &str) -> Option<FormatArgResult> {
     match (prec.kind(), exp.kind()) {
         (TermKind::Int(p), TermKind::Int(e)) => {
+            if !p.is_positive() || !e.is_positive() {
+                return Some(FormatArgResult::DomainError);
+            }
             let (Some(pu), Some(eu)) = (p.to_u32(), e.to_u32()) else {
-                return Some(Err(()));
+                return Some(FormatArgResult::HostRefused(format!(
+                    "{op}: format p{p}x{e} exceeds host box (max p{MAX_EXACT_PRECISION}x{MAX_EXACT_EXPONENT_BITS})"
+                )));
             };
+            if pu > MAX_EXACT_PRECISION || eu > MAX_EXACT_EXPONENT_BITS {
+                return Some(FormatArgResult::HostRefused(format!(
+                    "{op}: format p{pu}x{eu} exceeds host box (max p{MAX_EXACT_PRECISION}x{MAX_EXACT_EXPONENT_BITS})"
+                )));
+            }
             match FloatFormat::new(pu, eu) {
-                Ok(fmt) => Some(Ok(fmt)),
-                Err(_) => Some(Err(())),
+                Ok(fmt) => Some(FormatArgResult::Valid(fmt)),
+                Err(_) => Some(FormatArgResult::DomainError),
             }
         }
         _ => None,
@@ -2852,32 +2854,45 @@ fn eval_float_hook(
             Ok(None) => HookEval::Symbolic,
             Err(halt) => halt,
         },
-        ("FLOAT.maxValue", [p, e]) => match parse_float_format_args(p, e) {
-            Some(Ok(fmt)) => exact_float_to_hook(ExactFloat::max_value(fmt), result_sort, false),
-            Some(Err(())) => {
-                if matches!(
-                    (p.kind(), e.kind()),
-                    (TermKind::Int(pv), TermKind::Int(ev))
-                        if pv == &SmallInt::ONE && ev.is_positive()
-                ) {
-                    HookEval::Symbolic
-                } else {
-                    domain_err_or_symbolic(symbol, result_sort)
-                }
+        ("FLOAT.maxValue", [p, e]) => match parse_float_format_args(p, e, "FLOAT.maxValue") {
+            Some(FormatArgResult::Valid(fmt)) if fmt.is_standard_ieee() => {
+                exact_float_to_hook(ExactFloat::max_value(fmt), result_sort, false)
             }
+            Some(FormatArgResult::Valid(fmt)) if fmt.precision() == 1 && fmt.exponent_bits() >= 1 => {
+                HookEval::Symbolic
+            }
+            Some(FormatArgResult::Valid(_) | FormatArgResult::DomainError) => {
+                domain_err_or_symbolic(symbol, result_sort)
+            }
+            Some(FormatArgResult::HostRefused(msg)) => HookEval::HostRefused(msg),
             None => HookEval::Symbolic,
         },
-        ("FLOAT.minValue", [p, e]) => match parse_float_format_args(p, e) {
-            Some(Ok(fmt)) => exact_float_to_hook(ExactFloat::min_value(fmt), result_sort, false),
-            Some(Err(())) => domain_err_or_symbolic(symbol, result_sort),
+        ("FLOAT.minValue", [p, e]) => match parse_float_format_args(p, e, "FLOAT.minValue") {
+            Some(FormatArgResult::Valid(fmt)) if fmt.is_standard_ieee() => {
+                exact_float_to_hook(ExactFloat::min_value(fmt), result_sort, false)
+            }
+            Some(FormatArgResult::Valid(_) | FormatArgResult::DomainError) => {
+                domain_err_or_symbolic(symbol, result_sort)
+            }
+            Some(FormatArgResult::HostRefused(msg)) => HookEval::HostRefused(msg),
             None => HookEval::Symbolic,
         },
         ("FLOAT.int2float", [int_arg, prec_arg, exp_arg]) => {
-            match (int_arg.kind(), parse_float_format_args(prec_arg, exp_arg)) {
-                (TermKind::Int(val), Some(Ok(fmt))) => {
+            match (
+                int_arg.kind(),
+                parse_float_format_args(prec_arg, exp_arg, "FLOAT.int2float"),
+            ) {
+                (TermKind::Int(val), Some(FormatArgResult::Valid(fmt)))
+                    if fmt.is_standard_ieee() =>
+                {
                     exact_float_to_hook(ExactFloat::from_small_int(val, fmt), result_sort, false)
                 }
-                (TermKind::Int(_), Some(Err(()))) => domain_err_or_symbolic(symbol, result_sort),
+                (TermKind::Int(_), Some(FormatArgResult::HostRefused(msg))) => {
+                    HookEval::HostRefused(msg)
+                }
+                (TermKind::Int(_), Some(FormatArgResult::Valid(_) | FormatArgResult::DomainError)) => {
+                    domain_err_or_symbolic(symbol, result_sort)
+                }
                 _ => HookEval::Symbolic,
             }
         }
@@ -2885,9 +2900,11 @@ fn eval_float_hook(
             match (
                 num.kind(),
                 den.kind(),
-                parse_float_format_args(prec_arg, exp_arg),
+                parse_float_format_args(prec_arg, exp_arg, "FLOAT.rat2float"),
             ) {
-                (TermKind::Int(numer), TermKind::Int(denom), Some(Ok(fmt))) => {
+                (TermKind::Int(numer), TermKind::Int(denom), Some(FormatArgResult::Valid(fmt)))
+                    if fmt.is_standard_ieee() =>
+                {
                     if denom.is_zero() {
                         return domain_err_or_symbolic(symbol, result_sort);
                     }
@@ -2897,9 +2914,14 @@ fn eval_float_hook(
                         false,
                     )
                 }
-                (TermKind::Int(_), TermKind::Int(_), Some(Err(()))) => {
-                    domain_err_or_symbolic(symbol, result_sort)
+                (TermKind::Int(_), TermKind::Int(_), Some(FormatArgResult::HostRefused(msg))) => {
+                    HookEval::HostRefused(msg)
                 }
+                (
+                    TermKind::Int(_),
+                    TermKind::Int(_),
+                    Some(FormatArgResult::Valid(_) | FormatArgResult::DomainError),
+                ) => domain_err_or_symbolic(symbol, result_sort),
                 _ => HookEval::Symbolic,
             }
         }
@@ -2909,29 +2931,27 @@ fn eval_float_hook(
                 Ok(None) => return HookEval::Symbolic,
                 Err(halt) => return halt,
             };
-            if let (TermKind::Int(p), TermKind::Int(e)) = (prec_arg.kind(), exp_arg.kind()) {
+            if let (TermKind::Int(_), TermKind::Int(_)) = (prec_arg.kind(), exp_arg.kind()) {
                 if f.is_nan() {
                     return HookEval::Symbolic;
                 }
-                if f.is_infinite()
-                    && let (Some(pu), Some(eu)) = (p.to_u32(), e.to_u32())
-                    && pu >= 2
-                    && eu >= 1
-                {
-                    if pu > MAX_EXACT_PRECISION || eu > MAX_EXACT_EXPONENT_BITS {
-                        return HookEval::HostRefused(format!(
-                            "FLOAT.round: format p{pu}x{eu} exceeds host box (max p{MAX_EXACT_PRECISION}x{MAX_EXACT_EXPONENT_BITS})"
-                        ));
+                match parse_float_format_args(prec_arg, exp_arg, "FLOAT.round") {
+                    Some(FormatArgResult::Valid(target)) => {
+                        if f.is_infinite() && target.precision() >= 2 && target.exponent_bits() >= 1
+                        {
+                            let sign = if f.is_sign_negative() { "-" } else { "" };
+                            return HookEval::Result(Term::domain_value(
+                                result_sort,
+                                format!("{sign}Infinity{}", target.format_suffix()),
+                            ));
+                        }
+                        if !target.is_standard_ieee() {
+                            return domain_err_or_symbolic(symbol, result_sort);
+                        }
+                        exact_float_to_hook(f.round_to(target), result_sort, true)
                     }
-                    let sign = if f.is_sign_negative() { "-" } else { "" };
-                    return HookEval::Result(Term::domain_value(
-                        result_sort,
-                        format!("{sign}Infinityp{pu}x{eu}"),
-                    ));
-                }
-                match parse_float_format_args(prec_arg, exp_arg) {
-                    Some(Ok(target)) => exact_float_to_hook(f.round_to(target), result_sort, true),
-                    Some(Err(())) => domain_err_or_symbolic(symbol, result_sort),
+                    Some(FormatArgResult::HostRefused(msg)) => HookEval::HostRefused(msg),
+                    Some(FormatArgResult::DomainError) => domain_err_or_symbolic(symbol, result_sort),
                     None => HookEval::Symbolic,
                 }
             } else {
@@ -2977,6 +2997,14 @@ fn eval_float_hook(
                         "FLOAT.floor" => f.floor(),
                         _ => f.trunc(),
                     };
+                    // Under strict KORE reading (`t247`), rounding a nonzero float to zero leaves
+                    // zero's sign unnamed; hold symbolically so `infer_float_class` exposes `Zero`.
+                    if !f.is_zero()
+                        && res.is_zero()
+                        && !ExecutionTls::reading_policy().allow_implementation_choice
+                    {
+                        return HookEval::Symbolic;
+                    }
                     HookEval::Result(Term::domain_value(result_sort, res.to_kore_string()))
                 }
                 "FLOAT.sin" => exact_float_to_hook(f.sin(), result_sort, true),
@@ -3115,16 +3143,21 @@ fn eval_exact_float_min_max(
     if (lhs.is_nan() || rhs.is_nan()) && lhs.format != rhs.format {
         return HookEval::Symbolic;
     }
-    if lhs.is_nan() && rhs.is_nan() {
-        return HookEval::Result(Term::domain_value(
-            result_sort,
-            ExactFloat::nan(lhs.format).to_kore_string(),
-        ));
-    }
-    if lhs.is_nan() {
-        return HookEval::Result(Term::domain_value(result_sort, rhs.to_kore_string()));
-    }
-    if rhs.is_nan() {
+    if lhs.is_nan() || rhs.is_nan() {
+        // Under strict KORE default (`nan-propagates`), `min`/`max` with a NaN operand produces
+        // an unnamed NaN datum rather than IEEE `minNum`/`maxNum`.
+        if !ExecutionTls::reading_policy().allow_implementation_choice {
+            return HookEval::Symbolic;
+        }
+        if lhs.is_nan() && rhs.is_nan() {
+            return HookEval::Result(Term::domain_value(
+                result_sort,
+                ExactFloat::nan(lhs.format).to_kore_string(),
+            ));
+        }
+        if lhs.is_nan() {
+            return HookEval::Result(Term::domain_value(result_sort, rhs.to_kore_string()));
+        }
         return HookEval::Result(Term::domain_value(result_sort, lhs.to_kore_string()));
     }
     match lhs.partial_cmp_ieee(rhs) {
@@ -3991,6 +4024,9 @@ mod tests {
         reason = "covers every FLOAT.* hook contract through eval_pure_hook"
     )]
     fn all_39_float_hooks_contract_and_probes_via_eval_pure_hook() {
+        let _tls = crate::native::tls::ExecutionTls::swap(
+            crate::native::tls::ExecutionTlsState::new(crate::ReadingPolicy::permissive()),
+        );
         let mut table = SymbolTable::new(DefinitionEpoch::new(5));
         let sort_int = table.intern_sort("SortInt").id();
         let sort_bool = table.intern_sort("SortBool").id();
@@ -4196,6 +4232,9 @@ mod tests {
 
     #[test]
     fn float_integral_rounding_preserves_signed_zero_at_half_and_min_subnormal() {
+        let _tls = crate::native::tls::ExecutionTls::swap(
+            crate::native::tls::ExecutionTlsState::new(crate::ReadingPolicy::permissive()),
+        );
         let mut table = SymbolTable::new(DefinitionEpoch::new(6));
         let sort_float = table.intern_sort("SortFloat").id();
         let sort_int = table.intern_sort("SortInt").id();

@@ -19,7 +19,6 @@ c1413-range5-rangemap-keys-lists	finals	mismatch: injection-diff
 c1490-kdsubst-t476-substone	finals	mismatch: injection-diff
 c1492-kdsubst-t476-uncovered	finals	mismatch: actual-nonempty-expected-empty
 c1493-kdsubst-t476-substmany	finals	mismatch: injection-diff
-c1561-float-integral-zero-result	finals	mismatch: different-final-term
 c1782-kdfollowc-t796-let-substone	finals	mismatch: injection-diff
 c185-t409-rule-orders-differ	refused	expected-refused-but-ran
 c187-setvar-rule	finals	mismatch: different-final-term
@@ -36,10 +35,6 @@ c26-t14-inspected	finals	mismatch: residual-predicate-or-ceil
 c27-and-silent-first	finals	mismatch: residual-predicate-or-ceil
 c28-and-total-first	finals	mismatch: residual-predicate-or-ceil
 c3235-kdmultiframe-t812-list-three-frames	finals	mismatch: residual-predicate-or-ceil
-c3483-unnamed-floor-zero-number-rule	finals	mismatch: different-final-term
-c3484-unnamed-zero-own-zero	finals	mismatch: residual-predicate-or-ceil
-c3485-unnamed-zero-nan-literal	finals	mismatch: different-final-term
-c3488-floatnan-floor-nan	finals	mismatch: residual-predicate-or-ceil
 c3572-condnfnarrow-nojunk-bears-through-read	finals	mismatch: residual-predicate-or-ceil
 c3579-ffifree-t207-free-below-kitem-unit	finals	mismatch: different-final-term
 c3580-ffifree-t207-free-not-kitem-none	finals	mismatch: different-final-term
@@ -48,7 +43,6 @@ c3634-kdhours3-t405-int-ctor-rhs-named	finals	mismatch: different-final-term
 c3635-kdhours4-t405-int-ctor-unit-named	finals	mismatch: different-final-term
 c3640-hours5-t405-int-ctor-ctor-named	finals	mismatch: different-final-term
 c3653-param6-t296-no-width-schema	finals	mismatch: residual-predicate-or-ceil
-c3686-floatnan2-min-nan-total	finals	mismatch: different-final-term
 c3974-bytesend-t495-b2i-sign-part	finals	mismatch: different-final-term
 c400-setvar-lhs-guard	finals	mismatch: different-final-term
 c403-setvar-rhs-only	finals	mismatch: different-final-term
@@ -61,7 +55,6 @@ c4260-hoursland2-t468-mint2bytes-function-only	finals	mismatch: residual-predica
 c4263-hoursland5-t468-mint2bytes-instance-function-only	finals	mismatch: residual-predicate-or-ceil
 c4390-injapart4-int-key	finals	mismatch: injection-diff
 c441-param-other-symbol	finals	mismatch: residual-predicate-or-ceil
-c4432-floatsup-t825-exponent-subnormal	finals	mismatch: different-final-term
 c4476-unstg6-map-two-asks	finals	mismatch: residual-predicate-or-ceil
 c4477-unstg7-keq-two-pairs	finals	mismatch: residual-predicate-or-ceil
 c4506-set-concat-equal-items-no-step	finals	mismatch: actual-nonempty-expected-empty
@@ -73,7 +66,6 @@ c4535-t197written-twin-inj2-term	finals	mismatch: residual-predicate-or-ceil
 c4536-t197written-twin-ovldown-inj2	finals	mismatch: residual-predicate-or-ceil
 c4546-wholeinj-point-rest-implies-value	finals	stop=PollLimit
 c4720-wtfamkill-ctor-eq-premise-exists-nomodel	nomodel	internalize-err: invalid symbolic request: conjunction pattern with predicate cannot be internalized as a standalone term
-c4752-floatsup7-log-negative-rest	finals	mismatch: residual-predicate-or-ceil
 c4901-covctrl-t407-family-apart-uncovered	finals	mismatch: residual-predicate-or-ceil
 c4920-t396mem-least-member-outside-unstated	finals	mismatch: residual-predicate-or-ceil
 c4926-cycwrit-member-open-family-cycle-conditioned	finals	mismatch: residual-predicate-or-ceil
@@ -89,7 +81,6 @@ c4987-wholeinje2-rhs-noconf-injective-value	finals	mismatch: injection-diff
 c4995-convlaw-assoc-ctor-apart-undecided	finals	mismatch: residual-predicate-or-ceil
 c4996-convlaw-comm-ctor-apart-undecided	finals	mismatch: residual-predicate-or-ceil
 c5000-krustport-clean-family-uncovered-start	finals	mismatch: residual-predicate-or-ceil
-c503-floatslice-t90-signed-fraction	finals	mismatch: different-final-term
 c5060-t841-one-way-two-injections	finals	mismatch: residual-predicate-or-ceil
 c5155-cycunit-unit-cycle-variable-operand-conditioned	finals	mismatch: residual-predicate-or-ceil
 c5156-cycunit-unit-cycle-written-errata-conditioned	finals	mismatch: residual-predicate-or-ceil
@@ -267,7 +258,6 @@ c7755-naming2-v01-schema-lower-places-same	finals	mismatch: residual-predicate-o
 c7780-hostsize2-bitrange	finals	stop=HostRefused
 c7781-hostsize2-pad-mint	finals	stop=HostRefused
 c7782-hostsize2-int2bytes	finals	stop=HostRefused
-c7786-hostsize2-float-overflow	finals	mismatch: different-final-term
 c7820-hooks5-empty-key	finals	mismatch: actual-nonempty-expected-empty
 c7821-hooks5-empty-set-member	finals	mismatch: actual-nonempty-expected-empty
 c7822-hooks5-empty-payload	finals	mismatch: actual-nonempty-expected-empty
@@ -288,7 +278,6 @@ c8009-ctlland-t197-as-written-taken	finals	mismatch: different-final-term
 c8010-ctlland-t207-free-off-sort-rest-taken	finals	mismatch: actual-nonempty-expected-empty
 c8016-ctlland-t451-choice-one-value-unread	finals	mismatch: residual-predicate-or-ceil
 c8019-ctlland-t801-injective-word-taken	finals	mismatch: different-final-term
-c8020-ctlland-t90-literal-forms-productions-taken	finals	mismatch: different-final-term
 c8024-ctlland-unreadeq2-and-top-body-unread	finals	mismatch: different-final-term
 c8033-ctlland-t401-inj-inj-common-lower-ignored	finals	mismatch: residual-predicate-or-ceil
 c8034-ctlland-t401-overload-unread	finals	mismatch: residual-predicate-or-ceil
@@ -336,7 +325,6 @@ c8820-normread-r10eq-05-a	finals	mismatch: different-final-term
 c8821-normread-r10eq-05-b	finals	mismatch: different-final-term
 c8830-normread2-priority	refused	expected-refused-but-ran
 c8841-normread2-unranked	finals	mismatch: different-final-term
-c8940-burnmisc-thin-same	finals	mismatch: different-final-term
 c8950-unit-generated-ground	finals	mismatch: residual-predicate-or-ceil
 c8960-naming5-shared-sort-name	finals	mismatch: actual-nonempty-expected-empty
 c8961-naming5-equality-reversed	finals	stop=StepLimit
@@ -375,19 +363,6 @@ c9211-r13sound-constant-sibling	finals	stop=PollLimit
 c9300-r13det-held	finals	mismatch: actual-nonempty-expected-empty
 c9301-r13det-held-reprint	finals	mismatch: actual-nonempty-expected-empty
 c9311-r13det-held-start	finals	mismatch: actual-nonempty-expected-empty
-c9401-thin-literal-start-respelled	finals	mismatch: different-final-term
-c9403-thin-literal-two-rules-two-spellings	finals	mismatch: different-final-term
-c9405-thin-literal-equation-members-swapped	finals	mismatch: different-final-term
-c9411-thin-literal-two-paths-respelled	finals	mismatch: different-final-term
-c9413-thin-literal-two-rules-letter-case	finals	mismatch: different-final-term
-c9415-thin-literal-two-rules-wide-signature-respelled	finals	mismatch: different-final-term
-c9421-thin-nan-two-rules-letter-case	finals	mismatch: different-final-term
-c9425-thin-nan-guard-letter-case	finals	mismatch: residual-predicate-or-ceil
-c9427-thin-infinity-start-respelled	finals	mismatch: different-final-term
-c9428-uncomputed-format-literals	finals	mismatch: different-final-term
-c9429-thin-literal-data-p1x8	finals	mismatch: different-final-term
-c9430-thin-literal-data-p1x2	finals	mismatch: different-final-term
-c9434-uncomputed-literals-held	finals	mismatch: different-final-term
 c9457-growing-equation-sibling	finals	stop=PollLimit
 c9458-growing-sibling-many-equations	finals	stop=PollLimit
 c9459-growing-rule-doubling	finals	stop=MemoryLimit

@@ -3564,7 +3564,7 @@ fn internalize_domain_value(sort_id: SortId, value: &str, table: &SymbolTable) -
             Term::bytes_literal(sort_id, raw)
         }
         Some("FLOAT.Float") => match FloatLiteral::parse(value) {
-            Ok(lit) => Term::domain_value(sort_id, lit.format_exact_decimal()),
+            Ok(lit) => Term::domain_value(sort_id, lit.format_exact_decimal_preserving(value)),
             Err(_) => Term::domain_value(sort_id, value).without_ceil_free(),
         },
         Some("MINT.MInt") => match MIntValue::parse_literal(value) {

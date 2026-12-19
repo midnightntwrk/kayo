@@ -5,7 +5,7 @@
 //! Partial function applications such as integer division inside a ground collection are never
 //! assumed defined merely because the surrounding term is ground.
 
-use kayo_hooks::{FloatFormat, FloatLiteral, FloatValueKind, descriptor};
+use kayo_hooks::{ExactFloat, FloatFormat, FloatLiteral, FloatValueKind, descriptor};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::native::predicate::Predicate;
@@ -691,9 +691,25 @@ pub(crate) fn infer_float_class(term: &Term) -> Option<(FloatValueClass, FloatFo
             let hook_id = symbol.hook()?;
             let desc = descriptor(hook_id)?;
             match (desc.canonical_name, args.as_ref()) {
-                ("FLOAT.neg" | "FLOAT.abs" | "FLOAT.floor" | "FLOAT.ceil" | "FLOAT.trunc", [a]) => {
+                ("FLOAT.neg" | "FLOAT.abs", [a]) => {
                     let (cls, fmt) = infer_float_class(a)?;
                     (cls == FloatValueClass::NaN).then_some((FloatValueClass::NaN, fmt))
+                }
+                ("FLOAT.floor" | "FLOAT.ceil" | "FLOAT.trunc", [a]) => {
+                    if let TermKind::DomainValue { value, .. } = a.kind()
+                        && let Ok(Some(f)) = ExactFloat::parse(value)
+                        && !f.is_nan()
+                    {
+                        let res = match desc.canonical_name {
+                            "FLOAT.floor" => f.floor(),
+                            "FLOAT.ceil" => f.ceil(),
+                            _ => f.trunc(),
+                        };
+                        if res.is_zero() {
+                            return Some((FloatValueClass::Zero, f.format));
+                        }
+                    }
+                    None
                 }
                 (
                     "FLOAT.add"
@@ -763,8 +779,24 @@ fn is_defined_hook_application(
             | "FLOAT.pow",
             [a, b],
         ) => is_valid_float_dv(a) && is_valid_float_dv(b),
+        ("FLOAT.min" | "FLOAT.max", [a, b]) => {
+            matches!(
+                (a.kind(), b.kind()),
+                (
+                    TermKind::DomainValue { value: va, .. },
+                    TermKind::DomainValue { value: vb, .. }
+                ) if FloatLiteral::parse(va).ok().zip(FloatLiteral::parse(vb).ok()).is_some_and(|(la, lb)| la.format == lb.format)
+            )
+        }
         ("FLOAT.log", [a]) => {
-            matches!(a.kind(), TermKind::DomainValue { value, .. } if FloatLiteral::parse(value).is_ok_and(|lit| lit.kind != kayo_hooks::FloatValueKind::NaN || lit.format == FloatFormat::F64))
+            matches!(
+                a.kind(),
+                TermKind::DomainValue { value, .. }
+                    if ExactFloat::parse(value).is_ok_and(|opt| opt.is_some_and(|f| {
+                        (f.is_nan() && f.format == FloatFormat::F64)
+                            || (!f.is_nan() && !f.is_sign_negative())
+                    }))
+            )
         }
         ("JSON.string2json" | "JSON.parse", [a]) => {
             matches!(a.kind(), TermKind::String(s) if crate::native::hooks_extra::is_valid_rfc8259_json(s))
@@ -1310,16 +1342,22 @@ mod tests {
         );
 
         // 1 - 2^-64 at p64x15: parses to 1.0 in binary64, so any f64 shortcut misclassifies it.
+        // With ExactFloat, floor/trunc accurately recognize it as Zero at p64x15 while ceil is nonzero.
+        let p64x15 = kayo_hooks::FloatFormat::new(64, 15).expect("p64x15");
         let near_one = Term::domain_value(
             sort_float,
             "0.9999999999999999999457898913757247782996273599565029144287109375p64x15",
         );
-        for sym in [floor_sym, ceil_sym, trunc_sym] {
+        for (sym, expected) in [
+            (floor_sym, Some((super::FloatValueClass::Zero, p64x15))),
+            (trunc_sym, Some((super::FloatValueClass::Zero, p64x15))),
+            (ceil_sym, None),
+        ] {
             let stuck_app = Term::application(sym, [near_one.clone()]);
             assert_eq!(
                 super::infer_float_class(&stuck_app),
-                None,
-                "stuck FLOAT rounding application must never be classed via f64"
+                expected,
+                "stuck FLOAT rounding application must use ExactFloat rather than f64"
             );
             assert_eq!(
                 check_term_definedness(&stuck_app, ReadingPolicy::strict()),

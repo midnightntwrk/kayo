@@ -16,22 +16,22 @@
 use std::cmp::Ordering;
 use std::sync::{Mutex, OnceLock};
 
-use kayo_hooks::{FloatFormat, FloatLiteral, FloatValueKind, SmallInt};
+use crate::{FloatFormat, FloatLiteral, FloatValueKind, SmallInt};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 /// Maximum significand precision (bits) guaranteed by the host for exact/rational `FLOAT.*` hooks.
-pub(crate) const MAX_EXACT_PRECISION: u32 = 16_384;
+pub const MAX_EXACT_PRECISION: u32 = 16_384;
 
 /// Maximum exponent field width (bits) guaranteed by the host for `FLOAT.*` hooks (`emax <= 65535`).
-pub(crate) const MAX_EXACT_EXPONENT_BITS: u32 = 17;
+pub const MAX_EXACT_EXPONENT_BITS: u32 = 17;
 
 /// Maximum significand precision (bits) supported for transcendental `FLOAT.*` hooks via Ziv
 /// refinement.
-pub(crate) const MAX_TRANSCENDENTAL_PRECISION: u32 = 1_024;
+pub const MAX_TRANSCENDENTAL_PRECISION: u32 = 1_024;
 
 /// Maximum binary exponent magnitude accepted by Payne-Hanek range reduction in `sin`/`cos`/`tan`.
-pub(crate) const MAX_PAYNE_HANEK_EXP: i64 = 16_384;
+pub const MAX_PAYNE_HANEK_EXP: i64 = 16_384;
 
 /// Maximum extra guard bits attempted by Ziv's adaptive refinement loop before refusing.
 const MAX_ZIV_EXTRA_BITS: u32 = 4_096;
@@ -51,43 +51,75 @@ const MAX_FLOAT2INT_BITS: i64 = 1 << 24;
 
 /// Error returned when a concrete `FLOAT.*` call exceeds the host's documented resource bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ExactFloatError {
+pub enum ExactFloatError {
     /// Concrete arguments exceed the host format box or refinement budget.
     HostRefused(String),
 }
 
-pub(crate) type ExactResult<T> = Result<T, ExactFloatError>;
+/// Result alias for [`ExactFloat`] operations that may refuse host-box overflow.
+pub type ExactResult<T> = Result<T, ExactFloatError>;
+
+/// Outcome of rounding an exact decimal literal into an arbitrary `(p, e)` format for KORE
+/// literal canonicalization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RationalRound {
+    /// Exact single-rounded finite (or zero) datum.
+    Finite(ExactFloat),
+    /// Exact rational exceeds the format's finite overflow threshold.
+    Overflow {
+        /// `true` when the overflowing rational is negative.
+        negative: bool,
+    },
+    /// Exact midpoint tie at `precision == 1` between two adjacent powers of two (`2^k` and
+    /// `2^(k+1)`), left unruled by ties-to-even (must be kept as written).
+    UnruledP1Tie,
+}
 
 /// Exact IEEE 754 binary datum in an arbitrary [`FloatFormat`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExactFloat {
-    pub(crate) format: FloatFormat,
-    pub(crate) kind: ExactFloatKind,
+pub struct ExactFloat {
+    /// Target IEEE-like format `(precision, exponent_bits)`.
+    pub format: FloatFormat,
+    /// Canonical value payload.
+    pub kind: ExactFloatKind,
 }
 
 /// Canonical value classification of an [`ExactFloat`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ExactFloatKind {
+pub enum ExactFloatKind {
     /// Canonical quiet NaN.
     NaN,
     /// Positive or negative infinity.
-    Infinity { negative: bool },
+    Infinity {
+        /// `true` for `-Infinity`.
+        negative: bool,
+    },
     /// Positive or negative zero.
-    Zero { negative: bool },
+    Zero {
+        /// `true` for `-0.0`.
+        negative: bool,
+    },
     /// Finite nonzero datum `(-1)^negative * significand * 2^exponent` stored in canonical odd
     /// form (`significand > 0`, `significand` odd, `significand.bits() <= format.precision()`,
     /// and `exponent >= format.min_exponent() - format.precision() + 1`).
     Finite {
+        /// `true` when negative.
         negative: bool,
+        /// Odd positive binary significand.
         significand: BigUint,
+        /// Binary exponent of the least-significant bit of `significand`.
         exponent: i64,
     },
 }
 
 impl ExactFloat {
-    /// Checks whether `format` lies inside the host's exact/rational box (`2 <= p <= 16384`,
-    /// `2 <= e <= 17`).
-    pub(crate) fn check_exact_box(format: FloatFormat, op: &str) -> ExactResult<()> {
+    /// Checks whether `format` lies inside the host's exact/rational box (`1 <= p <= 16384`,
+    /// `1 <= e <= 17`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the host box.
+    pub fn check_exact_box(format: FloatFormat, op: &str) -> ExactResult<()> {
         if format.precision() > MAX_EXACT_PRECISION
             || format.exponent_bits() > MAX_EXACT_EXPONENT_BITS
         {
@@ -98,9 +130,13 @@ impl ExactFloat {
         Ok(())
     }
 
-    /// Checks whether `format` lies inside the host's transcendental box (`2 <= p <= 1024`,
-    /// `2 <= e <= 17`).
-    pub(crate) fn check_transcendental_box(format: FloatFormat, op: &str) -> ExactResult<()> {
+    /// Checks whether `format` lies inside the host's transcendental box (`1 <= p <= 1024`,
+    /// `1 <= e <= 17`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the transcendental host box.
+    pub fn check_transcendental_box(format: FloatFormat, op: &str) -> ExactResult<()> {
         if format.precision() > MAX_TRANSCENDENTAL_PRECISION
             || format.exponent_bits() > MAX_EXACT_EXPONENT_BITS
         {
@@ -111,32 +147,36 @@ impl ExactFloat {
         Ok(())
     }
 
+    /// Constructs a canonical quiet `NaN` in `format`.
     #[must_use]
-    pub(crate) const fn nan(format: FloatFormat) -> Self {
+    pub const fn nan(format: FloatFormat) -> Self {
         Self {
             format,
             kind: ExactFloatKind::NaN,
         }
     }
 
+    /// Constructs `±Infinity` in `format`.
     #[must_use]
-    pub(crate) const fn infinity(format: FloatFormat, negative: bool) -> Self {
+    pub const fn infinity(format: FloatFormat, negative: bool) -> Self {
         Self {
             format,
             kind: ExactFloatKind::Infinity { negative },
         }
     }
 
+    /// Constructs `±0.0` in `format`.
     #[must_use]
-    pub(crate) const fn zero(format: FloatFormat, negative: bool) -> Self {
+    pub const fn zero(format: FloatFormat, negative: bool) -> Self {
         Self {
             format,
             kind: ExactFloatKind::Zero { negative },
         }
     }
 
+    /// Constructs `±1.0` in `format`.
     #[must_use]
-    pub(crate) fn one(format: FloatFormat, negative: bool) -> Self {
+    pub fn one(format: FloatFormat, negative: bool) -> Self {
         Self {
             format,
             kind: ExactFloatKind::Finite {
@@ -147,23 +187,27 @@ impl ExactFloat {
         }
     }
 
+    /// Returns `true` when this value is `NaN`.
     #[must_use]
-    pub(crate) const fn is_nan(&self) -> bool {
+    pub const fn is_nan(&self) -> bool {
         matches!(self.kind, ExactFloatKind::NaN)
     }
 
+    /// Returns `true` when this value is `±0.0`.
     #[must_use]
-    pub(crate) const fn is_zero(&self) -> bool {
+    pub const fn is_zero(&self) -> bool {
         matches!(self.kind, ExactFloatKind::Zero { .. })
     }
 
+    /// Returns `true` when this value is `±Infinity`.
     #[must_use]
-    pub(crate) const fn is_infinite(&self) -> bool {
+    pub const fn is_infinite(&self) -> bool {
         matches!(self.kind, ExactFloatKind::Infinity { .. })
     }
 
+    /// Returns `true` when the sign bit is negative (`false` for canonical `NaN`).
     #[must_use]
-    pub(crate) const fn is_sign_negative(&self) -> bool {
+    pub const fn is_sign_negative(&self) -> bool {
         match self.kind {
             ExactFloatKind::NaN => false,
             ExactFloatKind::Infinity { negative }
@@ -197,7 +241,11 @@ impl ExactFloat {
     ///
     /// Returns `Ok(None)` if `token` is not syntactically a valid K float literal, or
     /// `Err(HostRefused)` if the format exceeds the host box.
-    pub(crate) fn parse(token: &str) -> ExactResult<Option<Self>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the literal's format exceeds the host box.
+    pub fn parse(token: &str) -> ExactResult<Option<Self>> {
         let Ok(lit) = FloatLiteral::parse(token) else {
             return Ok(None);
         };
@@ -211,7 +259,10 @@ impl ExactFloat {
         }
     }
 
-    fn parse_decimal_body(body: &str, format: FloatFormat) -> Option<Self> {
+    /// Parses a finite decimal body into `format` for KORE literal canonicalization, distinguishing
+    /// exact finite rounding, past-range overflow, and unruled `p == 1` midpoint ties.
+    #[must_use]
+    pub fn parse_decimal_for_canonical(body: &str, format: FloatFormat) -> Option<RationalRound> {
         let negative = body.starts_with('-');
         let unsigned = body.strip_prefix(['+', '-']).unwrap_or(body);
         let (mantissa, dec_exp_part) = match unsigned.split_once(['e', 'E']) {
@@ -228,7 +279,7 @@ impl ExactFloat {
         combined.push_str(frac_trimmed);
         let digits = combined.trim_start_matches('0');
         if digits.is_empty() {
-            return Some(Self::zero(format, negative));
+            return Some(RationalRound::Finite(Self::zero(format, negative)));
         }
         let frac_len = i64::try_from(frac_trimmed.len()).ok()?;
         let dec_exp = dec_exp_part.checked_sub(frac_len)?;
@@ -237,7 +288,6 @@ impl ExactFloat {
         let digit_count = i64::try_from(digits.len()).ok()?;
         let min_sub_exp = min_subnormal_exp(format);
         let top_dec = i128::from(digit_count) + i128::from(dec_exp);
-        // 10^k >= 2^(3*k) for k >= 0; 10^k <= 2^(4*k) for k >= 0 (inverted for k < 0).
         let approx_log2_lo = if top_dec > 0 {
             (top_dec - 1) * 3
         } else {
@@ -249,27 +299,44 @@ impl ExactFloat {
             top_dec * 3
         };
         if approx_log2_lo > i128::from(format.max_exponent()) + 2 {
-            return Some(Self::infinity(format, negative));
+            return Some(RationalRound::Overflow { negative });
         }
         if approx_log2_hi < i128::from(min_sub_exp) - 4 {
-            return Some(Self::zero(format, negative));
+            return Some(RationalRound::Finite(Self::zero(format, negative)));
         }
 
+        // Guard against constructing enormous powers of 10 on uncomputed formats.
+        if dec_exp.unsigned_abs() > 80_000 {
+            return None;
+        }
         let num_digits = BigUint::parse_bytes(digits.as_bytes(), 10)?;
-        if dec_exp >= 0 {
+        let (num, den) = if dec_exp >= 0 {
             let exp_u32 = u32::try_from(dec_exp).ok()?;
             let scale = BigUint::from(10_u32).pow(exp_u32);
-            Some(Self::from_rational(negative, num_digits * scale, BigUint::one(), 0, format))
+            (num_digits * scale, BigUint::one())
         } else {
             let exp_u32 = u32::try_from(dec_exp.unsigned_abs()).ok()?;
             let scale = BigUint::from(10_u32).pow(exp_u32);
-            Some(Self::from_rational(negative, num_digits, scale, 0, format))
+            (num_digits, scale)
+        };
+        Some(Self::round_rational_checked(negative, num, den, 0, format))
+    }
+
+    fn parse_decimal_body(body: &str, format: FloatFormat) -> Option<Self> {
+        match Self::parse_decimal_for_canonical(body, format)? {
+            RationalRound::Finite(f) => Some(f),
+            RationalRound::Overflow { negative } => Some(Self::infinity(format, negative)),
+            RationalRound::UnruledP1Tie => None,
         }
     }
 
     /// Converts an arbitrary-precision integer into `format` with exact single rounding
     /// (round-to-nearest, ties-to-even).
-    pub(crate) fn from_small_int(val: &SmallInt, format: FloatFormat) -> ExactResult<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the host box.
+    pub fn from_small_int(val: &SmallInt, format: FloatFormat) -> ExactResult<Self> {
         Self::check_exact_box(format, "FLOAT.int2float")?;
         if val.is_zero() {
             return Ok(Self::zero(format, false));
@@ -282,7 +349,11 @@ impl ExactFloat {
 
     /// Converts an exact rational `numer / denom` (`denom != 0`) into `format` with exact single
     /// rounding (round-to-nearest, ties-to-even).
-    pub(crate) fn from_small_rational(
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the host box.
+    pub fn from_small_rational(
         numer: &SmallInt,
         denom: &SmallInt,
         format: FloatFormat,
@@ -297,21 +368,21 @@ impl ExactFloat {
         Ok(Self::from_rational(negative, num_mag, den_mag, 0, format))
     }
 
-    /// Core exact single-rounding primitive: converts `(-1)^negative * (num / den) * 2^pow2`
-    /// (`num > 0`, `den > 0`) to `format` using IEEE 754 round-to-nearest, ties-to-even.
+    /// Core exact single-rounding primitive that also distinguishes past-range overflow and
+    /// unruled `precision == 1` midpoint ties.
     #[must_use]
-    pub(crate) fn from_rational(
+    pub fn round_rational_checked(
         negative: bool,
         num: BigUint,
         den: BigUint,
         pow2: i64,
         format: FloatFormat,
-    ) -> Self {
+    ) -> RationalRound {
         if num.is_zero() {
-            return Self::zero(format, negative);
+            return RationalRound::Finite(Self::zero(format, negative));
         }
         if den.is_zero() {
-            return Self::infinity(format, negative);
+            return RationalRound::Overflow { negative };
         }
 
         let prec = i128::from(format.precision());
@@ -333,21 +404,25 @@ impl ExactFloat {
         let floor_log2 = log2_q + i128::from(pow2);
 
         if floor_log2 > emax {
-            return Self::infinity(format, negative);
+            return RationalRound::Overflow { negative };
         }
         if floor_log2 < min_sub - 1 {
-            return Self::zero(format, negative);
+            return RationalRound::Finite(Self::zero(format, negative));
         }
 
         let u_i128 = (floor_log2 - prec + 1).max(min_sub);
         let shift = i128::from(pow2) - u_i128;
 
         // Fast exact O(1)-memory path when denominator is 1 and we are shifting right.
+        let mut is_exact_tie = false;
         let mut q = if den.is_one() && shift < 0 {
             let k = u64_from_nonneg_i128(-shift);
             let mut quot = &num >> k;
             let round_bit = num.bit(k - 1);
             let sticky_bit = num.trailing_zeros().is_some_and(|tz| tz < k - 1);
+            if round_bit && !sticky_bit {
+                is_exact_tie = true;
+            }
             if round_bit && (sticky_bit || quot.bit(0)) {
                 quot += 1_u32;
             }
@@ -366,14 +441,25 @@ impl ExactFloat {
             let twice_rem = rem << 1_u32;
             match twice_rem.cmp(&d2) {
                 Ordering::Greater => quot += 1_u32,
-                Ordering::Equal if quot.bit(0) => quot += 1_u32,
-                Ordering::Less | Ordering::Equal => {}
+                Ordering::Equal => {
+                    is_exact_tie = true;
+                    if quot.bit(0) {
+                        quot += 1_u32;
+                    }
+                }
+                Ordering::Less => {}
             }
             quot
         };
 
+        // At `precision == 1`, a midpoint tie between two nonzero powers of two (`2^k` and
+        // `2^(k+1)`, where pre-round `quot == 1`) has no even significand and is unruled.
+        if format.precision() == 1 && is_exact_tie && floor_log2 >= min_sub {
+            return RationalRound::UnruledP1Tie;
+        }
+
         if q.is_zero() {
-            return Self::zero(format, negative);
+            return RationalRound::Finite(Self::zero(format, negative));
         }
 
         let mut u = i64::try_from(u_i128).unwrap_or(i64::MAX);
@@ -384,10 +470,35 @@ impl ExactFloat {
         }
         let top_exp = i128::from(u) + i128::from(q.bits()) - 1;
         if top_exp > emax {
-            return Self::infinity(format, negative);
+            return RationalRound::Overflow { negative };
+        }
+        // For `e == 1` (subnormals only, `emax == 0, emin == 1`), `q` cannot reach `2^(p-1)`
+        // (which has biased exponent 1 = Infinity/NaN).
+        if format.exponent_bits() == 1 && q.bits() >= prec_u64 {
+            return RationalRound::Overflow { negative };
         }
 
-        Self::make_finite(format, negative, q, u)
+        RationalRound::Finite(Self::make_finite(format, negative, q, u))
+    }
+
+    /// Core exact single-rounding primitive: converts `(-1)^negative * (num / den) * 2^pow2`
+    /// (`num > 0`, `den > 0`) to `format` using IEEE 754 round-to-nearest, ties-to-even.
+    #[must_use]
+    pub fn from_rational(
+        negative: bool,
+        num: BigUint,
+        den: BigUint,
+        pow2: i64,
+        format: FloatFormat,
+    ) -> Self {
+        match Self::round_rational_checked(negative, num, den, pow2, format) {
+            RationalRound::Finite(f) => f,
+            RationalRound::Overflow { negative } => Self::infinity(format, negative),
+            RationalRound::UnruledP1Tie => {
+                // Fall back to ties-away-from-zero when `p == 1` tie occurs in numeric ops.
+                Self::infinity(format, negative)
+            }
+        }
     }
 
     /// Rounds `(-1)^negative * (mag + eps) * 2^exp2` where `0 < eps < 1` if `sticky` is true
@@ -396,7 +507,7 @@ impl ExactFloat {
     /// Requires `mag > 0` and `exp2 <= target_quantum - 1` whenever `sticky` is true so `eps` lies
     /// strictly below the half-ulp boundary.
     #[must_use]
-    pub(crate) fn from_int_with_sticky(
+    pub fn from_int_with_sticky(
         negative: bool,
         mag: BigUint,
         exp2: i64,
@@ -476,7 +587,10 @@ impl ExactFloat {
     }
 
     /// Rounds this float into `target` format with exact single rounding.
-    pub(crate) fn round_to(&self, target: FloatFormat) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `target` exceeds the host box.
+    pub fn round_to(&self, target: FloatFormat) -> ExactResult<Self> {
         Self::check_exact_box(target, "FLOAT.round")?;
         Ok(match &self.kind {
             ExactFloatKind::NaN => Self::nan(target),
@@ -496,9 +610,10 @@ impl ExactFloat {
         })
     }
 
-    /// Returns the IEEE `FLOAT.exponent` value (returning `None` for `NaN`).
+    /// Returns the IEEE/KORE `FLOAT.exponent` value (returning `None` for `NaN`, `emin - 1` for
+    /// `±0.0`, `emin` for subnormals per `exponent-emin`, and `emax + 1` for `±Infinity`).
     #[must_use]
-    pub(crate) fn exponent(&self) -> Option<SmallInt> {
+    pub fn exponent(&self) -> Option<SmallInt> {
         let emin = self.format.min_exponent();
         let emax = self.format.max_exponent();
         match &self.kind {
@@ -513,7 +628,7 @@ impl ExactFloat {
                 let bits = i64::try_from(significand.bits()).ok()?;
                 let top = exponent.checked_add(bits)?.checked_sub(1)?;
                 if top < emin {
-                    Some(SmallInt::from(emin - 1))
+                    Some(SmallInt::from(emin))
                 } else {
                     Some(SmallInt::from(top))
                 }
@@ -525,7 +640,10 @@ impl ExactFloat {
     ///
     /// Returns `Ok(None)` for `NaN` or `±Infinity`, `Err(HostRefused)` if the integer exceeds
     /// [`MAX_FLOAT2INT_BITS`].
-    pub(crate) fn float2int(&self) -> ExactResult<Option<SmallInt>> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the integer exceeds [`MAX_FLOAT2INT_BITS`].
+    pub fn float2int(&self) -> ExactResult<Option<SmallInt>> {
         match &self.kind {
             ExactFloatKind::NaN | ExactFloatKind::Infinity { .. } => Ok(None),
             ExactFloatKind::Zero { .. } => Ok(Some(SmallInt::ZERO)),
@@ -561,8 +679,9 @@ impl ExactFloat {
         }
     }
 
+    /// Returns `-self` (flipping the sign bit on finite values, zeros, and infinities; `NaN` stays `NaN`).
     #[must_use]
-    pub(crate) fn neg(&self) -> Self {
+    pub fn neg(&self) -> Self {
         match &self.kind {
             ExactFloatKind::NaN => self.clone(),
             ExactFloatKind::Infinity { negative } => Self::infinity(self.format, !negative),
@@ -582,8 +701,9 @@ impl ExactFloat {
         }
     }
 
+    /// Returns `|self|` (clearing the sign bit on finite values, zeros, and infinities; `NaN` stays `NaN`).
     #[must_use]
-    pub(crate) fn abs(&self) -> Self {
+    pub fn abs(&self) -> Self {
         match &self.kind {
             ExactFloatKind::NaN => self.clone(),
             ExactFloatKind::Infinity { .. } => Self::infinity(self.format, false),
@@ -605,7 +725,7 @@ impl ExactFloat {
 
     /// Exact `FLOAT.trunc` (round toward zero to integral value in `self.format`).
     #[must_use]
-    pub(crate) fn trunc(&self) -> Self {
+    pub fn trunc(&self) -> Self {
         match &self.kind {
             ExactFloatKind::NaN
             | ExactFloatKind::Infinity { .. }
@@ -630,7 +750,7 @@ impl ExactFloat {
 
     /// Exact `FLOAT.floor` (round toward `-Infinity` to integral value in `self.format`).
     #[must_use]
-    pub(crate) fn floor(&self) -> Self {
+    pub fn floor(&self) -> Self {
         match &self.kind {
             ExactFloatKind::NaN
             | ExactFloatKind::Infinity { .. }
@@ -664,7 +784,7 @@ impl ExactFloat {
 
     /// Exact `FLOAT.ceil` (round toward `+Infinity` to integral value in `self.format`).
     #[must_use]
-    pub(crate) fn ceil(&self) -> Self {
+    pub fn ceil(&self) -> Self {
         match &self.kind {
             ExactFloatKind::NaN
             | ExactFloatKind::Infinity { .. }
@@ -696,17 +816,34 @@ impl ExactFloat {
         }
     }
 
-    /// Largest finite value of `format`: `(2^p - 1) * 2^(emax - p + 1)`.
-    pub(crate) fn max_value(format: FloatFormat) -> ExactResult<Self> {
+    /// Largest finite value of `format`: `(2^p - 1) * 2^(emax - p + 1)` (or `(2^(p-1) - 1) * 2^(2 - p)`
+    /// for subnormal-only `e == 1`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the host box.
+    pub fn max_value(format: FloatFormat) -> ExactResult<Self> {
         Self::check_exact_box(format, "FLOAT.maxValue")?;
         let p = format.precision();
+        if format.exponent_bits() == 1 {
+            if p <= 1 {
+                return Ok(Self::zero(format, false));
+            }
+            let sig = (BigUint::one() << (p - 1)) - 1_u32;
+            let exp = min_subnormal_exp(format);
+            return Ok(Self::make_finite(format, false, sig, exp));
+        }
         let sig = (BigUint::one() << p) - 1_u32;
         let exp = format.max_exponent() - i64::from(p) + 1;
         Ok(Self::make_finite(format, false, sig, exp))
     }
 
     /// Smallest positive subnormal value of `format`: `1 * 2^(emin - p + 1)`.
-    pub(crate) fn min_value(format: FloatFormat) -> ExactResult<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if `format` exceeds the host box.
+    pub fn min_value(format: FloatFormat) -> ExactResult<Self> {
         Self::check_exact_box(format, "FLOAT.minValue")?;
         let exp = min_subnormal_exp(format);
         Ok(Self::make_finite(format, false, BigUint::one(), exp))
@@ -714,7 +851,7 @@ impl ExactFloat {
 
     /// IEEE mathematical comparison (returns `None` if either operand is `NaN`; treats `+0.0 == -0.0`).
     #[must_use]
-    pub(crate) fn partial_cmp_ieee(&self, other: &Self) -> Option<Ordering> {
+    pub fn partial_cmp_ieee(&self, other: &Self) -> Option<Ordering> {
         match (&self.kind, &other.kind) {
             (ExactFloatKind::NaN, _) | (_, ExactFloatKind::NaN) => None,
             (
@@ -763,7 +900,7 @@ impl ExactFloat {
 
     /// Exact IEEE `FLOAT.add` with single rounding (returns `None` on format mismatch).
     #[must_use]
-    pub(crate) fn add(&self, other: &Self) -> Option<Self> {
+    pub fn add(&self, other: &Self) -> Option<Self> {
         if self.format != other.format {
             return None;
         }
@@ -839,13 +976,13 @@ impl ExactFloat {
 
     /// Exact IEEE `FLOAT.sub` with single rounding.
     #[must_use]
-    pub(crate) fn sub(&self, other: &Self) -> Option<Self> {
+    pub fn sub(&self, other: &Self) -> Option<Self> {
         self.add(&other.neg())
     }
 
     /// Exact IEEE `FLOAT.mul` with single rounding.
     #[must_use]
-    pub(crate) fn mul(&self, other: &Self) -> Option<Self> {
+    pub fn mul(&self, other: &Self) -> Option<Self> {
         if self.format != other.format {
             return None;
         }
@@ -890,7 +1027,7 @@ impl ExactFloat {
 
     /// Exact IEEE `FLOAT.div` with single rounding.
     #[must_use]
-    pub(crate) fn div(&self, other: &Self) -> Option<Self> {
+    pub fn div(&self, other: &Self) -> Option<Self> {
         if self.format != other.format {
             return None;
         }
@@ -939,7 +1076,7 @@ impl ExactFloat {
     /// gaps (such as `1e300 % 3.0` or `1e10000p16384x17 % 3.0p16384x17`) execute in `O(log(ex - ey))`
     /// time and `O(prec)` memory with 100% exactness, including ties-to-even parity.
     #[must_use]
-    pub(crate) fn rem(&self, other: &Self) -> Option<Self> {
+    pub fn rem(&self, other: &Self) -> Option<Self> {
         if self.format != other.format {
             return None;
         }
@@ -1030,7 +1167,10 @@ impl ExactFloat {
     /// (covering all binary64 roots up to degree > 2,200), exact power-of-2 reduction, fast
     /// asymptotic-to-1 short-circuit for huge degrees (`10^30`), and Ziv's `exp(ln(x) / n)`
     /// for intermediate high degrees.
-    pub(crate) fn root(&self, degree: &SmallInt) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn root(&self, degree: &SmallInt) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_exact_box(fmt, "FLOAT.root")?;
         if self.is_nan() {
@@ -1112,7 +1252,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.exp(self)` via Ziv's strategy.
-    pub(crate) fn exp(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn exp(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.exp")?;
         match &self.kind {
@@ -1161,7 +1304,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded natural logarithm `FLOAT.log(self)` via Ziv's strategy.
-    pub(crate) fn log(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn log(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.log")?;
         match &self.kind {
@@ -1188,7 +1334,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.sin(self)` via Payne-Hanek range reduction + Ziv's strategy.
-    pub(crate) fn sin(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn sin(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.sin")?;
         match &self.kind {
@@ -1219,7 +1368,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.cos(self)` via Payne-Hanek range reduction + Ziv's strategy.
-    pub(crate) fn cos(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn cos(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.cos")?;
         match &self.kind {
@@ -1248,7 +1400,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.tan(self)` via Payne-Hanek range reduction + Ziv's strategy.
-    pub(crate) fn tan(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn tan(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.tan")?;
         match &self.kind {
@@ -1278,7 +1433,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.atan(self)` via half-angle reduction + Ziv's strategy.
-    pub(crate) fn atan(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn atan(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.atan")?;
         match &self.kind {
@@ -1316,7 +1474,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.asin(self)` via zero-cancellation `atan` + Ziv's strategy.
-    pub(crate) fn asin(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn asin(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.asin")?;
         match &self.kind {
@@ -1361,7 +1522,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.acos(self)` via `2 * atan(sqrt((1 - x)/(1 + x)))` + Ziv's strategy.
-    pub(crate) fn acos(&self) -> ExactResult<Self> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn acos(&self) -> ExactResult<Self> {
         let fmt = self.format;
         Self::check_transcendental_box(fmt, "FLOAT.acos")?;
         match &self.kind {
@@ -1396,7 +1560,10 @@ impl ExactFloat {
     }
 
     /// Correctly rounded `FLOAT.atan2(y, x)` (where `self` is `y` and `x_arg` is `x`).
-    pub(crate) fn atan2(&self, x_arg: &Self) -> ExactResult<Option<Self>> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn atan2(&self, x_arg: &Self) -> ExactResult<Option<Self>> {
         if self.format != x_arg.format {
             return Ok(None);
         }
@@ -1488,7 +1655,10 @@ impl ExactFloat {
         clippy::too_many_lines,
         reason = "complete IEEE 754 special-value, exact-power, and Ziv pow evaluation"
     )]
-    pub(crate) fn pow(&self, exp_arg: &Self) -> ExactResult<Option<Self>> {
+    /// # Errors
+    ///
+    /// Returns [`ExactFloatError::HostRefused`] if the format or refinement budget exceeds host limits.
+    pub fn pow(&self, exp_arg: &Self) -> ExactResult<Option<Self>> {
         if self.format != exp_arg.format {
             return Ok(None);
         }
@@ -1754,8 +1924,11 @@ impl ExactFloat {
                 }
 
                 // General case via Ziv's strategy on exp(y * ln(|x|)).
+                // Note: `pow_positive_dyadic_interval` computes the positive magnitude `|x|^y`,
+                // so the sign hint passed to `ziv_eval` MUST be `Some(false)` before applying
+                // `res_neg` once at the end.
                 Self::check_transcendental_box(fmt, "FLOAT.pow")?;
-                let res = ziv_eval(fmt, "FLOAT.pow", Some(res_neg), |w| {
+                let res = ziv_eval(fmt, "FLOAT.pow", Some(false), |w| {
                     pow_positive_dyadic_interval(mx, *ex, *sy, my, *ey, w)
                 })?;
                 Ok(Some(if res_neg { res.neg() } else { res }))
@@ -1767,7 +1940,7 @@ impl ExactFloat {
     /// Formats this [`ExactFloat`] in exact KORE float literal syntax that round-trips cleanly back
     /// to the identical IEEE datum in `self.format`.
     #[must_use]
-    pub(crate) fn to_kore_string(&self) -> String {
+    pub fn to_kore_string(&self) -> String {
         let suffix = self.format.format_suffix();
         match &self.kind {
             ExactFloatKind::NaN => format!("NaN{suffix}"),
@@ -1817,6 +1990,423 @@ impl ExactFloat {
                     }
                     format_scientific_dyadic(sign, significand, e, self.format.precision(), &suffix)
                 }
+            }
+        }
+    }
+
+    /// Formats this [`ExactFloat`] using exact arbitrary-precision MPFR `STRING.floatFormat`
+    /// conversion specifiers (`%Ra`/`%RA`, `%Re`/`%RE`, `%Rf`/`%RF`, `%Rg`/`%RG`, with optional
+    /// `.prec`) without any `f64` intermediate truncation.
+    #[must_use]
+    pub fn format_mpfr(&self, spec: &str) -> Option<String> {
+        let rest = spec.strip_prefix('%')?;
+        let (prec_opt, tail) = if let Some(after_dot) = rest.strip_prefix('.') {
+            let r_pos = after_dot.find('R')?;
+            let p_str = &after_dot[..r_pos];
+            let p_val = if p_str.is_empty() {
+                0_usize
+            } else {
+                p_str.parse::<usize>().ok()?
+            };
+            (Some(p_val), &after_dot[r_pos..])
+        } else {
+            (None, rest)
+        };
+        let conv = tail.strip_prefix('R')?;
+        if conv.len() != 1 {
+            return None;
+        }
+        let ch = conv.as_bytes()[0];
+        if ch == b'b' || ch == b'B' {
+            return None;
+        }
+        let upper = ch.is_ascii_uppercase();
+        match &self.kind {
+            ExactFloatKind::NaN => Some(if upper { "NAN" } else { "nan" }.to_owned()),
+            ExactFloatKind::Infinity { negative } => Some(
+                match (*negative, upper) {
+                    (true, true) => "-INF",
+                    (true, false) => "-inf",
+                    (false, true) => "INF",
+                    (false, false) => "inf",
+                }
+                .to_owned(),
+            ),
+            ExactFloatKind::Zero { negative } => {
+                let sign = if *negative { "-" } else { "" };
+                let default_digits = default_mpfr_frac_digits(self.format);
+                let digits = prec_opt.unwrap_or(default_digits);
+                match ch {
+                    b'a' | b'A' => Some(
+                        match (*negative, upper) {
+                            (true, true) => "-0X0P+0",
+                            (true, false) => "-0x0p+0",
+                            (false, true) => "0X0P+0",
+                            (false, false) => "0x0p+0",
+                        }
+                        .to_owned(),
+                    ),
+                    b'e' | b'E' => {
+                        let e_ch = if upper { 'E' } else { 'e' };
+                        if digits == 0 {
+                            Some(format!("{sign}0{e_ch}+00"))
+                        } else {
+                            Some(format!("{sign}0.{}{e_ch}+00", "0".repeat(digits)))
+                        }
+                    }
+                    b'f' | b'F' => {
+                        if digits == 0 {
+                            Some(format!("{sign}0"))
+                        } else {
+                            Some(format!("{sign}0.{}", "0".repeat(digits)))
+                        }
+                    }
+                    b'g' | b'G' => Some(format!("{sign}0")),
+                    _ => None,
+                }
+            }
+            ExactFloatKind::Finite {
+                negative,
+                significand,
+                exponent,
+            } => {
+                let sign = if *negative { "-" } else { "" };
+                let default_digits = default_mpfr_frac_digits(self.format);
+                match ch {
+                    b'a' | b'A' => Some(format_hex_dyadic(sign, significand, *exponent, upper)),
+                    b'e' | b'E' => {
+                        let digits = prec_opt.unwrap_or(default_digits);
+                        format_mpfr_scientific(sign, significand, *exponent, digits, upper)
+                    }
+                    b'f' | b'F' => {
+                        let digits = prec_opt.unwrap_or(default_digits);
+                        format_mpfr_fixed(sign, significand, *exponent, digits)
+                    }
+                    b'g' | b'G' => {
+                        let sig = prec_opt.map_or(default_digits + 1, |p| p.max(1));
+                        format_mpfr_general(sign, significand, *exponent, sig, upper)
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Reconstructs an [`ExactFloat`] in `FloatFormat::F32` from raw IEEE 754 binary32 bits,
+    /// canonicalizing any NaN bit pattern.
+    #[must_use]
+    pub fn from_f32_bits(bits: u32) -> Self {
+        let negative = (bits >> 31) != 0;
+        let raw_exp = (bits >> 23) & 0xFF;
+        let frac = bits & 0x007F_FFFF;
+        if raw_exp == 0xFF {
+            if frac != 0 {
+                return Self::nan(FloatFormat::F32);
+            }
+            return Self::infinity(FloatFormat::F32, negative);
+        }
+        if raw_exp == 0 {
+            if frac == 0 {
+                return Self::zero(FloatFormat::F32, negative);
+            }
+            return Self::make_finite(FloatFormat::F32, negative, BigUint::from(frac), -149);
+        }
+        let sig = frac | (1_u32 << 23);
+        let exp = i64::from(raw_exp) - 127 - 23;
+        Self::make_finite(FloatFormat::F32, negative, BigUint::from(sig), exp)
+    }
+
+    /// Encodes an [`ExactFloat`] in `FloatFormat::F32` into canonical IEEE 754 binary32 bits
+    /// (with canonical quiet NaN `0x7fc0_0000`).
+    #[must_use]
+    pub fn to_f32_bits(&self) -> u32 {
+        const CANON_NAN_32: u32 = 0x7fc0_0000;
+        let rounded = if self.format == FloatFormat::F32 {
+            self.clone()
+        } else {
+            self.round_to(FloatFormat::F32)
+                .unwrap_or_else(|_| Self::nan(FloatFormat::F32))
+        };
+        match rounded.kind {
+            ExactFloatKind::NaN => CANON_NAN_32,
+            ExactFloatKind::Infinity { negative } => {
+                (u32::from(negative) << 31) | (0xFF_u32 << 23)
+            }
+            ExactFloatKind::Zero { negative } => u32::from(negative) << 31,
+            ExactFloatKind::Finite {
+                negative,
+                significand,
+                exponent,
+            } => {
+                let sign_bit = u32::from(negative) << 31;
+                let sig_u32 = significand.to_u32().unwrap_or(0);
+                let top = exponent + i64::try_from(significand.bits()).unwrap_or(0) - 1;
+                if top < -126 {
+                    let shift = exponent - (-149);
+                    let frac = if shift >= 0 {
+                        sig_u32 << u32::try_from(shift).unwrap_or(0)
+                    } else {
+                        sig_u32 >> u32::try_from(-shift).unwrap_or(0)
+                    };
+                    sign_bit | (frac & 0x007F_FFFF)
+                } else {
+                    let raw_exp = u32::try_from(top + 127).unwrap_or(0xFF);
+                    let shift = 23 - (i64::try_from(significand.bits()).unwrap_or(0) - 1);
+                    let norm_sig = sig_u32 << u32::try_from(shift.max(0)).unwrap_or(0);
+                    sign_bit | ((raw_exp & 0xFF) << 23) | (norm_sig & 0x007F_FFFF)
+                }
+            }
+        }
+    }
+
+    /// Reconstructs an [`ExactFloat`] in `FloatFormat::F64` from raw IEEE 754 binary64 bits,
+    /// canonicalizing any NaN bit pattern.
+    #[must_use]
+    pub fn from_f64_bits(bits: u64) -> Self {
+        let negative = (bits >> 63) != 0;
+        let raw_exp = (bits >> 52) & 0x7FF;
+        let frac = bits & 0x000F_FFFF_FFFF_FFFF;
+        if raw_exp == 0x7FF {
+            if frac != 0 {
+                return Self::nan(FloatFormat::F64);
+            }
+            return Self::infinity(FloatFormat::F64, negative);
+        }
+        if raw_exp == 0 {
+            if frac == 0 {
+                return Self::zero(FloatFormat::F64, negative);
+            }
+            return Self::make_finite(FloatFormat::F64, negative, BigUint::from(frac), -1074);
+        }
+        let sig = frac | (1_u64 << 52);
+        let exp = i64::try_from(raw_exp).unwrap_or(0) - 1023 - 52;
+        Self::make_finite(FloatFormat::F64, negative, BigUint::from(sig), exp)
+    }
+
+    /// Encodes an [`ExactFloat`] in `FloatFormat::F64` into canonical IEEE 754 binary64 bits
+    /// (with canonical quiet NaN `0x7ff8_0000_0000_0000`).
+    #[must_use]
+    pub fn to_f64_bits(&self) -> u64 {
+        const CANON_NAN_64: u64 = 0x7ff8_0000_0000_0000;
+        let rounded = if self.format == FloatFormat::F64 {
+            self.clone()
+        } else {
+            self.round_to(FloatFormat::F64)
+                .unwrap_or_else(|_| Self::nan(FloatFormat::F64))
+        };
+        match rounded.kind {
+            ExactFloatKind::NaN => CANON_NAN_64,
+            ExactFloatKind::Infinity { negative } => {
+                (u64::from(negative) << 63) | (0x7FF_u64 << 52)
+            }
+            ExactFloatKind::Zero { negative } => u64::from(negative) << 63,
+            ExactFloatKind::Finite {
+                negative,
+                significand,
+                exponent,
+            } => {
+                let sign_bit = u64::from(negative) << 63;
+                let sig_u64 = significand.to_u64().unwrap_or(0);
+                let top = exponent + i64::try_from(significand.bits()).unwrap_or(0) - 1;
+                if top < -1022 {
+                    let shift = exponent - (-1074);
+                    let frac = if shift >= 0 {
+                        sig_u64 << u32::try_from(shift).unwrap_or(0)
+                    } else {
+                        sig_u64 >> u32::try_from(-shift).unwrap_or(0)
+                    };
+                    sign_bit | (frac & 0x000F_FFFF_FFFF_FFFF)
+                } else {
+                    let raw_exp = u64::try_from(top + 1023).unwrap_or(0x7FF);
+                    let shift = 52 - (i64::try_from(significand.bits()).unwrap_or(0) - 1);
+                    let norm_sig = sig_u64 << u32::try_from(shift.max(0)).unwrap_or(0);
+                    sign_bit | ((raw_exp & 0x7FF) << 52) | (norm_sig & 0x000F_FFFF_FFFF_FFFF)
+                }
+            }
+        }
+    }
+
+    /// Parses a decimal literal string directly into canonical IEEE 754 binary32 bits (single
+    /// rounding, round-to-nearest ties-to-even).
+    #[must_use]
+    pub fn parse_decimal_to_f32_bits(body: &str) -> Option<u32> {
+        let datum = Self::parse_decimal_body(body, FloatFormat::F32)?;
+        Some(datum.to_f32_bits())
+    }
+
+    /// Parses a decimal literal string directly into canonical IEEE 754 binary64 bits (single
+    /// rounding, round-to-nearest ties-to-even).
+    #[must_use]
+    pub fn parse_decimal_to_f64_bits(body: &str) -> Option<u64> {
+        let datum = Self::parse_decimal_body(body, FloatFormat::F64)?;
+        Some(datum.to_f64_bits())
+    }
+}
+
+fn default_mpfr_frac_digits(format: FloatFormat) -> usize {
+    if format.is_binary32() {
+        8
+    } else if format.is_binary64() {
+        16
+    } else {
+        // ceil(p * log10(2)) + 1 significant digits => frac digits = ceil(p * 0.30103) + 1.
+        usize::try_from((u64::from(format.precision()) * 30_103).div_ceil(100_000) + 1)
+            .unwrap_or(16)
+    }
+}
+
+fn format_hex_dyadic(sign: &str, m: &BigUint, e: i64, upper: bool) -> String {
+    let bits = m.bits();
+    let top_exp = e + i64::try_from(bits).unwrap_or(0) - 1;
+    let prefix = if upper { "0X" } else { "0x" };
+    let p_ch = if upper { 'P' } else { 'p' };
+    let exp_sign = if top_exp >= 0 { "+" } else { "" };
+    if bits <= 1 {
+        return format!("{sign}{prefix}1{p_ch}{exp_sign}{top_exp}");
+    }
+    let frac_bits = bits - 1;
+    let pad = (4 - (frac_bits % 4)) % 4;
+    let mask = (BigUint::one() << frac_bits) - 1_u32;
+    let frac_val = (m & mask) << pad;
+    let hex_len = usize::try_from((frac_bits + pad) / 4).unwrap_or(0);
+    let raw_hex = if upper {
+        format!("{frac_val:0hex_len$X}")
+    } else {
+        format!("{frac_val:0hex_len$x}")
+    };
+    let trimmed = raw_hex.trim_end_matches('0');
+    if trimmed.is_empty() {
+        format!("{sign}{prefix}1{p_ch}{exp_sign}{top_exp}")
+    } else {
+        format!("{sign}{prefix}1.{trimmed}{p_ch}{exp_sign}{top_exp}")
+    }
+}
+
+/// Rounds positive dyadic `m * 2^e` to an integer scaled by `10^scale` (i.e. `round_even(m * 2^e * 10^scale)`).
+fn round_dyadic_scaled_dec(m: &BigUint, e: i64, scale: i64) -> Option<BigUint> {
+    if scale.unsigned_abs() > 80_000 || e.unsigned_abs() > 120_000 {
+        return None;
+    }
+    let (mut num, mut den) = if e >= 0 {
+        (m << e.cast_unsigned(), BigUint::one())
+    } else {
+        (m.clone(), BigUint::one() << (-e).cast_unsigned())
+    };
+    if scale >= 0 {
+        let p10 = BigUint::from(10_u32).pow(u32::try_from(scale).ok()?);
+        num *= p10;
+    } else {
+        let p10 = BigUint::from(10_u32).pow(u32::try_from((-scale).cast_unsigned()).ok()?);
+        den *= p10;
+    }
+    let mut q = &num / &den;
+    let rem = num - &q * &den;
+    match (rem << 1_u32).cmp(&den) {
+        Ordering::Greater => q += 1_u32,
+        Ordering::Equal if q.bit(0) => q += 1_u32,
+        Ordering::Less | Ordering::Equal => {}
+    }
+    Some(q)
+}
+
+/// Computes exact `(digits_str, dec_exp)` for `sig_digits` significant decimal digits of `m * 2^e`.
+fn round_dyadic_sig_digits(m: &BigUint, e: i64, sig_digits: usize) -> Option<(String, i64)> {
+    let sig_i64 = i64::try_from(sig_digits).ok()?;
+    let top_bin = e.saturating_add(m.bits().cast_signed()).saturating_sub(1);
+    let mut dec_exp = i64::try_from((i128::from(top_bin) * 30_103).div_euclid(100_000)).ok()?;
+    loop {
+        let scale = sig_i64 - 1 - dec_exp;
+        let q = round_dyadic_scaled_dec(m, e, scale)?;
+        let s = q.to_str_radix(10);
+        if s.len() > sig_digits {
+            dec_exp += 1;
+        } else if s.len() < sig_digits && !q.is_zero() {
+            dec_exp -= 1;
+        } else {
+            return Some((s, dec_exp));
+        }
+    }
+}
+
+fn format_mpfr_scientific(
+    sign: &str,
+    m: &BigUint,
+    e: i64,
+    frac_digits: usize,
+    upper: bool,
+) -> Option<String> {
+    let (s, dec_exp) = round_dyadic_sig_digits(m, e, frac_digits + 1)?;
+    let e_ch = if upper { 'E' } else { 'e' };
+    let exp_str = if dec_exp >= 0 {
+        format!("+{dec_exp:02}")
+    } else {
+        format!("-{:02}", dec_exp.unsigned_abs())
+    };
+    if frac_digits == 0 {
+        Some(format!("{sign}{}{e_ch}{exp_str}", &s[..1]))
+    } else {
+        Some(format!("{sign}{}.{}{e_ch}{exp_str}", &s[..1], &s[1..]))
+    }
+}
+
+fn format_mpfr_fixed(sign: &str, m: &BigUint, e: i64, frac_digits: usize) -> Option<String> {
+    let scale = i64::try_from(frac_digits).ok()?;
+    let q = round_dyadic_scaled_dec(m, e, scale)?;
+    let s = q.to_str_radix(10);
+    if frac_digits == 0 {
+        return Some(format!("{sign}{s}"));
+    }
+    if s.len() <= frac_digits {
+        let zeros = "0".repeat(frac_digits - s.len());
+        Some(format!("{sign}0.{zeros}{s}"))
+    } else {
+        let split = s.len() - frac_digits;
+        Some(format!("{sign}{}.{}", &s[..split], &s[split..]))
+    }
+}
+
+fn format_mpfr_general(
+    sign: &str,
+    m: &BigUint,
+    e: i64,
+    sig_digits: usize,
+    upper: bool,
+) -> Option<String> {
+    let (s, dec_exp) = round_dyadic_sig_digits(m, e, sig_digits)?;
+    let sig_i64 = i64::try_from(sig_digits).ok()?;
+    if dec_exp < -4 || dec_exp >= sig_i64 {
+        let e_ch = if upper { 'E' } else { 'e' };
+        let exp_str = if dec_exp >= 0 {
+            format!("+{dec_exp:02}")
+        } else {
+            format!("-{:02}", dec_exp.unsigned_abs())
+        };
+        let frac = s[1..].trim_end_matches('0');
+        if frac.is_empty() {
+            Some(format!("{sign}{}{e_ch}{exp_str}", &s[..1]))
+        } else {
+            Some(format!("{sign}{}.{frac}{e_ch}{exp_str}", &s[..1]))
+        }
+    } else if dec_exp < 0 {
+        let zeros = "0".repeat(usize::try_from(-dec_exp - 1).ok()?);
+        let frac = format!("{zeros}{s}");
+        let trimmed = frac.trim_end_matches('0');
+        if trimmed.is_empty() {
+            Some(format!("{sign}0"))
+        } else {
+            Some(format!("{sign}0.{trimmed}"))
+        }
+    } else {
+        let int_len = usize::try_from(dec_exp + 1).ok()?;
+        if int_len >= s.len() {
+            let zeros = "0".repeat(int_len - s.len());
+            Some(format!("{sign}{s}{zeros}"))
+        } else {
+            let frac = s[int_len..].trim_end_matches('0');
+            if frac.is_empty() {
+                Some(format!("{sign}{}", &s[..int_len]))
+            } else {
+                Some(format!("{sign}{}.{frac}", &s[..int_len]))
             }
         }
     }
@@ -3065,8 +3655,8 @@ fn ziv_root_via_exp_ln(x: &ExactFloat, n: &BigUint, fmt: FloatFormat) -> ExactRe
 
 #[cfg(test)]
 mod tests {
-    use kayo_hooks::float_format::{LN2_DECIMAL, PI_DECIMAL};
-    use kayo_hooks::{FloatFormat, SmallInt};
+    use crate::float_format::{LN2_DECIMAL, PI_DECIMAL};
+    use crate::{FloatFormat, SmallInt};
     use num_bigint::BigInt;
 
     use super::{
@@ -3677,7 +4267,7 @@ mod tests {
         let max_c = ExactFloat::max_value(corner).expect("maxValue p16384x17");
         let min_c = ExactFloat::min_value(corner).expect("minValue p16384x17");
         assert_eq!(max_c.exponent(), Some(SmallInt::from(65_535_i64)));
-        assert_eq!(min_c.exponent(), Some(SmallInt::from(-65_535_i64)));
+        assert_eq!(min_c.exponent(), Some(SmallInt::from(-65_534_i64)));
     }
 
     #[test]
@@ -3939,5 +4529,121 @@ mod tests {
         ));
         assert!(neg_zero.is_sign_negative());
         assert_eq!(neg_zero.to_kore_string(), "-0.0p24x8");
+    }
+
+    #[test]
+    fn negative_base_odd_exponent_ziv_pow_succeeds_with_negative_sign() {
+        // Hits Ziv path (exponent 5001 * 53 bits > MAX_DIRECT_POW_BITS) with negative base and
+        // odd integer exponent; previously failed with HostRefused due to inverted sign hint.
+        let base = ExactFloat::parse("-1.0001p53x11")
+            .expect("parse base")
+            .expect("base");
+        let exp = ExactFloat::parse("5001.0p53x11")
+            .expect("parse exp")
+            .expect("exp");
+        let got = base
+            .pow(&exp)
+            .expect("pow must not HostRefused")
+            .expect("pow finite");
+        assert!(got.is_sign_negative(), "(-1.0001)^5001 must be negative");
+        let pos_base = ExactFloat::parse("1.0001p53x11")
+            .expect("parse pos base")
+            .expect("pos base");
+        let pos_got = pos_base
+            .pow(&exp)
+            .expect("pos pow")
+            .expect("pos pow finite");
+        assert_eq!(got, pos_got.neg());
+    }
+
+    #[test]
+    fn exact_mpfr_formatting_across_f32_f64_f128_without_truncation() {
+        let f128_one_third = ExactFloat::from_small_rational(
+            &SmallInt::ONE,
+            &SmallInt::from(3_i64),
+            FloatFormat::F128,
+        )
+        .expect("1/3 in F128");
+        let sci = f128_one_third.format_mpfr("%Re").expect("F128 %Re");
+        assert!(
+            sci.starts_with("3.333333333333333333333333333333333"),
+            "F128 %Re must preserve >33 digits without f64 truncation, got {sci}"
+        );
+        let hex = ExactFloat::parse("1.5p53x11")
+            .expect("1.5")
+            .expect("1.5")
+            .format_mpfr("%Ra")
+            .expect("1.5 %Ra");
+        assert_eq!(hex, "0x1.8p+0");
+        let neg_hex = ExactFloat::parse("-0.25p53x11")
+            .expect("-0.25")
+            .expect("-0.25")
+            .format_mpfr("%RA")
+            .expect("-0.25 %RA");
+        assert_eq!(neg_hex, "-0X1P-2");
+    }
+
+    #[test]
+    fn ieee_f32_f64_bits_round_trip_and_differential_multi_format_checks() {
+        for bits in [
+            0x0000_0000_u32,
+            0x8000_0000,
+            0x0000_0001,
+            0x007F_FFFF,
+            0x0080_0000,
+            0x3F80_0000,
+            0xBF80_0000,
+            0x7F7F_FFFF,
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+        ] {
+            let ef = ExactFloat::from_f32_bits(bits);
+            assert_eq!(ef.to_f32_bits(), bits, "f32 bits 0x{bits:08x}");
+            let reparsed = ExactFloat::parse(&ef.to_kore_string())
+                .expect("reparse f32")
+                .expect("reparse f32 some");
+            assert_eq!(reparsed.to_f32_bits(), bits, "f32 kore round-trip 0x{bits:08x}");
+        }
+        // Non-canonical NaN bit patterns canonicalize to quiet NaN 0x7fc0_0000.
+        assert_eq!(ExactFloat::from_f32_bits(0x7FC0_0001).to_f32_bits(), 0x7FC0_0000);
+        assert_eq!(ExactFloat::from_f32_bits(0xFFFF_FFFF).to_f32_bits(), 0x7FC0_0000);
+
+        for bits in [
+            0x0000_0000_0000_0000_u64,
+            0x8000_0000_0000_0000,
+            0x0000_0000_0000_0001,
+            0x000F_FFFF_FFFF_FFFF,
+            0x0010_0000_0000_0000,
+            0x3FF0_0000_0000_0000,
+            0xBFF0_0000_0000_0000,
+            0x7FEF_FFFF_FFFF_FFFF,
+            0x7FF0_0000_0000_0000,
+            0xFFF0_0000_0000_0000,
+            0x7FF8_0000_0000_0000,
+        ] {
+            let ef = ExactFloat::from_f64_bits(bits);
+            assert_eq!(ef.to_f64_bits(), bits, "f64 bits 0x{bits:016x}");
+        }
+        assert_eq!(
+            ExactFloat::from_f64_bits(0xFFF8_0000_0000_0001).to_f64_bits(),
+            0x7FF8_0000_0000_0000
+        );
+
+        // Multi-format round-trip & algebraic consistency across arbitrary (p, e) formats.
+        for (p, e) in [(2_u32, 2_u32), (5, 3), (11, 5), (24, 8), (52, 11), (64, 15), (113, 15), (200, 15)] {
+            let fmt = FloatFormat::new(p, e).expect("valid format");
+            let a = ExactFloat::from_small_rational(&SmallInt::from(7_i64), &SmallInt::from(3_i64), fmt)
+                .expect("7/3");
+            let b = ExactFloat::from_small_rational(&SmallInt::from(5_i64), &SmallInt::from(11_i64), fmt)
+                .expect("5/11");
+            let sum = a.add(&b).expect("add");
+            let reparsed = ExactFloat::parse(&sum.to_kore_string())
+                .expect("reparse")
+                .expect("reparse some");
+            assert_eq!(sum, reparsed, "format p{p}x{e} KORE round-trip");
+            assert_eq!(a.add(&b), b.add(&a), "format p{p}x{e} add commutativity");
+            assert_eq!(a.mul(&b), b.mul(&a), "format p{p}x{e} mul commutativity");
+        }
     }
 }

@@ -4,13 +4,16 @@
 use std::fmt;
 use std::mem::size_of;
 
-use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 
+use crate::float_exact::{ExactFloat, RationalRound};
 use crate::HookError;
 
 /// Maximum exponent bit width whose bias `2^(M-1) - 1` fits in a signed `i64`.
 pub const MAX_EXPONENT_BITS: u32 = 62;
+
+/// Maximum exponent bit width canonicalized into exact spelled data (`fSpellBox`: `M <= 20`).
+pub const MAX_CANONICAL_SPELL_EXPONENT_BITS: u32 = 20;
 
 /// High-precision decimal expansion of pi (110 fractional digits).
 pub const PI_DECIMAL: &str = "3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706798214808651";
@@ -60,25 +63,32 @@ impl FloatFormat {
 
     /// Constructs a validated `FloatFormat`.
     ///
-    /// Reference-K IEEE-like formats require `precision >= 2` and `2 <= exponent_bits <= 62`
-    /// so trailing significand bits exist and `emin <= emax` fits in `i64`.
+    /// Supports both standard IEEE formats (`precision >= 2, exponent_bits >= 2`) and thin
+    /// formats (`precision >= 1, exponent_bits >= 1`) up to `exponent_bits <= 62` so the bias
+    /// `2^(exponent_bits - 1) - 1` fits in `i64`.
     ///
     /// # Errors
     ///
-    /// Returns [`HookError::DomainError`] if `precision < 2` or `exponent_bits` is outside
-    /// `2..=62`.
+    /// Returns [`HookError::DomainError`] if `precision < 1` or `exponent_bits` is outside
+    /// `1..=62`.
     pub fn new(precision: u32, exponent_bits: u32) -> Result<Self, HookError> {
-        if precision < 2 {
+        if precision < 1 {
             return Err(HookError::DomainError(format!(
-                "float precision {precision} must be at least 2"
+                "float precision {precision} must be at least 1"
             )));
         }
-        if !(2..=MAX_EXPONENT_BITS).contains(&exponent_bits) {
+        if !(1..=MAX_EXPONENT_BITS).contains(&exponent_bits) {
             return Err(HookError::DomainError(format!(
-                "float exponent_bits {exponent_bits} must be in 2..={MAX_EXPONENT_BITS}"
+                "float exponent_bits {exponent_bits} must be in 1..={MAX_EXPONENT_BITS}"
             )));
         }
         Ok(Self::pack(precision, exponent_bits))
+    }
+
+    /// Returns `true` when this format has at least 2 significand bits and 2 exponent bits.
+    #[must_use]
+    pub const fn is_standard_ieee(self) -> bool {
+        self.precision() >= 2 && self.exponent_bits() >= 2
     }
 
     /// Returns the significand precision in bits (including the implicit leading bit).
@@ -225,16 +235,29 @@ pub struct FloatLiteral {
 }
 
 impl FloatLiteral {
-    /// Parses a K `FLOAT-SYNTAX` literal (including `NaN`, `Infinity`, `-Infinity`, `-0.0`,
-    /// and suffixes `f`, `d`, `p<P>x<E>`, or `p<P>e<E>`).
+    /// Parses a K `FLOAT-SYNTAX` literal in prose-form mode (accepting `[+-]?.digits` as well
+    /// as `NaN`, `Infinity`, `-Infinity`, `-0.0`, and suffixes `f`, `d`, `p<P>x<E>`, or `p<P>e<E>`).
     ///
     /// # Errors
     ///
     /// Returns [`HookError::DomainError`] if `token` does not conform to K `FLOAT-SYNTAX` or
     /// names an invalid format.
     pub fn parse(token: &str) -> Result<Self, HookError> {
+        Self::parse_with_signed_dot(token, true)
+    }
+
+    /// Parses a K `FLOAT-SYNTAX` literal in productions-only mode (rejecting `[+-]?.digits`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HookError::DomainError`] if `token` does not conform to productions-only syntax.
+    pub fn parse_productions_only(token: &str) -> Result<Self, HookError> {
+        Self::parse_with_signed_dot(token, false)
+    }
+
+    fn parse_with_signed_dot(token: &str, allow_signed_dot: bool) -> Result<Self, HookError> {
         let (body, format) = split_literal_and_format(token)?;
-        let kind = classify_body(body, token)?;
+        let kind = classify_body(body, token, allow_signed_dot)?;
         Ok(Self { kind, format })
     }
 
@@ -253,11 +276,15 @@ impl FloatLiteral {
         }
     }
 
-    /// Formats the literal in exact canonical KORE decimal spelling (`1500.0p53x11`, `0.5p24x8`,
-    /// `-0.0p53x11`, `Infinityp53x11`, `NaNp53x11`), rounding finite in-range IEEE binary32/64
-    /// values and expanding out-of-range decimal mantissas without scientific notation.
+    /// Formats the literal in exact canonical KORE decimal spelling across ALL `(p, e)` formats
+    /// inside `fSpellBox` (`e <= 20`), rounding exact decimal rationals via [`ExactFloat`],
+    /// preserving `original` on unruled `p == 1` ties or `e > 20`, and spelling past-range
+    /// overflow literals in canonical exact decimal or canonical scientific notation.
     #[must_use]
-    pub fn format_exact_decimal(&self) -> String {
+    pub fn format_exact_decimal_preserving(&self, original: &str) -> String {
+        if self.format.exponent_bits() > MAX_CANONICAL_SPELL_EXPONENT_BITS {
+            return original.to_owned();
+        }
         let suffix = self.format.format_suffix();
         match &self.kind {
             FloatValueKind::NaN => format!("NaN{suffix}"),
@@ -266,46 +293,41 @@ impl FloatLiteral {
             FloatValueKind::Zero { negative: true } => format!("-0.0{suffix}"),
             FloatValueKind::Zero { negative: false } => format!("0.0{suffix}"),
             FloatValueKind::Finite(body) => {
-                if self.format.is_binary32()
-                    && let Ok(v) = body.parse::<f32>()
-                    && v.is_finite()
-                {
-                    return exact_kore_float(f64::from(v), FloatFormat::F32);
+                match ExactFloat::parse_decimal_for_canonical(body, self.format) {
+                    Some(RationalRound::Finite(datum)) => datum.to_kore_string(),
+                    Some(RationalRound::UnruledP1Tie) => original.to_owned(),
+                    Some(RationalRound::Overflow { .. }) | None => {
+                        if let Some(expanded) = normalize_decimal_body(body) {
+                            format!("{expanded}{suffix}")
+                        } else if let Some(sci) = format_canonical_scientific_decimal(body) {
+                            format!("{sci}{suffix}")
+                        } else {
+                            format!("{body}{suffix}")
+                        }
+                    }
                 }
-                if self.format.is_binary64()
-                    && let Ok(v) = body.parse::<f64>()
-                    && v.is_finite()
-                {
-                    return exact_kore_float(v, FloatFormat::F64);
-                }
-                if let Some(expanded) = normalize_decimal_body(body) {
-                    return format!("{expanded}{suffix}");
-                }
-                format!("{body}{suffix}")
             }
         }
     }
 
+    /// Formats the literal in exact canonical KORE decimal spelling across all `(p, e)` formats.
+    #[must_use]
+    pub fn format_exact_decimal(&self) -> String {
+        let fallback = self.format_canonical();
+        self.format_exact_decimal_preserving(&fallback)
+    }
+
     /// Returns `Some(negative)` when this literal denotes positive or negative infinity in its
-    /// format, including decimal literals that overflow binary32/binary64 to infinity.
+    /// format, including decimal literals that overflow the format to infinity.
     #[must_use]
     pub fn infinity_sign(&self) -> Option<bool> {
         match &self.kind {
             FloatValueKind::Infinity { negative } => Some(*negative),
             FloatValueKind::Finite(body) => {
-                if self.format.is_binary32()
-                    && let Ok(v) = body.parse::<f32>()
-                    && v.is_infinite()
-                {
-                    return Some(v.is_sign_negative());
+                match ExactFloat::parse_decimal_for_canonical(body, self.format) {
+                    Some(RationalRound::Overflow { negative }) => Some(negative),
+                    _ => None,
                 }
-                if self.format.is_binary64()
-                    && let Ok(v) = body.parse::<f64>()
-                    && v.is_infinite()
-                {
-                    return Some(v.is_sign_negative());
-                }
-                None
             }
             FloatValueKind::NaN | FloatValueKind::Zero { .. } => None,
         }
@@ -326,6 +348,42 @@ impl FloatLiteral {
         }
         self.format_exact_decimal() == other.format_exact_decimal()
     }
+}
+
+/// Formats any valid finite nonzero decimal body in canonical scientific notation
+/// (`[-]d.frace[+-]EXP`, one leading nonzero digit, `.0` if no trailing nonzero fractional digits,
+/// explicit `+` or `-` on the exponent) without expanding `10^|exp|`.
+fn format_canonical_scientific_decimal(body: &str) -> Option<String> {
+    let (negative, rest) = if let Some(r) = body.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = body.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, body)
+    };
+    let (mantissa, exp10): (&str, i128) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i128>().ok()?),
+        None => (rest, 0),
+    };
+    let (whole, frac) = match mantissa.split_once('.') {
+        Some((w, f)) => (w, f),
+        None => (mantissa, ""),
+    };
+    let mut all_digits = String::with_capacity(whole.len() + frac.len());
+    all_digits.push_str(whole);
+    all_digits.push_str(frac);
+    let first_nz = all_digits.bytes().position(|b| b != b'0')?;
+    let last_nz = all_digits.bytes().rposition(|b| b != b'0')?;
+    let sig = &all_digits[first_nz..=last_nz];
+    let whole_len = i128::try_from(whole.len()).ok()?;
+    let lead_pos = i128::try_from(first_nz).ok()?;
+    let sci_exp = exp10.checked_add(whole_len)?.checked_sub(lead_pos)?.checked_sub(1)?;
+
+    let sign = if negative { "-" } else { "" };
+    let first_ch = &sig[..1];
+    let frac_part = if sig.len() > 1 { &sig[1..] } else { "0" };
+    let exp_sign = if sci_exp >= 0 { "+" } else { "" };
+    Some(format!("{sign}{first_ch}.{frac_part}e{exp_sign}{sci_exp}"))
 }
 
 fn normalize_decimal_body(body: &str) -> Option<String> {
@@ -386,156 +444,6 @@ fn normalize_decimal_body(body: &str) -> Option<String> {
     Some(format!("{sign}{int_out}.{frac_out}"))
 }
 
-enum NativeFloatKind {
-    Nan,
-    Infinite { negative: bool },
-    Zero { negative: bool },
-    Finite(String),
-}
-
-/// Formats an IEEE binary32 value in canonical Reference-K text (`<val>p24x8`).
-#[must_use]
-pub fn canonical_f32(value: f32) -> String {
-    let kind = if value.is_nan() {
-        NativeFloatKind::Nan
-    } else if value.is_infinite() {
-        NativeFloatKind::Infinite {
-            negative: value.is_sign_negative(),
-        }
-    } else if value == 0.0 {
-        NativeFloatKind::Zero {
-            negative: value.is_sign_negative(),
-        }
-    } else {
-        NativeFloatKind::Finite(format!("{value:.8e}"))
-    };
-    format_native_float(kind, FloatFormat::F32)
-}
-
-/// Formats an IEEE binary64 value in canonical Reference-K text (`<val>p53x11`).
-#[must_use]
-pub fn canonical_f64(value: f64) -> String {
-    let kind = if value.is_nan() {
-        NativeFloatKind::Nan
-    } else if value.is_infinite() {
-        NativeFloatKind::Infinite {
-            negative: value.is_sign_negative(),
-        }
-    } else if value == 0.0 {
-        NativeFloatKind::Zero {
-            negative: value.is_sign_negative(),
-        }
-    } else {
-        NativeFloatKind::Finite(format!("{value:.16e}"))
-    };
-    format_native_float(kind, FloatFormat::F64)
-}
-
-/// Formats a finite or special IEEE float in exact decimal KORE spelling (`1.0p53x11`,
-/// `0.3333333432674407958984375p24x8`, `-0.0p53x11`, `Infinityp53x11`, `NaNp53x11`).
-#[must_use]
-pub fn exact_kore_float(value: f64, format: FloatFormat) -> String {
-    let suffix = format.format_suffix();
-    if value.is_nan() {
-        return format!("NaN{suffix}");
-    }
-    if value.is_infinite() {
-        return if value.is_sign_negative() {
-            format!("-Infinity{suffix}")
-        } else {
-            format!("Infinity{suffix}")
-        };
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            format!("-0.0{suffix}")
-        } else {
-            format!("0.0{suffix}")
-        };
-    }
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let (mut mantissa, mut exp): (u64, i32) = if format.is_binary32() {
-        #[expect(clippy::cast_possible_truncation, reason = "explicit binary32 exact extraction")]
-        let bits = (value as f32).to_bits();
-        let raw_exp = ((bits >> 23) & 0xFF).cast_signed();
-        let frac = u64::from(bits & 0x007F_FFFF);
-        if raw_exp == 0 {
-            (frac, -149)
-        } else {
-            (frac | (1_u64 << 23), raw_exp - 127 - 23)
-        }
-    } else {
-        let bits = value.to_bits();
-        let raw_exp = (((bits >> 52) & 0x7FF) as u32).cast_signed();
-        let frac = bits & 0x000F_FFFF_FFFF_FFFF;
-        if raw_exp == 0 {
-            (frac, -1074)
-        } else {
-            (frac | (1_u64 << 52), raw_exp - 1023 - 52)
-        }
-    };
-    while mantissa != 0 && (mantissa & 1) == 0 {
-        mantissa >>= 1;
-        exp += 1;
-    }
-    if exp >= 0 {
-        let int_val = BigUint::from(mantissa) << exp.cast_unsigned();
-        format!("{sign}{int_val}.0{suffix}")
-    } else {
-        let neg_exp = (-exp).cast_unsigned();
-        let scaled = BigUint::from(mantissa) * BigUint::from(5_u32).pow(neg_exp);
-        let digits = scaled.to_str_radix(10);
-        let scale_len = usize::try_from(neg_exp).unwrap_or(usize::MAX);
-        if digits.len() <= scale_len {
-            let leading_zeros = "0".repeat(scale_len - digits.len());
-            let frac_full = format!("{leading_zeros}{digits}");
-            let trimmed = frac_full.trim_end_matches('0');
-            let frac = if trimmed.is_empty() { "0" } else { trimmed };
-            format!("{sign}0.{frac}{suffix}")
-        } else {
-            let split = digits.len() - scale_len;
-            let int_part = &digits[..split];
-            let frac_trimmed = digits[split..].trim_end_matches('0');
-            let frac = if frac_trimmed.is_empty() {
-                "0"
-            } else {
-                frac_trimmed
-            };
-            format!("{sign}{int_part}.{frac}{suffix}")
-        }
-    }
-}
-
-fn format_native_float(kind: NativeFloatKind, format: FloatFormat) -> String {
-    let body = match kind {
-        NativeFloatKind::Nan => "NaN".to_owned(),
-        NativeFloatKind::Infinite { negative } => {
-            if negative {
-                "-Infinity".to_owned()
-            } else {
-                "Infinity".to_owned()
-            }
-        }
-        NativeFloatKind::Zero { negative } => {
-            if negative {
-                "-0e+00".to_owned()
-            } else {
-                "0e+00".to_owned()
-            }
-        }
-        NativeFloatKind::Finite(scientific) => {
-            if let Some((mantissa, exp_str)) = scientific.split_once('e')
-                && let Ok(exp) = exp_str.parse::<i32>()
-            {
-                format!("{mantissa}e{exp:+03}")
-            } else {
-                scientific
-            }
-        }
-    };
-    format!("{body}{format}")
-}
-
 fn split_literal_and_format(token: &str) -> Result<(&str, FloatFormat), HookError> {
     if let Some((body, _)) = token.rsplit_once(['p', 'P']) {
         let format = FloatFormat::parse_suffix(&token[body.len()..])?;
@@ -550,7 +458,11 @@ fn split_literal_and_format(token: &str) -> Result<(&str, FloatFormat), HookErro
     Ok((token, FloatFormat::F64))
 }
 
-fn classify_body(body: &str, original: &str) -> Result<FloatValueKind, HookError> {
+fn classify_body(
+    body: &str,
+    original: &str,
+    allow_signed_dot: bool,
+) -> Result<FloatValueKind, HookError> {
     if body == "NaN" {
         return Ok(FloatValueKind::NaN);
     }
@@ -560,7 +472,7 @@ fn classify_body(body: &str, original: &str) -> Result<FloatValueKind, HookError
     if body == "-Infinity" {
         return Ok(FloatValueKind::Infinity { negative: true });
     }
-    if !is_decimal_float_body(body) {
+    if !is_decimal_float_body(body, allow_signed_dot) {
         return Err(HookError::DomainError(format!(
             "invalid K float literal `{original}`"
         )));
@@ -579,8 +491,9 @@ fn classify_body(body: &str, original: &str) -> Result<FloatValueKind, HookError
 }
 
 /// Validates Reference-K `FLOAT-SYNTAX` decimal bodies:
-/// `([+-]?[0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`.
-fn is_decimal_float_body(body: &str) -> bool {
+/// - Prose-form (`allow_signed_dot = true`): `[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`
+/// - Productions-only (`allow_signed_dot = false`): `([+-]?[0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`
+fn is_decimal_float_body(body: &str, allow_signed_dot: bool) -> bool {
     let (mantissa, exponent) = match body.split_once(['e', 'E']) {
         Some((m, e)) => (m, Some(e)),
         None => (body, None),
@@ -589,6 +502,18 @@ fn is_decimal_float_body(body: &str) -> bool {
         exponent.is_none_or(|exp| is_ascii_digits(exp.strip_prefix(['+', '-']).unwrap_or(exp)));
     if !exponent_ok {
         return false;
+    }
+    if allow_signed_dot {
+        let unsigned = mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa);
+        if let Some(fraction) = unsigned.strip_prefix('.') {
+            return is_ascii_digits(fraction);
+        }
+        return match unsigned.split_once('.') {
+            Some((whole, fraction)) => {
+                is_ascii_digits(whole) && (fraction.is_empty() || is_ascii_digits(fraction))
+            }
+            None => is_ascii_digits(unsigned),
+        };
     }
     if let Some(fraction) = mantissa.strip_prefix('.') {
         return is_ascii_digits(fraction);
@@ -612,7 +537,6 @@ mod tests {
 
     use super::{
         FloatFormat, FloatLiteral, FloatValueKind, LN2_DECIMAL, PI_DECIMAL, RoundingMode,
-        canonical_f32, canonical_f64,
     };
     use crate::HookError;
 
@@ -639,23 +563,24 @@ mod tests {
     }
 
     #[test]
-    fn invalid_float_formats_are_rejected() {
+    fn thin_and_invalid_float_formats() {
         assert!(matches!(
             FloatFormat::new(0, 8),
             Err(HookError::DomainError(_))
         ));
         assert!(matches!(
-            FloatFormat::new(1, 8),
-            Err(HookError::DomainError(_))
-        ));
-        assert!(matches!(
-            FloatFormat::new(24, 1),
+            FloatFormat::new(24, 0),
             Err(HookError::DomainError(_))
         ));
         assert!(matches!(
             FloatFormat::new(24, 63),
             Err(HookError::DomainError(_))
         ));
+        let p1x8 = FloatFormat::new(1, 8).expect("thin p1x8 valid");
+        assert!(!p1x8.is_standard_ieee());
+        let p3x1 = FloatFormat::new(3, 1).expect("thin p3x1 valid");
+        assert_eq!(p3x1.bias(), 0);
+        assert_eq!(p3x1.min_exponent(), 1);
     }
 
     #[test]
@@ -691,16 +616,39 @@ mod tests {
         assert_eq!(finite.format, FloatFormat::F128);
         assert_eq!(finite.kind, FloatValueKind::Finite("1.5e-2".into()));
 
-        // Reference-K FLOAT-SYNTAX rejects `-.5` and `inf`.
-        assert!(FloatLiteral::parse("-.5").is_err());
+        // Prose-form accepts `-.5`, productions-only rejects `-.5`, both reject `inf`.
+        let signed_dot = FloatLiteral::parse("-.5").expect("prose-form -.5");
+        assert_eq!(signed_dot.format_exact_decimal(), "-0.5p53x11");
+        assert!(FloatLiteral::parse_productions_only("-.5").is_err());
         assert!(FloatLiteral::parse("inf").is_err());
     }
 
     #[test]
-    fn canonical_native_formatting_and_constants() {
-        assert_eq!(canonical_f32(-0.0_f32), "-0e+00p24x8");
-        assert_eq!(canonical_f64(f64::NAN), "NaNp53x11");
-        assert_eq!(canonical_f64(f64::NEG_INFINITY), "-Infinityp53x11");
+    fn canonical_rounding_and_constants() {
+        assert_eq!(
+            FloatLiteral::parse("1.0e1000000001p53x11")
+                .expect("overflow")
+                .format_exact_decimal_preserving("1.0e1000000001p53x11"),
+            "1.0e+1000000001p53x11"
+        );
+        assert_eq!(
+            FloatLiteral::parse("15e-1P1X8")
+                .expect("p1 tie")
+                .format_exact_decimal_preserving("15e-1P1X8"),
+            "15e-1P1X8"
+        );
+        assert_eq!(
+            FloatLiteral::parse("1.0P53X21")
+                .expect("past spell box")
+                .format_exact_decimal_preserving("1.0P53X21"),
+            "1.0P53X21"
+        );
+        assert_eq!(
+            FloatLiteral::parse("2.5p2x18")
+                .expect("p2x18 tie")
+                .format_exact_decimal_preserving("2.5p2x18"),
+            "2.0p2x18"
+        );
         assert_eq!(RoundingMode::default(), RoundingMode::NearestTiesToEven);
         assert!(PI_DECIMAL.starts_with("3.14159265358979323846"));
         assert!(LN2_DECIMAL.starts_with("0.69314718055994530941"));
