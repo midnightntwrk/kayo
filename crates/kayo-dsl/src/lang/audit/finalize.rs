@@ -472,6 +472,7 @@ pub(super) fn finalize_audit_report(
                 if matches!(
                     status,
                     crate::lang::backend::lean::obligations::Check::Falsified { .. }
+                        | crate::lang::backend::lean::obligations::Check::Error { .. }
                 ) {
                     soundness_failures.push(format!("KayoPlausible {status} for {law}"));
                 }

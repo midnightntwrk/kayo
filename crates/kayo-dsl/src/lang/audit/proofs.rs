@@ -57,13 +57,16 @@ pub(super) fn collect_core_proofs(
         };
         summary.checked_specs.insert(id.into());
         fold_prove_report(id, &rep, summary);
-        if rep.unknown > 0 {
+        let expected_unknown: Vec<&str> = rep
+            .laws
+            .iter()
+            .take(core.laws.len())
+            .filter(|law| law.status == LawProofStatus::Unknown)
+            .map(|law| law.name.as_str())
+            .collect();
+        if !expected_unknown.is_empty() {
             let checks = run_obligations_cached(core, &rep, cache);
-            if let Ok(checks) = checks {
-                for (name, check) in checks {
-                    summary.lean_checks.insert(format!("{id}::{name}"), check);
-                }
-            }
+            record_obligation_checks(id, &expected_unknown, checks, summary);
         }
     }
 
@@ -97,6 +100,50 @@ pub(super) fn collect_core_proofs(
                 ) {
                     g_row.meets_requirement = false;
                 }
+            }
+        }
+    }
+}
+
+fn record_obligation_checks(
+    id: &str,
+    expected_unknown: &[&str],
+    checks: Result<
+        BTreeMap<String, crate::lang::backend::lean::obligations::Check>,
+        crate::lang::LangError,
+    >,
+    summary: &mut ProofAuditSummary,
+) {
+    use crate::lang::backend::lean::obligations::Check;
+    match checks {
+        Ok(map) => {
+            for (name, check) in &map {
+                summary
+                    .lean_checks
+                    .insert(format!("{id}::{name}"), check.clone());
+            }
+            for &expected in expected_unknown {
+                if !map.contains_key(expected) {
+                    summary.lean_checks.insert(
+                        format!("{id}::{expected}"),
+                        Check::Error {
+                            message: format!(
+                                "KayoPlausible runner omitted diagnostic for pending law `{expected}`"
+                            ),
+                        },
+                    );
+                }
+            }
+        }
+        Err(err) => {
+            let message = format!("KayoPlausible runner failed: {err}");
+            for &expected in expected_unknown {
+                summary.lean_checks.insert(
+                    format!("{id}::{expected}"),
+                    Check::Error {
+                        message: message.clone(),
+                    },
+                );
             }
         }
     }
@@ -361,4 +408,45 @@ pub(super) fn proof_package(
         axioms: Vec::new(),
         warm_ms: latest.warm_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::backend::lean::obligations::Check;
+
+    #[test]
+    fn record_obligation_checks_fails_closed_on_runner_error_or_omitted_law() {
+        let mut summary = ProofAuditSummary::default();
+        record_obligation_checks(
+            "spec",
+            &["law_a", "law_b"],
+            Err(crate::lang::LangError::Backend {
+                backend: "lean",
+                detail: "runner crashed".to_owned(),
+            }),
+            &mut summary,
+        );
+        assert!(matches!(
+            summary.lean_checks.get("spec::law_a"),
+            Some(Check::Error { message }) if message.contains("runner crashed")
+        ));
+        assert!(matches!(
+            summary.lean_checks.get("spec::law_b"),
+            Some(Check::Error { message }) if message.contains("runner crashed")
+        ));
+
+        let mut summary2 = ProofAuditSummary::default();
+        let mut partial = BTreeMap::new();
+        partial.insert("law_a".to_owned(), Check::Passed { tests: 500 });
+        record_obligation_checks("spec", &["law_a", "law_b"], Ok(partial), &mut summary2);
+        assert_eq!(
+            summary2.lean_checks.get("spec::law_a"),
+            Some(&Check::Passed { tests: 500 })
+        );
+        assert!(matches!(
+            summary2.lean_checks.get("spec::law_b"),
+            Some(Check::Error { message }) if message.contains("omitted diagnostic")
+        ));
+    }
 }

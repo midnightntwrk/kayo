@@ -1250,4 +1250,36 @@ def s : String := "implemented_by"
         );
         assert!(parse_axioms_string("Uses axioms: none").is_empty());
     }
+
+    #[test]
+    fn core_ir_proofs_four_laws_discovered_and_verified_by_lake_comparator() {
+        let pkg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../semantics/kayo-lang-ir/lean");
+        if !pkg.is_dir() {
+            return;
+        }
+        let targets: BTreeSet<String> = [
+            "law_mask_u8_range",
+            "law_signed_i64_range",
+            "law_narrow_u64_to_u8",
+            "law_euclidean_reconstruction",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let discovered = discover_law_theorems(&pkg, &targets).expect("discover CoreIrProofs laws");
+        for leaf in &targets {
+            assert_eq!(
+                discovered.get(leaf).map(String::as_str),
+                Some(format!("CoreIrProofs.{leaf}").as_str()),
+                "missing checked wrapper for {leaf}"
+            );
+        }
+        let obligations: Vec<(String, String)> = targets
+            .iter()
+            .map(|leaf| (discovered[leaf].clone(), leaf.clone()))
+            .collect();
+        let summary =
+            verify_law_statements(&pkg, &obligations, false).expect("lake comparator on CoreIrProofs");
+        assert_eq!(summary.judgement, "accepted");
+    }
 }

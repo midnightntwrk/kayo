@@ -33,4 +33,10 @@ theorem euclidean_law : law_euclidean_reconstruction := by
       KayoInt.kAdd, kayoCheckInt, bind, pure, Outcome.bind, KayoLift.kLift,
       Int.ediv_mul_add_emod, Int.emod_nonneg a h]
 
+-- Checked exact-type wrappers discovered by `lake comparator` law verification.
+theorem law_mask_u8_range : KayoSpec.law_mask_u8_range := mask_u8_range
+theorem law_signed_i64_range : KayoSpec.law_signed_i64_range := signed_i64_range
+theorem law_narrow_u64_to_u8 : KayoSpec.law_narrow_u64_to_u8 := narrow_u64_to_u8
+theorem law_euclidean_reconstruction : KayoSpec.law_euclidean_reconstruction := euclidean_law
+
 end CoreIrProofs

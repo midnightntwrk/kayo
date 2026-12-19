@@ -41,6 +41,11 @@ pub enum Check {
         /// Discarded trials.
         discards: usize,
     },
+    /// The runner failed or omitted a diagnostic for this pending law.
+    Error {
+        /// Failure detail.
+        message: String,
+    },
 }
 
 impl std::fmt::Display for Check {
@@ -56,6 +61,7 @@ impl std::fmt::Display for Check {
                 "falsified [{witness}] ({shrink_steps} shrinks, seed {seed})"
             ),
             Self::GaveUp { discards } => write!(f, "gave up ({discards} discards)"),
+            Self::Error { message } => write!(f, "error ({message})"),
         }
     }
 }
@@ -490,10 +496,48 @@ require «kayo-plausible» from {path}
     Ok(())
 }
 
+pub(crate) fn parse_jsonl_diagnostics(
+    stdout: &str,
+    expected_laws: &[&str],
+) -> Result<BTreeMap<String, Check>, LangError> {
+    let mut results = BTreeMap::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let diag: Diagnostic = serde_json::from_str(line).map_err(|e| {
+            backend_error(&format!(
+                "invalid KayoPlausible JSONL diagnostic `{line}`: {e}"
+            ))
+        })?;
+        results.insert(diag.name, diag.check);
+    }
+    let missing: Vec<&str> = expected_laws
+        .iter()
+        .copied()
+        .filter(|name| !results.contains_key(*name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(backend_error(&format!(
+            "KayoPlausible runner omitted diagnostic(s) for pending law(s): {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(results)
+}
+
 pub(crate) fn run(
     core: &CoreProgram,
     report: &ProveReport,
 ) -> Result<BTreeMap<String, Check>, LangError> {
+    let expected: Vec<&str> = report
+        .laws
+        .iter()
+        .take(core.laws.len())
+        .filter(|law| law.status == LawProofStatus::Unknown)
+        .map(|law| law.name.as_str())
+        .collect();
     let dir = tempfile::tempdir().map_err(|e| backend_error(&e))?;
     write(core, report, dir.path())?;
     let out = kayo_process::run(
@@ -503,21 +547,42 @@ pub(crate) fn run(
             .timeout(std::time::Duration::from_secs(300)),
     )
     .map_err(|e| backend_error(&e))?;
-    let results: BTreeMap<_, _> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Diagnostic>(line).ok())
-        .map(|d| (d.name, d.check))
-        .collect();
-    if !matches!(out.status.code(), Some(0 | 1))
-        || results.len()
-            != report
-                .laws
-                .iter()
-                .take(core.laws.len())
-                .filter(|law| law.status == LawProofStatus::Unknown)
-                .count()
-    {
-        return Err(backend_error(&String::from_utf8_lossy(&out.stderr)));
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(backend_error(&format!(
+            "check-obligations exited with {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        )));
     }
-    Ok(results)
+    parse_jsonl_diagnostics(&String::from_utf8_lossy(&out.stdout), &expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonl_roundtrip_handles_escaped_witnesses_and_rejects_omitted_laws() {
+        let jsonl = concat!(
+            "{\"name\":\"escaped_law\",\"status\":\"falsified\",",
+            "\"witness\":\"\\\"a\\\\b\\nc\\td\\\"\",\"shrinkSteps\":3,",
+            "\"seed\":\"12345678901234567890\",\"elapsedMs\":1}\n",
+            "{\"name\":\"ok_law\",\"status\":\"passed\",\"tests\":500,\"elapsedMs\":2}\n"
+        );
+        let parsed =
+            parse_jsonl_diagnostics(jsonl, &["escaped_law", "ok_law"]).expect("valid jsonl");
+        assert_eq!(
+            parsed.get("escaped_law"),
+            Some(&Check::Falsified {
+                witness: "\"a\\b\nc\td\"".to_owned(),
+                shrink_steps: 3,
+                seed: "12345678901234567890".to_owned(),
+            })
+        );
+        assert_eq!(parsed.get("ok_law"), Some(&Check::Passed { tests: 500 }));
+
+        let err = parse_jsonl_diagnostics(jsonl, &["escaped_law", "ok_law", "missing_law"])
+            .expect_err("omitted law must fail closed");
+        assert!(err.to_string().contains("missing_law"), "{err}");
+    }
 }
