@@ -572,16 +572,41 @@ def handled (a b : {name}Cfg) : Prop :=
 
 def transition (a b : {name}Cfg) : Prop := {name}StepRel hooks a b ∨ handled a b
 
-theorem steps : ∀ i : Fin {n}, transition (config i.castSucc) (config i.succ) := by
+def stepOut (c : {name}Cfg) : Option (Option ({name}Cfg × Option {ev})) :=
+  match {name}_step_fn hooks c with
+  | .ok r => some (some r)
+  | .propNone => some none
+  | _ => none
+
+def handleOut (c : {name}Cfg) : Option ({name}Cfg × Option {ev}) :=
+  match handle c with
+  | .ok r => r
+  | _ => none
+
+theorem steps : ∀ i : Fin {n}, transition (config i.castSucc) (config i.succ) := fun i =>
+  KayoBridge.Trace.replayTrace_steps
+    (fun r : {name}StepRec => ({name}Cfg.mk r.tapes r.state))
+    (fun c ev => ({name}StepRec.mk c.tapes c.state ev))
+    (fun _ _ => rfl)
+    stepOut handleOut transition
+    (fun {{a b ev}} h => by
+      unfold stepOut at h
+      cases hs : {name}_step_fn hooks a <;> simp [hs] at h
+      rcases h with ⟨rfl, rfl⟩
+      exact .inl ⟨ev, {name}_step_sound hs⟩)
+    (fun {{a b ev}} hs hh => by
+      unfold stepOut at hs
+      unfold handleOut at hh
+      cases h1 : {name}_step_fn hooks a <;> simp [h1] at hs
+      cases h2 : handle a <;> simp [h2] at hh
+      exact .inr ⟨h1, ev, by simpa [hh] using h2⟩)
+    (show KayoBridge.Trace.replayTrace
+      (fun r : {name}StepRec => ({name}Cfg.mk r.tapes r.state))
+      (fun c ev => ({name}StepRec.mk c.tapes c.state ev))
+      stepOut handleOut {n} (row 0) = trace from rfl)
+    i.val (Nat.succ_lt_succ i.isLt)
 "
     );
-    for i in 1..=n {
-        let _ = writeln!(
-            out,
-            "  refine Fin.cases ?_ ?_\n  · first | exact .inl ⟨(row {i}).event, {name}_step_sound rfl⟩\n          | exact .inr ⟨rfl, (row {i}).event, rfl⟩"
-        );
-    }
-    out.push_str("  exact fun i => Fin.elim0 i\n");
     transfer(&mut out, name, n, root, has_handler(&test.body));
     for law in &core.laws {
         if let LawBody::Steps { machine, .. } = &law.body

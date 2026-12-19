@@ -52,10 +52,8 @@ impl Backend for LeanBackend {
                     .to_owned(),
             });
         }
-        let lakefile = format!(
-            "import Lake\nopen Lake DSL\n\n-- Semantic digest: {}\npackage «kayo-spec» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nlean_lib «Spec»\n",
-            core.semantic_digest
-        );
+        let lakefile = "import Lake\nopen Lake DSL\n\npackage «kayo-spec» where\n  leanOptions := #[⟨`autoImplicit, false⟩]\n\nlean_lib «Spec»\n".to_owned();
+        let manifest = emit_lean_manifest_json(core)?;
         Ok(BackendOutput {
             files: vec![
                 EmittedFile {
@@ -66,9 +64,40 @@ impl Backend for LeanBackend {
                     path: "Spec.lean".to_owned(),
                     contents: spec_lean,
                 },
+                EmittedFile {
+                    path: "manifest.json".to_owned(),
+                    contents: manifest,
+                },
             ],
         })
     }
+}
+
+fn emit_lean_manifest_json(core: &CoreProgram) -> Result<String, LangError> {
+    let table = core.digest_table();
+    let def_digests: serde_json::Map<String, serde_json::Value> = table
+        .defs
+        .iter()
+        .map(|((ns, name), d)| {
+            (
+                format!("{ns:?}::{name}"),
+                serde_json::json!({
+                    "interface": d.interface.to_string(),
+                    "semantic": d.semantic.to_string(),
+                    "transitive": d.transitive.to_string(),
+                }),
+            )
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "format": "kayo-lean-manifest/1",
+        "semantic_digest": core.semantic_digest,
+        "def_digests": def_digests,
+    }))
+    .map_err(|e| LangError::Backend {
+        backend: "lean",
+        detail: e.to_string(),
+    })
 }
 
 fn emit_lean_spec_world1(
@@ -85,27 +114,26 @@ fn emit_lean_spec_world1(
 
 fn emit_world(project: &mut Project, core: &CoreProgram, types: &TypeCtx) -> Result<(), LangError> {
     let order = crate::lang::analyze::world2_order(core)?;
-    let out = &mut project.shared;
     if !types.timeout.is_empty() {
-        out.push_str(include_str!("Fuel.lean"));
+        project.shared.push_str(include_str!("Fuel.lean"));
     }
-    let deferred = emit_data_decls_topo(out, core);
+    let deferred = emit_data_decls_topo(project, core);
     let early_types = !deferred.is_empty();
     if !core.machines.is_empty() {
-        out.push_str(include_str!("Rule.lean"));
+        project.shared.push_str(include_str!("Rule.lean"));
     }
-    emit_lean_tape_groups(out, core);
+    emit_lean_tape_groups(&mut project.shared, core);
     if early_types {
         for m in topo_sort_machines(&core.machines) {
-            machine::emit_machine_types(out, m, &core.tape_groups);
+            machine::emit_machine_types(&mut project.shared, m, &core.tape_groups);
         }
         let items = data_items(core);
         for (scc, recursive) in deferred {
-            data::emit(out, &scc, &items, recursive);
+            data::emit(&mut project.shared, &scc, &items, recursive);
         }
     }
-    emit_lean_hooks(out, core);
-    emit_lean_consts(out, core, types);
+    emit_lean_hooks(&mut project.shared, core);
+    emit_lean_consts(&mut project.shared, core, types);
     for m in &core.mappings {
         emit_lean_mapping_roundtrip(project.source(Ns::Mapping, &m.name), m);
     }
@@ -315,7 +343,75 @@ fn data_items(core: &CoreProgram) -> BTreeMap<&str, DataItem<'_>> {
     items
 }
 
-fn emit_data_decls_topo<'a>(out: &mut String, core: &'a CoreProgram) -> Vec<(Vec<&'a str>, bool)> {
+fn collect_shared_pinned_types(
+    core: &CoreProgram,
+    items: &BTreeMap<&str, DataItem<'_>>,
+    deps: &BTreeMap<&str, Vec<&str>>,
+    adj: &BTreeMap<&str, Vec<&str>>,
+    late: &BTreeSet<&str>,
+) -> BTreeSet<String> {
+    let mut shared_pinned = BTreeSet::new();
+    for tapes in core.tape_groups.values() {
+        for t in tapes {
+            collect_named_types(&t.ty, &mut shared_pinned);
+        }
+    }
+    for h in &core.hooks {
+        for f in &h.fns {
+            for p in &f.params {
+                collect_named_types(&p.ty, &mut shared_pinned);
+            }
+            collect_named_types(&f.ret_ty, &mut shared_pinned);
+        }
+    }
+    for c in &core.consts {
+        collect_named_types(&c.ty, &mut shared_pinned);
+    }
+    let has_deferred_machine_dep = items
+        .keys()
+        .any(|name| deps[name].iter().any(|dep| late.contains(dep)));
+    if has_deferred_machine_dep {
+        for m in &core.machines {
+            if let Some(em) = &m.emits {
+                collect_named_types(em, &mut shared_pinned);
+            }
+            for t in &m.tapes {
+                collect_named_types(&t.ty, &mut shared_pinned);
+            }
+            for st in &m.states {
+                match &st.kind {
+                    VariantKind::Unit => {}
+                    VariantKind::Tuple(ts) => {
+                        for t in ts {
+                            collect_named_types(t, &mut shared_pinned);
+                        }
+                    }
+                    VariantKind::Struct(fs) => {
+                        for f in fs {
+                            collect_named_types(&f.ty, &mut shared_pinned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut stack: Vec<String> = shared_pinned.iter().cloned().collect();
+    while let Some(name) = stack.pop() {
+        if let Some(children) = adj.get(name.as_str()) {
+            for &child in children {
+                if shared_pinned.insert(child.to_owned()) {
+                    stack.push(child.to_owned());
+                }
+            }
+        }
+    }
+    shared_pinned
+}
+
+fn emit_data_decls_topo<'a>(
+    project: &mut Project,
+    core: &'a CoreProgram,
+) -> Vec<(Vec<&'a str>, bool)> {
     let mut deferred = Vec::new();
     let mut late: BTreeSet<_> = core.machines.iter().map(|m| m.name.as_str()).collect();
     let items = data_items(core);
@@ -324,6 +420,29 @@ fn emit_data_decls_topo<'a>(out: &mut String, core: &'a CoreProgram) -> Vec<(Vec
     for edges in adj.values_mut() {
         edges.retain(|e| items.contains_key(e));
     }
+
+    let shared_pinned = if project.is_modular() {
+        collect_shared_pinned_types(core, &items, &deps, &adj, &late)
+    } else {
+        BTreeSet::new()
+    };
+
+    // Module import reachability map so a type placed in `Spec/<Owner>.lean` never references a
+    // type placed in a module that `<Owner>` does not transitively import.
+    let mut transitive_imports: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for m in &core.modules {
+        let mut reach = BTreeSet::from([m.id.as_str()]);
+        for imp in &m.imports {
+            reach.insert(imp.as_str());
+            if let Some(sub) = transitive_imports.get(imp.as_str()) {
+                reach.extend(sub.iter().copied());
+            }
+        }
+        transitive_imports.insert(m.id.as_str(), reach);
+    }
+
+    let mut placed_owner: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+
     for mut scc in tarjan_scc(items.keys().copied(), &adj) {
         scc.sort_unstable();
         let recursive = scc.len() > 1 || adj[scc[0]].contains(&scc[0]);
@@ -334,7 +453,41 @@ fn emit_data_decls_topo<'a>(out: &mut String, core: &'a CoreProgram) -> Vec<(Vec
             late.extend(scc.iter().copied());
             deferred.push((scc, recursive));
         } else {
-            data::emit(out, &scc, &items, recursive);
+            let owner = if project.is_modular()
+                && !scc.iter().any(|name| shared_pinned.contains(*name))
+            {
+                let mut owners: BTreeSet<&str> = BTreeSet::new();
+                for name in &scc {
+                    if let Some(m) = core.decl_modules.get(Ns::Type, name) {
+                        owners.insert(m.as_str());
+                    } else {
+                        owners.clear();
+                        break;
+                    }
+                }
+                if owners.len() == 1 {
+                    let candidate = *owners.iter().next().unwrap_or(&"");
+                    let can_see_all_deps = transitive_imports.get(candidate).is_some_and(|reach| {
+                        scc.iter().all(|name| {
+                            adj[name].iter().all(|dep| {
+                                match placed_owner.get(dep).copied().flatten() {
+                                    None => true, // lives in Spec/Types.lean
+                                    Some(dep_owner) => reach.contains(dep_owner),
+                                }
+                            })
+                        })
+                    });
+                    can_see_all_deps.then_some(candidate)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            for &name in &scc {
+                placed_owner.insert(name, owner);
+            }
+            data::emit(project.type_target(owner), &scc, &items, recursive);
         }
     }
     deferred
