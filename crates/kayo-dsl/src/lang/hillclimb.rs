@@ -394,11 +394,11 @@ pub(crate) fn mutate_program(
     if core.tests.is_empty() {
         return;
     }
-    let baseline = eval_program(core);
+    let baseline = crate::lang::core_eval::eval_program_all_tests(core);
     let mutants = generate_surface_mutants(prog, per_spec_cap);
     for (label, mutated) in mutants {
         report.total += 1;
-        let got = eval_program(&mutated);
+        let got = crate::lang::core_eval::eval_program_all_tests(&mutated);
         if got == baseline {
             report.survived.push(format!("{id}::{label}"));
         } else {

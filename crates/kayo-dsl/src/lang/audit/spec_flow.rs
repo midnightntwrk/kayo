@@ -832,6 +832,58 @@ pub(super) fn run_external_driver_audit(
     );
     report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
     report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
+
+    // Deterministic seeded Generated Differential Fuzzing axis (1,024 generated well-typed,
+    // mutation-corrupted, and alpha-renamed programs across spec-Native + Rust core/native/lean).
+    if manifest.spec.driver == "source"
+        && manifest.oracle.kind == "kayo-dsl"
+        && !opts.legs.is_empty()
+    {
+        let eval_fn = manifest
+            .spec
+            .eval
+            .as_deref()
+            .unwrap_or("eval_kayo_source");
+        let fuzz_summary = super::fuzz::run_generated_differential_fuzz(
+            &base_core,
+            eval_fn,
+            &loaded.wasm_hooks,
+            &cache,
+        )?;
+        report.axes.push(super::AxisScore::build(
+            "checks",
+            "generated-fuzz",
+            format!(
+                "Generated Differential Fuzzing (seed 0x{:x})",
+                fuzz_summary.seed
+            ),
+            true,
+            fuzz_summary.passed,
+            fuzz_summary.failed,
+            0,
+            0,
+            "overview",
+        ));
+        for fail in &fuzz_summary.failures {
+            report.soundness_ok = false;
+            report.gate_ok = false;
+            report.soundness_failures.push(fail.clone());
+            report.gate_failures.push(fail.clone());
+            report.gaps.push(super::GapItem {
+                severity: super::GapSeverity::Soundness,
+                axis: "generated-fuzz".to_owned(),
+                id: "generated-differential-fuzz".to_owned(),
+                file: Some(rel_display(target, repo_root)),
+                summary: fail.clone(),
+                action: "Fix differential or type-soundness mismatch exposed by generated fuzzer"
+                    .to_owned(),
+            });
+        }
+        report.fuzz = Some(fuzz_summary);
+        report.cache_hits = cache.hits.load(std::sync::atomic::Ordering::Relaxed);
+        report.cache_misses = cache.misses.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, &manifest);
     let transform_summary = audit_core_transforms(
         &base_core,
@@ -853,7 +905,9 @@ pub(super) fn run_external_driver_audit(
     ));
     for fail in &transform_summary.failures {
         report.soundness_ok = false;
+        report.gate_ok = false;
         report.soundness_failures.push(fail.clone());
+        report.gate_failures.push(fail.clone());
         report.gaps.push(super::GapItem {
             severity: super::GapSeverity::Soundness,
             axis: "transforms".to_owned(),
@@ -869,7 +923,8 @@ pub(super) fn run_external_driver_audit(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "runs all 7 native Core-IR, comment, fmt, and whitespace invariance checks"
+    clippy::large_stack_frames,
+    reason = "runs all 10 native Core-IR, sensitivity, Spec-EMI, metamorphic cache, comment, fmt, and whitespace checks"
 )]
 fn audit_core_transforms(
     base_core: &crate::lang::core_ir::CoreProgram,
@@ -1048,6 +1103,174 @@ fn audit_core_transforms(
         if ws_meta_ok {
             passed += 1;
         }
+    }
+
+    // 8. Digest-Sensitivity across World-1 (fn, const, grammar production & token) and World-2
+    //    (query & test): mutating any dependency MUST change its digest and invalidate CaseDepSet.
+    total += 1;
+    let mut sensitivity_ok = true;
+    if let Some(first_fn) = base_core.fns.first() {
+        let mut mut_fn = base_core.clone();
+        mut_fn.fns[0].body = crate::lang::core_ir::Expr::Str(
+            "__digest_sensitivity_probe__".to_owned(),
+            crate::lang::core_ir::CoreTy::Str,
+        );
+        let mut_table = mut_fn.digest_table();
+        let key = (
+            crate::lang::core_ir::DeclNamespace::Value,
+            first_fn.name.clone(),
+        );
+        if mut_table.world1_digest == base_table.world1_digest
+            || mut_table.defs.get(&key) == base_table.defs.get(&key)
+        {
+            sensitivity_ok = false;
+            failures.push(format!(
+                "digest-sensitivity: mutating fn `{}` did not change its digest",
+                first_fn.name
+            ));
+        }
+    }
+    if let Some(first_const) = base_core.consts.first() {
+        let mut mut_c = base_core.clone();
+        mut_c.consts[0].value = crate::lang::core_ir::Expr::Str(
+            "__const_sensitivity_probe__".to_owned(),
+            crate::lang::core_ir::CoreTy::Str,
+        );
+        let mut_table = mut_c.digest_table();
+        if mut_table.world1_digest == base_table.world1_digest {
+            sensitivity_ok = false;
+            failures.push(format!(
+                "digest-sensitivity: mutating const `{}` did not change world1_digest",
+                first_const.name
+            ));
+        }
+    }
+    if let Some(first_gram) = base_core.grammars.first() {
+        let gkey = (
+            crate::lang::core_ir::DeclNamespace::Grammar,
+            first_gram.name.clone(),
+        );
+        if !first_gram.tokens.is_empty() {
+            let mut mut_tok = base_core.clone();
+            mut_tok.grammars[0].tokens[0].pattern.push('x');
+            let mut_table = mut_tok.digest_table();
+            if mut_table.defs.get(&gkey) == base_table.defs.get(&gkey)
+                || mut_table.world1_digest == base_table.world1_digest
+            {
+                sensitivity_ok = false;
+                failures.push(format!(
+                    "digest-sensitivity: mutating token rule in grammar `{}` did not change digest",
+                    first_gram.name
+                ));
+            }
+        }
+        if first_gram.nonterms.iter().any(|nt| !nt.rules.is_empty()) {
+            let mut mut_prod = base_core.clone();
+            if let Some(nt) = mut_prod.grammars[0]
+                .nonterms
+                .iter_mut()
+                .find(|nt| !nt.rules.is_empty())
+            {
+                nt.rules[0]
+                    .items
+                    .push(crate::lang::core_ir::GrammarItem::Lit(
+                        "__prod_probe__".to_owned(),
+                    ));
+            }
+            let mut_table = mut_prod.digest_table();
+            if mut_table.defs.get(&gkey) == base_table.defs.get(&gkey)
+                || mut_table.world1_digest == base_table.world1_digest
+            {
+                sensitivity_ok = false;
+                failures.push(format!(
+                    "digest-sensitivity: mutating production in grammar `{}` did not change digest",
+                    first_gram.name
+                ));
+            }
+        }
+    }
+    if sensitivity_ok {
+        passed += 1;
+    }
+
+    // 9. Spec-EMI & World-2 invalidation check: dead-branch edits hit CaseDepSet cache while
+    //    hot-branch, grammar, and World-2 query/test edits invalidate it.
+    total += 1;
+    let mut emi_ok = true;
+    {
+        let emi_src = r"
+fn hot(x: Int) -> Int { x + 1 }
+fn cold(x: Int) -> Int { x + 100 }
+fn pick(x: Int) -> Int { if (x > 0) { hot(x) } else { cold(x) } }
+test emi_probe { pick(5) }
+";
+        let mem_cache = crate::lang::cache::MemoryCache::new();
+        let tc = crate::lang::cache::ToolchainId::dev();
+        if let (Ok(base_p), Ok(cold_p), Ok(hot_p)) = (
+            crate::lang::elaborate_spec(emi_src),
+            crate::lang::elaborate_spec(&emi_src.replace("x + 100", "x * 999")),
+            crate::lang::elaborate_spec(&emi_src.replace("x + 1", "x + 2")),
+        ) {
+            let r1 = crate::lang::depset::eval_program_cached(&base_p, &mem_cache, &tc, "emi");
+            let r2 = crate::lang::depset::eval_program_cached(&cold_p, &mem_cache, &tc, "emi");
+            let r3 = crate::lang::depset::eval_program_cached(&hot_p, &mem_cache, &tc, "emi");
+            let direct_hot = crate::lang::depset::format_outcome_summary(
+                &crate::lang::core_eval::eval_program(&hot_p),
+            );
+            match (r1, r2, r3) {
+                (Ok(a), Ok(b), Ok(c))
+                    if !a.cache_hit
+                        && b.cache_hit
+                        && !c.cache_hit
+                        && a.witness.outcome_summary == b.witness.outcome_summary
+                        && c.witness.outcome_summary == direct_hot
+                        && c.witness.outcome_summary != a.witness.outcome_summary => {}
+                _ => {
+                    emi_ok = false;
+                    failures.push(
+                        "spec-emi-violation: dead-branch hit or hot-branch invalidation failed"
+                            .to_owned(),
+                    );
+                }
+            }
+        } else {
+            emi_ok = false;
+            failures.push("spec-emi-violation: failed to elaborate Spec-EMI probe".to_owned());
+        }
+    }
+    if emi_ok {
+        passed += 1;
+    }
+
+    // 10. Metamorphic `cached == clean` + zero warm misses on `Outcomes::batch` & `eval_program_cached`.
+    total += 1;
+    let mut cached_clean_ok = true;
+    {
+        let mem_cache = crate::lang::cache::MemoryCache::new();
+        let outcomes = crate::lang::flow::artifacts::Outcomes::new(Some(&mem_cache));
+        let clean = vec![CanonicalOutcome::Finished {
+            value: "int(42)".to_owned(),
+        }];
+        let cold = outcomes.batch("transform-probe", CompareLeg::CoreEval, &[b"k"], || {
+            clean.clone()
+        });
+        let warm = outcomes.batch("transform-probe", CompareLeg::CoreEval, &[b"k"], || {
+            vec![CanonicalOutcome::Error {
+                message: "unexpected uncached re-execution on warm run".to_owned(),
+            }]
+        });
+        let hits = outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
+        let misses = outcomes.misses.load(std::sync::atomic::Ordering::Relaxed);
+        if !matches!((cold, warm), (Ok(a), Ok(b)) if a == clean && b == clean && hits == 1 && misses == 1)
+        {
+            cached_clean_ok = false;
+            failures.push(format!(
+                "metamorphic-cache-violation: cached != clean or warm run missed (hits={hits}, misses={misses})"
+            ));
+        }
+    }
+    if cached_clean_ok {
+        passed += 1;
     }
 
     super::TransformAuditSummary {

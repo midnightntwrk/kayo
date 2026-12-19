@@ -18,7 +18,7 @@ use crate::lang::core_eval::{
     EvalOutcome, Val, component_val_to_val, eval_program, eval_program_with_wasm_hooks,
     eval_tests_batch_with_wasm_hooks, val_to_component_val,
 };
-use crate::lang::core_ir::{CoreProgram, IntWidth};
+use crate::lang::core_ir::{CoreProgram, CoreTy, IntWidth};
 use crate::lang::parser::parse_program;
 use crate::lang::span::LangError;
 use crate::lang::u256::KayoU256;
@@ -394,6 +394,779 @@ fn canonicalize_fields(fields: &BTreeMap<String, Val>) -> String {
         .join(", ")
 }
 
+/// Render a [`Val`] into width-preserving canonical text (`u8(...)`, `u16(...)`, `u32(...)`,
+/// `u64(...)`, `i64(...)`, `u256(...)`, `int(...)` for unbounded `Int`) so integer-width
+/// disagreements cannot hide behind width-erased `kayo-val/1`.
+#[must_use]
+pub fn canonicalize_val_typed(val: &Val) -> String {
+    match val {
+        Val::Unit => "unit".to_owned(),
+        Val::Z(n) => format!("int({n})"),
+        Val::Int(w, n) => {
+            let tag = match w {
+                IntWidth::U8 => "u8",
+                IntWidth::U16 => "u16",
+                IntWidth::U32 => "u32",
+                IntWidth::U64 => "u64",
+                IntWidth::I64 => "i64",
+                IntWidth::U256 => "u256",
+                IntWidth::Int => "int",
+            };
+            format!("{tag}({n})")
+        }
+        Val::U256(u) => format!("u256({})", u.to_dec_string()),
+        Val::Bytes(bs) => {
+            let parts: Vec<String> = bs.iter().map(u8::to_string).collect();
+            format!("bytes([{}])", parts.join(", "))
+        }
+        Val::Bool(b) => format!("bool({b})"),
+        Val::Str(s) => format!("str({s:?})"),
+        Val::Some(v) => format!("some({})", canonicalize_val_typed(v)),
+        Val::None => "none".to_owned(),
+        Val::Ok(v) => format!("ok({})", canonicalize_val_typed(v)),
+        Val::Err(v) => format!("err({})", canonicalize_val_typed(v)),
+        Val::Tuple(a, b) => format!(
+            "tuple({}, {})",
+            canonicalize_val_typed(a),
+            canonicalize_val_typed(b)
+        ),
+        Val::List(xs) => {
+            let parts: Vec<String> = xs.iter().map(canonicalize_val_typed).collect();
+            format!("list([{}])", parts.join(", "))
+        }
+        Val::Map(entries) => {
+            let parts: Vec<String> = super::core_eval::ordered_entries(entries)
+                .into_iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{} => {}",
+                        canonicalize_val_typed(k),
+                        canonicalize_val_typed(v)
+                    )
+                })
+                .collect();
+            format!("map({{{}}})", parts.join(", "))
+        }
+        Val::Set(xs) => {
+            let parts: Vec<String> = xs.iter().map(canonicalize_val_typed).collect();
+            format!("set({{{}}})", parts.join(", "))
+        }
+        Val::Struct(name, fields) => {
+            let rendered = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("struct({name}{{{rendered}}})")
+        }
+        Val::Ctor(e, v, args) => {
+            if args.is_empty() {
+                format!("ctor({e}::{v})")
+            } else {
+                let parts: Vec<String> = args.iter().map(canonicalize_val_typed).collect();
+                format!("ctor({e}::{v}({}))", parts.join(", "))
+            }
+        }
+        Val::CtorStruct(e, v, fields) => {
+            let rendered = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("ctor_struct({e}::{v}{{{rendered}}})")
+        }
+        Val::Step {
+            machine,
+            tapes,
+            state,
+            event,
+        } => {
+            let rendered = tapes
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", canonicalize_val_typed(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "step({machine}, state={}, tapes={{{rendered}}}, event={})",
+                canonicalize_val_typed(state),
+                canonicalize_val_typed(event)
+            )
+        }
+    }
+}
+
+/// Validate a live `core_eval` [`Val`] against an expected [`CoreTy`] (enforcing exact integer
+/// width tags and structural type agreement).
+///
+/// # Errors
+/// Returns a human-readable mismatch description if `val` does not inhabit `ty`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive Val vs CoreTy structural and integer-width check"
+)]
+pub fn check_val_against_ty(val: &Val, ty: &CoreTy) -> Result<(), String> {
+    match ty {
+        CoreTy::Unknown | CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::Unit => matches!(val, Val::Unit)
+            .then_some(())
+            .ok_or_else(|| format!("expected Unit, got {}", canonicalize_val_typed(val))),
+        CoreTy::Bool => matches!(val, Val::Bool(_))
+            .then_some(())
+            .ok_or_else(|| format!("expected Bool, got {}", canonicalize_val_typed(val))),
+        CoreTy::Str => matches!(val, Val::Str(_))
+            .then_some(())
+            .ok_or_else(|| format!("expected Str, got {}", canonicalize_val_typed(val))),
+        CoreTy::Bytes => matches!(val, Val::Bytes(_))
+            .then_some(())
+            .ok_or_else(|| format!("expected Bytes, got {}", canonicalize_val_typed(val))),
+        CoreTy::Int(expected_w) => match (expected_w, val) {
+            (IntWidth::Int, Val::Z(_) | Val::Int(IntWidth::Int, _))
+            | (IntWidth::U256, Val::U256(_)) => Ok(()),
+            (IntWidth::U8, Val::Int(IntWidth::U8, n)) if (0..=i128::from(u8::MAX)).contains(n) => {
+                Ok(())
+            }
+            (IntWidth::U16, Val::Int(IntWidth::U16, n))
+                if (0..=i128::from(u16::MAX)).contains(n) =>
+            {
+                Ok(())
+            }
+            (IntWidth::U32, Val::Int(IntWidth::U32, n))
+                if (0..=i128::from(u32::MAX)).contains(n) =>
+            {
+                Ok(())
+            }
+            (IntWidth::U64, Val::Int(IntWidth::U64, n))
+                if (0..=i128::from(u64::MAX)).contains(n) =>
+            {
+                Ok(())
+            }
+            (IntWidth::I64, Val::Int(IntWidth::I64, n))
+                if (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(n) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "expected {expected_w:?}, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Pair(a, b) => match val {
+            Val::Tuple(va, vb) => {
+                check_val_against_ty(va, a)?;
+                check_val_against_ty(vb, b)
+            }
+            _ => Err(format!("expected Pair, got {}", canonicalize_val_typed(val))),
+        },
+        CoreTy::List(elem) => match val {
+            Val::List(xs) => {
+                for x in xs {
+                    check_val_against_ty(x, elem)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected List, got {}", canonicalize_val_typed(val))),
+        },
+        CoreTy::Option(inner) => match val {
+            Val::None => Ok(()),
+            Val::Some(v) => check_val_against_ty(v, inner),
+            _ => Err(format!(
+                "expected Option, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Result(ok_ty, err_ty) => match val {
+            Val::Ok(v) => check_val_against_ty(v, ok_ty),
+            Val::Err(v) => check_val_against_ty(v, err_ty),
+            _ => Err(format!(
+                "expected Result, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Map(k_ty, v_ty) => match val {
+            Val::Map(entries) => {
+                for (k, v) in entries.iter() {
+                    check_val_against_ty(k, k_ty)?;
+                    check_val_against_ty(v, v_ty)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected Map, got {}", canonicalize_val_typed(val))),
+        },
+        CoreTy::Set(elem) => match val {
+            Val::Set(xs) => {
+                for x in xs {
+                    check_val_against_ty(x, elem)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected Set, got {}", canonicalize_val_typed(val))),
+        },
+        CoreTy::Struct(name, _) => match val {
+            Val::Struct(n, _) if n == name || name == "Tapes" => Ok(()),
+            _ => Err(format!(
+                "expected Struct({name}), got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Tapes(_) => match val {
+            Val::Struct(_, _) => Ok(()),
+            _ => Err(format!(
+                "expected Tapes struct, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Enum(name, _) => match val {
+            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _) if e == name => Ok(()),
+            _ => Err(format!(
+                "expected Enum({name}), got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::MachineState(m) => match val {
+            Val::Unit => Ok(()),
+            Val::Ctor(e, _, _) | Val::CtorStruct(e, _, _)
+                if e == m || e == &format!("{m}__State") =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "expected MachineState({m}), got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Trace(m) => match val {
+            Val::List(steps) => {
+                let step_ty = CoreTy::Step(m.clone());
+                for s in steps {
+                    check_val_against_ty(s, &step_ty)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!(
+                "expected Trace<{m}>, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+        CoreTy::Step(m) => match val {
+            Val::Step { machine, .. } if machine == m => Ok(()),
+            _ => Err(format!(
+                "expected Step<{m}>, got {}",
+                canonicalize_val_typed(val)
+            )),
+        },
+    }
+}
+
+#[derive(Debug)]
+enum CanonVal {
+    Unit,
+    Bool,
+    Int(String),
+    Str,
+    Bytes,
+    None,
+    Some(Box<Self>),
+    Ok(Box<Self>),
+    Err(Box<Self>),
+    Tuple(Box<Self>, Box<Self>),
+    List(Vec<Self>),
+    Map(Vec<(Self, Self)>),
+    Set(Vec<Self>),
+    Struct(String),
+    Ctor(String),
+    Step(String),
+}
+
+struct CanonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> CanonParser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            bytes: s.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn rest(&self) -> &'a str {
+        std::str::from_utf8(&self.bytes[self.pos..]).unwrap_or("")
+    }
+
+    fn consume_lit(&mut self, lit: &str) -> bool {
+        self.skip_ws();
+        if self.rest().starts_with(lit) {
+            self.pos += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_lit(&mut self, lit: &str) -> Result<(), String> {
+        if self.consume_lit(lit) {
+            Ok(())
+        } else {
+            Err(format!("expected `{lit}` near `{}`", self.preview()))
+        }
+    }
+
+    fn preview(&self) -> String {
+        self.rest().chars().take(24).collect()
+    }
+
+    fn take_ident(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+        {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(format!("expected identifier near `{}`", self.preview()));
+        }
+        Ok(std::str::from_utf8(&self.bytes[start..self.pos])
+            .unwrap_or("")
+            .to_owned())
+    }
+
+    fn parse_str_lit(&mut self) -> Result<(), String> {
+        self.expect_lit("\"")?;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'\\' {
+                if self.pos < self.bytes.len() {
+                    self.pos += 1;
+                }
+            } else if b == b'"' {
+                return Ok(());
+            }
+        }
+        Err("unterminated string literal".to_owned())
+    }
+
+    #[expect(clippy::too_many_lines, reason = "recursive descent parser for all kayo-val/1 heads")]
+    fn parse_val(&mut self) -> Result<CanonVal, String> {
+        self.skip_ws();
+        let head = self.take_ident()?;
+        match head.as_str() {
+            "unit" => Ok(CanonVal::Unit),
+            "none" => Ok(CanonVal::None),
+            "bool" => {
+                self.expect_lit("(")?;
+                if !(self.consume_lit("true") || self.consume_lit("false")) {
+                    return Err(format!("invalid bool payload near `{}`", self.preview()));
+                }
+                self.expect_lit(")")?;
+                Ok(CanonVal::Bool)
+            }
+            "int" => {
+                self.expect_lit("(")?;
+                self.skip_ws();
+                let start = self.pos;
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b'-' {
+                    self.pos += 1;
+                }
+                let digits_start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == digits_start {
+                    return Err(format!("invalid int payload near `{}`", self.preview()));
+                }
+                let raw = std::str::from_utf8(&self.bytes[start..self.pos])
+                    .unwrap_or("")
+                    .to_owned();
+                self.expect_lit(")")?;
+                Ok(CanonVal::Int(raw))
+            }
+            "str" => {
+                self.expect_lit("(")?;
+                self.parse_str_lit()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Str)
+            }
+            "bytes" => {
+                self.expect_lit("([")?;
+                if !self.consume_lit("])") {
+                    loop {
+                        self.skip_ws();
+                        let start = self.pos;
+                        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                            self.pos += 1;
+                        }
+                        if self.pos == start {
+                            return Err(format!("invalid byte near `{}`", self.preview()));
+                        }
+                        if self.consume_lit(",") {
+                            continue;
+                        }
+                        self.expect_lit("])")?;
+                        break;
+                    }
+                }
+                Ok(CanonVal::Bytes)
+            }
+            "some" => {
+                self.expect_lit("(")?;
+                let v = self.parse_val()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Some(Box::new(v)))
+            }
+            "ok" => {
+                self.expect_lit("(")?;
+                let v = self.parse_val()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Ok(Box::new(v)))
+            }
+            "err" => {
+                self.expect_lit("(")?;
+                let v = self.parse_val()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Err(Box::new(v)))
+            }
+            "tuple" => {
+                self.expect_lit("(")?;
+                let a = self.parse_val()?;
+                self.expect_lit(",")?;
+                let b = self.parse_val()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Tuple(Box::new(a), Box::new(b)))
+            }
+            "list" => {
+                self.expect_lit("([")?;
+                let mut items = Vec::new();
+                if !self.consume_lit("])") {
+                    loop {
+                        items.push(self.parse_val()?);
+                        if self.consume_lit(",") {
+                            continue;
+                        }
+                        self.expect_lit("])")?;
+                        break;
+                    }
+                }
+                Ok(CanonVal::List(items))
+            }
+            "map" => {
+                self.expect_lit("({")?;
+                let mut items = Vec::new();
+                if !self.consume_lit("})") {
+                    loop {
+                        let k = self.parse_val()?;
+                        self.expect_lit("=>")?;
+                        let v = self.parse_val()?;
+                        items.push((k, v));
+                        if self.consume_lit(",") {
+                            continue;
+                        }
+                        self.expect_lit("})")?;
+                        break;
+                    }
+                }
+                Ok(CanonVal::Map(items))
+            }
+            "set" => {
+                self.expect_lit("({")?;
+                let mut items = Vec::new();
+                if !self.consume_lit("})") {
+                    loop {
+                        items.push(self.parse_val()?);
+                        if self.consume_lit(",") {
+                            continue;
+                        }
+                        self.expect_lit("})")?;
+                        break;
+                    }
+                }
+                Ok(CanonVal::Set(items))
+            }
+            "struct" => {
+                self.expect_lit("(")?;
+                let name = self.take_ident()?;
+                self.parse_brace_fields()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Struct(name))
+            }
+            "ctor" => {
+                self.expect_lit("(")?;
+                let enum_name = self.take_ident()?;
+                self.expect_lit("::")?;
+                let _variant = self.take_ident()?;
+                if self.consume_lit("(") && !self.consume_lit(")") {
+                    loop {
+                        let _ = self.parse_val()?;
+                        if self.consume_lit(",") {
+                            continue;
+                        }
+                        self.expect_lit(")")?;
+                        break;
+                    }
+                }
+                self.expect_lit(")")?;
+                Ok(CanonVal::Ctor(enum_name))
+            }
+            "ctor_struct" => {
+                self.expect_lit("(")?;
+                let enum_name = self.take_ident()?;
+                self.expect_lit("::")?;
+                let _variant = self.take_ident()?;
+                self.parse_brace_fields()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Ctor(enum_name))
+            }
+            "step" => {
+                self.expect_lit("(")?;
+                let machine = self.take_ident()?;
+                self.expect_lit(",")?;
+                self.expect_lit("state=")?;
+                let _ = self.parse_val()?;
+                self.expect_lit(",")?;
+                self.expect_lit("tapes=")?;
+                self.parse_brace_fields()?;
+                self.expect_lit(",")?;
+                self.expect_lit("event=")?;
+                let _ = self.parse_val()?;
+                self.expect_lit(")")?;
+                Ok(CanonVal::Step(machine))
+            }
+            other => Err(format!("unexpected canonical value head `{other}`")),
+        }
+    }
+
+    fn parse_brace_fields(&mut self) -> Result<(), String> {
+        self.expect_lit("{")?;
+        if !self.consume_lit("}") {
+            loop {
+                let _field = self.take_ident()?;
+                self.expect_lit(":")?;
+                let _val = self.parse_val()?;
+                if self.consume_lit(",") {
+                    continue;
+                }
+                self.expect_lit("}")?;
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_int_range(raw: &str, w: IntWidth) -> Result<(), String> {
+    match w {
+        IntWidth::Int => Ok(()),
+        IntWidth::U256 => {
+            if raw.starts_with('-') || KayoU256::from_str_radix(raw, 10).is_none() {
+                Err(format!("integer `{raw}` out of range for U256"))
+            } else {
+                Ok(())
+            }
+        }
+        IntWidth::U8 => raw
+            .parse::<u8>()
+            .map(|_| ())
+            .map_err(|_| format!("integer `{raw}` out of range for U8")),
+        IntWidth::U16 => raw
+            .parse::<u16>()
+            .map(|_| ())
+            .map_err(|_| format!("integer `{raw}` out of range for U16")),
+        IntWidth::U32 => raw
+            .parse::<u32>()
+            .map(|_| ())
+            .map_err(|_| format!("integer `{raw}` out of range for U32")),
+        IntWidth::U64 => raw
+            .parse::<u64>()
+            .map(|_| ())
+            .map_err(|_| format!("integer `{raw}` out of range for U64")),
+        IntWidth::I64 => raw
+            .parse::<i64>()
+            .map(|_| ())
+            .map_err(|_| format!("integer `{raw}` out of range for I64")),
+    }
+}
+
+fn check_canon_val_against_ty(val: &CanonVal, ty: &CoreTy) -> Result<(), String> {
+    match ty {
+        CoreTy::Unknown | CoreTy::TypeParam(_) => Ok(()),
+        CoreTy::Unit => matches!(val, CanonVal::Unit)
+            .then_some(())
+            .ok_or_else(|| format!("expected Unit, got {val:?}")),
+        CoreTy::Bool => matches!(val, CanonVal::Bool)
+            .then_some(())
+            .ok_or_else(|| format!("expected Bool, got {val:?}")),
+        CoreTy::Str => matches!(val, CanonVal::Str)
+            .then_some(())
+            .ok_or_else(|| format!("expected Str, got {val:?}")),
+        CoreTy::Bytes => matches!(val, CanonVal::Bytes)
+            .then_some(())
+            .ok_or_else(|| format!("expected Bytes, got {val:?}")),
+        CoreTy::Int(w) => match val {
+            CanonVal::Int(raw) => check_int_range(raw, *w),
+            _ => Err(format!("expected {w:?}, got {val:?}")),
+        },
+        CoreTy::Pair(a, b) => match val {
+            CanonVal::Tuple(va, vb) => {
+                check_canon_val_against_ty(va, a)?;
+                check_canon_val_against_ty(vb, b)
+            }
+            _ => Err(format!("expected Pair, got {val:?}")),
+        },
+        CoreTy::List(elem) => match val {
+            CanonVal::List(xs) => {
+                for x in xs {
+                    check_canon_val_against_ty(x, elem)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected List, got {val:?}")),
+        },
+        CoreTy::Option(inner) => match val {
+            CanonVal::None => Ok(()),
+            CanonVal::Some(v) => check_canon_val_against_ty(v, inner),
+            _ => Err(format!("expected Option, got {val:?}")),
+        },
+        CoreTy::Result(ok_ty, err_ty) => match val {
+            CanonVal::Ok(v) => check_canon_val_against_ty(v, ok_ty),
+            CanonVal::Err(v) => check_canon_val_against_ty(v, err_ty),
+            _ => Err(format!("expected Result, got {val:?}")),
+        },
+        CoreTy::Map(k_ty, v_ty) => match val {
+            CanonVal::Map(entries) => {
+                for (k, v) in entries {
+                    check_canon_val_against_ty(k, k_ty)?;
+                    check_canon_val_against_ty(v, v_ty)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected Map, got {val:?}")),
+        },
+        CoreTy::Set(elem) => match val {
+            CanonVal::Set(xs) => {
+                for x in xs {
+                    check_canon_val_against_ty(x, elem)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected Set, got {val:?}")),
+        },
+        CoreTy::Struct(name, _) => match val {
+            CanonVal::Struct(n) if n == name || name == "Tapes" => Ok(()),
+            _ => Err(format!("expected Struct({name}), got {val:?}")),
+        },
+        CoreTy::Tapes(_) => match val {
+            CanonVal::Struct(_) => Ok(()),
+            _ => Err(format!("expected Tapes struct, got {val:?}")),
+        },
+        CoreTy::Enum(name, _) => match val {
+            CanonVal::Ctor(e) if e == name => Ok(()),
+            _ => Err(format!("expected Enum({name}), got {val:?}")),
+        },
+        CoreTy::MachineState(m) => match val {
+            CanonVal::Unit => Ok(()),
+            CanonVal::Ctor(e) if e == m || e == &format!("{m}__State") => Ok(()),
+            _ => Err(format!("expected MachineState({m}), got {val:?}")),
+        },
+        CoreTy::Trace(m) => match val {
+            CanonVal::List(steps) => {
+                let step_ty = CoreTy::Step(m.clone());
+                for s in steps {
+                    check_canon_val_against_ty(s, &step_ty)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("expected Trace<{m}>, got {val:?}")),
+        },
+        CoreTy::Step(m) => match val {
+            CanonVal::Step(machine) if machine == m => Ok(()),
+            _ => Err(format!("expected Step<{m}>, got {val:?}")),
+        },
+    }
+}
+
+/// Parse and type-check a canonical `kayo-val/1` leg output string against `ty` (including exact
+/// integer bit-width range bounds).
+///
+/// # Errors
+/// Returns a mismatch description if `canon` is malformed or does not inhabit `ty`.
+pub fn check_canonical_output_against_ty(canon: &str, ty: &CoreTy) -> Result<(), String> {
+    let mut parser = CanonParser::new(canon);
+    let parsed = parser.parse_val()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!(
+            "trailing canonical output near `{}`",
+            parser.preview()
+        ));
+    }
+    check_canon_val_against_ty(&parsed, ty)
+}
+
+/// Temporary W1-T2 bridge for `trap-assert-all-legs`: `typecheck.rs` already types tail
+/// `assert(c)` as `Unit`, while all evaluators still return `bool(true)` until `W2-T1` unifies
+/// both `.kayo` specs, all backends, and `corpus/{16,18}` to `Unit`.
+fn ends_with_tail_assert(expr: &crate::lang::core_ir::Expr) -> bool {
+    match expr {
+        crate::lang::core_ir::Expr::Assert { rest: None, .. } => true,
+        crate::lang::core_ir::Expr::Assert { rest: Some(r), .. }
+        | crate::lang::core_ir::Expr::Let { body: r, .. } => ends_with_tail_assert(r),
+        crate::lang::core_ir::Expr::If {
+            then_br, else_br, ..
+        } => ends_with_tail_assert(then_br) || ends_with_tail_assert(else_br),
+        crate::lang::core_ir::Expr::Match { arms, .. } => {
+            arms.iter().any(|(_, body)| ends_with_tail_assert(body))
+        }
+        _ => false,
+    }
+}
+
+/// Check a `core_eval` value against `test.body.ty()`, applying the temporary tail-`assert` bridge
+/// until tail `assert(c)` evaluates to `Unit` across all legs.
+pub(crate) fn check_test_val_against_ty(val: &Val, test: &TestDecl) -> Result<(), String> {
+    if *test.body.ty() == CoreTy::Unit
+        && matches!(val, Val::Bool(true))
+        && ends_with_tail_assert(&test.body)
+    {
+        return Ok(());
+    }
+    check_val_against_ty(val, test.body.ty())
+}
+
+fn validate_leg_outcome(
+    leg: CompareLeg,
+    outcome: CanonicalOutcome,
+    test: Option<&TestDecl>,
+) -> CanonicalOutcome {
+    if leg == CompareLeg::Tooling {
+        return outcome;
+    }
+    if let (Some(test), CanonicalOutcome::Finished { value }) = (test, &outcome) {
+        if *test.body.ty() == CoreTy::Unit
+            && value == "bool(true)"
+            && ends_with_tail_assert(&test.body)
+        {
+            return outcome;
+        }
+        if let Err(why) = check_canonical_output_against_ty(value, test.body.ty()) {
+            return CanonicalOutcome::Error {
+                message: format!(
+                    "output-type-mismatch({}): {why} (got `{value}`)",
+                    leg.as_str()
+                ),
+            };
+        }
+    }
+    outcome
+}
+
 /// Evaluate a `.kayo` source string on a single [`CompareLeg`].
 #[must_use]
 pub fn evaluate_leg(leg: CompareLeg, source: &str) -> CanonicalOutcome {
@@ -447,14 +1220,15 @@ pub fn evaluate_core_leg_with_hooks(
     if let Some(reason) = unavailable_reason(leg) {
         return CanonicalOutcome::NotRun { reason };
     }
-    match leg {
+    let outcome = match leg {
         CompareLeg::CoreEval => eval_core_program_with_hooks(core, wasm_hooks),
         CompareLeg::Symbolic => eval_core_symbolic_with_hooks(core, wasm_hooks),
         CompareLeg::Native => eval_core_native_with_hooks(core, wasm_hooks),
         CompareLeg::Lean => eval_core_lean(core),
         CompareLeg::Tooling => eval_core_tooling(core),
         CompareLeg::KoreLean => eval_core_kore_lean(core),
-    }
+    };
+    validate_leg_outcome(leg, outcome, core.tests.first())
 }
 
 /// Evaluate every `test` block in a sealed [`CoreProgram`] across `legs`, returning
@@ -497,13 +1271,27 @@ fn evaluate_batch(
     if let Some(reason) = unavailable_reason(leg) {
         return vec![CanonicalOutcome::NotRun { reason }; tests.len()];
     }
-    match leg {
+    let outcomes = match leg {
         CompareLeg::CoreEval => eval_tests_batch_with_wasm_hooks(base_core, tests, wasm_hooks)
             .into_iter()
-            .map(|out| match out {
-                EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
-                    value: canonicalize_val(&val),
-                },
+            .zip(tests.iter())
+            .map(|(out, test)| match out {
+                EvalOutcome::Finished(val) => {
+                    let tail_assert_bool = *test.body.ty() == CoreTy::Unit
+                        && matches!(val, Val::Bool(true))
+                        && ends_with_tail_assert(&test.body);
+                    if !tail_assert_bool
+                        && let Err(why) = check_val_against_ty(&val, test.body.ty())
+                    {
+                        CanonicalOutcome::Error {
+                            message: format!("output-type-mismatch(core-eval): {why}"),
+                        }
+                    } else {
+                        CanonicalOutcome::Finished {
+                            value: canonicalize_val(&val),
+                        }
+                    }
+                }
                 EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
                     code,
                     phase: RefusalPhase::Runtime,
@@ -523,7 +1311,12 @@ fn evaluate_batch(
                 evaluate_core_leg_with_hooks(leg, &single, wasm_hooks)
             })
             .collect(),
-    }
+    };
+    outcomes
+        .into_iter()
+        .zip(tests.iter())
+        .map(|(out, test)| validate_leg_outcome(leg, out, Some(test)))
+        .collect()
 }
 
 /// Evaluate every `test` block in a sealed [`CoreProgram`] across `legs` with live WebAssembly
@@ -574,9 +1367,23 @@ fn eval_leg_core(source: &str) -> CanonicalOutcome {
 
 fn eval_core_program(program: &CoreProgram) -> CanonicalOutcome {
     match eval_program(program) {
-        EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
-            value: canonicalize_val(&val),
-        },
+        EvalOutcome::Finished(val) => {
+            if let Some(test) = program.tests.first() {
+                let tail_assert_bool = *test.body.ty() == CoreTy::Unit
+                    && matches!(val, Val::Bool(true))
+                    && ends_with_tail_assert(&test.body);
+                if !tail_assert_bool
+                    && let Err(why) = check_val_against_ty(&val, test.body.ty())
+                {
+                    return CanonicalOutcome::Error {
+                        message: format!("output-type-mismatch(core-eval): {why}"),
+                    };
+                }
+            }
+            CanonicalOutcome::Finished {
+                value: canonicalize_val(&val),
+            }
+        }
         EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
             code,
             phase: RefusalPhase::Runtime,
@@ -589,9 +1396,23 @@ fn eval_core_program_with_hooks(
     wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
 ) -> CanonicalOutcome {
     match eval_program_with_wasm_hooks(program, wasm_hooks) {
-        EvalOutcome::Finished(val) => CanonicalOutcome::Finished {
-            value: canonicalize_val(&val),
-        },
+        EvalOutcome::Finished(val) => {
+            if let Some(test) = program.tests.first() {
+                let tail_assert_bool = *test.body.ty() == CoreTy::Unit
+                    && matches!(val, Val::Bool(true))
+                    && ends_with_tail_assert(&test.body);
+                if !tail_assert_bool
+                    && let Err(why) = check_val_against_ty(&val, test.body.ty())
+                {
+                    return CanonicalOutcome::Error {
+                        message: format!("output-type-mismatch(core-eval): {why}"),
+                    };
+                }
+            }
+            CanonicalOutcome::Finished {
+                value: canonicalize_val(&val),
+            }
+        }
         EvalOutcome::Refused(code) => CanonicalOutcome::Refused {
             code,
             phase: RefusalPhase::Runtime,
@@ -2360,43 +3181,118 @@ pub fn judge_leg(
     }
 }
 
-/// Run a differential comparison across a slice of `(id, path, source)` cases and requested legs.
+/// Run a differential comparison across a slice of `(id, path, source)` cases and requested legs,
+/// evaluating **every** `test` block in each case (never silently ignoring `tests[1..]`).
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles single-test, multi-test, and static-refusal differential comparison"
+)]
 pub fn compare_cases(cases: &[(String, PathBuf, String)], legs: &[CompareLeg]) -> CompareReport {
     let mut results = Vec::with_capacity(cases.len());
     let mut summaries: BTreeMap<String, LegSummary> = legs
         .iter()
         .map(|l| (l.as_str().to_owned(), LegSummary::default()))
         .collect();
+    let mut eval_legs: Vec<CompareLeg> = legs.to_vec();
+    if !eval_legs.contains(&CompareLeg::CoreEval) {
+        eval_legs.push(CompareLeg::CoreEval);
+    }
 
     for (id, path, src) in cases {
-        let reference = eval_leg_core(src);
-        let is_runtime_case = !matches!(
-            reference,
-            CanonicalOutcome::Refused {
-                phase: RefusalPhase::Static,
-                ..
+        match elaborate_or_refusal(src) {
+            Ok(core) if core.tests.len() > 1 => {
+                let per_test = compare_core_all_tests(&core, &eval_legs);
+                for (test_name, row) in per_test {
+                    let reference = row
+                        .get(&CompareLeg::CoreEval)
+                        .cloned()
+                        .unwrap_or(CanonicalOutcome::Error {
+                            message: "missing core-eval reference outcome".to_owned(),
+                        });
+                    let is_runtime_case = !matches!(
+                        reference,
+                        CanonicalOutcome::Refused {
+                            phase: RefusalPhase::Static,
+                            ..
+                        }
+                    );
+                    let mut leg_verdicts = BTreeMap::new();
+                    for &leg in legs {
+                        let actual = row.get(&leg).cloned().unwrap_or(CanonicalOutcome::Error {
+                            message: format!("missing {} outcome", leg.as_str()),
+                        });
+                        let verdict = judge_leg(leg, &reference, &actual);
+                        if let Some(sum) = summaries.get_mut(leg.as_str()) {
+                            record_verdict(sum, &verdict, is_runtime_case);
+                        }
+                        leg_verdicts.insert(leg.as_str().to_owned(), verdict);
+                    }
+                    results.push(CaseCompareResult {
+                        id: format!("{id}::{test_name}"),
+                        path: path.clone(),
+                        reference,
+                        legs: leg_verdicts,
+                    });
+                }
             }
-        );
-        let mut leg_verdicts = BTreeMap::new();
-        for &leg in legs {
-            let actual = if leg == CompareLeg::CoreEval {
-                reference.clone()
-            } else {
-                evaluate_leg(leg, src)
-            };
-            let verdict = judge_leg(leg, &reference, &actual);
-            if let Some(sum) = summaries.get_mut(leg.as_str()) {
-                record_verdict(sum, &verdict, is_runtime_case);
+            Ok(core) => {
+                let reference = evaluate_core_leg(CompareLeg::CoreEval, &core);
+                let is_runtime_case = !matches!(
+                    reference,
+                    CanonicalOutcome::Refused {
+                        phase: RefusalPhase::Static,
+                        ..
+                    }
+                );
+                let mut leg_verdicts = BTreeMap::new();
+                for &leg in legs {
+                    let actual = if leg == CompareLeg::CoreEval {
+                        reference.clone()
+                    } else {
+                        evaluate_core_leg(leg, &core)
+                    };
+                    let verdict = judge_leg(leg, &reference, &actual);
+                    if let Some(sum) = summaries.get_mut(leg.as_str()) {
+                        record_verdict(sum, &verdict, is_runtime_case);
+                    }
+                    leg_verdicts.insert(leg.as_str().to_owned(), verdict);
+                }
+                results.push(CaseCompareResult {
+                    id: id.clone(),
+                    path: path.clone(),
+                    reference,
+                    legs: leg_verdicts,
+                });
             }
-            leg_verdicts.insert(leg.as_str().to_owned(), verdict);
+            Err(reference) => {
+                let is_runtime_case = !matches!(
+                    reference,
+                    CanonicalOutcome::Refused {
+                        phase: RefusalPhase::Static,
+                        ..
+                    }
+                );
+                let mut leg_verdicts = BTreeMap::new();
+                for &leg in legs {
+                    let actual = unavailable_reason(leg).map_or_else(
+                        || reference.clone(),
+                        |reason| CanonicalOutcome::NotRun { reason },
+                    );
+                    let verdict = judge_leg(leg, &reference, &actual);
+                    if let Some(sum) = summaries.get_mut(leg.as_str()) {
+                        record_verdict(sum, &verdict, is_runtime_case);
+                    }
+                    leg_verdicts.insert(leg.as_str().to_owned(), verdict);
+                }
+                results.push(CaseCompareResult {
+                    id: id.clone(),
+                    path: path.clone(),
+                    reference,
+                    legs: leg_verdicts,
+                });
+            }
         }
-        results.push(CaseCompareResult {
-            id: id.clone(),
-            path: path.clone(),
-            reference,
-            legs: leg_verdicts,
-        });
     }
 
     CompareReport {

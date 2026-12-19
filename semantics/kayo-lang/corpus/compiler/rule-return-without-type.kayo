@@ -1,0 +1,14 @@
+machine BadRule {
+    tapes {
+        x: U64,
+    }
+    rule step {
+        x: v => v + 1,
+    } where {
+        v + 2
+    }
+}
+
+test run_bad_rule {
+    BadRule::run({ x: 0 }).last.tapes.x
+}

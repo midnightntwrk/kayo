@@ -384,6 +384,23 @@ impl<'a> NameTable<'a> {
     }
 }
 
+/// Synthesized callable suffixes generated for every `grammar` declaration.
+/// Shared as the single source of truth between name resolution and Core-IR dependency hashing.
+pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
+    "_parse",
+    "_parse_str",
+    "_parse_bytes",
+    "_parse_cst",
+    "_unparse",
+    "_unparse_bytes",
+    "_unparse_cst",
+    "_lex",
+    "_highlight",
+];
+
+/// Synthesized callable suffixes generated for every `mapping` declaration.
+pub(crate) const MAPPING_SUFFIXES: &[&str] = &["_encode", "_decode"];
+
 pub(crate) fn resolve<'a>(
     program: &'a Program,
     decls: &Declarations<'a>,
@@ -401,18 +418,8 @@ pub(crate) fn resolve<'a>(
         };
         let hidden = owner(id).is_some_and(|m| !m.exports.is_empty() && !m.exports.contains(&key));
         let suffixes: &[&str] = match key.0 {
-            Ns::Grammar => &[
-                "_parse",
-                "_parse_str",
-                "_parse_bytes",
-                "_parse_cst",
-                "_unparse",
-                "_unparse_bytes",
-                "_unparse_cst",
-                "_lex",
-                "_highlight",
-            ],
-            Ns::Mapping => &["_encode", "_decode"],
+            Ns::Grammar => GRAMMAR_SUFFIXES,
+            Ns::Mapping => MAPPING_SUFFIXES,
             Ns::Type
             | Ns::Constant
             | Ns::Value

@@ -8,11 +8,11 @@
 entry = "spec/kayo.toml"
 driver = "source"
 eval = "eval_kayo_source"
-legs = ["core-eval"]
+legs = ["core-eval", "native"]
 
 [oracle]
 kind = "kayo-dsl"
-legs = ["core-eval"]
+legs = ["core-eval", "native", "lean"]
 prove = true
 jobs = 8
 kore_lean_timeout_secs = 120
@@ -1603,6 +1603,7 @@ codec_policy = "roundtrip"
 require_compiler_diagnostics = true
 require_fmt = true
 compiler_cases = [
+    { file = "corpus/compiler/rule-return-without-type.kayo", expect = "rule-return-without-type" },
     { file = "corpus/compiler/unresolved-variable.kayo", expect = "unresolved-name" },
     { file = "corpus/compiler/unknown-list-op.kayo", expect = "type-mismatch" },
     { file = "corpus/compiler/missing-call.kayo", expect = "type-mismatch" },

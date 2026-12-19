@@ -1477,16 +1477,53 @@ fn eval_kayo_dsl_oracle(src: &str) -> (String, Option<RefusalPhase>) {
             );
         }
     };
-    match eval_program(&core) {
-        crate::lang::core_eval::EvalOutcome::Finished(v) => (
-            format!("ok:{}", crate::lang::compare::canonicalize_val(&v)),
-            None,
-        ),
-        crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => (
-            format!("refused:{refusal_code}"),
-            Some(RefusalPhase::Runtime),
-        ),
+    if core.tests.len() <= 1 {
+        return match eval_program(&core) {
+            crate::lang::core_eval::EvalOutcome::Finished(v) => {
+                if let Some(test) = core.tests.first()
+                    && let Err(why) =
+                        crate::lang::compare::check_test_val_against_ty(&v, test)
+                {
+                    return (
+                        format!("error:output-type-mismatch:{why}"),
+                        Some(RefusalPhase::Runtime),
+                    );
+                }
+                (
+                    format!("ok:{}", crate::lang::compare::canonicalize_val(&v)),
+                    None,
+                )
+            }
+            crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => (
+                format!("refused:{refusal_code}"),
+                Some(RefusalPhase::Runtime),
+            ),
+        };
     }
+    let results = crate::lang::core_eval::eval_program_all_tests(&core);
+    let mut rendered = Vec::with_capacity(results.len());
+    for ((_, out), test) in results.into_iter().zip(&core.tests) {
+        match out {
+            crate::lang::core_eval::EvalOutcome::Finished(v) => {
+                if let Err(why) =
+                    crate::lang::compare::check_test_val_against_ty(&v, test)
+                {
+                    return (
+                        format!("error:output-type-mismatch:{why}"),
+                        Some(RefusalPhase::Runtime),
+                    );
+                }
+                rendered.push(crate::lang::compare::canonicalize_val(&v));
+            }
+            crate::lang::core_eval::EvalOutcome::Refused(refusal_code) => {
+                return (
+                    format!("refused:{refusal_code}"),
+                    Some(RefusalPhase::Runtime),
+                );
+            }
+        }
+    }
+    (format!("ok:list([{}])", rendered.join(", ")), None)
 }
 
 fn prepare_vectors_for_entry(

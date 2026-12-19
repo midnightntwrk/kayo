@@ -2574,12 +2574,10 @@ fn collect_fn_deps(f: &FnDecl, known_keys: &BTreeSet<DeclKey>, deps: &mut BTreeS
         collect_expr_deps(r, known_keys, deps);
     }
     collect_expr_deps(&f.body, known_keys, deps);
-    if let Some(base) = f
-        .name
-        .strip_suffix("_decode")
-        .or_else(|| f.name.strip_suffix("_encode"))
-    {
-        record_if_known(DeclNamespace::Mapping, base, known_keys, deps);
+    for suffix in crate::lang::resolve::MAPPING_SUFFIXES {
+        if let Some(base) = f.name.strip_suffix(suffix) {
+            record_if_known(DeclNamespace::Mapping, base, known_keys, deps);
+        }
     }
 }
 
@@ -2979,19 +2977,12 @@ fn collect_expr_deps(expr: &Expr, known_keys: &BTreeSet<DeclKey>, deps: &mut BTr
                 record_if_known(DeclNamespace::Value, callee, known_keys, deps);
                 record_if_known(DeclNamespace::Law, callee, known_keys, deps);
                 record_if_known(DeclNamespace::Query, callee, known_keys, deps);
-                for suffix in [
-                    "_parse_str",
-                    "_parse_cst",
-                    "_parse",
-                    "_lex",
-                    "_highlight",
-                    "_unparse",
-                ] {
+                for suffix in crate::lang::resolve::GRAMMAR_SUFFIXES {
                     if let Some(base) = callee.strip_suffix(suffix) {
                         record_if_known(DeclNamespace::Grammar, base, known_keys, deps);
                     }
                 }
-                for suffix in ["_decode", "_encode"] {
+                for suffix in crate::lang::resolve::MAPPING_SUFFIXES {
                     if let Some(base) = callee.strip_suffix(suffix) {
                         record_if_known(DeclNamespace::Mapping, base, known_keys, deps);
                     }

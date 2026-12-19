@@ -241,6 +241,162 @@ pub type EvalCoverageResult = (
     BTreeMap<String, usize>,
 );
 
+/// Result of evaluating all `test` blocks in a sealed [`CoreProgram`] with aggregated dynamic
+/// rule, function, and grammar production hit counts.
+pub type EvalAllCoverageResult = (
+    Vec<(String, EvalOutcome)>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+);
+
+/// Evaluate every `test` block in a sealed [`CoreProgram`] (sharing constants and LR(1) tables
+/// once) and return `(per_test_outcomes, rule_hits, fn_hits, grammar_hits)`.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "evaluates consts once and executes every test block with coverage tracking"
+)]
+pub fn eval_program_all_tests_with_grammar_coverage(
+    program: &CoreProgram,
+    wasm_hooks: &BTreeMap<String, Arc<WasmHookRuntime>>,
+) -> EvalAllCoverageResult {
+    let mut world = World {
+        program,
+        consts: BTreeMap::new(),
+        fns: program.fns.iter().map(|f| (f.name.clone(), f)).collect(),
+        grammars: program
+            .grammars
+            .iter()
+            .map(|g| (g.name.clone(), g))
+            .collect(),
+        machines: program
+            .machines
+            .iter()
+            .map(|m| (m.name.clone(), m))
+            .collect(),
+        queries: program
+            .queries
+            .iter()
+            .map(|q| (q.name.clone(), q))
+            .collect(),
+        laws: program.laws.iter().map(|l| (l.name.clone(), l)).collect(),
+        hooks: Vec::new(),
+        wasm_hooks: wasm_hooks.clone(),
+        mode: 0,
+        rule_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        fn_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        grammar_hits: Rc::new(RefCell::new(BTreeMap::new())),
+        lr_tables: Rc::new(RefCell::new(BTreeMap::new())),
+        node_spans: Rc::new(RefCell::new(Vec::new())),
+        call_depth: Rc::new(Cell::new(0)),
+    };
+
+    for c in &program.consts {
+        match eval_expr(&c.value, &world, &Env::new()) {
+            EvalFlow::Ok(v) => {
+                world.consts.insert(c.name.clone(), coerce_type(&c.ty, v));
+            }
+            EvalFlow::Refused(r) => {
+                let outcomes = if program.tests.is_empty() {
+                    vec![(String::new(), EvalOutcome::Refused(r))]
+                } else {
+                    program
+                        .tests
+                        .iter()
+                        .map(|t| (t.name.clone(), EvalOutcome::Refused(r.clone())))
+                        .collect()
+                };
+                return (
+                    outcomes,
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropNone => {
+                let outcomes = if program.tests.is_empty() {
+                    vec![(String::new(), EvalOutcome::Finished(Val::None))]
+                } else {
+                    program
+                        .tests
+                        .iter()
+                        .map(|t| (t.name.clone(), EvalOutcome::Finished(Val::None)))
+                        .collect()
+                };
+                return (
+                    outcomes,
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
+                );
+            }
+            EvalFlow::PropErr(e) => {
+                let outcomes = if program.tests.is_empty() {
+                    vec![(String::new(), EvalOutcome::Finished(Val::Err(Box::new(e))))]
+                } else {
+                    program
+                        .tests
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.name.clone(),
+                                EvalOutcome::Finished(Val::Err(Box::new(e.clone()))),
+                            )
+                        })
+                        .collect()
+                };
+                return (
+                    outcomes,
+                    world.rule_hits.borrow().clone(),
+                    world.fn_hits.borrow().clone(),
+                    world.grammar_hits.borrow().clone(),
+                );
+            }
+        }
+    }
+
+    if program.tests.is_empty() {
+        return (
+            vec![(String::new(), EvalOutcome::Finished(Val::Unit))],
+            world.rule_hits.borrow().clone(),
+            world.fn_hits.borrow().clone(),
+            world.grammar_hits.borrow().clone(),
+        );
+    }
+
+    world.mode = 2;
+    let mut outcomes = Vec::with_capacity(program.tests.len());
+    for test in &program.tests {
+        let hooks = match eval_hook_binds(&test.hook_binds, &world, &Env::new()) {
+            Ok(h) => h,
+            Err(r) => {
+                outcomes.push((test.name.clone(), EvalOutcome::Refused(r)));
+                continue;
+            }
+        };
+        world.hooks = hooks;
+        let outcome = match eval_expr(&test.body, &world, &Env::new()) {
+            EvalFlow::Ok(v) => EvalOutcome::Finished(v),
+            EvalFlow::Refused(r) => EvalOutcome::Refused(r),
+            EvalFlow::PropNone => EvalOutcome::Finished(Val::None),
+            EvalFlow::PropErr(e) => EvalOutcome::Finished(Val::Err(Box::new(e))),
+        };
+        outcomes.push((test.name.clone(), outcome));
+    }
+    let hits = world.rule_hits.borrow().clone();
+    let fn_hits = world.fn_hits.borrow().clone();
+    let grammar_hits = world.grammar_hits.borrow().clone();
+    (outcomes, hits, fn_hits, grammar_hits)
+}
+
+/// Evaluate every `test` block in a sealed [`CoreProgram`] and return `(test_name, outcome)` in
+/// declaration order.
+#[must_use]
+pub fn eval_program_all_tests(program: &CoreProgram) -> Vec<(String, EvalOutcome)> {
+    eval_program_all_tests_with_grammar_coverage(program, &BTreeMap::new()).0
+}
+
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
 /// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
 #[must_use]

@@ -13,6 +13,8 @@
 mod compiler_cases;
 pub use compiler_cases::CompilerCase;
 mod finalize;
+mod fuzz;
+pub use fuzz::FuzzAuditSummary;
 mod object;
 pub use object::ObjectOptions;
 pub mod grammar_analysis;
@@ -901,6 +903,9 @@ pub struct AuditReport {
     /// Native content-addressing transform and witness invariant summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transforms: Option<TransformAuditSummary>,
+    /// Deterministic seeded generated differential fuzzing summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuzz: Option<FuzzAuditSummary>,
 }
 
 /// Run a complete zero-lies hillclimb check on any `hillclimb.toml`, `FLOW.toml`, project

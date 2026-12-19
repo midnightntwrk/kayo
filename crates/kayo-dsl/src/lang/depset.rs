@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::lang::cache::{
     ArtifactCache, CacheArtifactKind, CacheError, CacheKey, ToolchainId, update_len_prefixed,
 };
-use crate::lang::core_eval::{EvalOutcome, eval_program_with_grammar_coverage};
+use crate::lang::core_eval::{EvalOutcome, eval_program_all_tests_with_grammar_coverage};
 use crate::lang::core_hash::{
     CANON_CORE_VERSION, CoreDigestTable, canon_core_query, canon_core_test,
     collect_query_direct_refs, collect_test_direct_refs,
@@ -40,11 +40,11 @@ pub const CASE_WITNESS_REF_NAMESPACE: &str = "case-outcome-witness";
 pub const MUTANT_KILL_REF_NAMESPACE: &str = "mutant-kill-witness";
 
 /// Blob schema version for serialized [`CaseDepSet`] blobs (`CacheArtifactKind::DepSet`).
-pub const CASE_DEPSET_SCHEMA: u16 = 1;
+pub const CASE_DEPSET_SCHEMA: u16 = 2;
 
 /// Blob schema version for serialized [`CaseOutcomeWitness`] blobs
 /// (`CacheArtifactKind::OutcomeRecord`).
-pub const CASE_WITNESS_SCHEMA: u16 = 1;
+pub const CASE_WITNESS_SCHEMA: u16 = 2;
 
 /// Blob schema version for serialized [`MutantKillWitness`] blobs
 /// (`CacheArtifactKind::MutantKillWitness`).
@@ -57,9 +57,9 @@ const DOMAIN_MUTANT_KILL_KEY: &[u8] = b"kayo-dsl:v1:mutant-kill-key\0";
 /// Exact dynamic + negative dependency witness for a single evaluated test case.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseDepSet {
-    /// Canonical digest of the executed World-2 `test` block (`None` when program has no tests).
-    pub test_digest: Option<ContentDigest>,
-    /// Canonical digests of all World-2 `query` declarations reachable from the test.
+    /// Canonical digests of all executed World-2 `test` blocks (empty when program has no tests).
+    pub test_digests: BTreeMap<String, ContentDigest>,
+    /// Canonical digests of all World-2 `query` declarations reachable from the tests.
     pub query_digests: BTreeMap<String, ContentDigest>,
     /// Canonical digest over all eagerly-evaluated World-1 `const` declarations.
     pub consts_digest: ContentDigest,
@@ -134,12 +134,13 @@ impl CaseDepSet {
         let mut struct_queue: Vec<DeclKey> = Vec::new();
         let mut query_queue: Vec<String> = Vec::new();
 
-        // 1. Executed test block (first test, matching `eval_program_with_grammar_coverage`).
-        let test_digest = program.tests.first().map(|test| {
+        // 1. All executed World-2 test blocks.
+        let mut test_digests: BTreeMap<String, ContentDigest> = BTreeMap::new();
+        for test in &program.tests {
             let direct = collect_test_direct_refs(test, &known_keys);
             classify_dep_refs(&direct, &mut non_fn_queue, &mut struct_queue, &mut query_queue);
-            canon_core_test(test)
-        });
+            test_digests.insert(test.name.clone(), canon_core_test(test));
+        }
 
         // 2. All World-2 queries transitively reachable from the test.
         while let Some(qname) = query_queue.pop() {
@@ -212,7 +213,7 @@ impl CaseDepSet {
         }
 
         Self {
-            test_digest,
+            test_digests,
             query_digests,
             consts_digest,
             semantic_deps,
@@ -224,8 +225,12 @@ impl CaseDepSet {
     /// its [`CoreDigestTable`].
     #[must_use]
     pub fn is_valid_against(&self, program: &CoreProgram, table: &CoreDigestTable) -> bool {
-        let current_test = program.tests.first().map(canon_core_test);
-        if self.test_digest != current_test {
+        let current_tests: BTreeMap<String, ContentDigest> = program
+            .tests
+            .iter()
+            .map(|t| (t.name.clone(), canon_core_test(t)))
+            .collect();
+        if self.test_digests != current_tests {
             return false;
         }
         if self.consts_digest != compute_consts_digest(program, table) {
@@ -258,8 +263,9 @@ impl CaseDepSet {
         true
     }
 
-    /// Returns `true` iff any World-1 declaration recorded in this [`CaseDepSet`] changed between
-    /// baseline and `mutant_program` / `mutant_table` (conic mutation filter).
+    /// Returns `true` iff any World-1 declaration or reachable World-2 query/test recorded in this
+    /// [`CaseDepSet`] changed between baseline and `mutant_program` / `mutant_table` (conic
+    /// mutation filter).
     ///
     /// When this returns `false`, the case is strictly outside the mutant's reverse dependency
     /// cone and cannot distinguish `mutant_program` from baseline.
@@ -271,6 +277,21 @@ impl CaseDepSet {
     ) -> bool {
         if self.consts_digest != compute_consts_digest(mutant_program, mutant_table) {
             return true;
+        }
+        for (qname, expected_digest) in &self.query_digests {
+            let Some(q) = mutant_program.queries.iter().find(|q| q.name == *qname) else {
+                return true;
+            };
+            if canon_core_query(q) != *expected_digest {
+                return true;
+            }
+        }
+        for (tname, expected_digest) in &self.test_digests {
+            if let Some(t) = mutant_program.tests.iter().find(|t| t.name == *tname)
+                && canon_core_test(t) != *expected_digest
+            {
+                return true;
+            }
         }
         for (key, expected_semantic) in &self.semantic_deps {
             let Some(def) = mutant_table.defs.get(key) else {
@@ -542,15 +563,29 @@ pub fn eval_program_cached(
         });
     }
 
-    let (outcome, rule_hits, fn_hits, grammar_hits) =
-        eval_program_with_grammar_coverage(program, &BTreeMap::new());
+    let (outcomes, rule_hits, fn_hits, grammar_hits) =
+        eval_program_all_tests_with_grammar_coverage(program, &BTreeMap::new());
     let dep_set = CaseDepSet::from_eval(program, &table, &rule_hits, &fn_hits, &grammar_hits);
 
-    let (is_refused, refusal_reason) = match &outcome {
-        EvalOutcome::Finished(_) => (false, None),
-        EvalOutcome::Refused(reason) => (true, Some(reason.clone())),
+    let first_refusal = outcomes.iter().find_map(|(_, o)| match o {
+        EvalOutcome::Refused(reason) => Some(reason.clone()),
+        EvalOutcome::Finished(_) => None,
+    });
+    let (is_refused, refusal_reason) = match first_refusal {
+        Some(reason) => (true, Some(reason)),
+        None => (false, None),
     };
-    let outcome_summary = format_outcome_summary(&outcome);
+    let outcome_summary = if outcomes.len() <= 1 {
+        outcomes
+            .first()
+            .map_or_else(|| "Finished(Unit)".to_owned(), |(_, o)| format_outcome_summary(o))
+    } else {
+        let parts: Vec<String> = outcomes
+            .iter()
+            .map(|(name, o)| format!("{name}={}", format_outcome_summary(o)))
+            .collect();
+        format!("Tests([{}])", parts.join(", "))
+    };
 
     let dep_bytes =
         serde_json::to_vec(&dep_set).map_err(|e| CacheError::Serialization(e.to_string()))?;
@@ -600,7 +635,11 @@ fn classify_dep_refs(
 ) {
     for dep in refs {
         match dep.0 {
-            DeclNamespace::Machine | DeclNamespace::Grammar | DeclNamespace::Law => {
+            DeclNamespace::Machine
+            | DeclNamespace::Grammar
+            | DeclNamespace::Law
+            | DeclNamespace::Tapes
+            | DeclNamespace::Tokens => {
                 non_fn_q.push(dep.clone());
             }
             DeclNamespace::Type | DeclNamespace::Effect | DeclNamespace::Mapping => {
@@ -612,10 +651,7 @@ fn classify_dep_refs(
             // Functions are added ONLY when dynamically executed (`fn_hits`), enabling
             // Spec-EMI cache hits across dead-branch mutations. Constants are covered in
             // full by `consts_digest`.
-            DeclNamespace::Value
-            | DeclNamespace::Constant
-            | DeclNamespace::Tapes
-            | DeclNamespace::Tokens => {}
+            DeclNamespace::Value | DeclNamespace::Constant => {}
         }
     }
 }
@@ -643,7 +679,7 @@ fn compute_consts_digest(program: &CoreProgram, table: &CoreDigestTable) -> Cont
 #[cfg(test)]
 mod tests {
     use crate::lang::cache::MemoryCache;
-    use crate::lang::core_eval::eval_program;
+    use crate::lang::core_eval::{eval_program, eval_program_with_grammar_coverage};
     use crate::lang::elaborate_spec;
     use crate::lang::transform::{alpha_rename_fn_locals, append_independent_fn};
 
@@ -927,5 +963,120 @@ test t_left { lhs_fn(5) }
             ..witness
         };
         assert!(invalid.store(&cache, &tc).is_err());
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "tests multi-test, World-2 query, and byte-grammar depset invalidation")]
+    fn multi_test_and_world2_query_and_all_grammar_suffixes_invalidate_depset() {
+        let multi_base = elaborate_spec(
+            r"
+fn f(x: Int) -> Int { x + 1 }
+test t1 { f(1) }
+test t2 { f(2) }
+",
+        )
+        .expect("multi_base");
+        let multi_edit_t2 = elaborate_spec(
+            r"
+fn f(x: Int) -> Int { x + 1 }
+test t1 { f(1) }
+test t2 { f(99) }
+",
+        )
+        .expect("multi_edit_t2");
+        let cache = MemoryCache::new();
+        let tc = ToolchainId::dev();
+        let first = eval_program_cached(&multi_base, &cache, &tc, "case/multi").expect("first");
+        assert!(!first.cache_hit);
+        let second =
+            eval_program_cached(&multi_edit_t2, &cache, &tc, "case/multi").expect("second");
+        assert!(
+            !second.cache_hit,
+            "mutating tests[1] must invalidate cached witness"
+        );
+        assert_ne!(
+            first.witness.outcome_summary,
+            second.witness.outcome_summary
+        );
+
+        // World-2 query mutation must trigger `is_affected_by_world1` conic validity.
+        let query_base = elaborate_spec(
+            r"
+machine Counter {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, } where { requires v < 2; }
+}
+query final_x(tr: Trace<Counter>) -> Int { tr.last.tapes.x }
+test run_q { final_x(Counter::run({ x: 0 })) }
+",
+        )
+        .expect("query_base");
+        let query_mut = elaborate_spec(
+            r"
+machine Counter {
+    tapes { x: Int }
+    rule inc { x: v => v + 1, } where { requires v < 2; }
+}
+query final_x(tr: Trace<Counter>) -> Int { tr.last.tapes.x + 10 }
+test run_q { final_x(Counter::run({ x: 0 })) }
+",
+        )
+        .expect("query_mut");
+        let base_q_table = query_base.digest_table();
+        let mut_q_table = query_mut.digest_table();
+        let (_, rh, fh, gh) = eval_program_all_tests_with_grammar_coverage(&query_base, &BTreeMap::new());
+        let dep = CaseDepSet::from_eval(&query_base, &base_q_table, &rh, &fh, &gh);
+        assert!(
+            dep.is_affected_by_world1(&query_mut, &mut_q_table),
+            "World-2 query mutation must mark CaseDepSet in-cone"
+        );
+        assert!(!dep.is_valid_against(&query_mut, &mut_q_table));
+
+        // Grammar suffix parity: `_parse_bytes` / `_unparse_bytes` / `_unparse_cst` must be
+        // tracked as direct grammar dependencies (all 9 suffixes shared with resolve.rs).
+        let bytes_base = elaborate_spec(
+            r"
+enum ByteTag { One, Two }
+mapping byte_tag : U8 <-> ByteTag {
+    0x01 <-> ByteTag::One,
+    0x02 <-> ByteTag::Two,
+}
+enum ByteFrame { Frame(ByteTag, Bytes) }
+grammar ByteG : Bytes <-> ByteFrame {
+    ByteFrame {
+        tag:byte_tag len:Bytes::u16_be payload:Bytes::take(len) <-> ByteFrame::Frame(tag, payload);
+    }
+}
+fn parse_one(b: Bytes) -> Option<ByteFrame> { ByteG_parse_bytes(b) }
+test run_bytes { parse_one(Bytes::from_list([0x01, 0x00, 0x01, 0x41])) }
+",
+        )
+        .expect("bytes_base");
+        let bytes_mut = elaborate_spec(
+            r"
+enum ByteTag { One, Two }
+mapping byte_tag : U8 <-> ByteTag {
+    0x01 <-> ByteTag::One,
+    0x02 <-> ByteTag::Two,
+}
+enum ByteFrame { Frame(ByteTag, Bytes) }
+grammar ByteG : Bytes <-> ByteFrame {
+    ByteFrame {
+        tag:byte_tag len:Bytes::u8 payload:Bytes::take(len) <-> ByteFrame::Frame(tag, payload);
+    }
+}
+fn parse_one(b: Bytes) -> Option<ByteFrame> { ByteG_parse_bytes(b) }
+test run_bytes { parse_one(Bytes::from_list([0x01, 0x00, 0x01, 0x41])) }
+",
+        )
+        .expect("bytes_mut");
+        let byte_table_base = bytes_base.digest_table();
+        let byte_table_mut = bytes_mut.digest_table();
+        let (_, rh, fh, gh) = eval_program_all_tests_with_grammar_coverage(&bytes_base, &BTreeMap::new());
+        let bdep = CaseDepSet::from_eval(&bytes_base, &byte_table_base, &rh, &fh, &gh);
+        assert!(
+            bdep.is_affected_by_world1(&bytes_mut, &byte_table_mut),
+            "mutating grammar called via _parse_bytes must mark CaseDepSet in-cone"
+        );
     }
 }

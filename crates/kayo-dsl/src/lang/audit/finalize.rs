@@ -872,6 +872,7 @@ pub(super) fn finalize_audit_report(
         cases,
         orphan_review_ids: Vec::new(),
         transforms: None,
+        fuzz: None,
     }
 }
 
